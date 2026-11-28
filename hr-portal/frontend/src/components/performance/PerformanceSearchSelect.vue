@@ -11,6 +11,8 @@
     :tag-shape="tagShape"
     :search-prefix="searchPrefix"
     :tag-closable="tagClosable"
+    :input-fill="!multiple"
+    :hide-selected-on-query="!multiple"
     :disabled-surface="disabledSurface"
     :hide-arrow="hideArrow"
     :auto-height="autoHeight"

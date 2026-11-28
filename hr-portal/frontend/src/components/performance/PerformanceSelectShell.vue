@@ -1,19 +1,19 @@
 <template>
-  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight }" @keydown="emit('keydown', $event)">
+  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0 }" @keydown="emit('keydown', $event)">
     <div class="performance-select-shell__selector" :class="[$attrs.class, { 'has-value': selectedItems.length, disabled, 'disabled-white': disabledSurface === 'white', 'is-plain': selectionStyle === 'plain', 'has-search-prefix': searchPrefix }]" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" @click="openMenu">
       <span v-if="searchPrefix" class="performance-select-shell__search-icon" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16.473 17.887A9.46 9.46 0 0 1 10.5 20a9.5 9.5 0 1 1 9.5-9.5 9.46 9.46 0 0 1-2.113 5.973l3.773 3.773a.996.996 0 0 1-.007 1.407.996.996 0 0 1-1.407.007l-3.773-3.773ZM18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0Z" fill="currentColor" /></svg>
       </span>
       <div ref="content" class="performance-select-shell__content">
         <span v-if="!selectedItems.length && !query" class="performance-select-shell__placeholder">{{ placeholder }}</span>
-        <PerformanceSelectTag v-for="item in visibleItems" :key="item.value" :label="item.label" :avatar-url="item.avatarUrl" :avatar-fallback="item.avatarFallback" :closable="tagClosable && selectionStyle !== 'plain'" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
+        <PerformanceSelectTag v-for="item in visibleItems" v-show="!query || !hideSelectedOnQuery" :key="item.value" :label="item.label" :avatar-url="item.avatarUrl" :avatar-fallback="item.avatarFallback" :closable="tagClosable && selectionStyle !== 'plain'" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
         <ElPopover v-if="overflowItems.length" placement="top" trigger="hover" :width="'auto'" :show-after="0" :hide-after="100" :teleported="true" :popper-style="{ zIndex: 'calc(var(--performance-popover-z-index) + 1)' }" popper-class="performance-select-overflow-popper">
           <template #reference><button class="performance-select-shell__overflow-count" type="button" :aria-label="`${ariaLabel}还有${overflowItems.length}项`" @click.stop>+{{ overflowItems.length }}</button></template>
           <div class="performance-select-shell__overflow-items" :aria-label="`${ariaLabel}已选隐藏项`" @pointerdown.stop>
             <PerformanceSelectTag v-for="item in overflowItems" :key="item.value" :label="item.label" :avatar-url="item.avatarUrl" :avatar-fallback="item.avatarFallback" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value, false)" />
           </div>
         </ElPopover>
-        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length ? undefined : placeholder" :style="{ width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }" @focus="openOnFocus && !restoringFocus && openMenu()" @keydown.esc.stop="close()" />
+        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }" @focus="openOnFocus && !restoringFocus && openMenu()" @keydown.esc.stop="close()" />
       </div>
       <button v-if="selectedItems.length && selectionStyle !== 'plain'" class="performance-select-shell__clear" type="button" :disabled="disabled || lockedValues.length > 0" :aria-label="clearLabel" @click.stop="clearAll">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor" /><path d="m8 8 8 8M16 8l-8 8" stroke="white" stroke-width="2" /></svg>
@@ -68,9 +68,13 @@ const props = withDefaults(defineProps<{
   searchPrefix?: boolean
   /** 是否在标签上渲染单个移除 ×（单选用飞书行为：仅右侧整体清除，标签无 ×） */
   tagClosable?: boolean
+  /** 单选 combobox：已选后输入框占剩余宽度（飞书实测 688 宽，光标可见可点） */
+  inputFill?: boolean
+  /** 单选 combobox：开始输入时隐藏已选值（飞书实测输入即切换为搜索态，清空后恢复） */
+  hideSelectedOnQuery?: boolean
 }>(), {
   selectedItems: () => [], placeholder: '请选择', ariaLabel: '选择器', popupLabel: '选项', clearLabel: '清空已选',
-  popupHeight: 'auto', popupWidth: undefined, popupMaxHeight: 320, maxVisibleTags: 0, autoHeight: false, selectionStyle: 'tags', tagShape: 'default', openOnFocus: true, openOnSearch: false, hideArrow: false, disabledSurface: 'muted', disabled: false, lockedValues: () => [], searchPrefix: false, tagClosable: true,
+  popupHeight: 'auto', popupWidth: undefined, popupMaxHeight: 320, maxVisibleTags: 0, autoHeight: false, selectionStyle: 'tags', tagShape: 'default', openOnFocus: true, openOnSearch: false, hideArrow: false, disabledSurface: 'muted', disabled: false, lockedValues: () => [], searchPrefix: false, tagClosable: true, inputFill: false, hideSelectedOnQuery: false,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: string[]]; 'update:query': [value: string]; open: []; close: []; keydown: [event: KeyboardEvent] }>()
 const root = ref<HTMLElement | null>(null)
@@ -89,7 +93,7 @@ const visibleItems = computed(() => props.selectedItems.slice(0, props.selection
 const overflowItems = computed(() => props.selectionStyle === 'plain' ? [] : props.selectedItems.slice(visibleCount.value))
 
 function measureVisibleItems() {
-  if (props.autoHeight) { visibleCount.value = props.selectedItems.length; return }
+  if (props.autoHeight || props.inputFill) { visibleCount.value = props.selectedItems.length; return }
   const width = content.value?.getBoundingClientRect().width
   const limit = props.maxVisibleTags > 0 ? props.maxVisibleTags : Number.POSITIVE_INFINITY
   if (!width || props.selectionStyle === 'plain') { visibleCount.value = Math.min(props.selectedItems.length, limit); return }
@@ -218,6 +222,10 @@ onBeforeUnmount(() => {
 .performance-select-shell--tag-round :deep(.performance-select-shell__tag-avatar) { width: var(--performance-select-tag-round-avatar-size); height: var(--performance-select-tag-round-avatar-size); flex-basis: var(--performance-select-tag-round-avatar-size); }
 .performance-select-shell--tag-round .performance-select-shell__overflow-count { border-radius: var(--performance-select-tag-round-radius); }
 .performance-select-shell__input { height: var(--performance-select-content-height); min-width: 6px; max-width: 100%; flex-shrink: 0; margin: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; cursor: text; }
+/* 偏差①：单选 combobox 已选后输入框占剩余宽度（飞书实测 688px，光标可见可点） */
+.performance-select-shell--input-fill .performance-select-shell__input { flex: 1 1 auto; min-width: 6px; }
+/* 偏差③：聚焦态已选 tag 不被 hover 变暗（飞书聚焦时输入框覆盖已选区，实测 tag 保持 0.1） */
+.performance-select-shell--input-fill .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag:hover) { background: var(--performance-select-tag-background); }
 .performance-select-shell__input::-webkit-search-cancel-button { display: none; }
 .performance-select-shell__placeholder ~ .performance-select-shell__input::placeholder { color: transparent; }
 .performance-select-shell__selector:not(.has-value) .performance-select-shell__input { position: absolute; inset: 0; width: 100% !important; }
