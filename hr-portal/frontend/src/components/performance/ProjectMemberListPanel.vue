@@ -484,7 +484,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
     <div class="card-sticky-mask" aria-hidden="true"></div>
     <PerformanceListToolbar
       ref="memberToolbar"
-      :filter-label="memberFilters.conditions.length ? `筛选 (${memberFilters.conditions.length})` : '筛选'"
+      filter-label="筛选"
       :filter-active="memberFilters.conditions.length > 0"
       :filter-count="memberFilters.conditions.length"
       v-model:keyword="keyword"
