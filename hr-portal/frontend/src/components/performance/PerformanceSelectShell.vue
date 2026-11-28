@@ -6,7 +6,7 @@
       </span>
       <div ref="content" class="performance-select-shell__content">
         <span v-if="!selectedItems.length && !query" class="performance-select-shell__placeholder">{{ placeholder }}</span>
-        <PerformanceSelectTag v-for="item in visibleItems" v-show="!query || !hideSelectedOnQuery" :key="item.value" :label="item.label" :avatar-url="item.avatarUrl" :avatar-fallback="item.avatarFallback" :closable="tagClosable && selectionStyle !== 'plain'" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
+        <PerformanceSelectTag v-for="item in visibleItems" v-show="!query || !hideSelectedOnQuery" :key="item.value" :label="item.label" :avatar-url="item.avatarUrl" :avatar-fallback="item.avatarFallback" :closable="tagClosable && selectionStyle !== 'plain'" :stop-click="!inputFill" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
         <ElPopover v-if="overflowItems.length" placement="top" trigger="hover" :width="'auto'" :show-after="0" :hide-after="100" :teleported="true" :popper-style="{ zIndex: 'calc(var(--performance-popover-z-index) + 1)' }" popper-class="performance-select-overflow-popper">
           <template #reference><button class="performance-select-shell__overflow-count" type="button" :aria-label="`${ariaLabel}还有${overflowItems.length}项`" @click.stop>+{{ overflowItems.length }}</button></template>
           <div class="performance-select-shell__overflow-items" :aria-label="`${ariaLabel}已选隐藏项`" @pointerdown.stop>
@@ -222,9 +222,13 @@ onBeforeUnmount(() => {
 .performance-select-shell--tag-round :deep(.performance-select-shell__tag-avatar) { width: var(--performance-select-tag-round-avatar-size); height: var(--performance-select-tag-round-avatar-size); flex-basis: var(--performance-select-tag-round-avatar-size); }
 .performance-select-shell--tag-round .performance-select-shell__overflow-count { border-radius: var(--performance-select-tag-round-radius); }
 .performance-select-shell__input { height: var(--performance-select-content-height); min-width: 6px; max-width: 100%; flex-shrink: 0; margin: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; cursor: text; }
-/* 偏差①：单选 combobox 已选后输入框占剩余宽度（飞书实测 688px，光标可见可点） */
-.performance-select-shell--input-fill .performance-select-shell__input { flex: 1 1 auto; min-width: 6px; }
-/* 偏差③：聚焦态已选 tag 不被 hover 变暗（飞书聚焦时输入框覆盖已选区，实测 tag 保持 0.1） */
+/* 偏差①（修正）：单选 combobox 输入框绝对覆盖整个 content，起点与已选同 x → 光标在最前（飞书实测）
+   失焦 pointer-events:none（已选 tag 可被悬停/点击）；聚焦 pointer-events:auto（输入框拦截覆盖区） */
+.performance-select-shell--input-fill .performance-select-shell__input { position: absolute; inset: 0; width: 100% !important; pointer-events: none; }
+.performance-select-shell--input-fill .performance-select-shell__selector:focus-within .performance-select-shell__input { pointer-events: auto; }
+/* 蒙版：聚焦时已选 tag 半透明（飞书 selectItem opacity 0.5，失焦 1） */
+.performance-select-shell--input-fill .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag) { opacity: 0.5; }
+/* 聚焦抑制 tag hover 变暗（输入框已覆盖拦截，冗余兜底） */
 .performance-select-shell--input-fill .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag:hover) { background: var(--performance-select-tag-background); }
 .performance-select-shell__input::-webkit-search-cancel-button { display: none; }
 .performance-select-shell__placeholder ~ .performance-select-shell__input::placeholder { color: transparent; }

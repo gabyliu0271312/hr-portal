@@ -1,5 +1,5 @@
 <template>
-  <span :class="measuring ? 'performance-select-measure-tag' : 'performance-select-shell__tag'" @click.stop>
+  <span :class="measuring ? 'performance-select-measure-tag' : 'performance-select-shell__tag'" @click="stopClick && $event.stopPropagation()">
     <img v-if="avatarUrl" class="performance-select-shell__tag-avatar" :src="avatarUrl" alt="" aria-hidden="true" />
     <span v-else-if="avatarFallback" class="performance-select-shell__tag-avatar performance-select-shell__tag-avatar--fallback" aria-hidden="true">{{ avatarFallback }}</span>
     <span :class="measuring ? 'performance-select-measure-content' : 'performance-select-shell__tag-content'">{{ label }}</span>
@@ -11,7 +11,7 @@
 </template>
 
 <script setup lang="ts">
-withDefaults(defineProps<{ label: string; avatarUrl?: string; avatarFallback?: string; closable?: boolean; disabled?: boolean; measuring?: boolean }>(), { closable: true, disabled: false, measuring: false })
+withDefaults(defineProps<{ label: string; avatarUrl?: string; avatarFallback?: string; closable?: boolean; disabled?: boolean; measuring?: boolean; stopClick?: boolean }>(), { closable: true, disabled: false, measuring: false, stopClick: true })
 defineEmits<{ remove: [] }>()
 </script>
 
