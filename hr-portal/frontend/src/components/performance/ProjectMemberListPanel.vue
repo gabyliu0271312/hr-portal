@@ -93,14 +93,14 @@ async function searchCyclePeople(keyword: string) {
     const people = await projectManagementApi.searchCyclePeople(cycleId, keyword.trim())
     if (request !== memberPickerRequest) return
     memberPickerSearchOptions.value = people.map(person => {
-      // tag/下拉显示「工号+姓名」（对齐飞书 sam.yu喻舵）：显式用 工号+姓名 拼，display_name 缺失时回退后端 label
-      const label = person.display_name ? `${person.value}${person.display_name}` : (person.label || person.value)
+      // 下拉行与已选 tag 都只显示姓名（需求：不带工号）；工号仅参与搜索（searchText/后端）
+      const label = person.display_name || person.label || person.value
       return {
         value: person.value,
         label,
-        searchText: `${label} ${person.sub_label || ''}`,
+        searchText: `${person.value} ${label} ${person.sub_label || ''}`,
         subLabel: person.sub_label || undefined,
-        avatarFallback: (person.display_name || label || '').slice(-1),
+        avatarFallback: (label || '').slice(-1),
       }
     })
   } catch {

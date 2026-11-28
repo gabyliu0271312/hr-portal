@@ -3965,7 +3965,8 @@ async def search_cycle_member_people(
     """成员列表「搜索成员」人员模糊搜索（对齐飞书 review/snapshot/emp/query）。
 
     搜索池 = 周期授权快照全部人员；按 账号/姓名/部门 子串匹配（忽略大小写），
-    返回 label = 账号+中文名（飞书 name 行格式）。鉴权与成员列表同源。
+    返回 value=账号（用于按人过滤）、label=中文名（需求：下拉与已选均不显示工号）。
+    鉴权与成员列表同源。
     """
     del context  # 能进入成员列表 = 具备查看上下文；搜索不额外改变数据范围
     cycle = await db.get(PerformanceCycle, cycle_id)
@@ -3986,7 +3987,7 @@ async def search_cycle_member_people(
         department = person.organization_ref or person.department
         result.append(CycleMemberSearchItem(
             value=person.employee_no,
-            label=f"{person.employee_no}{person.display_name}",
+            label=person.display_name,
             sub_label=department,
             department=department,
             display_name=person.display_name,
