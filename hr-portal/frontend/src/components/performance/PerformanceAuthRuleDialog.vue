@@ -1,27 +1,29 @@
 <template>
-  <PerformanceDialogShell :model-value="modelValue" :title="rule ? '编辑规则' : '添加规则'" width="var(--performance-dialog-md-width)" :loading="saving" @update:model-value="close">
-    <PerformanceFormItem label="用户范围" required>
-      <p class="rule-count" role="status">符合条件的员工，共计 {{ resolving ? '计算中' : count ?? '--' }} 人</p>
-      <PerformanceAudienceRuleEditor v-model="groups" scope-mode :show-scope-heading="false" default-field="directLeader" :allowed-fields="allowedFields" :organization-tree="options.organization_tree" :person-options="options.people" :snapshot-options="options" :employee-type-options="options.employee_types" :hire-date-range="options.hire_date_range" :loading="loading" :disabled="saving" :highlight-invalid="submitted">
-        <template #group-heading-extra="{ index }"><span>同时满足以下条件：{{ groupCounts[index] ?? '--' }} 人</span></template>
+  <UiFullScreenModal v-if="modelValue" class="rule-workspace" :title="rule ? '编辑授权' : '添加授权'" :show-footer="false" role="dialog" aria-modal="true" :aria-label="rule ? '编辑授权' : '添加授权'" @back="close(false)">
+    <template #actions><UiButton variant="primary" :disabled="loading || saving || loadFailed" @click="save">{{ saving ? '保存中' : '保存' }}</UiButton></template>
+    <div class="rule-workspace__content">
+      <UiSurface class="rule-workspace__surface" radius="all" shadow min-width="0">
+    <PerformanceFormItem class="rule-workspace__scope" label="用户范围" required>
+      <p class="rule-count" role="status">符合条件的员工，共计 {{ resolving ? '计算中' : count ?? (previewError ? '--' : 0) }} 人</p>
+      <PerformanceAudienceRuleEditor v-model="groups" scope-mode authorization-layout add-group-label="添加条件组" :show-scope-heading="false" default-field="department" :allowed-fields="allowedFields" :organization-tree="options.organization_tree" :person-options="options.people" :snapshot-options="options" :employee-type-options="options.employee_types" :hire-date-range="options.hire_date_range" :loading="loading" :disabled="saving" :highlight-invalid="submitted">
+        <template #group-heading-extra="{ index }"><span>同时满足以下条件：{{ groupCounts[index] ?? (previewError || resolving ? '--' : 0) }} 人</span></template>
       </PerformanceAudienceRuleEditor>
     </PerformanceFormItem>
-    <PerformanceFormItem label="授权角色" required :invalid="submitted && !roleId">
+    <PerformanceFormItem class="rule-workspace__role" label="授权角色" required :invalid="submitted && !roleId">
       <PerformanceSearchSelect v-model="roleId" :options="roles" placeholder="请选择授权角色" aria-label="授权角色" :disabled="loading || saving" />
     </PerformanceFormItem>
     <p v-if="error" role="alert" class="rule-error">{{ error }} <UiButton v-if="loadFailed" variant="text" @click="loadOptions">重试</UiButton></p>
     <p v-if="previewError" role="alert" class="rule-error">{{ previewError }}</p>
-    <template #footer><div class="rule-actions">
-      <UiButton variant="secondary" :disabled="saving" @click="close(false)">取消</UiButton>
-      <UiButton variant="primary" :disabled="loading || saving || loadFailed" @click="save">{{ saving ? '保存中' : '保存' }}</UiButton>
-    </div></template>
-  </PerformanceDialogShell>
+      </UiSurface>
+    </div>
+  </UiFullScreenModal>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { performanceAuthRuleApi, type PerformanceAudienceField, type PerformanceAudienceGroup, type PerformanceAuthRule, type PerformanceAuthRuleOptions } from '@/api/performance'
-import PerformanceDialogShell from './PerformanceDialogShell.vue'
+import UiFullScreenModal from '../ui/UiFullScreenModal.vue'
+import UiSurface from '../ui/UiSurface.vue'
 import PerformanceFormItem from './PerformanceFormItem.vue'
 import PerformanceAudienceRuleEditor from './PerformanceAudienceRuleEditor.vue'
 import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
@@ -128,7 +130,7 @@ watch(() => [props.modelValue, props.rule] as const, () => {
   groupCounts.value = []
   resolving.value = false
   submitted.value = false
-  groups.value = props.rule ? JSON.parse(JSON.stringify(props.rule.or_scope)) : [{ conditions: [{ field: 'directLeader', operator: 'include', values: [] }] }]
+  groups.value = props.rule ? JSON.parse(JSON.stringify(props.rule.or_scope)) : [{ conditions: [{ field: 'department', operator: 'include', values: [] }] }]
   roleId.value = props.rule ? String(props.rule.role_id) : null
   if (props.modelValue) void loadOptions()
 }, { immediate: true })
@@ -136,7 +138,13 @@ onBeforeUnmount(() => { ++loadVersion; ++previewVersion; clearTimeout(previewTim
 </script>
 
 <style scoped>
-.rule-count { margin: 0 0 var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
+.rule-workspace { width: 100vw; }
+.rule-workspace__content { width: 100%; min-width: 0; padding: var(--performance-form-surface-page-gap); }
+.rule-workspace__surface { width: min(100%, var(--performance-form-surface-width)); margin-inline: auto; }
+.rule-workspace__scope :deep(.performance-form-item__label) { margin-bottom: 0; }
+.rule-workspace__surface :deep(.performance-form-item__label) { font-weight: var(--font-weight-medium); }
+.rule-workspace__scope { margin-bottom: var(--spacing-5); }
+.rule-workspace__role { margin-bottom: 0; }
+.rule-count { margin: 0 0 var(--spacing-2); color: var(--color-text-primary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .rule-error { color: var(--performance-field-error-color); }
-.rule-actions { display: flex; justify-content: flex-end; gap: var(--performance-dialog-footer-gap); }
 </style>

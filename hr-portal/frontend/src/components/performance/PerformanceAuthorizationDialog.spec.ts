@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PerformanceAuthorizationDialog from './PerformanceAuthorizationDialog.vue'
 import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
 import PerformanceAudienceRuleEditor from './PerformanceAudienceRuleEditor.vue'
+import UiFullScreenModal from '../ui/UiFullScreenModal.vue'
 
 const userApi = vi.hoisted(() => ({ options: vi.fn(), save: vi.fn() }))
 const ruleApi = vi.hoisted(() => ({ options: vi.fn(), save: vi.fn(), resolveScope: vi.fn() }))
@@ -11,6 +12,7 @@ vi.mock('@/api/performance', () => ({ performanceUserAuthorizationApi: userApi, 
 vi.mock('@/api/identitySwitch', () => ({ identitySwitchApi: identityApi }))
 
 const stubs = {
+  UiFullScreenModal: { props: ['title', 'showFooter'], emits: ['back'], template: '<div role="dialog"><h2>{{ title }}</h2><button @click="$emit(\'back\')">返回</button><slot name="actions" /><slot /></div>' },
   PerformanceDialogShell: { props: ['modelValue', 'title', 'width'], emits: ['update:modelValue'], template: '<div v-if="modelValue" role="dialog"><h2>{{ title }}</h2><slot /><slot name="footer" /></div>' },
   PerformanceFormItem: { props: ['label', 'required'], template: '<div class="form-item"><label>{{ label }}</label><slot /></div>' },
   PerformanceSearchSelect: { props: ['modelValue', 'options', 'placeholder', 'disabled', 'multiple'], emits: ['update:modelValue'], template: '<div class="select" :aria-disabled="disabled">{{ placeholder }}</div>' },
@@ -94,7 +96,11 @@ describe('PerformanceAuthorizationDialog', () => {
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'rules' }, global: { stubs } })
     await flushPromises()
     expect(ruleApi.options).toHaveBeenCalled()
-    expect(wrapper.get('[role="dialog"] h2').text()).toBe('添加规则')
+    expect(wrapper.get('[role="dialog"] h2').text()).toBe('添加授权')
+    const fullscreen = wrapper.getComponent(UiFullScreenModal)
+    expect(fullscreen.props('showFooter')).toBe(false)
+    expect(wrapper.find('.rule-workspace__surface').exists()).toBe(true)
+    expect(wrapper.findAllComponents(PerformanceAudienceRuleEditor)[0].attributes('add-group-label')).toBe('添加条件组')
     // 授权角色单选 + 范围条件编辑器
     const editor = wrapper.findComponent(PerformanceAudienceRuleEditor)
     expect(editor.props('allowedFields')).toContain('directLeader')
@@ -115,7 +121,7 @@ describe('PerformanceAuthorizationDialog', () => {
     const rule = { id: 5, role_id: 11, role_name: '测试管理角色', or_scope: [{ conditions: [{ field: 'employee' as const, operator: 'include' as const, values: ['E8'] }] }], updated_at: '2026-11-04T00:00:00Z' }
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'rules', rule }, global: { stubs } })
     await flushPromises()
-    expect(wrapper.get('[role="dialog"] h2').text()).toBe('编辑规则')
+    expect(wrapper.get('[role="dialog"] h2').text()).toBe('编辑授权')
     const editor = wrapper.findComponent(PerformanceAudienceRuleEditor)
     expect(editor.props('modelValue')).toEqual([{ conditions: [{ field: 'employee', operator: 'include', values: ['E8'] }] }])
     wrapper.findAllComponents(PerformanceSearchSelect)[0].vm.$emit('update:modelValue', '11')

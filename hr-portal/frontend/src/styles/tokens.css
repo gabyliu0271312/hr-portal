@@ -244,6 +244,7 @@
   --performance-evaluation-rule-surface: #f8f9fa;
   --performance-form-surface-width: 800px;
   --performance-form-surface-page-gap: var(--spacing-5);
+  --performance-auth-rule-add-height: 26px;
   --performance-control-height: 32px;
   --performance-admin-sidebar-width: 240px;
   --performance-admin-content-inset: var(--spacing-5);

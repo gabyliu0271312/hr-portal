@@ -1,5 +1,5 @@
 <template>
-  <div class="performance-audience-rule-editor" :class="{ 'is-disabled': disabled, 'is-scope': scopeMode, 'has-group-delete-gutter': scopeMode || groupDeleteOutside, 'is-embedded': embedded }">
+  <div class="performance-audience-rule-editor" :class="{ 'is-disabled': disabled, 'is-scope': scopeMode, 'has-group-delete-gutter': scopeMode || groupDeleteOutside, 'is-embedded': embedded, 'is-authorization': authorizationLayout }">
     <div v-if="scopeMode && showScopeHeading" class="performance-audience-rule-editor__scope-heading">
       <span>人员范围</span>
       <span>满足以下任一条件</span>
@@ -12,11 +12,11 @@
             <template v-for="(group, groupIndex) in modelValue" :key="groupIndex">
               <div class="performance-audience-rule-editor__group">
                 <PerformanceIconButton
-                  v-if="modelValue.length > minGroups"
+                  v-if="authorizationLayout || modelValue.length > minGroups"
                   class="performance-audience-rule-editor__group-delete"
                   icon="DeleteTrashOutlined"
                   :label="`删除范围 ${groupIndex + 1}`"
-                  :disabled="disabled"
+                  :disabled="disabled || modelValue.length <= minGroups"
                   @click="removeGroup(groupIndex)"
                 />
                 <div class="performance-audience-rule-editor__group-heading">
@@ -31,7 +31,7 @@
                       <PerformanceSearchSelect :model-value="group.conditions[conditionIndex].field || null" :options="fieldOptions" selection-style="plain" :disabled-surface="disabled ? 'muted' : 'white'" aria-label="范围字段" placeholder="请选择范围" :disabled="disabled" @update:model-value="updateField(groupIndex, conditionIndex, String($event || ''))" />
                       <PerformanceSearchSelect :model-value="group.conditions[conditionIndex].operator" :options="isDateConditionField(group.conditions[conditionIndex].field) ? HIRE_DATE_OPERATOR_OPTIONS : operatorOptions" selection-style="plain" :disabled-surface="disabled ? 'muted' : 'white'" aria-label="范围操作" :disabled="disabled || operatorDisabled || !group.conditions[conditionIndex].field" @update:model-value="updateOperator(groupIndex, conditionIndex, String($event || 'include'))" />
                       <div class="performance-audience-rule-editor__value">
-                        <PerformanceOrganizationSelect v-if="group.conditions[conditionIndex].field === 'department'" :model-value="group.conditions[conditionIndex].values" :nodes="organizationTree" aria-label="部门范围" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, $event)" />
+                        <PerformanceOrganizationSelect v-if="group.conditions[conditionIndex].field === 'department'" :model-value="group.conditions[conditionIndex].values" :nodes="organizationTree" :placeholder="authorizationLayout ? '' : undefined" aria-label="部门范围" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, $event)" />
                         <component :is="customField(group.conditions[conditionIndex].field)?.component" v-else-if="customField(group.conditions[conditionIndex].field)" :model-value="group.conditions[conditionIndex].values" :options="customField(group.conditions[conditionIndex].field)?.options" :multiple="true" :aria-label="`${fieldLabel(group.conditions[conditionIndex].field)}范围`" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, normalizeValues($event))" />
                         <PerformancePersonSelect v-else-if="['employee', 'directLeader', 'superior'].includes(group.conditions[conditionIndex].field)" :model-value="group.conditions[conditionIndex].values" :options="personOptions" multiple :aria-label="`${fieldLabel(group.conditions[conditionIndex].field)}范围`" placeholder="搜索成员" :disabled="disabled" option-style="checkmark" @open="openOptions" @search="searchPeople" @update:model-value="updateValues(groupIndex, conditionIndex, normalizeValues($event))" />
                         <PerformanceSearchSelect v-else-if="group.conditions[conditionIndex].field === 'employee_type'" :model-value="group.conditions[conditionIndex].values" :options="conditionValueOptions('employee_type', { employeeTypes: employeeTypeOptions })" multiple aria-label="人员类型范围" placeholder="请选择人员类型" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, normalizeValues($event))" />
@@ -56,8 +56,8 @@
       <div class="performance-audience-rule-editor__scope-tools">
         <PerformanceTextButton
           class="performance-audience-rule-editor__scope-add"
-          label="添加人员范围"
-          aria-label="添加人员范围"
+          :label="addGroupLabel"
+          :aria-label="addGroupLabel"
           :disabled="disabled"
           @click="addGroup"
         >
@@ -110,6 +110,8 @@ const props = withDefaults(defineProps<{
   snapshotOptions?: PerformanceEvaluatorOptions
   /** 范围模式（REA 形态）：组卡灰底紧凑、组间「或」分隔、底部「添加人员范围」按钮 */
   scopeMode?: boolean
+  authorizationLayout?: boolean
+  addGroupLabel?: string
   groupDeleteOutside?: boolean
   embedded?: boolean
   showScopeHeading?: boolean
@@ -130,6 +132,8 @@ const props = withDefaults(defineProps<{
   personOptions: () => [],
   employeeTypeOptions: () => [],
   scopeMode: false,
+  authorizationLayout: false,
+  addGroupLabel: '添加人员范围',
   groupDeleteOutside: false,
   embedded: false,
   showScopeHeading: true,
@@ -299,5 +303,14 @@ function removeCondition(groupIndex: number, conditionIndex: number) {
 .performance-audience-rule-editor__or { margin: var(--spacing-2) 0; padding: 0; border: 0; color: var(--color-text-secondary); line-height: 22px; }
 .performance-audience-rule-editor__state { padding: var(--spacing-4); color: var(--color-text-secondary); text-align: center; }
 .performance-audience-rule-editor__error { margin: var(--spacing-2) 0 0; color: var(--performance-field-error-color); font-size: var(--performance-field-error-font-size); line-height: var(--performance-field-error-line-height); }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__group-heading { margin-bottom: var(--performance-scope-group-title-gap); padding-right: 0; }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__group { padding-top: var(--spacing-5); padding-bottom: var(--spacing-5); }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__group-heading-actions { color: var(--color-text-secondary); }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__condition.has-delete { grid-template-columns: var(--performance-scope-field-width) var(--performance-scope-operator-width) minmax(0, 1fr) var(--performance-scope-delete-size); }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__scope-tools { display: flex; }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__scope-add { margin-top: var(--spacing-2); }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__scope-add,
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__add-condition { height: var(--performance-auth-rule-add-height); line-height: var(--performance-input-line-height); }
+.performance-audience-rule-editor.is-authorization .performance-audience-rule-editor__add-condition { margin-top: var(--spacing-2); }
 @media (max-width: 720px) { .performance-audience-rule-editor__condition { grid-template-columns: 1fr 1fr 24px; }.performance-audience-rule-editor__condition > :deep(.performance-search-select) { min-width: 0; }.performance-audience-rule-editor__condition > :deep(.performance-select-shell) { grid-column: 1 / -1; }.performance-audience-rule-editor__condition > :deep(.performance-icon-button) { grid-column: 3; grid-row: 1; } }
 </style>

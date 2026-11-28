@@ -164,7 +164,7 @@
 
 ## 5. 本地差异与实现方案
 
-1. **弹窗 vs 独立路由**：飞书创建/编辑是独立路由页；本地按用户明确需求保留弹窗，规则弹窗拆入 `PerformanceAuthRuleDialog.vue`，复用 `PerformanceDialogShell` 的现有 `--performance-dialog-md-width`（840px）而非另写800px。原用户授权保持wide-width token；这不是飞书独立路由页的像素级复刻。
+1. **全屏外壳（2026-11-29纠正）**：URL变化不能推导为普通独立页面；实测目标是全屏工作区，顶部head加中间白色规则容器。按用户最新明确要求，本地使用`UiFullScreenModal`内置`UiPageHeader`，保存放head右侧、返回在左侧，不显示底栏。中间`UiSurface`复用800px form-surface token。3440×1313浏览器量测head56高、白色容器(1320,76,800,344)、范围组(1340,148,760,136)、条件行(1360,198,702,32)、角色块y338均与REA记录一致；不能再以“用户要求弹窗”为由改用居中840px DialogShell。
 2. **后端新表**：`performance_auth_rules`（`id, or_scope JSONB, role_id BIGINT FK performance_roles, is_active, created/updated_at, 审计`）；迁移一个版本。
 3. **后端新接口**（`role_configuration_router.py` 或新 router `auth_rules_router.py`）：
    - `GET/POST /performance/permission-settings/auth-rules`（列表按 `role_name` 搜索 + 分页）
