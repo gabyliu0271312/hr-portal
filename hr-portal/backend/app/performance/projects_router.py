@@ -3952,6 +3952,7 @@ class CycleMemberSearchItem(BaseModel):
     label: str
     sub_label: str | None = None
     department: str | None = None
+    display_name: str | None = None
 
 
 @router.post("/project-management/cycles/{cycle_id}/members/search-people", response_model=list[CycleMemberSearchItem])
@@ -3988,6 +3989,7 @@ async def search_cycle_member_people(
             label=f"{person.employee_no}{person.display_name}",
             sub_label=department,
             department=department,
+            display_name=person.display_name,
         ))
     return result[:50]
 

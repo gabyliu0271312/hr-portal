@@ -1610,7 +1610,7 @@ export const projectManagementApi = {
     const { data } = await api.get(`/performance/project-management/cycles/${cycleId}/members/filter-options`, { params: { key, keyword } })
     return data
   },
-  async searchCyclePeople(cycleId: number, keyword: string): Promise<Array<{ value: string; label: string; sub_label?: string; department?: string | null }>> {
+  async searchCyclePeople(cycleId: number, keyword: string): Promise<Array<{ value: string; label: string; sub_label?: string; department?: string | null; display_name?: string | null }>> {
     const { data } = await api.post(`/performance/project-management/cycles/${cycleId}/members/search-people`, { keyword })
     return data
   },

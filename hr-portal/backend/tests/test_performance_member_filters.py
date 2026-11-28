@@ -742,7 +742,7 @@ async def test_search_cycle_member_people_filters_and_maps(preset_api, monkeypat
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
         result = await client.post(url, json={"keyword": "sam"})
         assert result.status_code == 200, result.text
-        assert result.json() == [{"value": "sam.yu", "label": "sam.yu喻舵", "sub_label": "美术组", "department": "美术组"}]
+        assert result.json() == [{"value": "sam.yu", "label": "sam.yu喻舵", "sub_label": "美术组", "department": "美术组", "display_name": "喻舵"}]
         all_result = await client.post(url, json={"keyword": ""})
         assert all_result.status_code == 200
         assert [item["label"] for item in all_result.json()] == ["sam.yu喻舵", "zhang.san张三"]
