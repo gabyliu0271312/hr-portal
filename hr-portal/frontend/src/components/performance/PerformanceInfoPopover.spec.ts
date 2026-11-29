@@ -243,4 +243,24 @@ describe('PerformanceInfoPopover', () => {
     wrapper.unmount()
     vi.useRealTimers()
   })
+
+  it('renders captured horizontal image padding with the popover width token and keeps vertical padding', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(PerformanceInfoPopover, {
+      attachTo: document.body,
+      props: { image: 'test-img.svg', imagePaddingX: 14 },
+      global: { stubs: { Teleport: false } },
+    })
+    await wrapper.get('.performance-info-popover__anchor').trigger('mouseenter')
+    vi.advanceTimersByTime(124)
+    await wrapper.vm.$nextTick()
+    const popover = document.body.querySelector<HTMLElement>('.performance-info-popover')!
+    const img = popover.querySelector('img')!
+    expect(img.style.width).toBe('var(--performance-popover-width)')
+    expect(img.style.padding).toBe('0px 14px')
+    expect(img.style.boxSizing).toBe('border-box')
+    expect(popover.style.getPropertyValue('--performance-popover-padding-y')).toBe('var(--spacing-5)')
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
 })

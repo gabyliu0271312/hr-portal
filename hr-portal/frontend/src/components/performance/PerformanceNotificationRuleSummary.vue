@@ -2,7 +2,7 @@
   <section class="notification-rule-summary">
     <div ref="nameRoot" class="notification-rule-summary__name" @click="onLabelClick">
       <PerformanceCheckbox :model-value="enabled" :label="label" :disabled="disabled" @update:model-value="onToggle" />
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0 2C5.925 23 1 18.075 1 12S5.925 1 12 1s11 4.925 11 11-4.925 11-11 11Zm-1-7.5v-4a1 1 0 1 1 0-2h1.004c.55 0 .998.445.998.996.003 1.668-.002 3.336-.002 5.004h.5a1 1 0 1 1 0 2h-3a1 1 0 1 1 0-2h.5Zm1-7a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z" fill="currentColor" /></svg>
+      <PerformanceInfoPopover v-if="info || image" class="notification-rule-summary__info" :content="info || ''" :image="image" :image-padding-x="14" @click.prevent.stop />
     </div>
     <div v-if="enabled" class="notification-rule-summary__details">
       <div><span>通知频率</span><strong>{{ frequency }}</strong></div>
@@ -19,9 +19,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import PerformanceCheckbox from './PerformanceCheckbox.vue'
+import PerformanceInfoPopover from './PerformanceInfoPopover.vue'
 import PerformancePermissionButton from './PerformancePermissionButton.vue'
 
-const props = defineProps<{ label: string; enabled: boolean; disabled?: boolean; editable?: boolean; editingDisabled?: boolean; frequency: string; time: string; holidayPolicy: string }>()
+const props = defineProps<{ label: string; enabled: boolean; disabled?: boolean; editable?: boolean; editingDisabled?: boolean; frequency: string; time: string; holidayPolicy: string; info?: string; image?: string }>()
 
 const emit = defineEmits<{ (event: 'update:enabled', value: boolean): void; (event: 'edit'): void }>()
 const nameRoot = ref<HTMLElement | null>(null)
@@ -40,14 +41,14 @@ function onLabelClick(event: MouseEvent) {
 </script>
 
 <style scoped>
-.notification-rule-summary{margin-top:8px;color:#1f2329;font-size:14px;line-height:22px}
-.notification-rule-summary__name{display:flex;align-items:center;gap:4px}
-.notification-rule-summary__name :deep(.performance-checkbox){width:auto;color:#1f2329}
-.notification-rule-summary__name svg{flex:none;color:#646a73}
+.notification-rule-summary{margin-top:8px;color:var(--color-text-primary);font-size:14px;line-height:22px}
+.notification-rule-summary__name{display:flex;align-items:center;gap:0}
+.notification-rule-summary__name :deep(.performance-checkbox){width:auto;color:var(--color-text-primary)}
+.notification-rule-summary__info{flex:none;margin-left:var(--performance-info-icon-gap)}
 .notification-rule-summary__name :deep(.performance-checkbox__label){cursor:pointer}
-.notification-rule-summary__details{position:relative;display:grid;grid-template-columns:200px minmax(0,1fr) minmax(0,1fr);gap:20px;box-sizing:border-box;margin-top:10px;padding:12px 76px 12px 16px;border-radius:8px;background:#f5f6f7}
+.notification-rule-summary__details{position:relative;display:grid;grid-template-columns:200px minmax(0,1fr) minmax(0,1fr);gap:20px;box-sizing:border-box;margin-top:10px;padding:12px 76px 12px 16px;border-radius:8px;background:var(--perf-n-100)}
 .notification-rule-summary__details>div{display:flex;min-width:0;flex-direction:column}
-.notification-rule-summary__details span{margin-bottom:4px;color:#646a73}
+.notification-rule-summary__details span{margin-bottom:4px;color:var(--performance-text-secondary)}
 .notification-rule-summary__details strong{font-weight:400;overflow-wrap:anywhere}
 .notification-rule-summary__details :deep(.notification-rule-summary__edit){position:absolute;top:8px;right:12px;display:inline-flex;align-items:center;gap:4px;min-width:0;height:var(--performance-button-height);padding:4px var(--spacing-1);border-radius:var(--performance-button-radius);font-size:var(--performance-button-font-size);line-height:var(--performance-button-line-height)}.notification-rule-summary__details :deep(.notification-rule-summary__edit svg){width:14px;height:14px}.notification-rule-summary__details :deep(.notification-rule-summary__edit.is-disabled),.notification-rule-summary__details :deep(.notification-rule-summary__edit:disabled){cursor:not-allowed;opacity:.7}
 @media (max-width:900px){.notification-rule-summary__details{grid-template-columns:repeat(2,minmax(0,1fr))}}

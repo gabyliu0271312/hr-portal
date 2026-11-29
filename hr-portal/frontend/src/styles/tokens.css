@@ -287,7 +287,7 @@
   --performance-icon-button-size: 24px;
   --performance-icon-size: 16px;
   --performance-info-icon-size: 16px;
-  --performance-info-icon-gap: var(--spacing-1);
+  --performance-info-icon-gap: var(--spacing-2);
   --performance-info-icon-color: #646a73;
   --performance-line-tabs-ink: var(--color-primary);
   --performance-line-tabs-text: #1f2329;

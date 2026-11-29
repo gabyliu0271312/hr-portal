@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useUserStore } from '@/stores/user'
 import PerformanceNotificationSettingsCard from './PerformanceNotificationSettingsCard.vue'
@@ -153,5 +153,40 @@ describe('PerformanceNotificationSettingsCard', () => {
     await wrapper.findAll('.notification-rule-summary__name .performance-checkbox__label')[0].trigger('click')
     expect(wrapper.emitted('request-save')).toBeUndefined()
     expect(wrapper.emitted('request-disable')).toBeUndefined()
+  })
+
+  it('opens the captured image tooltip with horizontal padding from each rule info icon', async () => {
+    vi.useFakeTimers()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const wrapper = mount(PerformanceNotificationSettingsCard, { attachTo: host, props: { settings: defaults } })
+    await wrapper.vm.$nextTick()
+    const summaries = wrapper.findAll('.notification-rule-summary')
+    expect(summaries).toHaveLength(3)
+    const srcs: string[] = []
+    for (const row of summaries) {
+      const anchor = row.get('.performance-info-popover__anchor')
+      await anchor.trigger('mouseenter')
+      vi.advanceTimersByTime(124)
+      await wrapper.vm.$nextTick()
+      const popover = document.body.querySelector('.performance-info-popover')
+      const img = popover?.querySelector('img')
+      expect(img).toBeTruthy()
+      srcs.push(img!.getAttribute('src') || '')
+      expect(img!.style.width).toBe('var(--performance-popover-width)')
+      expect(img!.style.padding).toBe('0px 14px')
+      expect(img!.style.boxSizing).toBe('border-box')
+      await anchor.trigger('mouseleave')
+      vi.advanceTimersByTime(124)
+      await wrapper.vm.$nextTick()
+    }
+    expect(srcs).toEqual([
+      expect.stringContaining('undo-task-zh.svg'),
+      expect.stringContaining('daily-report-zh.svg'),
+      expect.stringContaining('event-start-zh.svg'),
+    ])
+    wrapper.unmount()
+    host.remove()
+    vi.useRealTimers()
   })
 })

@@ -35,6 +35,7 @@
         :holiday-policy="rule.key === 'todo_task_notification_enabled' ? todoSummary.holidayPolicy : rule.key === 'progress_daily_notification_enabled' ? progressSummary.holidayPolicy : '不屏蔽'"
         :editable="true"
         :editing-disabled="saving"
+        :image="rule.image"
         @edit="editRule(rule.key)"
         @update:enabled="updateRule(rule.key, $event)"
       />
@@ -50,6 +51,9 @@ import PerformanceNotificationRadioSection from './PerformanceNotificationRadioS
 import PerformanceNotificationRuleSummary from './PerformanceNotificationRuleSummary.vue'
 import notifyRealtimeImg from '@/assets/notify/real-time-zh.png'
 import notifyMergeImg from '@/assets/notify/merge-adjust-zh.png'
+import notifyTodoImg from '@/assets/notify/undo-task-zh.svg'
+import notifyDailyImg from '@/assets/notify/daily-report-zh.svg'
+import notifyEventImg from '@/assets/notify/event-start-zh.svg'
 import notifyFinalScoreImg from '@/assets/notify/notification-final-score-cn.svg'
 import notifyAnyChangeImg from '@/assets/notify/notification-any-change-cn.svg'
 
@@ -73,9 +77,9 @@ const resultOptions = [
   { value: 'any_content', label: '任意内容发生变更时通知', showInfo: true, image: notifyAnyChangeImg, imageFlush: true },
 ]
 const rules = [
-  { key: 'todo_task_notification_enabled', label: '待办任务通知', frequency: '以天为单位重复', time: '环节截止前每 1 天的 10:00:00(人员所在时区)' },
-  { key: 'progress_daily_notification_enabled', label: '绩效进度日报通知', frequency: '以天为单位重复', time: '环节截止前每 1 天的 18:00:00(人员所在时区)' },
-  { key: 'stage_start_notification_enabled', label: '环节启动通知', frequency: '环节开始时发送一次', time: '到达环节开始时间时' },
+  { key: 'todo_task_notification_enabled', label: '待办任务通知', frequency: '以天为单位重复', time: '环节截止前每 1 天的 10:00:00(人员所在时区)', image: notifyTodoImg },
+  { key: 'progress_daily_notification_enabled', label: '绩效进度日报通知', frequency: '以天为单位重复', time: '环节截止前每 1 天的 18:00:00(人员所在时区)', image: notifyDailyImg },
+  { key: 'stage_start_notification_enabled', label: '环节启动通知', frequency: '环节开始时发送一次', time: '到达环节开始时间时', image: notifyEventImg },
 ] as const
 
 function editRule(key: PerformanceNotificationRuleKey) {
