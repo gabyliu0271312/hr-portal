@@ -739,6 +739,66 @@ describe('PerformanceProjectFlowSettings', () => {
     expect(wrapper.find('[data-disabled-reason]').exists()).toBe(true)
   })
 
+  it('shows the organization warning notice while an existing manual opening selection is kept', () => {
+    const wrapper = mount(PerformanceProjectFlowSettings, {
+      props: {
+        projectId: 12,
+        nodes: [node('result_view', 1)],
+        manualResultOpeningEnabled: false,
+        manualOpeningSettingLoaded: true,
+        modelValue: { node_settings: { 'result_view-1': { result_view: { automatic_enabled: false, manual_enabled: true, automatic_rule: 'PREVIOUS_AND_START' } } }, node_times: {} },
+      },
+    })
+
+    const notice = wrapper.get('.result-view-notice')
+    expect(notice.attributes('role')).toBe('alert')
+    expect(notice.text()).toContain('本组织已不允许手动开通绩效结果')
+    expect(notice.text()).toContain('勾选「手动开通」不会生效')
+  })
+
+  it('hides the organization warning notice and disables manual opening after unchecking it', async () => {
+    const wrapper = mount(PerformanceProjectFlowSettings, {
+      props: {
+        projectId: 12,
+        nodes: [node('result_view', 1)],
+        manualResultOpeningEnabled: false,
+        manualOpeningSettingLoaded: true,
+        modelValue: { node_settings: { 'result_view-1': { result_view: { automatic_enabled: false, manual_enabled: true, automatic_rule: 'PREVIOUS_AND_START' } } }, node_times: {} },
+      },
+    })
+
+    expect(wrapper.find('.result-view-notice').exists()).toBe(true)
+    const manualInput = wrapper.findAll('.result-view-choices input[type="checkbox"]')[1]
+    expect((manualInput.element as HTMLInputElement).disabled).toBe(false)
+    await manualInput.setValue(false)
+    expect(wrapper.find('.result-view-notice').exists()).toBe(false)
+    expect((wrapper.findAll('.result-view-choices input[type="checkbox"]')[1].element as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it('keeps the organization warning notice hidden while manual opening is allowed globally', () => {
+    const wrapper = mount(PerformanceProjectFlowSettings, {
+      props: {
+        projectId: 12,
+        nodes: [node('result_view', 1)],
+        manualResultOpeningEnabled: true,
+        manualOpeningSettingLoaded: true,
+        modelValue: { node_settings: { 'result_view-1': { result_view: { automatic_enabled: false, manual_enabled: true, automatic_rule: 'PREVIOUS_AND_START' } } }, node_times: {} },
+      },
+    })
+
+    expect(wrapper.find('.result-view-notice').exists()).toBe(false)
+    expect((wrapper.findAll('.result-view-choices input[type="checkbox"]')[1].element as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('lays out the automatic opening options with the target 8px vertical gap', async () => {
+    const wrapper = mount(PerformanceProjectFlowSettings, { props: { nodes: [node('result_view', 1)] } })
+
+    await wrapper.findAll('.result-view-choices input[type="checkbox"]')[0].setValue(true)
+    const group = wrapper.get('[aria-label="自动开通条件"]')
+    expect(group.classes()).toContain('performance-radio-group--vertical')
+    expect(group.attributes('style')).toContain('gap: 8px')
+  })
+
   it('allows both opening modes and labels automatic choices with adjacent node names', async () => {
     const previous = node('evaluation', 1)
     previous.name = '直属经理评价'
@@ -751,7 +811,7 @@ describe('PerformanceProjectFlowSettings', () => {
     expect(choices).toHaveLength(2)
     await choices[0].setValue(true)
     expect(wrapper.findAll('.result-view-choices input[type="radio"]')).toHaveLength(2)
-    expect(wrapper.text()).toContain('完成直属经理评价，且到我的绩效结果开始时间时开通')
+    expect(wrapper.text()).toContain('完成直属经理评价，且到达我的绩效结果开始时间时开通')
     expect(wrapper.text()).toContain('完成直属经理评价，立即开通')
     await choices[1].setValue(true)
     await wrapper.findAll('.result-view-choices input[type="radio"]')[1].setValue(true)
