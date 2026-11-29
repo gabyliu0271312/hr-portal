@@ -31,6 +31,7 @@ const tooltipId = `performance-info-popover-${getCurrentInstance()!.uid}`
 const isAction = computed(() => props.variant === 'disabled-action')
 const isText = computed(() => props.variant === 'text')
 const imageList = computed(() => (Array.isArray(props.image) ? props.image : props.image ? [props.image] : []).filter(Boolean))
+const interactive = computed(() => isAction.value || isText.value || imageList.value.length > 0)
 const hasContent = computed(() => props.groups?.some(group => group.lines.length) || (Array.isArray(props.content) ? props.content.some(line => line.trim()) : Boolean(props.content.trim())) || imageList.value.length > 0)
 const popoverStyle = computed(() => {
   if (isText.value) return { fontFamily: 'var(--performance-popover-text-font-family)' }
@@ -45,7 +46,7 @@ let closeTimer: ReturnType<typeof setTimeout> | null = null
 
 function keepOpen() { if (closeTimer !== null) clearTimeout(closeTimer); closeTimer = null }
 function scheduleClose() {
-  if (!isAction.value && !isText.value) return close()
+  if (!interactive.value) return close()
   if (timer !== null) clearTimeout(timer)
   timer = null
   keepOpen()
