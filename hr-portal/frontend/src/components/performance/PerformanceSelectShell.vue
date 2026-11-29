@@ -144,6 +144,11 @@ function close(restoreFocus = true, fromSelection = false) {
   query.value = ''
   emit('close')
   popupStyle.value = { visibility: 'hidden' }
+  if (fromSelection && props.inputFill && props.openOnSearch) {
+    selectionFocus.value = false
+    void nextTick(() => searchInput.value?.blur())
+    return
+  }
   if (restoreFocus) {
     selectionFocus.value = fromSelection
     restoringFocus = true

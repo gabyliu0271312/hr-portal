@@ -107,6 +107,30 @@ describe('shared performance selectors', () => {
     wrapper.unmount()
   })
 
+  it('leaves editing after selecting a remote single person and re-enters on the next click', async () => {
+    const wrapper = mount(PerformanceSearchSelect, {
+      props: { modelValue: null, remoteSearch: true, searchPrefix: true, tagClosable: false, options: [{ value: '1', label: '姓名' }], 'onUpdate:modelValue': value => { void wrapper.setProps({ modelValue: value }) } },
+      global: { stubs }, attachTo: document.body,
+    })
+    await wrapper.get('.performance-select-shell__selector').trigger('click')
+    await flushPromises()
+    await wrapper.get('input').setValue('姓名')
+    await flushPromises()
+    await wrapper.get('[role="option"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['1'])
+    expect(document.activeElement).not.toBe(wrapper.get('input').element)
+    expect(wrapper.get('input').element.value).toBe('')
+    expect(wrapper.get('input').attributes('aria-expanded')).toBe('false')
+    expect(visibleLabels(wrapper)).toEqual(['姓名'])
+    await wrapper.get('.performance-select-shell__selector').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('input').element)
+    expect(wrapper.get('input').element.selectionStart).toBe(0)
+    expect(wrapper.get('input').attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
+
   it('shows person display names, searches employee numbers and preserves names when remote options change', async () => {
     const wrapper = mount(PerformancePersonSelect, { props: {
       modelValue: ['900162'], multiple: true,
