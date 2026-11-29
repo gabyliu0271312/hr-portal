@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0 }" @keydown="emit('keydown', $event)">
+  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0, 'performance-select-shell--selection-focus': selectionFocus }" @keydown="emit('keydown', $event)">
     <div class="performance-select-shell__selector" :class="[$attrs.class, { 'has-value': selectedItems.length, disabled, 'disabled-white': disabledSurface === 'white', 'is-plain': selectionStyle === 'plain', 'has-search-prefix': searchPrefix }]" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" @click="openMenu">
       <span v-if="searchPrefix" class="performance-select-shell__search-icon" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16.473 17.887A9.46 9.46 0 0 1 10.5 20a9.5 9.5 0 1 1 9.5-9.5 9.46 9.46 0 0 1-2.113 5.973l3.773 3.773a.996.996 0 0 1-.007 1.407.996.996 0 0 1-1.407.007l-3.773-3.773ZM18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0Z" fill="currentColor" /></svg>
@@ -13,7 +13,7 @@
             <PerformanceSelectTag v-for="item in overflowItems" :key="item.value" :label="item.label" :avatar-url="item.avatarUrl" :avatar-fallback="item.avatarFallback" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value, false)" />
           </div>
         </ElPopover>
-        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }" @focus="openOnFocus && !restoringFocus && openMenu()" @keydown.esc.stop="close()" />
+        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }" @focus="onInputFocus" @keydown.esc.stop="close()" />
       </div>
       <button v-if="selectedItems.length && selectionStyle !== 'plain'" class="performance-select-shell__clear" type="button" :disabled="disabled || lockedValues.length > 0" :aria-label="clearLabel" @click.stop="clearAll">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor" /><path d="m8 8 8 8M16 8l-8 8" stroke="white" stroke-width="2" /></svg>
@@ -83,6 +83,7 @@ const measureRoot = ref<HTMLElement | null>(null)
 const popup = ref<HTMLElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
 const open = ref(false)
+const selectionFocus = ref(false)
 let restoringFocus = false
 let popupObserver: ResizeObserver | undefined
 const visibleCount = ref(props.selectedItems.length)
@@ -137,17 +138,21 @@ function openMenu() {
   emit('open')
   void nextTick(() => { measureVisibleItems(); updatePosition(); focusSearch() })
 }
-function close(restoreFocus = true) {
+function close(restoreFocus = true, fromSelection = false) {
   if (!open.value) return
   open.value = false
   query.value = ''
   emit('close')
   popupStyle.value = { visibility: 'hidden' }
-  // 选择/Esc 关闭后一律回焦输入框（飞书：选择完人员后仍为 active，光标在最前+蒙版）
   if (restoreFocus) {
+    selectionFocus.value = fromSelection
     restoringFocus = true
     void nextTick(() => { searchInput.value?.focus(); restoringFocus = false })
   }
+}
+function onInputFocus() {
+  if (!restoringFocus) selectionFocus.value = false
+  if (props.openOnFocus && !restoringFocus) openMenu()
 }
 function focusSearch() { void nextTick(() => searchInput.value?.focus()) }
 defineExpose({ openMenu, close, focusSearch, isOpen: open })
@@ -227,8 +232,8 @@ onBeforeUnmount(() => {
    失焦 pointer-events:none（已选 tag 可被悬停/点击）；聚焦 pointer-events:auto（输入框拦截覆盖区） */
 .performance-select-shell--input-fill .performance-select-shell__input { position: absolute; inset: 0; width: 100% !important; pointer-events: none; }
 .performance-select-shell--input-fill .performance-select-shell__selector:focus-within .performance-select-shell__input { pointer-events: auto; }
-/* 蒙版：聚焦时已选 tag 半透明（飞书 selectItem opacity 0.5，失焦 1） */
-.performance-select-shell--input-fill .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag) { opacity: 0.5; }
+/* 蒙版：主动聚焦时已选 tag 半透明；选择后自动回焦保持正常（飞书选择完成态无蒙版） */
+.performance-select-shell--input-fill:not(.performance-select-shell--selection-focus) .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag) { opacity: 0.5; }
 /* 聚焦抑制 tag hover 变暗（输入框已覆盖拦截，冗余兜底） */
 .performance-select-shell--input-fill .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag:hover) { background: var(--performance-select-tag-background); }
 .performance-select-shell__input::-webkit-search-cancel-button { display: none; }

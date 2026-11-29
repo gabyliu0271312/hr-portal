@@ -103,6 +103,7 @@ describe('shared performance selectors', () => {
     await flushPromises()
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['1'])
     expect(document.activeElement).toBe(wrapper.get('input').element)
+    expect(wrapper.find('.performance-select-shell').classes()).toContain('performance-select-shell--selection-focus')
     wrapper.unmount()
   })
 

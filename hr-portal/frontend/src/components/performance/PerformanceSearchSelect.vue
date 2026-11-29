@@ -40,7 +40,7 @@
           :aria-selected="selectedValues.includes(option.value)"
           :disabled="option.disabled"
           @mouseenter="activeValue = option.disabled ? activeValue : option.value"
-          @click="select(option.value, close, focus)"
+          @click="select(option.value, () => close(true, true), focus)"
         >
           <img v-if="option.avatarUrl" class="performance-flat-option-list__avatar" :src="option.avatarUrl" alt="" aria-hidden="true" />
           <span v-else-if="option.avatarFallback" class="performance-flat-option-list__avatar performance-flat-option-list__avatar--fallback" aria-hidden="true">{{ option.avatarFallback }}</span>
@@ -211,7 +211,7 @@ function onKeydown(event: KeyboardEvent) {
     return
   }
   const option = options.find(item => item.value === activeValue.value)
-  if (option) select(option.value, () => shell.value?.close(), () => shell.value?.focusSearch())
+  if (option) select(option.value, () => shell.value?.close(true, true), () => shell.value?.focusSearch())
 }
 function onQueryChange(query: unknown) {
   if (typeof query !== 'string') return
