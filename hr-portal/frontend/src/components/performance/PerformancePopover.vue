@@ -20,6 +20,7 @@ const props = withDefaults(defineProps<{
   anchor: HTMLElement | DOMRect | null
   width?: number | string
   maxWidth?: number | string
+  maxHeight?: number | string
   gap?: number | string
   viewportMargin?: number
   name?: string
@@ -42,6 +43,11 @@ function token(name: string, fallback: number) {
   const value = parseFloat(getComputedStyle(popover.value!).getPropertyValue(name))
   return Number.isFinite(value) ? value : fallback
 }
+function capMaxHeight(available: number) {
+  if (props.maxHeight === undefined) return available
+  const cap = typeof props.maxHeight === 'number' ? props.maxHeight : token(props.maxHeight.replace(/^var\((.*)\)$/, '$1'), available)
+  return Number.isFinite(cap) ? Math.min(available, cap) : available
+}
 function updatePosition() {
   const panel = popover.value
   if (!props.visible || !props.anchor || !panel) return
@@ -63,7 +69,7 @@ function updatePosition() {
     placement.value = right ? 'right' : 'left'
     const sideMaxWidth = `min(${maxWidth}, ${right ? rightSpace : leftSpace}px)`
     panel.style.maxWidth = sideMaxWidth
-    content.style.maxHeight = `${Math.max(0, window.innerHeight - margin * 2)}px`
+    content.style.maxHeight = `${capMaxHeight(Math.max(0, window.innerHeight - margin * 2))}px`
     const size = panel.getBoundingClientRect()
     const center = rect.top + rect.height / 2
     const top = Math.max(margin, Math.min(center - size.height / 2, window.innerHeight - size.height - margin))
@@ -77,7 +83,7 @@ function updatePosition() {
   const naturalHeight = Math.max(content.scrollHeight, panel.getBoundingClientRect().height)
   const top = props.side !== 'bottom' && (above >= naturalHeight || above >= below)
   placement.value = top ? 'top' : 'bottom'
-  content.style.maxHeight = `${top ? above : below}px`
+  content.style.maxHeight = `${capMaxHeight(top ? above : below)}px`
   const size = panel.getBoundingClientRect()
   const center = rect.left + rect.width / 2
   const preferredLeft = props.align === 'end' ? rect.right - size.width : center - size.width / 2
@@ -103,7 +109,7 @@ function cleanup() {
   window.removeEventListener('keydown', onKeydown)
   document.removeEventListener('pointerdown', onPointerDown, true)
 }
-watch(() => [props.visible, props.anchor, props.width, props.maxWidth, props.gap, props.viewportMargin, props.align, props.side, props.closeOnOutside], () => {
+watch(() => [props.visible, props.anchor, props.width, props.maxWidth, props.maxHeight, props.gap, props.viewportMargin, props.align, props.side, props.closeOnOutside], () => {
   cleanup()
   if (!props.visible || !props.anchor) return
   position.value = { visibility: 'hidden' }

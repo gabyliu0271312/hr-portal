@@ -9,6 +9,7 @@ export interface PerformanceRadioOption {
   disabled?: boolean
   showInfo?: boolean
   info?: string | string[]
+  image?: string | string[]
 }
 
 withDefaults(defineProps<{
@@ -39,7 +40,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
         <input type="radio" :name="name" :value="option.value" :checked="modelValue === option.value" :disabled="disabled || option.disabled" @change="emit('update:modelValue', option.value)" />
         <span class="radio-wallpaper" aria-hidden="true"></span>
         <span class="radio-label"><slot name="label" :option="option">{{ option.label }}</slot></span>
-        <PerformanceInfoPopover v-if="option.showInfo || option.info" class="info-icon" :content="option.info || PERFORMANCE_INFO_PLACEHOLDER" @click.prevent.stop />
+        <PerformanceInfoPopover v-if="option.showInfo || option.info || option.image" class="info-icon" :content="option.image ? option.info || '' : option.info || PERFORMANCE_INFO_PLACEHOLDER" :image="option.image" @click.prevent.stop />
       </label>
       <span v-if="$slots['after-option']" class="performance-radio-after"><slot name="after-option" :option="option" /></span>
     </div>

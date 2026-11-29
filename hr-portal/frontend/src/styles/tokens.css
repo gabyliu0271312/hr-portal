@@ -550,6 +550,7 @@
   --performance-ellipsis-text-rendering: auto;
   --performance-popover-min-width: 30px;
   --performance-popover-width: 420px;
+  --performance-popover-max-height: 480px;
   --performance-comparison-detail-width: 372px;
   --performance-comparison-detail-padding-y: 20px;
   --performance-comparison-detail-padding-x: 24px;

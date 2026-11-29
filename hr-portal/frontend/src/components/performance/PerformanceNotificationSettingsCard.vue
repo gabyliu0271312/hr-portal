@@ -48,6 +48,8 @@ import { defaultProgressDailyNotificationRule, todoNotificationSummary } from '.
 import type { PerformanceNotificationSettings, PerformanceNotificationSettingsPayload, PerformanceNotificationRuleKey } from '@/api/performance'
 import PerformanceNotificationRadioSection from './PerformanceNotificationRadioSection.vue'
 import PerformanceNotificationRuleSummary from './PerformanceNotificationRuleSummary.vue'
+import notifyRealtimeImg from '@/assets/notify/real-time-zh.png'
+import notifyMergeImg from '@/assets/notify/merge-adjust-zh.png'
 
 const props = withDefaults(defineProps<{ settings: PerformanceNotificationSettings; saving?: boolean }>(), { saving: false })
 const emit = defineEmits<{
@@ -61,8 +63,8 @@ const todoSummary = computed(() => todoNotificationSummary(props.settings.todo_t
 const progressSummary = computed(() => todoNotificationSummary(props.settings.progress_daily_rule || defaultProgressDailyNotificationRule()))
 
 const calibrationOptions = [
-  { value: 'realtime', label: '实时发送', showInfo: true },
-  { value: 'after_calibration', label: '校准结束后合并发送', showInfo: true },
+  { value: 'realtime', label: '实时发送', showInfo: true, image: notifyRealtimeImg },
+  { value: 'after_calibration', label: '校准结束后合并发送', showInfo: true, image: notifyMergeImg, info: '最后一个校准阶段截止后，发送一条合并通知告知校准期间的结果变更。若校准期间被评估人的评估结果有多次修改，则仅展示最终结果的修改人。' },
 ]
 const resultOptions = [
   { value: 'final_score_grade', label: '仅在终评绩效结果（评分评级）发生变更时通知', showInfo: true },
@@ -122,12 +124,12 @@ function updateRule(key: typeof rules[number]['key'], value: boolean) {
 </script>
 
 <style scoped>
-.notification-settings-card{box-sizing:border-box;width:100%;min-width:0;margin-bottom:16px;padding:20px;border-radius:8px;background:#fff;box-shadow:rgba(31,35,41,.03) 0 4px 16px 4px,rgba(31,35,41,.02) 0 4px 8px,rgba(31,35,41,.02) 0 2px 4px -4px;color:#1f2329;font-family:var(--font-sans)}
+.notification-settings-card{box-sizing:border-box;width:100%;min-width:0;margin-bottom:16px;padding:20px;border-radius:8px;background:var(--color-bg-card);box-shadow:rgba(31,35,41,.03) 0 4px 16px 4px,rgba(31,35,41,.02) 0 4px 8px,rgba(31,35,41,.02) 0 2px 4px -4px;color:var(--color-text-primary);font-family:var(--font-sans)}
 .notification-settings-card h2{margin:0 0 12px;font-size:16px;font-weight:600;line-height:24px}
 .notification-settings-card h3{margin:0;font-size:14px;font-weight:600;line-height:22px}
-.notification-settings-card__notice{min-height:20px;margin:0 0 12px;color:#646a73;font-size:12px;line-height:20px}
+.notification-settings-card__notice{min-height:20px;margin:0 0 12px;color:var(--performance-text-secondary);font-size:12px;line-height:20px}
 .notification-settings-card__sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
-.notification-settings-card__divider{margin:16px 0;border-top:1px dashed #dee0e3}
+.notification-settings-card__divider{margin:16px 0;border-top:1px dashed var(--perf-n-300)}
 .notification-settings-card__other{min-width:0}
 @media (max-width:720px){.notification-settings-card{padding:16px}}
 </style>
