@@ -143,7 +143,8 @@ function close(restoreFocus = true) {
   query.value = ''
   emit('close')
   popupStyle.value = { visibility: 'hidden' }
-  if (restoreFocus && (root.value?.contains(document.activeElement) || popup.value?.contains(document.activeElement))) {
+  // 选择/Esc 关闭后一律回焦输入框（飞书：选择完人员后仍为 active，光标在最前+蒙版）
+  if (restoreFocus) {
     restoringFocus = true
     void nextTick(() => { searchInput.value?.focus(); restoringFocus = false })
   }

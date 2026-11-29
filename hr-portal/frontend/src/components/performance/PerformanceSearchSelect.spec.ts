@@ -92,6 +92,20 @@ describe('shared performance selectors', () => {
     search.unmount()
   })
 
+  it('keeps the input focused immediately after mouse-selecting a single value', async () => {
+    const wrapper = mount(PerformanceSearchSelect, {
+      props: { modelValue: null, options: [{ value: '1', label: '第一项' }], 'onUpdate:modelValue': value => { void wrapper.setProps({ modelValue: value }) } },
+      global: { stubs }, attachTo: document.body,
+    })
+    await wrapper.get('.performance-select-shell__selector').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('[role="option"]')[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['1'])
+    expect(document.activeElement).toBe(wrapper.get('input').element)
+    wrapper.unmount()
+  })
+
   it('shows person display names, searches employee numbers and preserves names when remote options change', async () => {
     const wrapper = mount(PerformancePersonSelect, { props: {
       modelValue: ['900162'], multiple: true,
