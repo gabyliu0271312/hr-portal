@@ -5,7 +5,7 @@
     <section class="settings-card">
       <header class="settings-card__header">
         <h2>更多入口</h2>
-        <p>设置工作台的快捷入口中「更多入口」内的跳转入口。当查看人可见范围内有更多入口时，将出现该分组。<a href="#" @click.prevent="showComingSoon('功能示例')">查看功能示例</a></p>
+        <p>设置工作台的快捷入口中「更多入口」内的跳转入口。当查看人可见范围内有更多入口时，将出现该分组。<FeatureExamplePopover :image="moreEntranceExampleImg" /></p>
       </header>
       <div class="section-heading">
         <strong>入口列表</strong>
@@ -75,7 +75,7 @@
       <div class="announcement-toggle">
         <div>
           <h2>公告功能</h2>
-          <p>开启后，公告入口将会出现在工作台，管理员可以在公告发布内容。<a href="#" @click.prevent="showComingSoon('功能示例')">查看功能示例</a></p>
+          <p>开启后，公告入口将会出现在工作台，管理员可以在公告发布内容。<FeatureExamplePopover :image="announcementExampleImg" :gap="0" /></p>
         </div>
         <UiSwitch :model-value="announcementEnabled" aria-label="公告功能" :disabled="announcementSaving" @update:model-value="toggleAnnouncements" />
       </div>
@@ -168,7 +168,10 @@ import PerformanceManagementTable from '@/components/performance/PerformanceMana
 import PerformancePermissionButton from '@/components/performance/PerformancePermissionButton.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
 import PerformanceTextButton from '@/components/performance/PerformanceTextButton.vue'
+import FeatureExamplePopover from '@/components/performance/FeatureExamplePopover.vue'
 import WorkbenchSettingEditor from '@/components/performance/WorkbenchSettingEditor.vue'
+import moreEntranceExampleImg from '@/assets/workplace/more-entrance-example.png'
+import announcementExampleImg from '@/assets/workplace/announcement-example.png'
 
 type Kind = 'entry' | 'announcement'
 type Item = PerformanceWorkbenchEntry | PerformanceWorkbenchAnnouncement
@@ -202,7 +205,6 @@ const deleteKind = ref<Kind>('entry')
 const deleteItem = ref<Item | null>(null)
 
 function statusLabel(status: string) { return status === 'active' ? '已启用' : '已停用' }
-function showComingSoon(name: string) { ElMessage.info(`${name}功能将在后续版本开放`) }
 
 async function loadEntries() {
   entryLoading.value = true
@@ -290,22 +292,21 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.workbench-settings-page { min-height: 0; color: #1f2329; }
+.workbench-settings-page { min-height: 0; color: var(--color-text-primary); }
 .workbench-settings-page > h1 { margin: 0 0 16px; font-size: 20px; font-weight: 600; line-height: 28px; }
-.settings-card { box-sizing: border-box; margin-bottom: 16px; padding: 16px 20px 20px; border-radius: 8px; background: #fff; }
-.settings-card__header h2, .announcement-toggle h2 { margin: 0; color: rgba(0,0,0,.85); font-size: 16px; font-weight: 600; line-height: 24px; }
-.settings-card__header p, .announcement-toggle p { margin: 0; color: #646a73; font-size: 14px; line-height: 21px; }
-.settings-card__header a, .announcement-toggle a { margin-left: 4px; color: #3370ff; text-decoration: none; }
+.settings-card { box-sizing: border-box; margin-bottom: 16px; padding: 16px 20px 20px; border-radius: 8px; background: var(--color-bg-card); }
+.settings-card__header h2, .announcement-toggle h2 { margin: 0; color: var(--performance-heading-color); font-size: 16px; font-weight: var(--font-weight-semibold); line-height: 24px; }
+.settings-card__header p, .announcement-toggle p { margin: 0; color: var(--perf-n-600); font-size: 14px; line-height: 21px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 12px; font-size: 14px; line-height: 21px; }
 .section-heading--announcement { margin-top: 24px; }
 .announcement-toggle { display: flex; align-items: center; justify-content: space-between; padding-bottom: 0; }
-.filter-row { display: flex; align-items: center; gap: 8px; margin: -4px 0 12px; color: #646a73; font-size: 14px; }
+.filter-row { display: flex; align-items: center; gap: 8px; margin: -4px 0 12px; color: var(--perf-n-600); font-size: 14px; }
 .filter-row .el-select { width: 120px; }
 .status-text { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.status-dot { width: 6px; height: 6px; border-radius: 50%; background: #bbbfc4; }
-.status-dot--active { background: #34c724; }
-.link-text { display: block; overflow: hidden; color: #3370ff; text-overflow: ellipsis; white-space: nowrap; }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--color-border); }
+.status-dot--active { background: var(--performance-status-active); }
+.link-text { display: block; overflow: hidden; color: var(--perf-b-500); text-overflow: ellipsis; white-space: nowrap; }
 .row-actions { display: flex; align-items: center; gap: 2px; white-space: nowrap; }
-.settings-error { display: flex; min-height: 96px; align-items: center; justify-content: center; gap: 12px; color: #646a73; }
+.settings-error { display: flex; min-height: 96px; align-items: center; justify-content: center; gap: 12px; color: var(--perf-n-600); }
 @media (max-width: 900px) { .settings-card { padding-inline: 12px; }.settings-card :deep(.list-toolbar) { flex-wrap: wrap; }.settings-card :deep(.toolbar-spacer) { display: none; } }
 </style>

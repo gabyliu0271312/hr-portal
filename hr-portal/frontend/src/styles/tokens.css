@@ -60,6 +60,7 @@
   --performance-calibration-scope-avatar-size: 20px;
   --font-weight-normal: 400;
   --font-weight-medium: 500;
+  --font-weight-semibold: 600;
   --ui-control-border-width: 1px;
   --ui-control-disabled-opacity: .6;
   --ui-toolbar-control-height: var(--control-height);
@@ -575,6 +576,12 @@
   --performance-popover-arrow-height: 8px;
   --performance-popover-arrow-inset: 16px;
   --performance-popover-shadow: 0 8px 24px 8px rgba(31, 35, 41, 0.04), 0 6px 12px 0 rgba(31, 35, 41, 0.04), 0 4px 8px -8px rgba(31, 35, 41, 0.06);
+  /* 工作台设置「查看功能示例」hover 弹窗（REA 实测飞书：白卡 500px、示例图 468×286） */
+  --performance-example-popover-width: 500px;
+  --performance-example-image-width: 468px;
+  --performance-example-image-height: 286px;
+  --performance-heading-color: rgba(0, 0, 0, 0.85);
+  --performance-status-active: #34c724;
   --performance-rule-table-columns: minmax(0, 26fr) minmax(0, 41fr) minmax(0, 21fr) minmax(0, 12fr);
   --performance-rule-summary-max-width: 420px;
   --performance-rule-summary-max-height: 320px;
