@@ -222,4 +222,25 @@ describe('PerformanceInfoPopover', () => {
     expect(popover.style.top).toBe('36px')
     expect(popover.classList).toContain('performance-info-popover--bottom')
   })
+
+  it.each([
+    { imageFlush: true, expectedPadY: '0', expectedPadX: '0' },
+    { imageFlush: false, expectedPadY: 'var(--spacing-5)', expectedPadX: '0' },
+  ])('renders the image edge-to-edge when imageFlush=$imageFlush and padded otherwise', async ({ imageFlush, expectedPadY, expectedPadX }) => {
+    vi.useFakeTimers()
+    const wrapper = mount(PerformanceInfoPopover, {
+      attachTo: document.body,
+      props: { image: 'test-img.svg', imageFlush },
+      global: { stubs: { Teleport: false } },
+    })
+    await wrapper.get('.performance-info-popover__anchor').trigger('mouseenter')
+    vi.advanceTimersByTime(124)
+    await wrapper.vm.$nextTick()
+    const popover = document.body.querySelector<HTMLElement>('.performance-info-popover')!
+    expect(popover.querySelector('img')?.getAttribute('src')).toBe('test-img.svg')
+    expect(popover.style.getPropertyValue('--performance-popover-padding-y')).toBe(expectedPadY)
+    expect(popover.style.getPropertyValue('--performance-popover-padding-x')).toBe(expectedPadX)
+    wrapper.unmount()
+    vi.useRealTimers()
+  })
 })

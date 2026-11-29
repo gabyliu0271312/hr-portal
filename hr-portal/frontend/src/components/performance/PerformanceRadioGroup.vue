@@ -10,6 +10,7 @@ export interface PerformanceRadioOption {
   showInfo?: boolean
   info?: string | string[]
   image?: string | string[]
+  imageFlush?: boolean
 }
 
 withDefaults(defineProps<{
@@ -40,7 +41,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
         <input type="radio" :name="name" :value="option.value" :checked="modelValue === option.value" :disabled="disabled || option.disabled" @change="emit('update:modelValue', option.value)" />
         <span class="radio-wallpaper" aria-hidden="true"></span>
         <span class="radio-label"><slot name="label" :option="option">{{ option.label }}</slot></span>
-        <PerformanceInfoPopover v-if="option.showInfo || option.info || option.image" class="info-icon" :content="option.image ? option.info || '' : option.info || PERFORMANCE_INFO_PLACEHOLDER" :image="option.image" @click.prevent.stop />
+        <PerformanceInfoPopover v-if="option.showInfo || option.info || option.image" class="info-icon" :content="option.image ? option.info || '' : option.info || PERFORMANCE_INFO_PLACEHOLDER" :image="option.image" :image-flush="option.imageFlush" @click.prevent.stop />
       </label>
       <span v-if="$slots['after-option']" class="performance-radio-after"><slot name="after-option" :option="option" /></span>
     </div>
@@ -61,6 +62,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 .performance-radio-option.disabled input { cursor: not-allowed; }
 .radio-label { white-space: nowrap; }
 .info-icon { display:inline-flex; flex: 0 0 var(--performance-info-icon-size); width: var(--performance-info-icon-size); height: var(--performance-info-icon-size); margin-left: var(--performance-info-icon-gap); color: var(--performance-info-icon-color); }
+.info-icon :deep(.performance-info-popover__anchor:hover){color:var(--color-primary) !important}
 .performance-radio-entry { display: inline-flex; align-items: center; min-width: 0; }
 .performance-radio-after { display: inline-flex; align-items: center; margin-left: var(--performance-info-icon-gap); }
 .performance-radio-after:empty { display: none; }

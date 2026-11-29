@@ -25,7 +25,7 @@
 import { computed, getCurrentInstance, onBeforeUnmount, ref } from 'vue'
 import PerformancePopover from './PerformancePopover.vue'
 
-const props = withDefaults(defineProps<{ content?: string | string[]; image?: string | string[]; groups?: Array<{ title: string; lines: string[] }>; delay?: number; width?: number | string; maxWidth?: number | string; variant?: 'info' | 'disabled-action' | 'text'; overflowOnly?: boolean; side?: 'auto' | 'bottom' | 'right'; gap?: number | string; viewportMargin?: number; iconColor?: string; ariaLabel?: string; preserveNewlines?: boolean }>(), { content: '', delay: 124, width: 420, variant: 'info', overflowOnly: false, side: 'auto', gap: 10, viewportMargin: 16, iconColor: 'var(--performance-info-icon-color)', ariaLabel: '查看说明', preserveNewlines: false })
+const props = withDefaults(defineProps<{ content?: string | string[]; image?: string | string[]; imageFlush?: boolean; groups?: Array<{ title: string; lines: string[] }>; delay?: number; width?: number | string; maxWidth?: number | string; variant?: 'info' | 'disabled-action' | 'text'; overflowOnly?: boolean; side?: 'auto' | 'bottom' | 'right'; gap?: number | string; viewportMargin?: number; iconColor?: string; ariaLabel?: string; preserveNewlines?: boolean }>(), { content: '', delay: 124, width: 420, variant: 'info', overflowOnly: false, side: 'auto', gap: 10, viewportMargin: 16, iconColor: 'var(--performance-info-icon-color)', ariaLabel: '查看说明', preserveNewlines: false, imageFlush: false })
 const emit = defineEmits<{ 'popover-enter': []; 'popover-leave': [] }>()
 const tooltipId = `performance-info-popover-${getCurrentInstance()!.uid}`
 const isAction = computed(() => props.variant === 'disabled-action')
@@ -36,7 +36,7 @@ const hasContent = computed(() => props.groups?.some(group => group.lines.length
 const popoverStyle = computed(() => {
   if (isText.value) return { fontFamily: 'var(--performance-popover-text-font-family)' }
   if (props.groups?.length) return { fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif' }
-  if (imageList.value.length) return { '--performance-popover-padding-y': 'var(--spacing-5)', '--performance-popover-padding-x': '0' }
+  if (imageList.value.length) return { '--performance-popover-padding-y': props.imageFlush ? '0' : 'var(--spacing-5)', '--performance-popover-padding-x': '0' }
   return undefined
 })
 const anchor = ref<HTMLElement | null>(null)

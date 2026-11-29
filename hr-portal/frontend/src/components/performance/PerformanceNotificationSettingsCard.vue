@@ -50,6 +50,8 @@ import PerformanceNotificationRadioSection from './PerformanceNotificationRadioS
 import PerformanceNotificationRuleSummary from './PerformanceNotificationRuleSummary.vue'
 import notifyRealtimeImg from '@/assets/notify/real-time-zh.png'
 import notifyMergeImg from '@/assets/notify/merge-adjust-zh.png'
+import notifyFinalScoreImg from '@/assets/notify/notification-final-score-cn.svg'
+import notifyAnyChangeImg from '@/assets/notify/notification-any-change-cn.svg'
 
 const props = withDefaults(defineProps<{ settings: PerformanceNotificationSettings; saving?: boolean }>(), { saving: false })
 const emit = defineEmits<{
@@ -67,8 +69,8 @@ const calibrationOptions = [
   { value: 'after_calibration', label: '校准结束后合并发送', showInfo: true, image: notifyMergeImg, info: '最后一个校准阶段截止后，发送一条合并通知告知校准期间的结果变更。若校准期间被评估人的评估结果有多次修改，则仅展示最终结果的修改人。' },
 ]
 const resultOptions = [
-  { value: 'final_score_grade', label: '仅在终评绩效结果（评分评级）发生变更时通知', showInfo: true },
-  { value: 'any_content', label: '任意内容发生变更时通知', showInfo: true },
+  { value: 'final_score_grade', label: '仅在终评绩效结果（评分评级）发生变更时通知', showInfo: true, image: notifyFinalScoreImg, imageFlush: true },
+  { value: 'any_content', label: '任意内容发生变更时通知', showInfo: true, image: notifyAnyChangeImg, imageFlush: true },
 ]
 const rules = [
   { key: 'todo_task_notification_enabled', label: '待办任务通知', frequency: '以天为单位重复', time: '环节截止前每 1 天的 10:00:00(人员所在时区)' },
