@@ -649,7 +649,33 @@ async def _handler_performance_reminder_batch(job, db, triggered_by):
     return await dispatch(job, db)
 
 
+async def _handler_performance_project_start(job, db, triggered_by):
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.performance.models import PerformanceProject
+    from app.performance.project_service import PerformanceProjectService
+
+    project = await db.get(PerformanceProject, job.business_id)
+    payload = job.payload or {}
+    switch = payload.get("identity_switch")
+    token = current_switch.set(SwitchCall(**switch) if switch else None)
+    try:
+        await PerformanceProjectService(db).start_project(project, actor_type=payload["actor_type"],
+            actor_id=payload["actor_id"], commit=False, background=True)
+        job.enabled = False
+        return project.evaluated_count, "绩效项目已启动"
+    finally:
+        current_switch.reset(token)
+
+
+async def _handler_performance_start_recovery(job, db, triggered_by):
+    from app.scheduler.engine import get_engine
+    count = await get_engine().recover_project_starts()
+    return count, f"pending project starts: {count}"
+
+
 JOB_HANDLERS: dict[str, HandlerFn] = {
+    "performance_project_start": _handler_performance_project_start,
+    "performance_start_recovery": _handler_performance_start_recovery,
     "performance_reminder_batch": _handler_performance_reminder_batch,
     "performance_employment_sync": _handler_performance_employment_sync,
     "performance_comparison": _handler_performance_comparison,

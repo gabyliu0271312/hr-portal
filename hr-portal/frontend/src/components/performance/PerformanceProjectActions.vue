@@ -22,6 +22,7 @@ const emit = defineEmits<{
 }>()
 
 function run(action: 'edit' | 'start' | 'copy' | 'remove') {
+  if (props.status === 'STARTING') return
   if (action === 'edit') emit('edit')
   else if (action === 'start') emit('start')
   else if (action === 'copy') emit('copy')
@@ -39,7 +40,7 @@ const moreOpen = ref(false)
 
 <template>
   <div v-if="props.canManage" class="project-actions">
-    <PerformancePermissionButton op="U" :allowed="props.canManage" :aria-label="`编辑${props.projectName}`" @click="run('edit')">
+    <PerformancePermissionButton op="U" :allowed="props.canManage" :disabled="props.status === 'STARTING'" :aria-label="`编辑${props.projectName}`" @click="run('edit')">
       编辑
     </PerformancePermissionButton>
     <PerformanceDisabledReason v-if="showStartButton" :disabled="Boolean(startDisabledReason)" :reason="startDisabledReason">
@@ -51,8 +52,8 @@ const moreOpen = ref(false)
       <PerformancePermissionButton op="V" :allowed="props.canManage" class="more-action" :class="{ 'is-active': moreOpen }" icon="MoreOutlined" icon-variant="menu" aria-label="更多项目操作" aria-haspopup="menu" :aria-expanded="moreOpen" />
       <template #dropdown>
         <el-dropdown-menu>
-          <el-dropdown-item v-if="props.canCopy" command="copy">复制</el-dropdown-item>
-          <el-dropdown-item command="remove">删除</el-dropdown-item>
+          <el-dropdown-item v-if="props.canCopy" :disabled="props.status === 'STARTING'" command="copy">复制</el-dropdown-item>
+          <el-dropdown-item :disabled="props.status === 'STARTING'" command="remove">删除</el-dropdown-item>
         </el-dropdown-menu>
       </template>
     </el-dropdown>

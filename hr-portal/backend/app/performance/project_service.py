@@ -40,6 +40,7 @@ from app.performance.models import (
     PerformanceTemplateWorkflow,
     PerformanceOtherSetting,
     PROJECT_STATUS_DRAFT,
+    PROJECT_STATUS_STARTING,
     PROJECT_STATUS_STARTED,
     AUTHORIZATION_SNAPSHOT_STATUS_LOCKED,
 )
@@ -302,7 +303,7 @@ class PerformanceProjectService:
         occupied = set((await self.db.execute(statement)).scalars().all())
         draft_statement = select(PerformanceProject).where(
             PerformanceProject.cycle_ref == cycle_ref,
-            PerformanceProject.status == PROJECT_STATUS_DRAFT,
+            PerformanceProject.status.in_([PROJECT_STATUS_DRAFT, PROJECT_STATUS_STARTING]),
         )
         if project_id is not None:
             draft_statement = draft_statement.where(PerformanceProject.id != project_id)
@@ -987,13 +988,49 @@ class PerformanceProjectService:
                     if end and start and end < start:
                         raise ProjectValidationError("处理复议截止时间不得早于结果查看开始时间")
 
-    async def _validate_configuration(self, settings, status, old_flow):
+    async def _validate_configuration(self, settings, status, old_flow, *, cycle_ref=None):
         template_id = settings.get("template_id")
         workflow = await self.db.get(PerformanceTemplateWorkflow, int(template_id)) if template_id else None
         nodes = list((workflow.nodes if workflow else []) or [])
         flow = settings["flow_settings"]
         self._validate_schedule(status, old_flow, flow, complete=True, nodes=nodes)
         self._validate_distribution_start_readiness(flow, nodes)
+        self._validate_workflow_readiness(nodes, flow)
+        try:
+            nodes = [normalize_executor_identity(node) for node in nodes]
+            await validate_executor_roles(self.db, nodes)
+            if cycle_ref is not None:
+                cycle = await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))
+                if cycle is None:
+                    raise ProjectValidationError("绩效周期不存在")
+                _, people = await self._cycle_snapshot_people(cycle)
+                task_people, report_only = self._classify_people(people, settings, cycle)
+                if not task_people and not report_only:
+                    raise ProjectValidationError("项目没有可用的被评估人")
+                if any(node_role_code(node) == ROLE_PROJECT_MANAGER for node in nodes):
+                    managers = (await self.db.execute(select(PerformanceCycleProjectManager).where(PerformanceCycleProjectManager.cycle_ref == cycle_ref))).scalars().all()
+                    configured = {row.target_employee_no for row in managers}
+                    if any(person.employee_no not in configured for person in task_people):
+                        raise ProjectValidationError("被评估人未导入直属项目上级")
+                for node in nodes:
+                    if node.get("node_type") == "calibration":
+                        resolve_calibration(node, flow, {person.employee_no: person for person in people},
+                                            [person.employee_no for person in task_people], require_complete=True)
+        except ValueError as exc:
+            raise ProjectValidationError(str(exc)) from exc
+
+    @staticmethod
+    def _validate_workflow_readiness(nodes, flow):
+        if not nodes:
+            raise ProjectValidationError("项目未配置流程节点")
+        result_nodes = [node for node in nodes if node.get("node_type") == "result_view"]
+        if len(result_nodes) != 1:
+            raise ProjectValidationError("项目必须配置一个绩效结果查看环节")
+        opening = ((flow.get("node_settings") or {}).get(str(result_nodes[0].get("node_id") or ""), {}).get("result_view") or {})
+        if not opening.get("automatic_enabled") and not opening.get("manual_enabled"):
+            raise ProjectValidationError("请至少选择一种方式")
+        if sum(bool(node.get("include_final_result")) for node in nodes) != 1:
+            raise ProjectValidationError("请且仅请选择一个环节作为最终结果")
 
     @classmethod
     def _validate_payload(cls, payload: dict[str, Any], existing_settings: dict[str, Any] | None = None) -> tuple[str, str | None, list[str], dict[str, Any]]:
@@ -1125,7 +1162,7 @@ class PerformanceProjectService:
         name, description, administrators, settings = self._validate_payload(payload)
         self._validate_schedule(PROJECT_STATUS_DRAFT, {}, settings["flow_settings"])
         if payload.get("configuration_completed") is True:
-            await self._validate_configuration(settings, PROJECT_STATUS_DRAFT, {})
+            await self._validate_configuration(settings, PROJECT_STATUS_DRAFT, {}, cycle_ref=cycle_ref)
         await self.validate_template(cycle_ref, settings.get("template_id"))
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"])
@@ -1166,6 +1203,8 @@ class PerformanceProjectService:
             await self.db.refresh(project, with_for_update=True)
             if (project.settings or {}).get("template_id") != original_template:
                 raise CalibrationConflict("PROJECT_TEMPLATE_CONFLICT", "项目模板已变更，请刷新后重试")
+        if project.status == PROJECT_STATUS_STARTING:
+            raise ProjectValidationError("项目启动中，暂不能修改项目设置")
         self.validate_audience_change(project, payload)
         before = self.serialize(project)
         old_flow = (project.settings or {}).get("flow_settings") or {}
@@ -1186,8 +1225,8 @@ class PerformanceProjectService:
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"], project.settings or {})
         self._validate_schedule(project.status, old_flow, settings["flow_settings"])
-        if payload.get("configuration_completed") is True:
-            await self._validate_configuration(settings, project.status, old_flow)
+        if payload.get("configuration_completed") is True or (project.status == PROJECT_STATUS_DRAFT and settings.get("configuration_completed") and (settings.get("flow_settings") != old_flow or settings.get("template_id") != (project.settings or {}).get("template_id"))):
+            await self._validate_configuration(settings, project.status, old_flow, cycle_ref=project.cycle_ref if project.status == PROJECT_STATUS_DRAFT else None)
         if "flow_settings" in payload or payload.get("calibration_operations"):
             old_flow, new_flow, structural = validate_calibration_change(project, (project.settings or {}).get("flow_settings") or {}, settings["flow_settings"], payload.get("calibration_operations") or [], payload.get("calibration_base_digest"))
             settings["flow_settings"] = new_flow
@@ -1468,10 +1507,44 @@ class PerformanceProjectService:
     def allows_draft_snapshot(cycle):
         return getattr(cycle, "lock_policy_version", 1) == 2 and cycle.lock_rule == "SCHEDULED" and cycle.status == "DRAFT"
 
-    async def start_project(self, project: PerformanceProject, *, actor_type: str, actor_id: int) -> PerformanceProject:
+    async def request_start(self, project: PerformanceProject, *, actor_type: str, actor_id: int):
+        from dataclasses import asdict
+        from app.identity_switch.service import current_switch
+        from app.performance.models import PerformanceTemplate
+        from app.scheduler.service import upsert_job
+
+        await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref).with_for_update())
+        template_id = (project.settings or {}).get("template_id")
+        if template_id:
+            await self.db.scalar(select(PerformanceTemplate).where(PerformanceTemplate.id == template_id).with_for_update())
+        await self.db.refresh(project, with_for_update=True)
+        if project.status in {PROJECT_STATUS_STARTING, PROJECT_STATUS_STARTED}:
+            return project, None
+        if project.status != PROJECT_STATUS_DRAFT:
+            raise ProjectValidationError("当前项目状态不允许启动")
+        if (project.settings or {}).get("template_id") != template_id:
+            raise ProjectValidationError("项目模板已变更，请刷新后重试")
+        if not (project.settings or {}).get("configuration_completed"):
+            raise ProjectValidationError("项目未配置完成，无法启动")
+        before = self.serialize(project)
+        project.status = PROJECT_STATUS_STARTING
+        switch = current_switch.get()
+        job = await upsert_job(self.db, kind="performance_project_start", business_id=project.id,
+                               cron="手动触发", payload={"actor_type": actor_type, "actor_id": actor_id,
+                               "identity_switch": asdict(switch) if switch else None}, enabled=True)
+        self.audit.append_event(AuditEventInput(
+            event_type="PERFORMANCE_PROJECT_START_REQUESTED", cycle_ref=project.cycle_ref,
+            actor_type=actor_type, actor_ref=_actor_ref(actor_id), subject_type="PERFORMANCE_PROJECT",
+            subject_ref=project.project_ref, before_state=before, after_state=self.serialize(project),
+        ))
+        await self.db.commit()
+        return project, job.id
+
+    async def start_project(self, project: PerformanceProject, *, actor_type: str, actor_id: int, commit: bool = True, background: bool = False) -> PerformanceProject:
+        expected_status = PROJECT_STATUS_STARTING if background else PROJECT_STATUS_DRAFT
         if project.status == PROJECT_STATUS_STARTED:
             return project
-        if project.status != PROJECT_STATUS_DRAFT:
+        if project.status != expected_status:
             raise ProjectValidationError("当前项目状态不允许启动")
         cycle = await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref).with_for_update().execution_options(populate_existing=True))
         if cycle is None:
@@ -1488,7 +1561,7 @@ class PerformanceProjectService:
                 raise CalibrationConflict("PROJECT_TEMPLATE_CONFLICT", "项目模板已变更，请刷新后重试")
             if project.status == PROJECT_STATUS_STARTED:
                 return project
-            if project.status != PROJECT_STATUS_DRAFT:
+            if project.status != expected_status:
                 raise ProjectValidationError("当前项目状态不允许启动")
         authorization_snapshot, people = await self._cycle_snapshot_people(cycle)
         if authorization_snapshot.status != AUTHORIZATION_SNAPSHOT_STATUS_LOCKED and not self.allows_draft_snapshot(cycle):
@@ -1522,15 +1595,7 @@ class PerformanceProjectService:
             missing = [person.employee_no for person in task_people if person.employee_no not in project_managers]
             if missing:
                 raise ProjectValidationError(f"被评估人 {missing[0]} 未导入直属项目上级")
-        result_view_nodes = [node for node in nodes if node.get("node_type") == "result_view"]
-        if len(result_view_nodes) != 1:
-            raise ProjectValidationError("项目必须配置一个绩效结果查看环节")
-        result_view_key = str(result_view_nodes[0].get("node_id") or "")
-        opening = (((project.settings or {}).get("flow_settings") or {}).get("node_settings") or {}).get(result_view_key, {}).get("result_view") or {}
-        if not opening.get("automatic_enabled") and not opening.get("manual_enabled"):
-            raise ProjectValidationError("请至少选择一种方式")
-        if sum(bool(node.get("include_final_result")) for node in nodes) != 1:
-            raise ProjectValidationError("请且仅请选择一个环节作为最终结果")
+        self._validate_workflow_readiness(nodes, (project.settings or {}).get("flow_settings") or {})
         flow = canonical_flow((project.settings or {}).get("flow_settings") or {}, project.id)
         project.settings = {**(project.settings or {}), "flow_settings": flow}
         if not bool((project.settings or {}).get("configuration_completed", False)):
@@ -1691,8 +1756,9 @@ class PerformanceProjectService:
                 "title": "绩效项目已启动", "content": f"{person.display_name}，你参与的绩效项目“{project.name}”已启动，请查看本人任务。",
                 "receiver_count": 1, "errors": [], "missing_variables": [],
             } for person in selected], [f"employee:{person.employee_no}" for person in selected])
-        await self.db.commit()
-        await self.db.refresh(project)
+        if commit:
+            await self.db.commit()
+            await self.db.refresh(project)
         return project
 
     async def backfill_workflow_nodes(
@@ -1853,6 +1919,11 @@ class PerformanceProjectService:
         return copied
 
     async def delete_project(self, project: PerformanceProject, *, actor_type: str, actor_id: int) -> None:
+        if isinstance(project, PerformanceProject):
+            await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref).with_for_update())
+            await self.db.refresh(project, with_for_update=True)
+        if project.status == PROJECT_STATUS_STARTING:
+            raise ProjectValidationError("项目启动中，暂不能删除项目")
         # 已启动项目同样允许删除（前端强确认「确认删除」后触发）；成员/节点快照与任务经 FK CASCADE 一并清理
         before = self.serialize(project)
         self.audit.append_event(AuditEventInput(

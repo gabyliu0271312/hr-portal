@@ -5535,12 +5535,20 @@ async def start_project(
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
     try:
-        project = await PerformanceProjectService(db).start_project(
+        project, job_id = await PerformanceProjectService(db).request_start(
             project, actor_type=context.subject_type, actor_id=context.subject_id
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return ProjectResponse(**PerformanceProjectService.serialize(project))
+    response = ProjectResponse(**PerformanceProjectService.serialize(project))
+    if job_id is not None:
+        from app.scheduler.engine import get_engine
+        import logging
+        try:
+            get_engine().trigger_job_soon(job_id, require_running=True)
+        except Exception:
+            logging.getLogger(__name__).exception("Project startup persisted; immediate scheduling unavailable: job=%s", job_id)
+    return response
 
 
 
@@ -9353,9 +9361,12 @@ async def delete_project(
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
-    await PerformanceProjectService(db).delete_project(
-        project, actor_type=context.subject_type, actor_id=context.subject_id
-    )
+    try:
+        await PerformanceProjectService(db).delete_project(
+            project, actor_type=context.subject_type, actor_id=context.subject_id
+        )
+    except ProjectValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 class RevieweeSearchPayload(BaseModel):

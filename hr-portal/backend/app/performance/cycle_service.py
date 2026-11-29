@@ -42,6 +42,7 @@ from app.performance.models import (
     PerformanceTemplate,
     PerformanceTemplateWorkflow,
     PROJECT_STATUS_STARTED,
+    PROJECT_STATUS_STARTING,
 )
 from app.performance.reviewer_360_policy_service import Anonymous360Config, InvitationOutOfRangeTipsConfig, validate_cycle_360_configs
 from app.performance.snapshot_service import PerformanceAuthorizationSnapshotService, RosterAuthorizationInput
@@ -208,7 +209,7 @@ class PerformanceCycleService:
         return result
 
     async def has_started_projects(self, cycle: PerformanceCycle) -> bool:
-        return bool((await self.db.execute(select(PerformanceProject.id).where(PerformanceProject.cycle_ref == cycle.cycle_ref, PerformanceProject.status == PROJECT_STATUS_STARTED).limit(1))).scalar_one_or_none())
+        return bool((await self.db.execute(select(PerformanceProject.id).where(PerformanceProject.cycle_ref == cycle.cycle_ref, PerformanceProject.status.in_([PROJECT_STATUS_STARTING, PROJECT_STATUS_STARTED])).limit(1))).scalar_one_or_none())
 
     async def project_belongs_to_cycle(self, cycle: PerformanceCycle, project_ref: str) -> bool:
         return bool((await self.db.execute(select(PerformanceProject.id).where(PerformanceProject.project_ref == project_ref, PerformanceProject.cycle_ref == cycle.cycle_ref).limit(1))).scalar_one_or_none())
@@ -415,6 +416,8 @@ class PerformanceCycleService:
         if forbidden:
             raise CycleValidationError("周期创建后不支持修改锁定规则")
         cycle = (await self.db.execute(select(PerformanceCycle).where(PerformanceCycle.id == cycle.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
+        if isinstance(cycle, PerformanceCycle) and await self.db.scalar(select(PerformanceProject.id).where(PerformanceProject.cycle_ref == cycle.cycle_ref, PerformanceProject.status == PROJECT_STATUS_STARTING).limit(1)):
+            raise CycleValidationError("周期内有项目启动中，暂不能修改周期设置")
         try:
             validate_cycle_360_configs(payload, payload.get("language") or getattr(cycle, "language", "zh-CN"))
         except ValueError as exc:
@@ -759,8 +762,8 @@ class PerformanceCycleService:
     async def delete_cycle(self, cycle: PerformanceCycle, *, actor_type: str, actor_id: int) -> None:
         locked_cycle = (await self.db.execute(select(PerformanceCycle).where(PerformanceCycle.id == cycle.id).with_for_update())).scalar_one()
         projects = (await self.db.execute(select(PerformanceProject).where(PerformanceProject.cycle_ref == locked_cycle.cycle_ref).with_for_update())).scalars().all()
-        if any(project.status == PROJECT_STATUS_STARTED for project in projects):
-            raise CycleValidationError("周期内存在已启动项目，不能删除周期")
+        if any(project.status in {PROJECT_STATUS_STARTING, PROJECT_STATUS_STARTED} for project in projects):
+            raise CycleValidationError("周期内存在启动中或已启动项目，不能删除周期")
         snapshot = (await self.db.execute(select(PerformanceAuthorizationSnapshot).where(PerformanceAuthorizationSnapshot.cycle_ref == locked_cycle.cycle_ref))).scalar_one_or_none()
         self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_DELETED", cycle_ref=locked_cycle.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), before_state=self.serialize(locked_cycle)))
         if snapshot is not None:

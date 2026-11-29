@@ -415,6 +415,17 @@
   --performance-count-link-disabled-color: var(--performance-button-link-disabled-color);
   --performance-dialog-calibration-completion-width: 534px;
   --performance-dialog-width: 420px;
+  --performance-project-start-dialog-width: 430px;
+  --performance-cycle-anchor-color: #1f3f68;
+  --performance-cycle-notice-color: #2454a6;
+  --performance-cycle-notice-background: #edf3ff;
+  --performance-cycle-sub-card-background: #f7f8fa;
+  --performance-cycle-list-title-color: #373c43;
+  --performance-cycle-action-error-color: #f04438;
+  --performance-project-start-bullet-indent: 14px;
+  --performance-confirm-submit-active: #0442d2;
+  --performance-confirm-field-gap: 26px;
+  --performance-confirm-submit-viewport-height: 120px;
   --performance-dialog-wide-width: 600px;
   --performance-dialog-md-width: 840px;
   --performance-notification-dialog-width: 680px;

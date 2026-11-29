@@ -70,6 +70,20 @@
             @copy="copyProject"
             @remove="removeProject"
           />
+          <PerformanceConfirmDialog
+            v-model="projectStart.open.value"
+            appearance="project-start"
+            message="确定要启动这个项目吗？"
+            :details="projectStart.details.value"
+            :description="projectStart.previewLoading.value ? '正在加载项目启动信息…' : ''"
+            :error-message="projectStart.previewError.value"
+            :confirm-disabled="projectStart.previewLoading.value || Boolean(projectStart.previewError.value)"
+            :loading="projectStart.submitting.value"
+            confirm-variant="primary"
+            cancel-text="取消"
+            confirm-text="确定"
+            @confirm="projectStart.confirmStart"
+          />
           <PerformanceProjectCopyDialog
             v-model="projectCopyOpen"
             :source-cycle="selected"
@@ -265,6 +279,7 @@ import PerformanceCycleSettingsMenu from '@/components/performance/PerformanceCy
 import PerformanceCycleOverdueSubmissionDialog from '@/components/performance/PerformanceCycleOverdueSubmissionDialog.vue'
 import PerformanceDisabledReason from '@/components/performance/PerformanceDisabledReason.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
+import { usePerformanceProjectStart } from '@/composables/usePerformanceProjectStart'
 import { performanceApi, performanceCycleApi, performanceOtherSettingsApi, performanceProjectApi, performanceTemplateApi, type PerformanceAccessContext, type PerformanceCycle, type PerformanceCyclePayload, type PerformanceCyclePerson, type PerformanceCycleProjectShell, type PerformanceProjectPayload, type PerformanceTemplateListItem, type PerformanceCyclePeriodSubtype, type PerformanceCyclePeriodType, type PerformanceComparisonRule } from '@/api/performance'
 
 const organizationFields = [{ key: 'company_org', label: '公司级组织' }, { key: 'department', label: '一级部门' }, { key: 'department_2', label: '二级部门' }, { key: 'department_3', label: '三级部门' }, { key: 'department_4', label: '四级部门' }, { key: 'department_5', label: '五级部门' }] as const
@@ -321,7 +336,7 @@ const selectedEvaluationTemplateItems = computed(() => form.evaluation_templates
 const leaveConfirmOpen = ref(false)
 const comparisonDeleting = ref(false)
 const comparisonDeleteError = ref('')
-const canManageCycles = computed(() => accessContext.value?.permission_codes.includes('performance.cycles.manage') ?? false); const canManagePeople = canManageCycles; const canManageProjects = computed(() => canManageCycles.value || accessContext.value?.permission_codes.includes('performance.projects.manage') || false); const managedProjectRefs = computed(() => accessContext.value?.role_grants?.filter(grant => grant.scope_type === 'PROJECT').map(grant => grant.scope_ref) || []); const canManageProjectDialog = computed(() => Boolean(projectDialogCycleId.value && (projectDialogMode.value === 'copy' ? canManageCycles.value : (canManageCycles.value || (projectDialogProject.value && managedProjectRefs.value.includes(projectDialogProject.value.project_ref)))))); const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value))); const dateError = computed(() => Boolean(form.start_at && form.end_at && form.end_at <= form.start_at)); const leaverDateError = computed(() => Boolean(form.leaver_enabled && form.leaver_start_date && form.leaver_end_date && form.leaver_end_date < form.leaver_start_date)); const lockError = computed(() => formMode.value === 'create' && form.lock_rule === 'SCHEDULED' && form.lock_at && (shanghaiLocalToUtcIso(form.lock_at) || '') < new Date(formClock.value + 6 * 60 * 60 * 1000).toISOString()); const hasStartedProject = computed(() => selected.value?.projects.some(project => ['STARTED', '进行中', '已启动'].includes(project.status)) ?? false)
+const canManageCycles = computed(() => accessContext.value?.permission_codes.includes('performance.cycles.manage') ?? false); const canManagePeople = canManageCycles; const canManageProjects = computed(() => canManageCycles.value || accessContext.value?.permission_codes.includes('performance.projects.manage') || false); const managedProjectRefs = computed(() => accessContext.value?.role_grants?.filter(grant => grant.scope_type === 'PROJECT').map(grant => grant.scope_ref) || []); const canManageProjectDialog = computed(() => Boolean(projectDialogCycleId.value && (projectDialogMode.value === 'copy' ? canManageCycles.value : (canManageCycles.value || (projectDialogProject.value && managedProjectRefs.value.includes(projectDialogProject.value.project_ref)))))); const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value))); const dateError = computed(() => Boolean(form.start_at && form.end_at && form.end_at <= form.start_at)); const leaverDateError = computed(() => Boolean(form.leaver_enabled && form.leaver_start_date && form.leaver_end_date && form.leaver_end_date < form.leaver_start_date)); const lockError = computed(() => formMode.value === 'create' && form.lock_rule === 'SCHEDULED' && form.lock_at && (shanghaiLocalToUtcIso(form.lock_at) || '') < new Date(formClock.value + 6 * 60 * 60 * 1000).toISOString()); const hasStartedProject = computed(() => selected.value?.projects.some(project => ['STARTING', 'STARTED', '进行中', '已启动'].includes(project.status)) ?? false)
 const formClock = ref(Date.now())
 let formClockTimer: ReturnType<typeof setInterval> | undefined
 const deadlineError = computed(() => {
@@ -437,7 +452,7 @@ async function saveOverdueSubmission(payload: Pick<PerformanceCyclePayload, 'ove
 }
 
 function hasStartedProjectFor(cycle: PerformanceCycle) {
-  return cycle.projects.some(project => ['STARTED', '进行中', '已启动'].includes(project.status))
+  return cycle.projects.some(project => ['STARTING', 'STARTED', '进行中', '已启动'].includes(project.status))
 }
 function editCycleFromMenu(cycle: PerformanceCycle) {
   selected.value = cycle
@@ -496,7 +511,7 @@ async function loadProjectEvaluatorOptions() {
     if (cycleId === projectDialogCycleId.value) projectOptionsLoading.value = false
   }
 }
-function openProjectEdit(project: PerformanceCycleProjectShell) { if (!selected.value) return; void router.push({ name: 'PerformanceProjectEdit', params: { cycleId: selected.value.id, id: project.id } }) }
+function openProjectEdit(project: PerformanceCycleProjectShell) { if (!selected.value || project.status === 'STARTING') return; void router.push({ name: 'PerformanceProjectEdit', params: { cycleId: selected.value.id, id: project.id } }) }
 
 async function saveProject(payload: PerformanceProjectPayload) {
   const cycleId = projectDialogCycleId.value
@@ -519,9 +534,10 @@ async function saveProject(payload: PerformanceProjectPayload) {
     projectSaving.value = false
   }
 }
-async function startProject(project: PerformanceCycleProjectShell) { if (project.status === 'STARTED') return; formError.value = ''; try { await performanceProjectApi.start(project.id); projectActionSuccess.value = '项目已启动'; await reloadSelectedCycle() } catch (error: any) { formError.value = error?.response?.data?.detail || '项目启动失败' } }
+const projectStart = usePerformanceProjectStart(selected, cycles, computed(() => !editing.value && route.name === 'PerformanceCycles'), project => canManageCycles.value || managedProjectRefs.value.includes(project.project_ref))
+function startProject(project: PerformanceCycleProjectShell) { projectActionSuccess.value = ''; void projectStart.startProject(project) }
 function copyProject(project: PerformanceCycleProjectShell) {
-  if (!selected.value || !canManageCycles.value) return
+  if (!selected.value || !canManageCycles.value || project.status === 'STARTING') return
   projectCopySource.value = project
   projectSaveError.value = ''
   formError.value = ''
@@ -552,7 +568,7 @@ function createCycleForCopy() {
   projectCopyOpen.value = false
   startCreate()
 }
-async function removeProject(project: PerformanceCycleProjectShell) { projectRemoveTarget.value = project; projectRemoveOpen.value = true; formError.value = '' }
+async function removeProject(project: PerformanceCycleProjectShell) { if (project.status === 'STARTING') return; projectRemoveTarget.value = project; projectRemoveOpen.value = true; formError.value = '' }
 async function confirmRemoveProject() { const project = projectRemoveTarget.value; if (!project) return; projectRemoving.value = true; try { await performanceProjectApi.remove(project.id); projectRemoveOpen.value = false; projectRemoveTarget.value = null; projectActionSuccess.value = '项目已删除'; await reloadSelectedCycle() } catch (error: any) { formError.value = error?.response?.data?.detail || '项目删除失败' } finally { projectRemoving.value = false } }
 async function syncRoute() { if (route.name === 'PerformanceCycleCreate') { if (!editing.value) startCreate(); return }; if (route.name === 'PerformanceCycleEdit' && route.params.id) { if (selected.value?.id !== Number(route.params.id) || !editing.value) await enterEdit(Number(route.params.id)); return }; if (!editing.value && !cycles.value.length) await loadCycles() }
 function observeAnchors() { anchorObserver.value?.disconnect(); if (typeof IntersectionObserver === 'undefined') return; anchorObserver.value = new IntersectionObserver((entries) => { const visible = entries.filter(entry => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0]; if (visible) activeAnchor.value = (visible.target as HTMLElement).id }, { threshold: [0.25, 0.5, 0.75], rootMargin: '-10% 0px -65% 0px' }); anchorItems.forEach(item => { const section = document.getElementById(item.id); if (section) anchorObserver.value?.observe(section) }) }
@@ -567,7 +583,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   display: flex;
   min-width: 0;
   min-height: 0;
-  background: #f2f3f5;
+  background: var(--performance-page-surface);
 }
 
 .cycle-form {
@@ -576,7 +592,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #f2f3f5;
+  background: var(--performance-page-surface);
 }
 
 .cycle-form > :deep(.full-screen-modal-header) { position: relative; grid-row: 1; }
@@ -592,7 +608,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  background: #f2f3f5;
+  background: var(--performance-page-surface);
 }
 
 .form-anchor {
@@ -612,7 +628,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   bottom: 24px;
   left: 0;
   width: 4px;
-  background: #eff0f1;
+  background: var(--color-surface-disabled);
   border-radius: 2px;
 }
 
@@ -622,7 +638,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   width: max-content;
   max-width: 180px;
   margin: 0 0 16px;
-  color: #1f3f68;
+  color: var(--performance-cycle-anchor-color);
   font-size: 14px;
   line-height: 22px;
   text-decoration: none;
@@ -630,7 +646,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 
 .form-anchor a.active,
 .form-anchor a[aria-current='location'] {
-  color: #3370ff;
+  color: var(--color-primary);
   font-weight: 600;
 }
 
@@ -642,7 +658,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   bottom: 0;
   left: -20px;
   width: 4px;
-  background: #3370ff;
+  background: var(--color-primary);
   border-radius: 2px;
 }
 
@@ -661,14 +677,14 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   margin: 0 0 20px;
   padding: 20px;
   box-sizing: border-box;
-  background: #fff;
+  background: var(--color-surface-card);
   border-radius: 8px;
   box-shadow: 0 1px 6px rgba(31, 35, 41, 0.12);
 }
 
 .form-card h2 {
   margin: 0 0 16px;
-  color: #1f2329;
+  color: var(--color-text-primary);
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
@@ -689,7 +705,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .switch-field > label {
   display: block;
   margin-bottom: 8px;
-  color: #1f2329;
+  color: var(--color-text-primary);
   font-size: 14px;
   font-weight: 600;
   line-height: 22px;
@@ -698,7 +714,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .field-description,
 .form-card .description {
   margin: 0 0 12px;
-  color: #646a73;
+  color: var(--color-text-tertiary);
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
@@ -710,8 +726,8 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   align-items: center;
   margin: 0 0 16px;
   padding: 9px 12px;
-  color: #2454a6;
-  background: #edf3ff;
+  color: var(--performance-cycle-notice-color);
+  background: var(--performance-cycle-notice-background);
   border-radius: 6px;
   font-size: 14px;
   line-height: 22px;
@@ -724,9 +740,9 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   height: 32px;
   box-sizing: border-box;
   padding: 0 12px;
-  color: #1f2329;
-  background: #fff;
-  border: 1px solid #d0d3d6;
+  color: var(--color-text-primary);
+  background: var(--color-surface-card);
+  border: 1px solid var(--performance-control-border);
   border-radius: 6px;
   font: inherit;
   line-height: 22px;
@@ -741,7 +757,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .form-card select:focus,
 .selector-control:focus {
   outline: 2px solid rgba(51, 112, 255, 0.25);
-  border-color: #3370ff;
+  border-color: var(--color-primary);
 }
 
 .selector-control[aria-invalid='true'],
@@ -822,7 +838,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   left: 5px;
   width: 4px;
   height: 8px;
-  border: solid #fff;
+  border: solid var(--color-surface-card);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
 }
@@ -843,7 +859,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   align-items: center;
   gap: 7px;
   margin: 0;
-  color: #1f2329;
+  color: var(--color-text-primary);
   font-size: 14px;
   font-weight: 400;
   line-height: 22px;
@@ -871,12 +887,12 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 }
 
 .selector-icon {
-  color: #8f959e;
+  color: var(--color-text-placeholder);
   font-size: 14px;
 }
 
 .selector-placeholder {
-  color: #8f959e;
+  color: var(--color-text-placeholder);
 }
 
 .calendar-icon,
@@ -904,8 +920,8 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   position: fixed;
   z-index: 100;
   box-sizing: border-box;
-  background: #fff;
-  border: 1px solid #d0d3d6;
+  background: var(--color-surface-card);
+  border: 1px solid var(--performance-control-border);
   border-radius: 6px;
   box-shadow: 0 4px 12px rgba(31, 35, 41, 0.16);
 }
@@ -917,7 +933,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   align-items: center;
   justify-content: space-between;
   margin-bottom: 0;
-  color: #1f2329;
+  color: var(--color-text-primary);
   font-size: 14px;
   line-height: 32px;
 }
@@ -926,7 +942,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   width: 24px;
   height: 24px;
   padding: 0;
-  color: #646a73;
+  color: var(--color-text-tertiary);
   background: transparent;
   border: 0;
   cursor: pointer;
@@ -951,8 +967,8 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   width: 62px;
   height: 32px;
   padding: 0;
-  color: #1f2329;
-  background: #fff;
+  color: var(--color-text-primary);
+  background: var(--color-surface-card);
   border: 1px solid transparent;
   border-radius: 4px;
   font: inherit;
@@ -963,7 +979,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .year-options button:hover,
 .year-options button.active {
   color: var(--color-primary);
-  background: #f0f5ff;
+  background: var(--color-bg-hover);
   border-color: var(--color-primary);
 }
 
@@ -981,7 +997,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   margin-top: 4px;
   padding: 0 0 4px;
   box-sizing: border-box;
-  border-bottom: 1px solid #dee0e3;
+  border-bottom: 1px solid var(--performance-popover-border);
 }
 
 .period-group:last-child {
@@ -994,7 +1010,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   height: 32px;
   padding-left: 12px;
   box-sizing: border-box;
-  color: #8f959e;
+  color: var(--color-text-placeholder);
   font-size: 14px;
   line-height: 32px;
   white-space: nowrap;
@@ -1014,7 +1030,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   min-height: 32px;
   padding: 0 16px;
   box-sizing: border-box;
-  color: #1f2329;
+  color: var(--color-text-primary);
   background: transparent;
   border: 0;
   border-radius: 999px;
@@ -1028,7 +1044,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .period-group-options button:hover,
 .period-group-options button.active {
   color: var(--color-primary);
-  background: #edf3ff;
+  background: var(--performance-cycle-notice-background);
 }
 
 .range-group {
@@ -1050,7 +1066,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .sub-card {
   margin-top: 16px;
   padding: 16px;
-  background: #f7f8fa;
+  background: var(--performance-cycle-sub-card-background);
   border-radius: 6px;
 }
 
@@ -1061,11 +1077,11 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .evaluation-template-field { margin-top: 0; }
 .evaluation-template-field :deep(.performance-select-shell__selector) { min-height: 32px; }
 .evaluation-template-options { max-height: 320px; overflow: auto; padding: 4px 0; }
-.evaluation-template-option { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-height: 56px; padding: 7px 12px; border: 0; background: transparent; color: #1f2329; font: 400 14px/22px var(--font-sans); text-align: left; cursor: pointer; }
-.evaluation-template-option:hover, .evaluation-template-option[aria-selected='true'] { background: #f5f6f7; }
+.evaluation-template-option { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-height: 56px; padding: 7px 12px; border: 0; background: transparent; color: var(--color-text-primary); font: 400 14px/22px var(--font-sans); text-align: left; cursor: pointer; }
+.evaluation-template-option:hover, .evaluation-template-option[aria-selected='true'] { background: var(--ui-page-background); }
 .evaluation-template-option__name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.evaluation-template-option__description { width: 100%; overflow: hidden; color: #8f959e; text-overflow: ellipsis; white-space: nowrap; }
-.evaluation-template-options__empty { padding: 10px 12px; color: #8f959e; font: 400 14px/22px var(--font-sans); }
+.evaluation-template-option__description { width: 100%; overflow: hidden; color: var(--color-text-placeholder); text-overflow: ellipsis; white-space: nowrap; }
+.evaluation-template-options__empty { padding: 10px 12px; color: var(--color-text-placeholder); font: 400 14px/22px var(--font-sans); }
 
 
 .switch-field {
@@ -1084,7 +1100,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   height: 20px;
   margin: 0;
   appearance: none;
-  background: #d0d3d6;
+  background: var(--performance-control-border);
   border: 0;
   border-radius: 999px;
   cursor: pointer;
@@ -1097,14 +1113,14 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   left: 2px;
   width: 16px;
   height: 16px;
-  background: #fff;
+  background: var(--color-surface-card);
   border-radius: 50%;
   box-shadow: 0 1px 3px rgba(31, 35, 41, 0.18);
   transition: transform 0.15s ease;
 }
 
 .switch-field input[type='checkbox']:checked {
-  background: #3370ff;
+  background: var(--color-primary);
 }
 
 .switch-field input[type='checkbox']:checked::after {
@@ -1128,7 +1144,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   height: 64px;
   padding: 16px 20px 16px 264px;
   box-sizing: border-box;
-  background: #fff;
+  background: var(--color-surface-card);
   border-top: 1px solid rgba(187, 191, 196, 0.5);
 }
 
@@ -1140,17 +1156,17 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   height: 32px;
   padding: 4px 11px;
   box-sizing: border-box;
-  border: 1px solid #3370ff;
+  border: 1px solid var(--color-primary);
   border-radius: 6px;
-  background: #3370ff;
-  color: #fff;
+  background: var(--color-primary);
+  color: var(--color-surface-card);
   font: 400 14px/22px var(--font-sans);
   white-space: nowrap;
   cursor: pointer;
 }
 
 .form-footer .cycle-save-button:hover:not(:disabled) { border-color: var(--color-primary); background: var(--color-primary); }
-.form-footer .cycle-save-button:active:not(:disabled) { border-color: #0442d2; background: #0442d2; }
+.form-footer .cycle-save-button:active:not(:disabled) { border-color: var(--performance-confirm-submit-active); background: var(--performance-confirm-submit-active); }
 .form-footer .cycle-save-button:disabled { opacity: .6; cursor: not-allowed; }
 
 @media (max-width: 1200px) {
@@ -1241,31 +1257,31 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .cycle-workspace { display: flex; width: 100%; min-width: 0; align-items: stretch; }
 .cycle-list-panel { position: relative; flex: 0 0 228px; width: 228px; min-width: 228px; padding-right: 20px; box-sizing: border-box; }
 .cycle-list-panel::after { content: ''; position: absolute; top: -20px; right: -1px; bottom: -20px; left: auto; width: 1px; background: rgba(187, 191, 196, 0.5); }
-.cycle-list-panel h2 { margin: 0 0 16px; color: #373c43; font-size: 16px; font-weight: 600; line-height: 24px; }
+.cycle-list-panel h2 { margin: 0 0 16px; color: var(--performance-cycle-list-title-color); font-size: 16px; font-weight: 600; line-height: 24px; }
 .cycle-list-panel .info { display: inline-flex; margin-left: var(--performance-info-icon-gap); color: var(--performance-info-icon-color); }
 .cycle-search-row { display: flex; align-items: center; width: 208px; height: 32px; margin-bottom: 16px; }
 .cycle-search-row :deep(.performance-search-input) { flex: 0 0 167px; width: 167px !important; }
 .cycle-search-row :deep(.search-input__icon) { width: 16px; height: 16px; }
 .cycle-search-row .filter-button { display: none; }
-.cycle-search-row .icon-button { display: grid; width: 32px; height: 32px; margin-left: 9px; place-items: center; padding: 0; border: 1px solid #d0d3d6; border-radius: 6px; background: #fff; color: #1f2329; font-size: 22px; line-height: 22px; cursor: pointer; }
-.cycle-search-row .icon-button:hover { background: #f5f6f7; }
+.cycle-search-row .icon-button { display: grid; width: 32px; height: 32px; margin-left: 9px; place-items: center; padding: 0; border: 1px solid var(--performance-control-border); border-radius: 6px; background: var(--color-surface-card); color: var(--color-text-primary); font-size: 22px; line-height: 22px; cursor: pointer; }
+.cycle-search-row .icon-button:hover { background: var(--ui-page-background); }
 .detail-heading .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cycle-detail-panel { flex: 1 1 0; min-width: 0; }
-.detail-content { min-width: 0; padding-left: 20px; color: #1f2329; }
+.detail-content { min-width: 0; padding-left: 20px; color: var(--color-text-primary); }
 .detail-heading { display: flex; align-items: flex-start; justify-content: space-between; height: 40px; margin-bottom: 0; }
-.detail-heading h2 { margin: 0; color: #1f2329; font-size: 20px; font-weight: 600; line-height: 28px; }
+.detail-heading h2 { margin: 0; color: var(--color-text-primary); font-size: 20px; font-weight: 600; line-height: 28px; }
 .detail-actions { display: flex; align-items: center; gap: 8px; }
 .detail-actions .danger-button { display: none; }
 .project-settings :deep(.project-tools) { margin-bottom: 16px; }
 .detail-content > h3 { margin: 0 0 14px; font-size: 16px; font-weight: 600; line-height: 24px; }
 .metrics { display: flex; align-items: flex-start; gap: var(--performance-cycle-summary-gap); min-width: 0; margin-bottom: var(--spacing-7); }
-.metrics > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; color: #1f2329; font-size: 14px; line-height: 22px; white-space: nowrap; }
-.metrics label { color: #646a73; }
-.metrics strong { color: #3370ff; font-size: 14px; font-weight: 400; }
+.metrics > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; color: var(--color-text-primary); font-size: 14px; line-height: 22px; white-space: nowrap; }
+.metrics label { color: var(--color-text-tertiary); }
+.metrics strong { color: var(--color-primary); font-size: 14px; font-weight: 400; }
 .metric-link { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; line-height: inherit; cursor: pointer; }
 .metric-link:hover { text-decoration: none; }
 .metrics > div:nth-child(3) { min-width: var(--performance-cycle-summary-date-width); }.metrics > div:nth-child(4) { min-width: var(--performance-cycle-summary-created-width); }
-.state-success, .state-error { margin: 0 0 12px; }.state-error { color: #f04438; }
+.state-success, .state-error { margin: 0 0 12px; }.state-error { color: var(--performance-cycle-action-error-color); }
 @media (max-width: 768px) { .metrics { flex-wrap: wrap; } }
 </style>
 

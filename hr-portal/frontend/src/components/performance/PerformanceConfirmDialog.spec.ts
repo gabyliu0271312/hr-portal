@@ -16,6 +16,17 @@ afterEach(() => {
 })
 
 describe('PerformanceConfirmDialog', () => {
+  it('reuses the shared warning dialog with the project-start appearance and three actual detail rows', async () => {
+    const wrapper = mountDialog({ appearance: 'project-start', message: '确定要启动这个项目吗？', details: ['真实环节说明', '项目启动后，将无法修改绩效模板。', '环节开始后，将无法修改对应环节的设置和开始时间。'], cancelText: '取消', confirmText: '确定', confirmVariant: 'primary' })
+    await flushPromises()
+    const dialog = document.querySelector('.performance-confirm-dialog--project-start')!
+    expect(dialog.querySelectorAll('li')).toHaveLength(3)
+    expect(dialog.querySelector('[data-icon="WarningFilled"]')).not.toBeNull()
+    expect(dialog.querySelector('.performance-confirm-dialog__button--cancel')?.textContent).toBe('取消')
+    expect(dialog.querySelector('.performance-confirm-dialog__button--danger')?.textContent).toBe('确定')
+    wrapper.unmount()
+  })
+
   it('renders the captured warning composition and exact actions', async () => {
     const wrapper = mountDialog()
     await flushPromises()

@@ -55,12 +55,12 @@ async def test_internal_quality_queue_creation_is_atomic_upsert():
     await engine._ensure_internal_jobs()
 
     assert db.commits == 1
-    assert len(db.statements) == 7
+    assert len(db.statements) == 8
     sql = "\n".join(
         str(statement.compile(dialect=postgresql.dialect()))
         for statement in db.statements
     )
-    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == 7
+    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == 8
     assert [statement.compile().params["kind"] for statement in db.statements] == [
         "quality_queue",
         "cost_center_notification_queue",
@@ -68,9 +68,11 @@ async def test_internal_quality_queue_creation_is_atomic_upsert():
         "performance_reconsideration",
         "performance_comparison",
         "performance_cycle_lifecycle",
+        "performance_start_recovery",
         "performance_employment_sync",
     ]
-    assert db.statements[-2].compile().params["cron"] == "*/5 * * * *"
+    assert db.statements[-3].compile().params["cron"] == "*/5 * * * *"
+    assert db.statements[-2].compile().params["cron"] == "* * * * *"
     assert db.statements[-1].compile().params["cron"] == "0 9 * * *"
 
 
@@ -94,11 +96,14 @@ async def test_scheduler_start_bootstraps_cycle_lifecycle_before_loading_jobs(mo
 
     reload = AsyncMock(side_effect=reload_jobs)
     monkeypatch.setattr(engine, "reload_all_jobs", reload)
+    recover = AsyncMock(return_value=0)
+    monkeypatch.setattr(engine, "recover_project_starts", recover)
     await engine.start()
     await engine.start()
 
     scheduler.start.assert_called_once()
     reload.assert_awaited_once()
+    recover.assert_awaited_once()
     assert db.commits == 1
 
 

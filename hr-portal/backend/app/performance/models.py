@@ -809,13 +809,14 @@ CYCLE_LEAVER_MODE_REPORT_ONLY = "REPORT_ONLY"
 CYCLE_STATUS_DRAFT = "DRAFT"
 CYCLE_STATUS_LOCKED = "LOCKED"
 PROJECT_STATUS_DRAFT = "DRAFT"
+PROJECT_STATUS_STARTING = "STARTING"
 PROJECT_STATUS_STARTED = "STARTED"
 
 
 class PerformanceProject(Base):
     __tablename__ = "performance_projects"
     __table_args__ = (
-        CheckConstraint("status IN ('DRAFT', 'STARTED', 'ARCHIVED')", name="ck_performance_project_status"),
+        CheckConstraint("status IN ('DRAFT', 'STARTING', 'STARTED', 'ARCHIVED')", name="ck_performance_project_status"),
         Index("ix_performance_projects_cycle_ref", "cycle_ref"),
         Index("ix_performance_projects_cycle_status", "cycle_ref", "status"),
     )

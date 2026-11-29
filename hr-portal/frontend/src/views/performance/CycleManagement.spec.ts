@@ -34,6 +34,8 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   projectRemove: vi.fn(),
   projectGet: vi.fn(),
+  projectStart: vi.fn(),
+  projectWorkflow: vi.fn(),
   projectCopy: vi.fn(),
   listEvaluatorOptions: vi.fn(),
   templateList: vi.fn(),
@@ -60,6 +62,8 @@ vi.mock('@/api/performance', () => ({
   },
   performanceProjectApi: {
     get: mocks.projectGet,
+    start: mocks.projectStart,
+    getTemplateWorkflow: mocks.projectWorkflow,
     copy: mocks.projectCopy,
     remove: mocks.projectRemove,
     listEvaluatorOptions: mocks.listEvaluatorOptions,
@@ -378,6 +382,41 @@ describe('CycleManagement', () => {
     mocks.otherSettingsGet.mockResolvedValue({ overdue_single_submission_enabled: true, cycle_overdue_submission_override_enabled: true })
     mocks.comparisonOptions.mockResolvedValue({ templates: [{ template_id: 101, name: '年度模板', stages: [{ node_id: 'self', name: '员工自评' }, { node_id: 'manager', name: '上级评价' }] }], items: [{ content_id: 'content', item_id: 'rating', label: '绩效等级', option_ids: ['a', 'b'] }], warnings: [] })
     mocks.listEvaluatorOptions.mockResolvedValue({ organization_tree: [{ value: '集团/研发', label: '研发', level: 2, children: [] }], people: [{ value: 'E001', label: '员工（E001）' }], employee_types: [] })
+  })
+
+  it('按实际项目和模板节点显示启动说明，取消零命令，受理后只显示启动中并禁用编辑', async () => {
+    const ready = { ...project, configuration_completed: true, template_id: 101, flow_settings: { node_settings: {}, node_times: { custom: { start_at: '2020-01-01T00:00:00Z', end_at: '2099-01-01T00:00:00Z' } } } }
+    mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [ready] }], total: 1, page: 1, page_size: 20 })
+    mocks.projectGet.mockResolvedValue(ready)
+    mocks.projectWorkflow.mockResolvedValue({ nodes: [{ node_id: 'custom', node_type: 'evaluation', name: '项目真实环节', order: 1 }] })
+    mocks.projectStart.mockResolvedValue({ ...ready, status: 'STARTING' })
+    const wrapper = await mountView()
+    await wrapper.get('[aria-label="启动dee"]').trigger('click')
+    await flushPromises()
+    const dialog = () => document.querySelector('.performance-confirm-dialog--project-start')!
+    expect(dialog().textContent).toContain('「项目真实环节」的启动时间早于当前时间')
+    ;(dialog().querySelector('.performance-confirm-dialog__button--cancel') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.projectStart).not.toHaveBeenCalled()
+    await wrapper.get('[aria-label="启动dee"]').trigger('click')
+    await flushPromises()
+    ;(dialog().querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.projectStart).toHaveBeenCalledTimes(1)
+    expect(mocks.projectStart).toHaveBeenCalledWith(11)
+    expect(wrapper.get('.project-status').text()).toBe('启动中')
+    expect(wrapper.find('[aria-label="启动dee"]').exists()).toBe(false)
+    expect((wrapper.get('[aria-label="编辑dee"]').element as HTMLButtonElement).disabled).toBe(true)
+    const actions = wrapper.getComponent({ name: 'PerformanceProjectActions' })
+    expect(actions.findAllComponents({ name: 'ElDropdownItem' }).filter(item => ['copy', 'remove'].includes(item.props('command'))).every(item => item.props('disabled'))).toBe(true)
+    actions.getComponent({ name: 'ElDropdown' }).vm.$emit('command', 'remove')
+    actions.getComponent({ name: 'ElDropdown' }).vm.$emit('command', 'copy')
+    await flushPromises()
+    expect(mocks.projectRemove).not.toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: 'PerformanceProjectCopyDialog' }).props('modelValue')).toBe(false)
+    expect(wrapper.text()).not.toContain('项目已启动')
+    expect(wrapper.text()).not.toContain('项目启动失败')
+    wrapper.unmount()
   })
 
   it('按北京时间显示起止日期和真实创建时间，缺失创建时间不伪造', async () => {

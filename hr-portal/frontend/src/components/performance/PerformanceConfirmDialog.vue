@@ -3,12 +3,12 @@
     <div
       v-if="modelValue"
       class="performance-confirm-overlay"
-      :data-source-state-id="appearance === 'submit' ? 'rea-overdue-submit-confirm' : 'user-snapspec-20260831-template-delete-confirm'"
+      :data-source-state-id="appearance === 'project-start' ? 'rea-project-start-confirm' : appearance === 'submit' ? 'rea-overdue-submit-confirm' : 'user-snapspec-20260831-template-delete-confirm'"
       @mousedown.self="appearance !== 'submit' && cancel()"
     >
       <section
         class="performance-confirm-dialog"
-        :class="{ 'performance-confirm-dialog--calibration-completion': appearance === 'calibration-completion', 'performance-confirm-dialog--wide': requireConfirm, 'performance-confirm-dialog--primary': confirmVariant === 'primary', 'performance-confirm-dialog--submit': appearance === 'submit', 'performance-confirm-dialog--delegation': appearance === 'delegation', 'performance-confirm-dialog--result-opening': appearance === 'result-opening' }"
+        :class="{ 'performance-confirm-dialog--calibration-completion': appearance === 'calibration-completion', 'performance-confirm-dialog--wide': requireConfirm, 'performance-confirm-dialog--primary': confirmVariant === 'primary', 'performance-confirm-dialog--submit': appearance === 'submit', 'performance-confirm-dialog--project-start': appearance === 'project-start', 'performance-confirm-dialog--delegation': appearance === 'delegation', 'performance-confirm-dialog--result-opening': appearance === 'result-opening' }"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="performance-confirm-title"
@@ -70,7 +70,7 @@ const props = withDefaults(defineProps<{
   confirmDisabled?: boolean
   confirmVariant?: 'danger' | 'primary'
   errorMessage?: string
-  appearance?: 'default' | 'submit' | 'delegation' | 'result-opening' | 'calibration-completion'
+  appearance?: 'default' | 'submit' | 'project-start' | 'delegation' | 'result-opening' | 'calibration-completion'
 }>(), {
   message: '后续配置项目将无法使用该模板，确定删除吗？',
   subject: '',
@@ -172,8 +172,8 @@ onBeforeUnmount(() => {
 
 .performance-confirm-dialog {
   --performance-confirm-width: var(--performance-dialog-width);
-  width: min(var(--performance-confirm-width), calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
+  width: min(var(--performance-confirm-width), calc(100vw - var(--performance-dialog-viewport-inset)));
+  max-height: calc(100vh - var(--performance-dialog-viewport-inset));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -195,7 +195,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-height: var(--performance-dialog-header-min-height);
-  max-height: calc(100vh - var(--performance-dialog-footer-height) - 32px);
+  max-height: calc(100vh - var(--performance-dialog-footer-height) - var(--performance-dialog-viewport-inset));
   overflow: auto;
   padding: var(--performance-dialog-padding);
   box-sizing: border-box;
@@ -207,7 +207,7 @@ onBeforeUnmount(() => {
   width: 100%;
   font-size: var(--font-size-lg);
   font-weight: 600;
-  line-height: 24px;
+  line-height: var(--performance-dialog-header-title-line-height);
 }
 
 .performance-confirm-dialog__icon {
@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
   color: var(--color-text-warning-strong);
   font-size: var(--font-size-lg);
   font-weight: 600;
-  line-height: 24px;
+  line-height: var(--performance-dialog-header-title-line-height);
 }
 
 .performance-confirm-dialog__icon svg {
@@ -229,7 +229,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   box-sizing: border-box;
-  line-height: 24px;
+  line-height: var(--performance-dialog-header-title-line-height);
 }
 
 .performance-confirm-dialog__title-content {
@@ -241,44 +241,44 @@ onBeforeUnmount(() => {
   margin: var(--performance-dialog-body-gap) 0 0 var(--performance-dialog-body-indent);
   font-size: var(--font-size-md);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--performance-button-line-height);
   color: var(--color-text-primary);
 }
 
 .performance-confirm-dialog__subject { display: inline; white-space: nowrap; color: var(--color-action-primary); }
-.performance-confirm-dialog__des { display: block; margin-top: 4px; color: var(--color-text-secondary); }
+.performance-confirm-dialog__des { display: block; margin-top: var(--spacing-1); color: var(--color-text-secondary); }
 
 .performance-confirm-dialog__error { color: var(--performance-field-error-color); }
-.performance-confirm-dialog__check-field { display: flex; margin-top: 8px; }
-.performance-confirm-dialog--submit .performance-confirm-dialog__check-field { margin: 8px 0 0 var(--performance-dialog-body-indent); }
+.performance-confirm-dialog__check-field { display: flex; margin-top: var(--spacing-2); }
+.performance-confirm-dialog--submit .performance-confirm-dialog__check-field { margin: var(--spacing-2) 0 0 var(--performance-dialog-body-indent); }
 .performance-confirm-dialog__confirm-field {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-2);
-  margin-top: 26px;
+  margin-top: var(--performance-confirm-field-gap);
 }
 
 .performance-confirm-dialog__confirm-label {
   font-size: var(--font-size-md);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--performance-button-line-height);
   color: var(--color-text-primary);
 }
 
 .performance-confirm-dialog__required-mark {
-  margin-left: 2px;
+  margin-left: var(--ui-radio-focus-width);
   font-family: SimSun, sans-serif;
   color: var(--color-text-danger-strong);
 }
 
 .performance-confirm-dialog__confirm-input {
   width: 100%;
-  height: 32px;
-  padding: 4px 8px 4px 11px;
+  height: var(--performance-dialog-viewport-inset);
+  padding: var(--spacing-1) var(--spacing-2) var(--spacing-1) var(--performance-button-padding-x);
   box-sizing: border-box;
-  border: 1px solid var(--color-line-control);
+  border: var(--ui-control-border-width) solid var(--color-line-control);
   border-radius: var(--performance-control-radius);
-  font: 400 var(--font-size-md)/22px var(--font-sans);
+  font: 400 var(--font-size-md)/var(--performance-button-line-height) var(--font-sans);
   color: var(--color-text-primary);
   background: var(--color-surface-card);
   transition: border-color 0.1s linear;
@@ -305,7 +305,7 @@ onBeforeUnmount(() => {
   align-items: center;
   margin-right: auto;
   font-size: var(--font-size-md);
-  line-height: 22px;
+  line-height: var(--performance-button-line-height);
 }
 
 .performance-confirm-dialog__footer-actions {
@@ -321,9 +321,9 @@ onBeforeUnmount(() => {
   width: var(--performance-button-min-width);
   min-width: var(--performance-button-min-width);
   height: var(--performance-button-height);
-  padding: 4px var(--performance-button-padding-x);
+  padding: var(--spacing-1) var(--performance-button-padding-x);
   box-sizing: border-box;
-  border: 1px solid;
+  border: var(--ui-control-border-width) solid;
   border-radius: var(--performance-button-radius);
   font: var(--performance-button-font-weight) var(--performance-button-font-size)/var(--performance-button-line-height) var(--font-sans);
   white-space: nowrap;
@@ -344,8 +344,8 @@ onBeforeUnmount(() => {
 }
 
 .performance-confirm-dialog__button:focus-visible {
-  outline: 2px solid var(--performance-dialog-focus-ring);
-  outline-offset: 2px;
+  outline: var(--ui-radio-focus-width) solid var(--performance-dialog-focus-ring);
+  outline-offset: var(--ui-radio-focus-width);
 }
 
 .performance-confirm-dialog__button--cancel:hover:not(:disabled) {
@@ -365,30 +365,43 @@ onBeforeUnmount(() => {
 .performance-confirm-dialog--delegation { --performance-confirm-width:var(--performance-dialog-wide-width); }
 .performance-confirm-overlay:has(.performance-confirm-dialog--delegation) { background:var(--performance-overlay-dark); z-index:calc(var(--performance-confirm-z-index) + 2); }
 .performance-confirm-dialog--delegation .performance-confirm-dialog__header { min-height:0; }
-.performance-confirm-dialog--delegation .performance-confirm-dialog__body { margin:8px 0 20px 40px; color:var(--color-text-secondary); }
-.performance-confirm-dialog--delegation .performance-confirm-dialog__footer { padding:0 24px 24px; }
+.performance-confirm-dialog--delegation .performance-confirm-dialog__body { margin:var(--spacing-2) 0 var(--spacing-5) var(--performance-dialog-body-indent); color:var(--color-text-secondary); }
+.performance-confirm-dialog--delegation .performance-confirm-dialog__footer { padding:0 var(--performance-dialog-header-title-line-height) var(--performance-dialog-header-title-line-height); }
 .performance-confirm-dialog--delegation .performance-confirm-dialog__button { font-weight:400; }
-.performance-confirm-dialog--submit{--performance-confirm-width:420px;width:min(420px,calc(100vw - 64px));max-height:calc(100vh - 64px);border-radius:8px;box-shadow:none}
-.performance-confirm-overlay:has(.performance-confirm-dialog--submit){padding:32px;background:rgba(0,0,0,.55)}
-.performance-confirm-dialog--submit .performance-confirm-dialog__header{flex:1 1 auto;min-height:0;max-height:calc(100vh - 120px);padding:24px}
-.performance-confirm-dialog--submit .performance-confirm-dialog__title{align-items:flex-start;min-height:24px}
-.performance-confirm-dialog--submit .performance-confirm-dialog__icon{height:24px;align-items:center;line-height:0}
-.performance-confirm-dialog--submit .performance-confirm-dialog__body{margin:8px 0 0 40px;font-size:14px;line-height:22px}
+.performance-confirm-dialog--submit{--performance-confirm-width:var(--performance-dialog-width);width:min(var(--performance-dialog-width),calc(100vw - var(--performance-dialog-viewport-inset) * 2));max-height:calc(100vh - var(--performance-dialog-viewport-inset) * 2);border-radius:var(--spacing-2);box-shadow:none}
+.performance-confirm-overlay:has(.performance-confirm-dialog--submit){padding:var(--performance-dialog-viewport-inset);background:var(--performance-overlay-dark)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__header{flex:1 1 auto;min-height:0;max-height:calc(100vh - var(--performance-confirm-submit-viewport-height));padding:var(--performance-dialog-header-title-line-height)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__title{align-items:flex-start;min-height:var(--performance-dialog-header-title-line-height)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__icon{height:var(--performance-dialog-header-title-line-height);align-items:center;line-height:0}
+.performance-confirm-dialog--submit .performance-confirm-dialog__body{margin:var(--spacing-2) 0 0 var(--performance-dialog-body-indent);font-size:var(--font-size-md);line-height:var(--performance-button-line-height)}
 .performance-confirm-dialog--submit .performance-confirm-dialog__icon{color:var(--color-action-primary)}
 .performance-confirm-dialog--submit .performance-confirm-dialog__body{color:var(--performance-text-secondary)}
-.performance-confirm-dialog--submit .performance-confirm-dialog__footer{min-height:56px;padding:0 24px 24px;gap:12px}
-.performance-confirm-dialog--submit .performance-confirm-dialog__footer-left{margin-right:auto;padding-right:12px}
-.performance-confirm-dialog--submit .performance-confirm-dialog__footer-actions{display:flex;align-items:flex-end;gap:12px;margin-left:auto}
-.performance-confirm-dialog--submit .performance-confirm-dialog__button{height:32px;min-width:80px;padding:4px 11px;font-weight:400;font-size:14px;line-height:22px;border-radius:6px}
-.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger{background:#1456f0;border-color:#1456f0;color:#fff}
-.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger:hover:not(:disabled){background:#336df4;border-color:#336df4;color:#fff}
-.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger:active:not(:disabled){background:#0442d2;border-color:#0442d2;color:#fff}
-.performance-confirm-dialog--submit .performance-confirm-dialog__button--cancel:active:not(:disabled){background:#eff0f1}
+.performance-confirm-dialog--submit .performance-confirm-dialog__footer{min-height:var(--performance-dialog-footer-height);padding:0 var(--performance-dialog-header-title-line-height) var(--performance-dialog-header-title-line-height);gap:var(--spacing-3)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__footer-left{margin-right:auto;padding-right:var(--spacing-3)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__footer-actions{display:flex;align-items:flex-end;gap:var(--spacing-3);margin-left:auto}
+.performance-confirm-dialog--submit .performance-confirm-dialog__button{height:var(--performance-dialog-viewport-inset);min-width:var(--performance-dialog-button-width);padding:var(--spacing-1) var(--performance-button-padding-x);font-weight:400;font-size:var(--font-size-md);line-height:var(--performance-button-line-height);border-radius:var(--performance-button-radius)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger{background:var(--color-primary-hover);border-color:var(--color-primary-hover);color:var(--color-surface-card)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger:hover:not(:disabled){background:var(--performance-button-primary-hover-background);border-color:var(--performance-button-primary-hover-background);color:var(--color-surface-card)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger:active:not(:disabled){background:var(--performance-confirm-submit-active);border-color:var(--performance-confirm-submit-active);color:var(--color-surface-card)}
+.performance-confirm-dialog--submit .performance-confirm-dialog__button--cancel:active:not(:disabled){background:var(--color-surface-disabled)}
 .performance-confirm-dialog--calibration-completion{--performance-confirm-width:var(--performance-dialog-calibration-completion-width)}
 .performance-confirm-dialog--calibration-completion .performance-confirm-dialog__header{min-height:0}
 .performance-confirm-dialog--calibration-completion .performance-confirm-dialog__title{align-items:flex-start;font-size:var(--performance-dialog-header-title-size);line-height:var(--performance-dialog-header-title-line-height);font-weight:var(--performance-dialog-header-title-weight)}
 .performance-confirm-dialog--calibration-completion .performance-confirm-dialog__icon{align-items:center;color:var(--performance-dialog-warning-icon)}
 .performance-confirm-dialog--calibration-completion .performance-confirm-dialog__footer{padding-bottom:var(--performance-dialog-padding)}
+.performance-confirm-dialog--project-start { --performance-confirm-width: var(--performance-project-start-dialog-width); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__header { min-height: 0; }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__title { align-items: flex-start; font-size: var(--performance-dialog-header-title-size); line-height: var(--performance-dialog-header-title-line-height); font-weight: var(--performance-dialog-header-title-weight); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__icon { align-items: center; color: var(--color-text-warning-strong); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__details { padding-left: var(--performance-project-start-bullet-indent); list-style: disc; }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__details li { display: list-item; margin: 0; }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__details li + li { margin-top: var(--spacing-2); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__details li::before { content: none; }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__details li::marker { color: var(--color-text-placeholder); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__footer { padding: 0 var(--performance-dialog-padding) var(--performance-dialog-padding); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__button--danger { background: var(--color-primary-hover); border-color: var(--color-primary-hover); color: var(--color-surface-card); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__button--danger:hover:not(:disabled) { background: var(--performance-button-primary-hover-background); border-color: var(--performance-button-primary-hover-background); color: var(--color-surface-card); }
+.performance-confirm-dialog--project-start .performance-confirm-dialog__button--danger:active:not(:disabled) { background: var(--performance-confirm-submit-active); border-color: var(--performance-confirm-submit-active); }
 .performance-confirm-dialog--result-opening{--color-action-primary:var(--color-primary-hover)}
 .performance-confirm-dialog--result-opening .performance-confirm-dialog__title{align-items:flex-start}
 .performance-confirm-dialog--result-opening .performance-confirm-dialog__icon{align-items:center;color:var(--color-action-primary)}

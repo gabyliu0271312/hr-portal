@@ -788,6 +788,11 @@ class PerformanceTemplateWorkflowService:
         await self.db.execute(select(PerformanceTemplateWorkflow).where(
             PerformanceTemplateWorkflow.template_id == template_id,
         ).with_for_update().execution_options(populate_existing=True))
+        if await self.db.scalar(select(PerformanceProject.id).where(
+            PerformanceProject.settings["template_id"].as_string() == str(template_id),
+            PerformanceProject.status == "STARTING",
+        ).limit(1)):
+            raise TemplateWorkflowLockedError("模板使用的项目启动中，暂不能修改模板")
 
     async def sync_project_display(self, template_id: int, nodes: list[dict], library: list[dict], previous_nodes: list[dict], previous_library: list[dict]) -> None:
         from app.performance.calibration_service import calibration_template

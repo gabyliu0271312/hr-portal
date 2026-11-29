@@ -18,6 +18,7 @@ function project(overrides: Partial<PerformanceCycleProjectShell>): PerformanceC
 
 describe('performanceProjectStatusKey', () => {
   it('maps the four project states to the shared filter keys', () => {
+    expect(performanceProjectStatusKey(project({ status: 'STARTING' }))).toBe('starting')
     expect(performanceProjectStatusKey(project({ status: 'STARTED' }))).toBe('enabled')
     expect(performanceProjectStatusKey(project({ status: 'ARCHIVED' }))).toBe('finished')
     expect(performanceProjectStatusKey(project({ status: 'DRAFT', configuration_completed: true }))).toBe('unable')

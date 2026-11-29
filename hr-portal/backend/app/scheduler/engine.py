@@ -9,6 +9,7 @@ cron 触发时也走 run_job_now，handler 不区分触发源。
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from copy import deepcopy
 from datetime import datetime, UTC
@@ -30,6 +31,7 @@ class SchedulerEngine:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._scheduler: AsyncIOScheduler | None = None
         self._session_factory = session_factory
+        self._project_start_slots = asyncio.Semaphore(2)
 
     # ===== 生命周期 =====
 
@@ -40,6 +42,7 @@ class SchedulerEngine:
         self._scheduler.start()
         await self._ensure_internal_jobs()
         await self.reload_all_jobs()
+        await self.recover_project_starts()
         logger.info("[scheduler] started")
 
     async def shutdown(self) -> None:
@@ -64,6 +67,7 @@ class SchedulerEngine:
                 ("performance_reconsideration", {}),
                 ("performance_comparison", {"batch_size": 20}),
                 ("performance_cycle_lifecycle", {}),
+                ("performance_start_recovery", {}),
                 ("performance_employment_sync", {}),
             ):
                 cron = {
@@ -148,10 +152,58 @@ class SchedulerEngine:
 
     # ===== 统一执行入口（手动 + cron 共用）=====
 
-    def trigger_job_soon(self, job_id: int) -> None:
-        if self._scheduler is not None:
-            self._scheduler.add_job(self._cron_trigger_callback, trigger="date", args=[job_id],
-                id=f"immediate-{job_id}", replace_existing=True, misfire_grace_time=600)
+    async def recover_project_starts(self) -> int:
+        from app.performance.models import PerformanceProject, PROJECT_STATUS_STARTING
+        terminal = select(JobRun.id).where(JobRun.job_id == ScheduledJob.id, JobRun.status.in_(["failed", "success"])).exists()
+        async with self._session_factory() as db:
+            ids = list((await db.execute(select(ScheduledJob.id).join(
+                PerformanceProject, PerformanceProject.id == ScheduledJob.business_id,
+            ).where(ScheduledJob.kind == "performance_project_start", ScheduledJob.enabled.is_(True),
+                    PerformanceProject.status == PROJECT_STATUS_STARTING,
+                    (ScheduledJob.last_status.is_(None) | (ScheduledJob.last_status == "running")), ~terminal))).scalars())
+        for job_id in ids:
+            self.trigger_job_soon(job_id)
+        return len(ids)
+
+    async def _run_project_start(self, job_id: int, triggered_by: str) -> JobRun | None:
+        async with self._project_start_slots:
+            return await self._run_project_start_locked(job_id, triggered_by)
+
+    async def _run_project_start_locked(self, job_id: int, triggered_by: str) -> JobRun | None:
+        import hashlib
+        from app.performance.models import PerformanceProject, PROJECT_STATUS_STARTING
+        lock_key = int.from_bytes(hashlib.blake2b(f"performance_project_start:{job_id}".encode(), digest_size=8).digest(), "big", signed=True)
+        async with self._session_factory() as lock_db:
+            if not await lock_db.scalar(select(func.pg_try_advisory_xact_lock(lock_key))):
+                return None
+            try:
+                job = await lock_db.get(ScheduledJob, job_id)
+                if job is None or not job.enabled or job.last_status in {"failed", "success"}:
+                    return None
+                terminal = await lock_db.scalar(select(JobRun.id).where(JobRun.job_id == job_id, JobRun.status.in_(["failed", "success"])).limit(1))
+                project = await lock_db.get(PerformanceProject, job.business_id)
+                if terminal or project is None or project.status != PROJECT_STATUS_STARTING:
+                    return None
+                run = await self._execute_job(job_id, triggered_by)
+                switch = (job.payload or {}).get("identity_switch")
+                if switch and run is not None and run.status == "success":
+                    from app.identity_switch.service import SwitchCall
+                    from app.identity_switch.notifications import finalize_operation
+                    try:
+                        await finalize_operation(SwitchCall(**switch), session_factory=self._session_factory)
+                    except Exception:
+                        logger.exception("[scheduler] project startup notification finalization failed: job=%s", job_id)
+                return run
+            finally:
+                await lock_db.rollback()
+
+    def trigger_job_soon(self, job_id: int, *, require_running: bool = False) -> None:
+        if self._scheduler is None:
+            if require_running:
+                raise RuntimeError("SchedulerEngine is not running")
+            return
+        self._scheduler.add_job(self._cron_trigger_callback, trigger="date", args=[job_id],
+            id=f"immediate-{job_id}", replace_existing=True, misfire_grace_time=600)
 
     async def _run_reminder_batch(self, job_id: int, triggered_by: str) -> JobRun | None:
         from app.performance.batch_reminders import KIND, LOCK_KEY, prepare_next
@@ -218,6 +270,11 @@ class SchedulerEngine:
             kind = await probe_db.scalar(select(ScheduledJob.kind).where(ScheduledJob.id == job_id))
         if kind == "performance_reminder_batch":
             return await self._run_reminder_batch(job_id, triggered_by)
+        if kind == "performance_project_start":
+            return await self._run_project_start(job_id, triggered_by)
+        return await self._execute_job(job_id, triggered_by)
+
+    async def _execute_job(self, job_id: int, triggered_by: str) -> JobRun | None:
         async with self._session_factory() as db:
             job = await db.get(ScheduledJob, job_id)
             if job is None:
@@ -284,6 +341,8 @@ class SchedulerEngine:
                         job2.last_run_at = run2.finished_at
                         job2.last_status = "failed"
                         job2.last_message = str(e)[:1000]
+                        if job2.kind == "performance_project_start":
+                            job2.enabled = False
                         if job2.kind == "datasource_sync":
                             from app.datasources.models import DataSource
 

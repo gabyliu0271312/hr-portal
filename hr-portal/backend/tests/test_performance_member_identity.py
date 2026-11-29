@@ -464,7 +464,7 @@ async def test_daily_status_job_bootstrap_is_idempotent_and_preserves_admin_conf
     await engine._ensure_internal_jobs()
     with Session(bind) as db:
         jobs = list(db.scalars(select(ScheduledJob)))
-        assert len(jobs) == 7
+        assert len(jobs) == 8
         job = next(job for job in jobs if job.kind == "performance_employment_sync")
         assert job.cron == "0 10 * * *" and job.enabled is False
 
