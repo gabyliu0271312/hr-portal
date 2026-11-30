@@ -1,18 +1,19 @@
 <template>
-  <ProjectPerformanceMatrix v-if="tab === 'matrix'" :key="scopeKey" embedded readonly :project-id="projectId" :cycle-id="cycleId" :provider="matrixProvider" @open-member="openMember" />
-  <ProjectStatisticsReportPanel v-else :key="scopeKey" embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
+  <ProjectPerformanceMatrix v-if="tab === 'matrix'" v-model:filters="filters" :key="scopeKey" embedded readonly :project-id="projectId" :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="matrixProvider" @open-member="openMember" />
+  <ProjectStatisticsReportPanel v-else v-model:filters="filters" :key="scopeKey" embedded :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
-import { performanceWorkbenchApi, type PeoplePageQuery, type PerformanceReviewMemberContext, type PerformanceReviewNode, type ReportPeopleQuery } from '@/api/performance'
+import { performanceFilterPresetApi, performanceWorkbenchApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReviewMemberContext, type PerformanceReviewNode, type ReportPeopleQuery } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import ProjectPerformanceMatrix from './ProjectPerformanceMatrix.vue'
 import ProjectStatisticsReportPanel from './ProjectStatisticsReportPanel.vue'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from './projectStatisticsReport'
 
-const props = defineProps<{ projectId: number; cycleId: number; node: PerformanceReviewNode; tab: 'matrix' | 'reports' }>()
+const props = defineProps<{ projectId: number; cycleId: number; node: PerformanceReviewNode; tab: 'matrix' | 'reports'; filterOptionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof performanceWorkbenchApi.taskAnalysisFilterOptions> }>()
+const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const emit = defineEmits<{ 'open-member': [member: PerformanceReviewMemberContext] }>()
 const scopeKey = computed(() => JSON.stringify([props.projectId, props.cycleId, props.node.node_id, props.node.phase_id, employeeSwitchEpoch.value]))
 const scope = computed(() => {
@@ -20,28 +21,50 @@ const scope = computed(() => {
   const projectId = props.projectId, nodeId = props.node.node_id, phaseId = props.node.phase_id
   return { key, projectId, nodeId, phaseId }
 })
+const filterOptionsProvider = computed(() => {
+  if (props.filterOptionsProvider) return props.filterOptionsProvider
+  const { projectId, nodeId, phaseId } = scope.value
+  return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(projectId, nodeId, phaseId, key, keyword)
+})
+const filterPresetProvider = computed(() => {
+  const { projectId, nodeId, phaseId } = scope.value
+  const presetScope = { cycle_id: props.cycleId, source: 'review' as const, project_id: projectId, node_id: nodeId, ...(phaseId ? { phase_id: phaseId } : {}) }
+  return {
+    list: () => performanceFilterPresetApi.list(presetScope),
+    save: (name: string, value: PerformanceMemberFilters) => performanceFilterPresetApi.save(presetScope, name, value),
+    remove: (id: number) => performanceFilterPresetApi.remove(presetScope, id),
+  }
+})
 const matrixProvider = computed(() => {
   const { projectId, nodeId, phaseId } = scope.value
-  return () => performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId)
+  return () => filters.value.conditions.length
+    ? performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId, filters.value)
+    : performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId)
 })
 const statisticsProvider = computed<ProjectReportProvider>(() => {
   const { projectId, nodeId, phaseId } = scope.value
   return async ({ dimension, indicatorKey }) => {
-    const report = await performanceWorkbenchApi.taskAnalysisStatistics(projectId, nodeId, dimension, indicatorKey, phaseId)
+    const report = filters.value.conditions.length
+      ? await performanceWorkbenchApi.taskAnalysisStatistics(projectId, nodeId, dimension, indicatorKey, phaseId, filters.value)
+      : await performanceWorkbenchApi.taskAnalysisStatistics(projectId, nodeId, dimension, indicatorKey, phaseId)
     return { ...report, ratings: report.ratings.map(rating => ({ ...rating, color: rating.color ?? undefined })) }
   }
 })
 const comparisonProvider = computed<ProjectReportComparisonProvider>(() => {
   const { projectId, nodeId, phaseId } = scope.value
   return async query => {
-    const report = await performanceWorkbenchApi.taskAnalysisComparison(projectId, nodeId, query, phaseId)
+    const report = filters.value.conditions.length
+      ? await performanceWorkbenchApi.taskAnalysisComparison(projectId, nodeId, query, phaseId, filters.value)
+      : await performanceWorkbenchApi.taskAnalysisComparison(projectId, nodeId, query, phaseId)
     const normalize = (ratings: typeof report.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
     return { ...report, ratings: normalize(report.ratings), xRatings: report.xRatings ? normalize(report.xRatings) : undefined, yRatings: report.yRatings ? normalize(report.yRatings) : undefined }
   }
 })
 const peopleProvider = computed(() => {
   const { projectId, nodeId, phaseId } = scope.value
-  return (selection: ReportPeopleQuery, query: PeoplePageQuery) => performanceWorkbenchApi.taskAnalysisPeople(projectId, nodeId, selection, query, phaseId)
+  return (selection: ReportPeopleQuery, query: PeoplePageQuery) => filters.value.conditions.length
+    ? performanceWorkbenchApi.taskAnalysisPeople(projectId, nodeId, selection, query, phaseId, filters.value)
+    : performanceWorkbenchApi.taskAnalysisPeople(projectId, nodeId, selection, query, phaseId)
 })
 let memberRequest = 0
 onBeforeUnmount(() => { memberRequest++ })

@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { projectManagementApi, type PerformanceMemberFilters, type PerformanceMemberFilterPreset } from '@/api/performance'
+import type { PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import PerformancePopover from './PerformancePopover.vue'
 import PerformanceIconButton from './PerformanceIconButton.vue'
 import PerformanceSymbol from './PerformanceSymbol.vue'
 import DownOutlinedIcon from './DownOutlinedIcon.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 
-const props = defineProps<{ cycleId: number; contextKey: string; visible: boolean; filters: PerformanceMemberFilters; disabled?: boolean }>()
+const props = defineProps<{ cycleId: number; contextKey: string; visible: boolean; filters: PerformanceMemberFilters; disabled?: boolean; provider?: PerformanceFilterPresetProvider }>()
 const emit = defineEmits<{ select: [filters: PerformanceMemberFilters] }>()
+const presetApi = computed(() => props.provider || {
+  list: () => projectManagementApi.cycleMemberFilterPresets(props.cycleId),
+  save: (name: string, filters: PerformanceMemberFilters) => projectManagementApi.saveCycleMemberFilterPreset(props.cycleId, name, filters),
+  remove: (id: number) => projectManagementApi.deleteCycleMemberFilterPreset(props.cycleId, id),
+})
 const items = ref<PerformanceMemberFilterPreset[]>([])
 const mode = ref<'list' | 'save' | null>(null)
 const anchor = ref<HTMLElement | null>(null)
@@ -23,12 +29,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await projectManagementApi.cycleMemberFilterPresets(props.cycleId)
+    const result = await presetApi.value.list()
     if (request === sequence) items.value = result.items
   } catch { if (request === sequence) error.value = '已存条件加载失败，请重试' }
   finally { if (request === sequence) loading.value = false }
 }
-watch(() => [props.cycleId, props.contextKey], () => { items.value = []; mode.value = null; saving.value = false; void load() }, { immediate: true })
+watch(() => [props.cycleId, props.contextKey, props.provider], () => { items.value = []; mode.value = null; saving.value = false; void load() }, { immediate: true })
 watch(() => props.visible, visible => { if (!visible) { mode.value = null; removing.value = null; name.value = '' } })
 onBeforeUnmount(() => { ++sequence })
 function open(next: 'list' | 'save', event: MouseEvent) {
@@ -46,7 +52,7 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    const item = await projectManagementApi.saveCycleMemberFilterPreset(props.cycleId, name.value, props.filters)
+    const item = await presetApi.value.save(name.value, props.filters)
     if (request !== sequence) return
     items.value = [item, ...items.value.filter(existing => existing.id !== item.id)]
     mode.value = null
@@ -60,7 +66,7 @@ async function remove(id: number) {
   saving.value = true
   error.value = ''
   try {
-    await projectManagementApi.deleteCycleMemberFilterPreset(props.cycleId, id)
+    await presetApi.value.remove(id)
     if (request !== sequence) return
     items.value = items.value.filter(item => item.id !== id)
     removing.value = null

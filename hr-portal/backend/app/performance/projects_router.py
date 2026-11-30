@@ -2292,9 +2292,14 @@ async def project_matrix(
     project_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
 ):
     project = await _get_project(db, project_id)
     scope = await _project_data_scope(context, project, db, "performance.frontend.data-view")
+    if filters is not None:
+        cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+        (_, _, scopes), _, _ = await _filtered_authorized_scope((cycle, [project], {project.id: scope}), context, db, filters)
+        scope = scopes[project.id]
 
     snapshot_id = _latest_member_snapshot_statement(project_id)
     members = list((await db.execute(
@@ -3397,6 +3402,7 @@ async def export_project_members(
     sort_order: str | None = Query(default=None, pattern="^(asc|desc)$"),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
 ):
     _enable_member_read_reuse(db)
     project = await _get_project(db, project_id)
@@ -3410,6 +3416,9 @@ async def export_project_members(
     scope = export_scope if view_scope is None else view_scope if export_scope is None else view_scope & export_scope
     schema = await _management_member_schema(context, db, project=project, scope=scope)
     items, rating_columns = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db)
+    if filters is not None:
+        cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+        items, _ = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle.id, export=True)
     await hydrate_project_member_rows(db, items, context=context, verified_view=True)
     return ProjectMemberPage(items=items, total=len(items), page=1, page_size=len(items), rating_columns=rating_columns, **schema)
 
@@ -3427,6 +3436,7 @@ async def list_project_members(
     matrix_level: str | None = None,
     matrix_rating: str | None = None,
     matrix_bu: str | None = None,
+    filters: str | None = None,
 ):
     _enable_member_read_reuse(db)
     project = await _get_project(db, project_id)
@@ -3445,11 +3455,14 @@ async def list_project_members(
     schema = await _management_member_schema(context, db, project=project, scope=scope)
     if matrix_level and matrix_rating:
         scope = await _matrix_drilldown_scope(project, scope, matrix_level, matrix_rating, db, bu=matrix_bu)
-    if isinstance(page, int) and sort_by in (None, "name") and sort_order != "desc":
+    if filters is None and isinstance(page, int) and sort_by in (None, "name") and sort_order != "desc":
         items, rating_columns, total = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size)
         await hydrate_project_member_rows(db, items, context=context, verified_view=True)
         return ProjectMemberPage(items=items, total=total, page=page, page_size=page_size, rating_columns=rating_columns, **schema)
     items, rating_columns = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db)
+    if filters is not None:
+        cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+        items, _ = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle.id)
     total = len(items)
     start = (page - 1) * page_size
     items = items[start:start + page_size]
@@ -3529,12 +3542,16 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
             role = await _member_visibility_role(context, project, None, scope, actor_ref, db)
             fields.update(rules[role])
     schema = column_schema(rating_columns, fields, nodes, "management", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"})
-    from app.performance.member_filters_service import stage_filter_field, rating_filter_field
+    from app.performance.member_filters_service import stage_filter_field, rating_filter_field, CURRENT_EMPLOYMENT_FIELD
+    if "employment_status" in fields:
+        schema["_filter_fields"] = [deepcopy(CURRENT_EMPLOYMENT_FIELD)]
+    else:
+        schema["_filter_fields"] = []
     if rating_metadata is None:
         final = _final_result_snapshot(nodes)
         rating_metadata = _task_rating_metadata(await _matrix_node_schema(final, project, db)) if final else []
     allowed_keys = set(schema["allowed_column_keys"])
-    schema["_filter_fields"] = [stage_filter_field(node) for node in nodes] + [
+    schema["_filter_fields"] += [stage_filter_field(node) for node in nodes] + [
         rating_filter_field(rating) for rating in rating_metadata if rating["key"] in allowed_keys]
     if isinstance(cache, dict):
         cache[key] = {"schema": schema, "nodes": nodes, "rating_columns": rating_columns, "metadata": rating_metadata, "rules": rules}
@@ -3642,6 +3659,91 @@ async def _inject_is_manager_values(db: AsyncSession, items: list) -> None:
             item.filter_values = {**(getattr(item, "filter_values", None) or {}), "is_manager": value}
 
 
+async def _apply_member_filters(items, schema, filters, context, db, *, cycle_id=None, overview=False, options=False, history_scope_loader=None, export=False):
+    from app.performance.member_filters_service import parse_member_filters, filter_member_rows
+    from app.performance.member_identity_service import inject_current_employment_filter_values
+    parsed = parse_member_filters(filters)
+    schema = deepcopy(schema)
+    schema["_overview_filters"] = overview
+    keys = {condition["key"] for condition in parsed["conditions"]} if parsed else set()
+    if overview:
+        from app.performance.member_filters_service import OVERVIEW_FILTER_KEYS, invalid_filter
+        if not keys <= OVERVIEW_FILTER_KEYS:
+            invalid_filter()
+    if "is_manager" in keys:
+        await _inject_is_manager_values(db, items)
+    if "current_employment_status" in keys:
+        await inject_current_employment_filter_values(db, items)
+    if not overview and (options or any(key.startswith("history_rating:") for key in keys)):
+        if history_scope_loader is None:
+            await _cycle_member_history_filters(cycle_id, items, schema, context, db, export=export)
+        else:
+            await _scoped_member_history_filters(cycle_id, items, schema, context, db, history_scope_loader)
+    return filter_member_rows(items, parsed, schema), schema
+
+
+async def _scoped_member_history_filters(cycle_id, items, schema, context, db, loader):
+    from app.performance.member_filters_service import member_filter_values
+    cycles = list((await db.execute(select(PerformanceCycle).where(PerformanceCycle.id != cycle_id).order_by(PerformanceCycle.id))).scalars().all())
+    for previous in cycles:
+        try:
+            _cycle, projects, scopes = await loader(previous.id)
+        except (PerformanceIdentityMappingNotFound, HTTPException) as exc:
+            if isinstance(exc, HTTPException) and exc.status_code not in {403, 404}:
+                raise
+            continue
+        authorized = [(project, scopes[project.id]) for project in projects]
+        previous_schema = await _management_member_schema(context, db, authorized=authorized, readonly=True)
+        historical, _, _ = await _authorized_member_rows(authorized, None, None, None, context, db, previous_schema, readonly=True)
+        by_employee, ambiguous = {}, set()
+        for item in historical:
+            if item.employee_no in by_employee:
+                ambiguous.add(item.employee_no)
+            by_employee[item.employee_no] = {f"history_rating:{previous.id}:{key.removeprefix('rating:')}": value
+                for key, value in member_filter_values(item).items() if key.startswith("rating:")}
+        for field in previous_schema.get("_filter_fields", []):
+            if field["key"].startswith("rating:") and field.get("options"):
+                schema.setdefault("_filter_fields", []).append({**field,
+                    "key": f"history_rating:{previous.id}:{field['key'].removeprefix('rating:')}",
+                    "group": ["历史周期绩效结果", previous.name]})
+        for item in items:
+            if item.employee_no not in ambiguous:
+                item.filter_values.update(by_employee.get(item.employee_no, {}))
+
+
+async def _filtered_authorized_scope(authorized, context, db, filters=None, *, readonly=False, overview=False, options=False, history_scope_loader=None):
+    if filters is None and not options:
+        return authorized, [], {}
+    cycle, projects, scopes = authorized
+    permitted = [(project, scopes[project.id]) for project in projects]
+    schema = await _management_member_schema(context, db, authorized=permitted, readonly=readonly)
+    items, _, _ = await _authorized_member_rows(permitted, None, None, None, context, db, schema, readonly=readonly)
+    items, schema = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle.id,
+        overview=overview, options=options, history_scope_loader=history_scope_loader)
+    selected = {(item.project_id, item.employee_no) for item in items}
+    return (cycle, projects, {project.id: {employee for project_id, employee in selected if project_id == project.id}
+        for project in projects}), items, schema
+
+
+async def _overview_filter_matches(cycle_id, authorized, context, db, filters):
+    """总览只允许四字段白名单；返回 project_id -> 命中员工集合，未筛选时返回 None。"""
+    if not filters:
+        return None
+    _cycle, projects, scopes = authorized
+    (_, _, matched), _, _ = await _filtered_authorized_scope(
+        (await db.get(PerformanceCycle, cycle_id), projects, scopes), context, db, filters,
+        readonly=True, overview=True,
+    )
+    return matched
+
+
+async def _filter_member_pairs(matches, pairs):
+    if matches is None:
+        return pairs
+    return [(project, member) for project, member in pairs
+            if project.id in matches and member.employee_no in matches[project.id]]
+
+
 async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None):
     from app.performance.member_filters_service import parse_member_filters, filter_member_rows
 
@@ -3677,11 +3779,7 @@ async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db
         schema_out.update(merged_schema)
     if parsed_filters is not None:
         items, columns, _total = await _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, export=export)
-        if any(condition["key"].startswith("history_rating:") for condition in parsed_filters["conditions"]):
-            await _cycle_member_history_filters(cycle_id, items, merged_schema, context, db, export=export)
-        if any(condition["key"] == "is_manager" for condition in parsed_filters["conditions"]):
-            await _inject_is_manager_values(db, items)
-        items = filter_member_rows(items, parsed_filters, merged_schema)
+        items, _filter_schema = await _apply_member_filters(items, merged_schema, filters, context, db, cycle_id=cycle_id, export=export)
         total = len(items)
         if page is not None and not export:
             items = items[(page - 1) * page_size:page * page_size]
@@ -3763,24 +3861,30 @@ async def result_view_overview(
     cycle_id: int = Query(..., ge=1),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
 ):
     from app.performance.result_view_scope import TEAM_RESULT_KIND
 
     scope = await _result_view_scope(kind, cycle_id, context, db)
+    projects, scopes = scope.projects, scope.scopes
+    member_count = len(scope.employee_nos)
+    if filters:
+        _cycle, projects, scopes = await _filtered_authorized_scope((scope.cycle, scope.projects, scope.scopes), context, db, filters, readonly=True, overview=True)
+        member_count = len({employee for matched in scopes.values() for employee in (matched or set())})
     completion_nodes = []
     if kind == TEAM_RESULT_KIND:
-        completion_nodes = await _project_completion_nodes(scope.projects, db, scopes=scope.scopes)
+        completion_nodes = await _project_completion_nodes(projects, db, scopes=scopes)
         completion_nodes = [item for item in completion_nodes if item["key"] in _TEAM_COMPLETION_NODE_KEYS and item.get("configured") is not False]
     return {
         "kind": kind,
         "cycle": cycle_payload(scope.cycle),
-        "projects": [{"project_id": project.id, "project_name": project.name} for project in scope.projects],
-        "member_count": len(scope.employee_nos),
+        "projects": [{"project_id": project.id, "project_name": project.name} for project in projects],
+        "member_count": member_count,
         "completion_nodes": completion_nodes,
     }
 
 
-async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, schema_out=None):
+async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, schema_out=None, filters=None):
     _enable_member_read_reuse(db)
     scope = await _result_view_scope(kind, cycle_id, context, db)
     authorized = [(project, scope.scopes[project.id]) for project in scope.projects]
@@ -3789,8 +3893,16 @@ async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order,
         schema_out.update(schema)
     items, columns, total = await _authorized_member_rows(
         authorized, keyword, sort_by, sort_order, context, db, schema,
-        page=page, page_size=page_size, readonly=True,
+        page=page if filters is None else None, page_size=page_size, readonly=True,
     )
+    if filters is not None:
+        async def history_loader(previous_id):
+            previous = await _result_view_scope(kind, previous_id, context, db)
+            return previous.cycle, previous.projects, previous.scopes
+        items, _ = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle_id, history_scope_loader=history_loader)
+        total = len(items)
+        if page is not None:
+            items = items[(page - 1) * page_size:page * page_size]
     return scope, items, columns, total
 
 
@@ -3805,10 +3917,11 @@ async def result_view_members(
     sort_order: str | None = Query(default=None, pattern="^(asc|desc)$"),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
 ):
     schema = {}
-    _scope, items, columns, total = await _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema)
-    if sort_by not in {None, "name"}:
+    _scope, items, columns, total = await _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema, **({"filters": filters} if filters is not None else {}))
+    if filters is None and sort_by not in {None, "name"}:
         items = items[(page - 1) * page_size:page * page_size]
     await hydrate_project_member_rows(db, items, context=context, verified_view=True)
     return ProjectMemberPage(items=items, total=total, page=page, page_size=page_size, rating_columns=columns, **schema)
@@ -3820,6 +3933,7 @@ async def result_view_matrix(
     cycle_id: int = Query(..., ge=1),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
 ):
     from app.performance.result_view_scope import resolve_result_view_scope
 
@@ -3828,10 +3942,14 @@ async def result_view_matrix(
         raise HTTPException(status_code=404, detail="CYCLE_NOT_FOUND")
     if not scope.employee_nos:
         raise HTTPException(status_code=403, detail="RESULT_VIEW_FORBIDDEN")
-    return await _aggregate_project_matrix(scope.projects, scope.scopes, context, db)
+    async def history_loader(previous_id):
+        previous = await _result_view_scope(kind, previous_id, context, db)
+        return previous.cycle, previous.projects, previous.scopes
+    (_, projects, scopes), _, _ = await _filtered_authorized_scope((scope.cycle, scope.projects, scope.scopes), context, db, filters, readonly=True, history_scope_loader=history_loader)
+    return await _aggregate_project_matrix(projects, scopes, context, db)
 
 
-async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_conflicts=False):
+async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_conflicts=False, indicator_key=None):
     ratings, pending_groups, completed_groups, people_rows = [], {}, {}, []
     employees, rating_scale = set(), None
     for project in projects:
@@ -3850,7 +3968,10 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
             context=context,
             verified_view_keys={(project.id, member.snapshot_id, member.employee_no) for member in members},
         )
-        project_ratings, final_values, scales = await _project_final_ratings(project, set(people), db, member_snapshot_id=snapshot_id)
+        rating_kwargs = {"member_snapshot_id": snapshot_id}
+        if indicator_key is not None:
+            rating_kwargs["indicator_key"] = indicator_key
+        project_ratings, final_values, scales = await _project_final_ratings(project, set(people), db, **rating_kwargs)
         for scale in scales:
             if reject_conflicts and rating_scale is not None and scale != rating_scale:
                 raise HTTPException(409, "RATING_SCALE_CONFLICT")
@@ -3887,6 +4008,7 @@ async def project_management_matrix(
     project_id: int | None = None,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
 ):
     if context.management_role:
         from app.performance.management_scope import management_projects
@@ -3914,8 +4036,11 @@ async def project_management_matrix(
             permitted.append((project, scope))
         if not permitted:
             raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
-    return await _aggregate_project_matrix([project for project, _scope in permitted],
-        {project.id: scope for project, scope in permitted}, context, db, reject_conflicts=True)
+    projects, scopes = [project for project, _scope in permitted], {project.id: scope for project, scope in permitted}
+    if filters is not None:
+        cycle = await _get_cycle(db, cycle_id)
+        (_, projects, scopes), _, _ = await _filtered_authorized_scope((cycle, projects, scopes), context, db, filters)
+    return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True)
 
 
 @router.get("/result-views/{kind}/projects/{project_id}/members/{employee_no}/detail")
@@ -3968,23 +4093,14 @@ async def search_cycle_member_people(
     返回 value=账号（用于按人过滤）、label=中文名（需求：下拉与已选均不显示工号）。
     鉴权与成员列表同源。
     """
-    del context  # 能进入成员列表 = 具备查看上下文；搜索不额外改变数据范围
-    cycle = await db.get(PerformanceCycle, cycle_id)
-    if cycle is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周期不存在")
-    try:
-        _, people = await PerformanceProjectService(db)._cycle_snapshot_people(cycle)
-    except ProjectValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    people, _columns, _total = await _cycle_member_rows(cycle_id, None, None, None, context, db)
     keyword = payload.keyword.strip().casefold()
     result: list[CycleMemberSearchItem] = []
     for person in people:
-        searchable = " ".join(
-            value for value in (person.employee_no, person.display_name, person.organization_ref, person.department) if value
-        ).casefold()
+        department = person.department_path or person.department
+        searchable = " ".join(value for value in (person.employee_no, person.display_name, department) if value).casefold()
         if keyword and keyword not in searchable:
             continue
-        department = person.organization_ref or person.department
         result.append(CycleMemberSearchItem(
             value=person.employee_no,
             label=person.display_name,
@@ -4139,6 +4255,208 @@ async def delete_member_filter_preset(
     context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session),
 ):
     model, scope = await _member_filter_preset_scope(cycle_id, context, db)
+    statement = delete(model).where(model.id == preset_id,
+        *[getattr(model, key) == value for key, value in scope.items()]).returning(model.id)
+    if (await db.execute(statement)).scalar_one_or_none() is None:
+        raise HTTPException(404, "MEMBER_FILTER_PRESET_NOT_FOUND")
+    await db.commit()
+    return {"id": preset_id}
+
+
+async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None):
+    """按入口来源返回已授权成员行与筛选 schema；越权沿原入口错误，不新建权限链。"""
+    if source == "management":
+        from app.performance.management_scope import management_projects
+        if context.management_role:
+            content = replace(context, management_cycle_id=cycle_id, management_project_id=project_id)
+            permitted = await management_projects(cycle_id, content, db, ("performance.frontend.data-view",))
+        else:
+            access = await resolve_frontend_access(db, context)
+            managed = [(project, access.management_scopes.get(project.id)) for project, cycle in access.manage_projects
+                       if cycle.id == cycle_id and "performance.frontend.data-view" in access.management_features.get(project.id, set())]
+            permitted = managed
+            content = context
+        if result_kind is None and not permitted:
+            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        pairs = [(project, scope) for project, scope in permitted if project_id is None or project.id == project_id]
+        if not pairs:
+            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        schema = await _management_member_schema(content, db, authorized=pairs, readonly=True)
+        items, _, _ = await _authorized_member_rows(pairs, None, None, None, content, db, schema, readonly=True)
+        return items, schema
+    if source == "result":
+        if result_kind not in {"team", "focus"}:
+            raise HTTPException(422, "INVALID_MEMBER_FILTER")
+        scope = await _result_view_scope(result_kind, cycle_id, context, db)
+        pairs = [(project, scope.scopes[project.id]) for project in scope.projects]
+        schema = await _management_member_schema(context, db, authorized=pairs, readonly=True)
+        items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema, readonly=True)
+        return items, schema
+    if source == "review":
+        if project_id is None or not node_id:
+            raise HTTPException(422, "INVALID_MEMBER_FILTER")
+        authorized = await _review_analysis_scope(cycle_id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
+        cycle, projects, scopes = authorized
+        pairs = [(project, scopes[project.id]) for project in projects]
+        schema = await _management_member_schema(context, db, authorized=pairs, readonly=True)
+        items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema, readonly=True)
+        return items, schema
+    if source == "calibration":
+        from app.performance import calibration_workspace_service as workspace
+        try:
+            keys = json.loads(scope_keys or "")
+        except (ValueError, TypeError, RecursionError):
+            raise HTTPException(422, "INVALID_CALIBRATION_SCOPE_KEYS")
+        authorized, _task_contexts = await workspace.analysis_scope(db, cycle_id, keys, context)
+        _authorized, items, schema = await workspace.filtered_analysis_scope(db, authorized, context, None, options=True)
+        return items, schema
+    raise HTTPException(422, "INVALID_MEMBER_FILTER")
+
+
+async def _preset_owner_scope(cycle_id, context, db, source):
+    from app.performance.member_filter_presets_model import PerformanceMemberFilterPreset as Preset
+    cycle = await db.get(PerformanceCycle, cycle_id)
+    if cycle is None:
+        raise HTTPException(404, "CYCLE_NOT_FOUND")
+    actor = await resolve_trusted_performance_actor(db, context, cycle_ref=cycle.cycle_ref)
+    role = context.management_role or "" if source == "management" else ""
+    return Preset, dict(owner_type=actor.actor_type, owner_ref=actor.actor_ref, cycle_id=cycle_id, management_role=role)
+
+
+def _validate_preset_filters(filters, schema):
+    from app.performance.member_filters_service import filter_member_rows
+    filter_member_rows([], filters, schema)
+
+
+@router.get("/project-management/filter-options")
+async def project_management_filter_options(
+    cycle_id: int = Query(..., ge=1),
+    project_id: int | None = Query(default=None, ge=1),
+    overview: bool = False,
+    key: str | None = None,
+    keyword: str | None = Query(default=None, max_length=128),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.member_filters_service import member_filter_options, invalid_filter
+    if key is not None and (not key.strip() or len(key) > 256):
+        invalid_filter()
+    items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=project_id)
+    schema = deepcopy(schema)
+    schema["_overview_filters"] = overview
+    return member_filter_options(items, schema, key=key, keyword=keyword)
+
+
+@router.get("/result-views/{kind}/filter-options")
+async def result_view_filter_options(
+    kind: Literal["team", "focus"],
+    cycle_id: int = Query(..., ge=1),
+    overview: bool = False,
+    key: str | None = None,
+    keyword: str | None = Query(default=None, max_length=128),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.member_filters_service import member_filter_options, invalid_filter
+    if key is not None and (not key.strip() or len(key) > 256):
+        invalid_filter()
+    items, schema = await _filter_schema_items(cycle_id, context, db, source="result", result_kind=kind)
+    schema = deepcopy(schema)
+    schema["_overview_filters"] = overview
+    return member_filter_options(items, schema, key=key, keyword=keyword)
+
+
+@router.get("/filter-presets")
+async def list_generic_filter_presets(
+    cycle_id: int = Query(..., ge=1),
+    source: Literal["management", "result", "review", "calibration"] = Query(...),
+    project_id: int | None = Query(default=None, ge=1),
+    result_kind: Literal["team", "focus"] | None = Query(default=None),
+    node_id: str | None = Query(default=None, max_length=96),
+    phase_id: str | None = Query(default=None, max_length=96),
+    scope_keys: str | None = Query(default=None, max_length=65536),
+    overview: bool = False,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.member_filters_service import parse_member_filters
+    model, scope = await _preset_owner_scope(cycle_id, context, db, source)
+    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys)
+    schema = deepcopy(schema)
+    schema["_overview_filters"] = overview
+    rows = list((await db.execute(select(model).where(
+        *[getattr(model, key) == value for key, value in scope.items()],
+    ).order_by(model.id))).scalars().all())
+    result = []
+    for row in rows:
+        try:
+            parsed = parse_member_filters(json.dumps(row.filters, ensure_ascii=False))
+            _validate_preset_filters(parsed, schema)
+        except HTTPException:
+            continue
+        result.append({"id": row.id, "name": row.name, "filters": row.filters})
+    return {"items": result}
+
+
+@router.post("/filter-presets")
+async def create_generic_filter_preset(
+    cycle_id: int = Query(..., ge=1),
+    source: Literal["management", "result", "review", "calibration"] = Query(...),
+    project_id: int | None = Query(default=None, ge=1),
+    result_kind: Literal["team", "focus"] | None = Query(default=None),
+    node_id: str | None = Query(default=None, max_length=96),
+    phase_id: str | None = Query(default=None, max_length=96),
+    scope_keys: str | None = Query(default=None, max_length=65536),
+    overview: bool = False,
+    payload: object = Body(...),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.member_filters_service import parse_member_filters, invalid_filter
+    model, scope = await _preset_owner_scope(cycle_id, context, db, source)
+    if not isinstance(payload, dict) or set(payload) != {"name", "filters"}:
+        invalid_filter()
+    name = payload["name"]
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 500:
+        invalid_filter()
+    try:
+        raw = json.dumps(payload["filters"], ensure_ascii=False)
+    except (ValueError, TypeError, RecursionError):
+        invalid_filter()
+    filters = parse_member_filters(raw)
+    if not filters["conditions"]:
+        invalid_filter()
+    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys)
+    schema = deepcopy(schema)
+    schema["_overview_filters"] = overview
+    _validate_preset_filters(filters, schema)
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    statement = insert(model).values(**scope, name=name.strip(), filters=filters).on_conflict_do_nothing(
+        index_elements=[*scope, "name"],
+    ).returning(model.id)
+    preset_id = (await db.execute(statement)).scalar_one_or_none()
+    if preset_id is None:
+        raise HTTPException(409, "MEMBER_FILTER_NAME_EXISTS")
+    await db.commit()
+    return {"id": preset_id, "name": name.strip(), "filters": filters}
+
+
+@router.delete("/filter-presets/{preset_id}")
+async def delete_generic_filter_preset(
+    preset_id: int,
+    cycle_id: int = Query(..., ge=1),
+    source: Literal["management", "result", "review", "calibration"] = Query(...),
+    project_id: int | None = Query(default=None, ge=1),
+    result_kind: Literal["team", "focus"] | None = Query(default=None),
+    node_id: str | None = Query(default=None, max_length=96),
+    phase_id: str | None = Query(default=None, max_length=96),
+    scope_keys: str | None = Query(default=None, max_length=65536),
+    overview: bool = False,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    model, scope = await _preset_owner_scope(cycle_id, context, db, source)
+    await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys)
     statement = delete(model).where(model.id == preset_id,
         *[getattr(model, key) == value for key, value in scope.items()]).returning(model.id)
     if (await db.execute(statement)).scalar_one_or_none() is None:
@@ -6891,7 +7209,7 @@ async def project_management_remind(
     return {"accepted_task_ids": accepted, "skipped_task_ids": skipped, "failed_task_ids": failed, "preview_task_ids": preview, "delivery_status": status_value, "errors": errors}
 
 
-async def _named_management_overview(cycle_id, project_id, context, db, *, include_statistics=True):
+async def _named_management_overview(cycle_id, project_id, context, db, *, include_statistics=True, filters=None):
     _enable_member_read_reuse(db)
     from app.performance.management_scope import management_projects
     access = await resolve_frontend_access(db, replace(context, management_role=None, management_project_id=None))
@@ -6935,8 +7253,15 @@ async def _named_management_overview(cycle_id, project_id, context, db, *, inclu
                 raise
             continue
         active_projects.append(project)
+    overview_cycle = await db.get(PerformanceCycle, active_cycle["cycle_id"])
+    scope_map = {project.id: scope for project, scope in permitted}
+    matches = await _overview_filter_matches(active_cycle["cycle_id"], (overview_cycle, [project for project, _scope in permitted], scope_map), content_context, db, filters)
+    if matches is not None:
+        scopes = {project_id: matches.get(project_id, set()) if scope is None else scope & matches.get(project_id, set())
+                  for project_id, scope in scopes.items()}
     completion_nodes = await _project_completion_nodes(active_projects, db, scopes=scopes) if active_projects else []
     opening_rows = await _opening_project_members(db, active_cycle["cycle_id"])
+    opening_rows = await _filter_member_pairs(matches, opening_rows)
     allowed_ids = {project.id for project, _scope in permitted}
     opening_rows = [(project, member) for project, member in opening_rows if project.id in allowed_ids]
     opening_projects = list({project.id: project for project, _member in opening_rows}.values())
@@ -6973,12 +7298,13 @@ async def project_management_overview(
     db: AsyncSession = Depends(get_session),
     project_id: int | None = None,
     include_statistics: bool = True,
+    filters: str | None = None,
 ):
     if context.management_role:
-        return await _named_management_overview(cycle_id, project_id, context, db, include_statistics=include_statistics)
+        return await _named_management_overview(cycle_id, project_id, context, db, include_statistics=include_statistics, filters=filters)
     access = await resolve_frontend_access(db, context)
     if context.management_role or project_id is not None or getattr(access, "management_projects_by_role", {}):
-        return await _named_management_overview(cycle_id, project_id, context, db, include_statistics=include_statistics)
+        return await _named_management_overview(cycle_id, project_id, context, db, include_statistics=include_statistics, filters=filters)
     cycles = [cycle_payload(cycle) for cycle in access.cycles]
     active_cycle = next((item for item in cycles if item["cycle_id"] == cycle_id), None) if cycle_id is not None else (cycles[0] if cycles else None)
     if cycle_id is not None and active_cycle is None:
@@ -6990,6 +7316,10 @@ async def project_management_overview(
     if active_ref not in access.manageable_cycle_refs:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CYCLE_NOT_FOUND")
     scopes = {project.id: access.management_scopes[project.id] for project, _cycle in managed if "performance.frontend.progress" in access.management_features.get(project.id, set())}
+    overview_cycle = next(cycle for cycle in access.cycles if cycle.id == active_cycle["cycle_id"])
+    matches = await _overview_filter_matches(active_cycle["cycle_id"], (overview_cycle, [project for project, _cycle in managed], {project.id: access.management_scopes.get(project.id) for project, _cycle in managed}), context, db, filters)
+    if matches is not None:
+        scopes = {project_id: matches.get(project_id, set()) if scope is None else scope & matches.get(project_id, set()) for project_id, scope in scopes.items()}
     projects = [{
         "project_id": project.id,
         "project_name": project.name,
@@ -7004,6 +7334,7 @@ async def project_management_overview(
     active_projects = [project for project, _cycle in managed if project.id in scopes]
     completion_nodes = await _project_completion_nodes(active_projects, db, scopes=scopes) if active_projects else []
     opening_rows = await _opening_project_members(db, active_cycle["cycle_id"])
+    opening_rows = await _filter_member_pairs(matches, opening_rows)
     opening_projects = list({project.id: project for project, _member in opening_rows}.values())
     opening_grants = await _opening_access_grants(db, context, opening_projects)
     opening_eligible, _reasons = await _result_opening_candidates(opening_rows, opening_grants, db)
@@ -7045,14 +7376,23 @@ async def project_management_department_completion(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     result_kind: Literal["team", "focus"] | None = Query(default=None),
+    filters: str | None = None,
 ):
     result_kind = result_kind if result_kind in {"team", "focus"} else None
     if result_kind is not None:
         scope = await _result_view_scope(result_kind, cycle_id, context, db)
-        projects = [(project, scope.scopes[project.id]) for project in scope.projects]
+        if filters:
+            _cycle, projects, scopes = await _filtered_authorized_scope((scope.cycle, scope.projects, scope.scopes), context, db, filters, readonly=True, overview=True)
+            projects_pairs = [(project, scopes[project.id]) for project in projects]
+        else:
+            projects_pairs = [(project, scope.scopes[project.id]) for project in scope.projects]
     else:
-        projects = await _managed_completion_projects(cycle_id, context, db)
-    return await _department_completion_rows(projects, db, allowed_keys=_TEAM_COMPLETION_NODE_KEYS if result_kind is not None else None)
+        projects_pairs = await _managed_completion_projects(cycle_id, context, db)
+        if filters:
+            cycle = await db.get(PerformanceCycle, cycle_id)
+            _cycle, projects, scopes = await _filtered_authorized_scope((cycle, [project for project, _scope in projects_pairs], {project.id: scope for project, scope in projects_pairs}), context, db, filters, readonly=True, overview=True)
+            projects_pairs = [(project, scopes[project.id]) for project in projects]
+    return await _department_completion_rows(projects_pairs, db, allowed_keys=_TEAM_COMPLETION_NODE_KEYS if result_kind is not None else None)
 
 
 async def _department_completion_rows(projects, db, *, allowed_keys=None):
@@ -7779,9 +8119,14 @@ async def _report_statistics_data(
     result_kind: Literal["team", "focus"] | None = Query(default=None),
     project_id: int | None = None,
     indicator_key: str | None = None,
-    *, authorized_scope=None,
+    *, authorized_scope=None, filters=None,
 ):
     cycle, projects, scopes = authorized_scope if authorized_scope is not None else await _report_project_scope(cycle_id, context, db, result_kind, project_id)
+    if filters is not None:
+        async def history_loader(previous_id):
+            return await _report_project_scope(previous_id, replace(context, management_cycle_id=previous_id, management_project_id=None), db, result_kind)
+        (cycle, projects, scopes), _, _ = await _filtered_authorized_scope((cycle, projects, scopes), context, db, filters,
+            readonly=result_kind in {"team", "focus"}, history_scope_loader=history_loader)
     indicators = []
     for project in projects:
         _merge_report_indicators(indicators, await _project_report_indicators(project, db))
@@ -7913,8 +8258,9 @@ async def project_management_statistics(
     result_kind: Literal["team", "focus"] | None = Query(default=None),
     project_id: int | None = None,
     indicator_key: str | None = None,
+    filters: str | None = None,
 ):
-    report, *_ = await _report_statistics_data(cycle_id, dimension, context, db, result_kind, project_id, indicator_key)
+    report, *_ = await _report_statistics_data(cycle_id, dimension, context, db, result_kind, project_id, indicator_key, **({"filters": filters} if filters is not None else {}))
     return report
 
 
@@ -7991,9 +8337,16 @@ async def _report_comparison_data(
     x_key: str | None = None,
     y_key: str | None = None,
     history_cycle_id: int | None = None,
-    *, authorized_scope=None, history_scope_loader=None,
+    *, authorized_scope=None, history_scope_loader=None, filters=None,
 ):
     cycle, projects, scopes = authorized_scope if authorized_scope is not None else await _report_project_scope(cycle_id, context, db, result_kind, project_id)
+    if filters is not None:
+        async def filter_history_loader(previous_id):
+            if history_scope_loader is not None:
+                return await history_scope_loader(previous_id)
+            return await _report_project_scope(previous_id, replace(context, management_cycle_id=previous_id, management_project_id=None), db, result_kind)
+        (cycle, projects, scopes), _, _ = await _filtered_authorized_scope((cycle, projects, scopes), context, db, filters,
+            readonly=result_kind in {"team", "focus"}, history_scope_loader=filter_history_loader)
     y_options, y_axes = await _report_comparison_axis(projects, scopes, db)
 
     def finish(x, y, x_options, y_options, **kwargs):
@@ -8011,7 +8364,7 @@ async def _report_comparison_data(
     if kind == "self-final":
         x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True)
         return finish(_report_choose_axis(x_options, x_axes, x_key), y, x_options, y_options)
-    historical_context = replace(context, management_project_id=None, management_cycle_id=None)
+    historical_context = context if history_scope_loader is not None else replace(context, management_project_id=None, management_cycle_id=None)
     candidates = list((await db.execute(select(PerformanceCycle).where(
         PerformanceCycle.start_at < cycle.start_at,
         PerformanceCycle.start_at <= datetime.now(UTC),
@@ -8054,8 +8407,9 @@ async def project_management_comparison(
     x_key: str | None = None,
     y_key: str | None = None,
     history_cycle_id: int | None = None,
+    filters: str | None = None,
 ):
-    report, *_ = await _report_comparison_data(cycle_id, kind, context, db, result_kind, project_id, x_key, y_key, history_cycle_id)
+    report, *_ = await _report_comparison_data(cycle_id, kind, context, db, result_kind, project_id, x_key, y_key, history_cycle_id, **({"filters": filters} if filters is not None else {}))
     return report
 
 
@@ -8099,9 +8453,11 @@ async def project_management_statistics_members(
     page_size: int = Query(default=50, ge=1, le=200),
     sort_by: str | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
+    filters: str | None = None,
 ):
     report, projects, scopes, rated, rows, summary = await _report_statistics_data(
         cycle_id, dimension, context, db, result_kind, project_id, indicator_key,
+        **({"filters": filters} if filters is not None else {}),
     )
     if row_key is not None and row_key not in rows:
         raise HTTPException(422, "INVALID_STATISTICS_ROW_KEY")
@@ -8131,9 +8487,11 @@ async def project_management_comparison_members(
     page_size: int = Query(default=50, ge=1, le=200),
     sort_by: str | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
+    filters: str | None = None,
 ):
     report, projects, scopes, x, y = await _report_comparison_data(
         cycle_id, kind, context, db, result_kind, project_id, x_key, y_key, history_cycle_id,
+        **({"filters": filters} if filters is not None else {}),
     )
     if x_rating_key not in {rating.key for rating in report.xRatings} or y_rating_key not in {rating.key for rating in report.yRatings}:
         raise HTTPException(422, "INVALID_RATING_KEY")
@@ -8882,14 +9240,112 @@ async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node
     return cycle, visible, scopes
 
 
+@router.get("/review/calibration-analysis/{analysis_kind}")
+async def calibration_analysis(
+    analysis_kind: Literal["matrix", "matrix-members", "statistics", "comparison", "statistics-members", "comparison-members", "members", "filter-options"],
+    cycle_id: int = Query(..., ge=1),
+    scope_keys: str = Query(..., max_length=65536),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
+    dimension: Literal["level", "tenure", "department", "team", "sequence"] = "department",
+    indicator_key: str | None = None,
+    kind: Literal["self-final", "dimension", "history"] = "self-final",
+    x_key: str | None = None,
+    y_key: str | None = None,
+    history_cycle_id: int | None = Query(default=None, ge=1),
+    row_key: str | None = None,
+    rating_key: str | None = None,
+    x_rating_key: str | None = None,
+    y_rating_key: str | None = None,
+    matrix_level: str | None = None,
+    matrix_rating: str | None = None,
+    matrix_bu: str | None = None,
+    key: str | None = None,
+    keyword: str | None = Query(default=None, max_length=128),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    sort_by: str | None = None,
+    sort_order: Literal["asc", "desc"] | None = None,
+):
+    from app.performance import calibration_workspace_service as workspace
+    from app.performance.member_filters_service import member_filter_options
+    try:
+        keys = json.loads(scope_keys)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(422, "INVALID_CALIBRATION_SCOPE_KEYS")
+    authorized, task_contexts = await workspace.analysis_scope(db, cycle_id, keys, context)
+    authorized, filter_items, filter_schema = await workspace.filtered_analysis_scope(
+        db, authorized, context, filters, options=analysis_kind == "filter-options",
+    )
+    cycle, projects, scopes = authorized
+    if analysis_kind == "filter-options":
+        if key is not None and (not key.strip() or len(key) > 256):
+            raise HTTPException(422, "INVALID_MEMBER_FILTER")
+        return member_filter_options(filter_items, filter_schema, key=key, keyword=keyword)
+    employees = None
+    if analysis_kind in {"matrix", "matrix-members"}:
+        indicators = []
+        for project in projects:
+            _merge_report_indicators(indicators, await _project_report_indicators(project, db))
+        selected = next((item for item in indicators if item["key"] == indicator_key), None) if indicator_key else next(iter(indicators), None)
+        if indicator_key is not None and selected is None:
+            raise HTTPException(422, "INVALID_INDICATOR_KEY")
+        matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=selected["key"] if selected else None)
+        if analysis_kind == "matrix":
+            result = matrix.model_dump()
+            result.update(indicators=indicators, indicatorKey=selected["key"] if selected else None, indicatorLabel=selected["label"] if selected else None)
+            for row in result["pending_rows"] + result["completed_rows"]:
+                for cell in row["cells"].values():
+                    for person in cell["people"]:
+                        person.update(task_contexts.get((person["project_id"], person["employee_no"]), {}))
+            return result
+        all_rows = matrix.pending_rows + matrix.completed_rows
+        if matrix_level is None or matrix_level not in {row.level for row in all_rows}:
+            raise HTTPException(422, "INVALID_MATRIX_LEVEL")
+        if matrix_rating is None or matrix_rating not in {"pending", *(rating.key for rating in matrix.ratings)}:
+            raise HTTPException(422, "INVALID_RATING_KEY")
+        employees = {person.employee_no for row in all_rows if row.level == matrix_level for rating, cell in row.cells.items() if rating == matrix_rating for person in cell.people if matrix_bu is None or (person.bu or "") == matrix_bu}
+    elif analysis_kind in {"statistics", "statistics-members"}:
+        report, _, _, rated, rows, summary = await _report_statistics_data(
+            cycle.id, dimension, context, db, None, None, indicator_key, authorized_scope=authorized,
+        )
+        if analysis_kind == "statistics":
+            return report
+        if row_key is not None and row_key not in rows:
+            raise HTTPException(422, "INVALID_STATISTICS_ROW_KEY")
+        if rating_key is not None and rating_key not in {rating.key for rating in report.ratings}:
+            raise HTTPException(422, "INVALID_RATING_KEY")
+        employees = summary if row_key is None else rows[row_key]
+        if rating_key is not None:
+            employees = {employee for employee in employees if rated[employee] == rating_key}
+    elif analysis_kind in {"comparison", "comparison-members"}:
+        async def history_scope_loader(previous_id):
+            return await workspace.history_analysis_scope(db, previous_id, context)
+        report, _, _, x, y = await _report_comparison_data(
+            cycle.id, kind, context, db, None, None, x_key, y_key, history_cycle_id,
+            authorized_scope=authorized, history_scope_loader=history_scope_loader,
+        )
+        if analysis_kind == "comparison":
+            return report
+        if x_rating_key not in {rating.key for rating in report.xRatings} or y_rating_key not in {rating.key for rating in report.yRatings}:
+            raise HTTPException(422, "INVALID_RATING_KEY")
+        employees = {employee for employee in x["values"].keys() & y["values"].keys() if x["values"][employee] == x_rating_key and y["values"][employee] == y_rating_key}
+    result = (await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)).model_dump()
+    for item in result["items"]:
+        item.update(task_contexts[(item["project_id"], item["employee_no"])])
+    return result
+
+
 @router.get("/workbench/tasks/{node_id}/analysis/{analysis_kind}")
 async def workbench_task_analysis(
     node_id: str,
-    analysis_kind: Literal["matrix", "statistics", "comparison", "statistics-members", "comparison-members"],
+    analysis_kind: Literal["matrix", "statistics", "comparison", "statistics-members", "comparison-members", "filter-options"],
     project_id: int = Query(..., ge=1),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     phase_id: str | None = Query(default=None, max_length=96),
+    filters: str | None = None,
     dimension: Literal["level", "tenure", "department", "team", "sequence"] = "department",
     indicator_key: str | None = None,
     kind: Literal["self-final", "dimension", "history"] = "self-final",
@@ -8911,6 +9367,14 @@ async def workbench_task_analysis(
     if cycle is None:
         raise HTTPException(404, "CYCLE_NOT_FOUND")
     authorized = await _review_analysis_scope(cycle.id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
+    if analysis_kind == "filter-options":
+        from app.performance.member_filters_service import member_filter_options
+        if key is not None and (not key.strip() or len(key) > 256):
+            raise HTTPException(422, "INVALID_MEMBER_FILTER")
+        _, items, schema = await _filtered_authorized_scope(authorized, context, db, None, readonly=True, options=True)
+        return member_filter_options(items, schema, key=key, keyword=keyword)
+    if filters:
+        authorized, _, _ = await _filtered_authorized_scope(authorized, context, db, filters, readonly=True)
     _, projects, scopes = authorized
     if analysis_kind == "matrix":
         return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True)
@@ -8944,7 +9408,7 @@ async def workbench_task_analysis(
 
 
 @router.get("/workbench/tasks/{node_id}/people")
-async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128)):
+async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None):
     paged = isinstance(page, int)
     page_size = page_size if isinstance(page_size, int) else 50
     sort_by = sort_by if isinstance(sort_by, str) else "task_id"
@@ -8996,6 +9460,15 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
         elif node.id not in rating_metadata:
             schema = build_self_summary_schema(await _self_summary_template(task, node, db))
             rating_metadata[node.id] = (schema, _task_rating_metadata(schema))
+    if filters:
+        target_nos = {row[0].target_employee_no for row in rows}
+        if project is not None and target_nos:
+            filter_cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+            filter_schema = await _project_member_column_schema(project, target_nos, context, db, readonly=True)
+            filter_items, _filter_columns = await _project_member_rows(project, target_nos, None, None, None, context, db, employee_nos=target_nos, readonly=True)
+            filter_items, _filter_schema = await _apply_member_filters(filter_items, filter_schema, filters, context, db, cycle_id=filter_cycle.id if filter_cycle else None)
+            matched = {item.employee_no for item in filter_items}
+            rows = [row for row in rows if row[0].target_employee_no in matched]
     if isinstance(keyword, str) and keyword.strip():
         search = keyword.strip().casefold()
         rows = [row for row in rows if any(search in str(value or "").casefold() for value in (getattr(row[2], "display_name", None), getattr(row[2], "employee_no", None), getattr(row[2], "organization_ref", None), row[0].target_employee_no))]
@@ -9086,6 +9559,7 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
             can_remind = await can_remind_member(project, task.target_employee_no, context, db, source_task_id=task.id)
         values = {
             "task_id": task.id,
+            **({"project_id": project_id, "node_id": node.node_id, "scope_key": scope_key if isinstance(scope_key, str) else None, "can_view_detail": True} if node.node_type == "calibration" else {}),
             "aggregate_task_id": aggregate_task_id,
             "can_remind": can_remind,
             "rating_columns": [{"key": item["key"], "label": item["label"]} for item in metadata],

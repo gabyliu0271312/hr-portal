@@ -1,3 +1,4 @@
+import type { PerformanceMemberFilterPreset, PerformanceMemberFilters, projectManagementApi } from '@/api/performance'
 import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 
 export type PerformanceFilterValues = Record<string, string[]>
@@ -25,3 +26,11 @@ export type PerformanceFilterField =
       loadingText?: string
       autoHeight?: boolean
     }
+
+export type PerformanceFilterOptionsProvider = (key?: string, keyword?: string) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>
+
+export interface PerformanceFilterPresetProvider {
+  list: () => Promise<{ items: PerformanceMemberFilterPreset[] }>
+  save: (name: string, filters: PerformanceMemberFilters) => Promise<PerformanceMemberFilterPreset>
+  remove: (id: number) => Promise<unknown>
+}

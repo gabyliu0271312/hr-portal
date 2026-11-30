@@ -5,7 +5,8 @@
         <div class="report-top-spacer" aria-hidden="true" />
         <div class="report-filter-overlay">
           <div class="report-sticky-filter">
-            <button type="button" class="report-filter-button" @click="requestFilter"><FilterOutlinedIcon />筛选</button>
+            <PerformanceWorkspaceFilter v-if="filterOptionsProvider" :cycle-id="cycleId" :context-key="filterContextKey" v-model="filters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
+            <button v-else type="button" class="report-filter-button" :class="{ 'is-active': filterActive }" @click="requestFilter"><FilterOutlinedIcon />筛选</button>
             <p v-if="feedback" class="report-feedback" role="status">{{ feedback }}</p>
           </div>
         </div>
@@ -52,6 +53,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PerformanceSurfaceCard from './PerformanceSurfaceCard.vue'
+import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
+import type { PerformanceMemberFilters } from '@/api/performance'
+import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import FilterOutlinedIcon from './FilterOutlinedIcon.vue'
 import PerformanceReportSectionTitle from './PerformanceReportSectionTitle.vue'
 import ProjectReportNavigation from './ProjectReportNavigation.vue'
@@ -66,9 +70,11 @@ import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type ProjectReportComparisonKind, type ProjectReportComparisonProvider, type ProjectReportComparisonQuery, type ProjectReportDimension, type ProjectReportProvider, type ProjectStatisticsReport } from './projectStatisticsReport'
 import { useProjectReportNavigation } from './useProjectReportNavigation'
 
-const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; embedded?: boolean; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider> }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
+const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
 const reportStore = usePerformanceProjectContextStore()
-const emit = defineEmits<{ filter: []; compare: []; 'open-member': [member: ProjectMember] }>()
+const emit = defineEmits<{ filter: [event?: MouseEvent]; compare: []; 'open-member': [member: ProjectMember] }>()
 const peopleOpen = ref(false)
 const peopleSelection = ref<{ query: ReportPeopleQuery; description: string } | null>(null)
 const peopleScopeKey = computed(() => JSON.stringify(props.noteScope))
@@ -77,7 +83,7 @@ const peopleProvider = computed<PerformancePeopleProvider>(() => {
   const selection = peopleSelection.value?.query
   const scope = JSON.parse(peopleScopeKey.value) as ReportNoteScope
   const provider = props.peopleProvider
-  return query => selection ? provider ? provider(selection, query) : projectManagementApi.reportPeople(cycleId, selection, query, scope) : Promise.reject(new Error('REPORT_SELECTION_REQUIRED'))
+  return query => selection ? provider ? provider(selection, query) : activeFilters.value ? projectManagementApi.reportPeople(cycleId, selection, query, scope, activeFilters.value) : projectManagementApi.reportPeople(cycleId, selection, query, scope) : Promise.reject(new Error('REPORT_SELECTION_REQUIRED'))
 })
 function openStatisticsPeople(dimension: ProjectReportDimension, selection: { rowKey?: string; rowLabel: string; ratingKey?: string; ratingLabel?: string; count?: number }) {
   const report = reports.value[dimension]
@@ -133,7 +139,7 @@ async function loadDimension(dimension: ProjectReportDimension, preserve = false
   try {
     const query = { cycleId: props.cycleId, dimension, ...(indicatorKey ? { indicatorKey } : {}) }
     const value = props.provider ? await props.provider(query)
-      : await reportStore.loadReport(`statistics:${props.cycleId}:${dimension}:${indicatorKey || ''}`, () => projectManagementApi.levelStatistics(props.cycleId, dimension, undefined, indicatorKey))
+      : await reportStore.loadReport(`statistics:${props.cycleId}:${dimension}:${indicatorKey || ''}:${activeFilters.value ? JSON.stringify(activeFilters.value) : ''}`, () => activeFilters.value ? projectManagementApi.levelStatistics(props.cycleId, dimension, undefined, indicatorKey, activeFilters.value) : projectManagementApi.levelStatistics(props.cycleId, dimension, undefined, indicatorKey))
     const report = { ...value, ratings: value.ratings.map(rating => ({ ...rating, color: rating.color ?? undefined })) }
     if (report.source !== 'api' || report.dimension !== dimension || !report.showSummary) throw new Error('INVALID_REPORT')
     if (id === requestIds[dimension]) reports.value = { ...reports.value, [dimension]: report }
@@ -155,7 +161,7 @@ async function loadComparison(kind: ProjectReportComparisonKind) {
   try {
     const value = props.comparisonProvider ? await props.comparisonProvider(query)
       : kind === 'self-final' && props.selfFinalProvider ? await props.selfFinalProvider()
-      : await reportStore.loadReport(`comparison:${props.cycleId}:${JSON.stringify(query)}`, () => projectManagementApi.comparison(props.cycleId, query))
+      : await reportStore.loadReport(`comparison:${props.cycleId}:${JSON.stringify(query)}:${activeFilters.value ? JSON.stringify(activeFilters.value) : ''}`, () => activeFilters.value ? projectManagementApi.comparison(props.cycleId, query, undefined, activeFilters.value) : projectManagementApi.comparison(props.cycleId, query))
     const normalize = (ratings: typeof value.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
     const report = { ...value, ratings: normalize(value.ratings), xRatings: value.xRatings ? normalize(value.xRatings) : undefined, yRatings: value.yRatings ? normalize(value.yRatings) : undefined }
     if (id === comparisonIds[kind]) comparisons.value = { ...comparisons.value, [kind]: report }
@@ -170,7 +176,7 @@ async function loadComparison(kind: ProjectReportComparisonKind) {
 }
 async function loadHistoryOptions(cycleId: number) {
   const query: ProjectReportComparisonQuery = { kind: 'history', historyCycleId: cycleId }
-  const report = props.comparisonProvider ? await props.comparisonProvider(query) : await projectManagementApi.comparison(props.cycleId, query)
+  const report = props.comparisonProvider ? await props.comparisonProvider(query) : activeFilters.value ? await projectManagementApi.comparison(props.cycleId, query, undefined, activeFilters.value) : await projectManagementApi.comparison(props.cycleId, query)
   return report.xOptions || []
 }
 function changeComparison(kind: ProjectReportComparisonKind, change: Omit<Partial<ProjectReportComparisonQuery>, 'kind'>) {
@@ -210,11 +216,11 @@ async function loadComparisonDimension(dimension: 'team' | 'department' | 'seque
   comparisonDimensionLoading.value = false
   comparisonDimensionError.value = errors.value[dimension] || ''
 }
-function requestFilter() {
-  feedback.value = '筛选入口已预留，筛选条件尚未接入。'
-  emit('filter')
+function requestFilter(event: MouseEvent) {
+  if (!props.filterEnabled) feedback.value = '筛选入口已预留，筛选条件尚未接入。'
+  emit('filter', event)
 }
-watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, peopleScopeKey, () => reportStore.cacheVersion], () => {
+watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, peopleScopeKey, () => reportStore.cacheVersion, () => JSON.stringify(filters.value)], () => {
   generation++
   peopleOpen.value = false
   peopleSelection.value = null

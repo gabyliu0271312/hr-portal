@@ -8,7 +8,8 @@
     <template v-else>
       <header class="matrix-toolbar">
         <MatrixBuNavigation v-model="selectedBu" :items="buItems" :completed="sourceMatrix.completed_count" :total="sourceMatrix.total" />
-        <button type="button" class="matrix-filter" disabled aria-label="筛选"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11.431V21a1 1 0 1 1-2 0V11c0-.147.032-.287.089-.412a.96.96 0 0 1 .4-.467L20 6.83V4H4v2.866l5.345 3.195A1 1 0 0 1 10 11v6.5a1 1 0 1 1-2 0v-6.035c-.477-.285-3.369-1.867-4.957-2.735A2 2 0 0 1 2 6.975V4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2.945a2 2 0 0 1-1.035 1.752L16 11.43Z" fill="currentColor" /></svg><span>筛选</span></button>
+        <PerformanceWorkspaceFilter v-if="filterOptionsProvider" :cycle-id="cycleId" :context-key="filterContextKey" v-model="filters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
+        <button v-else type="button" class="matrix-filter" :class="{ 'is-active': filterActive }" :disabled="!filterEnabled" aria-label="筛选" @click="emit('filter', $event)"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 11.431V21a1 1 0 1 1-2 0V11c0-.147.032-.287.089-.412a.96.96 0 0 1 .4-.467L20 6.83V4H4v2.866l5.345 3.195A1 1 0 0 1 10 11v6.5a1 1 0 1 1-2 0v-6.035c-.477-.285-3.369-1.867-4.957-2.735A2 2 0 0 1 2 6.975V4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v2.945a2 2 0 0 1-1.035 1.752L16 11.43Z" fill="currentColor" /></svg><span>筛选</span></button>
       </header>
 
       <section v-if="matrix.pending_count > 0" class="matrix-block pending-block">
@@ -84,14 +85,15 @@
         </div>
       </section>
       <MatrixPeopleDialog
-        v-if="drilldown && !props.readonly"
+        v-if="drilldown && (!props.readonly || props.peopleProvider)"
         v-model="peopleOpen"
         :project-id="props.projectId"
         :cycle-name="props.cycleName || '当前周期'"
         :level="drilldown.level"
         :rating-key="drilldown.rating.key"
         :rating-label="drilldown.rating.label"
-        :people="props.cycleId ? drilldownPeople : undefined"
+        :provider="drilldownProvider"
+        :people="props.peopleProvider ? undefined : props.cycleId ? drilldownPeople : undefined"
         :bu="selectedBu"
         @select-member="onDialogSelectMember"
       />
@@ -104,12 +106,16 @@ import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
 import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import MatrixBuNavigation from './MatrixBuNavigation.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { projectManagementApi, type ProjectMatrix, type ProjectMatrixRating, type ProjectMatrixRow } from '@/api/performance'
+import { projectManagementApi, type ProjectMatrix, type ProjectMatrixRating, type ProjectMatrixRow, type PeoplePageQuery, type PerformancePeopleProvider } from '@/api/performance'
 import PerformanceSurfaceCard from './PerformanceSurfaceCard.vue'
+import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
+import type { PerformanceMemberFilters } from '@/api/performance'
+import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import { performanceLevelBackground } from './performanceColorOptions'
 
-const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: () => Promise<ProjectMatrix>; readonly?: boolean; embedded?: boolean }>()
-const emit = defineEmits<{ 'open-member': [member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }] }>()
+const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: () => Promise<ProjectMatrix>; peopleProvider?: (selection: { level: string; ratingKey: string; bu: string | null }, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
+const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
+const emit = defineEmits<{ filter: [event: MouseEvent]; 'open-member': [member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }] }>()
 const sourceMatrix = ref<ProjectMatrix>({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] })
 const selectedBu = ref<string | null>(null)
 const buItems = computed(() => {
@@ -150,8 +156,13 @@ const peopleOpen = ref(false)
 const drilldown = ref<{ level: string; rating: ProjectMatrixRating } | null>(null)
 const drilldownPeople = computed(() => drilldown.value ? matrix.value.completed_rows.find(row => row.level === drilldown.value!.level)?.cells[drilldown.value.rating.key]?.people || [] : [])
 
+const drilldownProvider = computed<PerformancePeopleProvider | undefined>(() => {
+  const provider = props.peopleProvider, selected = drilldown.value, bu = selectedBu.value
+  return provider && selected ? query => provider({ level: selected.level, ratingKey: selected.rating.key, bu }, query) : undefined
+})
+
 function openPeople(level: string, rating: ProjectMatrixRating) {
-  if (props.readonly) return
+  if (props.readonly && !props.peopleProvider) return
   drilldown.value = { level, rating }
   peopleOpen.value = true
 }
@@ -211,7 +222,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const loaded = props.provider ? await props.provider() : await projectManagementApi.matrix(props.projectId)
+    const loaded = props.provider ? await props.provider() : await projectManagementApi.matrix(props.projectId, ...(filters.value.conditions.length ? [filters.value] : []))
     if (request !== requestId) return
     sourceMatrix.value = loaded
     selectedBu.value = null
@@ -295,6 +306,7 @@ watch(selectedBu, async () => {
 })
 onMounted(load)
 watch(() => [props.projectId, props.cycleId, props.scopeKey, props.provider], load)
+watch(() => [JSON.stringify(filters.value), props.filterContextKey], load)
 onBeforeUnmount(() => { requestId++ })
 watch(displayMode, () => nextTick(syncColumnWidths))
 </script>
@@ -330,59 +342,59 @@ export default { components: { PeopleCell } }
 <style scoped>
 .project-matrix.surface-card { display: block; flex: none; padding: 0 20px 20px; }
 .project-matrix.surface-card.surface-card--embedded { padding: 0; border-radius: 0; box-shadow: none; }
-.matrix-toolbar { position: sticky; top: calc(var(--performance-tab-area-height) - var(--performance-review-surface-inset)); z-index: 4; display: flex; align-items: center; justify-content: space-between; min-height: 72px; background: #fff; }
-.matrix-filter { flex: none; height: 32px; padding: 0 14px; border: 1px solid #d0d3d6; border-radius: 6px; background: #fff; color: #646a73; font-size: 14px; }
+.matrix-toolbar { position: sticky; top: calc(var(--performance-tab-area-height) - var(--performance-review-surface-inset)); z-index: 4; display: flex; align-items: center; justify-content: space-between; min-height: 72px; background: var(--color-bg-card); }
+.matrix-filter { flex: none; height: 32px; padding: 0 14px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-card); color: var(--color-text-secondary); font-size: 14px; }
 .matrix-filter { display: inline-flex; align-items: center; gap: 6px; }
 .matrix-filter:disabled { opacity: 1; cursor: default; }
 .matrix-block { min-width: 0; }
 .completed-block { margin-top: 0; }
 .pending-block + .completed-block { margin-top: 24px; }
 .matrix-title { position: relative; margin: 0 0 12px; padding-left: 8px; font-size: 16px; font-weight: 600; line-height: 24px; }
-.matrix-title::before { content: ''; position: absolute; left: 0; top: 5px; width: 2px; height: 14px; background: #34c724; }
-.pending-block .matrix-title::before { background: #ff8800; }
+.matrix-title::before { content: ''; position: absolute; left: 0; top: 5px; width: 2px; height: 14px; background: var(--color-success); }
+.pending-block .matrix-title::before { background: var(--color-warning); }
 .matrix-title span { font-weight: 600; }
 .completed-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 0 0 12px; }
 .completed-heading .matrix-title { margin: 0; }
 .matrix-selects { display: flex; align-items: center; gap: 24px; }
-.matrix-select { display: inline-flex; align-items: center; height: 32px; min-width: 170px; padding: 0 10px; border: 1px solid #d0d3d6; border-radius: 6px; color: #646a73; font-size: 14px; white-space: nowrap; }
+.matrix-select { display: inline-flex; align-items: center; height: 32px; min-width: 170px; padding: 0 10px; border: 1px solid var(--color-border); border-radius: 6px; color: var(--color-text-secondary); font-size: 14px; white-space: nowrap; }
 .matrix-select select { width: 100%; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.matrix-table-wrap { overflow-x: auto; border: 1px solid #eff0f1; border-radius: 6px; }
+.matrix-table-wrap { overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 6px; }
 .matrix-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 14px; }
-.matrix-table th, .matrix-table td { border-right: 1px solid #eff0f1; border-bottom: 1px solid #eff0f1; text-align: left; vertical-align: top; }
+.matrix-table th, .matrix-table td { border-right: 1px solid var(--color-border-light); border-bottom: 1px solid var(--color-border-light); text-align: left; vertical-align: top; }
 .matrix-table th:last-child, .matrix-table td:last-child { border-right: 0; }
 .matrix-table tbody tr:last-child td { border-bottom: 0; }
-.matrix-table th { height: 49px; padding: 0 12px; background: #f5f6f7; color: #646a73; font-weight: 500; vertical-align: middle; }
+.matrix-table th { height: 49px; padding: 0 12px; background: var(--ui-page-background); color: var(--color-text-secondary); font-weight: 500; vertical-align: middle; }
 .matrix-table td { min-height: 55px; padding: 12px; line-height: 22px; }
 .pending-level-col, .completed-level-col { width: 100px; }
 .pending-people-col { width: auto; }
 .completed-rating-col { width: auto; }
 .completed-rating-col .rating-chip { white-space: nowrap; }
 .matrix-measure-row td { height: 0; padding: 0; border-width: 0 0 1px 0; overflow: hidden; visibility: hidden; }
-.sticky-level { position: sticky; left: 0; z-index: 2; background: #f5f6f7; box-shadow: 1px 0 0 #eff0f1; }
-.matrix-header-table thead .sticky-level { z-index: 4; background: #f5f6f7; }
-.matrix-table tbody .level-cell { background: #f5f6f7; }
-.level-cell { color: #1f2329; font-weight: 500; white-space: nowrap; }
+.sticky-level { position: sticky; left: 0; z-index: 2; background: var(--ui-page-background); box-shadow: 1px 0 0 var(--color-border-light); }
+.matrix-header-table thead .sticky-level { z-index: 4; background: var(--ui-page-background); }
+.matrix-table tbody .level-cell { background: var(--ui-page-background); }
+.level-cell { color: var(--color-text-primary); font-weight: 500; white-space: nowrap; }
 .people-cell { position: relative; max-height: 156px; overflow: hidden; }
 .people-cell.expanded { max-height: none; }
 .people-cell :deep(.people-list) { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: flex-start; }
-.people-cell :deep(.person-name) { min-width: 0; min-height: 0; max-width: 100%; box-sizing: border-box; padding: 0; border: 0; background: transparent; font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: 14px; font-weight: 400; line-height: 22px; text-align: left; word-break: keep-all; color: #1f2329; list-style-type: none; cursor: pointer; }
-.people-cell :deep(.person-name:hover) { color: #4e83fd; }
+.people-cell :deep(.person-name) { min-width: 0; min-height: 0; max-width: 100%; box-sizing: border-box; padding: 0; border: 0; background: transparent; font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: 14px; font-weight: 400; line-height: 22px; text-align: left; word-break: keep-all; color: var(--color-text-primary); list-style-type: none; cursor: pointer; }
+.people-cell :deep(.person-name:hover) { color: var(--performance-count-link-color); }
 .people-cell :deep(.is-detail-link) { cursor: pointer; text-decoration: none; }
-.people-cell :deep(.people-toggle) { position: absolute; right: 0; bottom: 0; width: 59px; height: 23px; padding-left: 14px; border: 0; background: linear-gradient(to right, rgba(255,255,255,0), #fff 20%, #fff); color: #4e83fd; font: inherit; cursor: pointer; text-align: left; }
+.people-cell :deep(.people-toggle) { position: absolute; right: 0; bottom: 0; width: 59px; height: 23px; padding-left: 14px; border: 0; background: linear-gradient(to right, transparent, var(--color-bg-card) 20%, var(--color-bg-card)); color: var(--performance-count-link-color); font: inherit; cursor: pointer; text-align: left; }
 .people-cell.expanded :deep(.people-toggle) { position: static; width: auto; height: auto; padding: 0; margin-left: 8px; background: transparent; }
-.rating-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 24px; padding: 0 10px; border-radius: 9999px; background: var(--rating-bg); color: #1f2329; font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: 14px; font-weight: 400; line-height: 22px; }
+.rating-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 24px; padding: 0 10px; border-radius: 9999px; background: var(--rating-bg); color: var(--color-text-primary); font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: 14px; font-weight: 400; line-height: 22px; }
 .rating-cell { min-height: 57px; }
 .count-cell { padding: 0 !important; }
 .count-value { display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; width: 100%; min-height: 31px; height: 55px; padding: 0 8px; border: 0; border-radius: 4px; background: var(--count-bg); color: var(--count-fg); font: inherit; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; }
 .count-value:hover { background: var(--count-bg-hover); color: var(--count-fg-hover); }
-.count-value:focus-visible { outline: 2px solid #3370ff; outline-offset: 2px; }
+.count-value:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .count-ratio { display: block; font-size: 14px; line-height: 22px; }
 .count-number { display: block; font-size: 14px; line-height: 22px; }
-.matrix-zero, .matrix-empty { color: #8f959e; }
+.matrix-zero, .matrix-empty { color: var(--color-text-placeholder); }
 .matrix-empty { padding: 20px !important; text-align: center !important; }
-.matrix-state { display: grid; place-items: center; min-height: 220px; color: #646a73; }
-.matrix-state-error { color: #d14343; }
-.matrix-state-error button { padding: 6px 18px; border: 0; border-radius: 6px; background: #3370ff; color: #fff; cursor: pointer; }
+.matrix-state { display: grid; place-items: center; min-height: 220px; color: var(--color-text-secondary); }
+.matrix-state-error { color: var(--color-danger); }
+.matrix-state-error button { padding: 6px 18px; border: 0; border-radius: 6px; background: var(--color-primary); color: var(--color-bg-card); cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 900px) { .completed-heading { align-items: flex-start; flex-direction: column; } .matrix-selects { width: 100%; } }
 .matrix-display-select { width: 200px; min-width: 0; }

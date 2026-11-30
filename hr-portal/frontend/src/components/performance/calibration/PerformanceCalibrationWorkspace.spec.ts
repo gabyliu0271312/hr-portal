@@ -4,6 +4,8 @@ import { usePerformanceProjectContextStore } from '@/stores/performanceProjectCo
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import PerformanceCalibrationWorkspace from './PerformanceCalibrationWorkspace.vue'
+import workspaceSource from './PerformanceCalibrationWorkspace.vue?raw'
+import dialogSource from '../../ui/UiDialogShell.vue?raw'
 import CalibrationSingleTask from './CalibrationSingleTask.vue'
 import CalibrationTaskHome from './CalibrationTaskHome.vue'
 import CalibrationScopeContent from './CalibrationScopeContent.vue'
@@ -49,7 +51,7 @@ describe('single calibration real content analysis routing', () => {
     expect(wrapper.findComponent(PerformanceReviewContent).exists()).toBe(true)
     const provider = wrapper.getComponent(ProjectMemberListPanel).props('provider')!
     await provider({ page: 2, pageSize: 20, keyword: '成员', sortBy: 'employee_no', sortOrder: 'desc' })
-    expect(get).toHaveBeenLastCalledWith('/performance/workbench/tasks/calibration/people', expect.objectContaining({ params: expect.objectContaining({ project_id: 1, scope_key: 'a', phase_id: 'phase-a', state: 'all', page: 2, page_size: 20, keyword: '成员', sort_by: 'employee_no', sort_order: 'desc' }) }))
+    expect(get).toHaveBeenLastCalledWith('/performance/review/calibration-analysis/members', expect.objectContaining({ params: expect.objectContaining({ cycle_id: 1, scope_keys: '["a"]', page: 2, page_size: 20, keyword: '成员', sort_by: 'employee_no', sort_order: 'desc' }) }))
     get.mockClear()
     await selectTab(wrapper, '矩阵分析')
     expect(wrapper.getComponent(CalibrationScopeAnalysis).props()).toMatchObject({ scope: a, cycleId: 1, tab: 'matrix' })
@@ -62,8 +64,8 @@ describe('single calibration real content analysis routing', () => {
     expect(wrapper.getComponent({ name: 'ProjectStatisticsReportPanel' }).props('allowExamples')).toBe(false)
     expect(wrapper.getComponent({ name: 'ProjectStatisticsReportPanel' }).props('allowComments')).toBe(false)
     expect(wrapper.findComponent(PerformanceReviewScopeAnalysis).exists()).toBe(false)
-    expect(get).toHaveBeenCalledTimes(1)
-    expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/calibration/people', expect.objectContaining({ params: { project_id: 1, phase_id: 'phase-a', scope_key: 'a', state: 'all', page: 1, page_size: 100 }, signal: expect.any(AbortSignal) }))
+    expect(get).toHaveBeenCalledWith('/performance/review/calibration-analysis/matrix', { params: expect.objectContaining({ cycle_id: 1, scope_keys: '["a"]' }) })
+    expect(get.mock.calls.every(([url]) => String(url).startsWith('/performance/review/calibration-analysis/'))).toBe(true)
     wrapper.unmount()
   })
 
@@ -71,53 +73,40 @@ describe('single calibration real content analysis routing', () => {
     const get = vi.spyOn(api, 'get').mockRejectedValue({ response: { status: 403 } })
     const wrapper = mountSingle(); await flushPromises()
     await selectTab(wrapper, '矩阵分析')
-    expect(wrapper.get('[role="alert"]').text()).toContain('无权查看当前校准范围的分析数据')
+    await expect(wrapper.getComponent({ name: 'ProjectPerformanceMatrix' }).props('provider')()).rejects.toMatchObject({ response: { status: 403 } })
     await selectTab(wrapper, '统计报表')
-    expect(wrapper.get('[role="alert"]').text()).toContain('无权查看当前校准范围的分析数据')
+    await expect(wrapper.getComponent({ name: 'ProjectStatisticsReportPanel' }).props('provider')({ cycleId: 1, dimension: 'department' })).rejects.toMatchObject({ response: { status: 403 } })
     expect(wrapper.findComponent(PerformanceReviewScopeAnalysis).exists()).toBe(false)
-    expect(get).toHaveBeenCalledTimes(1)
-    expect(get.mock.calls.every(([url]) => url === '/performance/workbench/tasks/calibration/people')).toBe(true)
+    const urls = get.mock.calls.map(([url]) => url)
+    expect(urls).toContain('/performance/review/calibration-analysis/matrix')
+    expect(urls).toContain('/performance/review/calibration-analysis/statistics')
+    expect(urls.every(url => String(url).startsWith('/performance/review/calibration-analysis/'))).toBe(true)
     wrapper.unmount()
   })
 
-  it('destroys prior analysis on identity change and ignores its late response', async () => {
-    let resolveOld!: (value: { data: typeof page }) => void
-    const get = vi.spyOn(api, 'get').mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValue({ data: { ...page, items: [], total: 0 } })
-    const wrapper = mountSingle(); await flushPromises()
-    await selectTab(wrapper, '统计报表')
-    const oldAnalysis = wrapper.getComponent(CalibrationScopeAnalysis).vm
-    const oldSignal = get.mock.calls[0][1]!.signal!
-    employeeSwitchEpoch.value++; await flushPromises()
-    expect(wrapper.getComponent(CalibrationScopeAnalysis).vm).not.toBe(oldAnalysis)
-    expect(oldSignal.aborted).toBe(true)
-    resolveOld({ data: page }); await flushPromises()
-    expect(wrapper.text()).toContain('当前合法校准范围暂无可用分析数据')
-    expect(wrapper.find('.scoped-report').exists()).toBe(false)
-    expect(get.mock.calls.every(([url, config]) => url === '/performance/workbench/tasks/calibration/people' && config?.params.scope_key === 'a')).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('replaces scope and ignores a late response while retaining the active analysis tab', async () => {
-    let resolveOld!: (value: { data: typeof page }) => void
-    const get = vi.spyOn(api, 'get').mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValue({ data: { ...page, items: [], total: 0 } })
+  it('remounts analysis on identity change and switches to the new scope without leaving the active tab', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: page })
     const wrapper = mountSingle(); await flushPromises()
     await selectTab(wrapper, '矩阵分析')
-    const oldSignal = get.mock.calls[0][1]!.signal!
+    const oldAnalysis = wrapper.getComponent(CalibrationScopeAnalysis).vm
+    employeeSwitchEpoch.value++; await flushPromises()
+    expect(wrapper.getComponent(CalibrationScopeAnalysis).vm).not.toBe(oldAnalysis)
     await wrapper.setProps({ scope: { ...b, node_id: a.node_id, phase_id: a.phase_id } }); await flushPromises()
-    expect(oldSignal.aborted).toBe(true)
-    expect(get).toHaveBeenLastCalledWith('/performance/workbench/tasks/calibration/people', expect.objectContaining({ params: expect.objectContaining({ project_id: 2, scope_key: 'b', phase_id: 'phase-a' }) }))
-    resolveOld({ data: page }); await flushPromises()
-    expect(wrapper.text()).toContain('当前合法校准范围暂无可用分析数据')
-    expect(wrapper.find('.scoped-matrix').exists()).toBe(false)
-    await selectTab(wrapper, '成员列表')
-    const provider = wrapper.getComponent(ProjectMemberListPanel).props('provider')!
-    await provider({ page: 1, pageSize: 20 })
-    expect(get).toHaveBeenLastCalledWith('/performance/workbench/tasks/calibration/people', expect.objectContaining({ params: expect.objectContaining({ project_id: 2, scope_key: 'b', phase_id: 'phase-a' }) }))
+    expect(wrapper.getComponent(CalibrationScopeAnalysis).props('tab')).toBe('matrix')
+    await wrapper.getComponent({ name: 'ProjectPerformanceMatrix' }).props('provider')()
+    expect(get).toHaveBeenLastCalledWith('/performance/review/calibration-analysis/matrix', { params: expect.objectContaining({ cycle_id: 1, scope_keys: '["b"]' }) })
     wrapper.unmount()
   })
 })
 
 describe('calibration workspace route and scope isolation', () => {
+  it('locally outranks the shared scoped dialog overlay without raising global drawer layers', async () => {
+    expect(dialogSource).toMatch(/\.performance-dialog-overlay\s*\{/)
+    expect(workspaceSource).toContain(':global(.performance-dialog-overlay.calibration-workspace-overlay.calibration-workspace-overlay) { z-index: var(--z-index-drawer); }')
+    const { wrapper } = await setup('/performance/review?calibration_open=1&calibration_scope=a')
+    expect(document.querySelector('.performance-dialog-overlay.calibration-workspace-overlay')).not.toBeNull()
+    wrapper.unmount()
+  })
   it.each(['pending', 'completed', 'overdue'] as const)('keeps the existing direct single-task UI for %s, including old fullscreen links', async status => {
     vi.mocked(performanceCalibrationApi.tasks).mockResolvedValueOnce({ tasks: [{ ...a, status }], pending_member_count: 1 })
     const { wrapper } = await setup('/performance/review?calibration_open=1&calibration_scope=a&calibration_filter=completed')

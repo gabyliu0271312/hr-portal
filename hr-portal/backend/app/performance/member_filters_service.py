@@ -13,6 +13,12 @@ FILTER_KINDS = {
     "position_level": "select", "previous_position_level": "select",
     "hire_date": "date", "employee_type": "select", "project_name": "select",
 }
+OVERVIEW_FILTER_KEYS = frozenset({"department_path", "hrbp", "is_manager", "current_employment_status"})
+CURRENT_EMPLOYMENT_FIELD = {
+    "key": "current_employment_status", "label": "当前雇佣状态", "kind": "select", "group": [],
+    "operators": [{"value": "eq", "label": "等于"}, {"value": "ne", "label": "不等于"}],
+    "options": [{"value": "在职", "label": "在职"}, {"value": "离职", "label": "离职"}],
+}
 OPERATORS = [{"value": "in", "label": "包含"}, {"value": "not_in", "label": "不包含"}]
 IS_MANAGER_FIELD = {
     "key": "is_manager",
@@ -111,9 +117,11 @@ def member_filter_fields(schema, items=()):
     if any(field["key"] == "job_sequence" for field in fields):
         fields.append({"key": "job_sequence_descendants", "label": "序列（筛选结果含子序列）", "kind": "sequence",
                        "group": [], "operators": OPERATORS, "options": []})
-    fields.extend(field for key, field in metadata.items() if key.startswith("history_rating:"))
+    fields.extend(field for key, field in metadata.items() if key.startswith("history_rating:") or key == "current_employment_status")
     if not any(field["key"] == "is_manager" for field in fields):
         fields.append(dict(IS_MANAGER_FIELD))
+    if schema.get("_overview_filters"):
+        fields = [field for field in fields if field["key"] in OVERVIEW_FILTER_KEYS]
     return fields
 
 
@@ -134,8 +142,9 @@ def member_filter_values(item):
     for key in values:
         if key in overrides:
             values[key] = overrides[key]
-    if "is_manager" in overrides:
-        values["is_manager"] = overrides["is_manager"]
+    for key in ("is_manager", "current_employment_status"):
+        if key in overrides:
+            values[key] = overrides[key]
     if "name" in values:
         values["name"] = {"value": str(_value(item, "employee_no")), "label": _value(item, "display_name")}
         if _value(item, "avatar_url"):
@@ -174,6 +183,10 @@ def filter_member_rows(items, filters, schema):
         if condition["key"] not in fields:
             invalid_filter()
         field = fields[condition["key"]]
+        if field["key"] == "current_employment_status" and (
+            condition["op"] not in {"eq", "ne"} or not set(condition["values"]) <= {"在职", "离职"}
+        ):
+            invalid_filter()
         if field["key"].startswith("stage:") and field["options"]:
             if not set(condition["values"]) <= {option["value"] for option in field["options"]}:
                 invalid_filter()
@@ -195,7 +208,7 @@ def filter_member_rows(items, filters, schema):
             return False
         option = _option(values[key])
         actual = option["value"] if option else None
-        if actual is None:
+        if actual is None or key == "current_employment_status" and actual not in {"在职", "离职"}:
             return False
         selected = condition["values"]
         if fields[key]["kind"] == "date" and condition["op"] in ("in", "not_in"):
@@ -230,7 +243,7 @@ def member_filter_options(items, schema, *, key=None, keyword=None):
             continue
         if field["key"].startswith("stage:") and field["options"]:
             continue
-        if field["key"] == "is_manager" and field["options"]:
+        if field["key"] in {"is_manager", "current_employment_status"} and field["options"]:
             continue
         if field["kind"] == "sequence":
             roots = {}

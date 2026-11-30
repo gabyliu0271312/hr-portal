@@ -134,6 +134,26 @@
 - 后端预检／确认时间政策去除结束时间阻断、保留开始时间阻断；工作台原始`can_complete`同步允许逾期范围打开完成入口。只读授权、范围授权、scope版本冲突、HARD规则事务内重查均保留。没有新增迁移／API，不放宽结果提交端的时间策略。
 - 验收：后端校准工作区与共享结果 **27 passed**；前端校准完成、单任务及公共确认弹窗 **33 passed**；UI规则检查校准完成组件0违规，`git diff --check`通过。全局PerformanceConfirmDialog自身含有的旧硬编码色值使其独立规则检查报告10项既有违规，本次未触碰这些样式。`npm run build` → **vue-tsc与Vite通过，3906模块，52.56s，exit0**，仅既有VueUse PURE注释告警。未执行真实数据库／浏览器／生产验收，不部署。
 
+## F07 校准公共能力补齐（2026-11-30）
+
+- 授权：用户要求完成专项评估列出的全部修复，覆盖单任务、多任务具体任务和全部被校准人。沿已确认蓝图v1及现有页面，不新增页面或评分引擎；本次不提交、推送、部署、操作生产或发送通知。
+- 共享合同：GET `/performance/review/calibration-analysis/{analysis_kind}`；`cycle_id`、`scope_keys`（合法scope key的JSON非空数组）必填。kind为matrix/matrix-members/statistics/comparison/statistics-members/comparison-members/members/filter-options；matrix-members携带matrix_level/matrix_rating及可选matrix_bu（空串为空BU），矩阵追加indicators/indicatorKey/indicatorLabel用于动态切换；指标、分组、历史、钻取、分页、排序沿现有公共分析参数，`filters`沿公共成员筛选JSON合同，filter-options支持key/keyword。服务端重新验证当前身份的每个scope，任一失效整次拒绝、不回退全量；按项目去重成员，仅取有效任务与当前项目冻结成员快照交集。历史侧独立解析该身份历史周期合法校准范围；无资格不扩大权限。返回沿公共矩阵、报表、对比、ProjectMemberPage及筛选候选DTO；成员追加真实task_id/node_id/phase_id/scope_key和can_view_detail。非法范围404、无资格403、非法参数422、量表或重复成员冲突409沿既有规则。
+- 数据真源：复用服务端正式有效结果、冻结量表与公共聚合/筛选/钻取函数。评级保留完整配置、标识、顺序与颜色，零值不删档；双轴各自量表；部门/团队/序列层级、BU、热区与自评/历史沿公共口径。筛选先于统计、计数、排序、分页，钻取复验相同范围及筛选，不使用管理全量接口或前端裁剪作为权限边界。
+- [x] CR-014-F07-T01 后端范围分析与筛选闭环。允许projects_router.py、calibration_workspace_service.py及现有calibration_workspace/management_scope/projects/member_filters测试；禁止模型、迁移、评分算法及完成服务。Given合法/伪造/撤销/跨身份scope，When读取分析、筛选和钻取，Then完整量表、计数一致、详情任务正确、历史独立鉴权、拒绝不回退。运行定向pytest及扩大相关回归；无真实PG不得提升历史PG任务状态。
+- [x] CR-014-F07-T02 前端详情与筛选接入。允许校准Workspace/ScopeContent/SingleTask/AllPeople、ProjectMemberListPanel、PerformanceReviewContent、PerformanceMemberFilter/Value/Presets及既有spec，必要共享Ui壳可选合同由主线程审查；api/performanceCalibration.ts、CalibrationScopeAnalysis和主Review由主线程持有，禁止并行修改。补齐全屏/抽屉层级、真实点击、合法详情标记、scope筛选候选，不走管理候选/预设接口；原普通入口默认不变。独立实现PNG：ui-blueprints/CR-014-F07-T02-member-detail-implemented.png。
+- [x] CR-014-F07-T03 公共分析适配与联合验收。主线程维护api/performanceCalibration.ts、CalibrationScopeAnalysis、共享分析必要扩展及既有测试，删除校准前端简化聚合的正式使用。补齐完整量表、分析钻取→原详情、筛选、层级、BU、自评/历史与热区；成员真实任务ID不得由root/id猜测。Given切范围/身份/筛选，When旧响应返回，Then不覆盖新范围；空/错/权限明确且不放假数据。独立实现PNG：ui-blueprints/CR-014-F07-T03-analysis-implemented.png。执行Vitest、pytest、vue-tsc+Vite、修改Vue UI检查、diff检查及真实Vue受控API浏览器；真实JWT/PG/生产单列not-run。
+- 共享文件串行集成；不新建脚本、报告或测试文档，仅更新既有规格和测试。停止仅撤回F07增量，不回滚无关代码和历史数据。只有主线程完成代码、测试及UI证据核验后勾选，阻塞项如实记录。
+
+### F07 实现与验收证据（2026-11-30）
+
+- 后端：新增 `/review/calibration-analysis/{kind}` 与 `analysis_scope`/`history_analysis_scope`/`filtered_analysis_scope`，复用公共聚合、成员筛选和名单投影；默认公共DTO不变，校准分析追加完整量表与真实任务上下文。定向 `pytest tests/test_performance_calibration_workspace.py tests/test_performance_member_filters.py tests/test_performance_management_scope.py` → **147 passed、1 既有 python_multipart 弃用警告、55.23s**（SQLite/ASGI，非真实PostgreSQL）。覆盖完整量表零值、不同X/Y量表、多指标、BU含空串、自评/历史、筛选先于计数/分页、矩阵/统计/对比钻取、撤销授权、跨项目重复成员409、伪造scope拒绝不经管理全量。
+- 前端：校准三入口统一 `scopeMembers`/`scopeFilterOptions`/分析provider；成员列表真实点击保留服务端 `task_id`，`can_view_detail=false` 拒绝；“全部被校准人”不再前端全分页聚合。全屏覆盖选择器提高特异性后低于详情抽屉，未调整全局层级。删除已被公共分析链替代的 `calibrationScopeAnalysis.ts`。
+- 自动化：`npm --prefix hr-portal/frontend test -- src/components/performance/calibration src/components/performance/ProjectPerformanceMatrix.spec.ts src/components/performance/ProjectStatisticsReportPanel.spec.ts src/components/performance/PerformanceMemberFilter.spec.ts src/components/performance/ProjectMemberListPanel.spec.ts` → **11 文件 131 passed**；另 `PerformanceCalibrationWorkspace.spec.ts + Review.spec.ts + ProjectPerformanceMatrix.spec.ts` → **223 passed**（含单、多任务及全部人员真实公共列表点击、迟到响应隔离、筛选透传）。UI 规则检查改动Vue **0 违规**；`git diff --check` 无空白错误（仅CRLF提示）。
+- 构建：`npm --prefix hr-portal/frontend run build` → **vue-tsc + Vite 通过，3976 模块，1m22s，exit 0**；仅既有 VueUse PURE 注释告警。
+- 实际Vue浏览器（受控API夹具、1440×900）：全屏工作区 overlay `z-index:100`、详情抽屉 `2200`，点击具体任务成员行后抽屉可见且内容为原绩效评估详情，pageerror=0 → `ui-blueprints/CR-014-F07-T02-member-detail-implemented.png`；矩阵完整渲染 S/A/B/C/D 五档（零人数档保留），评估维度选择器正确显示「绩效评级」，pageerror=0 → `ui-blueprints/CR-014-F07-T03-analysis-implemented.png`。
+- 未执行（not-run）：真实登录JWT→API→PostgreSQL回读、生产部署与真实通知；完整前端/后端全量套件仅运行上述定向范围。本次未提交、推送或部署。
+- 协作边界：同一工作区并行存在 CR-016 筛选全入口增量，本卡保留其全部改动未回退，仅合并恢复 `performanceFilterTypes.ts` 原有导出以解除构建失败。
+
 ## 验收记录
 
 2026-11-22，本地代码开发与前端验收完成，真实PostgreSQL迁移／并发尚未验收，未发布。

@@ -12,10 +12,11 @@ const emit = defineEmits<{
   'remind-evaluate': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; pendingCount: number }]
 }>()
 const node = computed(() => calibrationReviewNode(props.scope))
-const memberProvider = computed(() => { const scope = props.scope; return (query: Parameters<typeof performanceCalibrationApi.members>[1]) => performanceCalibrationApi.members(scope, query) })
+const memberProvider = computed(() => { const scopes = [props.scope], cycleId = props.cycleId; return (query: Parameters<typeof performanceCalibrationApi.scopeMembers>[2]) => performanceCalibrationApi.scopeMembers(scopes, cycleId, query) })
+const memberFilterOptionsProvider = computed(() => { const scopes = [props.scope], cycleId = props.cycleId; return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(scopes, cycleId, key, keyword) })
 </script>
 <template>
-  <PerformanceReviewContent :loading="false" error="" template-name="" :node="node" :project-id="scope.project_id" :member-provider="memberProvider" :member-preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id }" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
+  <PerformanceReviewContent :loading="false" error="" template-name="" :node="node" :project-id="scope.project_id" :member-provider="memberProvider" :cycle-id="cycleId" :member-filter-options-provider="memberFilterOptionsProvider" :member-preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id }" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
     <template #analysis="{ tab }">
       <CalibrationScopeAnalysis :scope="scope" :cycle-id="cycleId" :tab="tab === 'matrix' ? 'matrix' : 'report'" @open-member="emit('open-member', $event)" />
     </template>

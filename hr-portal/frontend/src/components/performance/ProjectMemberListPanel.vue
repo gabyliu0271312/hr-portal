@@ -36,7 +36,10 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   columnSchema?: Partial<PerformanceMemberColumnSchema>
   preferenceScope?: PerformanceColumnPreferenceScope
-  provider?: (query: { keyword?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc' }) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
+  filterOptionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>
+  filterPresetProvider?: import('./performanceFilterTypes').PerformanceFilterPresetProvider
+  filters?: PerformanceMemberFilters
+  provider?: (query: { keyword?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc'; filters?: PerformanceMemberFilters }) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
 }>(), {
   reviewContext: undefined,
   showExport: true,
@@ -45,6 +48,7 @@ const props = withDefaults(defineProps<{
 })
 const emit = defineEmits<{
   filter: []
+  'update:filters': [filters: PerformanceMemberFilters]
   'columns-change': [keys: string[]]
   'select-member': [member: MemberRow]
   'authorize-selected': [members: MemberRow[]]
@@ -68,9 +72,11 @@ const memberToolbar = ref<InstanceType<typeof PerformanceListToolbar> | null>(nu
 const filterOpen = ref(false)
 const filterAnchor = ref<HTMLElement | null>(null)
 const memberFilters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
-const supportsMemberFilters = computed(() => Boolean(props.cycleId) && !props.provider && !props.reviewContext && (!props.variant || props.variant === 'default'))
+const effectiveFilters = computed(() => props.filters ?? memberFilters.value)
+const hasProject = computed(() => Number(props.projectId) > 0)
+const supportsMemberFilters = computed(() => Boolean(props.cycleId) && (props.provider ? Boolean(props.filterOptionsProvider) : props.reviewContext ? Boolean(props.filterOptionsProvider) : Boolean(!props.reviewContext && (!props.variant || props.variant === 'default' || props.variant === 'review'))))
 /** 成员列表「搜索成员」= 人员单选 combobox（对齐飞书：输入弹下拉选人，选中后列表按人过滤） */
-const supportsMemberPicker = computed(() => supportsMemberFilters.value)
+const supportsMemberPicker = computed(() => supportsMemberFilters.value && !props.provider && !props.filterOptionsProvider)
 const memberPickerValue = ref<string | null>(null)
 const memberPickerSearchOptions = ref<PerformanceSearchSelectOption[]>([])
 const memberPickerSelected = ref<PerformanceSearchSelectOption | null>(null)
@@ -125,12 +131,20 @@ function openMemberFilter() {
   filterOpen.value = true
 }
 function applyMemberFilters(filters: PerformanceMemberFilters) {
+  if (props.filters !== undefined) { emit('update:filters', filters); return }
   memberFilters.value = filters
   page.value = 1
   selectedKeys.value = []
   selectedRows.value = {}
   void loadMembers()
 }
+watch(() => props.filters, () => {
+  if (props.filters === undefined) return
+  page.value = 1
+  selectedKeys.value = []
+  selectedRows.value = {}
+  void loadMembers()
+})
 const members = ref<MemberRow[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -266,14 +280,16 @@ const loadMembers = async () => {
   error.value = ''
   try {
     if (props.provider) {
-      const result = await props.provider({ keyword: keyword.value.trim() || undefined, page: page.value, pageSize: pageSize.value, sortBy: sortBy.value || undefined, sortOrder: sortOrder.value || undefined })
+      const result = await props.provider({ keyword: keyword.value.trim() || undefined, page: page.value, pageSize: pageSize.value, sortBy: sortBy.value || undefined, sortOrder: sortOrder.value || undefined, ...(effectiveFilters.value.conditions.length ? { filters: effectiveFilters.value } : {}) })
       if (sequence !== requestSequence) return
+      remoteReviewPaging.value = true
       updateSchema(result)
       members.value = result.items
       total.value = result.total
       if (result.rating_columns) updateRatingColumns(result.rating_columns)
     } else if (props.reviewContext) {
-      const result = await performanceWorkbenchApi.taskPeople(Number(props.projectId), props.reviewContext.nodeId, props.reviewContext.state, keyword.value.trim() || undefined, props.reviewContext.phaseId, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined)
+      const reviewFilters = effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined
+      const result = await performanceWorkbenchApi.taskPeople(Number(props.projectId), props.reviewContext.nodeId, props.reviewContext.state, keyword.value.trim() || undefined, props.reviewContext.phaseId, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined, reviewFilters)
       if (sequence !== requestSequence) return
       remoteReviewPaging.value = !Array.isArray(result)
       if (!Array.isArray(result)) updateSchema(result)
@@ -313,9 +329,12 @@ const loadMembers = async () => {
       }))
       total.value = Array.isArray(result) ? members.value.length : result.total
     } else {
-      const result = props.cycleId
-        ? await projectManagementApi.cycleMembers(props.cycleId, memberKeyword.value || undefined, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined, ...(memberFilters.value.conditions.length ? [memberFilters.value] : []))
-        : await projectManagementApi.members(props.projectId, keyword.value.trim() || undefined, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined)
+      const filters = effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined
+      const result = hasProject.value
+        ? await projectManagementApi.members(props.projectId, keyword.value.trim() || undefined, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined, undefined, undefined, undefined, filters)
+        : props.cycleId
+          ? await projectManagementApi.cycleMembers(props.cycleId, memberKeyword.value || undefined, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined, ...(filters ? [filters] : []))
+          : await projectManagementApi.members(props.projectId, keyword.value.trim() || undefined, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined, undefined, undefined, undefined, filters)
       if (sequence !== requestSequence) return
       updateSchema(result)
       members.value = result.items
@@ -394,7 +413,7 @@ const tableColumns = computed<PerformanceTableColumn[]>(() => visibleColumns.val
 
 async function exportProviderRows() {
   const provider = props.provider!
-  const query = { keyword: keyword.value.trim() || undefined, pageSize: 100, sortBy: sortBy.value || undefined, sortOrder: sortOrder.value || undefined }
+  const query = { keyword: keyword.value.trim() || undefined, pageSize: 100, sortBy: sortBy.value || undefined, sortOrder: sortOrder.value || undefined, ...(effectiveFilters.value.conditions.length ? { filters: effectiveFilters.value } : {}) }
   const rows: MemberRow[] = []
   for (let page = 1; ; page++) {
     const result = await provider({ ...query, page })
@@ -409,15 +428,17 @@ async function exportRows() {
   const result = props.provider
     ? await exportProviderRows()
     : context
-    ? await performanceWorkbenchApi.taskPeople(Number(props.projectId), context.nodeId, context.state, keyword.value.trim() || undefined, context.phaseId)
+    ? await performanceWorkbenchApi.taskPeople(Number(props.projectId), context.nodeId, context.state, keyword.value.trim() || undefined, context.phaseId, undefined, undefined, undefined, undefined, effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined)
     : null
   const rows: MemberRow[] = props.provider
     ? result as MemberRow[]
     : context
       ? sortPerformanceRows((Array.isArray(result) ? result : ((result as { items?: PerformanceWorkbenchTaskPerson[] } | null)?.items || [])) as MemberRow[], sortBy.value, sortOrder.value, memberSortValue)
-      : (props.cycleId
-        ? await projectManagementApi.cycleExportMembers(props.cycleId, memberKeyword.value || undefined, sortBy.value || undefined, sortOrder.value || undefined, ...(memberFilters.value.conditions.length ? [memberFilters.value] : []))
-        : await projectManagementApi.exportMembers(props.projectId, keyword.value.trim() || undefined, sortBy.value || undefined, sortOrder.value || undefined)).items
+      : (hasProject.value
+        ? await projectManagementApi.exportMembers(props.projectId, keyword.value.trim() || undefined, sortBy.value || undefined, sortOrder.value || undefined, effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined)
+        : props.cycleId
+          ? await projectManagementApi.cycleExportMembers(props.cycleId, memberKeyword.value || undefined, sortBy.value || undefined, sortOrder.value || undefined, ...(effectiveFilters.value.conditions.length ? [effectiveFilters.value] : []))
+          : await projectManagementApi.exportMembers(props.projectId, keyword.value.trim() || undefined, sortBy.value || undefined, sortOrder.value || undefined, effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined)).items
   return [
     visibleColumns.value.map(column => column.label),
     ...rows.map(member => visibleColumns.value.map(column => String(cellValue(member, column.key)))),
@@ -445,7 +466,7 @@ function changePageSize(nextPageSize: number) {
 }
 
 function onRowClick(member: MemberRow) {
-  if (props.reviewContext || member.can_view_detail) emit('select-member', member)
+  if (props.provider ? member.can_view_detail : props.reviewContext || member.can_view_detail) emit('select-member', member)
 }
 
 function onEvaluateRemind(member: MemberRow, pendingCount: number) {
@@ -489,8 +510,8 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
     <PerformanceListToolbar
       ref="memberToolbar"
       filter-label="筛选"
-      :filter-active="memberFilters.conditions.length > 0"
-      :filter-count="memberFilters.conditions.length"
+      :filter-active="effectiveFilters.conditions.length > 0"
+      :filter-count="effectiveFilters.conditions.length"
       v-model:keyword="keyword"
       class="member-list-toolbar"
       search-placeholder="搜索成员"
@@ -498,7 +519,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       search-fill
       @search="page = 1; loadMembers()"
       @clear="page = 1; loadMembers()"
-      @filter="variant === 'calibration' || variant === 'embedded' ? (page = 1, loadMembers()) : openMemberFilter()"
+      @filter="supportsMemberFilters ? openMemberFilter() : variant === 'calibration' || variant === 'embedded' ? (page = 1, loadMembers()) : openMemberFilter()"
     >
       <template v-if="supportsMemberPicker" #search>
         <div class="search-input search-input--fill">
@@ -525,7 +546,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || Boolean(error) || !total" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
       </template>
     </PerformanceListToolbar>
-    <PerformanceMemberFilter v-if="supportsMemberFilters" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="memberFilters" :context-key="preferenceScopeKey" @close="filterOpen = false" @apply="applyMemberFilters" />
+    <PerformanceMemberFilter v-if="supportsMemberFilters" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="preferenceScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
     <PerformanceTableSummary :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
     <PerformanceManagementTable

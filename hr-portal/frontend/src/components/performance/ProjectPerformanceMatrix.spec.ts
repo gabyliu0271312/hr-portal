@@ -177,8 +177,8 @@ describe('ProjectPerformanceMatrix', () => {
     expect(wrapper.find('.rating-chip').attributes('style')).toContain('--rating-bg: rgb(253, 226, 226)')
     expect(wrapper.findAll('.pending-table tbody .level-cell')).toHaveLength(1)
     expect(wrapper.findAll('.completed-table tbody .level-cell')).toHaveLength(1)
-    expect(matrixSource).toMatch(/\.matrix-table tbody \.level-cell\s*\{[^}]*background:\s*#f5f6f7/)
-    expect(matrixSource).toMatch(/\.sticky-level\s*\{[^}]*background:\s*#f5f6f7/)
+    expect(matrixSource).toMatch(/\.matrix-table tbody \.level-cell\s*\{[^}]*background:\s*var\(--ui-page-background\)/)
+    expect(matrixSource).toMatch(/\.sticky-level\s*\{[^}]*background:\s*var\(--ui-page-background\)/)
   })
 
   it('renders names as plain spans in both groups without button chrome or changing display names', async () => {
@@ -195,8 +195,8 @@ describe('ProjectPerformanceMatrix', () => {
     expect(wrapper.find('button.person-name').exists()).toBe(false)
     expect(wrapper.findAll('.pending-table .matrix-user-block')).toHaveLength(1)
     expect(wrapper.findAll('.completed-table .matrix-user-block')).toHaveLength(2)
-    expect(matrixSource).toMatch(/\.people-cell :deep\(\.person-name\)[^{]*\{[^}]*color:\s*#1f2329/)
-    expect(matrixSource).toMatch(/\.people-cell :deep\(\.person-name:hover\)[^{]*\{[^}]*color:\s*#4e83fd/)
+    expect(matrixSource).toMatch(/\.people-cell :deep\(\.person-name\)[^{]*\{[^}]*color:\s*var\(--color-text-primary\)/)
+    expect(matrixSource).toMatch(/\.people-cell :deep\(\.person-name:hover\)[^{]*\{[^}]*color:\s*var\(--performance-count-link-color\)/)
     wrapper.unmount()
   })
 
@@ -235,8 +235,8 @@ describe('ProjectPerformanceMatrix', () => {
     await wrapper.setProps({ scopeKey: 'new', provider: vi.fn().mockResolvedValue(next) })
     await flushPromises()
     expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['全部(2/3)', '唯一BU(1/2)', '--(1/1)'])
-    expect(matrixSource).toContain('width: 2px; height: 14px; background: #34c724')
-    expect(matrixSource).toContain('.pending-block .matrix-title::before { background: #ff8800; }')
+    expect(matrixSource).toContain('width: 2px; height: 14px; background: var(--color-success)')
+    expect(matrixSource).toContain('.pending-block .matrix-title::before { background: var(--color-warning); }')
     expect(matrixSource).not.toMatch(/\.is-detail-link\)[^{]*\{[^}]*color:/)
     wrapper.unmount()
   })

@@ -40,6 +40,62 @@ beforeEach(() => {
 })
 
 describe('cycle member advanced filters', () => {
+  it('uses scoped field/person candidates and never mounts management presets or falls back on rejection', async () => {
+    vi.useFakeTimers()
+    try {
+      const person = { ...field, key: 'name', kind: 'person' as const, label: '人员', options: [] }
+      const optionsProvider = vi.fn().mockResolvedValue({ fields: [person] })
+      const wrapper = mount(PerformanceMemberFilter, { props: { visible: true, anchor: document.body, cycleId: 7, modelValue: { logic: 'and', conditions: [{ key: 'name', op: 'in', values: [] }] }, contextKey: 'calibration-a', optionsProvider }, global: { stubs: { PerformancePopover: Popover } } })
+      await flushPromises()
+      expect(optionsProvider).toHaveBeenCalledWith()
+      expect(wrapper.findComponent(PerformanceMemberFilterPresets).exists()).toBe(false)
+      const value = wrapper.getComponent(PerformanceMemberFilterValue)
+      expect(value.props('optionsProvider')).toBe(optionsProvider)
+      optionsProvider.mockResolvedValueOnce({ fields: [{ ...person, options: [{ value: 'E1', label: '范围员工' }] }] })
+      value.getComponent(PerformanceSearchSelect).vm.$emit('search', '范围')
+      await vi.advanceTimersByTimeAsync(250); await flushPromises()
+      expect(optionsProvider).toHaveBeenLastCalledWith('name', '范围')
+      expect(value.getComponent(PerformanceSearchSelect).props('options')).toEqual([{ value: 'E1', label: '范围员工' }])
+      const denied = vi.fn().mockRejectedValue({ response: { status: 403 } })
+      await wrapper.setProps({ contextKey: 'calibration-b', optionsProvider: denied }); await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('没有当前成员范围的筛选权限')
+      expect(projectManagementApi.cycleMemberFilterOptions).not.toHaveBeenCalled()
+      expect(projectManagementApi.cycleMemberFilterPresets).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('enables embedded provider filters and sends them to the provider instead of management APIs', async () => {
+    const provider = vi.fn().mockResolvedValue({ items: [], total: 0 })
+    const optionsProvider = vi.fn().mockResolvedValue({ fields: [field] })
+    const searchPeople = vi.spyOn(projectManagementApi, 'searchCyclePeople')
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 1, cycleId: 7, variant: 'embedded', provider, filterOptionsProvider: optionsProvider, showExport: false }, global: { stubs: { PerformancePopover: Popover, PerformanceManagementTable: true } } })
+    await flushPromises()
+    const button = wrapper.findAll('button').find(button => button.text() === '筛选')!
+    await button.trigger('click'); await flushPromises()
+    const filter = wrapper.getComponent(PerformanceMemberFilter)
+    expect(filter.props('visible')).toBe(true)
+    expect(filter.props('cycleId')).toBe(7)
+    await filter.findAll('button').find(button => button.text().includes('添加条件'))!.trigger('click'); await flushPromises()
+    filter.getComponent(PerformanceMemberFilterField).vm.$emit('update:modelValue', field.key)
+    await flushPromises()
+    filter.getComponent(PerformanceMemberFilterValue).vm.$emit('update:modelValue', ['option-id'])
+    await filter.get('form').trigger('submit'); await flushPromises()
+    expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, pageSize: 50, filters: applied }))
+    expect(projectManagementApi.cycleMembers).not.toHaveBeenCalled()
+    expect(projectManagementApi.cycleMemberFilterOptions).not.toHaveBeenCalled()
+    expect(projectManagementApi.cycleMemberFilterPresets).not.toHaveBeenCalled()
+    expect(searchPeople).not.toHaveBeenCalled()
+  })
+  it('does not let review context bypass a provider detail denial on real row clicks', async () => {
+    const row = { id: 501, task_id: 101, root_review_id: 501, project_id: 1, employee_no: 'E1', display_name: '范围员工', can_view_detail: false }
+    const provider = vi.fn().mockResolvedValue({ items: [row], total: 1 })
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 1, provider, reviewContext: { nodeId: 'calibration', phaseId: 'phase', state: 'all' }, showExport: false } })
+    await flushPromises()
+    await wrapper.get('.ui-table__row:not(.ui-table__row--state)').trigger('click')
+    expect(wrapper.emitted('select-member')).toBeUndefined()
+  })
+
   it('only exposes server-provided fields and cancels without applying drafts', async () => {
     const wrapper = mountFilter()
     await flushPromises()

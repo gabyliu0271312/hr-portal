@@ -169,6 +169,90 @@ def group_completed(group):
     return all(rule_completed(task, group["source_rule_id"]) for task in group["tasks"])
 
 
+async def analysis_scope(db, cycle_id, keys, context):
+    from app.performance import projects_router as routes
+    if not isinstance(keys, list) or not keys or any(not isinstance(key, str) or not key.strip() or len(key) > 128 for key in keys):
+        raise HTTPException(422, "INVALID_CALIBRATION_SCOPE_KEYS")
+    cycle = await routes._get_cycle(db, cycle_id)
+    available = {item["scope_key"]: item for item in (await list_scopes(db, cycle_id, context))["tasks"]}
+    if any(key not in available for key in keys):
+        raise HTTPException(404, "TASK_NOT_FOUND")
+    projects, scopes, task_contexts = {}, {}, {}
+    for key in dict.fromkeys(keys):
+        item = available[key]
+        project, node, _actor, group, _records = await resolve_scope(db, item["project_id"], item["node_id"], key, context, phase_id=item["phase_id"])
+        snapshot_id = await db.scalar(select(routes._latest_member_snapshot_statement(project.id)))
+        members = set((await db.execute(select(routes.PerformanceProjectMember.employee_no).where(
+            routes.PerformanceProjectMember.snapshot_id == snapshot_id,
+        ))).scalars().all()) if snapshot_id is not None else set()
+        projects[project.id] = project
+        scopes.setdefault(project.id, set())
+        for task in group["tasks"]:
+            if task.member_snapshot_id != snapshot_id or task.target_employee_no not in members or task.revoked_at is not None:
+                continue
+            scopes[project.id].add(task.target_employee_no)
+            start_at, due_at = routes._task_window(task, node, project)
+            task_contexts.setdefault((project.id, task.target_employee_no), {
+                "project_id": project.id, "task_id": task.id, "node_id": node.node_id,
+                "phase_id": task.phase_id, "scope_key": key, "can_view_detail": True,
+                "status": "completed" if routes._task_completed(task) else routes._review_task_status(
+                    task,
+                    start_at.isoformat() if start_at else None,
+                    due_at.isoformat() if due_at else None,
+                ),
+                "due_at": due_at,
+            })
+    return (cycle, list(projects.values()), scopes), task_contexts
+
+
+async def history_analysis_scope(db, cycle_id, context):
+    rows = (await list_scopes(db, cycle_id, context))["tasks"]
+    if not rows:
+        raise HTTPException(403, "CALIBRATION_ANALYSIS_FORBIDDEN")
+    authorized, _contexts = await analysis_scope(db, cycle_id, [row["scope_key"] for row in rows], context)
+    return authorized
+
+
+async def filtered_analysis_scope(db, authorized, context, filters, *, options=False):
+    from app.performance import projects_router as routes
+    from app.performance.member_filters_service import parse_member_filters, filter_member_rows
+    parsed = parse_member_filters(filters)
+    if parsed is None and not options:
+        return authorized, [], {}
+    cycle, projects, scopes = authorized
+    schema = await routes._management_member_schema(context, db, authorized=[(project, scopes[project.id]) for project in projects], readonly=True)
+    page = await routes._report_member_page(projects, scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
+    items = page.items
+    if parsed and any(condition["key"].startswith("history_rating:") for condition in parsed["conditions"]) or options:
+        from app.performance.member_filters_service import member_filter_values
+        candidates = list((await db.execute(select(routes.PerformanceCycle).where(
+            routes.PerformanceCycle.start_at < cycle.start_at,
+        ).order_by(routes.PerformanceCycle.start_at.desc()))).scalars().all())
+        for previous in candidates:
+            try:
+                _cycle, previous_projects, previous_scopes = await history_analysis_scope(db, previous.id, context)
+            except HTTPException as error:
+                if error.status_code in {403, 404}:
+                    continue
+                raise
+            historical_schema = await routes._management_member_schema(context, db, authorized=[(project, previous_scopes[project.id]) for project in previous_projects], readonly=True)
+            historical = await routes._report_member_page(previous_projects, previous_scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
+            by_employee, ambiguous = {}, set()
+            for item in historical.items:
+                if item.employee_no in by_employee:
+                    ambiguous.add(item.employee_no)
+                by_employee[item.employee_no] = {f"history_rating:{previous.id}:{key.removeprefix('rating:')}": value for key, value in member_filter_values(item).items() if key.startswith("rating:")}
+            for field in historical_schema.get("_filter_fields", []):
+                if field["key"].startswith("rating:"):
+                    schema.setdefault("_filter_fields", []).append({**field, "key": f"history_rating:{previous.id}:{field['key'].removeprefix('rating:')}", "group": ["历史周期绩效结果", previous.name]})
+            for item in items:
+                if item.employee_no not in ambiguous:
+                    item.filter_values.update(by_employee.get(item.employee_no, {}))
+    items = filter_member_rows(items, parsed, schema)
+    selected = {(item.project_id, item.employee_no) for item in items}
+    return (cycle, projects, {project.id: {employee for employee in scopes[project.id] if (project.id, employee) in selected} for project in projects}), items, schema
+
+
 async def list_scopes(db, cycle_id, context):
     from app.performance import projects_router as routes
     cycle = await routes._get_cycle(db, cycle_id)

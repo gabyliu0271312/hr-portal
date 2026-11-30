@@ -6,6 +6,12 @@
  * ============================================================ */
 
 :root {
+  --performance-completion-header-height: 68px;
+  --performance-completion-metric-min-width: 144px;
+  --performance-completion-state-min-height: 220px;
+  --performance-completion-row-divider: rgba(31, 35, 41, .12);
+  --performance-completion-focus-ring: rgba(51, 112, 255, .35);
+  --performance-completion-error-color: #d14343;
   --performance-calibration-sidebar-width: 300px;
   --performance-calibration-workspace-background: #f5f6f7;
   --performance-calibration-content-inset: var(--spacing-5);

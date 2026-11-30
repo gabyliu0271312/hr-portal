@@ -3,10 +3,11 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import CalibrationSingleTask from './CalibrationSingleTask.vue'
 import CalibrationTaskCompletion from './CalibrationTaskCompletion.vue'
 import PerformanceReviewContent from '../PerformanceReviewContent.vue'
+import ProjectMemberListPanel from '../ProjectMemberListPanel.vue'
 import reviewContentSource from '../PerformanceReviewContent.vue?raw'
 import { performanceWorkbenchApi } from '@/api/performance'
 import { performanceCalibrationApi, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
-vi.mock('@/api/performanceCalibration', async original => ({ ...await original<typeof import('@/api/performanceCalibration')>(), performanceCalibrationApi: { preview: vi.fn(), distribution: vi.fn(), confirm: vi.fn() } }))
+vi.mock('@/api/performanceCalibration', async original => ({ ...await original<typeof import('@/api/performanceCalibration')>(), performanceCalibrationApi: { preview: vi.fn(), distribution: vi.fn(), confirm: vi.fn(), scopeMembers: vi.fn(), scopeFilterOptions: vi.fn() } }))
 const scope: PerformanceCalibrationTaskScope = { scope_key: 'single', project_id: 2, project_name: '项目', node_id: 'calibration', node_name: '绩效校准', phase_id: 'phase', source_rule_id: 'rule', task_number: 1, scope_label: '项目全员', rule: null, status: 'pending', start_at: null, end_at: null, member_count: 2, read_only: false, can_complete: true }
 const preview = { scope_version: 'v1', total_count: 2, completed_count: 0, missing_result_count: 1, completed: false, can_complete: true }
 const tips = { enabled: false, total_people: 2, rated_people: 1, rules: [], lines: [] }
@@ -21,6 +22,17 @@ afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = '' })
 const mountSingle = () => mount(CalibrationSingleTask, { attachTo: document.body, props: { scope, cycleId: 1 }, global: { stubs: { ProjectMemberListPanel: true } } })
 const click = async (text: string) => { const button = [...document.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent?.trim() === text); expect(button).toBeTruthy(); button!.click(); await flushPromises() }
 describe('single calibration shares task completion and scoped distribution', () => {
+  it('passes scoped member filters and candidates through the real review content', async () => {
+    const wrapper = mountSingle(); await flushPromises()
+    const panel = wrapper.getComponent(ProjectMemberListPanel)
+    const query = { page: 1, pageSize: 50, filters: { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E1'] }] } }
+    await panel.props('provider')!(query)
+    await panel.props('filterOptionsProvider')!('name', '成员')
+    expect(panel.props('cycleId')).toBe(1)
+    expect(performanceCalibrationApi.scopeMembers).toHaveBeenCalledWith([scope], 1, query)
+    expect(performanceCalibrationApi.scopeFilterOptions).toHaveBeenCalledWith([scope], 1, 'name', '成员')
+    wrapper.unmount()
+  })
   it('keeps the same heading-to-card gap as the other review modules', async () => {
     const wrapper = mountSingle()
     await wrapper.setProps({ scope: { ...scope, end_at: '2099-12-31T15:59:00Z' } })

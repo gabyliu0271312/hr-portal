@@ -37,9 +37,13 @@
             v-if="evaluationTab === 'members' && props.projectId && node.node_id"
             :project-id="props.projectId"
             :key="analysisScopeKey"
+            v-model:filters="analysisFilters"
             :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
             :preference-scope="props.memberPreferenceScope"
             :provider="props.memberProvider"
+            :cycle-id="analysisCycleId || undefined"
+            :filter-options-provider="reviewFilterOptionsProvider"
+            :filter-preset-provider="analysisPresetProvider"
             variant="review"
             :show-export="false"
             @select-member="emit('open-member', { node, member: $event })"
@@ -49,10 +53,12 @@
             <PerformanceReviewScopeAnalysis
               v-if="props.projectId && analysisCycleId"
               :key="analysisScopeKey"
+              v-model:filters="analysisFilters"
               :project-id="props.projectId"
               :cycle-id="analysisCycleId"
               :node="node"
               :tab="evaluationTab"
+              :filter-options-provider="reviewFilterOptionsProvider"
               @open-member="emit('open-member', { node, member: $event })"
             />
             <p v-else class="evaluation-pane-hint">当前周期信息尚未就绪</p>
@@ -83,9 +89,13 @@
               v-if="displayConfig?.table === 'members' && props.projectId && node.node_id"
               :project-id="props.projectId"
               :key="`${props.projectId}-${node.node_id}`"
+              v-model:filters="analysisFilters"
               :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
               :preference-scope="props.memberPreferenceScope"
               :provider="props.memberProvider"
+            :cycle-id="analysisCycleId || undefined"
+            :filter-options-provider="reviewFilterOptionsProvider"
+            :filter-preset-provider="analysisPresetProvider"
               variant="review"
               :show-export="false"
               @select-member="emit('open-member', { node, member: $event })"
@@ -119,7 +129,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PerformanceColumnPreferenceScope, PerformanceDistributionTips, PerformanceReviewMemberContext, PerformanceReviewNode, PerformanceReview360Source } from '@/api/performance'
-import { performanceWorkbenchApi } from '@/api/performance'
+import { performanceWorkbenchApi, performanceFilterPresetApi, type PerformanceMemberFilters } from '@/api/performance'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
 import PerformanceReviewCompletionNotice from './PerformanceReviewCompletionNotice.vue'
 import PerformanceDisabledReason from './PerformanceDisabledReason.vue'
@@ -144,6 +154,7 @@ const props = defineProps<{
   cycleId?: number | null
   memberPreferenceScope?: PerformanceColumnPreferenceScope
   memberProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['provider']
+  memberFilterOptionsProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['filterOptionsProvider']
   contentTitle?: string
   resultUnavailable?: boolean
 }>()
@@ -168,6 +179,27 @@ const analysisCycleId = computed(() => {
 })
 const analysisScopeKey = computed(() => JSON.stringify([props.projectId, analysisCycleId.value, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, employeeSwitchEpoch.value]))
 watch(() => props.node?.node_id, () => { evaluationTab.value = 'members' })
+const analysisFilters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
+watch(analysisScopeKey, () => { analysisFilters.value = { logic: 'and', conditions: [] } })
+const reviewFilterOptionsProvider = computed(() => {
+  if (props.memberFilterOptionsProvider) return props.memberFilterOptionsProvider
+  const projectId = props.projectId
+  const node = props.node
+  if (!projectId || !node?.node_id) return undefined
+  return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(Number(projectId), node.node_id, node.phase_id || null, key, keyword)
+})
+const analysisPresetProvider = computed(() => {
+  const cycleId = analysisCycleId.value
+  const projectId = props.projectId
+  const node = props.node
+  if (!cycleId || !projectId || !node?.node_id) return undefined
+  const scope = { cycle_id: cycleId, source: 'review' as const, project_id: Number(projectId), node_id: node.node_id, ...(node.phase_id ? { phase_id: node.phase_id } : {}) }
+  return {
+    list: () => performanceFilterPresetApi.list(scope),
+    save: (name: string, filters: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, filters),
+    remove: (id: number) => performanceFilterPresetApi.remove(scope, id),
+  }
+})
 
 const isCalibrationNode = computed(() => props.node?.node_type === 'calibration')
 const distributionTips = ref<PerformanceDistributionTips | null>(null)

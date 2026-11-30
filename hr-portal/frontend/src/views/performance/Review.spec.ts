@@ -796,7 +796,8 @@ describe('PerformanceReview', () => {
     vi.spyOn(performanceCalibrationApi, 'tasks').mockResolvedValue({ tasks: [calibrationScope()], pending_member_count: 2 })
     vi.spyOn(performanceCalibrationApi, 'preview').mockResolvedValue({ scope_version: 'scope-1', total_count: 2, completed_count: 0, missing_result_count: 1, can_complete: true, completed: false })
     vi.spyOn(performanceCalibrationApi, 'distribution').mockResolvedValue({ rules: [] } as any)
-    vi.spyOn(performanceCalibrationApi, 'members').mockResolvedValue({ items: [], total: 0, rating_columns: [] })
+    vi.spyOn(performanceCalibrationApi, 'scopeMembers').mockResolvedValue({ items: [], total: 0 } as any)
+    vi.spyOn(performanceCalibrationApi, 'scopeFilterOptions').mockResolvedValue({ fields: [] })
     vi.spyOn(projectManagementApi, 'resultReconsideration').mockRejectedValue(new Error('RECONSIDERATION_NOT_CONFIGURED'))
     vi.spyOn(performanceReviewApi, 'overview').mockResolvedValue(overview)
     vi.spyOn(performanceReviewApi, 'navigation').mockResolvedValue({ projects: structuredClone(overview.projects), overviews: [structuredClone(overview)] })
@@ -2165,7 +2166,7 @@ describe('PerformanceReview', () => {
     await flushPromises()
     expect(wrapper.findComponent({ name: 'ProjectMemberListPanel' }).exists()).toBe(true)
     expect(wrapper.text()).not.toContain('去完成')
-    expect(performanceCalibrationApi.members).toHaveBeenCalledWith(expect.objectContaining({ project_id: 1, node_id: 'calibration', phase_id: 'phase-2', scope_key: 'scope-rule-2' }), expect.objectContaining({ page: 1, pageSize: 50 }))
+    expect(performanceCalibrationApi.scopeMembers).toHaveBeenCalledWith([expect.objectContaining({ project_id: 1, node_id: 'calibration', phase_id: 'phase-2', scope_key: 'scope-rule-2' })], 1, expect.objectContaining({ page: 1, pageSize: 50 }))
     wrapper.unmount()
   })
 

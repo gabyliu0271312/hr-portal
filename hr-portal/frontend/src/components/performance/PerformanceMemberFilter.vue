@@ -11,8 +11,18 @@ import UiButton from '@/components/ui/UiButton.vue'
 import { getPerformanceFilterConditions } from '@/api/performanceFieldSettings'
 import type { PerformanceFilterCondition } from './performanceFieldSettings'
 import { defaultMemberFilterRows, memberFilterSettingKeys, orderMemberFilterFields } from './performanceMemberFilterSettings'
+import type { PerformanceFilterPresetProvider } from './performanceFilterTypes'
 
-const props = defineProps<{ visible: boolean; anchor: HTMLElement | null; cycleId: number; modelValue: PerformanceMemberFilters; contextKey: string }>()
+const props = withDefaults(defineProps<{
+  visible: boolean
+  anchor: HTMLElement | null
+  cycleId: number
+  modelValue: PerformanceMemberFilters
+  contextKey: string
+  optionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>
+  presetProvider?: PerformanceFilterPresetProvider
+  defaultConditions?: boolean
+}>(), { defaultConditions: true })
 const emit = defineEmits<{ close: []; apply: [filters: PerformanceMemberFilters] }>()
 const form = ref<HTMLElement | null>(null)
 const fieldControls = ref<InstanceType<typeof PerformanceMemberFilterField>[]>([])
@@ -41,7 +51,7 @@ function applyFieldOrder() {
 function defaults() {
   if (!fields.value.length || !filterSettingsAttempted.value) return
   const { defaults: keys } = memberFilterSettingKeys(filterSettings.value)
-  const rows = defaultMemberFilterRows(fields.value, keys)
+  const rows = props.defaultConditions ? defaultMemberFilterRows(fields.value, keys) : []
   const byKey = new Map(rows.map(row => [row.key, row]))
   for (const condition of draft.value.conditions) {
     const target = byKey.get(condition.key)
@@ -71,7 +81,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await projectManagementApi.cycleMemberFilterOptions(props.cycleId)
+    const result = await (props.optionsProvider ? props.optionsProvider() : projectManagementApi.cycleMemberFilterOptions(props.cycleId))
     if (request === sequence) {
       fields.value = result.fields.map(field => field.kind === 'person' ? { ...field, options: candidateCache.get(field.key) || [] } : field)
       if (filterSettingsAttempted.value) applyFieldOrder()
@@ -81,7 +91,7 @@ async function load() {
     if (request === sequence) error.value = cause?.response?.status === 403 ? '你没有当前成员范围的筛选权限' : '筛选条件加载失败，请重试'
   } finally { if (request === sequence) loading.value = false }
 }
-watch(() => [props.cycleId, props.contextKey], () => {
+watch(() => [props.cycleId, props.contextKey, props.optionsProvider], () => {
   fields.value = []
   candidateCache.clear()
   draft.value = { logic: props.modelValue.logic, conditions: props.modelValue.conditions.map(condition => ({ ...condition, values: [...condition.values] })) }
@@ -132,7 +142,7 @@ function apply() {
     <form ref="form" class="member-filter" novalidate @submit.prevent="apply">
       <div class="member-filter__header">
         <div class="member-filter__relation"><span>符合以下</span><PerformanceSearchSelect :model-value="draft.logic" :options="relationOptions" selection-style="plain" aria-label="条件关系" @update:model-value="draft.logic = $event === 'or' ? 'or' : 'and'" /><span>条件</span></div>
-        <PerformanceMemberFilterPresets :cycle-id="cycleId" :context-key="contextKey" :visible="visible" :filters="completeFilters" :disabled="loading || !!error" @select="draft = $event" />
+        <PerformanceMemberFilterPresets v-if="presetProvider || !optionsProvider" :cycle-id="cycleId" :context-key="contextKey" :visible="visible" :filters="completeFilters" :disabled="loading || !!error" :provider="presetProvider" @select="draft = $event" />
       </div>
       <p v-if="loading && !fields.length" role="status">正在加载筛选条件…</p>
       <p v-else-if="error" role="alert">{{ error }} <UiButton variant="text" @click="load">重试</UiButton></p>
@@ -141,7 +151,7 @@ function apply() {
         <div v-for="(condition, index) in draft.conditions" :key="index" class="member-filter__row">
           <PerformanceMemberFilterField ref="fieldControls" :model-value="condition.key" :fields="fields" :ariaLabel="`条件${index + 1}字段`" @update:model-value="changeField(index, $event)" />
           <PerformanceSearchSelect :model-value="condition.key ? condition.op : null" :options="fieldFor(condition)?.operators || []" :disabled="!fieldFor(condition)" :aria-label="`条件${index + 1}操作符`" selection-style="plain" @update:model-value="condition.op = $event as PerformanceMemberFilterCondition['op']" />
-          <PerformanceMemberFilterValue v-if="fieldFor(condition)" :key="`${contextKey}:${condition.key}:${index}`" v-model="condition.values" :field="fieldFor(condition)!" :cycle-id="cycleId" @options-loaded="rememberCandidates(condition.key, $event)" />
+          <PerformanceMemberFilterValue v-if="fieldFor(condition)" :key="`${contextKey}:${condition.key}:${index}`" v-model="condition.values" :field="fieldFor(condition)!" :cycle-id="cycleId" :options-provider="optionsProvider" @options-loaded="rememberCandidates(condition.key, $event)" />
           <PerformanceSearchSelect v-else :model-value="null" disabled :aria-label="`条件${index + 1}取值`" />
           <PerformanceIconButton icon="DeleteTrashOutlined" :label="`删除条件${index + 1}`" @click="draft.conditions.splice(index, 1)" />
         </div>

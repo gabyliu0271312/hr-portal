@@ -348,3 +348,202 @@ async def test_child_source_and_readonly_cannot_escape_ancestor(data):
     parent.authorization_settings = {**parent.authorization_settings, "source_rule_id": "b"}
     data.session.commit()
     assert (await workspace.list_scopes(data.db, 1, None))["tasks"] == []
+
+
+@pytest.fixture
+def analysis_data(data, monkeypatch):
+    data.session.add_all([models.PerformanceCycle(id=identity, cycle_ref=ref, name=ref, period_year=year, period_type="YEAR", lock_rule="IMMEDIATE", created_by_type="EMPLOYEE", created_by_ref="H", start_at=datetime(year, 1, 1), end_at=datetime(year, 12, 31), status="LOCKED") for identity, ref, year in [(1, "c", 2026), (2, "old", 2025)]])
+    monkeypatch.setattr(routes, "_get_cycle", AsyncMock(side_effect=lambda db, identity: db.session.get(models.PerformanceCycle, identity)))
+    fields = [
+        {"id": "grade", "type": "rating", "label": "绩效", "options": [{"id": key, "code": key, "label": key, "color": color} for key, color in [("S", "#3370ff"), ("A", "#00aa00"), ("B", "#ff0000")]]},
+        {"id": "potential", "type": "rating", "label": "潜力", "options": [{"id": "high", "label": "高"}, {"id": "low", "label": "低"}]},
+    ]
+    data.session.add_all([
+        models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {"include_final_result": True}}),
+        models.PerformanceProjectNodeSnapshot(id=92, project_id=1, node_id="self", node_type="work_summary", name="自评", node_order=0, config={}),
+        models.PerformanceNodeTask(id=101, project_id=1, cycle_ref="c", member_snapshot_id=100, node_snapshot_id=92, target_employee_no="E1", handler_ref="E1", task_kind="evaluation", status="completed", answers={"grade": "B"}, submitted_at=datetime(2026, 1, 2)),
+    ])
+    members = data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == 100)).all()
+    for index, member in enumerate(members):
+        member.id = index + 501
+        member.position_level = "P5"
+        member.bu = "BU一" if index == 0 else None
+        member.company_org, member.department_2, member.department_3 = "集团", "部门", "团队"
+        member.job_family, member.job_category = "技术", "研发"
+    data.session.commit()
+    monkeypatch.setattr(routes, "_matrix_node_schema", AsyncMock(return_value=[{"fields": fields}]))
+    monkeypatch.setattr(routes, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
+    async def effective(project, nodes, tasks, db, **kwargs):
+        return {(100, employee): {"source_task": SimpleNamespace(id=index + 200, target_employee_no=employee, submitted_at=datetime(2026, 1, 2)), "answers": {"grade": "A", "potential": "high" if employee == "E1" else "low"}} for index, employee in enumerate(("E1", "E2"))}
+    monkeypatch.setattr(routes, "_effective_project_results", effective)
+    schema = {"columns": [{"key": key, "label": label} for key, label in [("name", "姓名"), ("department", "部门"), ("rating:grade", "绩效"), ("rating:potential", "潜力")]], "allowed_column_keys": ["name", "department", "rating:grade", "rating:potential"], "default_column_keys": ["name"], "locked_column_keys": ["name"], "sort_keys": ["name", "department", "rating:grade", "rating:potential"]}
+    from app.performance.member_filters_service import rating_filter_field
+    schema["_filter_fields"] = [rating_filter_field({"key": f"rating:{field['id']}", **field}) for field in fields]
+    monkeypatch.setattr(routes, "_management_member_schema", AsyncMock(return_value=schema))
+    async def member_rows(project, scope, keyword, sort_by, sort_order, context, db, *, employee_nos=None, **kwargs):
+        members = data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == project.id * 100)).all()
+        return [routes.ProjectMemberResponse(id=member.id, root_review_id=member.id, project_id=project.id, employee_no=member.employee_no, display_name=member.display_name, project_name=project.name, position_level=member.position_level, column_values={"name": member.display_name, "department": "部门", "rating:grade": {"value": "A", "label": "A"}, "rating:potential": {"value": "high" if member.employee_no == "E1" else "low", "label": "潜力"}}) for member in members if (scope is None or member.employee_no in scope) and (employee_nos is None or member.employee_no in employee_nos) and (not keyword or keyword in member.display_name)], []
+    monkeypatch.setattr(routes, "_project_member_rows", member_rows)
+    return data
+
+
+@pytest.mark.asyncio
+async def test_analysis_scope_strict_keys_identity_latest_snapshot_and_deduplication(analysis_data):
+    data = analysis_data
+    rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    selected = [rows[index]["scope_key"] for index in (0, 1, 2)]
+    authorized, contexts = await workspace.analysis_scope(data.db, 1, selected, None)
+    assert authorized[2] == {1: {"E1", "E2"}} and len(contexts) == 2
+    assert contexts[(1, "E1")]["task_id"] == 1
+    for keys in ([], {}, [None], [1], [""], ["x" * 129]):
+        with pytest.raises(HTTPException) as error:
+            await workspace.analysis_scope(data.db, 1, keys, None)
+        assert error.value.status_code == 422
+    with pytest.raises(HTTPException) as error:
+        await workspace.analysis_scope(data.db, 1, [selected[0], "forged"], None)
+    assert error.value.status_code == 404
+    data.actor.actor_ref = "OUTSIDE"
+    with pytest.raises(HTTPException) as error:
+        await workspace.analysis_scope(data.db, 1, selected, None)
+    assert error.value.status_code == 404
+    data.actor.actor_ref = "H"
+    data.session.add(models.PerformanceProjectMemberSnapshot(id=999, project_id=1, cycle_ref="c", snapshot_version=2, source_snapshot_id=1))
+    data.session.commit()
+    authorized, contexts = await workspace.analysis_scope(data.db, 1, selected, None)
+    assert authorized[2] == {1: set()} and contexts == {}
+
+
+@pytest.mark.asyncio
+async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(analysis_data):
+    import json
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    data = analysis_data
+    rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    params = {"cycle_id": 1, "scope_keys": json.dumps([rows[0]["scope_key"], rows[1]["scope_key"]])}
+    url = "/api/v1/performance/review/calibration-analysis/"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        matrix = await client.get(url + "matrix", params=params)
+        assert matrix.status_code == 200, matrix.text
+        value = matrix.json()
+        assert [rating["key"] for rating in value["ratings"]] == ["S", "A", "B"]
+        assert value["ratings"][0]["color"] == "#3370ff" and value["completed_rows"][0]["cells"]["S"]["count"] == 0
+        assert value["total"] == 2 and value["indicatorKey"] == "rating:grade"
+        person = value["completed_rows"][0]["cells"]["A"]["people"][0]
+        assert person["task_id"] == 1 and person["node_id"] == "cal" and person["phase_id"] == "p1" and person["can_view_detail"]
+        assert person["status"] == "pending" and "due_at" in person
+        potential = await client.get(url + "matrix", params={**params, "indicator_key": "rating:potential"})
+        assert [rating["key"] for rating in potential.json()["ratings"]] == ["high", "low"]
+        comparison = await client.get(url + "comparison", params={**params, "kind": "dimension", "x_key": "rating:grade", "y_key": "rating:potential"})
+        assert comparison.status_code == 200, comparison.text
+        compared = comparison.json()
+        assert [rating["key"] for rating in compared["xRatings"]] == ["S", "A", "B"]
+        assert [rating["key"] for rating in compared["yRatings"]] == ["high", "low"]
+        assert compared["counts"] == [[0, 1, 0], [0, 1, 0]]
+        self_final = await client.get(url + "comparison", params={**params, "kind": "self-final", "x_key": "self:self:rating:grade", "y_key": "rating:grade"})
+        assert self_final.status_code == 200 and self_final.json()["total"] == 1
+        assert self_final.json()["counts"][1][2] == 1
+        for dimension in ("department", "sequence"):
+            report = await client.get(url + "statistics", params={**params, "dimension": dimension})
+            assert report.status_code == 200, report.text
+            report = report.json()
+            assert report["distribution"] == {"S": 0, "A": 2, "B": 0}
+            assert report["departments"][0]["children"] and set(report["heatLevels"]) == {"S", "A", "B"}
+        filtered = {**params, "filters": json.dumps({"logic": "and", "conditions": [{"key": "name", "op": "in", "values": ["E2"]}]})}
+        for kind, total_key in (("matrix", "total"), ("statistics", "totalParticipants"), ("members", "total")):
+            response = await client.get(url + kind, params=filtered)
+            assert response.status_code == 200, response.text
+            assert response.json()[total_key] == 1
+        members = await client.get(url + "members", params=filtered)
+        member = members.json()["items"][0]
+        assert member["employee_no"] == "E2" and member["task_id"] == 2 and member["root_review_id"] != member["task_id"]
+        assert member["scope_key"] == rows[0]["scope_key"] and member["can_view_detail"]
+        options = await client.get(url + "filter-options", params={**filtered, "key": "rating:grade"})
+        assert options.status_code == 200, options.text
+        assert [option["value"] for option in options.json()["fields"][0]["options"]] == ["S", "A", "B"]
+        names = await client.get(url + "filter-options", params={**params, "scope_keys": json.dumps([rows[1]["scope_key"]]), "key": "name", "keyword": "E"})
+        assert [option["value"] for option in names.json()["fields"][0]["options"]] == ["E1"]
+        drill = await client.get(url + "statistics-members", params={**filtered, "dimension": "level", "rating_key": "A"})
+        assert drill.status_code == 200 and drill.json()["total"] == 1
+        drill = await client.get(url + "comparison-members", params={**filtered, "kind": "dimension", "x_key": "rating:grade", "y_key": "rating:potential", "x_rating_key": "A", "y_rating_key": "low"})
+        assert drill.status_code == 200 and drill.json()["total"] == 1
+        for bu, employee in (("BU一", "E1"), ("", "E2")):
+            drill = await client.get(url + "matrix-members", params={**params, "matrix_level": value["completed_rows"][0]["level"], "matrix_rating": "A", "matrix_bu": bu})
+            assert drill.status_code == 200, drill.text
+            assert drill.json()["total"] == 1 and drill.json()["items"][0]["employee_no"] == employee
+        zero = await client.get(url + "matrix-members", params={**params, "matrix_level": value["completed_rows"][0]["level"], "matrix_rating": "S"})
+        assert zero.status_code == 200 and zero.json()["total"] == 0
+        for kind, extra in (("matrix", {"indicator_key": "forged"}), ("matrix-members", {"matrix_level": "forged", "matrix_rating": "A"}), ("matrix-members", {"matrix_level": value["completed_rows"][0]["level"], "matrix_rating": "forged"}), ("statistics-members", {"row_key": "forged"}), ("members", {"filters": "{}"}), ("members", {"page_size": 201})):
+            invalid = await client.get(url + kind, params={**params, **extra})
+            assert invalid.status_code == 422, invalid.text
+        for raw in ("[]", "{}", "[1]", "not-json", json.dumps([rows[0]["scope_key"], "forged"])):
+            invalid = await client.get(url + "members", params={**params, "scope_keys": raw})
+            assert invalid.status_code == (404 if "forged" in raw else 422)
+
+
+@pytest.mark.asyncio
+async def test_analysis_history_scopes_reauthorize_and_do_not_use_management(analysis_data, monkeypatch):
+    data = analysis_data
+    monkeypatch.setattr(routes, "_report_project_scope", AsyncMock(side_effect=AssertionError("management scope forbidden")))
+    rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    authorized, _contexts = await workspace.analysis_scope(data.db, 1, [rows[0]["scope_key"]], None)
+    async def history_loader(cycle_id):
+        return await workspace.history_analysis_scope(data.db, cycle_id, None)
+    report, *_ = await routes._report_comparison_data(1, "history", None, data.db, None, None, None, None, None, authorized_scope=authorized, history_scope_loader=history_loader)
+    assert report.emptyReason == "NO_HISTORY" and report.historyCycles == []
+    with pytest.raises(HTTPException) as error:
+        await routes._report_comparison_data(1, "history", None, data.db, None, None, None, None, 2, authorized_scope=authorized, history_scope_loader=history_loader)
+    assert error.value.status_code == 422
+    config = deepcopy(data.nodes[0].config)
+    config["template"] = {"include_final_result": True}
+    data.session.add_all([
+        models.PerformanceProject(id=3, project_ref="old-project", cycle_ref="old", name="历史项目", status="STARTED", settings={}),
+        models.PerformanceProjectNodeSnapshot(id=30, project_id=3, node_id="old-cal", node_type="calibration", name="历史校准", node_order=1, config=config),
+        models.PerformanceProjectMemberSnapshot(id=300, project_id=3, cycle_ref="old", snapshot_version=1, source_snapshot_id=1),
+        models.PerformanceProjectMember(id=701, snapshot_id=300, employee_no="E1", display_name="历史E1"),
+        models.PerformanceNodeTask(id=301, project_id=3, cycle_ref="old", member_snapshot_id=300, node_snapshot_id=30, target_employee_no="E1", handler_ref="H", phase_id="p1", task_kind="calibration", status="pending", answers={}),
+    ])
+    data.session.commit()
+    report, *_ = await routes._report_comparison_data(1, "history", None, data.db, None, None, None, None, 2, authorized_scope=authorized, history_scope_loader=history_loader)
+    assert report.historyCycleId == 2 and report.total == 1
+    assert [rating.key for rating in report.xRatings] == ["S", "A", "B"]
+    import json
+    filtered, members, schema = await workspace.filtered_analysis_scope(data.db, authorized, None, json.dumps({"logic": "and", "conditions": [{"key": "history_rating:2:grade", "op": "in", "values": ["A"]}]}))
+    assert filtered[2] == {1: {"E1"}} and [member.employee_no for member in members] == ["E1"]
+    assert next(field for field in schema["_filter_fields"] if field["key"] == "history_rating:2:grade")["options"][0]["value"] == "S"
+    old_key = (await workspace.list_scopes(data.db, 2, None))["tasks"][0]["scope_key"]
+    with pytest.raises(HTTPException) as error:
+        await workspace.analysis_scope(data.db, 1, [old_key], None)
+    assert error.value.status_code == 404
+    data.session.get(models.PerformanceNodeTask, 301).revoked_at = datetime.now(UTC)
+    data.session.commit()
+    report, *_ = await routes._report_comparison_data(1, "history", None, data.db, None, None, None, None, None, authorized_scope=authorized, history_scope_loader=history_loader)
+    assert report.emptyReason == "NO_HISTORY"
+    routes._report_project_scope.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_analysis_revoked_delegation_denied_and_cross_project_overlap_conflicts(analysis_data):
+    data = analysis_data
+    grant(data, 11, 1, "R")
+    data.session.commit()
+    data.actor.actor_ref = "R"
+    row = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]
+    authorized, contexts = await workspace.analysis_scope(data.db, 1, [row["scope_key"]], None)
+    assert authorized[2] == {1: {"E1"}} and contexts[(1, "E1")]["task_id"] == 1
+    data.session.get(models.PerformanceNodeTaskAuthorization, 11).status = "REVOKED"
+    data.session.commit()
+    with pytest.raises(HTTPException) as error:
+        await workspace.analysis_scope(data.db, 1, [row["scope_key"]], None)
+    assert error.value.status_code == 404
+    data.actor.actor_ref = "H"
+    rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    authorized, _contexts = await workspace.analysis_scope(data.db, 1, [item["scope_key"] for item in rows], None)
+    with pytest.raises(HTTPException) as error:
+        await routes._aggregate_project_matrix(authorized[1], authorized[2], None, data.db, reject_conflicts=True)
+    assert error.value.status_code == 409 and error.value.detail == "CYCLE_MEMBER_OVERLAP_UNRESOLVED"

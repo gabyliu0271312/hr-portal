@@ -10,7 +10,7 @@ import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformanceSymbol from './PerformanceSymbol.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 
-const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number }>()
+const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number; optionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions> }>()
 const emit = defineEmits<{ 'update:modelValue': [values: string[]]; 'options-loaded': [options: PerformanceMemberFilterOption[]] }>()
 const options = ref<PerformanceMemberFilterOption[]>([])
 const loading = ref(false)
@@ -18,7 +18,7 @@ const error = ref('')
 let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastQuery = ''
-watch(() => [props.field, props.cycleId], () => { ++sequence; clearTimeout(timer); options.value = [...props.field.options]; error.value = ''; loading.value = false }, { immediate: true })
+watch(() => [props.field, props.cycleId, props.optionsProvider], () => { ++sequence; clearTimeout(timer); options.value = [...props.field.options]; error.value = ''; loading.value = false }, { immediate: true })
 onBeforeUnmount(() => { ++sequence; clearTimeout(timer) })
 async function search(query: string) {
   clearTimeout(timer)
@@ -28,7 +28,7 @@ async function search(query: string) {
   error.value = ''
   timer = setTimeout(async () => {
     try {
-      const result = await projectManagementApi.cycleMemberFilterOptions(props.cycleId, props.field.key, query)
+      const result = await (props.optionsProvider ? props.optionsProvider(props.field.key, query) : projectManagementApi.cycleMemberFilterOptions(props.cycleId, props.field.key, query))
       if (request !== sequence) return
       const incoming = result.fields.find(field => field.key === props.field.key)?.options || []
       options.value = [...options.value.filter(option => props.modelValue.includes(option.value)), ...incoming.filter(option => !props.modelValue.includes(option.value))]

@@ -236,7 +236,7 @@ def api(scope_db, monkeypatch):
     monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
     visits = []
 
-    async def member_rows(project, scope, keyword, sort_by, sort_order, actor, session):
+    async def member_rows(project, scope, keyword, sort_by, sort_order, actor, session, readonly=False):
         visits.append((project.id, scope))
         statement = routes.select(PerformanceProjectMember).where(
             PerformanceProjectMember.snapshot_id == routes._latest_member_snapshot_statement(project.id))
@@ -729,15 +729,12 @@ async def test_search_cycle_member_people_filters_and_maps(preset_api, monkeypat
     api = preset_api
     url = "/api/v1/performance/project-management/cycles/1/members/search-people"
     people = [
-        SimpleNamespace(employee_no="sam.yu", display_name="喻舵", organization_ref="美术组", department="美术组"),
-        SimpleNamespace(employee_no="zhang.san", display_name="张三", organization_ref="研发", department="研发"),
+        SimpleNamespace(employee_no="sam.yu", display_name="喻舵", department_path="美术组", department="美术组"),
+        SimpleNamespace(employee_no="zhang.san", display_name="张三", department_path="研发", department="研发"),
     ]
-
-    async def fake_snapshot(_self, cycle):
-        assert cycle is not None
-        return None, people
-
-    monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", fake_snapshot)
+    authorized = AsyncMock(return_value=(people, [], len(people)))
+    monkeypatch.setattr(routes, "_cycle_member_rows", authorized)
+    monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", AsyncMock(side_effect=AssertionError("不得搜索完整周期快照")))
     api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
         result = await client.post(url, json={"keyword": "sam"})
@@ -748,3 +745,76 @@ async def test_search_cycle_member_people_filters_and_maps(preset_api, monkeypat
         assert [item["label"] for item in all_result.json()] == ["喻舵", "张三"]
         unknown = await client.post(url, json={"keyword": "不在"})
         assert unknown.status_code == 200 and unknown.json() == []
+        authorized.assert_awaited_with(1, None, None, None, context(), api.db)
+
+
+@pytest.mark.parametrize("op,expected", [("eq", ["LIVE"]), ("ne", ["LEFT"])])
+def test_current_employment_status_requires_independent_known_live_value(op, expected):
+    from app.performance.member_filters_service import CURRENT_EMPLOYMENT_FIELD
+    current_schema = schema()
+    current_schema["_filter_fields"] = [CURRENT_EMPLOYMENT_FIELD]
+    items = [row("LIVE"), row("LEFT"), row("UNKNOWN"), row("MISSING"), row("FROZEN")]
+    for item, value in zip(items, ["在职", "离职", "UNKNOWN", None]):
+        item.filter_values["current_employment_status"] = value
+    items[-1].employment_status = "在职"
+    result = filter_member_rows(items, parse_member_filters(payload(("current_employment_status", op, ["在职"]))), current_schema)
+    assert [item.employee_no for item in result] == expected
+    with pytest.raises(HTTPException):
+        filter_member_rows(items, parse_member_filters(payload(("current_employment_status", op, ["在职"]))), schema())
+
+
+@pytest.mark.parametrize("op,values", [("in", ["在职"]), ("not_in", ["离职"]), ("eq", ["UNKNOWN"])])
+def test_current_employment_status_rejects_uncontracted_operator_and_value(op, values):
+    from app.performance.member_filters_service import CURRENT_EMPLOYMENT_FIELD
+    current_schema = schema()
+    current_schema["_filter_fields"] = [CURRENT_EMPLOYMENT_FIELD]
+    with pytest.raises(HTTPException) as error:
+        filter_member_rows([], parse_member_filters(payload(("current_employment_status", op, values))), current_schema)
+    assert error.value.status_code == 422
+
+
+def test_overview_filter_fields_are_strict_allowlist_and_no_hidden_current_status():
+    from app.performance.member_filters_service import CURRENT_EMPLOYMENT_FIELD, OVERVIEW_FILTER_KEYS
+    current_schema = schema()
+    current_schema.update(_overview_filters=True, _filter_fields=[CURRENT_EMPLOYMENT_FIELD])
+    fields = member_filter_options([], current_schema)["fields"]
+    assert {field["key"] for field in fields} <= OVERVIEW_FILTER_KEYS
+    assert {field["key"] for field in fields} == {"department_path", "is_manager", "current_employment_status"}
+    for key in ("name", "position_level", "rating:grade", "stage:review", "unknown"):
+        with pytest.raises(HTTPException) as error:
+            filter_member_rows([], parse_member_filters(payload((key, "in", ["x"]))), current_schema)
+        assert error.value.status_code == 422
+    current_schema["_filter_fields"] = []
+    assert "current_employment_status" not in {field["key"] for field in member_filter_options([], current_schema)["fields"]}
+
+
+@pytest.mark.asyncio
+async def test_search_people_rejects_original_scope_denial(preset_api, monkeypatch):
+    monkeypatch.setattr(routes, "_cycle_member_rows", AsyncMock(side_effect=HTTPException(403, "PROJECT_DATA_FORBIDDEN")))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=preset_api.app), base_url="http://test") as client:
+        response = await client.post("/api/v1/performance/project-management/cycles/1/members/search-people", json={"keyword": ""})
+    assert response.status_code == 403
+
+@pytest.mark.asyncio
+async def test_generic_filter_options_whitelist_and_presets_are_scoped(preset_api):
+    api = preset_api
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
+        full = await client.get("/api/v1/performance/project-management/filter-options", params={"cycle_id": 1})
+        overview = await client.get("/api/v1/performance/project-management/filter-options", params={"cycle_id": 1, "overview": "true"})
+        assert full.status_code == overview.status_code == 200, full.text + overview.text
+        full_keys = {field["key"] for field in full.json()["fields"]}
+        overview_keys = {field["key"] for field in overview.json()["fields"]}
+        assert "position_level" in full_keys
+        assert overview_keys <= {"department_path", "hrbp", "is_manager", "current_employment_status"}
+        assert "position_level" not in overview_keys
+        invalid = await client.post("/api/v1/performance/filter-presets", params={"cycle_id": 1, "source": "management"},
+                                    json={"name": "越权", "filters": json.loads(payload(("unknown", "in", ["a"])))})
+        assert invalid.status_code == 422
+        created = await client.post("/api/v1/performance/filter-presets", params={"cycle_id": 1, "source": "management"},
+                                    json={"name": "管理员条件", "filters": json.loads(payload(("position_level", "in", ["P5"])))})
+        assert created.status_code == 200, created.text
+        listed = await client.get("/api/v1/performance/filter-presets", params={"cycle_id": 1, "source": "management"})
+        assert [item["name"] for item in listed.json()["items"]] == ["管理员条件"]
+        deleted = await client.delete(f"/api/v1/performance/filter-presets/{created.json()['id']}",
+                                      params={"cycle_id": 1, "source": "management"})
+        assert deleted.status_code == 200

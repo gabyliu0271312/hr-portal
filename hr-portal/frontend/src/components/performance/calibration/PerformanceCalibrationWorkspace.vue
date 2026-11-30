@@ -88,7 +88,7 @@ defineExpose({ selected, refresh: load })
   </UiDialogShell>
 </template>
 <style scoped>
-:global(.calibration-workspace-overlay) { z-index: var(--z-index-drawer); }
+:global(.performance-dialog-overlay.calibration-workspace-overlay.calibration-workspace-overlay) { z-index: var(--z-index-drawer); }
 .calibration-workspace { flex: 1; min-width: 0; min-height: 0; overflow: auto; box-sizing: border-box; padding: var(--performance-review-surface-inset); background: var(--performance-review-page-bg); }
 .calibration-fullscreen { display: grid; grid-template-columns: var(--performance-calibration-sidebar-width) minmax(0, 1fr); min-width: 0; min-height: 0; flex: 1; padding-top: var(--performance-calibration-content-inset); box-sizing: border-box; background: var(--performance-calibration-workspace-background); }
 .calibration-fullscreen > :deep(.calibration-task-nav) { padding-top: 0; padding-right: 0; background: transparent; }
