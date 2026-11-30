@@ -76,6 +76,35 @@ DOM+computedStyle原始本地证据：临时 rea-rating-network-1795689749280.js
 - [ ] CR-016-T03 联合验收与证据。
   - 主线程检查diff、测试、构建、真实UI、未实现字段；本地合成API/真实API/数据库/生产分别记录。只在证据闭环后勾选。
 
+## 2026-11-30 全入口接入修订 v5（实施中，尚未验收）
+
+用户已明确授权按本节规则完成全部开发。本节覆盖原“仅周期成员”范围及评估过程中误写的“分析Tab切换释放”。本次沿原页面、布局和筛选弹窗接入，不新增信息架构或完整页面蓝图；UI继续使用v2/v3及既有共享组件/token。无新增迁移、通知或生产操作。
+
+- 覆盖：项目管理HRBP/项目管理员的周期/项目概览，上级评估，校准单任务/多任务指定范围及全部人员，绩效沟通，团队及关注结果。仅在现有总览接入，不为关注结果或沟通新增总览/分析Tab。
+- 生命周期：成员列表/矩阵分析/统计报表共用analysis已应用条件，切换保留并双向生效；总览独立overview条件，同菜单内与分析Tab切换各自保留；切顶部工作台/绩效评估/项目管理、左侧叶菜单、身份/周期/具名管理角色/项目/任务范围时释放草稿与已应用条件。已保存命名方案不删除，返回不自动恢复已应用条件。
+- 总览：仅department_path/hrbp/is_manager/current_employment_status，无空值默认行，不继承analysis条件；前后端都限定白名单，预设回填不能夹带其他字段。
+- 数据：先求入口原授权范围，再过滤，后计数/聚合/排序/分页；列表、矩阵、统计、对比、人数下钻及已有导出同条件。历史比较保持历史侧独立鉴权。当前雇佣状态读取独立live字段的最近同步有效值，不回退冻结状态，不覆盖快照；缺失/未知不匹配正反向。管理者复用当前判定标准。所有候选值受同一入口及字段权限约束。
+- 合同：沿现有filters JSON与422 INVALID_MEMBER_FILTER；新增管理/result/任务filter-options适配；命名方案复用可信owner/周期/具名角色存储，每次按入口重新校验字段及授权；不以客户端提交的人员集合授权。filters纳入数据缓存键，范围切换废弃旧请求。
+
+- [ ] CR-016-T04 后端全入口筛选与安全候选。
+  - 前置/必读：本节、CR016 v2/v3、PM001权限快照、execution-contract。允许backend/app/performance/projects_router.py、member_filters_service.py、必要既有服务及测试；保护模型、迁移、业务答案、生产和并行校准增量。共享router单写者，校准函数保留他人已实现逻辑。
+  - 输入输出：既有GET加可选filters；管理/result/workbench analysis增加filter-options；通用filter-presets按来源授权适配既有保存表，字段及错误沿原合同。
+  - 验收：Given各入口原权限与含隐藏字段/未知live值人员；When筛选、聚合、分页、候选、导出及历史比较；Then返回权限交集且计数/明细一致，无默认过滤、越权拒绝、无快照写入。pytest既有member_filters/management_scope/projects/calibration_workspace专项；迁移不适用。
+- [ ] CR-016-T05 前端工作区共享状态与全入口接入。
+  - 前置：T04合同、本节已确认交互；允许frontend/src/api/performance.ts、相关views/performance、components/performance共享筛选/成员/矩阵/报表/完成率/评估/结果/校准组件、必要composable及既有测试、styles/tokens.css精确增量。不改变业务权限、原指标计算、其他设置或生产。
+  - 分工：工作区父级与API一位owner；公共筛选/成员/矩阵/报表/总览一位owner；校准文件等待并行CR014-F07释放，禁止同文件并写。
+  - 验收：Given同入口应用条件；When切三个analysis Tab；Then同条件；When切overview再返回；Then两组独立保留；When切顶部或左侧/身份/周期；Then释放且旧响应无效。取消不应用，保存方案持久化不随释放删除。既有Vitest、vue-tsc/Vite、UI规则及实际Vue独立PNG验证；蓝图沿原既有交互，无新整页设计。
+- [ ] CR-016-T06 联合回归与证据收口。
+  - 主线程检查真实diff、前后端定向及扩展回归、构建、UI规则与实际页面请求和状态；本地合成API、真实登录/数据库、生产分别记录，未执行不算通过。独立实现图命名CR-016-T05-workspace-filters-implemented.png，未生成前不宣称UI验收完成。无自动commit/push/deploy；停止仅撤销本轮精确增量。
+
+## 2026-11-30 实施证据（本地代码/测试/构建，尚未整卡验收）
+
+- 前端：新增 `usePerformanceWorkspaceFilters`（analysis/overview 两组状态，按 scope 与身份重置）、`PerformanceWorkspaceFilter`（复用原弹窗/按钮，总览关闭默认行）；`ProjectMemberListPanel` 支持受控 `filters`/`update:filters`、筛选候选与命名方案 provider，项目优先于周期数据且项目导出携带同条件；`ProjectPerformanceMatrix`/`ProjectStatisticsReportPanel` 支持受控筛选、上下文与候选，筛选变化重载且人数下钻/统计/对比/导出同条件；`CompletionRatePanel`、`PerformanceResultScopeView`、`PerformanceReviewContent`、`PerformanceReviewScopeAnalysis`、沟通列表及校准单任务/全部人员接线；`PerformanceMemberFilter` 支持 `presetProvider` 与 `defaultConditions`，命名方案组件支持外部 provider。
+- 状态生命周期：切换成员/矩阵/报表保留同一 analysis 条件；总览使用独立 overview 条件；顶部应用、左侧菜单、身份/周期/角色/项目/任务范围变化重置（组件卸载或 scope watcher），已保存命名方案不删除。
+- 后端：管理/结果总览与按部门完成率消费总览四字段白名单并在聚合/开通候选前过滤；工作台任务人员与分析（含 `filter-options`）接入 filters；自评终评对比接入 filters；新增 `/project-management/filter-options`、`/result-views/{kind}/filter-options`、通用 `/filter-presets`（GET/POST/DELETE，按来源重新鉴权并按当前 schema 过滤不可用方案）；项目成员导出/非快路径已消费 filters。
+- 测试实跑：前端 `ProjectManagement.spec.ts` 84 passed；`Review.spec.ts` 186 passed；校准目录 8 文件 61 passed；筛选/矩阵/报表组件 70 passed；`npm run build`（vue-tsc+Vite）通过；改动 Vue/TS 文件 UI 规则 0 违规。后端 `test_performance_member_filters.py` 96 passed（含新增通用候选白名单与命名方案用例）；`test_performance_management_scope.py`+`test_performance_calibration_workspace.py` 52 passed；`test_performance_projects.py` 相关子集 225 passed。
+- 未执行/风险：真实 PostgreSQL 迁移与升级未执行（本轮无迁移）；真实 JWT 登录→API→PG 整链、实际浏览器页面与独立 PNG 未完成；生产未部署未操作。项目成员在“无数据查看权限、仅有任务授权”的兜底分支仍不消费 filters，管理页正常路径不受影响；通用命名方案按 owner/周期/角色共享存储，不同来源同名方案会冲突，列表会按当前入口 schema 过滤不可用项。任务 T04/T05/T06 保持未勾选。
+
 ## 停止及回滚
 
 仅撤销本卡精确增量，保留所有用户已有未提交文件；不执行git reset、不改权限配置、数据库、任务答案或审计。无自动commit/push/deploy。

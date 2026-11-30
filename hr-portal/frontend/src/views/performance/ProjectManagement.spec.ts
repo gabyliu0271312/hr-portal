@@ -262,7 +262,7 @@ describe('ProjectManagement', () => {
   it('keeps selected member payloads across server pages and clears them for another cycle', async () => {
     const { default: MemberList } = await import('@/components/performance/ProjectMemberListPanel.vue')
     const member = (id: number) => ({ id, root_review_id: id, project_id: 3, employee_no: `E${id}`, display_name: `员工${id}`, can_authorize: true, task_id: id, avatar_url: null, rating: null, rating_tone: null, completion: '0/0', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null })
-    vi.mocked(mockedApi.cycleMembers).mockImplementation(async (_cycle, _keyword, page = 1) => ({ items: [member(page)], total: 101, page, page_size: 50 }))
+    vi.mocked(mockedApi.members).mockImplementation(async (_project, _keyword, page = 1) => ({ items: [member(page)], total: 101, page, page_size: 50 }))
     const wrapper = mount(MemberList, { props: { projectId: 3, cycleId: 1 } })
     await flushPromises()
     const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
@@ -623,7 +623,8 @@ describe('ProjectManagement', () => {
     vi.mocked(mockedApi.timeline).mockResolvedValue([{ node_id: 'appeal', node_name: '结果复议处理', node_type: 'result_reconsideration', node_order: 8, start_at: '2026-08-01T01:00:00Z', end_at: '2026-08-31T15:59:00Z', status: 'in_progress' }])
     const wrapper = mountView()
     await flushPromises()
-    expect(wrapper.getComponent(ProjectMemberListPanel).props()).toMatchObject({ projectId: 4, cycleId: undefined })
+    // cycleId 仍传递以承载项目内筛选候选与已存条件；成员数据走项目接口。
+    expect(wrapper.getComponent(ProjectMemberListPanel).props()).toMatchObject({ projectId: 4, cycleId: 1 })
     expect(mockedApi.members).toHaveBeenCalled()
     expect(mockedApi.cycleMembers).not.toHaveBeenCalled()
     expect(mockedApi.overview).toHaveBeenCalledWith(1, { management_role: 'hrbp', project_id: 4 }, false)

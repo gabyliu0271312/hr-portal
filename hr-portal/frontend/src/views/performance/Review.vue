@@ -22,8 +22,8 @@
       @remind-evaluate="openEvaluateReminder"
     >
       <template #all-people="{ tasks, cycleId, tab }"><CalibrationAllPeople :tasks="tasks" :cycle-id="cycleId" :tab="tab" @open-member="openMember" /></template>
-      <template #matrix="{ scope }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="matrix" @open-member="openMember" /></template>
-      <template #report="{ scope }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="report" @open-member="openMember" /></template>
+      <template #matrix="{ scope, filters, setFilters }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="matrix" :filters="filters" @update:filters="setFilters" @open-member="openMember" /></template>
+      <template #report="{ scope, filters, setFilters }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="report" :filters="filters" @update:filters="setFilters" @open-member="openMember" /></template>
     </PerformanceCalibrationWorkspace>
     <PerformanceReviewContent
       v-else

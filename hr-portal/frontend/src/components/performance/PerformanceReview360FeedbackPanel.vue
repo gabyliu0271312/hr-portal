@@ -2,8 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  performanceFilterPresetApi,
   performanceReview360FeedbackApi,
   performanceWorkbenchApi,
+  type PerformanceMemberFilters,
   type PerformanceReview360FeedbackItem,
   type PerformanceReview360VoluntaryCandidate,
   type PerformanceReview360Source,
@@ -20,6 +22,7 @@ import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformanceTaskStatus from './PerformanceTaskStatus.vue'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
+import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
 import { normalizePerformanceTaskStatus, performanceTaskStatusLabel } from './performanceTaskStatus'
 import MetricTemplateEmptyIllustration from './MetricTemplateEmptyIllustration.vue'
 import ProjectMemberColumnDrawer, { type MemberColumnOption } from './ProjectMemberColumnDrawer.vue'
@@ -34,8 +37,10 @@ const props = withDefaults(defineProps<{
   nodeId: string
   mode?: 'feedback' | 'communication' | 'taskPeople'
   embedded?: boolean
+  cycleId?: number
   sources?: PerformanceReview360Source[]
 }>(), { mode: 'feedback' })
+const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const emit = defineEmits<{
   'remind-evaluate': [{ member: FeedbackRow; pendingCount: number }]
   'open-task': [{ task_id: number; employee_no: string; display_name: string; status: string; project_id?: number; node_id?: string }]
@@ -55,6 +60,21 @@ const allowVoluntary = ref(false)
 const voluntaryEnabled = ref(false)
 const voluntaryDisabledReason = ref('')
 const taskPeopleMode = computed(() => props.mode !== 'feedback')
+const communicationMode = computed(() => props.mode === 'communication')
+const filterCycleId = computed(() => props.cycleId || projectContext.activeCycleId || undefined)
+const filterContextKey = computed(() => JSON.stringify(['communication', props.projectId, props.nodeId]))
+const filterOptionsProvider = computed(() => {
+  const projectId = Number(props.projectId), nodeId = props.nodeId
+  return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(projectId, nodeId, undefined, key, keyword)
+})
+const filterPresetProvider = computed(() => {
+  const scope = { cycle_id: Number(filterCycleId.value), source: 'review' as const, project_id: Number(props.projectId), node_id: props.nodeId }
+  return {
+    list: () => performanceFilterPresetApi.list(scope),
+    save: (name: string, value: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, value),
+    remove: (id: number) => performanceFilterPresetApi.remove(scope, id),
+  }
+})
 const taskPeopleColumns = computed(() => props.mode === 'taskPeople' ? reviewer360ConfirmColumns : communicationColumns)
 const tableTitle = computed(() => props.mode === 'taskPeople' ? '360°邀请确认' : '结果沟通')
 const emptyText = computed(() => taskPeopleMode.value ? (props.mode === 'taskPeople' ? '暂无待确认人员' : '暂无可沟通人员') : '暂无 360° 评估邀请，可以自愿评估其他同事')
@@ -119,7 +139,10 @@ async function load() {
   voluntaryDisabledReason.value = ''
   try {
     if (taskPeopleMode.value) {
-      const result = await performanceWorkbenchApi.taskPeople(Number(props.projectId), props.nodeId, 'all', keyword.value.trim() || undefined, undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined)
+      const args = [Number(props.projectId), props.nodeId, 'all', keyword.value.trim() || undefined, undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
+      const result = communicationMode.value && filters.value.conditions.length
+        ? await performanceWorkbenchApi.taskPeople(...args, filters.value)
+        : await performanceWorkbenchApi.taskPeople(...args)
       if (sequence !== requestSequence) return
       remotePaging.value = !Array.isArray(result)
       const rows = Array.isArray(result) ? result : result.items
@@ -318,6 +341,11 @@ function sortValue(item: FeedbackRow, key: string) {
 const sortedItems = computed(() => remotePaging.value ? items.value : sortPerformanceRows(items.value, sortKey.value, sortOrder.value, sortValue))
 const pagedItems = computed(() => remotePaging.value ? items.value : sortedItems.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 
+watch(filters, () => {
+  if (!communicationMode.value) return
+  page.value = 1
+  void load()
+}, { deep: true })
 watch(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources]), () => {
   page.value = 1
   dialogOpen.value = false
@@ -340,10 +368,15 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
       search-placeholder="搜索成员"
       search-aria-label="搜索成员"
       search-fill
+      :show-filter="!communicationMode"
       @search="page = 1; load()"
       @clear="page = 1; load()"
       @filter="ElMessage.info('筛选功能暂未开放')"
-    />
+    >
+      <template v-if="communicationMode" #left>
+        <PerformanceWorkspaceFilter v-model="filters" :cycle-id="filterCycleId" :context-key="filterContextKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
+      </template>
+    </PerformanceListToolbar>
     <PerformanceTableSummary :total="total" :hidden-column-count="hiddenColumnCount" @columns="columnDrawerOpen = true" />
     <PerformanceManagementTable
       :rows="pagedItems"

@@ -28,7 +28,7 @@ const emit = defineEmits<{ 'open-member': [payload: { node: PerformanceReviewNod
 const scopes = computed(() => props.scopes ?? (props.scope ? [props.scope] : []))
 const projectId = computed(() => props.scopes ? 0 : props.scope?.project_id ?? 0)
 const scopeKey = computed(() => JSON.stringify([props.cycleId, employeeSwitchEpoch.value, scopes.value]))
-const filters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
+const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const filterOpen = ref(false)
 const filterAnchor = ref<HTMLElement | null>(null)
 const indicators = ref<Array<{ key: string; label: string }>>([])

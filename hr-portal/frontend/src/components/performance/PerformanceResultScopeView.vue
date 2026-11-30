@@ -5,10 +5,10 @@
     <template v-else-if="overview">
       <PerformancePageTitle :title="title" />
       <PerformanceTabbedSurface :model-value="activeTab" :tabs="tabs" @update:model-value="selectTab">
-        <CompletionRatePanel v-if="activeTab === 'overview'" :embedded="true" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" :department-provider="departmentProvider" @action="handleCompletionAction" />
-        <ProjectMemberListPanel v-else-if="activeTab === 'members'" variant="review" :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" @select-member="openMember" />
-        <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" embedded :project-id="0" :cycle-name="overview.cycle.cycle_name" readonly :provider="matrixProvider" @open-member="openMember" />
-        <ProjectStatisticsReportPanel v-else embedded :cycle-id="cycleId" :cycle-name="overview.cycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
+        <CompletionRatePanel v-if="activeTab === 'overview'" :embedded="true" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
+        <ProjectMemberListPanel v-else-if="activeTab === 'members'" v-model:filters="analysisFilters" variant="review" :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
+        <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="overview.cycle.cycle_name" readonly :provider="matrixProvider" @open-member="openMember" />
+        <ProjectStatisticsReportPanel v-else v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="overview.cycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
       </PerformanceTabbedSurface>
     </template>
     <PerformanceReviewEvaluationDrawer
@@ -33,7 +33,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { resultViewApi, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember } from '@/api/performance'
+import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type PeoplePageQuery, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
+import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import PerformanceMemberReminderDialog from './PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
 import type { ProjectReportComparisonQuery, ProjectReportDimension } from '@/components/performance/projectStatisticsReport'
@@ -49,11 +50,37 @@ import PerformanceReviewEvaluationDrawer from '@/components/performance/Performa
 const props = defineProps<{ kind: 'team' | 'focus'; cycleId: number }>()
 const router = useRouter()
 const route = useRoute()
+const filterScope = computed(() => JSON.stringify([props.kind, props.cycleId]))
+const { analysisFilters, overviewFilters, analysisFiltersKey, overviewFiltersKey } = usePerformanceWorkspaceFilters(filterScope)
+const filterContextKey = computed(() => `result:${props.kind}:${props.cycleId}`)
+const analysisOptionsProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return (key?: string, keyword?: string) => resultViewApi.filterOptions(kind, cycleId, false, key, keyword)
+})
+const overviewOptionsProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return (key?: string, keyword?: string) => resultViewApi.filterOptions(kind, cycleId, true, key, keyword)
+})
+function resultPresetProvider(overview: boolean) {
+  const scope = { cycle_id: props.cycleId, source: 'result' as const, result_kind: props.kind, overview }
+  return {
+    list: () => performanceFilterPresetApi.list(scope),
+    save: (name: string, filters: typeof analysisFilters.value) => performanceFilterPresetApi.save(scope, name, filters),
+    remove: (id: number) => performanceFilterPresetApi.remove(scope, id),
+  }
+}
+const analysisPresetProvider = computed(() => resultPresetProvider(false))
+const overviewPresetProvider = computed(() => resultPresetProvider(true))
 const overview = ref<PerformanceResultViewOverview | null>(null)
 const loading = ref(false)
 const error = ref('')
 const completionViewMode = ref('by-person')
-const departmentProvider = (cycleId: number) => resultViewApi.departmentCompletion(props.kind, cycleId)
+const departmentProvider = computed(() => {
+  const kind = props.kind
+  return (cycleId: number) => overviewFilters.value.conditions.length
+    ? resultViewApi.departmentCompletion(kind, cycleId, overviewFilters.value)
+    : resultViewApi.departmentCompletion(kind, cycleId)
+})
 const activeTab = computed(() => tabs.value.some(tab => tab.key === route.query.tab) ? String(route.query.tab) : props.kind === 'team' ? 'overview' : 'members')
 function selectTab(tab: string) {
   if (!tabs.value.some(item => item.key === tab)) return
@@ -88,29 +115,61 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const value = await resultViewApi.overview(props.kind, props.cycleId)
+    const value = overviewFilters.value.conditions.length
+      ? await resultViewApi.overview(props.kind, props.cycleId, overviewFilters.value)
+      : await resultViewApi.overview(props.kind, props.cycleId)
     if (id === request) overview.value = value
   } catch {
     if (id === request) { overview.value = null; error.value = '绩效结果加载失败，请稍后重试' }
   } finally { if (id === request) loading.value = false }
 }
-const memberProvider = (query: { keyword?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc' }) => resultViewApi.members(props.kind, props.cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder)
-const matrixProvider = () => resultViewApi.matrix(props.kind, props.cycleId)
-const statisticsProvider = async ({ dimension = 'department', indicatorKey }: { cycleId: number; dimension?: ProjectReportDimension; indicatorKey?: string }) => {
-  const report = await resultViewApi.statistics(props.kind, props.cycleId, dimension, indicatorKey)
-  return { ...report, ratings: report.ratings.map(rating => ({ ...rating, color: rating.color ?? undefined })) }
-}
-const selfFinalProvider = async () => {
-  const report = await resultViewApi.selfFinalComparison(props.kind, props.cycleId)
-  const normalize = (ratings: typeof report.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
-  return { ...report, ratings: normalize(report.ratings), xRatings: report.xRatings ? normalize(report.xRatings) : undefined, yRatings: report.yRatings ? normalize(report.yRatings) : undefined }
-}
-
-const comparisonProvider = async (query: ProjectReportComparisonQuery) => {
-  const report = await resultViewApi.comparison(props.kind, props.cycleId, query)
-  const normalize = (ratings: typeof report.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
-  return { ...report, ratings: normalize(report.ratings), xRatings: report.xRatings ? normalize(report.xRatings) : undefined, yRatings: report.yRatings ? normalize(report.yRatings) : undefined }
-}
+const memberProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return (query: { keyword?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc' }) => analysisFilters.value.conditions.length
+    ? resultViewApi.members(kind, cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, analysisFilters.value)
+    : resultViewApi.members(kind, cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder)
+})
+const matrixProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return () => analysisFilters.value.conditions.length
+    ? resultViewApi.matrix(kind, cycleId, analysisFilters.value)
+    : resultViewApi.matrix(kind, cycleId)
+})
+const statisticsProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return async ({ dimension = 'department', indicatorKey }: { cycleId: number; dimension?: ProjectReportDimension; indicatorKey?: string }) => {
+    const report = analysisFilters.value.conditions.length
+      ? await resultViewApi.statistics(kind, cycleId, dimension, indicatorKey, analysisFilters.value)
+      : await resultViewApi.statistics(kind, cycleId, dimension, indicatorKey)
+    return { ...report, ratings: report.ratings.map(rating => ({ ...rating, color: rating.color ?? undefined })) }
+  }
+})
+const selfFinalProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return async () => {
+    const report = analysisFilters.value.conditions.length
+      ? await resultViewApi.selfFinalComparison(kind, cycleId, analysisFilters.value)
+      : await resultViewApi.selfFinalComparison(kind, cycleId)
+    const normalize = (ratings: typeof report.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
+    return { ...report, ratings: normalize(report.ratings), xRatings: report.xRatings ? normalize(report.xRatings) : undefined, yRatings: report.yRatings ? normalize(report.yRatings) : undefined }
+  }
+})
+const comparisonProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return async (query: ProjectReportComparisonQuery) => {
+    const report = analysisFilters.value.conditions.length
+      ? await resultViewApi.comparison(kind, cycleId, query, analysisFilters.value)
+      : await resultViewApi.comparison(kind, cycleId, query)
+    const normalize = (ratings: typeof report.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
+    return { ...report, ratings: normalize(report.ratings), xRatings: report.xRatings ? normalize(report.xRatings) : undefined, yRatings: report.yRatings ? normalize(report.yRatings) : undefined }
+  }
+})
+const peopleProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return (selection: ReportPeopleQuery, query: PeoplePageQuery) => analysisFilters.value.conditions.length
+    ? projectManagementApi.reportPeople(cycleId, selection, query, { result_kind: kind }, analysisFilters.value)
+    : projectManagementApi.reportPeople(cycleId, selection, query, { result_kind: kind })
+})
 
 const drawerMember = ref<(ProjectMember & { project_id: number }) | null>(null)
 const drawerOpen = ref(false)
@@ -174,7 +233,8 @@ function handleCompletionAction(payload: { action: 'remind' | 'enable-result'; n
   if (payload.action !== 'remind') return
   void router.push({ name: 'PerformanceProjectReminder', query: { cycle_id: String(props.cycleId), node_key: payload.nodeKey, department: payload.departmentPath || '', source: 'team-results' } })
 }
-watch(() => [props.kind, props.cycleId], () => { completionViewMode.value = 'by-person'; drawerOpen.value = false; drawerMember.value = null; void load() })
+watch(analysisFiltersKey, () => { drawerOpen.value = false; drawerMember.value = null })
+watch(() => [props.kind, props.cycleId, overviewFiltersKey.value], () => { completionViewMode.value = 'by-person'; drawerOpen.value = false; drawerMember.value = null; void load() })
 onBeforeUnmount(() => { ++request })
 onMounted(load)
 </script>

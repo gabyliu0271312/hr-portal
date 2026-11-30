@@ -8507,8 +8507,11 @@ async def project_management_self_final_comparison(
     db: AsyncSession = Depends(get_session),
     result_kind: Literal["team", "focus"] | None = Query(default=None),
     project_id: int | None = None,
+    filters: str | None = None,
 ):
-    _, projects, scopes = await _report_project_scope(cycle_id, context, db, result_kind, project_id)
+    _cycle, projects, scopes = await _report_project_scope(cycle_id, context, db, result_kind, project_id)
+    if filters:
+        (_cycle, projects, scopes), _, _ = await _filtered_authorized_scope((_cycle, projects, scopes), context, db, filters, readonly=result_kind in {"team", "focus"})
     x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True, legacy=True)
     y_options, y_axes = await _report_comparison_axis(projects, scopes, db, legacy=True)
     return _report_comparison_response(

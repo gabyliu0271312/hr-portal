@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
-import type { PerformanceReviewMemberContext, PerformanceReviewNode } from '@/api/performance'
+import type { PerformanceMemberFilters, PerformanceReviewMemberContext, PerformanceReviewNode } from '@/api/performance'
+import { performanceFilterPresetApi } from '@/api/performance'
 import { calibrationReviewNode, performanceCalibrationApi, type CalibrationMember, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 import ProjectMemberListPanel from '../ProjectMemberListPanel.vue'
 import CalibrationScopeAnalysis from './CalibrationScopeAnalysis.vue'
@@ -9,6 +10,16 @@ import CalibrationScopeAnalysis from './CalibrationScopeAnalysis.vue'
 const props = withDefaults(defineProps<{ tasks: PerformanceCalibrationTaskScope[]; cycleId: number; tab?: 'members' | 'matrix' | 'report' }>(), { tab: 'members' })
 const emit = defineEmits<{ 'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }] }>()
 const taskKey = computed(() => JSON.stringify([props.cycleId, employeeSwitchEpoch.value, props.tasks.map(task => [task.project_id, task.scope_key, task.node_id, task.phase_id])]))
+const filters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
+watch(taskKey, () => { filters.value = { logic: 'and', conditions: [] } })
+const presetProvider = computed(() => {
+  const scope = { cycle_id: props.cycleId, source: 'calibration' as const, scope_keys: JSON.stringify(props.tasks.map(task => task.scope_key)) }
+  return {
+    list: () => performanceFilterPresetApi.list(scope),
+    save: (name: string, value: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, value),
+    remove: (id: number) => performanceFilterPresetApi.remove(scope, id),
+  }
+})
 const provider = computed(() => {
   const scopes = [...props.tasks], cycleId = props.cycleId
   return (query: Parameters<typeof performanceCalibrationApi.scopeMembers>[2]) => performanceCalibrationApi.scopeMembers(scopes, cycleId, query)
@@ -25,8 +36,8 @@ function openMember(member: CalibrationMember) {
 
 <template>
   <section class="calibration-all-people" aria-label="全部被校准人">
-    <ProjectMemberListPanel v-if="tab === 'members'" variant="embedded" :key="taskKey" :project-id="0" :cycle-id="cycleId" readonly :show-export="false" :provider="provider" :filter-options-provider="filterOptionsProvider" @select-member="openMember($event as CalibrationMember)" />
-    <CalibrationScopeAnalysis v-else :scopes="tasks" :cycle-id="cycleId" :tab="tab" @open-member="emit('open-member', $event)" />
+    <ProjectMemberListPanel v-if="tab === 'members'" variant="embedded" :key="taskKey" v-model:filters="filters" :project-id="0" :cycle-id="cycleId" readonly :show-export="false" :provider="provider" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" @select-member="openMember($event as CalibrationMember)" />
+    <CalibrationScopeAnalysis v-else v-model:filters="filters" :scopes="tasks" :cycle-id="cycleId" :tab="tab" @open-member="emit('open-member', $event)" />
   </section>
 </template>
 

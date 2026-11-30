@@ -43,13 +43,13 @@
                 <p>{{ statisticsError }}</p>
                 <button type="button" @click="retryOverview(true)">重新加载</button>
               </div>
-              <CompletionRatePanel v-else ref="completionPanel" :initial-state="returnCompletion" :key="scopeKey" :nodes="completionNodes" :cycle-id="activeCycle.cycle_id" v-model:view-mode="overviewViewMode" :department-provider="projectManagementApi.departmentCompletion" @action="handleCompletionAction" />
+              <CompletionRatePanel v-else ref="completionPanel" :initial-state="returnCompletion" :key="scopeKey" :nodes="completionNodes" :cycle-id="activeCycle.cycle_id" v-model:view-mode="overviewViewMode" v-model:filters="overviewFilters" :filter-context-key="`${scopeKey}:overview`" :filter-options-provider="overviewFilterOptionsProvider" :filter-preset-provider="overviewFilterPresetProvider" :department-provider="overviewDepartmentProvider" @action="handleCompletionAction" />
               <AuthorizationManagementPanel :authorizations="authorizations" @view="handleAuthorizationView" />
               <AuthorizationManagementPanel title="其他" :authorizations="otherModules" @view="handleOtherView" />
             </template>
-            <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="contentKey" :cycle-id="selectedProject ? undefined : activeCycle.cycle_id" :project-id="memberProjectId" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
-            <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" :key="contentKey" :project-id="memberProjectId" :cycle-id="selectedProject ? undefined : activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :cycle-name="activeCycle.cycle_name" @open-member="openMatrixMember" />
-            <ProjectStatisticsReportPanel v-else-if="activeTab === 'reports'" :key="contentKey" :cycle-id="activeCycle.cycle_id" :cycle-name="activeCycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :note-scope="managementScope" @open-member="openMatrixMember" />
+            <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
+            <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" :key="contentKey" v-model:filters="analysisFilters" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
+            <ProjectStatisticsReportPanel v-else-if="activeTab === 'reports'" :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :cycle-name="activeCycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" :note-scope="managementScope" @open-member="openMatrixMember" />
             <p v-else class="pane-hint">该页签内容将在后续迭代中开发</p>
           </PerformanceLineTabs>
         </div>
@@ -93,6 +93,9 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import type { PeoplePageQuery, ReportPeopleQuery } from '@/api/performance'
 import PerformanceManagementMemberScope from '@/components/performance/PerformanceManagementMemberScope.vue'
 import PerformanceWorkbenchTimeline, { type WorkbenchTimelineNode } from '@/components/performance/PerformanceWorkbenchTimeline.vue'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from '@/components/performance/projectStatisticsReport'
@@ -101,6 +104,8 @@ import PerformanceReviewEvaluationDrawer from '@/components/performance/Performa
 import { useRoute, useRouter } from 'vue-router'
 import {
   projectManagementApi,
+  performanceFilterPresetApi,
+  type PerformanceMemberFilters,
   type PerformanceReviewCategory,
   type PerformanceReviewNode,
   type PerformanceTaskDelegationTarget,
@@ -162,6 +167,9 @@ const requestedScope = computed(() => ({
 }))
 const managementScope = computed(() => ({ ...requestedScope.value, management_role: managementRole.value as 'hrbp' | 'project_admin' }))
 const scopeKey = computed(() => JSON.stringify([activeCycleId.value, managementRole.value, route.query.project_id || '']))
+const { analysisFilters, overviewFilters, analysisFiltersKey, overviewFiltersKey } = usePerformanceWorkspaceFilters(scopeKey)
+const analysisRequestFilters = computed(() => analysisFilters.value.conditions.length ? analysisFilters.value : undefined)
+const overviewRequestFilters = computed(() => overviewFilters.value.conditions.length ? overviewFilters.value : undefined)
 const selectedKey = computed(() => `${managementRole.value}:${route.query.project_id ? `project-${route.query.project_id}` : OVERVIEW_NODE_ID}`)
 const activeTab = ref(String(route.query.tab || (route.query.rootReviewId ? 'members' : 'overview')))
 watch(activeTab, tab => {
@@ -416,16 +424,47 @@ const categories = computed<PerformanceReviewCategory[]>(() => managementCategor
 const activeCycle = computed(() => overview.value?.active_cycle || null)
 const selectedProject = computed(() => overview.value?.projects.find(project => project.project_id === Number(route.query.project_id)) || null)
 const memberProjectId = computed(() => selectedProject.value?.project_id ?? 0)
+const analysisFilterOptionsProvider = computed(() => {
+  const cycleId = activeCycle.value?.cycle_id || 0
+  const scope = { ...managementScope.value }
+  return (key?: string, keyword?: string) => projectManagementApi.filterOptions(cycleId, scope, false, key, keyword)
+})
+const overviewFilterOptionsProvider = computed(() => {
+  const cycleId = activeCycle.value?.cycle_id || 0
+  const scope = { ...managementScope.value }
+  return (key?: string, keyword?: string) => projectManagementApi.filterOptions(cycleId, scope, true, key, keyword)
+})
+function filterPresetProvider(overviewOnly: boolean) {
+  const cycleId = activeCycle.value?.cycle_id || 0
+  const projectId = selectedProject.value?.project_id
+  const scope = { cycle_id: cycleId, source: 'management' as const, management_role: managementRole.value as 'hrbp' | 'project_admin', ...(projectId ? { project_id: projectId } : {}), overview: overviewOnly }
+  return {
+    list: () => performanceFilterPresetApi.list(scope),
+    save: (name: string, filters: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, filters),
+    remove: (id: number) => performanceFilterPresetApi.remove(scope, id),
+  }
+}
+const analysisFilterPresetProvider = computed(() => filterPresetProvider(false))
+const overviewFilterPresetProvider = computed(() => filterPresetProvider(true))
+const overviewDepartmentProvider = computed(() => {
+  const scope = { ...managementScope.value }
+  const filters = overviewRequestFilters.value
+  return (cycleId: number) => projectManagementApi.departmentCompletion(cycleId, scope, filters)
+})
 const matrixProvider = computed(() => {
   const cycleId = activeCycle.value?.cycle_id || 0
   const scope = { ...managementScope.value }
-  return () => projectManagementApi.managementMatrix(cycleId, scope)
+  const filters = analysisRequestFilters.value
+  return () => filters ? projectManagementApi.managementMatrix(cycleId, scope, filters) : projectManagementApi.managementMatrix(cycleId, scope)
 })
 const statisticsProvider = computed<ProjectReportProvider>(() => {
   const scope = { ...managementScope.value }
   const key = scopeKey.value
+  const filterKey = analysisFiltersKey.value
+  const filters = analysisRequestFilters.value
   return async ({ cycleId, dimension = 'department', indicatorKey }) => {
-    const report = await projectContext.loadReport(`management:${key}:statistics:${dimension}:${indicatorKey || ''}`, () => projectManagementApi.levelStatistics(cycleId, dimension, scope, indicatorKey))
+    const loadReport = () => filters ? projectManagementApi.levelStatistics(cycleId, dimension, scope, indicatorKey, filters) : projectManagementApi.levelStatistics(cycleId, dimension, scope, indicatorKey)
+    const report = await projectContext.loadReport(`management:${key}:${filterKey}:statistics:${dimension}:${indicatorKey || ''}`, loadReport)
     return { ...report, ratings: report.ratings.map(rating => ({ ...rating, color: rating.color ?? undefined })) }
   }
 })
@@ -433,19 +472,34 @@ const selfFinalProvider = computed(() => {
   const cycleId = activeCycle.value?.cycle_id || 0
   const scope = { ...managementScope.value }
   const key = scopeKey.value
+  const filterKey = analysisFiltersKey.value
+  const filters = analysisRequestFilters.value
   return async () => {
-    const report = await projectContext.loadReport(`management:${key}:self-final`, () => projectManagementApi.selfFinalComparison(cycleId, scope))
+    const loadReport = () => filters ? projectManagementApi.selfFinalComparison(cycleId, scope, filters) : projectManagementApi.selfFinalComparison(cycleId, scope)
+    const report = await projectContext.loadReport(`management:${key}:${filterKey}:self-final`, loadReport)
     const normalize = (ratings: typeof report.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
     return { ...report, ratings: normalize(report.ratings), xRatings: report.xRatings ? normalize(report.xRatings) : undefined, yRatings: report.yRatings ? normalize(report.yRatings) : undefined }
   }
+})
+
+const reportPeopleProvider = computed(() => {
+  const cycleId = activeCycle.value?.cycle_id || 0
+  const scope = { ...managementScope.value }
+  const filters = analysisRequestFilters.value
+  return (selection: ReportPeopleQuery, query: PeoplePageQuery) => filters
+    ? projectManagementApi.reportPeople(cycleId, selection, query, scope, filters)
+    : projectManagementApi.reportPeople(cycleId, selection, query, scope)
 })
 
 const comparisonProvider = computed<ProjectReportComparisonProvider>(() => {
   const cycleId = activeCycle.value?.cycle_id || 0
   const scope = { ...managementScope.value }
   const key = scopeKey.value
+  const filterKey = analysisFiltersKey.value
+  const filters = analysisRequestFilters.value
   return async query => {
-    const report = await projectContext.loadReport(`management:${key}:comparison:${JSON.stringify(query)}`, () => projectManagementApi.comparison(cycleId, query, scope))
+    const loadReport = () => filters ? projectManagementApi.comparison(cycleId, query, scope, filters) : projectManagementApi.comparison(cycleId, query, scope)
+    const report = await projectContext.loadReport(`management:${key}:${filterKey}:comparison:${JSON.stringify(query)}`, loadReport)
     const normalize = (ratings: typeof report.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
     return { ...report, ratings: normalize(report.ratings), xRatings: report.xRatings ? normalize(report.xRatings) : undefined, yRatings: report.yRatings ? normalize(report.yRatings) : undefined }
   }
@@ -503,7 +557,11 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
   error.value = ''
   const current = () => !disposed && request === overviewRequest && key === scopeKey.value && version === projectContext.cacheVersion
   try {
-    const loaded = await projectContext.loadResource(JSON.stringify(['management-overview', cycleId, scope, includeStatistics]), () => projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics), 15_000)
+    const resourceKey = ['management-overview', cycleId, scope, includeStatistics, ...(overviewRequestFilters.value ? [overviewFiltersKey.value] : [])]
+    const loadResource = () => overviewRequestFilters.value
+      ? projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics, overviewRequestFilters.value)
+      : projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics)
+    const loaded = await projectContext.loadResource(JSON.stringify(resourceKey), loadResource, 15_000)
     if (!current()) return
     if (loaded.active_cycle && cycleId != null && loaded.active_cycle.cycle_id !== cycleId) throw new Error('INVALID_MANAGEMENT_CYCLE')
     if (!route.query.management_role && (loaded.active_role || !loaded.categories)) {
@@ -547,6 +605,10 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
     }
   }
 }
+watch(overviewFiltersKey, () => {
+  statisticsLoaded.value = false
+  if (activeTab.value === 'overview' && activeCycle.value) void loadOverview(activeCycleId.value, true)
+})
 watch([activeTab, loading], () => {
   if (activeTab.value !== 'overview') {
     if (statisticsLoading.value) overviewRequest++
@@ -764,16 +826,16 @@ onBeforeUnmount(() => { disposed = true; overviewRequest++; timelineRequest++ })
 :where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
 
 .project-management-page { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--performance-page-surface); }
-.management-content { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow-y: auto; padding: var(--performance-review-surface-inset) var(--performance-review-surface-inset) 24px; background: var(--performance-line-tabs-surface); }
+.management-content { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow-y: auto; padding: var(--performance-review-surface-inset) var(--performance-review-surface-inset) var(--spacing-6); background: var(--performance-line-tabs-surface); }
 .management-timeline { padding: var(--spacing-6) var(--spacing-4); margin-bottom: var(--spacing-4); background: var(--color-bg-card); border-radius: var(--radius-lg); }
 .management-timeline p { margin: 0; color: var(--color-text-secondary); }
 .management-timeline button { border: 0; background: transparent; color: var(--color-primary); cursor: pointer; }
 .cycle-overview { display: flex; min-width: 0; flex-direction: column; }
-.pane-hint { margin: 16px 0 0; color: #8f959e; font-size: 13px; }
-.state-message { display: grid; flex: 1; place-content: center; gap: 8px; color: #646a73; font-size: 14px; text-align: center; }
-.state-message.error-state { color: #d14343; }
-.state-message button { justify-self: center; padding: 6px 18px; border: 0; border-radius: 6px; background: var(--color-primary, #3370ff); color: #fff; cursor: pointer; }
-.panel-hint { margin: 4px 0 0; color: #8f959e; font-size: 13px; }
+.pane-hint { margin: var(--spacing-4) 0 0; color: var(--color-text-placeholder); font-size: var(--font-size-sm); }
+.state-message { display: grid; flex: 1; place-content: center; gap: var(--spacing-2); color: var(--color-text-tertiary); font-size: var(--font-size-md); text-align: center; }
+.state-message.error-state { color: var(--performance-completion-error-color); }
+.state-message button { justify-self: center; padding: var(--ui-tag-padding-x) var(--spacing-5); border: 0; border-radius: var(--radius-md); background: var(--color-primary); color: var(--performance-button-primary-text); cursor: pointer; }
+.panel-hint { margin: var(--spacing-1) 0 0; color: var(--color-text-placeholder); font-size: var(--font-size-sm); }
 .reviewee-add-trigger { margin-left: var(--spacing-3); min-width: 125px; }
 .reviewee-add-trigger__icon { flex: none; font-size: var(--font-size-md); margin-right: var(--spacing-1); color: var(--performance-button-secondary-text); }
 @media (max-width: 720px) { .project-management-page { display: block; overflow: visible; } }

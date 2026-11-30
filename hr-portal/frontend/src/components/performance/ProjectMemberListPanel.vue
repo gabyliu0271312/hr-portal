@@ -289,7 +289,9 @@ const loadMembers = async () => {
       if (result.rating_columns) updateRatingColumns(result.rating_columns)
     } else if (props.reviewContext) {
       const reviewFilters = effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined
-      const result = await performanceWorkbenchApi.taskPeople(Number(props.projectId), props.reviewContext.nodeId, props.reviewContext.state, keyword.value.trim() || undefined, props.reviewContext.phaseId, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined, reviewFilters)
+      const result = reviewFilters
+        ? await performanceWorkbenchApi.taskPeople(Number(props.projectId), props.reviewContext.nodeId, props.reviewContext.state, keyword.value.trim() || undefined, props.reviewContext.phaseId, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined, reviewFilters)
+        : await performanceWorkbenchApi.taskPeople(Number(props.projectId), props.reviewContext.nodeId, props.reviewContext.state, keyword.value.trim() || undefined, props.reviewContext.phaseId, page.value, pageSize.value, sortBy.value || undefined, sortOrder.value || undefined)
       if (sequence !== requestSequence) return
       remoteReviewPaging.value = !Array.isArray(result)
       if (!Array.isArray(result)) updateSchema(result)
@@ -428,7 +430,9 @@ async function exportRows() {
   const result = props.provider
     ? await exportProviderRows()
     : context
-    ? await performanceWorkbenchApi.taskPeople(Number(props.projectId), context.nodeId, context.state, keyword.value.trim() || undefined, context.phaseId, undefined, undefined, undefined, undefined, effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined)
+    ? (effectiveFilters.value.conditions.length
+      ? await performanceWorkbenchApi.taskPeople(Number(props.projectId), context.nodeId, context.state, keyword.value.trim() || undefined, context.phaseId, undefined, undefined, undefined, undefined, effectiveFilters.value)
+      : await performanceWorkbenchApi.taskPeople(Number(props.projectId), context.nodeId, context.state, keyword.value.trim() || undefined, context.phaseId))
     : null
   const rows: MemberRow[] = props.provider
     ? result as MemberRow[]
