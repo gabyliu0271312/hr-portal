@@ -1,32 +1,18 @@
 <template>
-  <UiSurface class="history-reference" radius="all" min-width="0" padding="var(--spacing-4) var(--spacing-5)">
-    <h2>{{ title }}</h2>
-    <p v-if="loading" role="status">正在加载绩效信息…</p>
-    <p v-else-if="error" role="alert">{{ error }} <UiButton v-if="retry" variant="link" @click="load">重试</UiButton></p>
-    <p v-else-if="!records.length">暂无历史绩效信息</p>
-    <article v-for="record in records" :key="record.opening_id" class="history-record">
-      <header class="history-record__header">
-        <strong>{{ record.cycle_name }}</strong>
-        <span>{{ formatDate(record.start_at) }} ~ {{ formatDate(record.end_at) }}</span>
-        <RouterLink class="history-record__detail" :to="performanceReferenceDetailLocation(taskId, record.opening_id)" target="_blank" rel="noopener" :aria-label="`${record.cycle_name}详情（新标签页）`">详情</RouterLink>
-      </header>
-      <dl class="history-record__ratings">
-        <div v-for="(rating, index) in record.ratings" :key="index">
-          <dt>{{ rating.name }}</dt>
-          <dd>{{ rating.value }}</dd>
-        </div>
-      </dl>
-    </article>
-  </UiSurface>
+  <PerformanceReferenceDetailHistory :title="title" :task-id="taskId" :records="records">
+    <template v-if="loading || error" #empty>
+      <p v-if="loading" class="history-reference__empty" role="status">正在加载绩效信息…</p>
+      <p v-else class="history-reference__empty" role="alert">{{ error }} <UiButton v-if="retry" variant="link" @click="load">重试</UiButton></p>
+    </template>
+  </PerformanceReferenceDetailHistory>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { performanceReviewApi, type PerformanceReferenceRecord } from '@/api/performance'
-import { performanceReferenceDetailLocation } from '@/api/performanceReferenceDetail'
-import UiSurface from '../ui/UiSurface.vue'
 import UiButton from '../ui/UiButton.vue'
+import PerformanceReferenceDetailHistory from './PerformanceReferenceDetailHistory.vue'
 
 const props = defineProps<{ title: string; taskId: number; employeeNo: string }>()
 const records = ref<PerformanceReferenceRecord[]>([])
@@ -34,8 +20,6 @@ const loading = ref(false)
 const error = ref('')
 const retry = ref(false)
 let request = 0
-const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
-const formatDate = (value: string) => formatter.format(new Date(value))
 
 async function load() {
   const current = ++request
@@ -65,16 +49,3 @@ watch(employeeSwitchEpoch, () => {
 }, { flush: 'sync' })
 onBeforeUnmount(() => { ++request })
 </script>
-
-<style scoped>
-.history-reference { flex: 1 0 auto; min-width: 0; box-sizing: border-box; color: var(--color-text-primary); font-size: var(--font-size-md); line-height: var(--performance-settings-help-line-height); overflow-wrap: anywhere; }
-.history-reference h2 { margin: 0 0 var(--spacing-3); font-size: var(--font-size-lg); line-height: var(--performance-header-title-line-height); font-weight: var(--font-weight-semibold); }
-.history-reference > p { margin: 0; color: var(--color-text-secondary); }
-.history-record { overflow: hidden; border-radius: var(--radius-lg); padding-bottom: var(--spacing-3); }
-.history-record__header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-3); padding: var(--performance-reference-record-padding); background: var(--performance-prompt-info-background); line-height: var(--performance-button-line-height); }
-.history-record__header span { color: var(--color-text-secondary); }
-.history-record__detail { margin-inline-start: auto; color: var(--color-primary); }
-.history-record__ratings { display: flex; flex-wrap: wrap; gap: var(--spacing-3) var(--spacing-5); margin: 0; padding: var(--spacing-3) var(--spacing-4); }
-.history-record__ratings div { display: flex; gap: var(--spacing-2); }
-.history-record__ratings dd { margin: 0; }
-</style>

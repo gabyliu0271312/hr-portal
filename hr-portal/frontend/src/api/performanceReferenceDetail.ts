@@ -1,14 +1,5 @@
 import { api } from './client'
-import type { PerformanceReferenceTab, SelfSummaryProfileField } from './performance'
-
-export interface HistoricalPerformanceRecord {
-  opening_id: string
-  cycle_name: string
-  start_at: string
-  end_at: string
-  ratings: Array<{ name: string; value: string }>
-  status_label?: string
-}
+import type { PerformanceReferenceRecord, PerformanceReferenceTab, SelfSummaryProfileField } from './performance'
 
 export interface PerformanceReferenceDetail {
   person: { display_name: string; profile_fields: SelfSummaryProfileField[] }
@@ -16,7 +7,7 @@ export interface PerformanceReferenceDetail {
   tabs: Array<{ key: string; label: string }>
   active_tab: string
   section: { kind: 'stage'; tab: PerformanceReferenceTab }
-    | { kind: 'more_reference'; title: string; records: HistoricalPerformanceRecord[] }
+    | { kind: 'more_reference'; title: string; records: PerformanceReferenceRecord[] }
 }
 
 export async function getPerformanceReferenceDetail(taskId: string, openingId: string, tab?: string) {

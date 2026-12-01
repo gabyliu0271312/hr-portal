@@ -1883,11 +1883,12 @@ export type PerformanceReconsiderationDetail = {
   edit_task_id?: number | null
 }
 export type PerformanceReferenceRecord = {
-  opening_id: number
+  opening_id: number | string
   cycle_name: string
   start_at: string
   end_at: string
-  ratings: Array<{ name: string; value: string }>
+  ratings: Array<{ name: string; value: string; code?: string; color?: string }>
+  status_label?: string
 }
 export type PerformanceReferenceTab = {
   can_fill?: boolean

@@ -70,7 +70,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
   it('loads the task-bound history only in the selected read tab and clears it on identity change', async () => {
     const reference: PerformanceReferenceTab = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '历史参考', performance_title: '往期绩效', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
     const managerTab = { ...reference, key: 'management-manager', kind: 'node' as const, node_id: 'manager', node_name: '上级评估' }
-    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 10, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }] })
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 10, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: '优秀', code: 'A', color: 'rgb(183, 237, 177)' }] }] })
     const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), node_id: 'manager', management_tabs: [managerTab, reference], default_active_tab: managerTab.key })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/performance/review/reference-detail', name: 'PerformanceReferenceDetail', component: { template: '<div />' } }] })
     await router.push({ name: 'PerformanceReferenceDetail' })
@@ -81,8 +81,15 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     await flushPromises()
     const card = wrapper.getComponent(PerformanceReferenceContent)
     expect(card.get('h2').text()).toBe('往期绩效')
-    expect(card.get('header').text()).toContain('往期周期')
-    expect(card.get('dd').text()).toBe('A')
+    const record = card.get('.history-record')
+    expect(record.get('header').text()).toContain('往期周期')
+    expect(record.get('header time').attributes('datetime')).toBe('2025-06-30')
+    expect(record.find('.history-record__status').exists()).toBe(false)
+    expect(record.get('.history-record__label').text()).toBe('绩效：')
+    const tag = record.get('dd .performance-rating-tag--compact')
+    expect(tag.text()).toBe('A')
+    expect(tag.attributes('title')).toBe('优秀')
+    expect((tag.element as HTMLElement).style.backgroundColor).toBe('rgb(217, 245, 214)')
     expect(card.get('a').attributes()).toMatchObject({ href: '/performance/review/reference-detail?task_id=145&opening_id=10', target: '_blank', rel: 'noopener' })
     expect(detailLoader).toHaveBeenCalledTimes(1)
     expect(history.mock.calls).toEqual([[145]])

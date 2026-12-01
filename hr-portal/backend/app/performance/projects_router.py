@@ -3324,7 +3324,9 @@ async def _performance_reference_records(task, db, *, opening_id=None):
                     if field.get("type") == "rating":
                         option = _matrix_rating_value(content["answers"].get(field["id"]), field.get("options") or [])
                         if option is not None and option.get("label"):
-                            ratings.append({"name": field["label"], "value": str(option["label"])})
+                            ratings.append({"name": field["label"], "value": str(option["label"]),
+                                            **{key: option[key] for key in ("code", "color")
+                                               if isinstance(option.get(key), str) and option[key]}})
         if not ratings:
             continue
         records.append({"opening_id": opening.id, "cycle_name": cycle.name, "start_at": cycle.start_at,

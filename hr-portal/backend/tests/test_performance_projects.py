@@ -15915,7 +15915,9 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
     reference = {"content_slot": "reference", "reference_kind": "more", "reference_value": "more_reference",
                  "reference_settings": {"page_name": "往期资料", "more_reference_units": {"performance": {"name": "往期绩效", "viewable": True}}}}
     final_content = {"content_id": "final", "type": "assessment", "name": "终评内容", "content_slot": "fill", "items": [
-        {"id": "rating", "kind": "rating", "label": "终评", "options": [{"id": "a", "label": "A"}]},
+        {"id": "rating", "kind": "rating", "label": "终评", "options": [
+            {"id": "a", "code": "A", "label": "优秀", "color": "rgb(183, 237, 177)", "description": "不应返回的档位说明"},
+        ]},
         {"id": "note", "kind": "rich_text", "label": "终评评语"},
     ]}
     actor = SimpleNamespace(actor_ref="M-new", actor_type="EMPLOYEE")
@@ -15961,8 +15963,11 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         result = await routes.get_task_performance_reference(3, context(), db)
         assert [record["opening_id"] for record in result["records"]] == [2, 1]
         newer, older = result["records"]
-        assert newer["ratings"] == older["ratings"] == [{"name": "终评", "value": "A"}]
+        assert newer["ratings"] == older["ratings"] == [{
+            "name": "终评", "value": "优秀", "code": "A", "color": "rgb(183, 237, 177)",
+        }]
         assert "不应返回" not in str(result)
+        assert all("status_label" not in row for row in result["records"])
         assert "detail" not in newer and "detail" not in older
         assert (result["page_name"], result["performance_title"]) == ("往期资料", "往期绩效")
 
