@@ -47,7 +47,7 @@
               <AuthorizationManagementPanel :authorizations="authorizations" @view="handleAuthorizationView" />
               <AuthorizationManagementPanel title="其他" :authorizations="otherModules" @view="handleOtherView" />
             </template>
-            <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
+            <ProjectMemberListPanel v-else-if="activeTab === 'members'" ref="memberList" :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
             <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" :key="contentKey" v-model:filters="analysisFilters" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
             <ProjectStatisticsReportPanel v-else-if="activeTab === 'reports'" :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :cycle-name="activeCycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" :note-scope="managementScope" @open-member="openMatrixMember" />
             <p v-else class="pane-hint">该页签内容将在后续迭代中开发</p>
@@ -92,7 +92,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PeoplePageQuery, ReportPeopleQuery } from '@/api/performance'
@@ -147,6 +147,7 @@ const router = useRouter()
 const projectContext = usePerformanceProjectContextStore()
 const managementContent = ref<HTMLElement | null>(null)
 const completionPanel = ref<InstanceType<typeof CompletionRatePanel> | null>(null)
+const memberList = ref<InstanceType<typeof ProjectMemberListPanel> | null>(null)
 const returnCompletion = ref<PerformanceManagementReturnSnapshot['completion']>()
 const returnSnapshot = route.query.from_reminder === '1'
   ? projectContext.takeManagementReturn(Number(route.query.cycle_id), String(route.query.management_role || ''), route.query.project_id ? Number(route.query.project_id) : undefined)
@@ -338,16 +339,46 @@ async function removeDrawerMember(payload: { project_id: number; employee_no: st
   if (activeCycleId.value === cycleId) await loadOverview(cycleId)
 }
 
-function delegationCompleted(count: number, _notificationStatus: string | undefined, recordId?: number, skippedCount = 0) {
-  projectContext.invalidate()
+let delegationToast: ReturnType<typeof ElMessage.success> | undefined
+function closeDelegationToast() {
+  const toast = delegationToast
+  delegationToast = undefined
+  toast?.close()
+}
+watch([scopeKey, employeeSwitchEpoch], closeDelegationToast, { flush: 'sync' })
+
+function delegationCompleted(count: number, _notificationStatus: string | undefined, recordId?: number | string, skippedCount = 0) {
   delegationOpen.value = false
   delegationTasks.value = []
   selectedDelegationMembers.value = []
-  void loadOverview(activeCycleId.value ?? undefined)
-  if (skippedCount) ElMessage.success(`已处理 ${count} 个任务，跳过 ${skippedCount} 个无原处理人任务`)
-  const cycleId = activeCycleId.value
-  if (cycleId === null || !count || !recordId) return
-  void router.push({ name: 'PerformanceAuthorizationRecords', query: { ...managementQuery(), cycle_id: String(cycleId), highlight_id: recordId ? String(recordId) : undefined, highlight_tab: delegationAction.value === 'TRANSFER' ? 'transfer' : 'authorization' } })
+  closeDelegationToast()
+  if (skippedCount) ElMessage.info(`已处理 ${count} 个任务，跳过 ${skippedCount} 个无原处理人任务`)
+  if (!count) return
+
+  projectContext.invalidate()
+  void memberList.value?.refreshAfterDelegation()
+  if (drawerOpen.value && drawerMember.value) drawerMember.value = { ...drawerMember.value }
+  void loadOverview(activeCycleId.value, false, true)
+
+  const destination = recordId && activeCycleId.value !== null ? {
+    name: 'PerformanceAuthorizationRecords',
+    query: { ...managementQuery(), highlight_id: String(recordId), highlight_tab: delegationAction.value === 'TRANSFER' ? 'transfer' : 'authorization' },
+  } : null
+  const toast = ElMessage.success({
+    message: destination ? () => h('span', { class: 'el-message__content' }, [
+      '操作成功',
+      h(UiButton, { variant: 'link', class: 'performance-submit-toast__action', onClick: () => {
+        if (delegationToast !== toast || !activeCycle.value) return
+        closeDelegationToast()
+        void router.push(destination)
+      } }, () => '查看记录'),
+    ]) : '操作成功',
+    customClass: 'performance-submit-toast',
+    offset: 40,
+    duration: 3000,
+    onClose: () => { if (delegationToast === toast) delegationToast = undefined },
+  })
+  delegationToast = toast
 }
 
 function handleDrawerRemind(reference: PerformanceReferenceTab) {
@@ -620,6 +651,7 @@ watch([activeTab, loading], () => {
 })
 
 function clearScopeState() {
+  closeDelegationToast()
   overviewRequest++
   statisticsLoaded.value = false
   statisticsLoading.value = false
@@ -819,7 +851,7 @@ onMounted(async () => {
     contextReady = true
   } catch { error.value = '项目管理加载失败，请稍后重试'; loading.value = false }
 })
-onBeforeUnmount(() => { disposed = true; overviewRequest++; timelineRequest++ })
+onBeforeUnmount(() => { disposed = true; closeDelegationToast(); overviewRequest++; timelineRequest++ })
 </script>
 
 <style scoped>

@@ -691,6 +691,32 @@ describe('shared task delegation dialog', () => {
     wrapper.unmount(); candidates.mockRestore(); authorizing.mockRestore()
   })
 
+  it.each(['AUTHORIZE', 'TRANSFER'] as const)('excludes every selected reviewee from %s candidates until removed from the batch', async action => {
+    const { default: Dialog } = await import('./PerformanceTaskDelegationDialog.vue')
+    const { default: Select } = await import('./PerformanceSearchSelect.vue')
+    const { projectManagementApi } = await import('@/api/performance')
+    const people = ['E1', 'E2', 'R1'].map(employee_no => ({ employee_no, display_name: employee_no }))
+    const tasks = [
+      { task_id: 11, project_id: 3, employee_no: 'E1' },
+      { task_id: 12, project_id: 3, employee_no: 'E2' },
+    ]
+    const batch = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue(tasks.map(task => ({ ...task, candidates: people })))
+    const single = vi.spyOn(projectManagementApi, 'delegationCandidates').mockResolvedValue(people)
+    const open = (selected: typeof tasks) => mount(Dialog, { props: { modelValue: true, action, tasks: selected }, global: { stubs: { teleport: true } } })
+    const wrapper = open(tasks)
+    await flushPromises()
+    const select = wrapper.getComponent(Select)
+    expect(select.props('options')?.map(option => option.value)).toEqual(['R1'])
+    select.vm.$emit('update:modelValue', 'E1')
+    await flushPromises()
+    expect(wrapper.get('.performance-dialog__footer .performance-button--primary').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+    const reopened = open([tasks[1]])
+    await flushPromises()
+    expect(reopened.getComponent(Select).props('options')?.map(option => option.value)).toEqual(['E1', 'R1'])
+    reopened.unmount(); batch.mockRestore(); single.mockRestore()
+  })
+
   it('blocks resubmission after a partially completed transfer batch', async () => {
     const { default: Dialog } = await import('./PerformanceTaskDelegationDialog.vue')
     const { default: Select } = await import('./PerformanceSearchSelect.vue')
@@ -867,13 +893,16 @@ describe('shared task delegation dialog', () => {
     const { projectManagementApi } = await import('@/api/performance')
     const person = { employee_no: 'R1', display_name: '接收人' }
     const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue([11, 12].map(task_id => ({ project_id: 3, task_id, candidates: [person] })))
-    const authorizing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValueOnce({ id: 1, task_id: 11, status: 'ACTIVE' }).mockRejectedValueOnce(new Error('unknown')).mockResolvedValueOnce({ id: 2, task_id: 12, status: 'ACTIVE' })
+    const authorizing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValueOnce({ id: 1, task_id: 11, status: 'ACTIVE', batch_id: 'transfer-batch' }).mockRejectedValueOnce(new Error('unknown')).mockResolvedValueOnce({ id: 2, task_id: 12, status: 'ACTIVE', batch_id: 'transfer-batch' })
     const wrapper = mount(Dialog, { props: { modelValue: true, action: 'TRANSFER', tasks: [{ task_id: 11, project_id: 3, employee_no: 'E1', display_name: '原被评估人' }, { task_id: 12, project_id: 3, employee_no: 'E1', display_name: '原被评估人' }] }, global: { stubs: { teleport: true } } })
     await flushPromises()
     wrapper.getComponent(Select).vm.$emit('update:modelValue', 'R1'); await flushPromises()
     await wrapper.get('.performance-dialog__footer .performance-button--primary').trigger('click'); await flushPromises()
     await wrapper.get('.performance-confirm-dialog__button--danger').trigger('click'); await flushPromises()
-    const unknownCall = authorizing.mock.calls[1]
+    const [firstCall, unknownCall] = authorizing.mock.calls
+    expect(firstCall[5]?.batch_key).toEqual(expect.any(String))
+    expect(unknownCall[5]?.batch_key).toBe(firstCall[5]?.batch_key)
+    expect(unknownCall[5]?.idempotency_key).not.toBe(firstCall[5]?.idempotency_key)
     await wrapper.setProps({ modelValue: false }); await flushPromises()
     await wrapper.setProps({ tasks: [{ task_id: 12, project_id: 3, employee_no: 'E2', display_name: '新对象' }], modelValue: true }); await flushPromises()
     expect(authorizing).toHaveBeenCalledTimes(2)
@@ -887,8 +916,37 @@ describe('shared task delegation dialog', () => {
     expect(authorizing).toHaveBeenCalledTimes(3)
     expect(authorizing.mock.calls[2]).toEqual(unknownCall)
     expect(authorizing.mock.calls.filter(call => call[1] === 11)).toHaveLength(1)
-    expect(wrapper.emitted('completed')?.[0][0]).toBe(2)
+    expect(wrapper.emitted('completed')?.[0]).toEqual([2, '', 'transfer-batch', 0])
     wrapper.unmount(); candidates.mockRestore(); authorizing.mockRestore()
+  })
+
+  it('keeps an uncertain operation separate from the next confirmed batch', async () => {
+    const { useTaskDelegationRequests } = await import('./useTaskDelegationRequests')
+    const { projectManagementApi } = await import('@/api/performance')
+    const completed = vi.fn()
+    const authorizing = vi.spyOn(projectManagementApi, 'authorizeTask')
+      .mockImplementation(async (_projectId, taskId, _action, _recipient, _reason, options) => ({ id: taskId, task_id: taskId, status: 'ACTIVE', batch_id: options?.batch_key }))
+      .mockRejectedValueOnce(new Error('unknown'))
+    const requests = useTaskDelegationRequests(completed, vi.fn())
+    const request = (task_id: number) => ({ project_id: 3, task_id, action: 'AUTHORIZE' as const, recipient: 'R1', options: { notify_original: false } })
+    try {
+      await requests.submit([request(11), request(12)])
+      const first = authorizing.mock.calls[0]
+      expect(requests.isUncertain([request(11), request(13)])).toBe(true)
+      await requests.submit([request(11), request(13)])
+      expect(authorizing).toHaveBeenCalledTimes(1)
+      await requests.retry()
+      expect(authorizing.mock.calls[1]).toEqual(first)
+      expect(authorizing.mock.calls[2][5]?.batch_key).toBe(first[5]?.batch_key)
+      expect(completed).toHaveBeenLastCalledWith(2, '', first[5]?.batch_key, 0)
+      await requests.submit([request(11), request(13)])
+      const secondKey = authorizing.mock.calls[3][5]?.batch_key
+      expect(secondKey).not.toBe(first[5]?.batch_key)
+      expect(authorizing.mock.calls[4][5]?.batch_key).toBe(secondKey)
+      const calibration = useTaskDelegationRequests(vi.fn(), vi.fn(), false)
+      await calibration.submit([request(14), request(15)])
+      expect(authorizing.mock.calls.slice(-2).every(call => call[5]?.batch_key === undefined)).toBe(true)
+    } finally { authorizing.mockRestore() }
   })
 
   it('uses a new key when the recipient or options change while preserving the original unknown retry', async () => {

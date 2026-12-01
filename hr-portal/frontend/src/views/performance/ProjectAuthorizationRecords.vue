@@ -29,7 +29,7 @@
           <template #cell="{ row, column }">
             <span v-if="column.key === 'status'"><span class="status-dot" />{{ row.status }}</span>
             <span v-else-if="column.key === 'stages'"><span v-for="stage in row.stages" :key="stage" class="stage-tag">{{ stage }}</span></span>
-            <span v-else-if="column.key === 'reviewees'">{{ row.reviewees[0] || '--' }}<span v-if="row.reviewees.length > 1" class="more-count">+{{ row.reviewees.length - 1 }}</span></span>
+            <PerformanceAuthorizationReviewees v-else-if="column.key === 'reviewees'" :reviewees="row.reviewees" />
             <button v-else-if="column.key === 'action' && row.can_revoke" class="text-action" type="button" :disabled="loading" @click="revoke(row)">撤销授权</button>
             <span v-else-if="column.key === 'action'">--</span>
             <span v-else-if="column.key === 'submitted_at'">{{ formatDate(row.submitted_at) }}</span>
@@ -56,7 +56,7 @@
         <PerformanceFilterActions @confirm="confirmFilter" @cancel="cancelFilter" @clear="clearFilter" />
       </template>
     </PerformanceFilterPopover>
-    <PerformanceConfirmDialog v-model="confirmOpen" :message="`确认撤销对${revokeTarget?.authorized_person || '该人员'}的任务授权？`" description="撤销后，被授权人将失去该任务的处理资格；已保存和提交内容保留。" confirm-text="撤销授权" confirm-variant="primary" :loading="loading" @confirm="confirmRevoke" />
+    <PerformanceConfirmDialog v-model="confirmOpen" message="确定撤销授权吗?" :description="revokeDescription" confirm-text="撤销" cancel-text="保留" :loading="loading" @confirm="confirmRevoke" />
   </div>
 </template>
 
@@ -74,6 +74,7 @@ import PerformanceFilterActions from '@/components/performance/PerformanceFilter
 import PerformanceFormItem from '@/components/performance/PerformanceFormItem.vue'
 import PerformancePersonFilterSelect, { type PerformancePersonFilterOption } from '@/components/performance/PerformancePersonFilterSelect.vue'
 import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
+import PerformanceAuthorizationReviewees from '@/components/performance/PerformanceAuthorizationReviewees.vue'
 
 interface AuthorizationFilterDraft {
   from: PerformancePersonFilterOption[]
@@ -100,6 +101,11 @@ const error = ref('')
 const notice = ref('')
 const confirmOpen = ref(false)
 const revokeTarget = ref<ProjectAuthorizationRecord | null>(null)
+const revokeDescription = computed(() => {
+  const row = revokeTarget.value
+  const scope = row?.batch_id ? `本次将整批撤销，涉及 ${row.reviewees.length} 位被评估人。` : ''
+  return `${scope}撤销后，被授权人的任务将会被收回，原评估人（如有）仍需完成此项评估任务。已保存和提交内容保留。`
+})
 const page = ref(1)
 const pageSize = ref(10)
 const filterOpen = ref(false)
@@ -129,7 +135,7 @@ const cycleId = computed(() => Number(route.query.cycle_id || 0))
 const highlightTab = computed(() => route.query.highlight_tab === 'transfer' ? 'transfer' : route.query.highlight_tab === 'authorization' ? 'authorization' : '')
 const highlightId = computed(() => typeof route.query.highlight_id === 'string' && route.query.highlight_id ? route.query.highlight_id : '')
 const highlightKey = ref('')
-const highlightRow = computed(() => rows.value.find(row => String(row.authorization_id ?? '') === highlightId.value))
+const highlightRow = computed(() => rows.value.find(row => (row.batch_id ?? String(row.authorization_id ?? '')) === highlightId.value))
 const rows = computed(() => activeTab.value === 'authorization' ? data.value.authorization_records : data.value.transfer_records)
 const pageRows = computed(() => rows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 function filterParams(): AuthorizationRecordFilters | undefined {
@@ -200,17 +206,23 @@ function changePageSize(value: number) {
 }
 function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id } }) }
 function formatDate(value: string) { return value ? new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) + '（GMT+8）' : '--' }
-async function revoke(row: ProjectAuthorizationRecord) {
-  if (!row.project_id || !row.task_id || !row.authorization_id || loading.value) return
+function revoke(row: ProjectAuthorizationRecord) {
+  if (!row.can_revoke || loading.value || (!row.batch_id && (!row.project_id || !row.task_id || !row.authorization_id))) return
   revokeTarget.value = row
   confirmOpen.value = true
 }
 async function confirmRevoke() {
   const row = revokeTarget.value
-  if (!row?.project_id || !row.task_id || !row.authorization_id || loading.value) return
+  if (!row?.can_revoke || loading.value) return
   confirmOpen.value = false
   loading.value = true
-  try { await projectManagementApi.revokeTaskAuthorization(row.project_id, row.task_id, row.authorization_id); await load(); notice.value = '授权已撤销，已保存和提交内容保留' } catch { notice.value = '撤销失败，请刷新记录后重试' } finally { loading.value = false; revokeTarget.value = null }
+  try {
+    if (row.batch_id) await projectManagementApi.revokeAuthorizationBatch(cycleId.value, row.batch_id)
+    else if (row.project_id && row.task_id && row.authorization_id) await projectManagementApi.revokeTaskAuthorization(row.project_id, row.task_id, row.authorization_id)
+    else return
+    await load()
+    notice.value = '授权已撤销，已保存和提交内容保留'
+  } catch { notice.value = '撤销失败，请刷新记录后重试' } finally { loading.value = false; revokeTarget.value = null }
 }
 watch(activeTab, () => {
   page.value = 1
@@ -245,7 +257,6 @@ onMounted(() => void load())
 .records-toolbar { display:flex; height:var(--performance-authorization-toolbar-height); flex-shrink:0; align-items:center; justify-content:space-between; border-bottom:1px solid var(--performance-popover-border); font-size:var(--font-size-md); }
 .status-dot { display:inline-block; width:var(--performance-authorization-status-dot-size); height:var(--performance-authorization-status-dot-size); margin-right:var(--spacing-2); border-radius:50%; background:var(--color-primary); }
 .stage-tag { display:inline-block; margin-right:var(--spacing-2); padding:var(--spacing-1) var(--spacing-2); border-radius:var(--radius-sm); background:var(--color-surface-disabled); white-space:nowrap; }
-.more-count { display:inline-block; margin-left:var(--spacing-2); padding:var(--performance-authorization-count-padding-block) var(--spacing-2); border-radius:var(--performance-authorization-count-radius); background:var(--color-surface-disabled); }
 .text-action { border:0; background:transparent; color:var(--color-primary); font:inherit; cursor:pointer; }
 .notice { color:var(--color-text-tertiary); }
 </style>

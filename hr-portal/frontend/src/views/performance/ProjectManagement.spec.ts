@@ -1204,29 +1204,64 @@ it('renders the 其他 group with a 人员组管理 card whose 查看 does not n
 
 
 describe('authorization workspaces', () => {
-  it('navigates after a real authorization and stays on members when every task was skipped', async () => {
+  it.each([
+    ['authorize-selected', 21, 'authorization'],
+    ['transfer-selected', 'transfer-batch', 'transfer'],
+  ] as const)('keeps the members page after %s and highlights the record only on click', async (action, recordId, tab) => {
     const { default: Dialog } = await import('@/components/performance/PerformanceTaskDelegationDialog.vue')
     pinia = createPinia(); setActivePinia(pinia)
     usePerformanceProjectContextStore().setNavigation(navigationOf(1))
-    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin' })
+    route.query = { cycle_id: '1', management_role: 'project_admin', tab: 'members' }
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    vi.mocked(mockedApi.cycleMembers).mockResolvedValue({ items: [], total: 100, page: 2, page_size: 50, rating_columns: [] })
     const wrapper = mountView()
-    await flushPromises()
-    push.mockClear()
-    await wrapper.findAll('.line-tab')[1].trigger('click')
-    await flushPromises()
-    wrapper.getComponent(ProjectMemberListPanel).vm.$emit('authorize-selected', [{ project_id: 3, employee_no: 'E1', display_name: '员工', task_id: 11, task_map: [] }])
-    await vi.dynamicImportSettled()
-    await flushPromises()
-    wrapper.getComponent(Dialog).vm.$emit('completed', 0, '', undefined, 2)
-    await flushPromises()
-    expect(push).not.toHaveBeenCalled()
-    wrapper.getComponent(ProjectMemberListPanel).vm.$emit('authorize-selected', [{ project_id: 3, employee_no: 'E1', display_name: '员工', task_id: 11, task_map: [] }])
-    await flushPromises()
-    wrapper.getComponent(Dialog).vm.$emit('completed', 1, '', 21, 0)
-    await flushPromises()
-    expect(push).toHaveBeenCalledWith({ name: 'PerformanceAuthorizationRecords', query: { cycle_id: '1', management_role: 'project_admin', highlight_id: '21', highlight_tab: 'authorization' } })
-    wrapper.unmount()
+    try {
+      await flushPromises()
+      push.mockClear()
+      const panel = wrapper.getComponent(ProjectMemberListPanel)
+      panel.getComponent({ name: 'PerformanceManagementTable' }).vm.$emit('page-change', 2)
+      await flushPromises()
+      const openDelegation = async () => {
+        panel.vm.$emit(action, [{ project_id: 3, employee_no: 'E1', display_name: '员工', task_id: 11, task_map: [] }])
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        return wrapper.getComponent(Dialog)
+      }
+      const skipped = await openDelegation()
+      skipped.vm.$emit('completed', 0, '', undefined, 2)
+      await flushPromises()
+      expect(push).not.toHaveBeenCalled()
+      expect(document.querySelector('.performance-submit-toast__action')).toBeNull()
+
+      const dialog = await openDelegation()
+      vi.mocked(mockedApi.cycleMembers).mockClear()
+      dialog.vm.$emit('completed', 2, '', recordId, 0)
+      await flushPromises()
+      expect(wrapper.findComponent(Dialog).exists()).toBe(false)
+      expect(wrapper.getComponent(ProjectMemberListPanel).element).toBe(panel.element)
+      expect(mockedApi.cycleMembers).toHaveBeenCalledTimes(1)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 2, 50, undefined, undefined)
+      expect(push).not.toHaveBeenCalled()
+      const toast = document.querySelector('.performance-submit-toast')!
+      expect(toast.textContent).toContain('操作成功')
+      const button = toast.querySelector<HTMLButtonElement>('button')!
+      expect(button.textContent).toBe('查看记录')
+      button.click()
+      button.click()
+      expect(push).toHaveBeenCalledTimes(1)
+      expect(push).toHaveBeenCalledWith({ name: 'PerformanceAuthorizationRecords', query: { cycle_id: '1', management_role: 'project_admin', highlight_id: String(recordId), highlight_tab: tab } })
+
+      const partial = await openDelegation()
+      partial.vm.$emit('completed', 1, '', recordId, 1)
+      await flushPromises()
+      expect(document.body.textContent).toContain('已处理 1 个任务，跳过 1 个无原处理人任务')
+      const staleButton = Array.from(document.querySelectorAll<HTMLButtonElement>('.performance-submit-toast__action')).at(-1)!
+      expect(staleButton.textContent).toBe('查看记录')
+      route.query.management_role = 'hrbp'
+      staleButton.click()
+      expect(push).toHaveBeenCalledTimes(1)
+      await flushPromises()
+    } finally { wrapper.unmount() }
   })
 
   it('locates the authorization ID on its page and scrolls the actual highlighted table row', async () => {
@@ -1338,6 +1373,84 @@ describe('authorization workspaces', () => {
     expect(revoking).toHaveBeenCalledWith(3, 11, 21)
     expect(wrapper.text()).toContain('已保存和提交内容保留')
     wrapper.unmount(); records.mockRestore(); revoking.mockRestore(); delete routeQuery.cycle_id
+  })
+
+  it('shows one batch row per tab and opens reviewee details on hover or focus', async () => {
+    const { default: Records } = await import('./ProjectAuthorizationRecords.vue')
+    routeQuery.cycle_id = '1'; routeQuery.highlight_id = 'authorization-batch'; routeQuery.highlight_tab = 'authorization'
+    const batch = { id: 'authorization-batch', batch_id: 'authorization-batch', initiator: '发起人', authorized_person: '接收人', status: '已授权', stages: ['上级评估'], reviewees: ['员工一', '员工二'], submitted_at: '', can_revoke: true }
+    const transfer = { ...batch, id: 'transfer-batch', batch_id: 'transfer-batch', status: '已转交', reviewees: ['员工三', '员工四', '员工五'], can_revoke: false }
+    const records = vi.spyOn(projectManagementApi, 'authorizationRecords').mockResolvedValue({ cycle_id: 1, authorization_records: [batch], transfer_records: [transfer] })
+    const wrapper = mount(Records, { attachTo: document.body })
+    const tooltip = () => document.querySelector<HTMLElement>('.authorization-reviewees-tooltip')
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+      expect(wrapper.get('tbody tr.is-highlighted').text()).toContain('员工一')
+      const count = wrapper.get('button[aria-label="查看其余 1 位被评估人"]')
+      expect(count.text().replace(/\s/g, '')).toBe('+1')
+      expect(wrapper.text()).not.toContain('员工二')
+      await count.trigger('mouseenter')
+      expect(tooltip()?.getAttribute('role')).toBe('tooltip')
+      expect(count.attributes('aria-describedby')).toBe(tooltip()?.id)
+      expect(Array.from(tooltip()!.querySelectorAll('li'), item => item.textContent)).toEqual(batch.reviewees)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await flushPromises()
+      expect(tooltip()).toBeNull()
+      await count.trigger('focus')
+      expect(tooltip()?.textContent).toContain('员工二')
+      await count.trigger('blur')
+      expect(tooltip()).toBeNull()
+      await wrapper.findAll('[role="tab"]')[1].trigger('click')
+      expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+      const transferCount = wrapper.get('button[aria-label="查看其余 2 位被评估人"]')
+      expect(transferCount.text().replace(/\s/g, '')).toBe('+2')
+      await transferCount.trigger('mouseenter')
+      expect(Array.from(tooltip()!.querySelectorAll('li'), item => item.textContent)).toEqual(transfer.reviewees)
+      expect(records).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.text-action').exists()).toBe(false)
+    } finally {
+      wrapper.unmount(); records.mockRestore()
+      delete routeQuery.cycle_id; delete routeQuery.highlight_id; delete routeQuery.highlight_tab
+    }
+  })
+
+  it('revokes a batch with one DELETE and refreshes the same row without an action', async () => {
+    const { default: Records } = await import('./ProjectAuthorizationRecords.vue')
+    const { api } = await import('@/api/client')
+    routeQuery.cycle_id = '1'
+    const batch = { id: 'authorization-batch', batch_id: 'authorization-batch', initiator: '发起人', authorized_person: '被授权人', status: '已授权', stages: ['上级评估'], reviewees: ['员工一', '员工二'], submitted_at: '', can_revoke: true }
+    const records = vi.spyOn(projectManagementApi, 'authorizationRecords')
+      .mockResolvedValueOnce({ cycle_id: 1, authorization_records: [batch], transfer_records: [] })
+      .mockResolvedValueOnce({ cycle_id: 1, authorization_records: [{ ...batch, status: '已撤销', can_revoke: false }], transfer_records: [] })
+    const deleting = vi.spyOn(api, 'delete').mockResolvedValue({ data: { id: batch.id, status: 'REVOKED' } })
+    const wrapper = mount(Records, { attachTo: document.body })
+    try {
+      await flushPromises()
+      await wrapper.get('.text-action').trigger('click'); await flushPromises()
+      const dialog = document.querySelector('[role="alertdialog"]')!
+      expect(dialog.querySelector('.performance-confirm-dialog__title')?.textContent?.trim()).toBe('确定撤销授权吗?')
+      expect(dialog.textContent).toContain('整批撤销，涉及 2 位被评估人')
+      expect(dialog.textContent).toContain('原评估人（如有）仍需完成此项评估任务')
+      expect(dialog.textContent).toContain('已保存和提交内容保留')
+      expect(dialog.classList.contains('performance-confirm-dialog--primary')).toBe(false)
+      const keep = dialog.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--cancel')!
+      expect(keep.textContent).toBe('保留')
+      keep.click(); await flushPromises()
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+      expect(deleting).not.toHaveBeenCalled()
+      await wrapper.get('.text-action').trigger('click'); await flushPromises()
+      const revoke = document.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--danger')!
+      expect(revoke.textContent).toBe('撤销')
+      revoke.click()
+      await flushPromises()
+      expect(deleting).toHaveBeenCalledTimes(1)
+      expect(deleting).toHaveBeenCalledWith('/performance/project-management/authorization-records/authorization-batch', { params: { cycle_id: 1 } })
+      expect(records).toHaveBeenCalledTimes(2)
+      expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+      expect(wrapper.get('tbody tr').text()).toContain('已撤销')
+      expect(wrapper.get('button[aria-label="查看其余 1 位被评估人"]').text().replace(/\s/g, '')).toBe('+1')
+      expect(wrapper.find('.text-action').exists()).toBe(false)
+    } finally { wrapper.unmount(); records.mockRestore(); deleting.mockRestore(); delete routeQuery.cycle_id }
   })
 
   it('filters authorization records and reflects the active field count', async () => {

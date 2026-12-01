@@ -307,5 +307,6 @@
   color: var(--color-text-primary);
   font: 600 14px/22px var(--font-sans);
 }
+.performance-submit-toast__action { margin-inline-start: var(--spacing-2); }
 .performance-submit-toast.el-message-fade-enter-from { opacity: 0; transform: translate(-50%, -100%); }
 .performance-submit-toast.el-message-fade-leave-to { opacity: 0; transform: translate(-50%, 0); }

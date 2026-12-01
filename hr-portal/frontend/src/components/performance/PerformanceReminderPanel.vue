@@ -193,7 +193,7 @@ const delegationTasks = computed(() => {
   }
   return [...targets.values()]
 })
-function delegationCompleted(count: number, _notificationStatus?: string, _recordId?: number, skippedCount = 0) { clearSelection(); void load(); notice.value = `已处理 ${count} 个任务${skippedCount ? `，跳过 ${skippedCount} 个无原处理人任务` : ''}` }
+function delegationCompleted(count: number, _notificationStatus?: string, _recordId?: number | string, skippedCount = 0) { clearSelection(); void load(); notice.value = `已处理 ${count} 个任务${skippedCount ? `，跳过 ${skippedCount} 个无原处理人任务` : ''}` }
 const page = ref(1)
 const pageSize = ref(50)
 const sortKey = ref('')

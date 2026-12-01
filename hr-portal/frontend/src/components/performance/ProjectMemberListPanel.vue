@@ -504,6 +504,13 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
   void loadMembers()
 })
 
+function refreshAfterDelegation() {
+  selectedKeys.value = []
+  selectedRows.value = {}
+  return loadMembers()
+}
+defineExpose({ refreshAfterDelegation })
+
 onMounted(() => void loadMembers())
 onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 </script>

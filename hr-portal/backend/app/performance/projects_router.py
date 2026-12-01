@@ -8,6 +8,7 @@ import json
 import math
 from typing import Annotated, Callable, Literal
 from types import SimpleNamespace
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -201,6 +202,7 @@ class PerformanceTaskAuthorizationPayload(BaseModel):
     recipient_employee_no: str = Field(min_length=1, max_length=64)
     reason: str = Field(default="", max_length=1000)
     idempotency_key: str | None = Field(default=None, max_length=64)
+    batch_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     source_authorization_id: int | None = Field(default=None, ge=1)
     source_rule_id: str | None = Field(default=None, min_length=1, max_length=128)
     no_origin_reviewer_authorize: bool | None = None
@@ -6589,6 +6591,7 @@ async def _delegation_candidates_for_task(task, node, project, context, actor_re
     scope = scopes[key]
     return [{"employee_no": person.employee_no, "display_name": person.display_name, "department_path": "/".join(str(getattr(person, key)) for key in ("company_org", "department", "department_2", "department_3", "department_4", "department_5") if getattr(person, key, None)), "direct_supervisor_employee_no": person.direct_supervisor_employee_no} for person in people
             if person.employee_no != task.handler_ref and person.employment_status not in {"离职", "已离职"}
+            and (node.node_type == "calibration" or person.employee_no != task.target_employee_no)
             and (scope is None or person.employee_no in scope)
             and (not restrict_subordinates or person.direct_supervisor_employee_no == task.handler_ref)]
 
@@ -6746,6 +6749,10 @@ async def create_task_delegation(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
+    if payload.batch_key and task_id < 0:
+        await db.scalar(select(PerformanceCycle).join(
+            PerformanceProject, PerformanceProject.cycle_ref == PerformanceCycle.cycle_ref,
+        ).where(PerformanceProject.id == project_id).with_for_update(of=PerformanceCycle))
     row = await _delegation_task_row(db, project_id, task_id, lock=True)
     if not row:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
@@ -6753,6 +6760,13 @@ async def create_task_delegation(
     if not materialize:
         project = await _lock_task_context(db, task, node, validate=False)
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
+    batch_id = None
+    if payload.batch_key:
+        if node.node_type == "calibration" or not payload.idempotency_key:
+            raise HTTPException(status_code=422, detail="INVALID_TASK_AUTHORIZATION_BATCH")
+        batch_id = str(uuid5(NAMESPACE_URL, json.dumps([
+            "performance-delegation", project.cycle_ref, actor.actor_ref, payload.action, payload.recipient_employee_no, payload.batch_key,
+        ])))
     if context.management_role:
         scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
         if scope is not None and task.target_employee_no not in scope:
@@ -6789,7 +6803,7 @@ async def create_task_delegation(
                     or saved.get("parent_authorization_id") != payload.source_authorization_id and payload.source_authorization_id is not None
                     or any(saved.get(key, defaults[key]) != value for key, value in requested.items())):
                 raise HTTPException(status_code=409, detail="TASK_IDEMPOTENCY_CONFLICT")
-            return {"id": existing.id, "task_id": task.id, "authorization_type": existing.authorization_type, "status": existing.status, "read_only": existing.read_only, "notification_status": saved.get("notification_status", "not_requested"), "idempotent": True}
+            return {"id": existing.id, "task_id": task.id, "authorization_type": existing.authorization_type, "status": existing.status, "read_only": existing.read_only, "notification_status": saved.get("notification_status", "not_requested"), "idempotent": True, **({"batch_id": saved["batch_id"]} if saved.get("batch_id") else {})}
     if project.status != PROJECT_STATUS_STARTED or getattr(task, "revoked_at", None) is not None:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     if task.task_kind == "calibration" and not calibration_task_scope(task, node):
@@ -6815,8 +6829,8 @@ async def create_task_delegation(
         PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.source_snapshot_id,
         PerformanceAuthorizationSnapshotPerson.employee_no == payload.recipient_employee_no,
     ))
-    if (recipient is None or recipient.employee_no == task.handler_ref or recipient.employment_status in {"离职", "已离职"}
-            or node.node_type == "calibration" and recipient.employee_no == task.target_employee_no):
+    if (recipient is None or recipient.employee_no in {task.handler_ref, task.target_employee_no}
+            or recipient.employment_status in {"离职", "已离职"}):
         raise HTTPException(status_code=422, detail="TASK_AUTHORIZATION_RECIPIENT_INVALID")
     recipient_scope = await _task_recipient_scope(context, project, node, db)
     if recipient_scope is not None and recipient.employee_no not in recipient_scope:
@@ -6836,6 +6850,12 @@ async def create_task_delegation(
         )
         if not in_scope:
             raise HTTPException(status_code=422, detail="CALIBRATION_AUTHORIZATION_SCOPE_MISMATCH")
+    if batch_id and await db.scalar(select(PerformanceNodeTaskAuthorization.id).where(
+        PerformanceNodeTaskAuthorization.cycle_ref == project.cycle_ref,
+        PerformanceNodeTaskAuthorization.authorization_settings["batch_id"].astext == batch_id,
+        PerformanceNodeTaskAuthorization.status == "REVOKED",
+    ).limit(1)) is not None:
+        raise HTTPException(status_code=409, detail="TASK_AUTHORIZATION_BATCH_REVOKED")
     if materialize:
         task.id = None
         db.add(task)
@@ -6849,7 +6869,9 @@ async def create_task_delegation(
     elif any(item.authorization_type == "AUTHORIZE" and item.recipient_employee_no == recipient.employee_no for item in active):
         raise HTTPException(status_code=409, detail="TASK_ALREADY_AUTHORIZED")
     parent = source_parent or (next((item for item in active if item.recipient_employee_no == actor.actor_ref and (item.authorization_settings or {}).get("allow_reauthorize")), None) if actor.actor_ref != str(task.handler_ref) else None)
-    authorization_settings = payload.model_dump(exclude={"action", "recipient_employee_no", "reason", "source_authorization_id"})
+    authorization_settings = payload.model_dump(exclude={"action", "recipient_employee_no", "reason", "source_authorization_id", "batch_key"})
+    if batch_id:
+        authorization_settings.update(batch_id=batch_id, batch_key=payload.batch_key)
     if payload.idempotency_key:
         authorization_settings["idempotency_key"] = payload.idempotency_key
     if parent:
@@ -6870,7 +6892,8 @@ async def create_task_delegation(
         after_state={"project_id": project.id, "authorization_id": str(record.id), "authorization_type": payload.action,
                      "recipient_employee_no": recipient.employee_no, "recipient_name": recipient.display_name,
                      "initiator_name": context.display_name or actor.actor_ref,
-                     "stage_names": [node.name], "reviewee_names": [task.target_employee_no], "reason": record.reason},
+                     "stage_names": [node.name], "reviewee_names": [task.target_employee_no], "reason": record.reason,
+                     **({"batch_id": batch_id} if batch_id else {})},
     ))
     notification_status = "not_requested"
     if payload.notify_original and str(task.handler_ref or "").strip():
@@ -6888,7 +6911,7 @@ async def create_task_delegation(
             notification_status = "recipient_unmapped"
     record.authorization_settings = {**record.authorization_settings, "notification_status": notification_status}
     await db.commit()
-    return {"id": record.id, "task_id": task.id, "authorization_type": record.authorization_type, "status": record.status, "read_only": record.read_only, "notification_status": notification_status, "idempotent": False}
+    return {"id": record.id, "task_id": task.id, "authorization_type": record.authorization_type, "status": record.status, "read_only": record.read_only, "notification_status": notification_status, "idempotent": False, **({"batch_id": batch_id} if batch_id else {})}
 
 
 @router.get("/projects/{project_id}/tasks/{task_id}/delegations")
@@ -6914,6 +6937,36 @@ async def list_task_delegations(
             for item in await _task_delegations(db, task.id)]
 
 
+async def _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor, *, management=False):
+    if management or context.management_role or record.grantor_employee_no != actor.actor_ref:
+        scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
+        if scope is not None and task.target_employee_no not in scope:
+            raise HTTPException(status_code=403, detail="TASK_AUTHORIZATION_REVOKE_FORBIDDEN")
+
+
+async def _apply_task_delegation_revoke(db, project, task, record, actor, revoked_at):
+    record.status = "REVOKED"
+    record.revoked_by_employee_no = actor.actor_ref
+    record.revoked_at = revoked_at
+    revoked_ids = {record.id}
+    changed = True
+    active_records = await _task_delegations(db, task.id)
+    while changed:
+        changed = False
+        for child in active_records:
+            parent_id = (child.authorization_settings or {}).get("parent_authorization_id")
+            if child.id not in revoked_ids and parent_id in revoked_ids:
+                child.status = "REPLACED"
+                revoked_ids.add(child.id)
+                changed = True
+    PerformanceAuditService(db).append_event(AuditEventInput(
+        event_type="PERFORMANCE_TASK_AUTHORIZATION_REVOKED", cycle_ref=project.cycle_ref,
+        employee_no=task.target_employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
+        subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id),
+        after_state={"project_id": project.id, "authorization_id": str(record.id), "recipient_employee_no": record.recipient_employee_no},
+    ))
+
+
 @router.delete("/projects/{project_id}/tasks/{task_id}/delegations/{authorization_id}")
 async def revoke_task_delegation(
     project_id: int,
@@ -6936,30 +6989,10 @@ async def revoke_task_delegation(
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
     if record.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="TASK_AUTHORIZATION_NOT_ACTIVE")
-    if context.management_role or record.grantor_employee_no != actor.actor_ref:
-        scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
-        if scope is not None and task.target_employee_no not in scope:
-            raise HTTPException(status_code=403, detail="TASK_AUTHORIZATION_REVOKE_FORBIDDEN")
-    record.status = "REVOKED"
-    record.revoked_by_employee_no = actor.actor_ref
-    record.revoked_at = datetime.now(UTC)
-    revoked_ids = {record.id}
-    changed = True
-    active_records = await _task_delegations(db, task.id)
-    while changed:
-        changed = False
-        for child in active_records:
-            parent_id = (child.authorization_settings or {}).get("parent_authorization_id")
-            if child.id not in revoked_ids and parent_id in revoked_ids:
-                child.status = "REPLACED"
-                revoked_ids.add(child.id)
-                changed = True
-    PerformanceAuditService(db).append_event(AuditEventInput(
-        event_type="PERFORMANCE_TASK_AUTHORIZATION_REVOKED", cycle_ref=project.cycle_ref,
-        employee_no=task.target_employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
-        subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id),
-        after_state={"project_id": project.id, "authorization_id": str(record.id), "recipient_employee_no": record.recipient_employee_no},
-    ))
+    await _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor)
+    if (record.authorization_settings or {}).get("batch_id"):
+        raise HTTPException(status_code=409, detail="TASK_AUTHORIZATION_BATCH_REVOKE_REQUIRED")
+    await _apply_task_delegation_revoke(db, project, task, record, actor, datetime.now(UTC))
     if getattr(node, "node_type", None) == "calibration" and (record.authorization_settings or {}).get("notify_original") is True:
         notification_status = "recipient_unmapped"
         if str(task.handler_ref or "").strip():
@@ -6976,6 +7009,48 @@ async def revoke_task_delegation(
         record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": notification_status}
     await db.commit()
     return {"id": record.id, "status": record.status, "answer_version": task.answer_version}
+
+
+@router.delete("/project-management/authorization-records/{batch_id}")
+async def revoke_project_authorization_batch(
+    batch_id: UUID,
+    cycle_id: int = Query(..., ge=1),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.id == cycle_id).with_for_update())
+    if cycle is None:
+        raise HTTPException(status_code=404, detail="CYCLE_NOT_FOUND")
+    actor = await resolve_trusted_performance_actor(db, context, cycle_ref=cycle.cycle_ref, require_employee_identity=True)
+    rows = (await db.execute(select(PerformanceNodeTaskAuthorization, PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProject).join(
+        PerformanceNodeTask, PerformanceNodeTask.id == PerformanceNodeTaskAuthorization.task_id,
+    ).join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id).join(
+        PerformanceProject, PerformanceProject.id == PerformanceNodeTask.project_id,
+    ).where(
+        PerformanceNodeTaskAuthorization.cycle_ref == cycle.cycle_ref,
+        PerformanceProject.cycle_ref == cycle.cycle_ref,
+        PerformanceNodeTaskAuthorization.authorization_settings["batch_id"].astext == str(batch_id),
+    ).order_by(PerformanceProject.id, PerformanceNodeTask.id, PerformanceNodeTaskAuthorization.id).with_for_update(
+        of=PerformanceNodeTaskAuthorization,
+    ).execution_options(populate_existing=True))).all()
+    if not rows or any(node.node_type == "calibration" for _record, _task, node, _project in rows):
+        raise HTTPException(status_code=404, detail="TASK_AUTHORIZATION_NOT_FOUND")
+    active = []
+    for record, task, node, project in rows:
+        if record.status != "ACTIVE":
+            continue
+        project = await _lock_task_context(db, task, node)
+        await _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor, management=True)
+        active.append((record, task, project))
+    if not active:
+        for record, task, node, project in rows:
+            await _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor, management=True)
+        raise HTTPException(status_code=409, detail="TASK_AUTHORIZATION_NOT_ACTIVE")
+    revoked_at = datetime.now(UTC)
+    for record, task, project in active:
+        await _apply_task_delegation_revoke(db, project, task, record, actor, revoked_at)
+    await db.commit()
+    return {"id": str(batch_id), "status": "REVOKED"}
 
 
 @router.get("/project-management/reminder-people")
@@ -7490,6 +7565,35 @@ async def _can_revoke_management_authorization(context, project, record, db):
         raise
 
 
+def _group_task_authorization_records(records, active_batch_members):
+    batches = {}
+    result = []
+    for record in records:
+        batch_id = record.get("batch_id")
+        if batch_id:
+            batches.setdefault(batch_id, []).append(record)
+        else:
+            result.append(record)
+    for batch_id, members in batches.items():
+        ordered = sorted(members, key=lambda row: row["submitted_at"])
+        people = {}
+        for row in ordered:
+            if row["reviewee_employee_nos"] and row["reviewees"]:
+                people.setdefault(row["reviewee_employee_nos"][0], row["reviewees"][0])
+        active_ids = active_batch_members.get(batch_id, set())
+        allowed_ids = {row["authorization_id"] for row in ordered if row["can_revoke"]}
+        grouped = {key: value for key, value in ordered[0].items() if key not in {"project_id", "task_id", "authorization_id"}}
+        grouped.update(
+            id=batch_id,
+            status=next((row["status"] for row in ordered if row["status"] != "已撤销"), "已撤销"),
+            reviewees=list(people.values()), reviewee_employee_nos=list(people),
+            stages=list(dict.fromkeys(stage for row in ordered for stage in row["stages"])),
+            can_revoke=bool(active_ids) and active_ids == allowed_ids,
+        )
+        result.append(grouped)
+    return sorted(result, key=lambda row: row["submitted_at"], reverse=True)
+
+
 @router.get("/project-management/authorization-records")
 async def project_management_authorization_records(
     cycle_id: int = Query(..., ge=1),
@@ -7555,7 +7659,9 @@ async def project_management_authorization_records(
             reviewee_name = reviewee_names.get(int(event.subject_ref))
             if reviewee_name:
                 reviewees = [reviewee_name]
+            batch_id = (getattr(persisted, "authorization_settings", None) or {}).get("batch_id")
             result["transfer_records" if transfer else "authorization_records"].append({
+                **({"batch_id": batch_id} if batch_id else {}),
                 "id": str(event.id), "initiator": state.get("initiator_name") or event.actor_ref,
                 "status": "已撤销" if record_id in revoked or (persisted and persisted.status != "ACTIVE") else "已转交" if transfer else "已授权",
                 "authorized_person": state.get("recipient_name") or state.get("recipient_ref"),
@@ -7567,6 +7673,18 @@ async def project_management_authorization_records(
                 "submitted_at": event.event_at, "can_revoke": bool(persisted and persisted.status == "ACTIVE" and await _can_revoke_management_authorization(context, project, persisted, db)),
                 "authorization_id": persisted.id if persisted else None, "task_id": int(event.subject_ref) if str(getattr(event, "subject_ref", "")).isdigit() else None, "project_id": project.id,
             })
+    batch_ids = {row["batch_id"] for key in ("authorization_records", "transfer_records") for row in result[key] if "batch_id" in row}
+    if batch_ids:
+        cycle_refs = {project.cycle_ref for project, _scope in projects}
+        batch_key = PerformanceNodeTaskAuthorization.authorization_settings["batch_id"].astext
+        active_batch_members = {}
+        for batch_id, authorization_id in (await db.execute(select(batch_key, PerformanceNodeTaskAuthorization.id).where(
+            PerformanceNodeTaskAuthorization.cycle_ref.in_(cycle_refs),
+            batch_key.in_(batch_ids), PerformanceNodeTaskAuthorization.status == "ACTIVE",
+        ))).all():
+            active_batch_members.setdefault(batch_id, set()).add(authorization_id)
+        for key in ("authorization_records", "transfer_records"):
+            result[key] = _group_task_authorization_records(result[key], active_batch_members)
     if from_ids or to_ids or reviewee_ids or status_label:
         def matches(record):
             if from_ids and record["initiator_employee_no"] not in from_ids:

@@ -66,7 +66,7 @@ import PerformanceRadioGroup from './PerformanceRadioGroup.vue'
 import UiSwitch from '../ui/UiSwitch.vue'
 
 const props = defineProps<{ modelValue: boolean; action: 'AUTHORIZE' | 'TRANSFER'; tasks: Array<PerformanceTaskDelegationTarget & { source_rule_id?: string; source_authorization_id?: number; direct_supervisor_employee_no?: string; department_path?: string }>; calibration?: boolean; readOnly?: boolean; distributionLines?: string[]; hasDistributionRules?: boolean }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean]; completed: [count: number, notificationStatus?: string, recordId?: number, skippedCount?: number]; refresh: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; completed: [count: number, notificationStatus?: string, recordId?: number | string, skippedCount?: number]; refresh: [] }>()
 const open = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
 const verb = computed(() => props.action === 'TRANSFER' ? '转交' : '授权')
 const recipient = ref<string | string[] | null>(null)
@@ -79,7 +79,7 @@ const departments = ref<string[]>([]), employees = ref<string | string[] | null>
 const allowReauthorize = ref(false), notifyOriginal = ref(true), confirmationOpen = ref(false)
 const selectedStages = ref<string[]>([]), selectedTasks = ref<string[]>([]), activeRole = ref(''), noOriginChoice = ref('')
 const error = ref(''), loading = ref(false)
-const { saving, message: requestMessage, pending, isUncertain, submit: sendRequests, retry } = useTaskDelegationRequests((count, notification, id, skipped) => { confirmationOpen.value = false; emit('completed', count, notification, id, skipped); open.value = false }, () => { confirmationOpen.value = false; emit('refresh') })
+const { saving, message: requestMessage, pending, isUncertain, submit: sendRequests, retry } = useTaskDelegationRequests((count, notification, id, skipped) => { confirmationOpen.value = false; emit('completed', count, notification, id, skipped); open.value = false }, () => { confirmationOpen.value = false; emit('refresh') }, !props.calibration)
 const locked = computed(() => saving.value || confirmationOpen.value)
 const roles = computed(() => [...new Map(stageOptions.value.filter(option => option.role_key).map(option => [option.role_key!, { key: option.role_key!, label: option.role_label || option.role_key! }])).values()])
 const departmentNodes = computed(() => {
@@ -168,7 +168,8 @@ watch(() => JSON.stringify([props.modelValue, props.action, props.tasks, candida
       lists = await Promise.all(tasks.map(task => projectManagementApi.delegationCandidates(task.project_id, task.task_id)))
     }
     if (current !== version) return
-    people.value = lists[0].filter(person => lists.every(list => list.some(item => item.employee_no === person.employee_no)))
+    const selectedReviewees = props.calibration ? null : new Set(reviewees.value.map(task => task.employee_no))
+    people.value = lists[0].filter(person => !selectedReviewees?.has(person.employee_no) && lists.every(list => list.some(item => item.employee_no === person.employee_no)))
     if (!people.value.some(person => person.employee_no === recipient.value)) recipient.value = null
   } catch { if (current === version) { recipient.value = null; error.value = '加载可授权人员失败，请重新打开后重试' } }
   finally { if (current === version) loading.value = false }

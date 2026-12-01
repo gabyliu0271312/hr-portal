@@ -12603,6 +12603,67 @@ async def test_authorization_records_apply_project_employee_scope_and_revoke_eve
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("event_type,label,collection", [
+    ("PERFORMANCE_TASK_AUTHORIZED", "已授权", "authorization_records"),
+    ("PERFORMANCE_TASK_TRANSFERRED", "已转交", "transfer_records"),
+])
+async def test_authorization_records_batch_filters_after_visibility_and_keeps_history(monkeypatch, event_type, label, collection):
+    from app.performance import projects_router as router
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    batch_id = "ba429bba-177b-5db9-a2c3-e3bf955e34df"
+    visible = {"E1", "E2"}
+    management = {"E1", "E2"}
+    project = SimpleNamespace(id=3, cycle_ref="C1")
+    monkeypatch.setattr(router, "_task_authorization_projects", AsyncMock(return_value=[(project, visible)]))
+    monkeypatch.setattr(router, "_task_authorization_view_scope", AsyncMock(return_value=visible))
+    monkeypatch.setattr(router, "_task_management_scope", AsyncMock(return_value=management))
+    events, records = [], {}
+    for index, employee, stage in [(1, "E1", "上级评估"), (2, "E2", "上级评估"), (3, "E2", "复评"), (4, "E1", "上级评估")]:
+        submitted = datetime(2026, 12, 1, tzinfo=UTC) + timedelta(seconds=index)
+        events.append(SimpleNamespace(id=index, subject_ref=str(index), employee_no=employee, actor_ref="M1", event_type=event_type, event_at=submitted,
+                                      after_state={"project_id": 3, "authorization_id": index, "stage_names": [stage], "recipient_employee_no": "R1", "recipient_name": "接收人"}))
+        records[index] = SimpleNamespace(id=index, task_id=index, status="ACTIVE", authorization_settings={"batch_id": batch_id} if index != 4 else {})
+
+    class Db:
+        async def execute(self, statement):
+            if "performance_audit_events" in str(statement):
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: events[::-1]))
+            if "performance_node_task_authorizations" in str(statement):
+                return SimpleNamespace(all=lambda: [(batch_id, record.id) for record in records.values() if record.status == "ACTIVE" and record.id != 4])
+            return SimpleNamespace(all=lambda: [(1, "员工一"), (2, "员工二"), (3, "员工二"), (4, "员工一")])
+
+        async def scalar(self, statement):
+            if statement.column_descriptions[0]["entity"] is router.PerformanceNodeTask:
+                task_id, = statement.compile().params.values()
+                return events[task_id - 1].employee_no
+            return SimpleNamespace(node_type="evaluation")
+
+        async def get(self, _model, key): return records[key]
+
+    async def rows(**filters):
+        return (await router.project_management_authorization_records(1, context("performance.projects.manage"), Db(), **filters))[collection]
+
+    legacy, grouped = await rows()
+    assert legacy["id"] == "4" and "batch_id" not in legacy
+    assert grouped == {"id": batch_id, "batch_id": batch_id, "status": label, "initiator": "M1", "authorized_person": "接收人",
+                       "stages": ["上级评估", "复评"], "reviewees": ["员工一", "员工二"], "submitted_at": events[0].event_at, "can_revoke": True}
+    assert await rows(reviewee_user_ids=["E2"]) == [grouped]
+    management.remove("E2")
+    assert (await rows())[-1]["can_revoke"] is False
+    visible.remove("E2")
+    restricted = (await rows())[-1]
+    assert restricted["reviewees"] == ["员工一"] and restricted["stages"] == ["上级评估"] and restricted["can_revoke"] is False
+    assert await rows(reviewee_user_ids=["E2"]) == []
+    for index in (1, 2, 3):
+        records[index].status = "REVOKED"
+    visible.add("E2")
+    revoked, = await rows(authorization_status="revoked")
+    assert revoked == {**grouped, "status": "已撤销", "can_revoke": False}
+
+
+@pytest.mark.asyncio
 async def test_authorization_records_filter_by_people_and_status(monkeypatch):
     from app.performance import projects_router as router
     from datetime import UTC, datetime
@@ -12764,7 +12825,7 @@ async def test_task_delegation_parent_revoke_replaces_descendants(monkeypatch):
 async def test_revoke_task_authorization_preserves_submitted_and_draft_answers(monkeypatch):
     from app.performance import projects_router as router
     task = SimpleNamespace(id=7, project_id=3, task_kind="evaluation", cycle_ref="C1", target_employee_no="E1", answer_version=9, answers={"grade": "A"}, draft_answers={"grade": "B"})
-    record = SimpleNamespace(id=11, status="ACTIVE", grantor_employee_no="ORIGINAL", recipient_employee_no="RECIPIENT")
+    record = SimpleNamespace(id=11, status="ACTIVE", grantor_employee_no="ORIGINAL", recipient_employee_no="RECIPIENT", authorization_settings={})
     project = SimpleNamespace(id=3, cycle_ref="C1")
     async def actor(*args, **kwargs): return SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ORIGINAL")
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", actor)
@@ -14318,6 +14379,9 @@ def task_delegation_backend(monkeypatch):
         async def execute(self, statement):
             entity = statement.column_descriptions[0]["entity"]
             active = [record for record in self.records if record.status == "ACTIVE"]
+            if entity is models.PerformanceNodeTaskAuthorization and len(statement.column_descriptions) == 1:
+                task_id = statement.compile().params["task_id_1"]
+                active = [record for record in active if record.task_id == task_id]
             return SimpleNamespace(first=lambda: (task, node, target), scalars=lambda: SimpleNamespace(all=lambda: active if entity is models.PerformanceNodeTaskAuthorization else [recipient]), all=lambda: [(task, node, target), (task2, node, target)])
         async def scalar(self, statement):
             entity = statement.column_descriptions[0]["entity"]
@@ -14325,13 +14389,17 @@ def task_delegation_backend(monkeypatch):
             if entity is models.PerformanceAuthorizationSnapshotPerson: return recipient
             if entity is routes.User: return SimpleNamespace(id=1, feishu_user_id="open-id")
             if entity is models.PerformanceNodeTaskAuthorization:
+                params = statement.compile().params.values()
+                if "batch_id" in params:
+                    return next((record.id for record in self.records if record.status == "REVOKED"
+                                 and record.authorization_settings.get("batch_id") in params), None)
                 sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
                 return next((record for record in self.records
                              if f"performance_node_task_authorizations.task_id = {record.task_id}" in sql
                              and f"performance_node_task_authorizations.grantor_employee_no = '{record.grantor_employee_no}'" in sql
                              and f"performance_node_task_authorizations.authorization_type = '{record.authorization_type}'" in sql
                              and (record.authorization_settings or {}).get("idempotency_key")
-                             and record.authorization_settings["idempotency_key"] in sql), None)
+                             and record.authorization_settings["idempotency_key"] in params), None)
             return 10
         async def get(self, model, key):
             if model is models.PerformanceProject: return target
@@ -14457,6 +14525,71 @@ async def test_delegation_empty_reason_effective_handlers_and_operation_notice(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["AUTHORIZE", "TRANSFER"])
+async def test_delegation_batch_revoke_is_scoped_and_preserves_task_history(task_delegation_backend, monkeypatch, action):
+    from fastapi import HTTPException
+    from uuid import UUID
+    from sqlalchemy.dialects import postgresql
+
+    fixture = task_delegation_backend
+    routes, db, task, project, node = fixture.routes, fixture.db, fixture.task, fixture.project, fixture.node
+    task2 = fixture.models.PerformanceNodeTask(id=9, project_id=3, cycle_ref="C1", member_snapshot_id=10, node_snapshot_id=5,
+                                              target_employee_no="E2", handler_ref="ORIGINAL", task_kind="evaluation", status="pending", answer_version=6)
+    tasks = {task.id: task, task2.id: task2}
+    async def delegation_row(_db, _project_id, task_id, **_kwargs): return tasks[task_id], node, project, False
+    monkeypatch.setattr(routes, "_delegation_task_row", delegation_row)
+    original_execute, original_scalar = db.execute, db.scalar
+    async def execute(statement):
+        if len(statement.column_descriptions) == 4:
+            if statement.column_descriptions[0]["entity"] is fixture.models.PerformanceNodeTaskAuthorization:
+                sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+                assert batch_id in sql and "FOR UPDATE OF performance_node_task_authorizations" in sql
+                return SimpleNamespace(all=lambda: [(record, tasks[record.task_id], node, project) for record in db.records])
+            return SimpleNamespace(first=lambda: (task, node, project, db.records[0]))
+        return await original_execute(statement)
+    async def scalar(statement):
+        if statement.column_descriptions[0]["entity"] is routes.PerformanceCycle:
+            return SimpleNamespace(cycle_ref="C1")
+        return await original_scalar(statement)
+    db.execute, db.scalar = execute, scalar
+    payload = routes.PerformanceTaskAuthorizationPayload(action=action, recipient_employee_no="RECIPIENT", batch_key="one-operation", idempotency_key="task-7")
+    payload2 = payload.model_copy(update={"idempotency_key": "task-9"})
+    manager = context("performance.projects.manage")
+    first = await routes.create_task_delegation(3, 7, payload, manager, db)
+    second = await routes.create_task_delegation(3, 9, payload2, manager, db)
+    batch_id = first["batch_id"]
+    assert batch_id == second["batch_id"] == db.records[0].authorization_settings["batch_id"]
+    assert all(event.after_state["batch_id"] == batch_id for event in db.events)
+    with pytest.raises(HTTPException, match="TASK_AUTHORIZATION_BATCH_REVOKE_REQUIRED"):
+        await routes.revoke_task_delegation(3, 7, first["id"], manager, db)
+    fixture.scope.return_value = {"E1"}
+    with pytest.raises(HTTPException) as denied:
+        await routes.revoke_project_authorization_batch(UUID(batch_id), 1, manager, db)
+    assert (denied.value.status_code, denied.value.detail) == (403, "TASK_AUTHORIZATION_REVOKE_FORBIDDEN")
+    assert db.commits == len(db.events) == 2
+    assert [record.status for record in db.records] == ["ACTIVE", "ACTIVE"]
+    fixture.scope.return_value = None
+    assert await routes.revoke_project_authorization_batch(UUID(batch_id), 1, manager, db) == {"id": batch_id, "status": "REVOKED"}
+    assert db.commits == 3 and len(db.events) == 4
+    assert {record.status for record in db.records} == {"REVOKED"}
+    assert db.records[0].revoked_at == db.records[1].revoked_at
+    assert task.answers == {"field": "history"} and task.draft_answers == {"field": "draft"} and task.answer_version == 4
+    assert task2.handler_ref == "ORIGINAL" and task2.answer_version == 6
+    with pytest.raises(HTTPException, match="TASK_AUTHORIZATION_NOT_ACTIVE"):
+        await routes.revoke_project_authorization_batch(UUID(batch_id), 1, manager, db)
+    fixture.scope.return_value = set()
+    with pytest.raises(HTTPException, match="TASK_AUTHORIZATION_REVOKE_FORBIDDEN"):
+        await routes.revoke_project_authorization_batch(UUID(batch_id), 1, manager, db)
+    fixture.scope.return_value = None
+    retry = await routes.create_task_delegation(3, 7, payload, manager, db)
+    assert retry["idempotent"] and retry["batch_id"] == batch_id and retry["status"] == "REVOKED"
+    with pytest.raises(HTTPException, match="TASK_AUTHORIZATION_BATCH_REVOKED"):
+        await routes.create_task_delegation(3, 7, payload.model_copy(update={"idempotency_key": "new-task-7"}), manager, db)
+    assert db.commits == 3 and len(db.events) == 4
+    fixture.notices.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_delegation_candidates_and_write_reject_same_out_of_scope_recipient(task_delegation_backend):
     from fastapi import HTTPException
     data = task_delegation_backend
@@ -14466,6 +14599,25 @@ async def test_delegation_candidates_and_write_reject_same_out_of_scope_recipien
         await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action="AUTHORIZE", recipient_employee_no="RECIPIENT", reason=""), context(), data.db)
     assert (error.value.status_code, error.value.detail) == (403, "TASK_AUTHORIZATION_RECIPIENT_OUTSIDE_SCOPE")
     assert not data.db.records and not data.db.events and data.db.commits == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["AUTHORIZE", "TRANSFER"])
+async def test_evaluation_delegation_candidates_and_write_reject_reviewee(task_delegation_backend, action):
+    from fastapi import HTTPException
+    data = task_delegation_backend
+    data.recipient.employee_no = data.task.target_employee_no
+    assert await data.routes.task_delegation_candidates(3, 7, context(), data.db) == []
+    batch = await data.routes.delegation_candidates_batch(
+        data.routes.DelegationCandidatesBatchPayload(project_id=3, task_ids=[7, 9]), context(), data.db,
+    )
+    assert len(batch) == 2 and all(record["candidates"] == [] for record in batch)
+    payload = data.routes.PerformanceTaskAuthorizationPayload(action=action, recipient_employee_no=data.recipient.employee_no, notify_original=True)
+    with pytest.raises(HTTPException) as error:
+        await data.routes.create_task_delegation(3, 7, payload, context(), data.db)
+    assert (error.value.status_code, error.value.detail) == (422, "TASK_AUTHORIZATION_RECIPIENT_INVALID")
+    assert not data.db.records and not data.db.events and data.db.commits == 0
+    data.notices.assert_not_awaited()
 
 
 @pytest.mark.asyncio

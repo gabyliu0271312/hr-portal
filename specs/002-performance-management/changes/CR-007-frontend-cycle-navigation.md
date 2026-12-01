@@ -375,6 +375,23 @@
 - 后端实际回归：`.venv/Scripts/python.exe -m pytest -q tests/test_performance_projects.py -k 'delegation or task_authorization or reconsideration or member_task_map or real_line_handlers'` → **29 passed**。排除三个已知失败测试名后的模块回归 **480 passed / 5 skipped / 8 deselected**。全模块曾得478 passed / 5 skipped / 6 failed，6项用 HEAD 原路由内存基线复现相同失败，集中工作台／成员列表360详情夹具；未改本轮外业务。存在 python_multipart 第三方弃用告警。
 - PC 证据：真实 Vite Vue 组件、1280×800、合成人员和浏览器拦截 API；双人相同环节只展示一次，二次确认前写请求0、二次确定后发两条对应任务请求、转交二次取消无新增写请求、pageerror0。截图 `ui-blueprints/CR-007-F07-implemented-authorization.png`、`CR-007-F07-implemented-authorization-confirm.png`、`CR-007-F07-implemented-transfer-confirm.png` 已查看。仅组件集成验证，不是原入口真实后端端到端验收；合成数据及“打开转交”按钮不加入正式页面。
 - 边界与停止：未操作飞书或生产、未实际外发消息、未执行迁移／部署／commit／push。Docker守护进程不可用，不反复重试。批量保持既有逐任务 API，不承诺原子批量；结果复议通知重试器 reconsideration_service.dispatch_notifications 仍按原 task.handler_ref 投递，不随有效授权人变化，这一通知重试限制未扩文件处理。后继须在本地真库可用时补原入口→真实 API→新连接回读，不能以组件截图或 ORM 测试替代 PostgreSQL 验收。
+- 2026-12-01 候选人校验（用户确认）：评估任务授权／转交，当前批次已选被评估人不能作为接收人；从名单移除后，可按既有资格重新进入候选。前端在原候选交集内按员工号排除；后端单任务／批量候选复用同一过滤，写接口对接收人与任务被评估人相同返回 `422 TASK_AUTHORIZATION_RECIPIENT_INVALID`，不写审计或权限、不发通知。校准批量候选及对校准范围的现有过滤不变；无 DTO、数据库、菜单、token 或布局变更。
+- 飞书测试项目实采：首次确定 `POST /perf/api/review/authorization/no_origin_reviewer`，本次无缺失原评估人；二次确定 `POST /perf/api/review/authorization` 携带 2 个 `reviewee_user_ids`、1 个 `to_ids` 与 `leader_review` 环节，响应 `code=0, success=true, data=2`。随后 `authorization/manager_tag` 为两人返回相同 `record_id`；`authorization_list` 返回一条含 2 人的记录，页面「1 个记录」且显示 `+1`。仅验证授权样本，未提交转交；飞书实测不替代本地登录或数据库验收。
+- 本地回归：`npm --prefix hr-portal/frontend test -- src/components/performance/PerformanceReminderPanel.spec.ts src/views/performance/ProjectManagement.spec.ts --silent` → 128 passed；`npm --prefix hr-portal/frontend run build` → 通过；`DB_HOST=127.0.0.1 DB_PORT=1 hr-portal/backend/.venv/Scripts/python.exe -m pytest hr-portal/backend/tests/test_performance_projects.py -q --tb=short -k 'delegation or task_authorization or reconsideration or member_task_map or real_line_handlers'` → 106 passed，1126 deselected。未部署，原入口登录及真实 PostgreSQL 回读未跑，F07 不勾选整体验收。
+
+### 2026-12-01 CR-007-F07 授权及转交记录按批展示
+
+- 飞书撤销实采：只撤销前述两人授权测试记录。确认后发送一次 `DELETE /perf/api/review/authorization/{record_id}`，请求体是 `role_id`、`role`、`semester_id`、`activity_id`，无员工或任务明细；HTTP 200、`code=0, data=true`。随后列表仍是同一个 `record_id` 和原两人，`authorization_status=invalid`、`can_revoke=false`，页面显示「已撤销」与 `+1`，不再显示撤销按钮。未操作飞书转交；实采确认数字标签样式，未捕获名单浮层。
+- 本地实现：同一次二次确认共享批次键，仍走既有逐任务 POST、逐任务审计和显式幂等重试；不承诺创建原子或与飞书批量 POST 同构。授权、转交分别按持久化批次 ID 聚合；先做数据范围过滤，再合并人员与环节，最后应用列表筛选；历史无批次记录不回填。`+N` 使用共享 `UiButton`、`PerformancePopover` 与样式 token，悬浮或键盘聚焦展开当前可见名单，不新增名单请求。
+- 本地撤销：按周期和批次 ID 请求一次 DELETE；对所有有效子任务先校验撤销范围，再统一提交，任一子任务无权时不写入；旧单条撤销不能拆批。成功后保留答卷、审计及同一列表记录。权限和状态仍以本地规则为准，飞书转交撤销语义未实采；校准不参与批次，不改其业务流程。
+- 定向回归：前端 `PerformanceReminderPanel.spec.ts`、`ProjectManagement.spec.ts`、`PerformanceConfirmDialog.spec.ts` **147 passed**，`npm --prefix hr-portal/frontend run build` 类型检查与 Vite 构建通过（既有 VueUse PURE 告警）；后端 `test_performance_projects.py -k 'delegation or task_authorization or authorization_records or reconsideration or member_task_map or real_line_handlers'` **113 passed / 1123 deselected**，使用替身会话与 PostgreSQL SQL 编译，未连接实际库。`git diff --check` 通过；记录页和新浮层 UI 检查 0 违规。只改完成事件签名的提醒面板和校准授权页各有 15、8 处 HEAD 存量色值告警，未改其样式。未进行本地真实登录或 PostgreSQL 新连接回读，不勾选整体验收；无迁移、提交、推送或部署。
+
+### 2026-12-01 CR-007-F07 成功提示与撤销确认对齐
+
+- 飞书补采：上级评估的授权、转交各成功提交一次（均关闭通知原评估人）；两者都留在成员页，顶部呈现绿色「操作成功」及可点击的「查看记录」，不是成功弹窗。授权成功提示实测背景 `#e4fae1`、圆角 6px；未实采提示时长和点击后的高亮。新授权仅打开撤销确认，未再次撤销；确认窗实测 420×180px、白底 8px 圆角、「确定撤销授权吗?」「撤销／保留」，撤销按钮为红字白底，正文说明原评估人仍需完成任务。转交的撤销语义仍未采。
+- 本地实现：授权／转交成功关闭弹窗，原地刷新成员列表并保留分页、搜索和筛选；在已有绿色提示中点击「查看记录」才进入对应页签、高亮批次或旧记录。全部跳过不提供查看入口，部分跳过保留人数提示；切换管理范围或身份后旧提示不能跳转。撤销复用共享危险确认框，补充原评估人（如有）的责任说明，并保留整批人数和已保存／提交内容提示。主弹窗、二次确认、单条与批次撤销接口及事务不变。
+
+- 本轮定向回归：`PerformanceReminderPanel.spec.ts`、`ProjectManagement.spec.ts`、`PerformanceConfirmDialog.spec.ts` 共 **148 passed**，覆盖原地刷新并保留分页、授权／转交点击定位、全跳过／部分跳过、切换管理范围后旧按钮无效、保留零写入及整批只发一次 DELETE。前端类型检查和 Vite 构建通过（既有 VueUse PURE 告警），本轮三个 Vue 文件 UI 规则 0 违规，`git diff --check` 通过。未做本地真实登录、浏览器像素复比或 PostgreSQL 回读；未再次操作飞书，未提交、推送或部署。
 
 ## 2026-11-16 CR-007-F14 绩效沟通编辑态与阅读态催办接入
 
