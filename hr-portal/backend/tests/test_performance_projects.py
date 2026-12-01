@@ -15894,7 +15894,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
     from sqlalchemy.dialects.postgresql import JSONB
     from sqlalchemy.orm import Session
     from sqlalchemy.schema import CreateTable
-    from app.performance import models as pm, projects_router as routes, result_view_scope
+    from app.performance import models as pm, projects_router as routes, reference_detail_router, result_view_scope
 
     metadata = MetaData()
     for model in (pm.PerformanceCycle, pm.PerformanceProject, pm.PerformanceProjectNodeSnapshot,
@@ -15922,7 +15922,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
     async def trusted(*args, **kwargs):
         return actor
     async def scope(*args, **kwargs):
-        return SimpleNamespace(scopes={1: {"E1"}} if kwargs["cycle_id"] == 1 else {})
+        return SimpleNamespace(scopes={})
     monkeypatch.setattr(routes, "resolve_trusted_performance_actor", trusted)
     monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", scope)
 
@@ -15963,8 +15963,27 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         newer, older = result["records"]
         assert newer["ratings"] == older["ratings"] == [{"name": "终评", "value": "A"}]
         assert "不应返回" not in str(result)
-        assert newer["detail"] is None
-        assert older["detail"] == {"cycle_id": 1, "project_id": 1, "root_review_id": 1}
+        assert "detail" not in newer and "detail" not in older
+        assert (result["page_name"], result["performance_title"]) == ("往期资料", "往期绩效")
+
+        async def historical_projection(project, employee_no, _context, _db, root_review_id, **kwargs):
+            assert (project.id, employee_no, root_review_id) == (2, "E1", 2)
+            assert kwargs["skip_scope"] and kwargs["visibility_role"] == "leader"
+            return {"person": {"display_name": "员工", "profile_fields": []}, "default_active_tab": "management-manager",
+                    "management_tabs": [{"key": "management-manager", "node_name": "上级评估"}]}
+
+        monkeypatch.setattr(routes, "_project_member_detail", historical_projection)
+        with pytest.raises(HTTPException, match="PROJECT_MEMBER_NOT_FOUND"):
+            await routes.result_view_member_detail("team", 2, "E1", cycle_id=2, context=context(), db=db)
+        history = await reference_detail_router.get_performance_reference_detail(3, 2, context(), db)
+        assert history["cycle_name"] == "2025年绩效"
+        assert history["tabs"][-1]["label"] == "往期资料"
+        more = await reference_detail_router.get_performance_reference_detail(3, 2, context(), db, "reference-more_reference")
+        assert more["section"]["title"] == "往期绩效"
+        assert [row["opening_id"] for row in more["section"]["records"]] == ["1"]
+        for invalid_opening in (3, 4, 5, 6, 7, 8):
+            with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+                await reference_detail_router.get_performance_reference_detail(3, invalid_opening, context(), db)
         task = session.get(pm.PerformanceNodeTask, 3)
         node = session.get(pm.PerformanceProjectNodeSnapshot, 30)
         project = session.get(pm.PerformanceProject, 3)

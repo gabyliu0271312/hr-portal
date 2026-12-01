@@ -1887,7 +1887,6 @@ export type PerformanceReferenceRecord = {
   start_at: string
   end_at: string
   ratings: Array<{ name: string; value: string }>
-  detail: { cycle_id: number; project_id: number; root_review_id: number } | null
 }
 export type PerformanceReferenceTab = {
   can_fill?: boolean

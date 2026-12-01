@@ -3244,13 +3244,18 @@ async def get_task_performance_reference(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
+    return await _task_performance_reference(task_id, context, db)
+
+
+async def _task_performance_reference(task_id, context, db, *, opening_id=None):
     task, node = await _self_summary_task(task_id, context, db, "evaluation")
     project = await db.get(PerformanceProject, task.project_id)
     try:
         actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
     except PerformanceIdentityMappingNotFound:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND") from None
-    if _performance_reference_tab(task, node, project, actor, context) is None:
+    reference = _performance_reference_tab(task, node, project, actor, context)
+    if reference is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
     member_id = await db.scalar(select(PerformanceProjectMember.id).join(
         PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceProjectMember.snapshot_id,
@@ -3262,15 +3267,16 @@ async def get_task_performance_reference(
     ))
     if member_id is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
-    return {"records": await _performance_reference_records(task, context, db)}
+    return {
+        "page_name": reference["node_name"], "performance_title": reference["performance_title"],
+        "records": await _performance_reference_records(task, db, opening_id=opening_id),
+    }
 
 
-async def _performance_reference_records(task, context, db):
-    from app.performance.result_view_scope import resolve_result_view_scope
-
+async def _performance_reference_records(task, db, *, opening_id=None):
     current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == task.cycle_ref).scalar_subquery()
     employee_no = task.target_employee_no
-    candidates = (await db.execute(select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
+    statement = select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
         PerformanceProject, PerformanceProject.id == PerformanceResultOpening.project_id,
     ).join(PerformanceCycle, PerformanceCycle.cycle_ref == PerformanceProject.cycle_ref).where(
         PerformanceResultOpening.employee_no == employee_no,
@@ -3278,9 +3284,13 @@ async def _performance_reference_records(task, context, db):
         PerformanceResultOpening.opened_at <= datetime.now(UTC),
         PerformanceProject.status.in_([PROJECT_STATUS_STARTED, "ARCHIVED"]),
         PerformanceCycle.start_at < current_start,
-    ).order_by(PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(), PerformanceResultOpening.id.desc()))).all()
+    )
+    if opening_id is not None:
+        statement = statement.where(PerformanceResultOpening.id == opening_id)
+    candidates = (await db.execute(statement.order_by(
+        PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(), PerformanceResultOpening.id.desc(),
+    ))).all()
     records = []
-    detail_scopes = {}
     for opening, project, cycle in candidates:
         try:
             state, _, snapshot_id = await _published_result_binding(project, employee_no, opening, db)
@@ -3288,7 +3298,7 @@ async def _performance_reference_records(task, context, db):
             if (exc.status_code, exc.detail) not in {(404, "RESULT_NOT_FOUND"), (409, "CALIBRATION_SOURCE_CONFLICT")}:
                 raise
             continue
-        view, final, _, members, _, _ = state
+        view, final, _, _, _, _ = state
         effective = final._effective_results.get((snapshot_id, employee_no))
         if not effective or effective["source_task"] is None:
             continue
@@ -3317,19 +3327,8 @@ async def _performance_reference_records(task, context, db):
                             ratings.append({"name": field["label"], "value": str(option["label"])})
         if not ratings:
             continue
-        detail = None
-        if project.status == PROJECT_STATUS_STARTED:
-            if cycle.id not in detail_scopes:
-                try:
-                    scope = await resolve_result_view_scope(db, context, cycle_id=cycle.id, kind="team")
-                    detail_scopes[cycle.id] = scope.scopes
-                except PerformanceIdentityMappingNotFound:
-                    detail_scopes[cycle.id] = {}
-            if employee_no in detail_scopes[cycle.id].get(project.id, set()):
-                member = next(member for member in members if member.employee_no == employee_no)
-                detail = {"cycle_id": cycle.id, "project_id": project.id, "root_review_id": member.id}
         records.append({"opening_id": opening.id, "cycle_name": cycle.name, "start_at": cycle.start_at,
-                        "end_at": cycle.end_at, "ratings": ratings, "detail": detail})
+                        "end_at": cycle.end_at, "ratings": ratings})
     return records
 
 

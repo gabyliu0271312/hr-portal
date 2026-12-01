@@ -1863,10 +1863,12 @@ describe('SelfSummaryTask', () => {
     localStorage.setItem('userMode', 'fullScreenMode')
     const reference = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', performance_title: '绩效信息', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [reference] })
-    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }], detail: null }] })
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }] })
     const save = vi.spyOn(performanceReviewApi, 'saveTemplateTaskDraft')
     const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask')
-    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { stubs: {
+      RouterLink: { props: ['to'], template: '<a :href="`/performance/review/reference-detail?task_id=${to.query.task_id}&opening_id=${to.query.opening_id}`"><slot /></a>' },
+    } } })
     await flushPromises()
     const editor = wrapper.get('[data-field-id="text"] .rich-input').element
     expect(history).not.toHaveBeenCalled()
@@ -1880,6 +1882,9 @@ describe('SelfSummaryTask', () => {
     await flushPromises()
     expect(wrapper.get('.performance-split-workspace').classes()).toContain('is-split')
     expect(wrapper.get('.reference-scroll .history-reference dd').text()).toBe('A')
+    const link = wrapper.get('.reference-scroll .history-reference a')
+    expect(link.attributes()).toMatchObject({ href: '/performance/review/reference-detail?task_id=145&opening_id=3', target: '_blank', rel: 'noopener' })
+    await link.trigger('click')
     expect(wrapper.get('.task-content').element.style.display).not.toBe('none')
     expect(wrapper.get('.self-summary-footer').element.style.display).not.toBe('none')
     expect(wrapper.get('[data-field-id="text"] .rich-input').element).toBe(editor)

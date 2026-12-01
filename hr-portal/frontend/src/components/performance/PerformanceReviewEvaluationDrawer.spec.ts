@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { performanceOkrApi, performanceReviewApi, projectManagementApi, resultViewApi, type PerformanceManagementDetail, type PerformanceReferenceTab } from '@/api/performance'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { performanceOkrApi, performanceReviewApi, projectManagementApi, type PerformanceManagementDetail, type PerformanceReferenceTab } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
 import type { PerformanceComparisonResult } from '@/api/performance'
@@ -69,9 +70,11 @@ describe('PerformanceReviewEvaluationDrawer', () => {
   it('loads the task-bound history only in the selected read tab and clears it on identity change', async () => {
     const reference: PerformanceReferenceTab = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '历史参考', performance_title: '往期绩效', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
     const managerTab = { ...reference, key: 'management-manager', kind: 'node' as const, node_id: 'manager', node_name: '上级评估' }
-    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 10, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }], detail: null }] })
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 10, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }] })
     const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), node_id: 'manager', management_tabs: [managerTab, reference], default_active_tab: managerTab.key })
-    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, detailLoader } })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/performance/review/reference-detail', name: 'PerformanceReferenceDetail', component: { template: '<div />' } }] })
+    await router.push({ name: 'PerformanceReferenceDetail' })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, detailLoader }, global: { plugins: [router] } })
     await flushPromises()
     expect(history).not.toHaveBeenCalled()
     await wrapper.setProps({ activeTab: reference.key })
@@ -80,7 +83,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(card.get('h2').text()).toBe('往期绩效')
     expect(card.get('header').text()).toContain('往期周期')
     expect(card.get('dd').text()).toBe('A')
-    expect(card.find('button').exists()).toBe(false)
+    expect(card.get('a').attributes()).toMatchObject({ href: '/performance/review/reference-detail?task_id=145&opening_id=10', target: '_blank', rel: 'noopener' })
     expect(detailLoader).toHaveBeenCalledTimes(1)
     expect(history.mock.calls).toEqual([[145]])
     detailLoader.mockResolvedValue({ ...structuredClone(task), management_tabs: [managerTab] })
@@ -96,7 +99,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
       .mockResolvedValueOnce({ records: [] })
       .mockRejectedValueOnce({ response: { status: 404 } })
     const reference: PerformanceReferenceTab = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
-    const wrapper = mount(PerformanceReferenceContent, { props: { reference } })
+    const wrapper = mount(PerformanceReferenceContent, { props: { reference }, global: { stubs: { RouterLink: true } } })
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('绩效信息加载失败')
     await wrapper.get('[role="alert"] button').trigger('click')
@@ -107,20 +110,6 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(wrapper.get('[role="alert"]').text()).toBe('绩效信息不可查看')
     expect(wrapper.find('button').exists()).toBe(false)
     expect(history.mock.calls).toEqual([[145], [145], [146]])
-  })
-
-  it('opens a permitted historical row using the existing historical object detail API', async () => {
-    const reference: PerformanceReferenceTab = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
-    vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 10, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }], detail: { cycle_id: 1, project_id: 2, root_review_id: 3 } }] })
-    const detail = vi.spyOn(resultViewApi, 'detail').mockResolvedValue({ ...structuredClone(task), node_name: '历史评估' })
-    const wrapper = mount(PerformanceReferenceContent, { props: { reference } })
-    await flushPromises()
-    await wrapper.get('button').trigger('click')
-    await vi.dynamicImportSettled()
-    await flushPromises()
-    expect(detail.mock.calls).toEqual([['team', 1, 2, 'E001', 3, '']])
-    expect(document.body.querySelector('.performance-review-evaluation-drawer__card')?.textContent).toContain('历史评估')
-    expect(document.body.querySelector('.performance-review-completion-notice button')).toBeNull()
   })
 
   it.each([false, true])('isolates member management from readonly results with allowed=%s', async allowed => {

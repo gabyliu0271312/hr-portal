@@ -8,7 +8,7 @@
       <header class="history-record__header">
         <strong>{{ record.cycle_name }}</strong>
         <span>{{ formatDate(record.start_at) }} ~ {{ formatDate(record.end_at) }}</span>
-        <UiButton v-if="record.detail" class="history-record__detail" variant="link" @click="detail = record.detail">详情</UiButton>
+        <RouterLink class="history-record__detail" :to="performanceReferenceDetailLocation(taskId, record.opening_id)" target="_blank" rel="noopener" :aria-label="`${record.cycle_name}详情（新标签页）`">详情</RouterLink>
       </header>
       <dl class="history-record__ratings">
         <div v-for="(rating, index) in record.ratings" :key="index">
@@ -17,21 +17,19 @@
         </div>
       </dl>
     </article>
-    <HistoricalResultDrawer v-if="detail" :key="detail.root_review_id" :model-value="true" readonly :detail-loader="loadDetail" @update:model-value="detail = null" />
   </UiSurface>
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
-import { performanceReviewApi, resultViewApi, type PerformanceReferenceRecord } from '@/api/performance'
+import { performanceReviewApi, type PerformanceReferenceRecord } from '@/api/performance'
+import { performanceReferenceDetailLocation } from '@/api/performanceReferenceDetail'
 import UiSurface from '../ui/UiSurface.vue'
 import UiButton from '../ui/UiButton.vue'
 
-const HistoricalResultDrawer = defineAsyncComponent(() => import('./PerformanceReviewEvaluationDrawer.vue'))
 const props = defineProps<{ title: string; taskId: number; employeeNo: string }>()
 const records = ref<PerformanceReferenceRecord[]>([])
-const detail = ref<PerformanceReferenceRecord['detail']>(null)
 const loading = ref(false)
 const error = ref('')
 const retry = ref(false)
@@ -42,7 +40,6 @@ const formatDate = (value: string) => formatter.format(new Date(value))
 async function load() {
   const current = ++request
   records.value = []
-  detail.value = null
   loading.value = true
   error.value = ''
   retry.value = false
@@ -58,15 +55,10 @@ async function load() {
     if (current === request) loading.value = false
   }
 }
-function loadDetail(tab?: string) {
-  const target = detail.value!
-  return resultViewApi.detail('team', target.cycle_id, target.project_id, props.employeeNo, target.root_review_id, tab || '')
-}
 watch(() => [props.taskId, props.employeeNo], load, { immediate: true })
 watch(employeeSwitchEpoch, () => {
   ++request
   records.value = []
-  detail.value = null
   loading.value = false
   error.value = '绩效信息不可查看'
   retry.value = false
