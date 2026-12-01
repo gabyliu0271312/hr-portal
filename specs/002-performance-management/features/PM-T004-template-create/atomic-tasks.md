@@ -5,6 +5,7 @@
   - 契约：沿原 `GET/PATCH /api/v1/performance/templates/{id}/workflow`，在校准引用的 `reference_settings` 保存 `page_name` 和 `more_reference_units`，子项键 `performance`、`transaction`、`import`，配置 `name` 和 `viewable`。缺省保持原本地三项可见，不回填；非法名称、非布尔开关、未知子项或最后一项关闭被拒绝，后端沿用 `422 TEMPLATE_WORKFLOW_INVALID`，不写入。
   - 验收：本地 Chromium 与隔离 HTTP 样例走通添加、独立改名/关项、最后一项拒绝、非法名称零 PATCH、修正后一次 PATCH 并进入预览、预览切页签零额外请求、上一步重新 GET 恢复配置。浏览器无页面异常或失败请求；DOM 数值及两张实现图见 [交互记录](ui-interaction.md#pm-t004-t05-f42-校准更多参考设置与模板预览)。
   - 回归：前端四文件 163 通过、类型及生产构建通过、六个改动 Vue 文件 UI 检查 0 违规；后端定向 20 通过。后端全文件 304 通过、8 失败、1 跳过，同 8 项失败在 HEAD 基线复现。真实 PostgreSQL 持久化、部署及生产验收未运行；未操作生产。
+  - 竖线补齐：编辑与预览复用共享标题组件；本地 Chromium 计算样式确认 2×16px、蓝色、距文字 8px、关闭项随内容置灰。编辑/预览回归 143 通过，UI 检查 0 违规；不改配置或接口。
 
 - [x] CR-005-T05-C01 状态列中文展示修复（2026-11-21）
   - Scope：用户要求状态显示中文；仅ProjectMemberListPanel及既有ProjectManagement.spec、原任务/UI记录、独立实现图。复用PerformanceTaskStatus和performanceTaskStatusLabel，不改API编码、排序、权限、数据或迁移。

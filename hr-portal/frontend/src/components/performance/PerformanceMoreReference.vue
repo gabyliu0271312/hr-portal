@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { PerformanceMoreReferenceUnit, PerformanceMoreReferenceUnits } from '@/api/performance'
 import UiButton from '../ui/UiButton.vue'
+import PerformanceAssessmentPreviewHeader from './PerformanceAssessmentPreviewHeader.vue'
 import PerformanceContentSelectionFrame from './PerformanceContentSelectionFrame.vue'
 import PerformanceVisibleLockIcon from './PerformanceVisibleLockIcon.vue'
 import { resolveMoreReferenceUnits } from './performanceContentSettingsRules'
@@ -35,7 +36,7 @@ const rows = computed(() => resolveMoreReferenceUnits(props.units).filter(unit =
       @keydown.space.self.stop.prevent="editable && emit('select-unit', unit.key)"
     >
       <div class="more-reference__body" :class="{ 'more-reference__body--hidden': !unit.viewable }">
-        <h3 class="more-reference__name">{{ unit.name.trim() || unit.label }}</h3>
+        <PerformanceAssessmentPreviewHeader class="more-reference__name" heading-tag="h3" :name="unit.name.trim() || unit.label" />
         <div class="more-reference__table" :style="{ '--more-reference-columns': unit.columns.length }">
           <div class="more-reference__columns"><span v-for="column in unit.columns" :key="column">{{ column }}</span></div>
           <div class="more-reference__placeholder">展示内容以实际数据为准</div>
@@ -54,7 +55,8 @@ const rows = computed(() => resolveMoreReferenceUnits(props.units).filter(unit =
 .more-reference--edit .more-reference__unit { padding-inline: var(--spacing-6); cursor: pointer; }
 .more-reference__unit:not([role='button'])::before { display: none; }
 .more-reference__body--hidden { opacity: var(--performance-content-hidden-opacity); }
-.more-reference__name { margin: 0 0 var(--spacing-3); color: var(--color-text-primary); font: var(--font-weight-semibold) var(--font-size-lg)/var(--performance-rich-text-line-height) var(--font-sans); overflow-wrap: anywhere; }
+.more-reference .more-reference__name { margin: 0 0 var(--spacing-3); color: var(--color-text-primary); font-family: var(--font-sans); overflow-wrap: anywhere; }
+.more-reference .more-reference__name::before { top: var(--spacing-1); height: var(--spacing-4); }
 .more-reference__columns { display: grid; grid-template-columns: repeat(var(--more-reference-columns), minmax(0, 1fr)); padding: var(--spacing-3); background: var(--performance-page-surface); color: var(--performance-settings-text-secondary); font: var(--font-weight-semibold) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); overflow-wrap: anywhere; }
 .more-reference__placeholder { padding: var(--spacing-3); color: var(--color-text-placeholder); font: var(--font-size-md)/var(--performance-settings-help-line-height) var(--font-sans); text-align: center; }
 .more-reference__hidden-icon { position: absolute; inset-block-start: calc(var(--spacing-1) / 2); inset-inline-end: calc(var(--spacing-3) / 2); display: grid; place-items: center; width: var(--performance-icon-button-size); height: var(--performance-icon-button-size); color: var(--performance-content-unavailable-icon); pointer-events: none; }
