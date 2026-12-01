@@ -67,7 +67,8 @@ function onFilterClick() {
       <PerformanceSearchInput v-else :model-value="keyword" class="search-input" :class="{ 'search-input--fill': searchFill }" :width="searchFill ? 'auto' : searchWidth" :placeholder="searchPlaceholder" :aria-label="searchAriaLabel" :variant="searchVariant" @update:model-value="emit('update:keyword', $event)" @search="emit('search')" @clear="emit('clear')" />
     </template>
     <template #filters>
-      <PerformanceFilterButton v-if="showFilter" ref="filterButton" class="filter-button" :label="filterLabel" :variant="filterVariant" :disabled="filterDisabled" :active="filterActive" :count="filterCount" @click="onFilterClick" />
+      <slot v-if="$slots.filters" name="filters" />
+      <PerformanceFilterButton v-else-if="showFilter" ref="filterButton" class="filter-button" :label="filterLabel" :variant="filterVariant" :disabled="filterDisabled" :active="filterActive" :count="filterCount" @click="onFilterClick" />
     </template>
     <template v-if="$slots.actions" #actions><slot name="actions" /></template>
   </UiListToolbar>

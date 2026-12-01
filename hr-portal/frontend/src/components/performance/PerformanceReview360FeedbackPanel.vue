@@ -368,12 +368,11 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
       search-placeholder="搜索成员"
       search-aria-label="搜索成员"
       search-fill
-      :show-filter="!communicationMode"
       @search="page = 1; load()"
       @clear="page = 1; load()"
       @filter="ElMessage.info('筛选功能暂未开放')"
     >
-      <template v-if="communicationMode" #left>
+      <template v-if="communicationMode" #filters>
         <PerformanceWorkspaceFilter v-model="filters" :cycle-id="filterCycleId" :context-key="filterContextKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
       </template>
     </PerformanceListToolbar>
@@ -447,7 +446,7 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
 
 <style scoped>
 .feedback-panel { min-width: 0; padding: 0 var(--spacing-5) var(--spacing-5); box-sizing: border-box; border-radius: var(--radius-lg); background: var(--color-bg-card); color: var(--color-text-primary); box-shadow: var(--shadow-dialog); --performance-table-container-padding: var(--performance-review-surface-inset); }
-.card-sticky-mask { position: sticky; top: calc(-1 * var(--performance-table-container-padding, 0px)); z-index: 19; flex: none; height: 20px; margin: 0 calc(-1 * var(--spacing-5)); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--color-bg-card, #fff); }
+.card-sticky-mask { position: sticky; top: calc(-1 * var(--performance-table-container-padding, 0)); z-index: var(--performance-member-sticky-mask-z-index); flex: none; height: var(--performance-review-surface-inset); margin: 0 calc(-1 * var(--spacing-5)); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--color-bg-card); }
 .feedback-panel--embedded { flex: none; padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: 0px; }
 .feedback-panel--embedded .card-sticky-mask { margin-top: calc(-1 * var(--performance-review-surface-inset)); }
 .feedback-invitation-tip { margin-bottom: var(--spacing-3); white-space: pre-wrap; }
