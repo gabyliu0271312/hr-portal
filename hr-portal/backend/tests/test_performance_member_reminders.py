@@ -1088,6 +1088,59 @@ async def test_batch_worker_intersects_frozen_scope_and_snapshot(environment, mo
 
 
 @pytest.mark.asyncio
+async def test_filtered_batch_and_list_intersect_member_visibility_and_reminder_scope(environment, monkeypatch):
+    import json
+    from app.performance import batch_reminders as batch
+
+    db, context, sender = environment
+    filters = json.dumps({"logic": "and", "conditions": [{"key": "department", "op": "not_in", "values": ["Other"]}]})
+    original = [(db.project, {"E1", "E2", "E3"})]
+    members = [SimpleNamespace(project_id=1, employee_no=employee, column_values=values) for employee, values in (
+        ("E1", {"department": "Eligible"}), ("E2", {"department": "Other"}),
+        ("E3", {}), ("E4", {"department": "Outside reminder scope"}),
+    )]
+    schema = {"columns": [{"key": "department", "label": "所属部门"}]}
+    monkeypatch.setattr(shared, "_filter_schema_items", AsyncMock(return_value=(members, schema)))
+    monkeypatch.setattr(shared, "_managed_completion_projects", AsyncMock(return_value=original))
+    monkeypatch.setattr(shared, "hydrate_task_people_rows", AsyncMock())
+    rows = AsyncMock(return_value=[{"task_id": 1, "selectable": True}])
+    monkeypatch.setattr(shared, "_completion_reminder_rows", rows)
+
+    listing = await shared.project_management_reminder_people(1, "work-summary", "E", "Group", 1, 50, context, db, None, filters)
+    assert listing["total"] == listing["selectable_count"] == 1
+    assert [call.kwargs["permitted_projects"] for call in rows.await_args_list] == [[(db.project, {"E1"})]] * 2
+    assert rows.await_args.args[4:6] == ("E", "Group")
+
+    job = SimpleNamespace(payload={"owner": {}, "projects": [{"project_id": 1, "snapshot_id": 10, "employee_nos": ["E1", "E2", "E3"]}],
+        "request": batch_request(department="Group", selection={"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "filters": filters, "keyword": "E"}).model_dump(mode="json")})
+    db.scalar = AsyncMock(return_value=10)
+    monkeypatch.setattr(batch, "load_owner", AsyncMock(return_value=context))
+    _, eligible = await batch.eligible_rows(job, db)
+    assert [row["task_id"] for row in eligible] == [1]
+    assert rows.await_args.kwargs["permitted_projects"] == [(db.project, {"E1"})]
+    assert rows.await_args.args[4:6] == ("E", "Group")
+    sender.assert_not_awaited()
+
+    shared._filter_schema_items.side_effect = HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    with pytest.raises(HTTPException) as error:
+        await batch.eligible_rows(job, db, [1])
+    assert error.value.status_code == 403
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_accept_invalid_member_filters_never_queues(environment):
+    from app.performance import batch_reminders as batch
+    db, context, sender = environment
+    payload = batch_request(selection={"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "filters": "invalid"})
+    with pytest.raises(HTTPException) as error:
+        await batch.accept_request(payload, context, db)
+    assert (error.value.status_code, error.value.detail) == (422, "INVALID_MEMBER_FILTER")
+    db.commit.assert_not_awaited()
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_batch_recovery_marks_dispatch_unknown_and_keeps_queue(environment, monkeypatch):
     from app.performance import batch_reminders as batch
     db, context, _ = environment

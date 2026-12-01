@@ -4,8 +4,10 @@
     <div class="project-reminder-page__body">
       <p v-if="error" role="alert">{{ error }}</p>
       <PerformanceReminderPanel v-else
-        :key="JSON.stringify([cycleId, nodeKey, route.query.management_role, route.query.project_id])"
+        :key="scopeKey"
         :context="context"
+        :filter-options-provider="filterOptionsProvider"
+        :filter-preset-provider="filterPresetProvider"
         mode="cycle-remind"
         select-all-available
         selection-bar-target="body"
@@ -17,7 +19,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { projectManagementApi, resultViewApi, type ProjectManagementCompletionNode } from '@/api/performance'
+import { performanceFilterPresetApi, projectManagementApi, resultViewApi, type PerformanceFilterPresetScope, type PerformanceMemberFilters, type ProjectManagementCompletionNode } from '@/api/performance'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { useRoute, useRouter } from 'vue-router'
 import PerformanceTaskHeader from '@/components/performance/PerformanceTaskHeader.vue'
 import PerformanceReminderPanel from '@/components/performance/PerformanceReminderPanel.vue'
@@ -29,6 +32,22 @@ const nodeKey = computed(() => String(route.query.node_key || 'manager-review'))
 const cycleId = computed(() => Number(route.query.cycle_id || 0))
 const department = computed(() => String(route.query.department || ''))
 const resultKind = computed(() => route.query.source === 'team-results' ? 'team' as const : undefined)
+const scopeKey = computed(() => JSON.stringify([cycleId.value, nodeKey.value, department.value, resultKind.value, route.query.management_role, route.query.project_id, employeeSwitchEpoch.value]))
+const filterOptionsProvider = computed(() => {
+  if (!cycleId.value || resultKind.value || route.query.project_id) return undefined
+  const id = cycleId.value
+  return (key?: string, keyword?: string) => projectManagementApi.filterOptions(id, undefined, false, key, keyword)
+})
+const filterPresetProvider = computed(() => {
+  if (!filterOptionsProvider.value) return undefined
+  const role = route.query.management_role
+  const scope: PerformanceFilterPresetScope = { cycle_id: cycleId.value, source: 'management', management_role: role === 'hrbp' || role === 'project_admin' ? role : undefined }
+  return {
+    list: () => performanceFilterPresetApi.list(scope),
+    save: (name: string, filters: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, filters),
+    remove: (id: number) => performanceFilterPresetApi.remove(scope, id),
+  }
+})
 const node = ref<ProjectManagementCompletionNode | null>(null)
 const error = ref('')
 let sequence = 0
@@ -78,7 +97,7 @@ function goBack() {
 <style scoped>
 :where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
 
-.project-reminder-page { position:relative; display: flex; width: 100vw; height: 100vh; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: #f5f6f7; color: #1f2329; }
-.project-reminder-page__body { position: relative; z-index: 0; min-width: 0; min-height: 0; flex: 1; overflow: auto; padding: calc(var(--layout-topbar-height) + 20px) 24px 60px; }
-.project-reminder-page__body :deep(.performance-reminder-panel__heading) { margin-bottom: 16px; }
+.project-reminder-page { position:relative; display: flex; width: 100vw; height: 100vh; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: var(--ui-page-background); color: var(--perf-n-900); }
+.project-reminder-page__body { position: relative; z-index: 0; min-width: 0; min-height: 0; flex: 1; overflow: auto; padding: calc(var(--layout-topbar-height) + var(--spacing-5)) var(--spacing-6) var(--performance-tab-area-height); }
+.project-reminder-page__body :deep(.performance-reminder-panel__heading) { margin-bottom: var(--spacing-4); }
 </style>

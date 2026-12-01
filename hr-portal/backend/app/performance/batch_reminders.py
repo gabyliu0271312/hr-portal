@@ -32,6 +32,7 @@ class ReminderSelection(BaseModel):
     selected_task_ids: list[Annotated[int, Field(strict=True, ge=1)]] = Field(max_length=100000)
     deselected_task_ids: list[Annotated[int, Field(strict=True, ge=1)]] = Field(max_length=100000)
     keyword: str | None = Field(default=None, max_length=100)
+    filters: str | None = Field(default=None, max_length=65536)
 
     @model_validator(mode="after")
     def validate_selection(self):
@@ -78,6 +79,14 @@ async def accept_request(payload, context, db):
         "management_project_id": context.management_project_id,
         "operator_user_id": context.operator_user_id, "switch_session_id": context.switch_session_id}
     request = payload.model_dump(mode="json")
+    if payload.selection.filters is None:
+        request["selection"].pop("filters")
+    else:
+        from app.performance.member_filters_service import invalid_filter, parse_member_filters
+        if payload.result_kind == "team":
+            invalid_filter()
+        if not parse_member_filters(payload.selection.filters)["conditions"]:
+            request["selection"].pop("filters")
     identity = {"subject_type": context.subject_type, "subject_id": context.subject_id,
         "operator_user_id": context.operator_user_id, "switch_session_id": context.switch_session_id}
     business_id = int.from_bytes(sha256(json.dumps([identity, str(payload.request_id)], sort_keys=True).encode()).digest()[:8], "big") & ((1 << 63) - 1)
@@ -151,6 +160,8 @@ async def eligible_rows(job, db, task_ids=None):
             scope = set(fixed["employee_nos"]) if scope is None else set(scope) & set(fixed["employee_nos"])
         allowed.append((project, scope))
     selection = request["selection"]
+    if allowed and selection.get("filters"):
+        allowed = await shared._filter_reminder_projects(request["cycle_id"], allowed, context, db, selection["filters"])
     rows = await shared._completion_reminder_rows(request["cycle_id"], request["node_key"], context, db,
         selection.get("keyword"), request.get("department"), request.get("result_kind"),
         display_task_ids=set(), permitted_projects=allowed, candidate_task_ids=set(task_ids) if task_ids is not None else None,

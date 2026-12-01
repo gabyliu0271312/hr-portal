@@ -11,7 +11,9 @@
           v-model:keyword="keyword"
           search-placeholder="搜索成员"
           search-aria-label="搜索成员"
-          filter-disabled
+          :filter-disabled="!filterOptionsProvider || actionLoading || remindConfirmOpen"
+          :filter-active="Boolean(filters?.conditions.length)"
+          :filter-count="filters?.conditions.length"
           :search-fill="mode !== 'preview'"
           @search="reload"
           @clear="reload"
@@ -21,6 +23,7 @@
             <PerformanceExportButton :load-rows="exportPreviewRows" :filename="context.title" :disabled="loading || Boolean(error) || !total || !capabilities.canExport" @success="notice = '导出成功'" @error="notice = '导出失败，请稍后重试'" />
           </template>
         </PerformanceListToolbar>
+        <PerformanceMemberFilter v-if="filterOptionsProvider && filterAnchor" :visible="filterVisible" :anchor="filterAnchor" :cycle-id="context.cycleId" :context-key="`${context.cycleId}:${context.nodeId}`" :model-value="filters || emptyFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterVisible = false" @apply="applyFilters" />
       </div>
       <PerformanceTableSummary :total="total" :hidden-column-count="hiddenColumnCount" @columns="columnDrawerOpen = true" />
       <PerformanceManagementTable
@@ -118,7 +121,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { performanceWorkbenchApi, projectManagementApi, type PerformanceTaskDelegationTarget } from '@/api/performance'
+import { performanceWorkbenchApi, projectManagementApi, type PerformanceMemberFilters, type PerformanceTaskDelegationTarget } from '@/api/performance'
+import PerformanceMemberFilter from './PerformanceMemberFilter.vue'
+import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import PerformanceColumnVisibilityDrawer from './PerformanceColumnVisibilityDrawer.vue'
 import PerformanceTaskDelegationDialog from './PerformanceTaskDelegationDialog.vue'
 import PerformanceConfirmDialog from './PerformanceConfirmDialog.vue'
@@ -137,9 +142,14 @@ import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTab
 import { defaultReminderColumns, reminderCellValue as defaultReminderCellValue, reminderColumnsForVisibility, type ReminderCapabilities, type ReminderColumn, type ReminderContext, type ReminderListResult, type ReminderProvider } from './performanceReminder'
 import { REMINDER_DELEGATION_HIDDEN_NODE_KEYS } from './performanceReminderDelegation'
 
-const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
+const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
 const emit = defineEmits<{ filter: []; loaded: [total: number]; action: [action: 'authorize' | 'transfer'] }>()
+const emptyFilters: PerformanceMemberFilters = { logic: 'and', conditions: [] }
+const filters = ref<PerformanceMemberFilters>()
+const filterAnchor = ref<HTMLElement | null>(null)
+const filterVisible = ref(false)
 const keyword = ref('')
+const searchKeyword = ref('')
 const loadedKeyword = ref('')
 const columnsInitialized = ref(false)
 const rows = ref<ReminderListResult['items']>([])
@@ -260,9 +270,10 @@ function openingColumns(items: ReminderListResult['items'], ratingColumns: Array
 
 async function defaultProvider(query: Parameters<ReminderProvider>[0]): Promise<ReminderListResult> {
   if (props.mode === 'cycle-remind') {
-    const result = query.context.resultKind
-      ? await projectManagementApi.reminderPeople(query.context.cycleId, query.context.nodeId, query.keyword.trim(), query.page, query.pageSize, query.context.departmentPath, query.context.resultKind)
-      : await projectManagementApi.reminderPeople(query.context.cycleId, query.context.nodeId, query.keyword.trim(), query.page, query.pageSize, query.context.departmentPath)
+    const args = [query.context.cycleId, query.context.nodeId, query.keyword, query.page, query.pageSize, query.context.departmentPath] as const
+    const result = query.filters
+      ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters)
+      : query.context.resultKind ? await projectManagementApi.reminderPeople(...args, query.context.resultKind) : await projectManagementApi.reminderPeople(...args)
     return {
       items: result.items,
       total: result.total,
@@ -302,9 +313,9 @@ async function load() {
   loading.value = true
   error.value = ''
   openingForbidden.value = false
-  const requestedKeyword = keyword.value.trim()
+  const requestedKeyword = searchKeyword.value
   try {
-    const result = await (props.provider || defaultProvider)({ context: props.context, keyword: requestedKeyword, page: page.value, pageSize: pageSize.value })
+    const result = await (props.provider || defaultProvider)({ context: props.context, keyword: requestedKeyword, page: page.value, pageSize: pageSize.value, ...queryFilters() })
     if (sequence !== requestSequence) return
     loadedKeyword.value = requestedKeyword
     rows.value = cacheOpeningPeople(result.items)
@@ -340,7 +351,7 @@ async function initialize() {
   clearSelection()
   taskMap.value = new Map()
   openingPeopleMap.value = new Map()
-  const query = { context: { ...props.context }, keyword: keyword.value.trim(), page: page.value, pageSize: pageSize.value }
+  const query = { context: { ...props.context }, keyword: searchKeyword.value, page: page.value, pageSize: pageSize.value, ...queryFilters() }
   try {
     const provider = props.provider || defaultProvider
     const result = await provider(query)
@@ -391,6 +402,7 @@ async function initialize() {
 }
 
 function reload() {
+  searchKeyword.value = keyword.value.trim()
   page.value = 1
   void initialize()
 }
@@ -410,14 +422,27 @@ function applyColumns(keys: string[]) {
   columnDrawerOpen.value = false
 }
 
-function handleFilter() {
-  notice.value = '筛选条件暂未配置'
+function handleFilter(anchor?: HTMLElement) {
+  if (!props.filterOptionsProvider || !anchor || actionLoading.value) return
+  filterAnchor.value = anchor
+  filterVisible.value = true
   emit('filter')
+}
+
+function applyFilters(value: PerformanceMemberFilters) {
+  if (actionLoading.value || remindConfirmOpen.value) return
+  filters.value = value.conditions.length ? value : undefined
+  page.value = 1
+  void initialize()
+}
+
+function queryFilters() {
+  return filters.value ? { filters: filters.value } : {}
 }
 
 async function exportPreviewRows() {
   const provider = props.provider || defaultProvider
-  const query = { context: { ...props.context }, keyword: loadedKeyword.value, page: 1, pageSize: 100 }
+  const query = { context: { ...props.context }, keyword: loadedKeyword.value, page: 1, pageSize: 100, ...queryFilters() }
   const exportColumns = [...visibleColumns.value]
   const exported = [exportColumns.map(column => column.label)]
   let count = 0
@@ -439,13 +464,14 @@ async function handleAction(action: 'remind' | 'authorize' | 'transfer' | 'open-
     return
   }
   if (action !== 'remind') {
+    if (loading.value || actionLoading.value || error.value) return
     if (rangeMode.value && allMatching.value) {
       actionLoading.value = true
       try {
         const keys: string[] = []
         const provider = props.provider || defaultProvider
         for (let nextPage = 1; (nextPage - 1) * 100 < total.value; nextPage++) {
-          const result = await provider({ context: props.context, keyword: loadedKeyword.value, page: nextPage, pageSize: 100 })
+          const result = await provider({ context: props.context, keyword: loadedKeyword.value, page: nextPage, pageSize: 100, ...queryFilters() })
           if (disposed) return
           if (!result.items.length) throw new Error('名单已变化')
           for (const row of result.items) {
@@ -474,7 +500,8 @@ async function confirmRemind() {
   notice.value = ''
   try {
     if (props.mode === 'cycle-remind') {
-      const requestKey = JSON.stringify([props.context, allMatching.value, submittedKeys, excludedKeys.value, loadedKeyword.value, skipRecentlyReminded.value])
+      const serializedFilters = filters.value && JSON.stringify(filters.value)
+      const requestKey = JSON.stringify([props.context, allMatching.value, submittedKeys, excludedKeys.value, loadedKeyword.value, skipRecentlyReminded.value, serializedFilters])
       if (requestKey !== reminderRequestKey) { reminderRequestId = ''; reminderRequestKey = requestKey }
       reminderRequestId ||= crypto.randomUUID()
       await projectManagementApi.submitCycleReminder(props.context.cycleId, props.context.nodeId, {
@@ -482,6 +509,7 @@ async function confirmRemind() {
         selected_task_ids: allMatching.value ? [] : submittedKeys.map(Number),
         deselected_task_ids: allMatching.value ? excludedKeys.value.map(Number) : [],
         keyword: loadedKeyword.value || undefined,
+        ...(serializedFilters ? { filters: serializedFilters } : {}),
       }, props.context.departmentPath, skipRecentlyReminded.value, props.context.resultKind, reminderRequestId)
     } else {
       const result = await projectManagementApi.remindTasks(props.context.projectId, props.context.nodeId, submittedKeys.map(Number))
@@ -548,7 +576,7 @@ onBeforeUnmount(() => { disposed = true; requestSequence++ })
 .performance-reminder-panel :deep(.performance-sort-header) { height:22px; font-weight:400; }
 .reminder-target :deep(.member-avatar) { width:20px; height:20px; flex-basis:20px; }
 .performance-reminder-panel__description.is-statistics { display:flex; align-items:center; flex-wrap:wrap; }
-.is-statistics > span + span::before { content:''; display:inline-block; height:12px; margin:0 12px; border-left:1px solid #dee0e3; vertical-align:middle; }
+.is-statistics > span + span::before { content:''; display:inline-block; height:12px; margin:0 12px; border-left:1px solid var(--perf-n-300); vertical-align:middle; }
 
 .performance-reminder-panel :deep(.selection-bar) { left:0!important; right:0!important; bottom:0; width:100vw; z-index:30; height:60px; padding:0 20px; }
 .performance-reminder-panel :deep(.selection-bar-spacer) { height:60px; }
@@ -557,12 +585,12 @@ onBeforeUnmount(() => { disposed = true; requestSequence++ })
 .cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .completion-text { color: var(--color-primary); }
 .performance-reminder-panel :deep(.performance-button svg) { display:inline-block; width:14px; height:14px; margin-right:4px; flex:none; }
-.reminder-target { display:inline-flex; max-width:100%; padding:2px 8px; border-radius:16px; background:#eff0f1; }
-.table-state { display:grid; min-height:220px; place-content:center; gap:8px; color:#646a73; }
-.table-state--error { color:#d14343; }
+.reminder-target { display:inline-flex; max-width:100%; padding:2px 8px; border-radius:16px; background:var(--perf-n-200); }
+.table-state { display:grid; min-height:220px; place-content:center; gap:8px; color:var(--perf-n-600); }
+.table-state--error { color:var(--performance-completion-error-color); }
 
 .performance-reminder-panel.is-preview .performance-reminder-card__toolbar :deep(.search-input) { flex: 0 1 var(--search-input-width); max-width: var(--search-input-width); }
 .performance-reminder-panel.is-preview .performance-reminder-card__toolbar :deep(.list-toolbar) { flex-wrap: wrap; }
-.performance-reminder-panel{display:flex;min-width:0;min-height:100%;flex-direction:column}.performance-reminder-panel__heading{margin:0 0 16px}.performance-reminder-panel__heading h2{margin:0;color:#1f2329;font-size:18px;font-weight:600;line-height:26px}.performance-reminder-panel__description{margin:0;color:#646a73;font-size:14px;line-height:22px}.performance-reminder-card{position:relative;display:flex;min-width:0;min-height:0;flex:1 0 auto;flex-direction:column;padding:0 24px 24px;box-sizing:border-box;border:1px solid transparent;border-radius:8px;background:#fff;box-shadow:rgba(31,35,41,.03) 0 4px 16px 4px,rgba(31,35,41,.02) 0 4px 8px,rgba(31,35,41,.02) 0 2px 4px -4px;--performance-table-container-padding:var(--performance-review-surface-inset)}.card-sticky-mask{position:sticky;top:calc(-1 * var(--performance-table-container-padding, 0px));z-index:19;flex:none;height:20px;margin:0 -24px;border-radius:8px 8px 0 0;background:var(--color-bg-card, #fff)}.performance-reminder-card__toolbar{margin:0 -24px;padding:0 24px;background:#fff}.performance-reminder-card__toolbar :deep(.list-toolbar){margin:0 -24px;padding:0 24px;background:#fff}
-.performance-reminder-card__toolbar + .performance-table-summary{margin-top:16px;margin-bottom:6.666667px}.performance-reminder-card__toolbar :deep(.search-input){flex:1;min-width:0}.export-button{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:80px;height:32px;margin-left:12px;padding:4px 11px;border:1px solid #d0d3d6;border-radius:6px;background:#fff;color:#1f2329;cursor:pointer;font:400 14px/22px inherit}.export-button:hover,.export-button:focus-visible{outline:0;background:#f2f3f5}.export-button:disabled{color:#bbbfc4;cursor:not-allowed}.export-button svg{display:block;width:14px;height:14px}.performance-reminder-spacer{height:30px;flex:0 0 30px}.performance-reminder-notice{margin-top:12px;color:var(--color-primary);font-size:14px;line-height:22px}
+.performance-reminder-panel{display:flex;min-width:0;min-height:100%;flex-direction:column}.performance-reminder-panel__heading{margin:0 0 var(--spacing-4)}.performance-reminder-panel__heading h2{margin:0;color:var(--perf-n-900);font-size:var(--page-title-size);font-weight:600;line-height:var(--page-title-line-height)}.performance-reminder-panel__description{margin:0;color:var(--perf-n-600);font-size:var(--font-size-md);line-height:var(--page-title-desc-line-height)}.performance-reminder-card{position:relative;display:flex;min-width:0;min-height:0;flex:1 0 auto;flex-direction:column;padding:0 var(--spacing-6) var(--spacing-6);box-sizing:border-box;border:1px solid transparent;border-radius:var(--radius-lg);background:var(--color-bg-card);box-shadow:var(--performance-member-scope-shadow);--performance-table-container-padding:var(--performance-review-surface-inset)}.card-sticky-mask{position:sticky;top:calc(-1 * var(--performance-table-container-padding, 0px));z-index:19;flex:none;height:var(--spacing-5);margin:0 calc(-1 * var(--spacing-6));border-radius:var(--radius-lg) var(--radius-lg) 0 0;background:var(--color-bg-card)}.performance-reminder-card__toolbar{margin:0 calc(-1 * var(--spacing-6));padding:0 var(--spacing-6);background:var(--color-bg-card)}.performance-reminder-card__toolbar :deep(.list-toolbar){margin:0 calc(-1 * var(--spacing-6));padding:0 var(--spacing-6);background:var(--color-bg-card)}
+.performance-reminder-card__toolbar + .performance-table-summary{margin-top:16px;margin-bottom:6.666667px}.performance-reminder-card__toolbar :deep(.search-input){flex:1;min-width:0}.performance-reminder-notice{margin-top:var(--spacing-3);color:var(--color-primary);font-size:var(--font-size-md);line-height:var(--page-title-desc-line-height)}
 </style>

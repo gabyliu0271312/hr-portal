@@ -1,4 +1,4 @@
-import type { PerformanceWorkbenchTaskPerson, ProjectMemberTaskOption } from '@/api/performance'
+import type { PerformanceMemberFilters, PerformanceWorkbenchTaskPerson, ProjectMemberTaskOption } from '@/api/performance'
 import { normalizePerformanceTaskStatus, performanceTaskStatusLabel } from './performanceTaskStatus'
 
 export function supportsReminderSourceTask(taskKind?: string | null) {
@@ -51,6 +51,7 @@ export type ReminderListResult = {
 export type ReminderListQuery = {
   context: ReminderContext
   keyword: string
+  filters?: PerformanceMemberFilters
   page: number
   pageSize: number
 }

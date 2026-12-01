@@ -44,6 +44,20 @@ describe('management child page context', () => {
     expect(wrapper.getComponent({ name: 'PerformanceReminderPanel' }).props('description')).toContain('0/601')
     wrapper.unmount()
   })
+  it('enables the member filter only in the cycle management reminder entry', async () => {
+    const { wrapper, router } = await setup(ProjectManagementReminder)
+    const getPanel = () => wrapper.getComponent({ name: 'PerformanceReminderPanel' })
+    expect(getPanel().props('filterOptionsProvider')).toBeUndefined()
+    await router.replace({ query: { cycle_id: '9', management_role: 'hrbp', node_key: 'self-review' } })
+    await flushPromises()
+    expect(getPanel().props('filterOptionsProvider')).toBeTypeOf('function')
+    expect(getPanel().props('filterPresetProvider')).toBeDefined()
+    await router.replace({ query: { cycle_id: '9', source: 'team-results', node_key: 'self-review', reminder_title: '自评', reminder_description: '未完成' } })
+    await flushPromises()
+    expect(getPanel().props('filterOptionsProvider')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it.each([
     [ProjectAuthorizationRecords, 'UiPageHeader'],
     [ProjectCalibrationAuthorization, 'UiPageHeader'],

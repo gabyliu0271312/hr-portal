@@ -449,6 +449,48 @@ describe('PerformanceTaskOverlay', () => {
 
 
 describe('cycle reminder selection', () => {
+  it('reuses the member filter and keeps the applied query for paging, export and batch confirmation', async () => {
+    const { projectManagementApi } = await import('@/api/performance')
+    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockResolvedValue({ items: result().items as ProjectManagementReminderPerson[], total: 1, selectable_count: 1, page: 1, page_size: 50 })
+    const sending = vi.spyOn(projectManagementApi, 'submitCycleReminder').mockResolvedValue({ code: 0, success: true, msg: '操作成功', data: { job_id: 1 } })
+    const filterOptionsProvider = vi.fn().mockResolvedValue({ fields: [{ key: 'department', label: '所属部门', kind: 'organization', operators: [{ value: 'in', label: '包含' }], options: [{ value: '产品中心', label: '产品中心' }] }] })
+    const wrapper = mount(PerformanceReminderPanel, { attachTo: document.body, props: { context: { ...context, departmentPath: '公司/事业部' }, mode: 'cycle-remind', filterOptionsProvider } })
+    await flushPromises()
+    const search = wrapper.get('input[aria-label="搜索成员"]')
+    await search.setValue('张三')
+    await search.trigger('keyup.enter')
+    await flushPromises()
+    await wrapper.get('button.filter-button').trigger('click')
+    await flushPromises()
+    const filter = wrapper.getComponent({ name: 'PerformanceMemberFilter' })
+    expect(document.body.querySelector('[aria-label="成员筛选"]')).not.toBeNull()
+    expect(filterOptionsProvider).toHaveBeenCalled()
+    const conditions = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['产品中心'] }] }
+    const callsBefore = people.mock.calls.length
+    filter.vm.$emit('close')
+    await flushPromises()
+    expect(people).toHaveBeenCalledTimes(callsBefore)
+    await wrapper.get('button.filter-button').trigger('click')
+    await flushPromises()
+    const form = document.body.querySelector<HTMLFormElement>('.member-filter')!
+    filter.getComponent({ name: 'PerformanceMemberFilterValue' }).vm.$emit('update:modelValue', ['产品中心'])
+    await flushPromises()
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(wrapper.get('button.filter-button').attributes('aria-pressed')).toBe('true')
+    expect(people).toHaveBeenLastCalledWith(1, 'evaluation-1', '张三', 1, 50, '公司/事业部', undefined, conditions)
+    await search.setValue('未提交关键词')
+    wrapper.getComponent({ name: 'PerformanceManagementTable' }).vm.$emit('page-change', 2)
+    await flushPromises()
+    expect(people).toHaveBeenLastCalledWith(1, 'evaluation-1', '张三', 2, 50, '公司/事业部', undefined, conditions)
+    await wrapper.getComponent(PerformanceExportButton).props('loadRows')()
+    expect(people).toHaveBeenLastCalledWith(1, 'evaluation-1', '张三', 1, 100, '公司/事业部', undefined, conditions)
+    await wrapper.get('.selection-bar .performance-button--primary').trigger('click')
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger')!.click()
+    await flushPromises()
+    expect(sending).toHaveBeenCalledWith(1, 'evaluation-1', { is_select_all: true, selected_task_ids: [], deselected_task_ids: [], keyword: '张三', filters: JSON.stringify(conditions) }, '公司/事业部', true, undefined, expect.any(String))
+  })
   it('selects all eligible rows across pages without a 500-row truncation', async () => {
     const all = Array.from({ length: 601 }, (_, index) => ({ ...result().items[0], task_id: index + 1, selectable: index !== 0 }))
     const provider = vi.fn().mockImplementation(async query => ({ ...result(), items: all.slice((query.page - 1) * query.pageSize, query.page * query.pageSize), total: all.length, selectableCount: all.filter(item => item.selectable !== false).length }))

@@ -7193,6 +7193,16 @@ async def revoke_project_authorization_batch(
     return {"id": str(batch_id), "status": "REVOKED"}
 
 
+async def _filter_reminder_projects(cycle_id, projects, context, db, filters):
+    items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=context.management_project_id)
+    matched, _ = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle_id)
+    by_project = {}
+    for item in matched:
+        by_project.setdefault(item.project_id, set()).add(item.employee_no)
+    return [(project, by_project[project.id] if scope is None else scope & by_project[project.id])
+            for project, scope in projects if project.id in by_project]
+
+
 @router.get("/project-management/reminder-people")
 async def project_management_reminder_people(
     cycle_id: int = Query(..., ge=1),
@@ -7204,11 +7214,20 @@ async def project_management_reminder_people(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     result_kind: Literal["team"] | None = Query(default=None),
+    filters: str | None = None,
 ):
-    rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=set())
+    scope = {}
+    if filters is not None:
+        from app.performance.member_filters_service import invalid_filter, parse_member_filters
+        if result_kind == "team":
+            invalid_filter()
+        if parse_member_filters(filters)["conditions"]:
+            projects = await _managed_completion_projects(cycle_id, context, db)
+            scope["permitted_projects"] = await _filter_reminder_projects(cycle_id, projects, context, db, filters)
+    rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=set(), **scope)
     start = (page - 1) * page_size
     selected = {row["task_id"] for row in rows[start:start + page_size]}
-    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected) if selected else []
+    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, **scope) if selected else []
     items = [row for row in display_rows if row["task_id"] in selected]
     await hydrate_task_people_rows(db, items, context=context)
     return {"items": items, "total": len(rows), "selectable_count": sum(row["selectable"] for row in rows), "page": page, "page_size": page_size}

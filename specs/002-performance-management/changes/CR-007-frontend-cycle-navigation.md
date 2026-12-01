@@ -438,6 +438,13 @@
 - 浏览器：本地Vite真实Vue路由、Chrome headless、1440×900，所有 `/api/v1/*` 响应隔离为合成数据。阅读抽屉、编辑校准参考、成员360浮层均进入共享确认与预览；预览／取消写请求0，具体任务POST携带 node_id/task_id，校准来源 source_task_id=11，360仅task_ids=[81,82]且target_kind=reviewer_360，成功／部分成功反馈正确。关闭后alertdialog=0、body overflow为空、pageerror=0、未匹配API=0。不是实际外发或真实鉴权API验收。
 - 独立UI证据（已查看）：`ui-blueprints/CR-007-F14-implemented-member-reminder-20261113.png`、`CR-007-F14-implemented-edit-reminder-20261113.png`、`CR-007-F14-implemented-360-reminder-20261113.png`。既有组件/token复用、无新增视觉体系；未宣称像素完全一致。未执行生产、真实数据库／飞书投递、并发幂等实测。停止仅撤销本卡增量，不整包回滚或删除任务／审计。
 
+## 2026-12-01 CR-007-F14 周期催办复用成员筛选
+
+- 入口：绩效前端 → 项目管理 → 周期概览 → 总览 → 去催办。既有全屏页保留搜索、导出和催办操作，搜索栏旁启用 `PerformanceMemberFilter`，复用成员列表的字段、默认条件及命名方案。筛选独立于成员列表和总览；确定或清空回第一页，按原搜索规则重新勾选匹配范围内的可催办项；取消不改名单。单项目入口、团队总览、单人催办、结果开通和人员预览不变。小范围接入，无新整页蓝图，适用 Spec 012 N00/N11，仓库菜单、建模、UCP 和破坏性操作不涉及。
+- 数据合同：名单 GET 的可选 `filters` 与成员列表相同；分页、导出及批量授权/转交取目标共用查询条件。批量催办请求复用既有 `selection`，新增可选 `filters` JSON 字符串，纳入幂等请求内容；无筛选保留旧指纹。候选、命名方案及条件匹配沿成员列表的数据权限和字段可见性；名单与异步执行取匹配成员、原催办范围和当前有效任务的交集，执行时保留受理时固定的项目与快照限制。非法筛选不会按无筛选发送。无迁移、权限配置、通知渠道或生产数据变更。
+- 验证：前端 `PerformanceReminderPanel.spec.ts`、`PerformanceMemberFilter.spec.ts`、`ProjectManagementNavigation.spec.ts` 共 80 项通过，覆盖共享浮层、取消、分页/导出/提交同参及适用入口；后端 `test_performance_member_reminders.py`、`test_performance_member_filters.py`、`test_performance_projects.py` 共 1487 项通过、5 项跳过、1 条依赖弃用警告，覆盖权限交集、遮蔽字段反向筛选、失权和非法请求拒绝。`npm run build` 通过，两处 Vue UI 规则扫描 0 违规。
+- 实际 Vue 路由 + 隔离模拟 API：已存条件可应用，名单从 2 条变 1 条，筛选按钮显示条件数，重开清空恢复 2 条；无页面异常，未调用通知写接口。已查看[实现截图](../ui-blueprints/CR-007-F14-reminder-member-filter.png)。真实登录、生产数据及真实投递未验收，F14 整体状态不变。停止仅撤销本轮增量，未提交或部署。
+
 ## 2026-11-18 CR-007-F15 公用姓名状态与授权历史
 
 - 发布授权：本地验收后，用户明确要求在 main 提交并推送；仅本卡增量，不包含临时文件，不执行部署。下文“无commit/push”记录的是开发验收时点。
