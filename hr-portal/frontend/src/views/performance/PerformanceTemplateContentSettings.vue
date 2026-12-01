@@ -20,7 +20,7 @@
       </div>
     </aside>
 
-    <aside class="text-normal" :class="{ 'text-normal--more-reference': isCalibration && isMoreReference(selectedReferenceRelation) }" :aria-label="selectedMoreReferenceUnit ? '更多参考设置' : '内容设置'">
+    <aside class="text-normal" :class="{ 'text-normal--more-reference': isMoreReference(selectedReferenceRelation) }" :aria-label="selectedMoreReferenceUnit ? '更多参考设置' : '内容设置'">
       <div class="text-normal__title">{{ selectedMoreReferenceUnit ? '更多参考设置' : '内容设置' }}</div>
       <div class="text-normal__divider" aria-hidden="true"></div>
       <PerformanceMoreReferenceUnitSettings
@@ -120,7 +120,7 @@
               v-if="referenceGroupById(group.id)?.relation?.reference_kind === 'more' && referenceGroupById(group.id)?.relation?.reference_value === 'okr'"
               placeholder
             />
-            <!-- 更多参考 / 团队统计：内置骨架（与模板预览一致），不产生内容条目 -->
+            <!-- 团队统计等其他内置引用仍使用原占位。 -->
             <PerformanceReferenceSkeleton
               v-else-if="referenceGroupById(group.id)?.relation?.reference_kind === 'more'"
               :kind="referenceGroupById(group.id)?.relation?.reference_value || 'more_reference'"
@@ -531,7 +531,7 @@ const finalPageName = computed({
 const selectedRegionId = ref<string | null>(null)
 const selectedMoreReferenceKey = ref<PerformanceMoreReferenceUnit | null>(null)
 const moreReferenceUnits = computed(() => resolveMoreReferenceUnits(selectedReferenceRelation.value?.reference_settings?.more_reference_units))
-const selectedMoreReferenceUnit = computed(() => isCalibration.value && isMoreReference(selectedReferenceRelation.value)
+const selectedMoreReferenceUnit = computed(() => isMoreReference(selectedReferenceRelation.value)
   ? moreReferenceUnits.value.find(unit => unit.key === selectedMoreReferenceKey.value) : undefined)
 const resultViewTitleHovered = ref(false)
 function clearContentSelection() {
@@ -699,7 +699,7 @@ const referenceGroups = computed(() => referenceRelations.value.map(relation => 
   return { id: referenceRelationId(relation), name, pageName: typeof configuredPageName === 'string' ? configuredPageName : name, contents, relation }
 }))
 const contentRegions = computed(() => {
-  const regions = referenceGroups.value.map(group => ({ id: `reference:${group.id}`, kind: 'reference', name: group.pageName || group.name, separateHeading: isCalibration.value && isMoreReference(group.relation) }))
+  const regions = referenceGroups.value.map(group => ({ id: `reference:${group.id}`, kind: 'reference', name: group.pageName || group.name, separateHeading: isMoreReference(group.relation) }))
   if (!isResultView.value) return regions
   const all = [{ id: 'result', kind: 'result', name: stagePageName.value }, ...regions]
   const order = selectedWorkflowNode.value?.content_region_order || []
@@ -1220,14 +1220,14 @@ async function save() {
     throw new Error(pageNameError.value)
   }
   for (const node of workflowNodes.value) {
-    if (node.node_type !== 'calibration' || !node.node_id) continue
+    if (!node.node_id || (node.node_type !== 'result_view' && !getStageContentRule(node.node_type).visibleSlots.includes('reference'))) continue
     for (const content of node.content || []) {
       if (content.content_slot !== 'reference' || !isMoreReference(content)) continue
       const invalid = resolveMoreReferenceUnits(content.reference_settings?.more_reference_units).find(unit => !unit.name.trim() || unit.name.trim().length > 100)
       if (!invalid) continue
       selectStage(node.node_id)
       await nextTick()
-      handleTabChange('reference')
+      if (!isResultView.value) handleTabChange('reference')
       await nextTick()
       selectMoreReferenceUnit(`reference:${referenceRelationId(content)}`, invalid.key)
       await nextTick()

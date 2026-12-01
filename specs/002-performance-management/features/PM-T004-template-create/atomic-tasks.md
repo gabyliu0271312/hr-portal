@@ -6,6 +6,7 @@
   - 验收：本地 Chromium 与隔离 HTTP 样例走通添加、独立改名/关项、最后一项拒绝、非法名称零 PATCH、修正后一次 PATCH 并进入预览、预览切页签零额外请求、上一步重新 GET 恢复配置。浏览器无页面异常或失败请求；DOM 数值及两张实现图见 [交互记录](ui-interaction.md#pm-t004-t05-f42-校准更多参考设置与模板预览)。
   - 回归：前端四文件 163 通过、类型及生产构建通过、六个改动 Vue 文件 UI 检查 0 违规；后端定向 20 通过。后端全文件 304 通过、8 失败、1 跳过，同 8 项失败在 HEAD 基线复现。真实 PostgreSQL 持久化、部署及生产验收未运行；未操作生产。
   - 竖线补齐：编辑与预览复用共享标题组件；本地 Chromium 计算样式确认 2×16px、蓝色、距文字 8px、关闭项随内容置灰。编辑/预览回归 143 通过，UI 检查 0 违规；不改配置或接口。
+  - 跨环节修复：把原校准专用的组与子项接线改为识别既有 `more / more_reference` 引用，普通参考页签和结果查看共用预览渲染。沿用原 workflow API；配置仍按环节保存，不跨环节同步。前端四文件 166 通过，覆盖评估、结果沟通及结果查看的添加、非法名称零 PATCH、保存和模拟 GET 回读，以及预览开关、结果区域排序和非递归引用。Chromium 使用既有隔离向导样例确认校准、结果复议两处预览都显示共享子项，零页面异常（REA `ev_b9aebfcc08e70ad4c02418dbae3e81f4bed6fa9bc5a3e114dcdb173ad369affc`）。本轮前端类型检查与生产构建通过，三个改动 Vue 文件 UI 检查 0 违规，`git diff --check` 通过。无后端改动，未做真实库或生产验收。
 
 - [x] CR-005-T05-C01 状态列中文展示修复（2026-11-21）
   - Scope：用户要求状态显示中文；仅ProjectMemberListPanel及既有ProjectManagement.spec、原任务/UI记录、独立实现图。复用PerformanceTaskStatus和performanceTaskStatusLabel，不改API编码、排序、权限、数据或迁移。

@@ -16,7 +16,6 @@ import { performanceTemplateApi, type PerformanceTemplateContent, type Performan
 import PerformanceWorkflowStageIcon from '@/views/performance/PerformanceWorkflowStageIcon.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import PerformanceReferenceSkeleton from './PerformanceReferenceSkeleton.vue'
-import PerformanceMoreReference from './PerformanceMoreReference.vue'
 import PerformanceOkrPanel from './PerformanceOkrPanel.vue'
 import PerformanceReviewer360Preview from './PerformanceReviewer360Preview.vue'
 import PerformanceReviewer360InviteBody from './PerformanceReviewer360InviteBody.vue'
@@ -112,7 +111,7 @@ const referenceGroups = computed<ReferenceGroup[]>(() => {
     }
     return {
       id, kind: 'more' as const, value: relation.reference_value || '',
-      label: ((isResultView.value || (isCalibration.value && isMoreReference(relation))) && relation.reference_settings?.page_name) || relation.name || '更多参考', description: relation.description || '', contents: [], relation,
+      label: ((isResultView.value || isMoreReference(relation)) && relation.reference_settings?.page_name) || relation.name || '更多参考', description: relation.description || '', contents: [], relation,
     }
   })
   /* 填写工作总结环节固有展示 OKR（REA 实测该环节中栏只有 OKR 一个页签）：
@@ -343,16 +342,12 @@ function contentDescription(content: PerformanceTemplateContent) {
                       v-else-if="activeReferenceGroup.kind === 'more' && activeReferenceGroup.value === 'okr'"
                       placeholder
                     />
-                    <PerformanceMoreReference
-                      v-else-if="isCalibration && isMoreReference(activeReferenceGroup.relation)"
-                      :units="activeReferenceGroup.relation?.reference_settings?.more_reference_units"
-                    />
-                    <!-- 更多参考 / 团队统计：其他环节沿用既有骨架 -->
                     <PerformanceReferenceSkeleton
                       v-else-if="activeReferenceGroup.kind === 'more'"
                       :kind="activeReferenceGroup.value"
                       :label="activeReferenceGroup.label"
                       :description="activeReferenceGroup.description"
+                      :units="activeReferenceGroup.relation?.reference_settings?.more_reference_units"
                     />
                     <div
                       v-for="content in activeReferenceContents"
@@ -421,6 +416,7 @@ function contentDescription(content: PerformanceTemplateContent) {
                         :kind="region.group.value"
                         :label="region.label"
                         :description="region.group.description"
+                        :units="region.group.relation?.reference_settings?.more_reference_units"
                       />
                       <div v-else-if="region.blocks.length" class="ptp-blocks">
                         <div v-for="block in region.blocks" :key="contentKeyOf(block.content)" class="ptp-block">

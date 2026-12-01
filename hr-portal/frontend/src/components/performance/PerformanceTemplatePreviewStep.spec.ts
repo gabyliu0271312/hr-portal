@@ -638,46 +638,66 @@ describe('PerformanceTemplatePreviewStep', () => {
     expect(panel.findAll('.okr-kr__badge').map(badge => badge.text())).toEqual(['正常', '正常'])
   })
 
-  it('renders more_reference units and team stats placeholder', async () => {
-    const moreRelation = {
+  it('uses the shared default more-reference units and keeps the team stats placeholder', async () => {
+    const reference = {
       content_id: 'reference-more', type: 'reference', content_slot: 'reference', name: '更多参考',
       description: '支持展示绩效信息、异动信息、补充信息等其他信息',
       reference_kind: 'more', reference_value: 'more_reference', items: [],
-    } as any
-    const wrapper = mountStep([node({ node_id: 'n2', node_type: 'evaluation', name: '直接上级评估', content: [moreRelation] })])
+    } as const
+    const teamStats = { ...reference, content_id: 'reference-team_stats', name: '团队统计', reference_value: 'team_stats', items: [] }
+    const wrapper = mountStep([node({ node_id: 'n2', node_type: 'evaluation', name: '直接上级评估', content: [{ ...reference, items: [] }, teamStats] })])
     await flushPromises()
-    const panel = wrapper.findAll('.ptp-panel')[0]
-    expect(panel.findAll('.ref-block__unit-title').map(unit => unit.text())).toEqual(['绩效信息', '异动信息', '补充信息'])
+    const panel = wrapper.get('[aria-label="配置参考内容"]')
+    expect(panel.findAll('.more-reference__name').map(unit => unit.text())).toEqual(['绩效信息', '异动信息', '补充信息'])
+    await wrapper.findAll('.ptp-ref-tab')[1].trigger('click')
+    expect(panel.find('.more-reference').exists()).toBe(false)
+    expect(panel.get('.ref-block__placeholder').text()).toBe('展示内容以实际数据为准')
     wrapper.unmount()
   })
 
-  it('uses the saved calibration reference names and omits disabled units from preview', async () => {
-    const moreRelation = {
+  it('applies each stage’s saved more-reference settings to tabbed and result previews', async () => {
+    const reference = {
       content_id: 'reference-more', type: 'reference', content_slot: 'reference', name: '更多参考',
-      description: '', reference_kind: 'more', reference_value: 'more_reference', items: [],
-      reference_settings: {
-        page_name: '校准参考', more_reference_units: {
-          performance: { name: '往期终评', viewable: true }, transaction: { viewable: false }, import: { viewable: false },
-        },
-      },
+      description: '', reference_kind: 'more', reference_value: 'more_reference',
     } as const
-    const calibration = node({ node_id: 'n2', node_type: 'calibration', name: '绩效校准', content: [{ ...moreRelation, items: [] }] })
-    const wrapper = mountStep([node({ node_id: 'n1', name: '工作总结', node_type: 'work_summary' }), calibration])
+    const wrapper = mountStep([
+      node({ node_id: 'n1', node_type: 'calibration', name: '绩效校准', content: [{ ...reference, items: [], reference_settings: {
+        page_name: '校准参考', more_reference_units: { performance: { name: '往期终评' }, transaction: { viewable: false }, import: { viewable: false } },
+      } }] }),
+      node({ node_id: 'n2', node_type: 'evaluation', name: '上级评估', content: [
+        { ...reference, items: [], reference_settings: {
+          page_name: '评估参考', more_reference_units: { performance: { viewable: false }, transaction: { name: '任职变动' }, import: { viewable: false } },
+        } },
+        { ...reference, content_id: 'reference-n1', name: '绩效校准', reference_kind: 'node', reference_value: 'n1', items: [] },
+      ] }),
+      node({ node_id: 'n3', node_type: 'result_view', name: '查看绩效结果', content_region_order: ['reference:reference-more', 'result'], content: [{ ...reference, items: [], reference_settings: {
+        page_name: '结果参考', more_reference_units: { performance: { viewable: false }, transaction: { viewable: false }, import: { name: '结果补充' } },
+      } }] }),
+    ])
     await flushPromises()
-    await wrapper.findAll('.ptp-stage-card')[1].trigger('click')
-    await wrapper.get('.ptp-ref-tab').trigger('click')
-    expect(wrapper.get('.ptp-ref-tab').text()).toBe('校准参考')
-    expect(wrapper.get('[aria-label="配置参考内容"]').findAll('.more-reference__name').map(item => item.text())).toEqual(['往期终评'])
-    expect(wrapper.findAll('.more-reference__columns span').map(item => item.text())).toEqual(['生效时间', '绩效', '操作'])
-    expect(wrapper.findAll('.more-reference__placeholder')).toHaveLength(1)
+    for (const [index, pageName, unitName, columns] of [
+      [0, '校准参考', '往期终评', ['生效时间', '绩效', '操作']],
+      [1, '评估参考', '任职变动', ['异动时间', '异动项', '异动前', '异动后']],
+    ] as const) {
+      await wrapper.findAll('.ptp-stage-card')[index].trigger('click')
+      const moreTab = wrapper.findAll('.ptp-ref-tab')[0]
+      await moreTab.trigger('click')
+      expect(moreTab.text()).toBe(pageName)
+      expect(wrapper.get('[aria-label="配置参考内容"]').findAll('.more-reference__name').map(item => item.text())).toEqual([unitName])
+      expect(wrapper.findAll('.more-reference__columns span').map(item => item.text())).toEqual(columns)
+      expect(wrapper.findAll('.more-reference__placeholder')).toHaveLength(1)
+    }
+    await wrapper.findAll('.ptp-ref-tab')[1].trigger('click')
+    expect(wrapper.find('.more-reference').exists()).toBe(false)
+    await wrapper.findAll('.ptp-stage-card')[2].trigger('click')
+    expect(wrapper.findAll('[data-region-id]').map(region => region.attributes('data-region-id'))).toEqual(['reference:reference-more', 'result'])
+    const region = wrapper.get('[data-region-id="reference:reference-more"]')
+    expect(region.get('.ptp-page-title').text()).toBe('结果参考')
+    expect(region.findAll('.more-reference__name').map(item => item.text())).toEqual(['结果补充'])
+    expect(region.findAll('.more-reference__columns span').map(item => item.text())).toEqual(['事项', '时间', '具体描述'])
     expect(wrapper.find('.more-reference [role="button"]').exists()).toBe(false)
     expect(performanceTemplateApi.getWorkflow).toHaveBeenCalledTimes(1)
     wrapper.unmount()
-
-    const legacy = mountStep([{ ...calibration, content: [{ ...moreRelation, items: [], reference_settings: undefined }] }])
-    await flushPromises()
-    expect(legacy.findAll('.more-reference__name').map(item => item.text())).toEqual(['绩效信息', '异动信息', '补充信息'])
-    legacy.unmount()
   })
 
   it('keeps the three-column skeleton stable across stages and reference tabs', async () => {

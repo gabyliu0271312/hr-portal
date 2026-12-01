@@ -836,6 +836,8 @@
   --performance-preview-border: var(--perf-n-300);
   --performance-template-preview-divider: #d3d6d9;
   --performance-template-preview-active-text: #1d252f;
+  --performance-reference-okr-tag-background: #4e83fd;
+  --performance-reference-okr-empty-background: #e7e9e9;
   --performance-more-reference-input-height: 31.3333px;
   --performance-template-header-border: #e5e6eb;
   --performance-template-error-border: #ffccc7;

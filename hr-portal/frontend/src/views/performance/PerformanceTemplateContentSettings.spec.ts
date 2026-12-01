@@ -2088,6 +2088,60 @@ describe('PerformanceTemplateContentSettings', () => {
     reopened.unmount()
   })
 
+  it.each([3, 5, 7])('locates invalid more-reference names and preserves stage settings on save and reopen (%i)', async (targetIndex) => {
+    const resultView = targetIndex === 7
+    const calibrationReference = {
+      content_id: 'reference-more_reference', type: 'reference', content_slot: 'reference', name: '更多参考', reference_kind: 'more', reference_value: 'more_reference', items: [],
+      reference_settings: { page_name: '校准参考', more_reference_units: { performance: { name: '校准历史' }, import: { viewable: false } } },
+    }
+    vi.mocked(performanceTemplateApi.getWorkflow).mockResolvedValue({ template_id: 1, usage_summary: { cycle_count: 0, project_count: 0 }, nodes: [
+      { ...mockNodes[4], content: [calibrationReference] },
+      { ...mockNodes[targetIndex], content: [] },
+    ] })
+    const update = vi.spyOn(performanceTemplateApi, 'updateWorkflow').mockImplementation(async (_id, payload) => structuredClone(payload) as any)
+    let wrapper = mount(PerformanceTemplateContentSettings, { props: { templateId: 1 } })
+    const openTarget = async () => {
+      await wrapper.findAll('.stage-card')[1].trigger('click')
+      if (!resultView) await wrapper.findAll('.content-tab')[1].trigger('click')
+    }
+    const unit = () => wrapper.get('[data-more-reference-unit="transaction"]')
+    const nameInput = () => wrapper.get<HTMLInputElement>('#more-reference-unit-name')
+    await flushPromises()
+    await openTarget()
+    await wrapper.get('.reference-entry-bar button').trigger('click')
+    ;(document.body.querySelector('.reference-option-card__input[value="more_reference"]') as HTMLInputElement).click()
+    ;(document.body.querySelector('.reference-drawer__confirm') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAll('.more-reference__name').map(item => item.text())).toEqual(['绩效信息', '异动信息', '补充信息'])
+    await wrapper.get('.more-reference__group-trigger').trigger('click')
+    await wrapper.get('#content-page-name').setValue('本环节参考')
+    await unit().trigger('click')
+    await wrapper.get('.more-reference-settings input[type="checkbox"]').setValue(false)
+    await nameInput().setValue(' ')
+    await wrapper.findAll('.stage-card')[0].trigger('click')
+    await expect(wrapper.vm.save()).rejects.toThrow('名称长度必须为 1-100')
+    expect(update).not.toHaveBeenCalled()
+    expect(wrapper.get('.stage-card.selected').text()).toContain(mockNodes[targetIndex].name)
+    expect(wrapper.find('.more-reference-settings [role="alert"]').exists()).toBe(true)
+    expect(nameInput().element.value).toBe(' ')
+    await nameInput().setValue('本环节异动')
+    await wrapper.vm.save()
+    const saved = update.mock.calls[0][1]
+    expect(saved.nodes[0].content).toEqual([calibrationReference])
+    expect(saved.nodes[1].content).toEqual([expect.objectContaining({ reference_kind: 'more', reference_value: 'more_reference', items: [], reference_settings: {
+      content_settings: {}, page_name: '本环节参考', more_reference_units: { transaction: { name: '本环节异动', viewable: false } },
+    } })])
+    wrapper.unmount()
+    vi.mocked(performanceTemplateApi.getWorkflow).mockResolvedValue(saved as any)
+    wrapper = mount(PerformanceTemplateContentSettings, { props: { templateId: 1 } })
+    await flushPromises()
+    await openTarget()
+    expect(wrapper.get('.more-reference__group-trigger').text()).toBe('本环节参考')
+    expect(unit().get('.more-reference__body--hidden').text()).toContain('本环节异动')
+    expect(wrapper.findAll('.more-reference__body--hidden')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('loads live reference content and persists isolated display overrides without source copies', async () => {
     const prompt = { title: '来源提示', content: '完整提示正文', color: '#3370ff', scope: 'all' }
     const sourceContent = { content_id: 'shared', type: 'custom', name: '真实来源内容', description: '局部描述', items: [
