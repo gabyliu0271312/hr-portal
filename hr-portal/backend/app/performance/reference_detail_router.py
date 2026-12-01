@@ -9,7 +9,7 @@ from app.performance.auth_context import PerformanceAccessContext, get_performan
 from app.performance.models import PerformanceProject, PerformanceResultOpening
 
 router = APIRouter(prefix="/performance", tags=["performance-projects"])
-MORE_REFERENCE_TAB = "reference-more_reference"
+MORE_REFERENCE_TAB = review.MORE_REFERENCE_TAB
 RecordId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 
 

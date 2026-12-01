@@ -1279,6 +1279,8 @@ class _TemplateMetadataDb:
 
     async def scalar(self, statement):
         self.statements.append(statement)
+        if "STARTING" in statement.compile().params.values():
+            return None
         return self.cycle_usage if "performance_cycles" in str(statement) else self.project_usage
 
     async def get(self, model, template_id):
@@ -2460,6 +2462,27 @@ async def test_used_template_reference_prompt_membership_order_syncs_finished_an
 
 
 @pytest.mark.asyncio
+async def test_used_template_more_reference_reopens_from_synced_display_snapshot(workflow_save_setup):
+    from app.performance import projects_router as routes
+
+    service, db = workflow_save_setup
+    nodes, library = _used_display_workflow(db)
+    snapshot = SimpleNamespace(node_id="final", name="final", node_type="evaluation", config={"template": deepcopy(nodes[0]), "answers": {"question": "keep"}})
+    db.snapshots = [snapshot]
+    assert routes._snapshot_more_reference(snapshot) is None
+
+    units = {"performance": {"viewable": False}, "transaction": {"name": "新版资料"}, "import": {"viewable": False}}
+    nodes[0]["content"].append(_more_reference(reference_settings={"page_name": "协作资料", "more_reference_units": units}))
+    await service.save_nodes(77, nodes, content_library=library, actor_type="SYSTEM_ACCOUNT", actor_ref="7")
+    assert routes._snapshot_more_reference(snapshot) == ("协作资料", units)
+    assert snapshot.config["answers"] == {"question": "keep"}
+
+    nodes[0]["content"].pop()
+    await service.save_nodes(77, nodes, content_library=library, actor_type="SYSTEM_ACCOUNT", actor_ref="7")
+    assert routes._snapshot_more_reference(snapshot) is None
+
+
+@pytest.mark.asyncio
 async def test_used_template_reorders_stable_business_fields_without_replacing_snapshot_rules(workflow_save_setup):
     service, db = workflow_save_setup
     content = _view_source_content(content_type="custom", items=[
@@ -2500,23 +2523,33 @@ async def test_work_summary_default_okr_is_readonly_and_does_not_apply_to_other_
 async def test_reference_tabs_preserve_configured_order_and_okr_policy(monkeypatch):
     from app.performance import projects_router, okr_policy
 
+    more = _more_reference(reference_settings={"page_name": "资料", "more_reference_units": {
+        "performance": {"viewable": False}, "transaction": {"name": "变动记录"}, "import": {"viewable": False},
+    }})
     contents = [
         {"content_slot": "reference", "reference_kind": "node", "reference_value": "first"},
+        more,
         {"content_slot": "reference", "reference_kind": "more", "reference_value": "okr"},
         {"content_slot": "reference", "reference_kind": "node", "reference_value": "last"},
+        {**more, "name": "重复项"},
     ]
-    async def node_tabs(*args):
+    async def node_tabs(*args, **kwargs):
         return [{"key": "reference-first"}, {"key": "reference-last"}]
     monkeypatch.setattr(projects_router, "_node_reference_tabs", node_tabs)
     task = SimpleNamespace(id=5, target_employee_no="E1")
     node = SimpleNamespace(node_type="evaluation", node_id="current", config={"template": {"content": contents}})
     project, db = object(), object()
     tabs = await projects_router._reference_tabs(task, node, project, "E2", db)
-    assert [tab["key"] for tab in tabs] == ["reference-first", "reference-okr", "reference-last"]
+    assert [tab["key"] for tab in tabs] == ["reference-first", "reference-more_reference", "reference-okr", "reference-last"]
+    assert tabs[1]["node_name"] == "资料" and tabs[1]["task_id"] is None
+    assert tabs[1]["more_reference_units"] == more["reference_settings"]["more_reference_units"]
     async def deny(actual_db, actual_task, actual_node, actual_project):
         assert (actual_db, actual_task, actual_node, actual_project) == (db, task, node, project)
         return False
     monkeypatch.setattr(okr_policy, "task_okr_access_allowed", deny)
+    tabs = await projects_router._reference_tabs(task, node, project, "E2", db)
+    assert [tab["key"] for tab in tabs] == ["reference-first", "reference-more_reference", "reference-last"]
+    node.config["template"]["content"] = [content for content in contents if content.get("reference_value") != "more_reference"]
     tabs = await projects_router._reference_tabs(task, node, project, "E2", db)
     assert [tab["key"] for tab in tabs] == ["reference-first", "reference-last"]
 

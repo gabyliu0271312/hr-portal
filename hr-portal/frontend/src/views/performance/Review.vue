@@ -53,6 +53,7 @@
             <h3 v-if="region.kind === 'reference' && region.reference_kind !== 'reviewer_360'">{{ region.title }}</h3>
             <PerformanceResultReviewer360Block v-if="region.reference_kind === 'reviewer_360'" :title="region.title" :contents="region.contents" :visibility="region.visibility" :detail-mode="region.detail_mode" />
             <PerformanceOkrPanel v-else-if="region.reference_kind === 'okr'" :okr="region.okr || null" :okrs="region.okrs || []" />
+            <PerformanceMoreReference v-else-if="region.reference_kind === 'more_reference'" runtime heading-tag="h4" :units="region.more_reference_units" />
             <template v-else>
               <PerformanceTemplateRenderer v-for="content in region.contents" :key="content.task_id" mode="readonly" :sections="content.form_schema" :answers="content.answers" />
               <p v-if="region.kind === 'reference' && !region.contents.some(content => content.form_schema.length)">暂无可查看内容</p>
@@ -103,6 +104,7 @@ import PerformanceResultReconsiderationMenu from '@/components/performance/Perfo
 import PerformanceTemplateRenderer from '@/components/performance/PerformanceTemplateRenderer.vue'
 import PerformanceResultReviewer360Block, { hasVisibleReviewer360Content } from '@/components/performance/PerformanceResultReviewer360Block.vue'
 import PerformanceOkrPanel from '@/components/performance/PerformanceOkrPanel.vue'
+import PerformanceMoreReference from '@/components/performance/PerformanceMoreReference.vue'
 import PerformanceReviewCategorySidebar, { type ReviewNavigationNode } from '@/components/performance/PerformanceReviewCategorySidebar.vue'
 const PerformanceResultScopeView = defineAsyncComponent(() => import('@/components/performance/PerformanceResultScopeView.vue'))
 const PerformanceCalibrationWorkspace = defineAsyncComponent(() => import('@/components/performance/calibration/PerformanceCalibrationWorkspace.vue'))

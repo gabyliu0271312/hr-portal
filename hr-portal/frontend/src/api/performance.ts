@@ -1898,6 +1898,7 @@ export type PerformanceReferenceTab = {
   key: string
   content_loaded?: boolean
   kind?: 'node' | 'okr' | 'reviewer_360' | 'more_reference'
+  more_reference_units?: PerformanceMoreReferenceUnits
   performance_title?: string
   node_id: string
   node_name: string
@@ -1932,7 +1933,8 @@ export type PerformanceResultRegion = {
   contents: PerformanceResultContent[]
   visibility?: 'named' | 'anonymous' | 'hidden'
   detail_mode?: 'all' | 'voluntary_only' | 'hidden'
-  reference_kind?: 'node' | 'okr' | 'reviewer_360'
+  reference_kind?: 'node' | 'okr' | 'reviewer_360' | 'more_reference'
+  more_reference_units?: PerformanceMoreReferenceUnits
   status?: string
   okr?: PerformanceOkrView | null
   okrs?: PerformanceOkrView[]

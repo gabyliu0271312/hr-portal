@@ -953,13 +953,19 @@ describe('PerformanceReview', () => {
       results: [{ task_id: 11, field_id: 'rating', option_id: 'a', label: '不应额外展示的摘要' }],
       regions: [
         { key: 'reference:summary', kind: 'reference', title: '配置的工作总结标题', contents: [content(12, '参考内容先展示')] },
+        { key: 'reference:more', kind: 'reference', title: '相关资料', reference_kind: 'more_reference', contents: [], more_reference_units: { performance: { viewable: false }, transaction: { name: '岗位异动' }, import: { viewable: false } } },
         { key: 'result', kind: 'result', title: '配置的结果页名称', contents: [content(11, '主结果后展示')] },
       ],
     })
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.get('.review-heading h2').text()).toBe('配置的结果页名称')
-    expect(wrapper.findAll('[data-region-id]').map(region => region.attributes('data-region-id'))).toEqual(['reference:summary', 'result'])
+    expect(wrapper.findAll('[data-region-id]').map(region => region.attributes('data-region-id'))).toEqual(['reference:summary', 'reference:more', 'result'])
+    const more = wrapper.get('[data-region-id="reference:more"]')
+    expect(more.get('h3').text()).toBe('相关资料')
+    expect(more.findAll('[data-more-reference-unit]').map(unit => unit.attributes('data-more-reference-unit'))).toEqual(['transaction'])
+    expect(more.get('h4').text()).toBe('岗位异动')
+    expect(more.get('p').text()).toBe('暂无可查看内容')
     const whiteCard = wrapper.get('.review-panel.completed')
     expect(whiteCard.find('.completed-content > .review-results').exists()).toBe(true)
     expect(whiteCard.findAll('.completed-content')).toHaveLength(1)

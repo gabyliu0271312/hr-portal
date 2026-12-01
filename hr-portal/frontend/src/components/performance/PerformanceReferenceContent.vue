@@ -1,6 +1,10 @@
 <template>
-  <section v-if="reference.kind === 'more_reference' && reference.task_id" class="performance-reference-content performance-reference-content--history" :aria-label="reference.node_name">
-    <PerformanceHistoryReference :title="reference.performance_title || '绩效信息'" :task-id="reference.task_id" :employee-no="reference.employee_no" />
+  <section v-if="reference.kind === 'more_reference'" class="performance-reference-content performance-reference-content--history" :aria-label="reference.node_name">
+    <PerformanceMoreReference runtime :units="moreReferenceUnits">
+      <template #unit="{ unit }">
+        <PerformanceHistoryReference v-if="unit.key === 'performance' && reference.task_id" :title="unit.name.trim() || unit.label" :task-id="reference.task_id" :employee-no="reference.employee_no" />
+      </template>
+    </PerformanceMoreReference>
   </section>
   <section v-else class="performance-reference-content" :aria-label="reference.node_name">
     <h2 v-if="showTitle" class="reference-content-title">{{ reference.node_name }}</h2>
@@ -42,6 +46,7 @@ import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { performanceOkrApi, type EmployeeOkrResponse, type PerformanceReferenceTab } from '@/api/performance'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
 import PerformanceHistoryReference from './PerformanceHistoryReference.vue'
+import PerformanceMoreReference from './PerformanceMoreReference.vue'
 import PerformanceOkrPanel from './PerformanceOkrPanel.vue'
 import PerformanceReviewer360Preview from './PerformanceReviewer360Preview.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
@@ -49,6 +54,11 @@ import PerformanceReminderButton from './PerformanceReminderButton.vue'
 import UiButton from '../ui/UiButton.vue'
 
 const props = defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean }>()
+const moreReferenceUnits = computed(() => props.reference.more_reference_units ?? (props.reference.task_id ? {
+  performance: { name: props.reference.performance_title },
+  transaction: { viewable: false },
+  import: { viewable: false },
+} : undefined))
 const emit = defineEmits<{ remind: [reference: PerformanceReferenceTab]; fill: [reference: PerformanceReferenceTab] }>()
 const canFill = computed(() => props.reference.can_fill === true && Boolean(props.reference.task_id && props.reference.task_kind) && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
 const canRemind = computed(() => !canFill.value && props.reference.can_remind && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)

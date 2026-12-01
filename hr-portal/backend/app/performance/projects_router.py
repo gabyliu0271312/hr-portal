@@ -413,30 +413,56 @@ def _task_content_page_name(node: PerformanceProjectNodeSnapshot) -> str:
     return template.get("content_page_name") or node.name
 
 
-def _performance_reference_tab(task, node, project, actor, context):
-    template = (node.config or {}).get("template") or {}
-    content = next((item for item in template.get("content") or []
-                    if item.get("content_slot") == "reference" and item.get("reference_kind") == "more"
-                    and item.get("reference_value") == "more_reference"), None)
-    if content is None:
+MORE_REFERENCE_TAB = "reference-more_reference"
+
+
+def _more_reference_config(content):
+    if (content.get("content_slot") != "reference" or content.get("reference_kind") != "more"
+            or content.get("reference_value") != "more_reference" or (content.get("settings") or {}).get("allowView") is False):
         return None
     settings = content.get("reference_settings") or {}
-    unit = (settings.get("more_reference_units") or {}).get("performance") or {}
-    if (unit.get("viewable", True) is not True or task.task_kind != "evaluation" or node.node_type != "evaluation"
-            or node_role_code({**template, "node_type": node.node_type}) != ROLE_LINE_MANAGER
-            or context.management_role or actor.actor_type != "EMPLOYEE"
-            or str(actor.actor_ref) != str(task.handler_ref) or str(actor.actor_ref) == task.target_employee_no
-            or task.revoked_at is not None or project is None or project.status != PROJECT_STATUS_STARTED
-            or node.id != task.node_snapshot_id or node.project_id != project.id
-            or task.project_id != project.id or task.cycle_ref != project.cycle_ref
-            or not _task_is_available(task, node, project)):
-        return None
+    configured_units = settings.get("more_reference_units") or {}
+    units = {}
+    for key in ("performance", "transaction", "import"):
+        unit = configured_units.get(key)
+        if isinstance(unit, dict):
+            units[key] = {"name": unit["name"]} if isinstance(unit.get("name"), str) else {}
+            if "viewable" in unit:
+                units[key]["viewable"] = unit["viewable"] is True
+    return settings.get("page_name") or content.get("name") or "更多参考", units
+
+
+def _snapshot_more_reference(node):
+    template = (node.config or {}).get("template") or {}
+    for content in template.get("content") or []:
+        config = _more_reference_config(content)
+        if config is not None:
+            return config
+    return None
+
+
+def _can_read_performance_reference(task, node, project, actor, context, units):
+    return (
+        task is not None and actor is not None and context is not None
+        and (units.get("performance") or {}).get("viewable", True) is True
+        and task.task_kind == "evaluation" and node.node_type == "evaluation"
+        and node_role_code({**((node.config or {}).get("template") or {}), "node_type": node.node_type}) == ROLE_LINE_MANAGER
+        and not context.management_role and actor.actor_type == "EMPLOYEE"
+        and str(actor.actor_ref) == str(task.handler_ref) and str(actor.actor_ref) != task.target_employee_no
+        and task.revoked_at is None and project is not None and project.status == PROJECT_STATUS_STARTED
+        and node.id == task.node_snapshot_id and node.project_id == project.id
+        and task.project_id == project.id and task.cycle_ref == project.cycle_ref
+        and _task_is_available(task, node, project)
+    )
+
+
+def _more_reference_tab(config, employee_no, *, history_task_id=None):
+    title, units = config
     return {
-        "key": "reference-more_reference", "kind": "more_reference", "node_id": "",
-        "node_name": settings.get("page_name") or content.get("name") or "更多参考",
-        "performance_title": unit.get("name") or "绩效信息",
-        "task_id": task.id, "employee_no": task.target_employee_no,
-        "status": "completed", "form_schema": [], "answers": {}, "can_remind": False,
+        "key": MORE_REFERENCE_TAB, "kind": "more_reference", "node_id": "", "node_name": title,
+        "more_reference_units": units, "task_id": history_task_id, "employee_no": employee_no,
+        **({"performance_title": (units.get("performance") or {}).get("name") or "绩效信息"} if history_task_id is not None else {}),
+        "status": "completed", "form_schema": [], "answers": {}, "can_remind": False, "content_loaded": True,
     }
 
 
@@ -450,8 +476,10 @@ async def _reference_tabs(
     view=None,
     tab=None,
     context=None,
+    history_actor=None,
 ) -> list[dict]:
     template = await _self_summary_template(task, node, db)
+    more_reference = _snapshot_more_reference(node)
     references = []
     order = []
     seen_node_ids: set[str] = set()
@@ -459,6 +487,10 @@ async def _reference_tabs(
     okr_reference_name = "OKR"
     for content in template.get("content") or []:
         if (content.get("content_slot") or "fill") != "reference":
+            continue
+        if more_reference is not None and _more_reference_config(content) is not None:
+            if MORE_REFERENCE_TAB not in order:
+                order.append(MORE_REFERENCE_TAB)
             continue
         if content.get("reference_kind") == "more" and str(content.get("reference_value") or "").strip() == "okr":
             if not has_okr_reference:
@@ -505,6 +537,9 @@ async def _reference_tabs(
             "okr": okrs[0] if okrs else None,
             **({"content_loaded": okr_loaded, "okrs": okrs} if view == "drawer" else {}),
         })
+    if more_reference is not None:
+        history_task_id = task.id if _can_read_performance_reference(task, node, project, history_actor, context, more_reference[1]) else None
+        result.append(_more_reference_tab(more_reference, task.target_employee_no, history_task_id=history_task_id))
     by_key = {tab["key"]: tab for tab in result}
     return [by_key[key] for key in order if key in by_key]
 
@@ -1205,15 +1240,11 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         _, comparison = await comparison_service.evaluate_task(db, task, node, project, visible_draft if visible_draft is not None else answers, include_history=True)
     else:
         comparison = None
-    more_reference = _performance_reference_tab(task, node, project, actor, context) if member is not None else None
     reference_tabs = [] if management_detail is not None and view == "drawer" else await _reference_tabs(
-        task, node, project, actor_ref, db, context=context, **({"view": view, "tab": tab} if view == "drawer" else {}),
+        task, node, project, actor_ref, db, context=context,
+        **({"history_actor": actor} if member is not None else {}),
+        **({"view": view, "tab": tab} if view == "drawer" else {}),
     )
-    if more_reference is not None:
-        if management_detail is not None and view == "drawer":
-            management_detail["management_tabs"] = [*management_detail["management_tabs"], more_reference]
-        else:
-            reference_tabs.append(more_reference)
     return {
         "comparison": comparison,
         **({"reviewer_360": reviewer_360} if reviewer_task else {}),
@@ -2976,6 +3007,12 @@ async def _employee_result_regions(project, view, final_tasks, contents, employe
             continue
         page_name = (relation.get("reference_settings") or {}).get("page_name")
         region = {"key": f"reference:{relation_id}", "kind": "reference", "title": page_name or relation.get("name") or "参考内容", "contents": [], "status": "unavailable"}
+        more_reference = _more_reference_config(relation)
+        if more_reference is not None:
+            if not any(item.get("reference_kind") == "more_reference" for item in regions):
+                region.update(reference_kind="more_reference", title=more_reference[0], more_reference_units=more_reference[1])
+                regions.append(region)
+            continue
         regions.append(region)
         if relation.get("reference_kind") == "more" and relation.get("reference_value") == "okr":
             from app.performance.okr_provider import fetch_employee_okrs
@@ -3254,8 +3291,8 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None):
         actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
     except PerformanceIdentityMappingNotFound:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND") from None
-    reference = _performance_reference_tab(task, node, project, actor, context)
-    if reference is None:
+    reference = _snapshot_more_reference(node)
+    if reference is None or not _can_read_performance_reference(task, node, project, actor, context, reference[1]):
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
     member_id = await db.scalar(select(PerformanceProjectMember.id).join(
         PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceProjectMember.snapshot_id,
@@ -3268,7 +3305,7 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None):
     if member_id is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
     return {
-        "page_name": reference["node_name"], "performance_title": reference["performance_title"],
+        "page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
         "records": await _performance_reference_records(task, db, opening_id=opening_id),
     }
 
@@ -5199,6 +5236,22 @@ async def _project_member_detail(
     if not tabs:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
     selected_tab = next(tab for tab in tabs if tab["node_id"] == selected_node.node_id)
+    more_reference = _snapshot_more_reference(reference_node)
+    if more_reference is not None:
+        source_task = next((task for task in by_node[reference_node.id] if task.id == source_task_id), None)
+        history_task_id = source_task.id if _can_read_performance_reference(source_task, reference_node, project, actor, context, more_reference[1]) else None
+        tabs.append(_more_reference_tab(more_reference, employee_no, history_task_id=history_task_id))
+        configured_keys = []
+        for content in ((reference_node.config or {}).get("template") or {}).get("content") or []:
+            if content.get("content_slot") != "reference" or (content.get("settings") or {}).get("allowView") is False:
+                continue
+            if _more_reference_config(content) is not None:
+                configured_keys.append(MORE_REFERENCE_TAB)
+            elif content.get("reference_kind") == "node" or content.get("reference_kind") == "more" and content.get("reference_value") == "okr":
+                configured_keys.append(f"management-{content.get('reference_value')}")
+        by_key = {item["key"]: item for item in tabs}
+        configured = iter(by_key[key] for key in dict.fromkeys(configured_keys) if key in by_key)
+        tabs = [next(configured) if item["key"] in configured_keys else item for item in tabs]
     if visibility_role is None:
         visibility_role = await _member_visibility_role(context, project, member, scope, str(actor.actor_ref), db)
     visible_fields = (await load_subject_visibility_rules(db))[visibility_role]

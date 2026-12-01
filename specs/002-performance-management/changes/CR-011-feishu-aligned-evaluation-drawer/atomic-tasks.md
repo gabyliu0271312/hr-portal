@@ -95,3 +95,13 @@
 - Blocked/not-run：本机仅5173监听且HTTP200，后端8000/8080和PostgreSQL5432无监听；真实登录API、业务数据量下的SQL耗时/查询计划、浏览器点击至首行/姓名/正文时间、PC/窄屏截图未验收。无迁移；未部署、未commit/push。
 - Stop/rollback：仅撤销本卡局部增量，不整体回滚共享工作树；部署回退需按既有版本发布流程另行授权。
 - Definition of done：代码/自动化已完成；真实SQL/API与UI/耗时证据齐全后主代理才可勾选，本轮不提升总体生产完成状态。
+
+## CR-011-T07 「更多参考」统一运行时接入（2026-12-01）
+
+- [ ] AC1–AC3：将 T06 的单环节入口接入既有模板参考链，依赖 PM-T004-T05-F42、当前节点快照和 T06 历史权限。关闭引用即停止展示；无迁移和发布操作。真实业务验收未执行。
+- 改动边界：既有任务/成员/结果详情的读投影、前端参考组件和结果页、对应现有测试，以及本 CR；不改模板保存、权限与结果发布逻辑，不改并行工作区的其它变更。
+- 契约：原任务/成员详情页签和结果区域响应增加 `more_reference_units` 名称/开关，原页签键 `reference-more_reference` 和历史 GET/独立详情不变。已启用但无当前授权的数据不发请求、不补造。UI 沿用已确认的页签与区块，见交互 §8。
+- 验收：已用模板保存、同步、移除后重读生效节点；非来源环节不串入；不同配置下验证页签/区块顺序、子项关闭及无权空态；原历史列表与详情验证员工、周期及发布绑定；Read/双屏/全屏/结果页共用渲染、双屏保留原编辑器。
+- 后端：在 backend 目录执行 `.venv/Scripts/python.exe -m pytest tests/test_performance_projects.py tests/test_performance_template_workflow.py tests/test_performance_reference_detail.py -q --tb=short` → 1551 通过、6 跳过，含 SQLite 真实查询和授权拒绝，不等同于 PostgreSQL 验收。
+- 前端：在 HEAD `7cee165e` 加本轮前端增量的隔离副本运行 `npm test -- src/components/performance/PerformanceReviewEvaluationDrawer.spec.ts src/components/performance/PerformanceTemplatePreviewStep.spec.ts src/views/performance/SelfSummaryTask.spec.js src/views/performance/Review.spec.ts src/views/performance/PerformanceReferenceDetail.spec.ts --testTimeout 30000 --silent` → 486 通过。共享工作树同组用例出现 10 个导航/状态断言失败及筛选夹具异常，未改并行功能；不将共享回归记为通过。
+- 本地 Chrome + 合成 HTTP 夹具：Read、Write 全屏、Write 双屏和本人结果区块均显示启用项、隐藏关闭项、无页面横向溢出；授权历史 1 次 GET，无权 0 次，写请求和页面异常均为 0。补齐筛选预设夹具响应后复验通过；截图见交互 §8。UI 规则检查 0 违规，`npm --prefix frontend run build`（hr-portal 目录）通过。真实登录、PostgreSQL 业务数据与生产未验收。

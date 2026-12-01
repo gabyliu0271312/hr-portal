@@ -8251,7 +8251,9 @@ async def test_employee_result_regions_reference_scope_and_configured_order(monk
     if scenario == "root_denied":
         relation["reference_settings"]["content_settings"] = {"source": {"root": {"allowView": False}}}
     unknown = {"content_id": "unknown", "content_slot": "reference", "reference_kind": "more", "reference_value": "team_stats"}
-    view = SimpleNamespace(name="结果", config={"template": {"content": [relation, unknown], "content_region_order": ["reference:unknown", "reference:ref", "result"]}})
+    more = {"content_id": "more", "content_slot": "reference", "reference_kind": "more", "reference_value": "more_reference", "reference_settings": {"page_name": "资料", "more_reference_units": {"transaction": {"name": "变动记录"}}}}
+    hidden = {**more, "content_id": "hidden", "settings": {"allowView": False}}
+    view = SimpleNamespace(name="结果", config={"template": {"content": [relation, unknown, hidden, more], "content_region_order": ["reference:unknown", "reference:ref", "result", "reference:more"]}})
     task = SimpleNamespace(id=3, project_id=1, cycle_ref="cycle", member_snapshot_id=8, target_employee_no="E1", handler_ref="E2", node_snapshot_id=2, status="completed", submitted_at="now", revoked_at=None, answers={"visible": "Allowed", "hidden": "Secret"})
     for case, key, value in [("wrong_project", "project_id", 99), ("wrong_cycle", "cycle_ref", "other"), ("wrong_snapshot", "member_snapshot_id", 99), ("wrong_employee", "target_employee_no", "E2"), ("revoked", "revoked_at", "now"), ("pending", "status", "pending"), ("missing_submitted", "submitted_at", None)]:
         if scenario == case:
@@ -8271,8 +8273,9 @@ async def test_employee_result_regions_reference_scope_and_configured_order(monk
     monkeypatch.setattr(routes, "_self_summary_template", AsyncMock(return_value=source_template))
     original = deepcopy(source_template)
     regions = await routes._employee_result_regions(SimpleNamespace(id=1, cycle_ref="cycle", settings={}), view, [SimpleNamespace(member_snapshot_id=8)], [], "E1", context(), Db())
-    assert [region["key"] for region in regions] == ["reference:unknown", "reference:ref", "result"]
+    assert [region["key"] for region in regions] == ["reference:unknown", "reference:ref", "result", "reference:more"]
     assert regions[0]["status"] == "unavailable" and regions[0]["contents"] == []
+    assert regions[-1] == {"key": "reference:more", "kind": "reference", "reference_kind": "more_reference", "title": "资料", "status": "unavailable", "contents": [], "more_reference_units": {"transaction": {"name": "变动记录"}}}
     reference = regions[1]
     assert reference["title"] == "参考页"
     if scenario == "reviewer_360":
@@ -13336,6 +13339,27 @@ async def test_management_drawer_hydrates_only_active_template(management_member
 
 
 @pytest.mark.asyncio
+async def test_management_drawer_projects_more_reference_only_from_source_stage(management_member_data, monkeypatch):
+    from unittest.mock import AsyncMock
+    data = management_member_data
+    monkeypatch.setattr(data.routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="ADMIN", actor_type="PORTAL_USER")))
+    source = data.nodes[1]
+    more = {"content_slot": "reference", "reference_kind": "more", "reference_value": "more_reference", "reference_settings": {"page_name": "环节资料"}}
+    relation = {"content_slot": "reference", "reference_kind": "node", "reference_value": "node-10"}
+    source.config["template"]["content"].extend([more, relation])
+    args = (data.project, "E1", context(), data.db, 1)
+    detail = await data.routes._project_member_detail(*args, view="drawer")
+    assert all(tab["key"] != "reference-more_reference" for tab in detail["management_tabs"])
+
+    detail = await data.routes._project_member_detail(*args, reference_node_id=source.node_id, source_task_id=2, view="drawer", tab="reference-more_reference")
+    assert detail["default_active_tab"] == "management-node-30"
+    assert [tab["key"] for tab in detail["management_tabs"]][-2:] == ["reference-more_reference", "management-node-10"]
+    tab = detail["management_tabs"][-2]
+    assert tab["node_name"] == "环节资料" and tab["more_reference_units"] == {}
+    assert tab["task_id"] is None and tab["content_loaded"] and tab["answers"] == {}
+
+
+@pytest.mark.asyncio
 async def test_management_drawer_reconsideration_body_is_lazy(management_member_data, monkeypatch):
     from unittest.mock import AsyncMock
     from app.performance import reconsideration_service
@@ -15992,8 +16016,9 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         task = session.get(pm.PerformanceNodeTask, 3)
         node = session.get(pm.PerformanceProjectNodeSnapshot, 30)
         project = session.get(pm.PerformanceProject, 3)
-        tab = routes._performance_reference_tab(task, node, project, actor, context())
-        assert (tab["node_name"], tab["performance_title"], tab["answers"]) == ("往期资料", "往期绩效", {})
+        tabs = await routes._reference_tabs(task, node, project, str(actor.actor_ref), db, history_actor=actor, context=context())
+        assert len(tabs) == 1
+        assert (tabs[0]["node_name"], tabs[0]["task_id"], tabs[0]["answers"]) == ("往期资料", 3, {})
         actor.actor_ref = "M-outsider"
         with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
             await routes.get_task_performance_reference(3, context(), db)
@@ -16002,5 +16027,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         config = deepcopy(node.config)
         config["template"]["content"][1]["reference_settings"]["more_reference_units"]["performance"]["viewable"] = False
         node.config = config
+        tabs = await routes._reference_tabs(task, node, project, str(actor.actor_ref), db, history_actor=actor, context=context())
+        assert tabs[0]["node_name"] == "往期资料" and tabs[0]["task_id"] is None
         with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
             await routes.get_task_performance_reference(3, context(), db)

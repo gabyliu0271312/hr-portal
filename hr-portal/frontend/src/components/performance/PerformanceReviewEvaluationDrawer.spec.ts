@@ -100,6 +100,23 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(document.body.querySelector('.history-reference')).toBeNull()
   })
 
+  it.each(['reference_tabs', 'management_tabs'])('renders configured empty subitems without querying history in %s', async tabsKey => {
+    const reference: PerformanceReferenceTab = {
+      key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '协作资料', task_id: null,
+      more_reference_units: { performance: { name: '过往评价' }, transaction: { viewable: false }, import: { name: '项目补充' } },
+      employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false, content_loaded: true,
+    }
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference')
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), [tabsKey]: [reference] })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, activeTab: reference.key, detailLoader } })
+    await flushPromises()
+    const body = wrapper.getComponent(PerformanceReferenceContent)
+    expect(body.findAll('h2').map(title => title.text())).toEqual(['过往评价', '项目补充'])
+    expect(body.findAll('p').map(empty => empty.text())).toEqual(['暂无可查看内容', '暂无可查看内容'])
+    expect(Array.from(document.body.querySelectorAll('.performance-drawer .line-tab'), tab => tab.textContent)).toContain('协作资料')
+    expect(history).not.toHaveBeenCalled()
+  })
+
   it('keeps reference failure local and retries a transient error without exposing rejected rows', async () => {
     const history = vi.spyOn(performanceReviewApi, 'performanceReference')
       .mockRejectedValueOnce({ response: { status: 500 } })

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { PerformanceMoreReferenceUnit, PerformanceMoreReferenceUnits } from '@/api/performance'
 import UiButton from '../ui/UiButton.vue'
+import UiSurface from '../ui/UiSurface.vue'
 import PerformanceAssessmentPreviewHeader from './PerformanceAssessmentPreviewHeader.vue'
 import PerformanceContentSelectionFrame from './PerformanceContentSelectionFrame.vue'
 import PerformanceVisibleLockIcon from './PerformanceVisibleLockIcon.vue'
@@ -13,13 +14,25 @@ const props = defineProps<{
   editable?: boolean
   selectedGroup?: boolean
   selectedUnit?: PerformanceMoreReferenceUnit | null
+  runtime?: boolean
+  headingTag?: 'h2' | 'h4'
 }>()
 const emit = defineEmits<{ 'select-group': []; 'select-unit': [key: PerformanceMoreReferenceUnit] }>()
 const rows = computed(() => resolveMoreReferenceUnits(props.units).filter(unit => props.editable || unit.viewable))
 </script>
 
 <template>
-  <div class="more-reference" :class="{ 'more-reference--edit': editable }">
+  <div v-if="runtime" class="more-reference-runtime">
+    <template v-for="unit in rows" :key="unit.key">
+      <slot name="unit" :unit="unit">
+        <UiSurface class="more-reference-runtime__empty" radius="all" min-width="0" padding="var(--spacing-4) var(--spacing-5)" :data-more-reference-unit="unit.key">
+          <component :is="headingTag || 'h2'" class="more-reference-runtime__title">{{ unit.name.trim() || unit.label }}</component>
+          <p>暂无可查看内容</p>
+        </UiSurface>
+      </slot>
+    </template>
+  </div>
+  <div v-else class="more-reference" :class="{ 'more-reference--edit': editable }">
     <h2 v-if="editable" class="more-reference__heading">
       <UiButton variant="text" class="more-reference__group-trigger" :aria-pressed="selectedGroup" @click="emit('select-group')">{{ pageName }}</UiButton>
     </h2>
@@ -48,6 +61,9 @@ const rows = computed(() => resolveMoreReferenceUnits(props.units).filter(unit =
 </template>
 
 <style scoped>
+.more-reference-runtime { display: flex; flex: 1 0 auto; flex-direction: column; gap: var(--spacing-3); }
+.more-reference-runtime__title { margin: 0; font: var(--font-weight-semibold) var(--font-size-lg)/var(--performance-header-title-line-height) var(--font-sans); overflow-wrap: anywhere; }
+.more-reference-runtime__empty p { margin: var(--spacing-3) 0 0; color: var(--performance-text-secondary); }
 .more-reference .more-reference__heading { margin: 0; padding: 0; border-bottom: var(--ui-control-border-width) solid var(--performance-content-option-card-border); }
 .more-reference__heading .more-reference__group-trigger { display: flex; justify-content: flex-start; width: 100%; height: auto; padding: var(--spacing-4) var(--spacing-6); border: 0; border-radius: 0; color: var(--color-text-primary); font: var(--font-weight-semibold) var(--page-title-size)/var(--page-title-line-height) var(--font-sans); white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .more-reference__heading .more-reference__group-trigger:hover, .more-reference__heading .more-reference__group-trigger:active { background: transparent; }
