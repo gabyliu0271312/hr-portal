@@ -651,6 +651,35 @@ describe('PerformanceTemplatePreviewStep', () => {
     wrapper.unmount()
   })
 
+  it('uses the saved calibration reference names and omits disabled units from preview', async () => {
+    const moreRelation = {
+      content_id: 'reference-more', type: 'reference', content_slot: 'reference', name: '更多参考',
+      description: '', reference_kind: 'more', reference_value: 'more_reference', items: [],
+      reference_settings: {
+        page_name: '校准参考', more_reference_units: {
+          performance: { name: '往期终评', viewable: true }, transaction: { viewable: false }, import: { viewable: false },
+        },
+      },
+    } as const
+    const calibration = node({ node_id: 'n2', node_type: 'calibration', name: '绩效校准', content: [{ ...moreRelation, items: [] }] })
+    const wrapper = mountStep([node({ node_id: 'n1', name: '工作总结', node_type: 'work_summary' }), calibration])
+    await flushPromises()
+    await wrapper.findAll('.ptp-stage-card')[1].trigger('click')
+    await wrapper.get('.ptp-ref-tab').trigger('click')
+    expect(wrapper.get('.ptp-ref-tab').text()).toBe('校准参考')
+    expect(wrapper.get('[aria-label="配置参考内容"]').findAll('.more-reference__name').map(item => item.text())).toEqual(['往期终评'])
+    expect(wrapper.findAll('.more-reference__columns span').map(item => item.text())).toEqual(['生效时间', '绩效', '操作'])
+    expect(wrapper.findAll('.more-reference__placeholder')).toHaveLength(1)
+    expect(wrapper.find('.more-reference [role="button"]').exists()).toBe(false)
+    expect(performanceTemplateApi.getWorkflow).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+
+    const legacy = mountStep([{ ...calibration, content: [{ ...moreRelation, items: [], reference_settings: undefined }] }])
+    await flushPromises()
+    expect(legacy.findAll('.more-reference__name').map(item => item.text())).toEqual(['绩效信息', '异动信息', '补充信息'])
+    legacy.unmount()
+  })
+
   it('keeps the three-column skeleton stable across stages and reference tabs', async () => {
     // 回归：中/右分割线曾是 grid 的 1px 间隙（依靠容器背景露出），容器高度一旦被内容撑开
     // （弹窗壳的整页覆写失效时就会发生），分割线长度和位置会随环节 / 页签切换而变。

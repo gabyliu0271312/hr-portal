@@ -1,6 +1,23 @@
-import type { PerformanceCalibrationSettings, PerformanceTemplateContent } from '@/api/performance'
+import type { PerformanceCalibrationSettings, PerformanceMoreReferenceUnit, PerformanceMoreReferenceUnits, PerformanceTemplateContent } from '@/api/performance'
 import type { AssessmentContentType } from './PerformanceAssessmentContentLayers.vue'
 import { ASSESSMENT_ROLE_CODES } from './performanceExecutorOptions'
+
+export const MORE_REFERENCE_UNIT_DEFINITIONS: Record<PerformanceMoreReferenceUnit, { label: string; columns: string[]; description: string }> = {
+  performance: { label: '绩效信息', columns: ['生效时间', '绩效', '操作'], description: '勾选后，模板预览显示绩效信息。实际终评结果仍按本系统权限展示。' },
+  transaction: { label: '异动信息', columns: ['异动时间', '异动项', '异动前', '异动后'], description: '勾选后，将展示周期内被评估人发生的异动' },
+  import: { label: '补充信息', columns: ['事项', '时间', '具体描述'], description: '勾选后，将展示项目与周期页面导入的补充信息' },
+}
+
+export function isMoreReference(content?: PerformanceTemplateContent | null) {
+  return content?.reference_kind === 'more' && content.reference_value === 'more_reference'
+}
+
+export function resolveMoreReferenceUnits(settings?: PerformanceMoreReferenceUnits) {
+  return (Object.keys(MORE_REFERENCE_UNIT_DEFINITIONS) as PerformanceMoreReferenceUnit[]).map(key => {
+    const definition = MORE_REFERENCE_UNIT_DEFINITIONS[key]
+    return { key, ...definition, name: settings?.[key]?.name ?? definition.label, viewable: settings?.[key]?.viewable !== false }
+  })
+}
 
 export type ContentSlot = 'fill' | 'reference' | 'adjustment' | 'view'
 export type ContentSettingsOwner = 'none' | 'root' | 'item'

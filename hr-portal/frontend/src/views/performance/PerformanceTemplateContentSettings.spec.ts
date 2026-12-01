@@ -2029,6 +2029,65 @@ describe('PerformanceTemplateContentSettings', () => {
     expect(wrapper.findAll('.reference-content-group .configured-content-card').length).toBe(0)
   })
 
+  it('adds the calibration more-reference group and persists unit settings independently', async () => {
+    const calibration = { ...mockNodes[4], content: [] }
+    const sibling = { ...calibration, node_id: 'second-calibration', name: '另一校准环节' }
+    vi.mocked(performanceTemplateApi.getWorkflow).mockResolvedValue({ nodes: [calibration, sibling] } as any)
+    const update = vi.spyOn(performanceTemplateApi, 'updateWorkflow').mockImplementation(async (_id, payload) => structuredClone(payload) as any)
+    const openReferenceTab = async (wrapper: ReturnType<typeof mount>) => {
+      await flushPromises()
+      await wrapper.findAll('.stage-card')[0].trigger('click')
+      await wrapper.findAll('.content-tab')[1].trigger('click')
+    }
+    const wrapper = mount(PerformanceTemplateContentSettings, { props: { templateId: 1 } })
+    await openReferenceTab(wrapper)
+    await wrapper.get('.reference-entry-bar button').trigger('click')
+    ;(document.body.querySelector('.reference-option-card__input[value="more_reference"]') as HTMLInputElement).click()
+    ;(document.body.querySelector('.reference-drawer__confirm') as HTMLButtonElement).click()
+    await wrapper.vm.$nextTick()
+    const unit = (key: string) => wrapper.get(`[data-more-reference-unit="${key}"]`)
+    const checkbox = () => wrapper.get<HTMLInputElement>('.more-reference-settings input[type="checkbox"]')
+    expect(wrapper.findAll('.more-reference__name').map(item => item.text())).toEqual(['绩效信息', '异动信息', '补充信息'])
+    await wrapper.get('.more-reference__group-trigger').trigger('click')
+    expect(wrapper.get('.text-normal__title').text()).toBe('内容设置')
+    await wrapper.get('#content-page-name').setValue('校准参考')
+    await unit('transaction').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.get('.text-normal__title').text()).toBe('更多参考设置')
+    expect(wrapper.get('.content-region').classes()).not.toContain('is-selected')
+    expect(checkbox().element.checked).toBe(true)
+    await checkbox().setValue(false)
+    expect(unit('transaction').find('.more-reference__body--hidden').exists()).toBe(true)
+    await unit('import').trigger('click')
+    await checkbox().setValue(false)
+    await unit('performance').trigger('click')
+    await checkbox().setValue(false)
+    expect(checkbox().element.checked).toBe(true)
+    expect(wrapper.get('.more-reference-settings [role="status"]').text()).toBe('至少开启一项')
+    await wrapper.get('#more-reference-unit-name').setValue(' ')
+    await expect(wrapper.vm.save()).rejects.toThrow('名称长度必须为 1-100')
+    expect(update).not.toHaveBeenCalled()
+    expect(wrapper.find('.more-reference-settings [role="alert"]').exists()).toBe(true)
+    await wrapper.get('#more-reference-unit-name').setValue('往期绩效')
+    await wrapper.vm.save()
+    const saved = update.mock.calls[0][1]
+    expect(saved.nodes[0].content).toEqual([expect.objectContaining({
+      reference_kind: 'more', reference_value: 'more_reference', items: [], reference_settings: {
+        content_settings: {}, page_name: '校准参考', more_reference_units: {
+          performance: { name: '往期绩效' }, transaction: { viewable: false }, import: { viewable: false },
+        },
+      },
+    })])
+    expect(saved.nodes[1].content).toEqual([])
+    wrapper.unmount()
+    vi.mocked(performanceTemplateApi.getWorkflow).mockResolvedValue(saved as any)
+    const reopened = mount(PerformanceTemplateContentSettings, { props: { templateId: 1 } })
+    await openReferenceTab(reopened)
+    expect(reopened.get('.more-reference__group-trigger').text()).toBe('校准参考')
+    expect(reopened.get('[data-more-reference-unit="performance"]').text()).toContain('往期绩效')
+    expect(reopened.findAll('.more-reference__body--hidden')).toHaveLength(2)
+    reopened.unmount()
+  })
+
   it('loads live reference content and persists isolated display overrides without source copies', async () => {
     const prompt = { title: '来源提示', content: '完整提示正文', color: '#3370ff', scope: 'all' }
     const sourceContent = { content_id: 'shared', type: 'custom', name: '真实来源内容', description: '局部描述', items: [

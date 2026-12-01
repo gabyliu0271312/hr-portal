@@ -16,6 +16,7 @@ import { performanceTemplateApi, type PerformanceTemplateContent, type Performan
 import PerformanceWorkflowStageIcon from '@/views/performance/PerformanceWorkflowStageIcon.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import PerformanceReferenceSkeleton from './PerformanceReferenceSkeleton.vue'
+import PerformanceMoreReference from './PerformanceMoreReference.vue'
 import PerformanceOkrPanel from './PerformanceOkrPanel.vue'
 import PerformanceReviewer360Preview from './PerformanceReviewer360Preview.vue'
 import PerformanceReviewer360InviteBody from './PerformanceReviewer360InviteBody.vue'
@@ -25,7 +26,7 @@ import PerformancePromptDisplay from './PerformancePromptDisplay.vue'
 import { ASSESSMENT_ROLE_CODES, performanceExecutorDisplayLabel } from './performanceExecutorOptions'
 import { performanceTemplateInitialAnswers } from './performanceTemplateAnswers'
 import { performanceContentKey, contentToSections } from './performanceContentToSections'
-import { resolveCalibrationContents } from './performanceContentSettingsRules'
+import { isMoreReference, resolveCalibrationContents } from './performanceContentSettingsRules'
 import { isFieldRendered, isPromptVisible, resolveFieldSettings } from './performanceContentSettingsResolver'
 
 const props = defineProps<{ templateId?: number | null }>()
@@ -111,7 +112,7 @@ const referenceGroups = computed<ReferenceGroup[]>(() => {
     }
     return {
       id, kind: 'more' as const, value: relation.reference_value || '',
-      label: (isResultView.value && relation.reference_settings?.page_name) || relation.name || '更多参考', description: relation.description || '', contents: [], relation,
+      label: ((isResultView.value || (isCalibration.value && isMoreReference(relation))) && relation.reference_settings?.page_name) || relation.name || '更多参考', description: relation.description || '', contents: [], relation,
     }
   })
   /* 填写工作总结环节固有展示 OKR（REA 实测该环节中栏只有 OKR 一个页签）：
@@ -342,7 +343,11 @@ function contentDescription(content: PerformanceTemplateContent) {
                       v-else-if="activeReferenceGroup.kind === 'more' && activeReferenceGroup.value === 'okr'"
                       placeholder
                     />
-                    <!-- 更多参考 / 团队统计：内置骨架 -->
+                    <PerformanceMoreReference
+                      v-else-if="isCalibration && isMoreReference(activeReferenceGroup.relation)"
+                      :units="activeReferenceGroup.relation?.reference_settings?.more_reference_units"
+                    />
+                    <!-- 更多参考 / 团队统计：其他环节沿用既有骨架 -->
                     <PerformanceReferenceSkeleton
                       v-else-if="activeReferenceGroup.kind === 'more'"
                       :kind="activeReferenceGroup.value"
@@ -524,51 +529,51 @@ function contentDescription(content: PerformanceTemplateContent) {
     'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
   font-feature-settings: 'tnum';
   font-variant-numeric: tabular-nums;
-  font-size: 14px; line-height: 21px; color: #1f2329;
+  font-size: 14px; line-height: 21px; color: var(--color-text-primary);
   /* REA 全站边框实测 0.666667px（2/3 设计刻度），用变量统一，保证卡片高度 64.33 而非 65 */
   --ptp-bw: .666667px;
 }
-.ptp-loading { padding: 48px 0; text-align: center; color: #646a73; font-size: 14px; }
-.ptp-loading--error { color: #f54a45; }
+.ptp-loading { padding: 48px 0; text-align: center; color: var(--color-text-tertiary); font-size: 14px; }
+.ptp-loading--error { color: var(--color-text-danger-strong); }
 
 .ptp-layout { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 
 /* ---------- 左栏：外框 321 = 内容 280 + padding 20×2 + 右侧 1px 分割线 ---------- */
 .ptp-left { width: 320px; flex: none; box-sizing: border-box; padding: 20px; display: flex; flex-direction: column; overflow: hidden; }
-.ptp-divider { width: 1px; flex: none; background: #dee0e3; }
+.ptp-divider { width: 1px; flex: none; background: var(--perf-n-300); }
 .ptp-left__head { display: flex; align-items: center; height: 26px; flex: none; }
-.ptp-left__title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 21px; color: #1f2329; }
+.ptp-left__title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 21px; color: var(--color-text-primary); }
 /* REA 模板预览态该按钮为 invisible（占位不可见）：盒 64×26、文字 x=240（左内缩 4）、色 #1f2329 */
-.ptp-left__all { display: inline-flex; align-items: center; justify-content: flex-start; width: 64px; height: 26px; padding: 0 4px; box-sizing: border-box; border: 0; background: none; font-family: inherit; font-size: 14px; line-height: 22px; color: #1f2329; visibility: hidden; }
+.ptp-left__all { display: inline-flex; align-items: center; justify-content: flex-start; width: 64px; height: 26px; padding: 0 4px; box-sizing: border-box; border: 0; background: none; font-family: inherit; font-size: 14px; line-height: 22px; color: var(--color-text-primary); visibility: hidden; }
 .ptp-stage-list { flex: 1; min-height: 0; margin-top: 8px; overflow-y: auto; display: flex; flex-direction: column; }
 .ptp-stage-list::-webkit-scrollbar { width: 8px; }
-.ptp-stage-list::-webkit-scrollbar-thumb { background: #d3d6d9; border-radius: 3px; }
+.ptp-stage-list::-webkit-scrollbar-thumb { background: var(--performance-template-preview-divider); border-radius: 3px; }
 .ptp-stage { flex: none; padding-bottom: 12px; }
-.ptp-stage-card { display: block; width: 100%; box-sizing: border-box; padding: 12px 16px; border: var(--ptp-bw) solid #dee0e3; border-radius: 8px; background: #fff; text-align: left; cursor: pointer; transition: background-color .15s; font-family: inherit; }
-.ptp-stage-card:hover { background: #f5f6f7; }
-.ptp-stage-card--active, .ptp-stage-card--active:hover { border-color: #3370ff; background: #fff; }
+.ptp-stage-card { display: block; width: 100%; box-sizing: border-box; padding: 12px 16px; border: var(--ptp-bw) solid var(--perf-n-300); border-radius: 8px; background: var(--color-bg-card); text-align: left; cursor: pointer; transition: background-color .15s; font-family: inherit; }
+.ptp-stage-card:hover { background: var(--ui-page-background); }
+.ptp-stage-card--active, .ptp-stage-card--active:hover { border-color: var(--perf-b-500); background: var(--color-bg-card); }
 .ptp-stage-card__top { display: flex; align-items: center; height: 21px; }
-.ptp-stage-card__icon { width: 18px; flex: none; margin-right: 8px; display: flex; align-items: center; justify-content: center; color: #646a73; }
-.ptp-stage-card--active .ptp-stage-card__icon { color: #3370ff; }
-.ptp-stage-card__name { flex: 1; min-width: 0; font-size: 14px; font-weight: 400; line-height: 21px; color: #1f2329; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
-.ptp-stage-card--active .ptp-stage-card__name { color: #3370ff; font-weight: 600; }
-.ptp-stage-card__executor { display: flex; align-items: center; font-size: 12px; line-height: 18px; color: #646a73; }
+.ptp-stage-card__icon { width: 18px; flex: none; margin-right: 8px; display: flex; align-items: center; justify-content: center; color: var(--color-text-tertiary); }
+.ptp-stage-card--active .ptp-stage-card__icon { color: var(--perf-b-500); }
+.ptp-stage-card__name { flex: 1; min-width: 0; font-size: 14px; font-weight: 400; line-height: 21px; color: var(--color-text-primary); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
+.ptp-stage-card--active .ptp-stage-card__name { color: var(--perf-b-500); font-weight: 600; }
+.ptp-stage-card__executor { display: flex; align-items: center; font-size: 12px; line-height: 18px; color: var(--color-text-tertiary); }
 .ptp-stage-card__executor::before { content: ''; width: 26px; flex: none; }
 
 /* ---------- 中/右面板：REA 321 w1359 = 679 + 1（分割线）+ 679，与视口高度无关 ----------
    两栏等分且各占 (1359-1)/2 = 679 整像素；高度由 .ptp-layout 决定，面板不参与撑高，
    因此切换环节 / 切换页签时两条分割线位置与长度都恒定不变。 */
-.ptp-panels { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; background: #fff; }
-.ptp-panel { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; background: #fff; }
+.ptp-panels { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; background: var(--color-bg-card); }
+.ptp-panel { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--color-bg-card); }
 /* REA 右栏内容列高 886（底部留 8），页脚位于 879~942 */
 .ptp-panel--with-footer { padding-bottom: 8px; box-sizing: border-box; }
 /* 面板标签：绝对定位 108×30，padding 4/12，无圆角（实测 radius 0） */
-.ptp-tab { position: absolute; left: 0; top: 0; z-index: 2; display: inline-flex; align-items: center; height: 30px; padding: 4px 12px; box-sizing: border-box; background: #eff0f1; font-size: 14px; line-height: 22px; color: #1f2329; }
+.ptp-tab { position: absolute; left: 0; top: 0; z-index: 2; display: inline-flex; align-items: center; height: 30px; padding: 4px 12px; box-sizing: border-box; background: var(--perf-n-200); font-size: 14px; line-height: 22px; color: var(--color-text-primary); }
 
 /* 滚动区：上留 30（标签高度）；wrap max-width 1000；滚动条固定占 8px（实测 679.3 → 671.3） */
 .ptp-scroll { flex: 1; min-height: 0; padding-top: 30px; overflow-y: auto; scrollbar-gutter: stable; }
 .ptp-scroll::-webkit-scrollbar { width: 8px; }
-.ptp-scroll::-webkit-scrollbar-thumb { background: #d3d6d9; border-radius: 3px; }
+.ptp-scroll::-webkit-scrollbar-thumb { background: var(--performance-template-preview-divider); border-radius: 3px; }
 .ptp-scroll__wrap { width: 100%; max-width: 1000px; margin: 0 auto; }
 .ptp-body { box-sizing: border-box; }
 
@@ -579,33 +584,33 @@ function contentDescription(content: PerformanceTemplateContent) {
 /* 单面板：内容列固定 800 居中，内部 20 padding（实测 inner-scroll 800 / 文案 760） */
 .ptp-panel--single .ptp-body { width: 800px; max-width: calc(100% - 40px); margin: 0 auto; padding: 34px 20px 20px; }
 /* 查看结果：整栏浅底 + 800 白卡（py-14 px-10） */
-.ptp-panel--result, .ptp-panel--result .ptp-scroll { background: #f8f9fa; }
-.ptp-panel--result .ptp-body { width: 800px; max-width: calc(100% - 40px); margin: 0 auto; padding: 28px 20px; background: #fff; }
+.ptp-panel--result, .ptp-panel--result .ptp-scroll { background: var(--perf-n-50); }
+.ptp-panel--result .ptp-body { width: 800px; max-width: calc(100% - 40px); margin: 0 auto; padding: 28px 20px; background: var(--color-bg-card); }
 
 /* 页脚：高 63；双栏按钮贴面板左缘；单栏随 800 内容列（padding 0 24） */
-.ptp-footer { flex: none; height: 63px; display: flex; align-items: center; background: #fff; }
+.ptp-footer { flex: none; height: 63px; display: flex; align-items: center; background: var(--color-bg-card); }
 .ptp-footer__inner { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 1000px; }
 .ptp-panel--single .ptp-footer__inner { width: 800px; max-width: 100%; margin: 0 auto; padding: 0 24px; box-sizing: border-box; }
 .ptp-btn { width: 80px; height: 32px; padding: 4px 11px; box-sizing: border-box; border: var(--ptp-bw) solid transparent; border-radius: 6px; font-family: inherit; font-size: 14px; line-height: 22px; display: inline-flex; align-items: center; justify-content: center; cursor: default; }
-.ptp-btn--disabled { background: #bbbfc4; border-color: #bbbfc4; color: #fff; }
-.ptp-btn--cancel { background: #fff; border-color: #d0d3d4; color: #bbbfc4; }
+.ptp-btn--disabled { background: var(--color-border); border-color: var(--color-border); color: var(--color-bg-card); }
+.ptp-btn--cancel { background: var(--color-bg-card); border-color: var(--color-line-control); color: var(--color-border); }
 
 /* ---------- 被评估人：头像 40（mt 4）、姓名 16/22 600 #1d252f、行高 49.5、下距 20 ---------- */
 .ptp-user { display: flex; align-items: flex-start; width: 100%; min-height: 50px; margin-bottom: 20px; overflow: hidden; }
-.ptp-user__avatar { width: 40px; height: 40px; margin-top: 4px; flex: none; border-radius: 50%; background: #3370ff; display: inline-flex; align-items: center; justify-content: center; }
-.ptp-user__name { margin-left: 12px; margin-right: 4px; max-width: fit-content; font-size: 16px; font-weight: 600; line-height: 22px; color: #1d252f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ptp-user__avatar { width: 40px; height: 40px; margin-top: 4px; flex: none; border-radius: 50%; background: var(--perf-b-500); display: inline-flex; align-items: center; justify-content: center; }
+.ptp-user__name { margin-left: 12px; margin-right: 4px; max-width: fit-content; font-size: 16px; font-weight: 600; line-height: 22px; color: var(--performance-template-preview-active-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- 参考页签：条高 48、文字 16/24、右间距 28、选中 6px 指示条（bottom -3） ---------- */
-.ptp-ref-tabs { display: flex; align-items: center; height: 48px; margin: 0 -20px; padding: 0 28px; box-sizing: border-box; background: #fff; overflow-x: auto; overflow-y: hidden; }
+.ptp-ref-tabs { display: flex; align-items: center; height: 48px; margin: 0 -20px; padding: 0 28px; box-sizing: border-box; background: var(--color-bg-card); overflow-x: auto; overflow-y: hidden; }
 .ptp-ref-tabs::-webkit-scrollbar { height: 0; }
-.ptp-ref-tab { position: relative; flex: none; margin-right: 28px; padding: 12px 0; border: 0; background: none; font-family: inherit; font-size: 16px; font-weight: 400; line-height: 24px; color: #1f2329; white-space: nowrap; cursor: pointer; }
+.ptp-ref-tab { position: relative; flex: none; margin-right: 28px; padding: 12px 0; border: 0; background: none; font-family: inherit; font-size: 16px; font-weight: 400; line-height: 24px; color: var(--color-text-primary); white-space: nowrap; cursor: pointer; }
 .ptp-ref-tab:last-child { margin-right: 0; }
-.ptp-ref-tab--active { font-weight: 600; color: #3370ff; }
-.ptp-ref-tab--active::after { content: ''; position: absolute; left: 0; right: 0; bottom: -3px; height: 6px; border-radius: 3px; background: #3370ff; }
+.ptp-ref-tab--active { font-weight: 600; color: var(--perf-b-500); }
+.ptp-ref-tab--active::after { content: ''; position: absolute; left: 0; right: 0; bottom: -3px; height: 6px; border-radius: 3px; background: var(--perf-b-500); }
 .ptp-pane { padding-top: 20px; }
 
 /* ---------- 内容块：标题 16/24 600 + 描述 14/22 #646a73（无间隙），块间距 32 ---------- */
-.ptp-page-title { padding: 16px 0 12px; font-size: 20px; font-weight: 600; line-height: 30px; color: #1f2329; }
+.ptp-page-title { padding: 16px 0 12px; font-size: 20px; font-weight: 600; line-height: 30px; color: var(--color-text-primary); }
 .ptp-blocks { margin-top: 16px; }
 /* 查看结果：REA 页标题与首个内容块之间无 16 间距（标题文字 y=133、综合评级 y=174） */
 .ptp-body--result .ptp-blocks { margin-top: 0; }
@@ -620,8 +625,8 @@ function contentDescription(content: PerformanceTemplateContent) {
 /* 「添加」按 REA 实测：图标 14 与文字间距 4、左内缩 4；块级化避免行盒多出 1px 基线空隙 */
 .ptp :deep(.performance-add-another-button.performance-add-another-button) { display: flex; gap: 4px; padding-left: 4px; font-family: inherit; line-height: 22px; }
 .ptp-block__header { margin-bottom: 16px; }
-.ptp-block__title { font-size: 16px; font-weight: 600; line-height: 24px; color: #1f2329; }
-.ptp-block__desc { font-size: 14px; font-weight: 400; line-height: 22px; color: #646a73; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ptp-block__title { font-size: 16px; font-weight: 600; line-height: 24px; color: var(--color-text-primary); }
+.ptp-block__desc { font-size: 14px; font-weight: 400; line-height: 22px; color: var(--color-text-tertiary); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 预览内真实填写渲染器：取消自身水平 padding（REA 实测块标题/描述/字段左缘完全一致 x=1021），
    左缘统一由 .ptp-body--fill 的 padding 20 提供；垂直间距由 .ptp-block__header margin 与字段 margin 控制 */
 .ptp :deep(.performance-template-renderer--edit),
@@ -646,8 +651,8 @@ function contentDescription(content: PerformanceTemplateContent) {
    标题 14/22 600、正文 14/22，均 #1f2329；图标 16 与正文间距 8。 */
 .ptp :deep(.performance-prompt-display) { align-items: flex-start; padding: 9px 16px; border-radius: 6px; }
 .ptp :deep(.performance-prompt-display__icon) { flex: 0 0 16px; margin: 3px 8px 0 0; }
-.ptp :deep(.performance-prompt-display__title) { margin: 0 0 4px; font-family: inherit; font-size: 14px; font-weight: 600; line-height: 22px; color: #1f2329; }
-.ptp :deep(.performance-prompt-display__content) { font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; color: #1f2329; }
+.ptp :deep(.performance-prompt-display__title) { margin: 0 0 4px; font-family: inherit; font-size: 14px; font-weight: 600; line-height: 22px; color: var(--color-text-primary); }
+.ptp :deep(.performance-prompt-display__content) { font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; color: var(--color-text-primary); }
 
 /* ---------- 富文本填写项：REA 预览为真实编辑器外壳（工具栏 36 + 内容 100 + 边框） ----------
    实测：盒 144 高、字段名与盒间距 8、工具栏内缩 4/4 且图标步距 32、内容区 100 高且左内缩 8。 */
@@ -656,7 +661,7 @@ function contentDescription(content: PerformanceTemplateContent) {
 .ptp :deep(.performance-rich-text-box__content) { min-height: calc(var(--content-editor-height, 144px) - 44px); }
 .ptp :deep(.next-remix-rich-text-editor-content) { min-height: calc(var(--content-editor-height, 144px) - 44px); }
 .ptp :deep(.rich-input) { min-height: calc(var(--content-editor-height, 144px) - 44px); padding: 6px 8px; }
-.ptp :deep(.content-renderer-editor__body) { min-height: 0; padding: 6px 8px; color: #1f2329; }
+.ptp :deep(.content-renderer-editor__body) { min-height: 0; padding: 6px 8px; color: var(--color-text-primary); }
 .ptp :deep(.performance-rich-toolbar) { gap: 8px; padding: 4px 4px; }
 /* 评级项：REA 字段名行（22）与档位行间距 8（mb-4），默认 12 会多出 4px */
 .ptp :deep(.content-renderer-rating__body) { margin-top: 8px; }
@@ -666,6 +671,6 @@ function contentDescription(content: PerformanceTemplateContent) {
 /* ---------- 空态：mt 240，图 120 + 文案 14/22（间距 16） ---------- */
 .ptp-empty { margin-top: 240px; display: flex; flex-direction: column; align-items: center; }
 .ptp-empty__image { display: block; width: 120px; height: 120px; }
-.ptp-empty__desc { margin-top: 16px; font-size: 14px; line-height: 22px; color: #646a73; text-align: center; }
+.ptp-empty__desc { margin-top: 16px; font-size: 14px; line-height: 22px; color: var(--color-text-tertiary); text-align: center; }
 
 </style>

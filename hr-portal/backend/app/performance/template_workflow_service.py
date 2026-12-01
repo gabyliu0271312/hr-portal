@@ -605,6 +605,24 @@ def normalize_workflow_nodes(nodes: list[dict]) -> list[dict]:
     return normalized
 
 
+def _validate_more_reference_units(units, node_id):
+    unit_ids = {"performance", "transaction", "import"}
+    if not isinstance(units, dict):
+        raise TemplateWorkflowValidationError("更多参考设置不合法", node_id=node_id)
+    for unit_id, unit in units.items():
+        if unit_id not in unit_ids or not isinstance(unit, dict):
+            raise TemplateWorkflowValidationError("更多参考单元配置不合法", node_id=node_id)
+        if "name" in unit:
+            name = unit["name"].strip() if isinstance(unit["name"], str) else ""
+            if not 1 <= len(name) <= 100:
+                raise TemplateWorkflowValidationError("更多参考单元名称长度必须为 1-100", node_id=node_id)
+            unit["name"] = name
+        if "viewable" in unit and type(unit["viewable"]) is not bool:
+            raise TemplateWorkflowValidationError("更多参考单元查看设置不合法", node_id=node_id)
+    if not any(units.get(unit_id, {}).get("viewable", True) for unit_id in unit_ids):
+        raise TemplateWorkflowValidationError("更多参考至少保留一个可查看单元", node_id=node_id)
+
+
 def _validate_reference_contents(nodes: list[dict]) -> None:
     nodes_by_id = {str(node["node_id"]): node for node in nodes}
     for node in nodes:
@@ -612,14 +630,21 @@ def _validate_reference_contents(nodes: list[dict]) -> None:
             if (content.get("content_slot") or "fill") != "reference":
                 continue
             # 引用视图自身的页面名称（只作用于该引用，不写回来源环节），任意参考项都可设置。
-            page_name = (content.get("reference_settings") or {}).get("page_name")
+            reference_settings = content.get("reference_settings") or {}
+            page_name = reference_settings.get("page_name")
             if page_name is not None:
                 if not isinstance(page_name, str) or not page_name.strip() or len(page_name.strip()) > 100:
                     raise TemplateWorkflowValidationError(
                         "参考内容页面名称长度必须为 1-100",
                         node_id=node["node_id"],
                     )
-                content["reference_settings"]["page_name"] = page_name.strip()
+                reference_settings["page_name"] = page_name.strip()
+            if (
+                content.get("reference_kind") == "more"
+                and content.get("reference_value") == "more_reference"
+                and "more_reference_units" in reference_settings
+            ):
+                _validate_more_reference_units(reference_settings["more_reference_units"], node["node_id"])
             if content.get("reference_kind") != "node":
                 continue
             source_id = str(content.get("reference_value") or "")

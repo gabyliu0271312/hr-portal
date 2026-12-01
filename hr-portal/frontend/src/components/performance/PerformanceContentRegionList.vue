@@ -5,7 +5,7 @@
         tag="section"
         variant="root"
         class="result-view-section content-region"
-        :class="{ 'reference-content-group': region.kind === 'reference', 'is-dragging': dragging }"
+        :class="{ 'reference-content-group': region.kind === 'reference', 'content-region--separate-heading': region.separateHeading, 'is-dragging': dragging }"
         :selected="selectedRegionId === region.id"
         :style="itemStyle"
         :data-sortable-index="index"
@@ -13,12 +13,12 @@
         :aria-label="region.name"
         @mouseenter="hoveredRegionId = region.id"
         @mouseleave="leaveRegion(region.id)"
-        role="button"
-        tabindex="0"
-        :aria-pressed="selectedRegionId === region.id"
-        @keydown.enter.self.prevent="emit('activate', region.id)"
-        @keydown.space.self.prevent="emit('activate', region.id)"
-        @click="activateRegion(region.id, $event)"
+        :role="region.separateHeading ? undefined : 'button'"
+        :tabindex="region.separateHeading ? undefined : 0"
+        :aria-pressed="region.separateHeading ? undefined : selectedRegionId === region.id"
+        @keydown.enter.self="!region.separateHeading && activateFromKey(region.id, $event)"
+        @keydown.space.self="!region.separateHeading && activateFromKey(region.id, $event)"
+        @click="!region.separateHeading && activateRegion(region.id, $event)"
       >
         <PerformanceHorizontalDragHandle :label="`拖拽${region.name}区域`" :dragging="dragging" :disabled="disabled || regions.length < 2" :visible="hoveredRegionId === region.id || selectedRegionId === region.id || dragging" @click.stop />
         <slot v-if="region.kind === 'result'" name="result" />
@@ -33,10 +33,14 @@ import { ref } from 'vue'
 import PerformanceHorizontalDragHandle from './PerformanceHorizontalDragHandle.vue'
 import PerformanceContentSelectionFrame from './PerformanceContentSelectionFrame.vue'
 import UiSortableList from '../ui/UiSortableList.vue'
-defineProps<{ regions: Array<{ id: string; kind: string; name: string }>; disabled?: boolean; selectedRegionId?: string | null }>()
+defineProps<{ regions: Array<{ id: string; kind: string; name: string; separateHeading?: boolean }>; disabled?: boolean; selectedRegionId?: string | null }>()
 const emit = defineEmits<{ reorder: [from: number, to: number]; activate: [regionId: string] }>()
 const hoveredRegionId = ref<string | null>(null)
 function leaveRegion(regionId: string) { if (hoveredRegionId.value === regionId) hoveredRegionId.value = null }
+function activateFromKey(regionId: string, event: KeyboardEvent) {
+  event.preventDefault()
+  emit('activate', regionId)
+}
 function activateRegion(regionId: string, event: MouseEvent) {
   if ((event.target as Element).closest('button, input, textarea, select, a, [data-drag-handle], [role="toolbar"]')) return
   emit('activate', regionId)
@@ -52,5 +56,6 @@ function activateRegion(regionId: string, event: MouseEvent) {
 .content-region::after{content:"";position:absolute;inset:0;z-index:30;border-radius:inherit;pointer-events:none}
 .content-region.is-selected:not(:has(.performance-content-selection-frame--item:hover))::after{box-shadow:var(--performance-content-selected-shadow)}
 .content-region:not(.is-selected):hover:not(:has(.configured-content-card:hover))::after{outline:var(--performance-content-hover-outline);outline-offset:var(--performance-content-hover-outline-offset)}
+.content-region--separate-heading:not(.is-selected):has(.performance-content-selection-frame--item:hover)::after{outline:none}
 .content-region.is-dragging{opacity:.8}
 </style>

@@ -2508,6 +2508,9 @@ export interface PerformanceReferenceDisplaySettings {
   onlyWhenFilling?: boolean
 }
 
+export type PerformanceMoreReferenceUnit = 'performance' | 'transaction' | 'import'
+export type PerformanceMoreReferenceUnits = Partial<Record<PerformanceMoreReferenceUnit, { name?: string; viewable?: boolean }>>
+
 export interface PerformanceTemplateContent {
   id?: string
   type: 'work_summary' | 'rating' | 'custom' | 'reference' | 'prompt'
@@ -2523,6 +2526,7 @@ export interface PerformanceTemplateContent {
   reference_settings?: {
     /** 引用视图自身的页面名称，只作用于该引用，不写回来源环节。 */
     page_name?: string
+    more_reference_units?: PerformanceMoreReferenceUnits
     content_settings?: Record<string, { root?: PerformanceReferenceDisplaySettings; items?: Record<string, PerformanceReferenceDisplaySettings> }>
   }
   settings?: {

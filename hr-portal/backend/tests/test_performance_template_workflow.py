@@ -527,6 +527,103 @@ async def test_reference_relation_roundtrips_only_display_settings_and_keeps_sou
     assert db.added[0].after_state['nodes'][1]['content'][0]['reference_settings'] == reference_settings
 
 
+def _more_reference(**overrides):
+    return {
+        "content_id": "more-ref", "content_slot": "reference", "type": "reference",
+        "name": "更多参考", "items": [], "reference_kind": "more", "reference_value": "more_reference",
+        **overrides,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("defaults", [{}, {"import": {}}, {"import": {"viewable": True}}])
+async def test_more_reference_units_patch_get_normalizes_node_local_settings(workflow_save_setup, monkeypatch, defaults):
+    service, db = workflow_save_setup
+    db.workflow = PerformanceTemplateWorkflow(template_id=77, nodes=[], content_library=[])
+    monkeypatch.setattr(templates_router, "PerformanceTemplateWorkflowService", lambda _db: service)
+    units = {
+        "performance": {"name": f"  {'绩' * 100}  ", "viewable": False},
+        "transaction": {"viewable": False},
+        **defaults,
+    }
+    settings = {"more_reference_units": units, "page_name": "  参考页  ", "future": {"keep": True}}
+    final = {**_evaluation("final", "实线上级"), "include_final_result": True}
+    calibration = {**_evaluation("calibration", "实线上级"), "node_type": "calibration",
+                   "content": [_more_reference(reference_settings=settings)]}
+    payload = WorkflowUpdate.model_validate({"nodes": [final, calibration]})
+
+    patched = await templates_router.update_template_workflow(77, payload, _template_admin_context(), db)
+    fetched = await templates_router.get_template_workflow(77, _template_admin_context(), db)
+
+    expected = {**settings, "page_name": "参考页", "more_reference_units": {
+        **units, "performance": {"name": "绩" * 100, "viewable": False},
+    }}
+    for response in (patched, fetched):
+        assert response.nodes[1].content == [_more_reference(reference_settings=expected)]
+        assert not response.nodes[0].content
+        assert response.content_library == []
+    assert db.workflow.nodes[1]["content"][0]["reference_settings"] == expected
+    assert db.added[0].after_state["nodes"][1]["content"][0]["reference_settings"] == expected
+    assert db.commits == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("units, message", [
+    (None, "更多参考设置不合法"),
+    ([], "更多参考设置不合法"),
+    ({"unknown": {}}, "更多参考单元配置不合法"),
+    ({"import": []}, "更多参考单元配置不合法"),
+    ({"performance": {"name": "  "}}, "更多参考单元名称长度必须为 1-100"),
+    ({"performance": {"name": "x" * 101}}, "更多参考单元名称长度必须为 1-100"),
+    ({"performance": {"name": 123}}, "更多参考单元名称长度必须为 1-100"),
+    ({"performance": {"name": None}}, "更多参考单元名称长度必须为 1-100"),
+    ({"transaction": {"viewable": "false"}}, "更多参考单元查看设置不合法"),
+    ({"transaction": {"viewable": 0}}, "更多参考单元查看设置不合法"),
+    ({"transaction": {"viewable": None}}, "更多参考单元查看设置不合法"),
+    ({unit_id: {"viewable": False} for unit_id in ("performance", "transaction", "import")}, "更多参考至少保留一个可查看单元"),
+])
+async def test_more_reference_units_patch_rejects_invalid_settings_without_writes(workflow_save_setup, monkeypatch, units, message):
+    service, db = workflow_save_setup
+    monkeypatch.setattr(templates_router, "PerformanceTemplateWorkflowService", lambda _db: service)
+    final = {**_evaluation("final", "实线上级"), "include_final_result": True,
+             "content": [_more_reference(reference_settings={"more_reference_units": units})]}
+    payload = WorkflowUpdate.model_validate({"nodes": [final]})
+
+    with pytest.raises(HTTPException) as exc:
+        await templates_router.update_template_workflow(77, payload, _template_admin_context(), db)
+
+    assert exc.value.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert exc.value.detail == {"code": "TEMPLATE_WORKFLOW_INVALID", "message": message, "node_id": "final"}
+    assert db.added == []
+    assert db.commits == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reference", [
+    _more_reference(),
+    _more_reference(reference_settings={"more_reference_units": {}}),
+    _more_reference(reference_kind="node", reference_value="final", reference_settings={"more_reference_units": ["legacy"]}),
+    _more_reference(reference_value="other", reference_settings={"more_reference_units": ["legacy"]}),
+    _more_reference(content_slot="fill", reference_settings={"more_reference_units": ["legacy"]}),
+])
+async def test_more_reference_units_keeps_legacy_and_out_of_scope_references(workflow_save_setup, monkeypatch, reference):
+    service, db = workflow_save_setup
+    final = {**_evaluation("final", "实线上级"), "include_final_result": True}
+    calibration = {**_evaluation("calibration", "实线上级"), "node_type": "calibration", "content": [reference]}
+    db.workflow = PerformanceTemplateWorkflow(template_id=77, nodes=[final, calibration], content_library=[])
+    monkeypatch.setattr(templates_router, "PerformanceTemplateWorkflowService", lambda _db: service)
+
+    legacy = await templates_router.get_template_workflow(77, _template_admin_context(), db)
+    payload = WorkflowUpdate.model_validate({"nodes": [node.model_dump(exclude_unset=True) for node in legacy.nodes]})
+    patched = await templates_router.update_template_workflow(77, payload, _template_admin_context(), db)
+    fetched = await templates_router.get_template_workflow(77, _template_admin_context(), db)
+
+    expected = {**reference, "name": "final", "description": ""} if reference["reference_kind"] == "node" else reference
+    assert legacy.nodes[1].content == [reference]
+    assert patched.nodes[1].content == fetched.nodes[1].content == [expected]
+    assert db.commits == 1
+
+
 @pytest.mark.asyncio
 async def test_reference_patch_rejects_used_template_before_mutation(workflow_save_setup, monkeypatch):
     service, db = workflow_save_setup
