@@ -30,11 +30,11 @@ function data(active_tab: string): PerformanceReferenceDetail {
   }
 }
 
-async function open(tab = historyKey, openingId = '21') {
+async function open(tab = historyKey, openingId = '21', source = { task_id: '10' } as Record<string, string>) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{
     path: '/performance/review/reference-detail', name: 'PerformanceReferenceDetail', component: PerformanceReferenceDetailPage,
   }] })
-  await router.push({ name: 'PerformanceReferenceDetail', query: { task_id: '10', opening_id: openingId, tab } })
+  await router.push({ name: 'PerformanceReferenceDetail', query: { ...source, opening_id: openingId, tab } })
   const wrapper = mount(PerformanceReferenceDetailPage, { global: { plugins: [router] } })
   await flushPromises()
   return { router, wrapper }
@@ -117,6 +117,39 @@ it('removes the detail and selector if the source no longer authorizes the cycle
   expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
   expect(wrapper.find('.reference-detail__headline').exists()).toBe(false)
   expect(wrapper.find('.reference-cycle-trigger').exists()).toBe(false)
+})
+
+it('keeps the management source on history links, stage and cycle changes, then clears a denied role', async () => {
+  const source = { project_id: '3', member_id: '9007199254740993', management_role: 'hrbp' }
+  const query = { source_project_id: source.project_id, source_member_id: source.member_id, source_management_role: source.management_role }
+  vi.mocked(getPerformanceReferenceDetail).mockImplementation(async (_source, _opening, tab) => data(tab || 'stage-a'))
+  vi.mocked(getPerformanceReferenceCycles).mockResolvedValue([{ opening_id: '7', cycle_name: '更早周期', start_at: '2024-01-01', end_at: '2024-06-30' }])
+  const { wrapper, router } = await open(historyKey, '21', query)
+  expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith(source, '21', historyKey)
+  expect(wrapper.get('a[target="_blank"]').attributes('href')).toContain('source_project_id=3&source_member_id=9007199254740993&source_management_role=hrbp&opening_id=7')
+  await wrapper.findAll('[role="tab"]')[1].trigger('click')
+  await flushPromises()
+  expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith(source, '21', 'stage-b')
+  const picker = wrapper.getComponent(PerformanceReferenceCyclePicker)
+  picker.vm.$emit('open')
+  await flushPromises()
+  expect(getPerformanceReferenceCycles).toHaveBeenCalledWith(source)
+  picker.vm.$emit('update:modelValue', '7')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ ...query, opening_id: '7' })
+  expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith(source, '7', undefined)
+  vi.mocked(getPerformanceReferenceDetail).mockRejectedValueOnce({ response: { status: 404 } })
+  await router.replace({ query: { ...router.currentRoute.value.query, source_management_role: 'project_admin' } })
+  await flushPromises()
+  expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith({ ...source, management_role: 'project_admin' }, '7', undefined)
+  expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
+  expect(wrapper.find('.reference-detail__headline').exists()).toBe(false)
+})
+
+it('rejects mixed task and management sources without an API call', async () => {
+  const { wrapper } = await open(historyKey, '21', { task_id: '10', source_project_id: '3', source_member_id: '4', source_management_role: 'hrbp' })
+  expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
+  expect(getPerformanceReferenceDetail).not.toHaveBeenCalled()
 })
 
 it('clears the previously loaded contents when the next read is denied', async () => {

@@ -15952,17 +15952,26 @@ def test_report_note_migration_upgrade_downgrade_and_postgresql_ddl():
 
 @pytest.mark.asyncio
 async def test_task_performance_reference_sql_returns_only_published_prior_ratings(monkeypatch):
-    from fastapi import HTTPException
+    from copy import deepcopy
+    from dataclasses import replace
+
+    from fastapi import HTTPException, Request
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import CheckConstraint, Integer, JSON, MetaData, create_engine
     from sqlalchemy.dialects.postgresql import JSONB
     from sqlalchemy.orm import Session
     from sqlalchemy.schema import CreateTable
+    from app.core.config import settings
+    from app.main import app
     from app.performance import models as pm, projects_router as routes, reference_detail_router, result_view_scope
+    from app.performance.auth_context import management_request_context
 
     metadata = MetaData()
     for model in (pm.PerformanceCycle, pm.PerformanceProject, pm.PerformanceProjectNodeSnapshot,
                   pm.PerformanceProjectMemberSnapshot, pm.PerformanceProjectMember, pm.PerformanceNodeTask,
-                  pm.PerformanceNodeTaskAuthorization, pm.PerformanceResultOpening):
+                  pm.PerformanceNodeTaskAuthorization, pm.PerformanceResultOpening, pm.PerformanceRole,
+                  pm.PerformanceAuthorizationSnapshot, pm.PerformanceAuthorizationSnapshotPerson, pm.PerformanceHrbpPermission,
+                  pm.PerformanceOtherPermissionSetting, pm.PerformanceSubjectVisibilitySetting, pm.PerformanceAuditEvent):
         table = model.__table__.to_metadata(metadata)
         for constraint in list(table.constraints):
             if isinstance(constraint, CheckConstraint):
@@ -15999,7 +16008,8 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
             session.add(pm.PerformanceCycle(id=project_id, cycle_ref=cycle_ref, name=f"{year}年绩效", start_at=datetime(year, 1, 1), end_at=datetime(year, 12, 31)))
             session.add(pm.PerformanceProject(id=project_id, cycle_ref=cycle_ref, project_ref=f"P{project_id}", status="STARTED", settings={}))
             session.add(pm.PerformanceProjectMemberSnapshot(id=project_id, project_id=project_id, cycle_ref=cycle_ref, snapshot_version=1))
-            session.add(pm.PerformanceProjectMember(id=project_id, snapshot_id=project_id, employee_no="E1", display_name="员工"))
+            session.add(pm.PerformanceProjectMember(id=project_id, snapshot_id=project_id, employee_no="E1", display_name="员工",
+                organization_ref="集团/研发", employee_type="正式", position_level="P3"))
             template = {"node_type": "evaluation", "executor_role_code": "assessment.line_manager", "include_final_result": True, "content": [final_content, reference]}
             node = pm.PerformanceProjectNodeSnapshot(id=project_id * 10, project_id=project_id, node_type="evaluation", node_id="manager", node_order=1, config={"template": template})
             session.add(node)
@@ -16015,6 +16025,20 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
             session.add(pm.PerformanceResultOpening(id=project_id, project_id=project_id, cycle_ref=cycle_ref, employee_no=employee,
                 opened_at=datetime(2025, 1, 1), result_version=version))
         session.add(pm.PerformanceProject(id=8, cycle_ref="C2", project_ref="P8", status="STARTED", settings={}))
+        source_project = session.get(pm.PerformanceProject, 3)
+        source_project.settings = {"data_managers": ["HRBP", "PROJECT_ADMIN"]}
+        source_project.administrators = ["管理员甲"]
+        session.add_all([
+            pm.PerformanceRole(id=role_id, code=f"performance.{role}", name=role, role_type="MANAGEMENT",
+                function_permission_keys=["performance.frontend.data-view"], is_active=True)
+            for role_id, role in enumerate(("hrbp", "project_admin"), 1)
+        ])
+        session.add(pm.PerformanceAuthorizationSnapshot(id=3, cycle_ref="C3", status="LOCKED"))
+        session.add(pm.PerformanceAuthorizationSnapshotPerson(id=1, snapshot_id=3, employee_no="A1", display_name="管理员甲"))
+        session.add(pm.PerformanceHrbpPermission(id=1, cycle_ref="C3", hrbp_employee_no="H1", scope=["集团/研发"], invisible_people=[]))
+        session.add(pm.PerformanceSubjectVisibilitySetting(id=1, rules={"hrbp": ["employee_type"], "activity_manager": ["position_level"]}))
+        session.add(pm.PerformanceProjectMember(id=31, snapshot_id=3, employee_no="E3", display_name="无评估任务成员", organization_ref="集团/研发"))
+        session.get(pm.PerformanceNodeTask, 2).draft_answers = {"note": "不应返回的未提交草稿"}
         session.flush()
 
         class Db:
@@ -16033,6 +16057,62 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         assert all("status_label" not in row for row in result["records"])
         assert "detail" not in newer and "detail" not in older
         assert (result["page_name"], result["performance_title"]) == ("往期资料", "往期绩效")
+
+        def request_context(request: Request):
+            return management_request_context(request, replace(context(), effective_employee_no=actor.actor_ref))
+
+        monkeypatch.setitem(app.dependency_overrides, reference_detail_router.get_performance_access_context, request_context)
+        monkeypatch.setitem(app.dependency_overrides, reference_detail_router.get_session, lambda: db)
+        url = f"{settings.API_PREFIX}/performance/projects/3/members/3/performance-reference"
+        for role, actor_ref, field in (("hrbp", "H1", "employee_type"), ("project_admin", "A1", "position_level")):
+            actor.actor_ref = actor_ref
+            selected = replace(context(), management_role=role, management_cycle_id=3, management_project_id=3, effective_employee_no=actor_ref)
+            drawer = await routes._project_member_detail(source_project, "E1", selected, db, 3, view="drawer", tab=routes.MORE_REFERENCE_TAB)
+            tab = next(item for item in drawer["management_tabs"] if item["key"] == routes.MORE_REFERENCE_TAB)
+            assert tab["task_id"] is None
+            assert tab["management_reference_source"] == {"project_id": "3", "member_id": "3", "management_role": role}
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                summary_response = await client.get(url, params={"management_role": role})
+                history_response = await client.get(f"{url}/2", params={"management_role": role})
+                assert summary_response.status_code == history_response.status_code == 200
+                assert history_response.headers["cache-control"] == "no-store"
+                assert (await client.post(f"{url}/2", params={"management_role": role})).status_code == 405
+                assert (await client.get(f"{url}/2")).json() == {"detail": "PERFORMANCE_REFERENCE_NOT_FOUND"}
+            summary = summary_response.json()
+            assert [row["opening_id"] for row in summary["records"]] == ["2", "1"]
+            assert summary["records"][0]["ratings"] == newer["ratings"]
+            history = history_response.json()
+            assert history["cycle_name"] == "2025年绩效"
+            assert [item["key"] for item in history["person"]["profile_fields"]] == [field]
+            assert history["section"]["tab"]["answers"]["rating"] == "a"
+            assert "未提交草稿" not in str(history)
+            for member_id, opening_id in ((2, 2), (31, 2), (3, 3), (3, 5), (3, 6), (3, 8)):
+                with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+                    await reference_detail_router.get_management_performance_reference_detail(3, member_id, opening_id, selected, db)
+            with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+                await reference_detail_router.get_management_performance_reference(3, 3, replace(selected, management_cycle_id=2), db)
+            with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+                await reference_detail_router.get_management_performance_reference(3, 3, replace(selected, management_role="project_admin" if role == "hrbp" else "hrbp"), db)
+            source_stage = session.get(pm.PerformanceProjectNodeSnapshot, 30)
+            original_config = source_stage.config
+            closed_config = deepcopy(original_config)
+            closed_config["template"]["content"][1]["reference_settings"]["more_reference_units"]["performance"]["viewable"] = False
+            source_stage.config = closed_config
+            with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+                await reference_detail_router.get_management_performance_reference(3, 3, selected, db)
+            source_stage.config = original_config
+            if role == "hrbp":
+                permission = session.get(pm.PerformanceHrbpPermission, 1)
+                permission.invisible_people = ["E1"]
+            else:
+                source_project.administrators = []
+            with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+                await reference_detail_router.get_management_performance_reference(3, 3, selected, db)
+            with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+                await reference_detail_router.get_management_performance_reference_detail(3, 3, 2, selected, db, routes.MORE_REFERENCE_TAB)
+        with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+            await reference_detail_router.get_management_performance_reference(3, 3, context(), db)
+        actor.actor_ref = "M-new"
 
         async def historical_projection(project, employee_no, _context, _db, root_review_id, **kwargs):
             assert (project.id, employee_no, root_review_id) == (2, "E1", 2)
@@ -16062,7 +16142,6 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
             await routes.get_task_performance_reference(3, context(), db)
         actor.actor_ref = "M-new"
-        from copy import deepcopy
         config = deepcopy(node.config)
         config["template"]["content"][1]["reference_settings"]["more_reference_units"]["performance"]["viewable"] = False
         node.config = config

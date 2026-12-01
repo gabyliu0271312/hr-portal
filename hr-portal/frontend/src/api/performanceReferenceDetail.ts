@@ -1,5 +1,23 @@
 import { api } from './client'
-import type { PerformanceReferenceRecord, PerformanceReferenceTab, SelfSummaryProfileField } from './performance'
+import type { PerformanceManagementReferenceSource, PerformanceReferenceRecord, PerformanceReferenceTab, SelfSummaryProfileField } from './performance'
+
+export type PerformanceReferenceSource = string | number | PerformanceManagementReferenceSource
+
+function referenceEndpoint(source: PerformanceReferenceSource) {
+  const encode = encodeURIComponent
+  return typeof source === 'object'
+    ? `/performance/projects/${encode(source.project_id)}/members/${encode(source.member_id)}/performance-reference`
+    : `/performance/tasks/${encode(source)}/performance-reference`
+}
+
+function managementParams(source: PerformanceReferenceSource) {
+  return typeof source === 'object' ? { management_role: source.management_role } : undefined
+}
+
+export async function getManagementPerformanceReference(source: PerformanceManagementReferenceSource) {
+  const { data } = await api.get<{ records: PerformanceReferenceRecord[] }>(referenceEndpoint(source), { params: managementParams(source) })
+  return data
+}
 
 export interface PerformanceReferenceDetail {
   person: { display_name: string; profile_fields: SelfSummaryProfileField[] }
@@ -10,23 +28,24 @@ export interface PerformanceReferenceDetail {
     | { kind: 'more_reference'; title: string; records: PerformanceReferenceRecord[] }
 }
 
-export async function getPerformanceReferenceDetail(taskId: string, openingId: string, tab?: string) {
+export async function getPerformanceReferenceDetail(source: PerformanceReferenceSource, openingId: string, tab?: string) {
   const { data } = await api.get<PerformanceReferenceDetail>(
-    `/performance/tasks/${encodeURIComponent(taskId)}/performance-reference/${encodeURIComponent(openingId)}`,
-    { params: tab ? { tab } : undefined },
+    `${referenceEndpoint(source)}/${encodeURIComponent(openingId)}`,
+    { params: { ...managementParams(source), ...(tab ? { tab } : {}) } },
   )
   return data
 }
 
 export type PerformanceReferenceCycle = Pick<PerformanceReferenceRecord, 'opening_id' | 'cycle_name' | 'start_at' | 'end_at' | 'status_label'>
 
-export async function getPerformanceReferenceCycles(taskId: string) {
-  const { data } = await api.get<{ records: PerformanceReferenceCycle[] }>(
-    `/performance/tasks/${encodeURIComponent(taskId)}/performance-reference`,
-  )
+export async function getPerformanceReferenceCycles(source: PerformanceReferenceSource) {
+  const { data } = await api.get<{ records: PerformanceReferenceCycle[] }>(referenceEndpoint(source), { params: managementParams(source) })
   return data.records
 }
 
-export function performanceReferenceDetailLocation(taskId: string | number, openingId: string | number) {
-  return { name: 'PerformanceReferenceDetail', query: { task_id: String(taskId), opening_id: String(openingId) } }
+export function performanceReferenceDetailLocation(source: PerformanceReferenceSource, openingId: string | number) {
+  const query = typeof source === 'object'
+    ? { source_project_id: source.project_id, source_member_id: source.member_id, source_management_role: source.management_role }
+    : { task_id: String(source) }
+  return { name: 'PerformanceReferenceDetail', query: { ...query, opening_id: String(openingId) } }
 }

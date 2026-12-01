@@ -11,7 +11,7 @@
           <span class="history-record__cycle" :title="record.cycle_name">{{ record.cycle_name }}</span>
           <span v-if="record.status_label" class="history-record__status">{{ record.status_label }}</span>
           <div class="history-record__actions">
-            <RouterLink class="history-record__detail" :to="performanceReferenceDetailLocation(taskId, record.opening_id)" target="_blank" rel="noopener" :aria-label="`${record.cycle_name}详情（新标签页）`">详情</RouterLink>
+            <RouterLink class="history-record__detail" :to="performanceReferenceDetailLocation(source, record.opening_id)" target="_blank" rel="noopener" :aria-label="`${record.cycle_name}详情（新标签页）`">详情</RouterLink>
           </div>
         </header>
         <div class="history-record__body">
@@ -30,11 +30,11 @@
 
 <script setup lang="ts">
 import type { PerformanceReferenceRecord } from '@/api/performance'
-import { performanceReferenceDetailLocation } from '@/api/performanceReferenceDetail'
+import { performanceReferenceDetailLocation, type PerformanceReferenceSource } from '@/api/performanceReferenceDetail'
 import UiSurface from '@/components/ui/UiSurface.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
 
-defineProps<{ title: string; taskId: string | number; records: PerformanceReferenceRecord[] }>()
+defineProps<{ title: string; source: PerformanceReferenceSource; records: PerformanceReferenceRecord[] }>()
 const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 const date = (value: string) => value ? formatter.format(new Date(value)) : ''
 </script>

@@ -32,6 +32,16 @@ async def validate_management_project(context, project, db):
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
 
 
+async def named_management_actor(context, project, db):
+    try:
+        actor = await read_subject_reference(db, ("management_actor", context, project.cycle_ref), lambda: resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True))
+    except PerformanceIdentityMappingNotFound:
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN") from None
+    if actor.actor_type != "EMPLOYEE":
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    return actor
+
+
 async def named_project_scope(context, project, db, function_key, *, candidates=None):
     from app.performance import projects_router as shared
 
@@ -46,12 +56,7 @@ async def named_project_scope(context, project, db, function_key, *, candidates=
     )))
     if role is None or function_key not in (role.function_permission_keys or []):
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
-    try:
-        actor = await read_subject_reference(db, ("management_actor", context, project.cycle_ref), lambda: resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True))
-    except PerformanceIdentityMappingNotFound:
-        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN") from None
-    if actor.actor_type != "EMPLOYEE":
-        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    actor = await named_management_actor(context, project, db)
     if role_key == "project_admin":
         async def load_people():
             return list((await db.execute(select(PerformanceAuthorizationSnapshotPerson).join(

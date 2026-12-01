@@ -2,7 +2,7 @@
   <section v-if="reference.kind === 'more_reference'" class="performance-reference-content performance-reference-content--history" :aria-label="reference.node_name">
     <PerformanceMoreReference runtime :units="moreReferenceUnits">
       <template #unit="{ unit }">
-        <PerformanceHistoryReference v-if="unit.key === 'performance' && reference.task_id" :title="unit.name.trim() || unit.label" :task-id="reference.task_id" :employee-no="reference.employee_no" />
+        <PerformanceHistoryReference v-if="unit.key === 'performance' && historySource" :title="unit.name.trim() || unit.label" :source="historySource" :employee-no="reference.employee_no" />
       </template>
     </PerformanceMoreReference>
   </section>
@@ -54,7 +54,8 @@ import PerformanceReminderButton from './PerformanceReminderButton.vue'
 import UiButton from '../ui/UiButton.vue'
 
 const props = defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean }>()
-const moreReferenceUnits = computed(() => props.reference.more_reference_units ?? (props.reference.task_id ? {
+const historySource = computed(() => props.reference.management_reference_source ?? props.reference.task_id)
+const moreReferenceUnits = computed(() => props.reference.more_reference_units ?? (historySource.value ? {
   performance: { name: props.reference.performance_title },
   transaction: { viewable: false },
   import: { viewable: false },

@@ -18,7 +18,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
+from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.calibration_service import calibration_task_scope, calibration_phase_window, distribution_summary, CalibrationConflict, extend_calibration_member
@@ -3308,15 +3308,18 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None):
     ))
     if member_id is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
+    return await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, opening_id=opening_id)
+
+
+async def _performance_reference_summary(reference, cycle_ref, employee_no, db, *, opening_id=None):
     return {
         "page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
-        "records": await _performance_reference_records(task, db, opening_id=opening_id),
+        "records": await _performance_reference_records(cycle_ref, employee_no, db, opening_id=opening_id),
     }
 
 
-async def _performance_reference_records(task, db, *, opening_id=None):
-    current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == task.cycle_ref).scalar_subquery()
-    employee_no = task.target_employee_no
+async def _performance_reference_records(cycle_ref, employee_no, db, *, opening_id=None):
+    current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == cycle_ref).scalar_subquery()
     statement = select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
         PerformanceProject, PerformanceProject.id == PerformanceResultOpening.project_id,
     ).join(PerformanceCycle, PerformanceCycle.cycle_ref == PerformanceProject.cycle_ref).where(
@@ -5014,18 +5017,22 @@ async def _project_member_detail(
     view: str | None = None,
     tab: str | None = None,
     read_context: dict | None = None,
+    reference_source_only: bool = False,
+    published_reference_actor: TrustedPerformanceActor | None = None,
 ):
     """被评估人管理详情（management_tabs + stage_views）。
 
     skip_scope=True 用于评估人（handler）视角——调用方已通过 _self_summary_task 的
     handler 授权保证该成员可见，跳过 _project_data_scope 的管理范围检查；
     visibility_role 由调用方传入（评估人视角用 resolve_subject_visibility_role 的结果），
-    None 时按管理视角计算（_member_visibility_role）。
+    None 时按管理视角计算（_member_visibility_role）。published_reference_actor 仅用于来源
+    已授权且开通记录已绑定的历史投影，保留来源身份和管理角色，不重复鉴权历史项目。
     """
     _enable_member_read_reuse(db)
+    published_reference = published_reference_actor is not None
     if context.management_role:
         visibility_role = "hrbp" if context.management_role == "hrbp" else "activity_manager"
-    if not skip_scope or context.management_role:
+    if not published_reference and (not skip_scope or context.management_role):
         scope = await _project_data_scope(context, project, db, "performance.frontend.data-view")
         if scope is not None and employee_no not in scope:
             raise HTTPException(status_code=404, detail="PROJECT_MEMBER_NOT_FOUND")
@@ -5037,12 +5044,16 @@ async def _project_member_detail(
         PerformanceProjectMemberSnapshot.project_id == project.id,
         PerformanceProjectMember.employee_no == employee_no,
     )
-    member_query = member_query.where(PerformanceProjectMember.id == root_review_id) if root_review_id is not None else member_query.where(PerformanceProjectMember.snapshot_id == _latest_member_snapshot_statement(project.id))
+    if root_review_id is not None:
+        member_query = member_query.where(PerformanceProjectMember.id == root_review_id)
+    if root_review_id is None or reference_source_only:
+        member_query = member_query.where(PerformanceProjectMember.snapshot_id == _latest_member_snapshot_statement(project.id))
+    if reference_source_only:
+        member_query = member_query.where(PerformanceProjectMemberSnapshot.cycle_ref == project.cycle_ref)
     member = await db.scalar(member_query)
     if member is None:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_NOT_FOUND")
     snapshot_id = member.snapshot_id
-    actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
     nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(
         PerformanceProjectNodeSnapshot.project_id == project.id,
     ).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
@@ -5053,7 +5064,33 @@ async def _project_member_detail(
         PerformanceNodeTask.node_snapshot_id.in_([node.id for node in nodes]),
         PerformanceNodeTask.revoked_at.is_(None),
     ).order_by(PerformanceNodeTask.id))).scalars().all())
+    if published_reference:
+        tasks = [task for task in tasks if task.cycle_ref == project.cycle_ref]
     all_nodes, all_tasks = nodes, tasks
+    nodes = [node for node in nodes if node.node_type in {"work_summary", "evaluation", "result_communication", "result_reconsideration"}]
+    by_node = {node.id: [] for node in nodes}
+    for task in tasks:
+        if task.node_snapshot_id in by_node:
+            by_node[task.node_snapshot_id].append(task)
+    submitted_communications = [(task, node) for node in nodes if node.node_type == "result_communication" for task in by_node[node.id] if task.submitted_at is not None]
+    selected_node = max(submitted_communications, key=lambda pair: (pair[0].submitted_at, pair[0].id))[1] if submitted_communications else _final_result_snapshot(nodes)
+    selected_node = selected_node or next((node for node in reversed(nodes) if by_node[node.id]), None)
+    if reference_node_id is not None:
+        selected_node = next((node for node in nodes if node.node_type == "result_reconsideration"
+                              and node.node_id == reference_node_id and by_node[node.id]), selected_node)
+    if selected_node is None:
+        raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
+    management_reference = None
+    if context.management_role in {"hrbp", "project_admin"} and not published_reference and not skip_scope and reference_node_id is None and source_task_id is None:
+        config = _snapshot_more_reference(selected_node)
+        if (config is not None and (config[1].get("performance") or {}).get("viewable", True) is True
+                and any(task.cycle_ref == project.cycle_ref for related in by_node.values() for task in related)):
+            management_reference = config
+    if reference_source_only:
+        if management_reference is None:
+            raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
+        return management_reference
+    actor = published_reference_actor or await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
     active_by_task = None
     started = getattr(project, "status", None) == PROJECT_STATUS_STARTED
     if read_context is not None and started:
@@ -5068,28 +5105,15 @@ async def _project_member_detail(
         for grant in grants:
             active_by_task.setdefault(grant.task_id, []).append(grant)
     if read_context is not None:
-        read_context.update(member=member, nodes=nodes, tasks=tasks, actor=actor, active_by_task=active_by_task)
+        read_context.update(member=member, nodes=all_nodes, tasks=tasks, actor=actor, active_by_task=active_by_task)
     from app.performance.member_reminders import preload_member_reminders
-    nodes_by_id = {node.id: node for node in nodes}
-    reminder_candidates = None if view != "drawer" else {
+    nodes_by_id = {node.id: node for node in all_nodes}
+    reminder_candidates = set() if published_reference else None if view != "drawer" else {
         task.id for task in tasks if task.node_snapshot_id in nodes_by_id
         and _reminder_task_pending(task, nodes_by_id[task.node_snapshot_id], project)
     }
     if started and (reminder_candidates is None or reminder_candidates):
-        await preload_member_reminders(project, [member], context, db, tasks=tasks, nodes=nodes, active_by_task=active_by_task, actor=actor)
-    nodes = [node for node in nodes if node.node_type in {"work_summary", "evaluation", "result_communication", "result_reconsideration"}]
-    by_node = {node.id: [] for node in nodes}
-    for task in tasks:
-        if task.node_snapshot_id in by_node:
-            by_node[task.node_snapshot_id].append(task)
-    submitted_communications = [(task, node) for node in nodes if node.node_type == "result_communication" for task in by_node[node.id] if task.submitted_at is not None]
-    selected_node = max(submitted_communications, key=lambda pair: (pair[0].submitted_at, pair[0].id))[1] if submitted_communications else _final_result_snapshot(nodes)
-    selected_node = selected_node or next((node for node in reversed(nodes) if by_node[node.id]), None)
-    if reference_node_id is not None:
-        selected_node = next((node for node in nodes if node.node_type == "result_reconsideration"
-                              and node.node_id == reference_node_id and by_node[node.id]), selected_node)
-    if selected_node is None:
-        raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
+        await preload_member_reminders(project, [member], context, db, tasks=tasks, nodes=all_nodes, active_by_task=active_by_task, actor=actor)
     selected_tasks = by_node[selected_node.id]
     selected_task = max(selected_tasks, key=lambda task: (task.submitted_at is not None, task.submitted_at.isoformat() if task.submitted_at else "", task.id), default=None)
     active_tab = tab if isinstance(tab, str) and tab else f"management-{selected_node.node_id}"
@@ -5126,7 +5150,7 @@ async def _project_member_detail(
         content_loaded = view != "drawer" or active_tab == f"management-{node.node_id}"
         related = by_node[node.id]
         if node.node_type == "result_reconsideration":
-            if not related:
+            if not related or published_reference and not any(task.submitted_at is not None for task in related):
                 continue
             if not content_loaded:
                 representative = max(related, key=lambda task: (task.submitted_at is not None, task.submitted_at.isoformat() if task.submitted_at else "", task.id))
@@ -5236,7 +5260,7 @@ async def _project_member_detail(
             **feedback,
         })
     okr_relation = next((content for template in template_metadata.values() for content in template.get("content") or [] if content.get("content_slot") == "reference" and content.get("reference_kind") == "more" and content.get("reference_value") == "okr"), None)
-    if okr_relation is not None:
+    if okr_relation is not None and not published_reference:
         okr_loaded = view != "drawer" or active_tab == "management-okr"
         okr = None
         okrs = []
@@ -5254,7 +5278,12 @@ async def _project_member_detail(
     if more_reference is not None:
         source_task = next((task for task in by_node[reference_node.id] if task.id == source_task_id), None)
         history_task_id = source_task.id if _can_read_performance_reference(source_task, reference_node, project, actor, context, more_reference[1]) else None
-        tabs.append(_more_reference_tab(more_reference, employee_no, history_task_id=history_task_id))
+        more_tab = _more_reference_tab(more_reference, employee_no, history_task_id=history_task_id)
+        if management_reference is not None:
+            more_tab["management_reference_source"] = {
+                "project_id": str(project.id), "member_id": str(member.id), "management_role": context.management_role,
+            }
+        tabs.append(more_tab)
         configured_keys = []
         for content in ((reference_node.config or {}).get("template") or {}).get("content") or []:
             if content.get("content_slot") != "reference" or (content.get("settings") or {}).get("allowView") is False:
@@ -5414,6 +5443,8 @@ async def project_member_detail(
         ))
     if (member is None or member.id != detail["root_review_id"]
             or read_context and member.snapshot_id != latest_snapshot_id):
+        for item in detail["management_tabs"]:
+            item.pop("management_reference_source", None)
         return detail
     try:
         remove_scope = await _project_data_scope(context, project, db, "performance.frontend.manage-evaluatees")

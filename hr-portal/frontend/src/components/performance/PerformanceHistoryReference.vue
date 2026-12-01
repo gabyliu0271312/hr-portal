@@ -1,5 +1,5 @@
 <template>
-  <PerformanceReferenceDetailHistory :title="title" :task-id="taskId" :records="records">
+  <PerformanceReferenceDetailHistory :title="title" :source="source" :records="records">
     <template v-if="loading || error" #empty>
       <p v-if="loading" class="history-reference__empty" role="status">正在加载绩效信息…</p>
       <p v-else class="history-reference__empty" role="alert">{{ error }} <UiButton v-if="retry" variant="link" @click="load">重试</UiButton></p>
@@ -11,10 +11,11 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { performanceReviewApi, type PerformanceReferenceRecord } from '@/api/performance'
+import { getManagementPerformanceReference, type PerformanceReferenceSource } from '@/api/performanceReferenceDetail'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceReferenceDetailHistory from './PerformanceReferenceDetailHistory.vue'
 
-const props = defineProps<{ title: string; taskId: number; employeeNo: string }>()
+const props = defineProps<{ title: string; source: PerformanceReferenceSource; employeeNo: string }>()
 const records = ref<PerformanceReferenceRecord[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -28,18 +29,20 @@ async function load() {
   error.value = ''
   retry.value = false
   try {
-    const result = await performanceReviewApi.performanceReference(props.taskId)
+    const result = typeof props.source === 'object'
+      ? await getManagementPerformanceReference(props.source)
+      : await performanceReviewApi.performanceReference(Number(props.source))
     if (current === request) records.value = result.records
   } catch (response) {
     if (current !== request) return
     const status = (response as { response?: { status?: number } })?.response?.status
-    retry.value = status !== 403 && status !== 404
+    retry.value = status !== 403 && status !== 404 && status !== 422
     error.value = retry.value ? '绩效信息加载失败' : '绩效信息不可查看'
   } finally {
     if (current === request) loading.value = false
   }
 }
-watch(() => [props.taskId, props.employeeNo], load, { immediate: true })
+watch([() => JSON.stringify(props.source), () => props.employeeNo], load, { immediate: true })
 watch(employeeSwitchEpoch, () => {
   ++request
   records.value = []

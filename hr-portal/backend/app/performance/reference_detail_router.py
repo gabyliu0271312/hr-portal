@@ -6,7 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_session
 from app.performance import projects_router as review
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
-from app.performance.models import PerformanceProject, PerformanceResultOpening
+from app.performance.management_scope import named_management_actor
+from app.performance.models import PerformanceProject, PerformanceProjectMember, PerformanceResultOpening
+from app.performance.subject_visibility_service import subject_read_batch
 
 router = APIRouter(prefix="/performance", tags=["performance-projects"])
 MORE_REFERENCE_TAB = review.MORE_REFERENCE_TAB
@@ -38,10 +40,68 @@ async def get_performance_reference_detail(
     db: Annotated[AsyncSession, Depends(get_session)],
     tab: Annotated[str | None, Query(max_length=128)] = None,
 ):
+    return await _reference_detail(
+        review._task_performance_reference(task_id, context, db, opening_id=None if tab == MORE_REFERENCE_TAB else opening_id),
+        opening_id, context, db, tab,
+    )
+
+
+async def _management_performance_reference(project_id, member_id, context, db, *, opening_id=None):
+    if context.management_role not in {"hrbp", "project_admin"}:
+        raise _not_found()
+    project = await review._get_project(db, project_id)
+    member = await db.get(PerformanceProjectMember, member_id)
+    if member is None:
+        raise _not_found()
+    with subject_read_batch(db):
+        config = await review._project_member_detail(project, member.employee_no, context, db, member_id, reference_source_only=True)
+        actor = await named_management_actor(context, project, db)
+    reference = await review._performance_reference_summary(config, project.cycle_ref, member.employee_no, db, opening_id=opening_id)
+    return reference, actor
+
+
+@router.get("/projects/{project_id}/members/{member_id}/performance-reference")
+async def get_management_performance_reference(
+    project_id: RecordId,
+    member_id: RecordId,
+    context: Annotated[PerformanceAccessContext, Depends(get_performance_access_context)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+):
     try:
-        reference = await review._task_performance_reference(
-            task_id, context, db, opening_id=None if tab == MORE_REFERENCE_TAB else opening_id,
-        )
+        reference, _ = await _management_performance_reference(project_id, member_id, context, db)
+        for record in reference["records"]:
+            record["opening_id"] = str(record["opening_id"])
+        return reference
+    except HTTPException as exc:
+        if exc.status_code in (403, 404):
+            raise _not_found() from None
+        raise
+
+
+@router.get("/projects/{project_id}/members/{member_id}/performance-reference/{opening_id}")
+async def get_management_performance_reference_detail(
+    project_id: RecordId,
+    member_id: RecordId,
+    opening_id: RecordId,
+    context: Annotated[PerformanceAccessContext, Depends(get_performance_access_context)],
+    db: Annotated[AsyncSession, Depends(get_session)],
+    tab: Annotated[str | None, Query(max_length=128)] = None,
+):
+    return await _reference_detail(
+        _management_performance_reference(project_id, member_id, context, db, opening_id=None if tab == MORE_REFERENCE_TAB else opening_id),
+        opening_id, context, db, tab, management=True,
+    )
+
+
+async def _reference_detail(source, opening_id, context, db, tab, *, management=False):
+    try:
+        loaded = await source
+        if management:
+            reference, actor = loaded
+            projection = {"published_reference_actor": actor}
+        else:
+            reference = loaded
+            projection = {"skip_scope": True, "visibility_role": "leader"}
         candidate = next((record for record in reference["records"] if record["opening_id"] == opening_id), None)
         if candidate is None:
             raise _not_found()
@@ -56,16 +116,14 @@ async def get_performance_reference_detail(
         if member is None:
             raise _not_found()
         detail = await review._project_member_detail(
-            project, opening.employee_no, context, db, member.id, skip_scope=True,
-            visibility_role="leader", view="drawer", tab=tab,
+            project, opening.employee_no, context, db, member.id, view="drawer", tab=tab, **projection,
         )
         tabs = {item["key"]: item for item in detail["management_tabs"] if item["key"] != MORE_REFERENCE_TAB}
         default_tab = detail["default_active_tab"]
         active_tab = tab if tab in tabs or tab == MORE_REFERENCE_TAB else default_tab
         if active_tab != MORE_REFERENCE_TAB and not tabs[active_tab].get("content_loaded", True):
             detail = await review._project_member_detail(
-                project, opening.employee_no, context, db, member.id, skip_scope=True,
-                visibility_role="leader", view="drawer", tab=active_tab,
+                project, opening.employee_no, context, db, member.id, view="drawer", tab=active_tab, **projection,
             )
             tabs = {item["key"]: item for item in detail["management_tabs"] if item["key"] != MORE_REFERENCE_TAB}
         more_title = reference.get("page_name") or "更多参考"

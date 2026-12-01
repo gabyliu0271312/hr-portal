@@ -1890,8 +1890,15 @@ export type PerformanceReferenceRecord = {
   ratings: Array<{ name: string; value: string; code?: string; color?: string }>
   status_label?: string
 }
+export type PerformanceManagementReferenceSource = {
+  project_id: string
+  member_id: string
+  management_role: PerformanceManagementRole
+}
+
 export type PerformanceReferenceTab = {
   can_fill?: boolean
+  management_reference_source?: PerformanceManagementReferenceSource
   project_id?: number
   phase_id?: string | null
   comparison?: PerformanceComparisonResult | null

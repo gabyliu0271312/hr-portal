@@ -105,9 +105,11 @@
 ## CR-011-T07 「更多参考」统一运行时接入（2026-12-01）
 
 - [ ] AC1–AC3：将 T06 的单环节入口接入既有模板参考链，依赖 PM-T004-T05-F42、当前节点快照和 T06 历史权限。关闭引用即停止展示；无迁移和发布操作。真实业务验收未执行。
-- 改动边界：既有任务/成员/结果详情的读投影、前端参考组件和结果页、对应现有测试，以及本 CR；不改模板保存、权限与结果发布逻辑，不改并行工作区的其它变更。
-- 契约：原任务/成员详情页签和结果区域响应增加 `more_reference_units` 名称/开关，原页签键 `reference-more_reference` 和历史 GET/独立详情不变。已启用但无当前授权的数据不发请求、不补造。UI 沿用已确认的页签与区块，见交互 §8。
+- 改动边界：既有读投影、前端参考组件和本 CR。管理端新增来源校验，复用项目成员数据查看权限；不改原任务/结果接口的授权，不改模板保存和结果发布逻辑。
+- 契约：沿用 `more_reference_units` 与页签键 `reference-more_reference`。有权读取的管理页签附 `management_reference_source`（当前项目、成员快照行和管理角色）；新只读 GET 与原任务 GET 复用历史候选及独立页。已启用但无授权来源的子项不发历史请求。
 - 验收：已用模板保存、同步、移除后重读生效节点；非来源环节不串入；不同配置下验证页签/区块顺序、子项关闭及无权空态；原历史列表与详情验证员工、周期及发布绑定；Read/双屏/全屏/结果页共用渲染、双屏保留原编辑器。
 - 后端：在 backend 目录执行 `.venv/Scripts/python.exe -m pytest tests/test_performance_projects.py tests/test_performance_template_workflow.py tests/test_performance_reference_detail.py -q --tb=short` → 1551 通过、6 跳过，含 SQLite 真实查询和授权拒绝，不等同于 PostgreSQL 验收。
 - 前端：在 HEAD `7cee165e` 加本轮前端增量的隔离副本运行 `npm test -- src/components/performance/PerformanceReviewEvaluationDrawer.spec.ts src/components/performance/PerformanceTemplatePreviewStep.spec.ts src/views/performance/SelfSummaryTask.spec.js src/views/performance/Review.spec.ts src/views/performance/PerformanceReferenceDetail.spec.ts --testTimeout 30000 --silent` → 486 通过。共享工作树同组用例出现 10 个导航/状态断言失败及筛选夹具异常，未改并行功能；不将共享回归记为通过。
 - 本地 Chrome + 合成 HTTP 夹具：Read、Write 全屏、Write 双屏和本人结果区块均显示启用项、隐藏关闭项、无页面横向溢出；授权历史 1 次 GET，无权 0 次，写请求和页面异常均为 0。补齐筛选预设夹具响应后复验通过；截图见交互 §8。UI 规则检查 0 违规，`npm --prefix frontend run build`（hr-portal 目录）通过。真实登录、PostgreSQL 业务数据与生产未验收。
+- 项目管理修复（AC2–AC3）：以 SQLite 合成数据和注册后的 ASGI GET 验证 HRBP／项目管理员可读同一成员已开通摘要及独立详情、按角色裁剪人员字段。无当前绩效任务、跨成员、未开通、发布绑定不符、错误管理角色/周期、权限撤销及配置关闭均拒绝。后端 `test_performance_projects.py` 与 `test_performance_reference_detail.py` 共 1241 通过、5 跳过。
+- 管理端前端证据：抽屉、独立详情、项目管理、管理上下文四套共 196 项通过，覆盖按需取数、新标签链接、换签换周期及拒绝后清除旧数据；构建通过，UI 检查 0 违规。扩大至 `Review.spec.ts` 时出现 10 项失败，以未修改 HEAD `75ae265a` 对照确认失败用例相同。未做本次管理入口的真实浏览器账号联调、PostgreSQL 或生产验收；未部署。

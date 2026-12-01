@@ -1,6 +1,6 @@
 <template>
   <div class="reference-detail">
-    <template v-if="detail">
+    <template v-if="detail && source">
       <PerformanceReferenceCyclePicker
         :model-value="openingId"
         :title="detail.cycle_name"
@@ -19,7 +19,7 @@
         </UiSurface>
         <div class="reference-detail__body">
           <UiSurface v-if="loading" class="reference-detail__surface" radius="all" min-width="0" role="status">正在加载绩效详情…</UiSurface>
-          <PerformanceReferenceDetailHistory v-else-if="detail.section.kind === 'more_reference'" class="reference-detail__surface" :title="detail.section.title" :task-id="taskId" :records="detail.section.records" />
+          <PerformanceReferenceDetailHistory v-else-if="detail.section.kind === 'more_reference'" class="reference-detail__surface" :title="detail.section.title" :source="source" :records="detail.section.records" />
           <UiSurface v-else class="reference-detail__surface" radius="all" min-width="0">
             <PerformanceReferenceContent :key="detail.section.tab.key" :reference="detail.section.tab" show-title />
           </UiSurface>
@@ -36,7 +36,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getPerformanceReferenceCycles, getPerformanceReferenceDetail, type PerformanceReferenceCycle, type PerformanceReferenceDetail } from '@/api/performanceReferenceDetail'
+import { getPerformanceReferenceCycles, getPerformanceReferenceDetail, performanceReferenceDetailLocation, type PerformanceReferenceCycle, type PerformanceReferenceDetail, type PerformanceReferenceSource } from '@/api/performanceReferenceDetail'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiSurface from '@/components/ui/UiSurface.vue'
@@ -49,7 +49,20 @@ import PerformanceReferenceDetailHistory from '@/components/performance/Performa
 const route = useRoute()
 const router = useRouter()
 const routeString = (value: unknown) => typeof value === 'string' ? value : ''
-const taskId = computed(() => routeString(route.query.task_id))
+const validId = (value: string) => /^[1-9]\d{0,18}$/.test(value)
+const source = computed<PerformanceReferenceSource | null>(() => {
+  const query = route.query
+  if ('source_project_id' in query || 'source_member_id' in query || 'source_management_role' in query) {
+    const projectId = routeString(query.source_project_id)
+    const memberId = routeString(query.source_member_id)
+    const role = query.source_management_role
+    if ('task_id' in query || !validId(projectId) || !validId(memberId) || (role !== 'hrbp' && role !== 'project_admin')) return null
+    return { project_id: projectId, member_id: memberId, management_role: role }
+  }
+  const taskId = routeString(query.task_id)
+  return validId(taskId) ? taskId : null
+})
+const sourceKey = computed(() => JSON.stringify(source.value))
 const openingId = computed(() => routeString(route.query.opening_id))
 const tab = computed(() => routeString(route.query.tab))
 const detail = ref<PerformanceReferenceDetail | null>(null)
@@ -59,7 +72,6 @@ const retry = ref(false)
 const cycles = ref<PerformanceReferenceCycle[] | null>(null)
 const cyclesLoading = ref(false)
 const cyclesFailed = ref(false)
-const validId = (value: string) => /^[1-9]\d{0,18}$/.test(value)
 const deniedMessage = '该绩效详情不可查看'
 let scope = ''
 let previousOpening = ''
@@ -80,14 +92,14 @@ function clearCycles() {
 
 async function load() {
   const current = ++request
-  const nextScope = `${employeeSwitchEpoch.value}:${taskId.value}`
+  const nextScope = `${employeeSwitchEpoch.value}:${sourceKey.value}`
   if (scope !== nextScope) clearCycles()
   if (scope !== nextScope || previousOpening !== openingId.value) detail.value = null
   scope = nextScope
   previousOpening = openingId.value
   error.value = ''
   retry.value = false
-  if (![taskId.value, openingId.value].every(validId)) {
+  if (!source.value || !validId(openingId.value)) {
     clearCycles()
     loading.value = false
     error.value = deniedMessage
@@ -95,7 +107,7 @@ async function load() {
   }
   loading.value = true
   try {
-    const result = await getPerformanceReferenceDetail(taskId.value, openingId.value, tab.value || undefined)
+    const result = await getPerformanceReferenceDetail(source.value, openingId.value, tab.value || undefined)
     if (current === request) detail.value = result
   } catch (response) {
     if (current !== request) return
@@ -109,12 +121,12 @@ async function load() {
 }
 
 async function loadCycles() {
-  if (!detail.value || cycles.value || cyclesLoading.value) return
+  if (!source.value || !detail.value || cycles.value || cyclesLoading.value) return
   const current = ++cycleRequest
   cyclesLoading.value = true
   cyclesFailed.value = false
   try {
-    const records = await getPerformanceReferenceCycles(taskId.value)
+    const records = await getPerformanceReferenceCycles(source.value)
     if (current === cycleRequest) cycles.value = records.filter(({ opening_id }) =>
       (typeof opening_id === 'string' || Number.isSafeInteger(opening_id)) && validId(String(opening_id)),
     )
@@ -135,8 +147,8 @@ async function loadCycles() {
 }
 
 function selectCycle(id: string) {
-  if (id === openingId.value || !cycles.value?.some(cycle => String(cycle.opening_id) === id)) return
-  void router.push({ query: { task_id: taskId.value, opening_id: id } })
+  if (!source.value || id === openingId.value || !cycles.value?.some(cycle => String(cycle.opening_id) === id)) return
+  void router.push(performanceReferenceDetailLocation(source.value, id))
 }
 
 function selectTab(key: string) {
@@ -150,7 +162,7 @@ function onPageShow(event: PageTransitionEvent) {
     void load()
   }
 }
-watch([taskId, openingId, tab, employeeSwitchEpoch], load, { immediate: true, flush: 'sync' })
+watch([sourceKey, openingId, tab, employeeSwitchEpoch], load, { immediate: true, flush: 'sync' })
 onMounted(() => window.addEventListener('pageshow', onPageShow))
 onBeforeUnmount(() => {
   ++request

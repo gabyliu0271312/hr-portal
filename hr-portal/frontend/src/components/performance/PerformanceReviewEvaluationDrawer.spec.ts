@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { api } from '@/api/client'
 import { performanceOkrApi, performanceReviewApi, projectManagementApi, type PerformanceManagementDetail, type PerformanceReferenceTab } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
@@ -98,6 +99,31 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     await flushPromises()
     expect(wrapper.findComponent(PerformanceReferenceContent).exists()).toBe(true)
     expect(document.body.querySelector('.history-reference')).toBeNull()
+  })
+
+  it.each(['hrbp', 'project_admin'] as const)('loads %s history from the managed member, not an evaluation task', async management_role => {
+    const reference: PerformanceReferenceTab = {
+      key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', task_id: null,
+      management_reference_source: { project_id: '3', member_id: '9007199254740993', management_role },
+      more_reference_units: { performance: { name: '过往评价' }, transaction: { viewable: false }, import: { viewable: false } },
+      employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false, content_loaded: true,
+    }
+    const stage = { ...reference, key: 'management-manager', kind: 'node', node_id: 'manager', node_name: '上级评估' }
+    const request = vi.spyOn(api, 'get').mockResolvedValue({ data: { records: [{ opening_id: '21', cycle_name: '往期周期', start_at: '2025-01-01', end_at: '2025-12-31', ratings: [] }] } })
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), management_tabs: [stage, reference], default_active_tab: stage.key })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/performance/review/reference-detail', name: 'PerformanceReferenceDetail', component: { template: '<div />' } }] })
+    await router.push({ name: 'PerformanceReferenceDetail' })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, detailLoader }, global: { plugins: [router] } })
+    await flushPromises()
+    expect(request).not.toHaveBeenCalled()
+    await wrapper.setProps({ activeTab: reference.key })
+    await flushPromises()
+    expect(request.mock.calls).toEqual([['/performance/projects/3/members/9007199254740993/performance-reference', { params: { management_role } }]])
+    const card = wrapper.getComponent(PerformanceReferenceContent)
+    expect(card.get('h2').text()).toBe('过往评价')
+    const link = card.get('a')
+    expect(link.attributes('href')).toBe(`/performance/review/reference-detail?source_project_id=3&source_member_id=9007199254740993&source_management_role=${management_role}&opening_id=21`)
+    expect(link.attributes('target')).toBe('_blank')
   })
 
   it.each(['reference_tabs', 'management_tabs'])('renders configured empty subitems without querying history in %s', async tabsKey => {
