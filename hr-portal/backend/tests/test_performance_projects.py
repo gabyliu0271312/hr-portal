@@ -4840,6 +4840,9 @@ async def test_result_communication_people_use_submitted_final_result_rating_wit
     assert "performance_node_tasks.member_snapshot_id IN (7)" in task_sql
     assert "performance_node_tasks.target_employee_no IN ('E1')" in task_sql
     assert "performance_node_tasks.revoked_at IS NULL" in task_sql
+    _, filter_values = await routes._communication_final_rating_values(
+        project, [(communication_task, communication_node, SimpleNamespace())], Db(), for_filter=True)
+    assert filter_values[(7, "E1")]["rating:grade"] == "good"
 
 
 @pytest.mark.asyncio

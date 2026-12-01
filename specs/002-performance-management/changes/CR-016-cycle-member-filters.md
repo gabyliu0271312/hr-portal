@@ -105,6 +105,13 @@ DOM+computedStyle原始本地证据：临时 rea-rating-network-1795689749280.js
 - 测试实跑：前端 `ProjectManagement.spec.ts` 84 passed；`Review.spec.ts` 186 passed；校准目录 8 文件 61 passed；筛选/矩阵/报表组件 70 passed；`npm run build`（vue-tsc+Vite）通过；改动 Vue/TS 文件 UI 规则 0 违规。后端 `test_performance_member_filters.py` 96 passed（含新增通用候选白名单与命名方案用例）；`test_performance_management_scope.py`+`test_performance_calibration_workspace.py` 52 passed；`test_performance_projects.py` 相关子集 225 passed。
 - 未执行/风险：真实 PostgreSQL 迁移与升级未执行（本轮无迁移）；真实 JWT 登录→API→PG 整链、实际浏览器页面与独立 PNG 未完成；生产未部署未操作。项目成员在“无数据查看权限、仅有任务授权”的兜底分支仍不消费 filters，管理页正常路径不受影响；通用命名方案按 owner/周期/角色共享存储，不同来源同名方案会冲突，列表会按当前入口 schema 过滤不可用项。任务 T04/T05/T06 保持未勾选。
 
+## 2026-12-01 评估侧栏筛选回归修复（T04/T05/T06 局部）
+
+- 上级评估：页面进入时会预取筛选项；已授权请求原来因未声明 `key` 触发 `NameError`。工作台分析端点显式接收现有可选 `key`，保留字段校验、候选搜索及分析授权。生产提供的日志只记录了沟通 403；上级评估 500 在本地代码中确认，未用生产堆栈复核。
+- 绩效沟通：保留原筛选 URL、响应与前端交互。仅筛选选项和 review 来源命名方案分流到沟通任务；候选、筛选应用、计数和分页复用 `/people` 的有效任务处理人范围、任务对应成员快照及逐人字段规则，评级沿用沟通列表的最终有效结果并按选项 ID 匹配。不把沟通节点加入矩阵、统计、对比授权，也不改变开通、提交或通知流程。
+- 本地回归：`pytest` 运行 `test_performance_member_filters.py`、`test_performance_management_scope.py`、`test_performance_projects.py`、`test_performance_calibration_workspace.py`：1380 通过，5 跳过，1 项既有弃用警告；`vitest run` 运行 `Review.spec.ts` 与 `PerformanceMemberFilter.spec.ts`：213 通过。`npm --prefix hr-portal/frontend run build` 首轮受并行任务新增的 Vitest 断言类型不兼容阻塞，断言改用兼容写法后复跑通过（vue-tsc＋Vite，3995 模块；既有 VueUse 注解警告）。隔离 SQLite 的实际 HTTP 测试不等同于生产验收。
+- 验收边界：FastAPI HTTP＋隔离 SQLite，覆盖有权请求、跨项目／阶段拒绝、撤销及转交、不可见字段的反向筛选、命名方案及无额外分析授权。前端未改布局、组件或 API 合同；补跑 UI 规则检查发现未改动的 `PerformanceReview360FeedbackPanel.vue` 有一处既有硬编码颜色，本次不改样式。无新蓝图、迁移或外部系统变更。真实登录、PostgreSQL、浏览器与生产部署未验收，T04/T05/T06 不整卡勾选。
+
 ## 停止及回滚
 
 仅撤销本卡精确增量，保留所有用户已有未提交文件；不执行git reset、不改权限配置、数据库、任务答案或审计。无自动commit/push/deploy。

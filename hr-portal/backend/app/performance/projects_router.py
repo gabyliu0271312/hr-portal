@@ -4297,6 +4297,9 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
     if source == "review":
         if project_id is None or not node_id:
             raise HTTPException(422, "INVALID_MEMBER_FILTER")
+        communication = await _communication_review_filter_items(cycle_id, context, db, project_id, node_id, phase_id)
+        if communication is not None:
+            return communication
         authorized = await _review_analysis_scope(cycle_id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
         cycle, projects, scopes = authorized
         pairs = [(project, scopes[project.id]) for project in projects]
@@ -9285,7 +9288,7 @@ async def _previous_published_position_levels(db, project, employee_nos):
     return {employee: next(iter(values)) if len(values) == 1 else None for employee, values in levels.items()}
 
 
-async def _communication_final_rating_values(project, rows, db):
+async def _communication_final_rating_values(project, rows, db, *, for_filter=False):
     communication_rows = [(task, member) for task, node, member in rows if node.node_type == "result_communication"]
     if project is None or not communication_rows:
         return [], {}
@@ -9308,6 +9311,12 @@ async def _communication_final_rating_values(project, rows, db):
         PerformanceNodeTask.revoked_at.is_(None),
     ).order_by(PerformanceNodeTask.id))).scalars().all())
     results = await _effective_project_results(project, nodes, tasks, db)
+    if for_filter:
+        return metadata, {key: {
+            item["key"]: str(option["id"]) if option is not None and option.get("id") is not None else None
+            for item in metadata
+            for option in [_matrix_rating_value(result["answers"].get(item["answer_key"]), item["options"])]
+        } for key, result in results.items()}
     return metadata, {key: _rating_values_from_answers(result["answers"], metadata) for key, result in results.items()}
 
 
@@ -9320,6 +9329,89 @@ def _review_task_scope_conditions(project_id, node_id, phase_id):
     if isinstance(phase_id, str) and phase_id:
         conditions += (PerformanceNodeTask.phase_id == phase_id,)
     return conditions
+
+
+async def _workbench_task_member_rows(db, scope, handler):
+    statement = (
+        select(PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProjectMember)
+        .select_from(PerformanceNodeTask)
+        .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
+        .join(PerformanceProjectMember, (
+            (PerformanceProjectMember.snapshot_id == PerformanceNodeTask.member_snapshot_id)
+            & (PerformanceProjectMember.employee_no == PerformanceNodeTask.target_employee_no)
+        ), isouter=True)
+        .where(*scope, task_handler_condition(handler))
+        .where(or_(PerformanceProjectNodeSnapshot.node_type != "result_reconsideration", select(PerformanceResultReconsideration.id).where(
+            PerformanceResultReconsideration.project_id == PerformanceNodeTask.project_id,
+            PerformanceResultReconsideration.member_snapshot_id == PerformanceNodeTask.member_snapshot_id,
+            PerformanceResultReconsideration.node_snapshot_id == PerformanceNodeTask.node_snapshot_id,
+            PerformanceResultReconsideration.employee_no == PerformanceNodeTask.target_employee_no,
+            PerformanceResultReconsideration.withdrawn_at.is_(None),
+        ).exists()))
+    )
+    rows = (await db.execute(statement.order_by(PerformanceNodeTask.id))).all()
+    return [row for row in rows if getattr(row[0], "revoked_at", None) is None and (row[1].node_type != "calibration" or calibration_task_scope(row[0], row[1]))]
+
+
+async def _communication_filter_data(project, rows, context, handler, db):
+    from app.performance.member_columns_service import column_schema, SNAPSHOT_PROFILE_FIELDS
+    from app.performance.member_filters_service import rating_filter_field, stage_filter_field
+
+    rules = await load_subject_visibility_rules(db)
+    with subject_read_batch(db):
+        visible = [set(rules[await resolve_subject_visibility_role(db, context, handler, member, node, project)])
+                   for task, node, member in rows]
+    nodes = list({node.id: node for _task, node, _member in rows}.values())
+    allowed = set().union(*visible)
+    metadata, ratings = await _communication_final_rating_values(project, rows, db, for_filter=True)
+    available = SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "hrbp"}
+    schema = column_schema(metadata, allowed, nodes, "evaluation", available_profile_fields=available)
+    schema["_filter_fields"] = [stage_filter_field(node) for node in nodes] + [rating_filter_field(item) for item in metadata]
+    supervisors = await _snapshot_supervisor_names(db, [member for _, _, member in rows if member]) if "direct_supervisor" in allowed else {}
+    levels = await _previous_published_position_levels(db, project, {task.target_employee_no for task, _, _ in rows}) if "position_level" in allowed else {}
+    items = []
+    for (task, node, member), fields in zip(rows, visible):
+        employee_no = task.target_employee_no
+        supervisor = getattr(member, "direct_supervisor_employee_no", None)
+        family, category = getattr(member, "job_family", None), getattr(member, "job_category", None)
+        data = {
+            "task_id": task.id, "employee_no": employee_no, "display_name": member.display_name if member else employee_no,
+            "ratings": ratings.get((task.member_snapshot_id, employee_no), {}),
+            "department": organization_leaf(member) if member else None,
+            "department_path": (organization_path(member) or member.organization_ref) if member else None,
+            "job_family": family, "job_category": category, "job_sequence": format_job_sequence(family, category),
+            "position_level": getattr(member, "position_level", None), "previous_position_level": levels.get(employee_no),
+            "hire_date": getattr(member, "hire_date", None), "employee_type": getattr(member, "employee_type", None),
+            "direct_supervisor": {"value": supervisor, "label": supervisors.get((member.snapshot_id, supervisor))} if supervisor else None,
+            "hrbp": getattr(member, "hrbp_employee_no", None),
+        }
+        stage = "completed" if _task_completed(task) else _review_task_status(task, *[
+            value.isoformat() if value else None for value in _task_window(task, node, project)])
+        row_schema = column_schema(metadata, fields, [node], "evaluation", available_profile_fields=available)
+        item = {key: data[key] for key in ("task_id", "employee_no", "display_name")}
+        _member_row_column_values(data, row_schema, stages={f"stage:{node.node_id}": stage})
+        item["column_values"] = data["column_values"]
+        items.append(item)
+    return items, schema
+
+
+async def _communication_review_filter_items(cycle_id, context, db, project_id, node_id, phase_id):
+    project = await db.scalar(select(PerformanceProject)
+        .join(PerformanceCycle, PerformanceCycle.cycle_ref == PerformanceProject.cycle_ref)
+        .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.project_id == PerformanceProject.id)
+        .where(PerformanceCycle.id == cycle_id, PerformanceProject.id == project_id,
+               PerformanceProjectNodeSnapshot.node_id == node_id, PerformanceProjectNodeSnapshot.node_type == "result_communication")
+        .limit(1))
+    if project is None:
+        return None
+    if context.management_role:
+        raise HTTPException(422, "MANAGEMENT_REVIEW_SCOPE_CONFLICT")
+    handler = str((await resolve_trusted_performance_actor(db, context)).actor_ref)
+    scope = _review_task_scope_conditions(project_id, node_id, phase_id)
+    rows = await _workbench_task_member_rows(db, (*scope, PerformanceProjectNodeSnapshot.node_type == "result_communication"), handler)
+    if not rows:
+        raise HTTPException(403, "REVIEW_ANALYSIS_FORBIDDEN")
+    return await _communication_filter_data(project, rows, context, handler, db)
 
 
 async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node_id=None, phase_id=None):
@@ -9477,6 +9569,7 @@ async def workbench_task_analysis(
     rating_key: str | None = None,
     x_rating_key: str | None = None,
     y_rating_key: str | None = None,
+    key: str | None = None,
     keyword: str | None = Query(default=None, max_length=100),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
@@ -9487,11 +9580,16 @@ async def workbench_task_analysis(
     cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     if cycle is None:
         raise HTTPException(404, "CYCLE_NOT_FOUND")
-    authorized = await _review_analysis_scope(cycle.id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
     if analysis_kind == "filter-options":
         from app.performance.member_filters_service import member_filter_options
         if key is not None and (not key.strip() or len(key) > 256):
             raise HTTPException(422, "INVALID_MEMBER_FILTER")
+        communication = await _communication_review_filter_items(cycle.id, context, db, project_id, node_id, phase_id)
+        if communication is not None:
+            items, schema = communication
+            return member_filter_options(items, schema, key=key, keyword=keyword)
+    authorized = await _review_analysis_scope(cycle.id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
+    if analysis_kind == "filter-options":
         _, items, schema = await _filtered_authorized_scope(authorized, context, db, None, readonly=True, options=True)
         return member_filter_options(items, schema, key=key, keyword=keyword)
     if filters:
@@ -9536,34 +9634,13 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
     sort_order = sort_order if isinstance(sort_order, str) else "asc"
     actor = await resolve_trusted_performance_actor(db, context)
     handler = str(actor.actor_ref)
-    is_admin_preview = False
     scope = _review_task_scope_conditions(project_id, node_id, phase_id)
     if isinstance(scope_key, str):
         from app.performance.calibration_workspace_service import resolve_scope
         _project, _node, _actor, business_scope, _records = await resolve_scope(db, project_id, node_id, scope_key, context, phase_id=phase_id if isinstance(phase_id, str) else None)
         scope += (PerformanceNodeTask.id.in_([task.id for task in business_scope["tasks"]]),)
-    statement = (
-        select(PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProjectMember)
-        .select_from(PerformanceNodeTask)
-        .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
-        .join(PerformanceProjectMember, (
-            (PerformanceProjectMember.snapshot_id == PerformanceNodeTask.member_snapshot_id)
-            & (PerformanceProjectMember.employee_no == PerformanceNodeTask.target_employee_no)
-        ), isouter=True)
-        .where(*scope)
-        .where(or_(PerformanceProjectNodeSnapshot.node_type != "result_reconsideration", select(PerformanceResultReconsideration.id).where(
-            PerformanceResultReconsideration.project_id == PerformanceNodeTask.project_id,
-            PerformanceResultReconsideration.member_snapshot_id == PerformanceNodeTask.member_snapshot_id,
-            PerformanceResultReconsideration.node_snapshot_id == PerformanceNodeTask.node_snapshot_id,
-            PerformanceResultReconsideration.employee_no == PerformanceNodeTask.target_employee_no,
-            PerformanceResultReconsideration.withdrawn_at.is_(None),
-        ).exists()))
-    )
-    if not is_admin_preview:
-        statement = statement.where(task_handler_condition(handler))
-    rows = (await db.execute(statement.order_by(PerformanceNodeTask.id))).all()
+    schema_rows = await _workbench_task_member_rows(db, scope, handler)
     project = await db.get(PerformanceProject, project_id)
-    schema_rows = [row for row in rows if getattr(row[0], "revoked_at", None) is None and (row[1].node_type != "calibration" or calibration_task_scope(row[0], row[1]))]
     rows = [row for row in schema_rows if state == "all" or row[0].status == state]
     if state == "pending":
         rows = [row for row in rows if _task_is_available(row[0], row[1], project)]
@@ -9583,7 +9660,15 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
             rating_metadata[node.id] = (schema, _task_rating_metadata(schema))
     if filters:
         target_nos = {row[0].target_employee_no for row in rows}
-        if project is not None and target_nos:
+        if project is not None and rows and all(node.node_type == "result_communication" for _, node, _ in rows):
+            from app.performance.member_filters_service import filter_member_rows, parse_member_filters
+            parsed = parse_member_filters(filters)
+            filter_items, filter_schema = await _communication_filter_data(project, rows, context, handler, db)
+            if any(condition["key"] == "is_manager" for condition in parsed["conditions"]):
+                await _inject_is_manager_values(db, filter_items)
+            matched = {item["task_id"] for item in filter_member_rows(filter_items, parsed, filter_schema)}
+            rows = [row for row in rows if row[0].id in matched]
+        elif project is not None and target_nos:
             filter_cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
             filter_schema = await _project_member_column_schema(project, target_nos, context, db, readonly=True)
             filter_items, _filter_columns = await _project_member_rows(project, target_nos, None, None, None, context, db, employee_nos=target_nos, readonly=True)

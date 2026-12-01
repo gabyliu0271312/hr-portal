@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,6 +18,7 @@ from app.performance.models import (
     PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
     PerformanceHrbpPermission, PerformanceProject, PerformanceProjectMember,
     PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceRole, PerformanceNodeTask, PerformanceNodeTaskAuthorization,
+    PerformanceResultReconsideration,
 )
 
 
@@ -36,7 +38,8 @@ def scope_db(monkeypatch):
     metadata = MetaData()
     models = [PerformanceCycle, PerformanceProject, PerformanceAuthorizationSnapshot,
               PerformanceAuthorizationSnapshotPerson, PerformanceHrbpPermission, PerformanceRole,
-              PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceProjectNodeSnapshot, PerformanceNodeTask, PerformanceNodeTaskAuthorization]
+              PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceProjectNodeSnapshot, PerformanceNodeTask,
+              PerformanceNodeTaskAuthorization, PerformanceResultReconsideration]
     tables = {model: Table(model.__tablename__, metadata, *[
         Column(column.name, JSON() if isinstance(column.type, JSONB) else column.type,
                primary_key=column.primary_key, nullable=True) for column in model.__table__.columns
@@ -402,6 +405,12 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
     monkeypatch.setattr(router, "_project_final_ratings", final)
     member_page = AsyncMock(return_value=router.ProjectMemberPage(items=[], total=0, page=1, page_size=50, rating_columns=[]))
     monkeypatch.setattr(router, "_report_member_page", member_page)
+    options_item = {"employee_no": "VISIBLE1", "display_name": "VISIBLE1", "column_values": {"name": "VISIBLE1"}}
+    async def filtered(authorized, *_args, **kwargs):
+        assert authorized[2] == {1: {"VISIBLE1"}}
+        assert kwargs == {"readonly": True, "options": True}
+        return authorized, [options_item], {"columns": [{"key": "name", "label": "姓名"}]}
+    monkeypatch.setattr(router, "_filtered_authorized_scope", filtered)
     app = FastAPI()
     app.include_router(router.router, prefix="/api/v1")
     app.dependency_overrides[get_performance_access_context] = lambda: context(None)
@@ -409,6 +418,14 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
     url = "/api/v1/performance/workbench/tasks/N11/analysis/"
     query = "?project_id=1&phase_id=P1"
     with TestClient(app) as client:
+        options = client.get(url + "filter-options" + query)
+        assert options.status_code == 200
+        assert options.json()["fields"][0]["options"] == []
+        candidate = client.get(url + "filter-options" + query + "&key=name&keyword=VISIBLE")
+        assert candidate.status_code == 200
+        assert candidate.json()["fields"][0]["options"][0]["value"] == "VISIBLE1"
+        assert client.get(url + "filter-options" + query + "&key=").status_code == 422
+        assert client.get(url + "filter-options?project_id=1&phase_id=missing").status_code == 403
         matrix = client.get(url + "matrix" + query)
         assert matrix.status_code == 200
         assert matrix.json()["total"] == matrix.json()["completed_count"] == 1
@@ -432,6 +449,83 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
         scope_db.session.get(PerformanceNodeTask, 1).revoked_at = datetime(2026, 1, 1)
         scope_db.session.commit()
         assert client.get(url + "matrix" + query).status_code == 403
+
+
+def test_communication_sidebar_filter_options_people_and_presets_share_task_scope(scope_db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.core.db import get_session
+    from app.performance import member_reminders
+    from app.performance.auth_context import get_performance_access_context
+    from app.performance.member_filter_presets_model import PerformanceMemberFilterPreset
+
+    db = scope_db
+    monkeypatch.setattr(member_reminders, "can_remind_member", AsyncMock(return_value=False))
+    PerformanceMemberFilterPreset.__table__.create(db.session.get_bind())
+    db.get_bind = db.session.get_bind
+    db.commit = AsyncMock(side_effect=db.session.commit)
+    monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ADMIN")))
+    monkeypatch.setattr(router, "_communication_progress_detail", AsyncMock(return_value={}))
+    monkeypatch.setattr(router, "_previous_published_position_levels", AsyncMock(return_value={}))
+    monkeypatch.setattr(router, "_self_summary_template", AsyncMock(return_value={}))
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "load_subject_visibility_rules", AsyncMock(return_value={"leader": ["position_level"], "activity_manager": []}))
+    db.session.get(PerformanceProjectMember, 10).direct_supervisor_employee_no = "ADMIN"
+    db.session.get(PerformanceProjectMember, 12).position_level = "PRIVATE"
+    db.insert(PerformanceProjectNodeSnapshot, id=13, project_id=1, node_id="communication", name="绩效沟通并开通结果",
+              node_type="result_communication", node_order=1, config={})
+    for task_id, employee, handler, phase, revoked in (
+        (1, "VISIBLE1", "ADMIN", "P1", None), (2, "HIDDEN", "ADMIN", "P1", None),
+        (3, "OUTSIDE1", "OTHER", "P1", None), (4, "GLOBAL_HIDDEN", "ADMIN", "P2", None),
+        (5, "GLOBAL_HIDDEN", "ADMIN", "P1", datetime(2026, 1, 1)),
+    ):
+        db.insert(PerformanceNodeTask, id=task_id, project_id=1, cycle_ref="C1", node_snapshot_id=13,
+                  member_snapshot_id=10, target_employee_no=employee, handler_ref=handler, phase_id=phase,
+                  task_kind="result_communication", status="completed" if task_id == 1 else "pending", revoked_at=revoked)
+    db.session.commit()
+
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    app.dependency_overrides[get_performance_access_context] = lambda: context(None)
+    app.dependency_overrides[get_session] = lambda: db
+    task_url = "/api/v1/performance/workbench/tasks/communication"
+    options_url = task_url + "/analysis/filter-options"
+    scope = {"project_id": 1, "phase_id": "P1"}
+    presets = "/api/v1/performance/filter-presets"
+    preset_scope = {**scope, "cycle_id": 1, "source": "review", "node_id": "communication"}
+    conditions = {"logic": "and", "conditions": [{"key": "position_level", "op": "not_in", "values": ["P0"]}]}
+    with TestClient(app) as client:
+        assert client.get(options_url, params={"project_id": 1}).status_code == 200
+        response = client.get(options_url, params=scope)
+        assert response.status_code == 200, response.text
+        fields = {field["key"]: field["options"] for field in response.json()["fields"]}
+        assert fields["position_level"] == [{"value": "P5", "label": "P5"}]
+        assert fields["name"] == []
+        for needle in ("OUTSIDE1", "GLOBAL_HIDDEN"):
+            searched = client.get(options_url, params={**scope, "key": "name", "keyword": needle})
+            assert searched.status_code == 200 and searched.json()["fields"][0]["options"] == []
+        people_params = {**scope, "state": "all", "page": 1, "page_size": 1}
+        unfiltered = client.get(task_url + "/people", params=people_params)
+        assert unfiltered.status_code == 200 and unfiltered.json()["total"] == 2
+        filtered = client.get(task_url + "/people", params={**people_params, "filters": json.dumps(conditions)})
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json()["total"] == 1
+        assert [row["employee_no"] for row in filtered.json()["items"]] == ["VISIBLE1"]
+        assert client.get(task_url + "/analysis/matrix", params=scope).status_code == 403
+        assert client.get(options_url, params={**scope, "phase_id": "missing"}).status_code == 403
+        assert client.get(options_url, params={**scope, "project_id": 2}).status_code == 403
+        assert client.get(options_url, params={**scope, "key": "invalid"}).status_code == 422
+        assert client.get(presets, params={**preset_scope, "cycle_id": 2}).status_code == 403
+        saved = client.post(presets, params=preset_scope, json={"name": "我的沟通筛选", "filters": conditions})
+        assert saved.status_code == 200, saved.text
+        assert client.get(presets, params=preset_scope).json() == {"items": [saved.json()]}
+        assert client.delete(f"{presets}/{saved.json()['id']}", params=preset_scope).status_code == 200
+        db.insert(PerformanceNodeTaskAuthorization, id=1, task_id=1, project_id=1, cycle_ref="C1", status="ACTIVE",
+                  authorization_type="TRANSFER", recipient_employee_no="OTHER")
+        db.session.commit()
+        options = client.get(options_url, params=scope).json()["fields"]
+        assert not any(field["key"] == "position_level" for field in options)
+        assert client.get(task_url + "/people", params={**people_params, "filters": json.dumps(conditions)}).status_code == 422
 
 
 @pytest.mark.asyncio
