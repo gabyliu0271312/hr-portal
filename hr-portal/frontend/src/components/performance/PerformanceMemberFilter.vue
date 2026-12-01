@@ -8,7 +8,8 @@ import PerformanceMemberFilterValue from './PerformanceMemberFilterValue.vue'
 import PerformanceMemberFilterPresets from './PerformanceMemberFilterPresets.vue'
 import PerformanceIconButton from './PerformanceIconButton.vue'
 import UiButton from '@/components/ui/UiButton.vue'
-import { getPerformanceFilterConditions } from '@/api/performanceFieldSettings'
+import { getPerformanceFilterConditions, performanceFilterConditionsRevision } from '@/api/performanceFieldSettings'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PerformanceFilterCondition } from './performanceFieldSettings'
 import { defaultMemberFilterRows, memberFilterSettingKeys, orderMemberFilterFields } from './performanceMemberFilterSettings'
 import type { PerformanceFilterPresetProvider } from './performanceFilterTypes'
@@ -37,6 +38,7 @@ const error = ref('')
 const validationError = ref('')
 let sequence = 0
 let settingsSequence = 0
+let settingsPending = false
 const relationOptions = [{ value: 'and', label: '所有' }, { value: 'or', label: '任意' }]
 const fieldFor = (condition: PerformanceMemberFilterCondition) => fields.value.find(field => field.key === condition.key)
 const completeFilters = computed<PerformanceMemberFilters>(() => ({ logic: draft.value.logic, conditions: draft.value.conditions.filter(condition => {
@@ -62,7 +64,7 @@ function defaults() {
 }
 async function loadFilterSettings() {
   const request = ++settingsSequence
-  filterSettingsAttempted.value = false
+  settingsPending = true
   try {
     const result = await getPerformanceFilterConditions()
     if (request === settingsSequence) filterSettings.value = result
@@ -70,9 +72,11 @@ async function loadFilterSettings() {
     if (request === settingsSequence) filterSettings.value = null
   } finally {
     if (request === settingsSequence) {
+      const needsDefaults = !filterSettingsAttempted.value
+      settingsPending = false
       filterSettingsAttempted.value = true
       applyFieldOrder()
-      if (props.visible) defaults()
+      if (props.visible && needsDefaults) defaults()
     }
   }
 }
@@ -91,7 +95,13 @@ async function load() {
     if (request === sequence) error.value = cause?.response?.status === 403 ? '你没有当前成员范围的筛选权限' : '筛选条件加载失败，请重试'
   } finally { if (request === sequence) loading.value = false }
 }
-watch(() => [props.cycleId, props.contextKey, props.optionsProvider], () => {
+watch(employeeSwitchEpoch, () => {
+  filterSettings.value = null
+  filterSettingsAttempted.value = false
+  void loadFilterSettings()
+}, { immediate: true })
+watch(performanceFilterConditionsRevision, loadFilterSettings)
+watch(() => [props.cycleId, props.contextKey, props.optionsProvider, employeeSwitchEpoch.value], () => {
   fields.value = []
   candidateCache.clear()
   draft.value = { logic: props.modelValue.logic, conditions: props.modelValue.conditions.map(condition => ({ ...condition, values: [...condition.values] })) }
@@ -102,7 +112,10 @@ watch(() => props.visible, visible => {
   if (!visible) return
   draft.value = { logic: props.modelValue.logic, conditions: props.modelValue.conditions.map(condition => ({ ...condition, values: [...condition.values] })) }
   validationError.value = ''
-  void loadFilterSettings()
+  if (filterSettings.value === null && !settingsPending) {
+    filterSettingsAttempted.value = false
+    void loadFilterSettings()
+  }
   defaults()
 }, { immediate: true })
 function outside(event: PointerEvent) {
@@ -112,7 +125,7 @@ function outside(event: PointerEvent) {
   emit('close')
 }
 onMounted(() => document.addEventListener('pointerdown', outside))
-onBeforeUnmount(() => { ++sequence; document.removeEventListener('pointerdown', outside) })
+onBeforeUnmount(() => { ++sequence; ++settingsSequence; document.removeEventListener('pointerdown', outside) })
 function changeField(index: number, key: string) {
   const field = fields.value.find(item => item.key === key)
   if (!field) return
@@ -127,6 +140,7 @@ async function add() {
   fieldControls.value[fieldControls.value.length - 1]?.open()
 }
 function apply() {
+  if (loading.value || !filterSettingsAttempted.value || error.value || !fields.value.length) return
   validationError.value = ''
   for (const condition of completeFilters.value.conditions) {
     const field = fieldFor(condition)
@@ -138,16 +152,16 @@ function apply() {
 </script>
 
 <template>
-  <PerformancePopover :visible="visible" :anchor="anchor" width="var(--performance-member-filter-width)" align="end" side="bottom" role="dialog" name="member-advanced-filter" aria-label="成员筛选" content-class="member-filter-popover-content" @close="emit('close')">
+  <PerformancePopover :visible="visible" :anchor="anchor" keep-mounted width="var(--performance-member-filter-width)" align="end" side="bottom" role="dialog" name="member-advanced-filter" aria-label="成员筛选" content-class="member-filter-popover-content" @close="emit('close')">
     <form ref="form" class="member-filter" novalidate @submit.prevent="apply">
       <div class="member-filter__header">
         <div class="member-filter__relation"><span>符合以下</span><PerformanceSearchSelect :model-value="draft.logic" :options="relationOptions" selection-style="plain" aria-label="条件关系" @update:model-value="draft.logic = $event === 'or' ? 'or' : 'and'" /><span>条件</span></div>
         <PerformanceMemberFilterPresets v-if="presetProvider || !optionsProvider" :cycle-id="cycleId" :context-key="contextKey" :visible="visible" :filters="completeFilters" :disabled="loading || !!error" :provider="presetProvider" @select="draft = $event" />
       </div>
-      <p v-if="loading && !fields.length" role="status">正在加载筛选条件…</p>
-      <p v-else-if="error" role="alert">{{ error }} <UiButton variant="text" @click="load">重试</UiButton></p>
+      <p v-if="error" role="alert">{{ error }} <UiButton variant="text" @click="load">重试</UiButton></p>
+      <p v-else-if="(loading && !fields.length) || !filterSettingsAttempted" role="status">正在加载筛选条件…</p>
       <p v-else-if="!fields.length" role="status">当前范围暂无可用筛选条件</p>
-      <div v-else class="member-filter__rows">
+      <div v-else-if="visible" class="member-filter__rows">
         <div v-for="(condition, index) in draft.conditions" :key="index" class="member-filter__row">
           <PerformanceMemberFilterField ref="fieldControls" :model-value="condition.key" :fields="fields" :ariaLabel="`条件${index + 1}字段`" @update:model-value="changeField(index, $event)" />
           <PerformanceSearchSelect :model-value="condition.key ? condition.op : null" :options="fieldFor(condition)?.operators || []" :disabled="!fieldFor(condition)" :aria-label="`条件${index + 1}操作符`" selection-style="plain" @update:model-value="condition.op = $event as PerformanceMemberFilterCondition['op']" />
@@ -158,11 +172,11 @@ function apply() {
       </div>
       <p v-if="validationError" role="alert" class="member-filter__error">{{ validationError }}</p>
       <div class="member-filter__footer">
-        <UiButton variant="text" :disabled="loading || !!error || !fields.length || draft.conditions.length >= 30" @click="add">＋ 添加条件</UiButton>
+        <UiButton variant="text" :disabled="loading || !filterSettingsAttempted || !!error || !fields.length || draft.conditions.length >= 30" @click="add">＋ 添加条件</UiButton>
         <div class="member-filter__actions">
           <UiButton size="small" variant="text" :disabled="!completeFilters.conditions.length" @click="draft.conditions = []">清除已选内容</UiButton>
           <UiButton size="small" @click="emit('close')">取消</UiButton>
-          <UiButton size="small" variant="primary" type="submit" :disabled="loading || !!error || !fields.length">确定</UiButton>
+          <UiButton size="small" variant="primary" type="submit" :disabled="loading || !filterSettingsAttempted || !!error || !fields.length">确定</UiButton>
         </div>
       </div>
     </form>

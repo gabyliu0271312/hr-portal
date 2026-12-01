@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getPerformanceEmployeeTypes, getPerformanceFilterConditions, getPerformanceManagerStandard, savePerformanceFilterConditions, savePerformanceManagerStandard } from './performanceFieldSettings'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }))
-vi.mock('./client', () => ({ api }))
-beforeEach(() => vi.clearAllMocks())
+const getToken = vi.hoisted(() => vi.fn())
+vi.mock('./client', () => ({ api, getToken }))
+beforeEach(() => { vi.clearAllMocks(); getToken.mockReturnValue(null) })
 
 describe('管理者标准 API 字符串契约', () => {
   it('loads the setting and the realtime employee type options', async () => {
@@ -35,5 +36,23 @@ describe('筛选条件 API 键契约', () => {
     api.put.mockResolvedValueOnce({ data: { filter_conditions: saved } })
     expect(await savePerformanceFilterConditions(payload)).toEqual(saved)
     expect(api.put).toHaveBeenCalledWith('/performance/system-settings/fields/filter-conditions', { filter_conditions: payload })
+  })
+  it('joins settings reads and uses the saved value even if an older GET completes later', async () => {
+    getToken.mockReturnValue('settings-test')
+    const saved = [{ filter_key: 'name', label: '人员', default: true, disable_set_default: false }]
+    let finish!: (response: { data: { filter_conditions: typeof saved } }) => void
+    api.get.mockReturnValueOnce(new Promise(done => { finish = done }))
+    const reads = [getPerformanceFilterConditions(), getPerformanceFilterConditions()]
+    expect(api.get).toHaveBeenCalledTimes(1)
+    api.put.mockResolvedValueOnce({ data: { filter_conditions: saved } })
+    await savePerformanceFilterConditions([{ filter_key: 'name', default: true }])
+    finish({ data: { filter_conditions: [] } })
+    await Promise.all(reads)
+    expect(await getPerformanceFilterConditions()).toEqual(saved)
+    expect(api.get).toHaveBeenCalledTimes(1)
+    getToken.mockReturnValue('other-settings-test')
+    api.get.mockResolvedValueOnce({ data: { filter_conditions: [] } })
+    expect(await getPerformanceFilterConditions()).toEqual([])
+    expect(api.get).toHaveBeenCalledTimes(2)
   })
 })

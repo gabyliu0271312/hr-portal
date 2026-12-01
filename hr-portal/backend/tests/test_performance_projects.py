@@ -13360,6 +13360,39 @@ async def test_management_drawer_projects_more_reference_only_from_source_stage(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [False, True])
+async def test_management_drawer_checks_reminders_only_for_pending_tasks(management_member_data, monkeypatch, pending):
+    from unittest.mock import AsyncMock
+    from app.performance import member_reminders
+    data = management_member_data
+    data.project.status = "STARTED"
+    data.tasks[:] = [data.task(1, 10), data.task(2, submitted=not pending)]
+    preload = AsyncMock()
+    can_remind = AsyncMock(return_value=True)
+    monkeypatch.setattr(member_reminders, "preload_member_reminders", preload)
+    monkeypatch.setattr(member_reminders, "can_remind_member", can_remind)
+    detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1, view="drawer")
+    assert preload.await_count == int(pending)
+    assert [call.kwargs["task_id"] for call in can_remind.await_args_list] == ([2] if pending else [])
+    assert [stage["node_id"] for stage in detail["stage_views"] if stage["can_remind"]] == (["node-20"] if pending else [])
+    data.routes._snapshot_supervisor_names.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_management_drawer_nonstarted_skips_action_scope_and_authorization_reads(management_member_data):
+    from app.performance.models import PerformanceNodeTaskAuthorization
+    data = management_member_data
+    data.project.status = "ENDED"
+    data.tasks[:] = [data.task(2)]
+    detail = await data.routes.project_member_detail(1, "E1", context(), data.db, root_review_id=1, view="drawer")
+    assert detail["member_actions"] == {"can_remove": False, "task_map": []}
+    assert detail["person"]["employee_no"] == "E1"
+    assert all(query.column_descriptions[0]["entity"] is not PerformanceNodeTaskAuthorization for query in data.db.queries)
+    assert all("max(performance_project_member_snapshots.id)" not in str(query) for query in data.db.queries)
+    data.routes._project_data_scope.assert_awaited_once_with(context(), data.project, data.db, "performance.frontend.data-view")
+
+
+@pytest.mark.asyncio
 async def test_management_drawer_reconsideration_body_is_lazy(management_member_data, monkeypatch):
     from unittest.mock import AsyncMock
     from app.performance import reconsideration_service
@@ -13368,7 +13401,8 @@ async def test_management_drawer_reconsideration_body_is_lazy(management_member_
     related = data.task(7, 40)
     data.tasks.append(related)
     appeal = SimpleNamespace(result_snapshot={"full_result_answers": {"text": "冻结结果"}})
-    monkeypatch.setattr(reconsideration_service, "reconsideration_for_task", AsyncMock(return_value=appeal))
+    frozen = AsyncMock(return_value=appeal)
+    monkeypatch.setattr(reconsideration_service, "reconsideration_for_task", frozen)
     recon = {"reason": "复议原因", "status": "submitted_editable", "edit_task_id": 7, "can_edit": True,
         "handlers": [], "submitted_at": related.submitted_at.isoformat(), "submitted_by": "处理人",
         "deadline_at": None, "form_schema": [], "answers": {"text": "复议正文"}, "history": [], "adjustments": []}
@@ -13378,6 +13412,11 @@ async def test_management_drawer_reconsideration_body_is_lazy(management_member_
     tab = next(item for item in detail["management_tabs"] if item["node_id"] == "node-40")
     assert not tab["content_loaded"] and tab["answers"] == {} and "reconsideration" not in tab
     loader.assert_not_awaited()
+    frozen.assert_not_awaited()
+    detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1, view="drawer", tab="management-node-20")
+    final = next(item for item in detail["management_tabs"] if item["node_id"] == "node-20")
+    assert set(final["answers"].values()) == {"冻结结果"}
+    frozen.assert_awaited_once_with(data.db, related)
     detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1, view="drawer", tab="management-node-40")
     tab = next(item for item in detail["management_tabs"] if item["node_id"] == "node-40")
     assert tab["content_loaded"] and tab["reconsideration"]["answers"] == {"text": "复议正文"}

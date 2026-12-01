@@ -430,7 +430,7 @@ async def _member_tasks(project, employee_no, context, db, source_task_id=None, 
             continue
         if scope_mode == "reconsideration_manager" and node.node_type != "result_reconsideration":
             continue
-        if task.status != "pending" or shared._task_completed(task) or not shared._task_is_available(task, node, project):
+        if not shared._reminder_task_pending(task, node, project):
             continue
         if node.node_type == "calibration" and not shared.calibration_task_scope(task, node):
             continue

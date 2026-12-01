@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { projectManagementApi, type PerformanceMemberFilters, type PerformanceMemberFilterPreset } from '@/api/performance'
 import type { PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import PerformancePopover from './PerformancePopover.vue'
@@ -34,7 +35,7 @@ async function load() {
   } catch { if (request === sequence) error.value = '已存条件加载失败，请重试' }
   finally { if (request === sequence) loading.value = false }
 }
-watch(() => [props.cycleId, props.contextKey, props.provider], () => { items.value = []; mode.value = null; saving.value = false; void load() }, { immediate: true })
+watch(() => [props.cycleId, props.contextKey, props.provider, employeeSwitchEpoch.value], () => { items.value = []; mode.value = null; removing.value = null; name.value = ''; saving.value = false; void load() }, { immediate: true })
 watch(() => props.visible, visible => { if (!visible) { mode.value = null; removing.value = null; name.value = '' } })
 onBeforeUnmount(() => { ++sequence })
 function open(next: 'list' | 'save', event: MouseEvent) {
@@ -83,7 +84,7 @@ function select(item: PerformanceMemberFilterPreset) {
 <template>
   <div class="member-filter-presets">
     <UiButton size="small" :disabled="loading || !items.length" :aria-expanded="mode === 'list'" @click="open('list', $event)">已存条件 ({{ items.length }})<DownOutlinedIcon class="member-filter-presets__arrow" :class="{ 'is-expanded': mode === 'list' }" /></UiButton>
-    <UiButton size="small" :disabled="disabled || !filters.conditions.length" @click="open('save', $event)"><PerformanceSymbol name="FilelinkSaveOutlined" class="member-filter-presets__save-icon" />保存条件</UiButton>
+    <UiButton size="small" :disabled="loading || disabled || !filters.conditions.length" @click="open('save', $event)"><PerformanceSymbol name="FilelinkSaveOutlined" class="member-filter-presets__save-icon" />保存条件</UiButton>
     <UiButton v-if="error && !mode" size="small" variant="text" @click="load">重试已存条件</UiButton>
     <PerformancePopover :visible="visible && mode !== null" :anchor="anchor" :width="mode === 'save' ? 'var(--performance-member-filter-save-width)' : 'var(--performance-member-filter-value-width)'" align="end" side="bottom" role="dialog" name="member-filter-presets-layer" data-member-filter-layer :show-arrow="false" @close="mode = null">
       <div v-if="mode === 'save'" class="member-filter-presets__save">

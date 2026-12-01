@@ -445,6 +445,11 @@
 - 验证：前端 `PerformanceReminderPanel.spec.ts`、`PerformanceMemberFilter.spec.ts`、`ProjectManagementNavigation.spec.ts` 共 80 项通过，覆盖共享浮层、取消、分页/导出/提交同参及适用入口；后端 `test_performance_member_reminders.py`、`test_performance_member_filters.py`、`test_performance_projects.py` 共 1487 项通过、5 项跳过、1 条依赖弃用警告，覆盖权限交集、遮蔽字段反向筛选、失权和非法请求拒绝。`npm run build` 通过，两处 Vue UI 规则扫描 0 违规。
 - 实际 Vue 路由 + 隔离模拟 API：已存条件可应用，名单从 2 条变 1 条，筛选按钮显示条件数，重开清空恢复 2 条；无页面异常，未调用通知写接口。已查看[实现截图](../ui-blueprints/CR-007-F14-reminder-member-filter.png)。真实登录、生产数据及真实投递未验收，F14 整体状态不变。停止仅撤销本轮增量，未提交或部署。
 
+### 2026-12-01 筛选弹窗加载优化
+
+- 进入周期催办页即按当前范围准备成员筛选，不等首次点击或按钮锚点。复用 CR-016 的默认配置、字段和已存方案预取；人员候选仍按输入查找。取消不刷新名单，分页、导出与催办提交的已应用条件不变。
+- 本地组件及导航回归验证首次开窗前加载、重开不重复取字段或方案、取消及批量范围。四个改动 Vue 文件 UI 规则检查 0 违规；未采集现场、记录耗时或生产验收，整体状态不变。
+
 ## 2026-11-18 CR-007-F15 公用姓名状态与授权历史
 
 - 发布授权：本地验收后，用户明确要求在 main 提交并推送；仅本卡增量，不包含临时文件，不执行部署。下文“无commit/push”记录的是开发验收时点。

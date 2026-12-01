@@ -7,7 +7,7 @@ import PerformanceColumnVisibilityDrawer from './PerformanceColumnVisibilityDraw
 import type { ReminderListResult } from './performanceReminder'
 import type { ProjectManagementReminderPerson } from '@/api/performance'
 
-vi.mock('@/api/client', () => ({ api: { get: vi.fn().mockRejectedValue(new Error('Unexpected network request')), post: vi.fn().mockRejectedValue(new Error('Unexpected network request')) } }))
+vi.mock('@/api/client', () => ({ getToken: () => null, api: { get: vi.fn().mockRejectedValue(new Error('Unexpected network request')), post: vi.fn().mockRejectedValue(new Error('Unexpected network request')) } }))
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = ''; document.body.style.overflow = '' })
 
@@ -454,8 +454,12 @@ describe('cycle reminder selection', () => {
     const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockResolvedValue({ items: result().items as ProjectManagementReminderPerson[], total: 1, selectable_count: 1, page: 1, page_size: 50 })
     const sending = vi.spyOn(projectManagementApi, 'submitCycleReminder').mockResolvedValue({ code: 0, success: true, msg: '操作成功', data: { job_id: 1 } })
     const filterOptionsProvider = vi.fn().mockResolvedValue({ fields: [{ key: 'department', label: '所属部门', kind: 'organization', operators: [{ value: 'in', label: '包含' }], options: [{ value: '产品中心', label: '产品中心' }] }] })
-    const wrapper = mount(PerformanceReminderPanel, { attachTo: document.body, props: { context: { ...context, departmentPath: '公司/事业部' }, mode: 'cycle-remind', filterOptionsProvider } })
+    const filterPresetProvider = { list: vi.fn().mockResolvedValue({ items: [] }), save: vi.fn(), remove: vi.fn() }
+    const wrapper = mount(PerformanceReminderPanel, { attachTo: document.body, props: { context: { ...context, departmentPath: '公司/事业部' }, mode: 'cycle-remind', filterOptionsProvider, filterPresetProvider } })
     await flushPromises()
+    expect(filterOptionsProvider).toHaveBeenCalledTimes(1)
+    expect(filterPresetProvider.list).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector<HTMLElement>('[aria-label="成员筛选"]')?.style.display).toBe('none')
     const search = wrapper.get('input[aria-label="搜索成员"]')
     await search.setValue('张三')
     await search.trigger('keyup.enter')

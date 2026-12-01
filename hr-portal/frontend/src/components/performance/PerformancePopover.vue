@@ -1,6 +1,6 @@
 <template>
   <Teleport to="body">
-    <div v-if="visible && anchor" v-bind="$attrs" ref="popover" class="performance-popover" :class="[name, `${name}--${placement}`]" :data-placement="placement" :style="position" :role="role" @mouseenter="$emit('mouseenter')" @mouseleave="$emit('mouseleave')">
+    <div v-if="keepMounted || (visible && anchor)" v-show="visible && !!anchor" v-bind="$attrs" ref="popover" class="performance-popover" :class="[name, `${name}--${placement}`]" :data-placement="placement" :style="position" :role="role" @mouseenter="$emit('mouseenter')" @mouseleave="$emit('mouseleave')">
       <div class="performance-popover__content" :class="contentClass"><slot /></div>
       <div v-if="showArrow" class="performance-popover__arrow" :class="[arrowClass, `performance-popover__arrow--${placement}`]" :style="horizontal ? { top: `${arrowLeft}px` } : { left: `${arrowLeft}px` }" aria-hidden="true">
         <svg v-if="horizontal" width="8" height="16" viewBox="0 0 8 16" fill="none"><path d="M-.5 8v8h1c0-1.553.664-3.033 1.825-4.065l3.166-2.814a1.5 1.5 0 000-2.242L2.325 4.065A5.438 5.438 0 01.5 0h-1v8z" /></svg>
@@ -30,6 +30,7 @@ const props = withDefaults(defineProps<{
   side?: 'auto' | 'bottom' | 'right'
   showArrow?: boolean
   closeOnOutside?: boolean
+  keepMounted?: boolean
 }>(), { name: 'performance-popover', role: 'tooltip', align: 'center', side: 'auto', showArrow: true, closeOnOutside: false })
 const emit = defineEmits<{ close: []; mouseenter: []; mouseleave: [] }>()
 const popover = ref<HTMLElement | null>(null)

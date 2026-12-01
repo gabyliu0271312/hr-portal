@@ -15,11 +15,11 @@ import PerformanceOrganizationSelect from './PerformanceOrganizationSelect.vue'
 import PerformanceSelectShell from './PerformanceSelectShell.vue'
 import { ElDatePicker } from 'element-plus'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
-import { getPerformanceFilterConditions } from '@/api/performanceFieldSettings'
+import { getPerformanceFilterConditions, performanceFilterConditionsRevision } from '@/api/performanceFieldSettings'
 import { createFieldSettingsPreview } from './performanceFieldSettings'
 
 enableAutoUnmount(afterEach)
-vi.mock('@/api/performanceFieldSettings', () => ({ getPerformanceFilterConditions: vi.fn() }))
+vi.mock('@/api/performanceFieldSettings', async () => ({ getPerformanceFilterConditions: vi.fn(), performanceFilterConditionsRevision: (await import('vue')).ref(0) }))
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
   return { ...actual, projectManagementApi: { ...actual.projectManagementApi, cycleMemberFilterOptions: vi.fn(), cycleMemberFilterPresets: vi.fn(), saveCycleMemberFilterPreset: vi.fn(), deleteCycleMemberFilterPreset: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn() } }
@@ -147,15 +147,41 @@ describe('cycle member advanced filters', () => {
     await flushPromises()
     expect(wrapper.findComponent(PerformanceMemberFilterField).props('fields')).toEqual([field])
   })
-  it('prefetches fields before opening and reuses them on reopen', async () => {
-    const wrapper = mount(PerformanceMemberFilter, { props: { visible: false, anchor: document.body, cycleId: 1, modelValue: applied, contextKey: 'role-a' }, global: { stubs: { PerformancePopover: Popover } } })
+  it('prepares fields, default rows and saved presets before opening the real popover', async () => {
+    vi.mocked(projectManagementApi.cycleMemberFilterPresets).mockResolvedValue({ items: [{ id: 1, name: '已准备方案', filters: applied }] })
+    const wrapper = mount(PerformanceMemberFilter, { attachTo: document.body, props: { visible: false, anchor: null, cycleId: 1, modelValue: applied, contextKey: 'role-a' } })
     await flushPromises()
+    const dialog = document.body.querySelector<HTMLElement>('[aria-label="成员筛选"]')!
+    expect(dialog.style.display).toBe('none')
     expect(projectManagementApi.cycleMemberFilterOptions).toHaveBeenCalledTimes(1)
-    await wrapper.setProps({ visible: true })
+    expect(getPerformanceFilterConditions).toHaveBeenCalledTimes(1)
+    expect(projectManagementApi.cycleMemberFilterPresets).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ visible: true, anchor: document.body })
+    expect(dialog.style.display).not.toBe('none')
+    expect(dialog.textContent).toContain('已存条件 (1)')
+    expect(dialog.querySelector('[role="status"]')).toBeNull()
+    expect(wrapper.getComponent(PerformanceMemberFilterField).props('modelValue')).toBe(field.key)
     await wrapper.setProps({ visible: false })
     await wrapper.setProps({ visible: true })
     expect(projectManagementApi.cycleMemberFilterOptions).toHaveBeenCalledTimes(1)
-    expect(wrapper.findComponent(PerformanceMemberFilterField).props('modelValue')).toBe(field.key)
+    expect(getPerformanceFilterConditions).toHaveBeenCalledTimes(1)
+    expect(projectManagementApi.cycleMemberFilterPresets).toHaveBeenCalledTimes(1)
+  })
+  it('uses newly saved defaults on reopen without loading the default settings at click time', async () => {
+    const person = { ...field, key: 'name', label: '人员', kind: 'person' as const, options: [] }
+    vi.mocked(projectManagementApi.cycleMemberFilterOptions).mockResolvedValue({ fields: [person] })
+    const wrapper = mountFilter({ logic: 'and', conditions: [] })
+    await flushPromises()
+    expect(wrapper.getComponent(PerformanceMemberFilterField).props('modelValue')).toBe('name')
+    await wrapper.setProps({ visible: false })
+    const defaults = createFieldSettingsPreview().default_filter_condition.filter_conditions
+    vi.mocked(getPerformanceFilterConditions).mockResolvedValue(defaults.map(item => ({ ...item, default: false })))
+    performanceFilterConditionsRevision.value++
+    await flushPromises()
+    expect(getPerformanceFilterConditions).toHaveBeenCalledTimes(2)
+    await wrapper.setProps({ visible: true })
+    expect(getPerformanceFilterConditions).toHaveBeenCalledTimes(2)
+    expect(wrapper.findComponent(PerformanceMemberFilterField).exists()).toBe(false)
   })
   it('adds an empty row and automatically opens its field picker', async () => {
     const wrapper = mountFilter()

@@ -391,6 +391,10 @@ async def _reference_template_metadata(task, node, project, db):
 _DEFAULT_REMINDER_NODE_TYPES = {"work_summary", "evaluation", "result_communication", "result_view"}
 
 
+def _reminder_task_pending(task, node, project):
+    return task.status == "pending" and not _task_completed(task) and _task_is_available(task, node, project)
+
+
 def _reference_status(task: PerformanceNodeTask | None, node: PerformanceProjectNodeSnapshot, project: PerformanceProject) -> str:
     if task is not None and _task_completed(task):
         return "completed"
@@ -4860,13 +4864,16 @@ async def _reconsideration_detail(project, member, node, tasks, context, actor, 
                 and await _task_edit_allowed(db, task, str(actor.actor_ref)) and editable_task is None):
             editable_task = task
         roles = [option for option in options if option.task_id == task.id]
-        for handler in sorted(await _task_handlers(db, task)):
+        handlers_for_task = sorted(await _task_handlers(db, task))
+        reminder_allowed = bool(handlers_for_task and roles and _reminder_task_pending(task, node, project)
+            and await can_remind_member(project, member.employee_no, context, db,
+                source_task_id=source_task_id, node_id=node.node_id, task_id=task.id))
+        for handler in handlers_for_task:
             for role in roles:
                 handlers.append({"task_id": task.id, "employee_no": handler,
                     "display_name": getattr(people.get(handler), "display_name", None) or handler,
                     "role_key": role.role_key, "role_label": role.role_label,
-                    "can_remind": await can_remind_member(project, member.employee_no, context, db,
-                        source_task_id=source_task_id, node_id=node.node_id, task_id=task.id)})
+                    "can_remind": reminder_allowed})
     events = list((await db.execute(select(PerformanceAuditEvent).where(
         PerformanceAuditEvent.subject_type == "PERFORMANCE_RECONSIDERATION",
         PerformanceAuditEvent.subject_ref == str(appeal.id),
@@ -5048,7 +5055,8 @@ async def _project_member_detail(
     ).order_by(PerformanceNodeTask.id))).scalars().all())
     all_nodes, all_tasks = nodes, tasks
     active_by_task = None
-    if read_context is not None:
+    started = getattr(project, "status", None) == PROJECT_STATUS_STARTED
+    if read_context is not None and started:
         task_ids = [task.id for task in tasks]
         active_by_task = {}
         grants = (await db.execute(select(PerformanceNodeTaskAuthorization).where(
@@ -5059,16 +5067,16 @@ async def _project_member_detail(
         ))).scalars().all() if task_ids else []
         for grant in grants:
             active_by_task.setdefault(grant.task_id, []).append(grant)
+    if read_context is not None:
         read_context.update(member=member, nodes=nodes, tasks=tasks, actor=actor, active_by_task=active_by_task)
     from app.performance.member_reminders import preload_member_reminders
-    if getattr(project, "status", None) == PROJECT_STATUS_STARTED:
+    nodes_by_id = {node.id: node for node in nodes}
+    reminder_candidates = None if view != "drawer" else {
+        task.id for task in tasks if task.node_snapshot_id in nodes_by_id
+        and _reminder_task_pending(task, nodes_by_id[task.node_snapshot_id], project)
+    }
+    if started and (reminder_candidates is None or reminder_candidates):
         await preload_member_reminders(project, [member], context, db, tasks=tasks, nodes=nodes, active_by_task=active_by_task, actor=actor)
-    frozen_result = None
-    reconsideration_task = next((task for task in tasks if task.task_kind == "result_reconsideration"), None)
-    if reconsideration_task is not None:
-        from app.performance.reconsideration_service import reconsideration_for_task
-        appeal = await reconsideration_for_task(db, reconsideration_task)
-        frozen_result = (appeal.result_snapshot or {}).get("full_result_answers")
     nodes = [node for node in nodes if node.node_type in {"work_summary", "evaluation", "result_communication", "result_reconsideration"}]
     by_node = {node.id: [] for node in nodes}
     for task in tasks:
@@ -5106,7 +5114,13 @@ async def _project_member_detail(
         handler_names = dict(rows)
     final_locked = any(task.task_kind == "calibration" and getattr(task, "calibration_completed_at", None) is not None for task in tasks)
     final_node = _final_result_snapshot(nodes)
-    active_tab = tab if isinstance(tab, str) and tab else f"management-{selected_node.node_id}"
+    frozen_result = None
+    if final_node is not None and (view != "drawer" or active_tab == f"management-{final_node.node_id}"):
+        reconsideration_task = next((task for task in tasks if task.task_kind == "result_reconsideration"), None)
+        if reconsideration_task is not None:
+            from app.performance.reconsideration_service import reconsideration_for_task
+            appeal = await reconsideration_for_task(db, reconsideration_task)
+            frozen_result = (appeal.result_snapshot or {}).get("full_result_answers")
     tabs = []
     for node in reversed(nodes):
         content_loaded = view != "drawer" or active_tab == f"management-{node.node_id}"
@@ -5255,8 +5269,10 @@ async def _project_member_detail(
     if visibility_role is None:
         visibility_role = await _member_visibility_role(context, project, member, scope, str(actor.actor_ref), db)
     visible_fields = (await load_subject_visibility_rules(db))[visibility_role]
-    supervisors = await _snapshot_supervisor_names(db, [member])
-    supervisor_name = supervisors.get((snapshot_id, getattr(member, "direct_supervisor_employee_no", None)))
+    supervisor_name = None
+    if "direct_supervisor" in visible_fields:
+        supervisors = await _snapshot_supervisor_names(db, [member])
+        supervisor_name = supervisors.get((snapshot_id, getattr(member, "direct_supervisor_employee_no", None)))
     opening_detail = await _result_opening_detail(project, member, db)
     cycle_row = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     stage_views = []
@@ -5287,17 +5303,17 @@ async def _project_member_detail(
         statuses = statuses or [_reference_status(None, node, project)]
         stage_status = "completed" if related and all(_task_completed(item) for item in related) else "overdue" if "overdue" in statuses else "pending" if "pending" in statuses else "not_started"
         deadline = _task_window(task, node, project)[1] if task else _parse_time((_node_timing(project, node) or {}).get("end_at"))
-        handler_names_for_view = dict(handler_names)
-        can_fill = False
-        if task is not None and task.submitted_at is None and not _task_completed(task):
-            can_fill = await _task_edit_allowed(db, task, str(actor.actor_ref)) and task.status == "pending" and _task_is_available(task, node, project)
+        can_fill = bool(task is not None and task.submitted_at is None and _reminder_task_pending(task, node, project)
+            and await _task_edit_allowed(db, task, str(actor.actor_ref)))
         reminder_target = None
-        reminder_allowed = bool(task is not None and not (final_locked and node is final_node)
+        has_candidate = reminder_candidates is None or (any(item.id in reminder_candidates for item in related) if anonymous
+            else task is not None and task.id in reminder_candidates)
+        reminder_allowed = bool(task is not None and has_candidate and not (final_locked and node is final_node)
             and await can_remind_member(project, employee_no, context, db,
                 source_task_id=source_task_id, node_id=node.node_id,
                 **({"target_kind": "reviewer_360"} if anonymous else {"task_id": task.id})))
         if reminder_allowed:
-            reminder_target = "360°评估人" if anonymous else handler_names_for_view.get(str(task.handler_ref)) or str(task.handler_ref)
+            reminder_target = "360°评估人" if anonymous else handler_names.get(str(task.handler_ref)) or str(task.handler_ref)
         for reference in tabs:
             if reference["node_id"] == node.node_id:
                 reference["can_remind"] = reminder_allowed
@@ -5373,8 +5389,10 @@ async def project_member_detail(
         actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
         role = await _member_visibility_role(context, project, member, scope, str(actor.actor_ref), db)
         visible = (await load_subject_visibility_rules(db))[role]
-        supervisors = await _snapshot_supervisor_names(db, [member])
-        supervisor_name = supervisors.get((member.snapshot_id, member.direct_supervisor_employee_no))
+        supervisor_name = None
+        if "direct_supervisor" in visible:
+            supervisors = await _snapshot_supervisor_names(db, [member])
+            supervisor_name = supervisors.get((member.snapshot_id, member.direct_supervisor_employee_no))
         detail = {
             "project_id": project.id, "root_review_id": member.id, "task_id": None,
             "management_tabs": [], "stage_views": [], "reference_tabs": [], "default_active_tab": None,
@@ -5385,6 +5403,8 @@ async def project_member_detail(
                 "visibility_role": role, "profile_fields": subject_profile_items(member, visible, direct_supervisor_name=supervisor_name)},
         }
     detail["member_actions"] = {"can_remove": False, "task_map": []}
+    if project.status != PROJECT_STATUS_STARTED:
+        return detail
     latest_snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id))) if read_context else None
     member = read_context.get("member")
     if member is None:
@@ -5392,7 +5412,7 @@ async def project_member_detail(
             PerformanceProjectMember.snapshot_id == _latest_member_snapshot_statement(project.id),
             PerformanceProjectMember.employee_no == employee_no,
         ))
-    if (project.status != PROJECT_STATUS_STARTED or member is None or member.id != detail["root_review_id"]
+    if (member is None or member.id != detail["root_review_id"]
             or read_context and member.snapshot_id != latest_snapshot_id):
         return detail
     try:

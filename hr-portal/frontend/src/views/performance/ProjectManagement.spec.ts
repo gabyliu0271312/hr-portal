@@ -15,6 +15,8 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push, replace }),
 }))
 
+vi.mock('@/api/performanceFieldSettings', async () => ({ getPerformanceFilterConditions: vi.fn().mockResolvedValue([]), performanceFilterConditionsRevision: (await import('vue')).ref(0) }))
+
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
   return { ...actual, fetchPerformanceColumnPreference: vi.fn().mockResolvedValue({ column_keys: null }), savePerformanceColumnPreference: vi.fn().mockImplementation(async (_scope, column_keys) => ({ column_keys })), projectManagementApi: { ...actual.projectManagementApi, overview: vi.fn(), timeline: vi.fn(), managementMatrix: vi.fn(), members: vi.fn(), exportMembers: vi.fn(), matrix: vi.fn(), memberDetail: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn(), cycleMemberFilterOptions: vi.fn().mockResolvedValue({ fields: [] }), cycleMemberFilterPresets: vi.fn().mockResolvedValue({ items: [] }) } }
@@ -1063,6 +1065,16 @@ describe('ProjectManagement', () => {
     expect(mockedApi.memberDetail).toHaveBeenCalledWith(3, 'E1', 71, '')
     expect(replace).toHaveBeenLastCalledWith({ query: expect.objectContaining({ rootReviewId: '71', member_project_id: '3' }) })
     expect(document.body.querySelector('.performance-drawer__panel')).not.toBeNull()
+    expect(mockedApi.memberDetail).toHaveBeenCalledTimes(1)
+    ;(document.body.querySelector('.performance-drawer__outside') as HTMLElement).click()
+    await flushPromises()
+    matrix.vm.$emit('open-member', { project_id: 3, employee_no: 'E1', root_review_id: 71, can_view_detail: true })
+    await flushPromises()
+    expect(mockedApi.memberDetail).toHaveBeenCalledTimes(2)
+    matrix.vm.$emit('open-member', { project_id: 3, employee_no: 'E1', root_review_id: 72, can_view_detail: true })
+    await flushPromises()
+    expect(mockedApi.memberDetail).toHaveBeenCalledTimes(3)
+    expect(mockedApi.memberDetail).toHaveBeenLastCalledWith(3, 'E1', 72, '')
     const activeTab = wrapper.findAll('.line-tab').find(tab => tab.classes().includes('active'))
     expect(activeTab?.text()).toBe('矩阵分析')
     expect(wrapper.findComponent({ name: 'ProjectPerformanceMatrix' }).exists()).toBe(true)
