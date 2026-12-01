@@ -45,7 +45,7 @@
     <PerformanceIdentitySwitchDialog v-model="switchDialog" />
     <PerformanceIdentitySwitchRecords v-model="recordsDialog" />
     <el-container class="performance-body">
-      <el-aside v-if="!isWorkbench && !isReview && !isProjectManagement" width="220px" class="performance-aside">
+      <el-aside v-if="!route.meta.hideAside && !isWorkbench && !isReview && !isProjectManagement" width="220px" class="performance-aside">
         <div class="aside-title">{{ activeTab?.label || '绩效管理' }}</div>
         <div
           v-for="item in activeMenu"
@@ -58,12 +58,12 @@
         </div>
       </el-aside>
 
-      <el-main :class="['performance-main', { 'review-main': isReview || isProjectManagement }]">
+      <el-main :class="['performance-main', { 'review-main': isReview || isProjectManagement, 'reference-main': isReferenceDetail }]">
         <div v-if="employeeSwitchTransitioning" role="status">正在切换绩效用户…</div>
         <router-view v-else :key="employeeSwitchEpoch" />
       </el-main>
     </el-container>
-    <GlobalAiAssistant v-if="!employeeSwitchSession" />
+    <GlobalAiAssistant v-if="!employeeSwitchSession && !isReferenceDetail" />
   </el-container>
 </template>
 
@@ -112,6 +112,7 @@ const canAdmin = computed(() =>
 const userInitial = computed(() => (employeeSwitchSession.value?.effective_identity.display_name || userStore.user?.display_name)?.trim().slice(0, 1) || '我')
 const isWorkbench = computed(() => route.path === '/performance/workbench')
 const isReview = computed(() => route.path === '/performance/review')
+const isReferenceDetail = computed(() => route.name === 'PerformanceReferenceDetail')
 const isProjectManagement = computed(() => route.path === '/performance/project-management')
 
 const tabs = computed<PerformanceTab[]>(() => [
@@ -162,7 +163,7 @@ const activeTab = computed(() =>
 const activeMenu = computed(() => activeTab.value?.menu ?? [])
 
 function isActive(path: string) {
-  return route.path === path || route.path.startsWith(`${path}/`)
+  return !isReferenceDetail.value && (route.path === path || route.path.startsWith(`${path}/`))
 }
 
 function selectTab(tab: PerformanceTab) {
@@ -216,8 +217,11 @@ watch([employeeSwitchEpoch, employeeSwitchTransitioning], () => {
   performanceContext.value = null
   void refreshIdentity()
 })
+watch([isReferenceDetail, employeeSwitchEpoch, employeeSwitchTransitioning], () => {
+  if (isReferenceDetail.value && !employeeSwitchTransitioning.value) void projectContext.ensureNavigation().catch(() => {})
+}, { immediate: true })
 watch([() => projectContext.navigation, () => route.path], () => {
-  if (!projectContext.navigation || projectContext.navigationLoading) return
+  if (isReferenceDetail.value || !projectContext.navigation || projectContext.navigationLoading) return
   const routeTab = tabs.value.find(tab => route.path === tab.path || route.path.startsWith(`${tab.path}/`))
   if (routeTab && !visibleTabs.value.some(tab => tab.key === routeTab.key)) void router.replace('/performance/workbench')
 })
@@ -371,6 +375,7 @@ onMounted(() => void refreshIdentity())
   scrollbar-gutter: stable;
   background: var(--performance-page-surface);
 }
+.reference-main { scrollbar-gutter: stable both-edges; }
 .review-main {
   min-height: 0;
   overflow: hidden;

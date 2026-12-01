@@ -1,0 +1,91 @@
+<template>
+  <h1 class="reference-cycle-heading">
+    <el-dropdown
+      ref="dropdown"
+      class="reference-cycle-dropdown"
+      trigger="click"
+      placement="bottom-start"
+      :show-arrow="false"
+      max-height="calc(var(--performance-reference-cycle-menu-height) - 2 * var(--ui-control-border-width))"
+      :popper-options="{ modifiers: [{ name: 'offset', options: { offset: [0, 4] } }] }"
+      popper-class="reference-cycle-popper"
+      @visible-change="onVisibleChange"
+      @command="$emit('update:modelValue', $event)"
+    >
+      <UiButton ref="trigger" class="reference-cycle-trigger" variant="link" :aria-label="`切换绩效周期：${title}`" :aria-expanded="expanded" @keydown.esc="close">
+        <span class="reference-cycle-title">{{ title }}</span>
+        <DownOutlinedIcon class="reference-cycle-arrow" :class="{ expanded }" />
+      </UiButton>
+      <template #dropdown>
+        <div class="reference-cycle-options" @keydown.esc.stop.prevent="close">
+          <el-dropdown-menu class="reference-cycle-menu">
+            <el-dropdown-item v-if="loading || failed || !cycles.length" class="reference-cycle-option" disabled>
+              {{ loading ? '正在加载周期…' : failed ? '周期加载失败，请关闭后重试' : '暂无可查看的历史周期' }}
+            </el-dropdown-item>
+            <el-dropdown-item
+              v-for="cycle in cycles"
+              :key="cycle.opening_id"
+              class="reference-cycle-option"
+              :class="{ selected: String(cycle.opening_id) === modelValue }"
+              :command="String(cycle.opening_id)"
+              :aria-current="String(cycle.opening_id) === modelValue ? 'true' : undefined"
+            >
+              <span class="reference-cycle-option__text">
+                <span class="reference-cycle-option__name">{{ cycle.cycle_name }}<span v-if="cycle.status_label" class="reference-cycle-option__status">{{ cycle.status_label }}</span></span>
+                <span class="reference-cycle-option__dates">起止时间：{{ date(cycle.start_at) }} - {{ date(cycle.end_at) }}</span>
+              </span>
+              <Check v-if="String(cycle.opening_id) === modelValue" class="reference-cycle-option__check" aria-hidden="true" />
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </div>
+      </template>
+    </el-dropdown>
+  </h1>
+</template>
+
+<script setup lang="ts">
+import { ref } from 'vue'
+import { Check } from '@element-plus/icons-vue'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
+import type { PerformanceReferenceCycle } from '@/api/performanceReferenceDetail'
+import DownOutlinedIcon from './DownOutlinedIcon.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+
+defineProps<{ modelValue: string; title: string; cycles: PerformanceReferenceCycle[]; loading: boolean; failed: boolean }>()
+const emit = defineEmits<{ 'update:modelValue': [openingId: string]; open: [] }>()
+const expanded = ref(false)
+const dropdown = ref<InstanceType<typeof ElDropdown>>()
+const trigger = ref<InstanceType<typeof UiButton>>()
+const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
+const date = (value: string) => value ? formatter.format(new Date(value)) : '—'
+function onVisibleChange(visible: boolean) {
+  expanded.value = visible
+  if (visible) emit('open')
+}
+function close() {
+  if (!expanded.value) return
+  dropdown.value?.handleClose()
+  trigger.value?.$el.focus({ preventScroll: true })
+}
+</script>
+
+<style scoped>
+.reference-cycle-heading { margin: 0 0 var(--spacing-4); max-width: var(--performance-reference-cycle-trigger-width); font: var(--font-weight-semibold) var(--font-size-xl)/var(--page-title-line-height) var(--font-sans); }
+.reference-cycle-dropdown { max-width: 100%; vertical-align: top; font: inherit; }
+.reference-cycle-dropdown .reference-cycle-trigger { min-width: 0; max-width: 100%; height: auto; color: var(--color-text-primary); font: inherit; }
+.reference-cycle-dropdown .reference-cycle-trigger:hover:not(:disabled) { color: var(--color-text-primary); }
+.reference-cycle-trigger :deep(.performance-button__content) { gap: var(--spacing-2); }
+.reference-cycle-title { overflow: hidden; text-overflow: ellipsis; }
+.reference-cycle-arrow { flex: 0 0 var(--performance-header-icon-size); width: var(--performance-header-icon-size); height: var(--performance-header-icon-size); color: var(--performance-text-secondary); }
+.reference-cycle-arrow.expanded { transform: rotate(180deg); }
+:global(.el-popper.reference-cycle-popper) { width: min(var(--performance-reference-cycle-menu-width), calc(100vw - 2 * var(--spacing-6))); box-sizing: border-box; border: var(--ui-control-border-width) solid var(--perf-n-300); border-radius: var(--radius-md); background: var(--color-bg-card); box-shadow: var(--performance-popover-shadow); }
+.reference-cycle-options :deep(.reference-cycle-menu) { display: grid; row-gap: var(--performance-reference-cycle-option-gap); padding: var(--performance-cycle-menu-padding); }
+.reference-cycle-options :deep(.reference-cycle-menu > .reference-cycle-option) { display: flex; justify-content: space-between; gap: var(--spacing-2); margin: var(--performance-cycle-menu-item-margin); padding: var(--performance-cycle-menu-item-padding); border-radius: var(--radius-sm); color: var(--color-text-primary); }
+.reference-cycle-options :deep(.reference-cycle-menu > .reference-cycle-option:not(.is-disabled):focus) { background: var(--perf-n-100); color: var(--color-text-primary); }
+.reference-cycle-options :deep(.reference-cycle-menu > .reference-cycle-option.selected:not(.is-disabled)) { color: var(--color-primary-hover); }
+.reference-cycle-option__text { display: grid; min-width: 0; }
+.reference-cycle-option__name { overflow: hidden; font-size: var(--font-size-md); line-height: var(--line-height-base); text-overflow: ellipsis; white-space: nowrap; }
+.reference-cycle-option__status { margin-inline-start: var(--spacing-2); font-size: var(--font-size-xs); }
+.reference-cycle-option__dates { color: var(--color-text-placeholder); font-size: var(--font-size-xs); line-height: var(--performance-reference-cycle-date-line-height); }
+.reference-cycle-option__check { flex: 0 0 var(--spacing-3); width: var(--spacing-3); height: var(--spacing-3); }
+</style>

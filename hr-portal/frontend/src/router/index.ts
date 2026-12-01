@@ -735,12 +735,6 @@ const routes: RouteRecordRaw[] = [
       meta: { label: '催办任务', menuCode: null, hideAside: true },
     },
     {
-      path: '/performance/review/reference-detail',
-      name: 'PerformanceReferenceDetail',
-      component: () => import('@/views/performance/PerformanceReferenceDetail.vue'),
-      meta: { label: '绩效详情', menuCode: 'performance.app', hideAside: true, fullScreenWorkspace: true },
-    },
-    {
       path: '/performance/review/self-summary',
       name: 'PerformanceSelfSummary',
       component: () => import('@/views/performance/SelfSummaryTask.vue'),
@@ -773,6 +767,12 @@ const routes: RouteRecordRaw[] = [
         name: 'PerformanceReview',
         component: () => import('@/views/performance/Review.vue'),
         meta: { label: '绩效评估', menuCode: 'performance.app' },
+      },
+      {
+        path: 'review/reference-detail',
+        name: 'PerformanceReferenceDetail',
+        component: () => import('@/views/performance/PerformanceReferenceDetail.vue'),
+        meta: { label: '绩效详情', hideAside: true },
       },
       {
         path: 'projects',

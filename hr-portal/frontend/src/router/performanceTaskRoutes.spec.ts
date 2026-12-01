@@ -14,11 +14,11 @@ describe('performance task workspace routes', () => {
     expect(route.query.project_id).toBe('2')
   })
 
-  it('resolves historical detail in its own full-screen route under the existing performance menu', () => {
+  it('resolves historical detail under the performance layout without changing the deep link or menu gate', () => {
     const route = router.resolve('/performance/review/reference-detail?task_id=11&opening_id=21&tab=management-stage')
     expect(route.name).toBe('PerformanceReferenceDetail')
-    expect(route.matched).toHaveLength(1)
-    expect(route.meta).toMatchObject({ fullScreenWorkspace: true, hideAside: true, menuCode: 'performance.app' })
+    expect(route.matched.map(record => record.path)).toEqual(['/performance', '/performance/review/reference-detail'])
+    expect(route.meta).toMatchObject({ hideAside: true, menuCode: 'performance.app' })
     expect(route.query).toEqual({ task_id: '11', opening_id: '21', tab: 'management-stage' })
   })
 

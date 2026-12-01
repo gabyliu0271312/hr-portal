@@ -18,6 +18,15 @@ export async function getPerformanceReferenceDetail(taskId: string, openingId: s
   return data
 }
 
+export type PerformanceReferenceCycle = Pick<PerformanceReferenceRecord, 'opening_id' | 'cycle_name' | 'start_at' | 'end_at' | 'status_label'>
+
+export async function getPerformanceReferenceCycles(taskId: string) {
+  const { data } = await api.get<{ records: PerformanceReferenceCycle[] }>(
+    `/performance/tasks/${encodeURIComponent(taskId)}/performance-reference`,
+  )
+  return data.records
+}
+
 export function performanceReferenceDetailLocation(taskId: string | number, openingId: string | number) {
   return { name: 'PerformanceReferenceDetail', query: { task_id: String(taskId), opening_id: String(openingId) } }
 }

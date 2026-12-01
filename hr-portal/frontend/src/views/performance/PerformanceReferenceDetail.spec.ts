@@ -2,15 +2,21 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { getPerformanceReferenceDetail, type PerformanceReferenceDetail } from '@/api/performanceReferenceDetail'
+import { getPerformanceReferenceCycles, getPerformanceReferenceDetail, type PerformanceReferenceDetail } from '@/api/performanceReferenceDetail'
+import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import PerformanceReferenceDetailPage from './PerformanceReferenceDetail.vue'
 
 vi.mock('@/api/performanceReferenceDetail', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/performanceReferenceDetail')>(),
   getPerformanceReferenceDetail: vi.fn(),
+  getPerformanceReferenceCycles: vi.fn(),
 }))
 enableAutoUnmount(afterEach)
-beforeEach(() => vi.mocked(getPerformanceReferenceDetail).mockReset())
+beforeEach(() => {
+  vi.mocked(getPerformanceReferenceDetail).mockReset()
+  vi.mocked(getPerformanceReferenceCycles).mockReset()
+})
 
 const historyKey = 'reference-more_reference'
 const tabs = [{ key: 'stage-a', label: '上级评估' }, { key: 'stage-b', label: '上级评估' }, { key: historyKey, label: '更多参考' }]
@@ -38,7 +44,12 @@ it('opens the linked history tab on refresh and keeps historical record links in
   vi.mocked(getPerformanceReferenceDetail).mockResolvedValue(data(historyKey))
   const { wrapper } = await open()
   expect(getPerformanceReferenceDetail).toHaveBeenCalledWith('10', '21', historyKey)
-  expect(wrapper.get('[aria-selected="true"]').text()).toBe('更多参考')
+  const frame = wrapper.get('.reference-detail__headline')
+  expect(frame.get('.performance-review-person-header__avatar').text()).toBe('成')
+  expect(frame.get('[aria-selected="true"]').text()).toBe('更多参考')
+  expect(frame.find('.history-record').exists()).toBe(false)
+  expect(wrapper.get('.reference-cycle-heading').element.parentElement).toBe(frame.element.parentElement)
+  expect(frame.find('[aria-label="人员详情工具"]').exists()).toBe(false)
   expect(wrapper.text()).toContain('阶段绩效信息')
   const record = wrapper.get('.history-record')
   expect(record.get('header time').text()).toBe('2024-06-30')
@@ -57,6 +68,54 @@ it('selects same-name stages by key and updates the address', async () => {
   expect(router.currentRoute.value.query.tab).toBe('stage-b')
   expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith('10', '21', 'stage-b')
   expect(wrapper.findAll('[role="tab"]')[1].attributes('aria-selected')).toBe('true')
+})
+
+it('loads only the source task’s authorized cycles and switches to the selected cycle’s default tab', async () => {
+  const cycles = [
+    { opening_id: 21, cycle_name: '历史评估周期', start_at: '2025-01-01', end_at: '2025-06-30' },
+    { opening_id: '9007199254740993', cycle_name: '更早周期', start_at: '2024-01-01', end_at: '2024-06-30' },
+  ]
+  vi.mocked(getPerformanceReferenceCycles).mockResolvedValue(cycles)
+  vi.mocked(getPerformanceReferenceDetail).mockResolvedValueOnce(data(historyKey)).mockResolvedValueOnce({ ...data('stage-b'), cycle_name: '更早周期' })
+  const { router, wrapper } = await open()
+  expect(getPerformanceReferenceCycles).not.toHaveBeenCalled()
+  const picker = wrapper.getComponent(PerformanceReferenceCyclePicker)
+  picker.vm.$emit('open')
+  await flushPromises()
+  expect(getPerformanceReferenceCycles).toHaveBeenCalledWith('10')
+  expect(picker.props('cycles')).toEqual(cycles)
+  picker.vm.$emit('update:modelValue', '88')
+  await flushPromises()
+  expect(getPerformanceReferenceDetail).toHaveBeenCalledTimes(1)
+  picker.vm.$emit('update:modelValue', cycles[1].opening_id as string)
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ task_id: '10', opening_id: '9007199254740993' })
+  expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith('10', '9007199254740993', undefined)
+  expect(wrapper.get('.reference-cycle-heading').text()).toBe('更早周期')
+  expect(wrapper.findAll('[role="tab"]')[1].attributes('aria-selected')).toBe('true')
+})
+
+it('discards a cycle response that arrives after the effective identity changes', async () => {
+  let finish: (value: Awaited<ReturnType<typeof getPerformanceReferenceCycles>>) => void = () => {}
+  vi.mocked(getPerformanceReferenceCycles).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  vi.mocked(getPerformanceReferenceDetail).mockResolvedValue(data('stage-a'))
+  const { wrapper } = await open('stage-a')
+  wrapper.getComponent(PerformanceReferenceCyclePicker).vm.$emit('open')
+  ++employeeSwitchEpoch.value
+  finish([{ opening_id: 21, cycle_name: '旧身份周期', start_at: '', end_at: '' }])
+  await flushPromises()
+  expect(wrapper.getComponent(PerformanceReferenceCyclePicker).props('cycles')).toEqual([])
+})
+
+it('removes the detail and selector if the source no longer authorizes the cycle list', async () => {
+  vi.mocked(getPerformanceReferenceDetail).mockResolvedValue(data(historyKey))
+  vi.mocked(getPerformanceReferenceCycles).mockRejectedValue({ response: { status: 404 } })
+  const { wrapper } = await open()
+  wrapper.getComponent(PerformanceReferenceCyclePicker).vm.$emit('open')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
+  expect(wrapper.find('.reference-detail__headline').exists()).toBe(false)
+  expect(wrapper.find('.reference-cycle-trigger').exists()).toBe(false)
 })
 
 it('clears the previously loaded contents when the next read is denied', async () => {

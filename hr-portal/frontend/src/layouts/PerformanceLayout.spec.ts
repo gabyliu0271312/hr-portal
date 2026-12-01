@@ -11,14 +11,14 @@ enableAutoUnmount(afterEach)
 
 const push = vi.fn()
 const replace = vi.fn()
-const route = { path: '/performance/workbench' }
+const route = { path: '/performance/workbench', name: 'PerformanceWorkbench', meta: { hideAside: false } }
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push, replace }) }))
 vi.mock('@/api/identitySwitch', () => ({ identitySwitchApi: { capability: vi.fn().mockResolvedValue({ can_switch: false }), end: vi.fn() } }))
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
   return { ...actual, performanceApi: { ...actual.performanceApi, getAccessContext: vi.fn().mockResolvedValue({ permission_codes: [], portal_entry_permissions: ['performance.app'] }) } }
 })
-vi.mock('@/api/client', () => ({ api: { get: vi.fn() } }))
+vi.mock('@/api/client', () => ({ api: { get: vi.fn() }, getToken: () => null }))
 
 function navigation(canReview: boolean, canManage: boolean) {
   const cycle = { cycle_id: 2, cycle_name: '2026周期', cycle_start_at: '2026-01-01', cycle_end_at: '2026-12-31' }
@@ -52,7 +52,7 @@ describe('PerformanceLayout cycle navigation', () => {
     pinia = createPinia()
     setActivePinia(pinia)
     localStorage.clear()
-    route.path = '/performance/workbench'
+    Object.assign(route, { path: '/performance/workbench', name: 'PerformanceWorkbench', meta: { hideAside: false } })
     push.mockReset()
     replace.mockReset()
   })
@@ -77,6 +77,20 @@ describe('PerformanceLayout cycle navigation', () => {
     context.setNavigation(navigation(false, true))
     await flushPromises()
     expect(replace).toHaveBeenCalledWith('/performance/workbench')
+  })
+
+  it('keeps an independently authorized historical route in the layout without activating a top tab', async () => {
+    Object.assign(route, { path: '/performance/review/reference-detail', name: 'PerformanceReferenceDetail', meta: { hideAside: true } })
+    vi.mocked(api.get).mockResolvedValueOnce({ data: navigation(true, true) })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.findAll('.tab-button').map(tab => tab.text())).toEqual(['工作台', '绩效评估', '项目管理'])
+    expect(wrapper.find('.tab-button.active').exists()).toBe(false)
+    expect(wrapper.find('aside').exists()).toBe(false)
+    usePerformanceProjectContextStore().setNavigation(navigation(false, true))
+    await flushPromises()
+    expect(replace).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.tab-button').map(tab => tab.text())).toEqual(['工作台', '项目管理'])
   })
 
   it('hides protected tabs while navigation is loading or failed', async () => {

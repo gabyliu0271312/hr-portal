@@ -290,6 +290,15 @@
   --performance-header-title-desc-gap: var(--spacing-5);
   --performance-header-action-gap: var(--spacing-3);
   --performance-review-person-action-gap: var(--spacing-2);
+  --performance-review-person-avatar-background: #dbe4f5;
+  --performance-reference-person-height: 70px;
+  --performance-reference-cycle-trigger-width: 760px;
+  --performance-reference-cycle-menu-width: 368px;
+  --performance-reference-cycle-menu-height: 452px;
+  --performance-reference-cycle-option-gap: 1px;
+  --performance-reference-cycle-date-line-height: 20px;
+  --performance-reference-tabs-ink-height: 3px;
+  --performance-reference-header-z-index: 30;
   --performance-icon-button-size: 24px;
   --performance-icon-size: 16px;
   --performance-info-icon-size: 16px;
