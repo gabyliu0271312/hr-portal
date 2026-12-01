@@ -1858,6 +1858,37 @@ describe('SelfSummaryTask', () => {
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
+  it('uses the same history reference in both write modes without remounting the editor or writing history', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 1280, height: 700, left: 0, top: 0, right: 1280, bottom: 700 })
+    localStorage.setItem('userMode', 'fullScreenMode')
+    const reference = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', performance_title: '绩效信息', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
+    vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [reference] })
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }], detail: null }] })
+    const save = vi.spyOn(performanceReviewApi, 'saveTemplateTaskDraft')
+    const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask')
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    await flushPromises()
+    const editor = wrapper.get('[data-field-id="text"] .rich-input').element
+    expect(history).not.toHaveBeenCalled()
+    const tab = wrapper.get('[aria-label="绩效填写页签"]').findAll('button').find(item => item.text() === '更多参考')
+    await tab.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.history-reference h2').text()).toBe('绩效信息')
+    expect(wrapper.get('.task-content').element.style.display).toBe('none')
+    expect(wrapper.get('.self-summary-footer').element.style.display).toBe('none')
+    wrapper.getComponent(PerformanceWriteModeSwitch).vm.$emit('update:modelValue', 'basicWriteMode')
+    await flushPromises()
+    expect(wrapper.get('.performance-split-workspace').classes()).toContain('is-split')
+    expect(wrapper.get('.reference-scroll .history-reference dd').text()).toBe('A')
+    expect(wrapper.get('.task-content').element.style.display).not.toBe('none')
+    expect(wrapper.get('.self-summary-footer').element.style.display).not.toBe('none')
+    expect(wrapper.get('[data-field-id="text"] .rich-input').element).toBe(editor)
+    expect(history.mock.calls).toEqual([[145], [145]])
+    expect(performanceReviewApi.templateTask).toHaveBeenCalledTimes(1)
+    expect(save).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
   it('renders a dual empty state with a single readonly current form when references are absent', async () => {
     localStorage.removeItem('userMode')
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 1280, height: 700, left: 0, top: 0, right: 1280, bottom: 700 })

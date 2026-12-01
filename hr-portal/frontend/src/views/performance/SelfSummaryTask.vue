@@ -669,6 +669,7 @@ onBeforeUnmount(() => { disposed = true; ++taskEpoch; ++loadRequest; pendingSave
 .task-template-renderer,.task-content > .state{flex:1 0 auto;min-height:0}
 .task-template-renderer{padding:12px 30px;border-radius:8px;background:var(--color-bg-card)}
 .task-reference-content{display:flex;flex-direction:column;min-height:0;padding:20px;border-radius:8px;background:var(--color-bg-card)}
+.task-reference-content.performance-reference-content--history{padding:0;background:transparent}
 .task-reference-content :deep(.performance-reference-empty){flex:1 0 auto;min-height:0}
 .task-notices{display:flex;flex:none;flex-direction:column;gap:8px}
 .task-notices :deep(.performance-prompt-display),.task-notices :deep(.prompt-notice){width:100%}

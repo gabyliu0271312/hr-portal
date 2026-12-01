@@ -413,6 +413,33 @@ def _task_content_page_name(node: PerformanceProjectNodeSnapshot) -> str:
     return template.get("content_page_name") or node.name
 
 
+def _performance_reference_tab(task, node, project, actor, context):
+    template = (node.config or {}).get("template") or {}
+    content = next((item for item in template.get("content") or []
+                    if item.get("content_slot") == "reference" and item.get("reference_kind") == "more"
+                    and item.get("reference_value") == "more_reference"), None)
+    if content is None:
+        return None
+    settings = content.get("reference_settings") or {}
+    unit = (settings.get("more_reference_units") or {}).get("performance") or {}
+    if (unit.get("viewable", True) is not True or task.task_kind != "evaluation" or node.node_type != "evaluation"
+            or node_role_code({**template, "node_type": node.node_type}) != ROLE_LINE_MANAGER
+            or context.management_role or actor.actor_type != "EMPLOYEE"
+            or str(actor.actor_ref) != str(task.handler_ref) or str(actor.actor_ref) == task.target_employee_no
+            or task.revoked_at is not None or project is None or project.status != PROJECT_STATUS_STARTED
+            or node.id != task.node_snapshot_id or node.project_id != project.id
+            or task.project_id != project.id or task.cycle_ref != project.cycle_ref
+            or not _task_is_available(task, node, project)):
+        return None
+    return {
+        "key": "reference-more_reference", "kind": "more_reference", "node_id": "",
+        "node_name": settings.get("page_name") or content.get("name") or "更多参考",
+        "performance_title": unit.get("name") or "绩效信息",
+        "task_id": task.id, "employee_no": task.target_employee_no,
+        "status": "completed", "form_schema": [], "answers": {}, "can_remind": False,
+    }
+
+
 async def _reference_tabs(
     task: PerformanceNodeTask,
     node: PerformanceProjectNodeSnapshot,
@@ -1178,6 +1205,15 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         _, comparison = await comparison_service.evaluate_task(db, task, node, project, visible_draft if visible_draft is not None else answers, include_history=True)
     else:
         comparison = None
+    more_reference = _performance_reference_tab(task, node, project, actor, context) if member is not None else None
+    reference_tabs = [] if management_detail is not None and view == "drawer" else await _reference_tabs(
+        task, node, project, actor_ref, db, context=context, **({"view": view, "tab": tab} if view == "drawer" else {}),
+    )
+    if more_reference is not None:
+        if management_detail is not None and view == "drawer":
+            management_detail["management_tabs"] = [*management_detail["management_tabs"], more_reference]
+        else:
+            reference_tabs.append(more_reference)
     return {
         "comparison": comparison,
         **({"reviewer_360": reviewer_360} if reviewer_task else {}),
@@ -1226,7 +1262,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         "draft_answers": {} if final_result_locked else ({key: deepcopy(value) for key, value in (visible_draft or {}).items() if key == "keep_result" or any(field["id"] == key for section in schema for field in section.get("fields") or [])} if task.task_kind == "result_reconsideration" else project_self_summary_answers(schema, visible_draft or {})),
         "prompts": comparison_service.comparison_prompts(comparison),
         "calibration_notice": "绩效校准人修改评估内容后会产生修改记录" if task.task_kind == "calibration" else None,
-        "reference_tabs": [] if management_detail is not None and view == "drawer" else await _reference_tabs(task, node, project, actor_ref, db, context=context, **({"view": view, "tab": tab} if view == "drawer" else {})),
+        "reference_tabs": reference_tabs,
         **({
             key: management_detail[key]
             for key in ("management_tabs", "default_active_tab", "stage_views", "root_review_id", "opened_at", "opened_by", "cycle")
@@ -3101,41 +3137,10 @@ async def _published_employee_result(project, employee_no, context, db, *, lock=
     opening = await db.scalar(opening_statement.with_for_update() if lock else opening_statement)
     if opening is None:
         raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
-    version = opening.result_version or {}
-    statement = select(PerformanceNodeTask).join(
-        PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceNodeTask.member_snapshot_id,
-    ).where(
-        PerformanceNodeTask.project_id == project.id,
-        PerformanceNodeTask.cycle_ref == project.cycle_ref,
-        PerformanceNodeTask.target_employee_no == employee_no,
-        PerformanceProjectMemberSnapshot.project_id == project.id,
-        PerformanceProjectMemberSnapshot.cycle_ref == project.cycle_ref,
-    )
-    if version:
-        statement = statement.where(PerformanceNodeTask.id.in_([int(key) for key in version if str(key).isdigit()]))
-    else:
-        statement = statement.join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id).where(
-            PerformanceProjectNodeSnapshot.project_id == project.id,
-            PerformanceProjectNodeSnapshot.config["template"]["include_final_result"].as_boolean().is_(True),
-        )
-    ordered_tasks = statement.order_by(PerformanceNodeTask.id)
-    if lock:
-        ordered_tasks = ordered_tasks.with_for_update(of=PerformanceNodeTask).execution_options(populate_existing=True)
-    bound_tasks = list((await db.execute(ordered_tasks)).scalars().all())
-    snapshot_ids = {task.member_snapshot_id for task in bound_tasks}
-    if ((version and {str(task.id) for task in bound_tasks} != set(version)) or len(snapshot_ids) != 1 or None in snapshot_ids
-            or any(task.project_id != project.id or task.cycle_ref != project.cycle_ref or task.target_employee_no != employee_no for task in bound_tasks)):
-        raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
-    state = await _opening_state(project, db, include_history=True, member_snapshot_id=next(iter(snapshot_ids)), employee_no=employee_no)
-    if state is None:
-        raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
+    state, bound_tasks, snapshot_id = await _published_result_binding(project, employee_no, opening, db, lock=lock)
     view, final, _previous, members, tasks, schema = state
-    if (not any(member.employee_no == employee_no for member in members)
-            or any(task.node_snapshot_id != final.id for task in bound_tasks)
-            or (not version and any(task.status != "completed" or task.submitted_at is None or getattr(task, "revoked_at", None) is not None for task in bound_tasks))):
-        raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
     final_tasks = bound_tasks
-    effective = await _effective_member_result(project.id, project.cycle_ref, next(iter(snapshot_ids)), employee_no, db)
+    effective = await _effective_member_result(project.id, project.cycle_ref, snapshot_id, employee_no, db)
     source = effective["source_task"]
     projected_tasks = [SimpleNamespace(id=source.id, target_employee_no=employee_no, status="completed",
         submitted_at=source.submitted_at, answers=effective["answers"])] if source is not None else []
@@ -3161,7 +3166,7 @@ async def _published_employee_result(project, employee_no, context, db, *, lock=
         source_tasks = list((await db.execute(select(PerformanceNodeTask).where(
             PerformanceNodeTask.project_id == project.id,
             PerformanceNodeTask.cycle_ref == project.cycle_ref,
-            PerformanceNodeTask.member_snapshot_id == next(iter(snapshot_ids)),
+            PerformanceNodeTask.member_snapshot_id == snapshot_id,
             PerformanceNodeTask.target_employee_no == employee_no,
             PerformanceNodeTask.node_snapshot_id.in_(source_nodes),
             PerformanceNodeTask.status == "completed",
@@ -3169,7 +3174,7 @@ async def _published_employee_result(project, employee_no, context, db, *, lock=
             PerformanceNodeTask.revoked_at.is_(None),
         ).order_by(PerformanceNodeTask.id))).scalars().all())
         source_tasks = [task for task in source_tasks if task.project_id == project.id
-                        and task.cycle_ref == project.cycle_ref and task.member_snapshot_id == next(iter(snapshot_ids))
+                        and task.cycle_ref == project.cycle_ref and task.member_snapshot_id == snapshot_id
                         and task.target_employee_no == employee_no and task.node_snapshot_id in source_nodes
                         and task.status == "completed" and task.submitted_at is not None
                         and getattr(task, "revoked_at", None) is None]
@@ -3192,7 +3197,140 @@ async def _published_employee_result(project, employee_no, context, db, *, lock=
                     results.append({"task_id": content["task_id"], "field_id": field["id"], "option_id": str(option["id"]), "label": str(option.get("label") or "")})
     regions = await _employee_result_regions(project, view, final_tasks, contents, employee_no, context, db)
     result = {"project_id": project.id, "employee_no": employee_no, "results": results, "contents": contents, "content_page_name": _task_content_page_name(view), "regions": regions}
-    return result, opening, next(iter(snapshot_ids)), (final.config or {}).get("template") or {}
+    return result, opening, snapshot_id, (final.config or {}).get("template") or {}
+
+
+async def _published_result_binding(project, employee_no, opening, db, *, lock=False):
+    version = opening.result_version or {}
+    statement = select(PerformanceNodeTask).join(
+        PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceNodeTask.member_snapshot_id,
+    ).where(
+        PerformanceNodeTask.project_id == project.id,
+        PerformanceNodeTask.cycle_ref == project.cycle_ref,
+        PerformanceNodeTask.target_employee_no == employee_no,
+        PerformanceProjectMemberSnapshot.project_id == project.id,
+        PerformanceProjectMemberSnapshot.cycle_ref == project.cycle_ref,
+    )
+    if version:
+        statement = statement.where(PerformanceNodeTask.id.in_([int(key) for key in version if str(key).isdigit()]))
+    else:
+        statement = statement.join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id).where(
+            PerformanceProjectNodeSnapshot.project_id == project.id,
+            PerformanceProjectNodeSnapshot.config["template"]["include_final_result"].as_boolean().is_(True),
+        )
+    ordered_tasks = statement.order_by(PerformanceNodeTask.id)
+    if lock:
+        ordered_tasks = ordered_tasks.with_for_update(of=PerformanceNodeTask).execution_options(populate_existing=True)
+    bound_tasks = list((await db.execute(ordered_tasks)).scalars().all())
+    snapshot_ids = {task.member_snapshot_id for task in bound_tasks}
+    if ((version and {str(task.id) for task in bound_tasks} != set(version)) or len(snapshot_ids) != 1 or None in snapshot_ids
+            or any(task.project_id != project.id or task.cycle_ref != project.cycle_ref or task.target_employee_no != employee_no for task in bound_tasks)):
+        raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
+    snapshot_id = next(iter(snapshot_ids))
+    state = await _opening_state(project, db, include_history=True, member_snapshot_id=snapshot_id, employee_no=employee_no)
+    if state is None:
+        raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
+    _view, final, _previous, members, _tasks, _schema = state
+    if (not any(member.employee_no == employee_no for member in members)
+            or any(task.node_snapshot_id != final.id for task in bound_tasks)
+            or (not version and any(task.status != "completed" or task.submitted_at is None or getattr(task, "revoked_at", None) is not None for task in bound_tasks))):
+        raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
+    return state, bound_tasks, snapshot_id
+
+
+@router.get("/tasks/{task_id}/performance-reference")
+async def get_task_performance_reference(
+    task_id: int,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    task, node = await _self_summary_task(task_id, context, db, "evaluation")
+    project = await db.get(PerformanceProject, task.project_id)
+    try:
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
+    except PerformanceIdentityMappingNotFound:
+        raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND") from None
+    if _performance_reference_tab(task, node, project, actor, context) is None:
+        raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
+    member_id = await db.scalar(select(PerformanceProjectMember.id).join(
+        PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceProjectMember.snapshot_id,
+    ).where(
+        PerformanceProjectMemberSnapshot.project_id == project.id,
+        PerformanceProjectMemberSnapshot.cycle_ref == task.cycle_ref,
+        PerformanceProjectMember.snapshot_id == task.member_snapshot_id,
+        PerformanceProjectMember.employee_no == task.target_employee_no,
+    ))
+    if member_id is None:
+        raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
+    return {"records": await _performance_reference_records(task, context, db)}
+
+
+async def _performance_reference_records(task, context, db):
+    from app.performance.result_view_scope import resolve_result_view_scope
+
+    current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == task.cycle_ref).scalar_subquery()
+    employee_no = task.target_employee_no
+    candidates = (await db.execute(select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
+        PerformanceProject, PerformanceProject.id == PerformanceResultOpening.project_id,
+    ).join(PerformanceCycle, PerformanceCycle.cycle_ref == PerformanceProject.cycle_ref).where(
+        PerformanceResultOpening.employee_no == employee_no,
+        PerformanceResultOpening.cycle_ref == PerformanceProject.cycle_ref,
+        PerformanceResultOpening.opened_at <= datetime.now(UTC),
+        PerformanceProject.status.in_([PROJECT_STATUS_STARTED, "ARCHIVED"]),
+        PerformanceCycle.start_at < current_start,
+    ).order_by(PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(), PerformanceResultOpening.id.desc()))).all()
+    records = []
+    detail_scopes = {}
+    for opening, project, cycle in candidates:
+        try:
+            state, _, snapshot_id = await _published_result_binding(project, employee_no, opening, db)
+        except HTTPException as exc:
+            if (exc.status_code, exc.detail) not in {(404, "RESULT_NOT_FOUND"), (409, "CALIBRATION_SOURCE_CONFLICT")}:
+                raise
+            continue
+        view, final, _, members, _, _ = state
+        effective = final._effective_results.get((snapshot_id, employee_no))
+        if not effective or effective["source_task"] is None:
+            continue
+        if effective["source_kind"] == "result_reconsideration":
+            appeal = await db.scalar(select(PerformanceResultReconsideration).where(
+                PerformanceResultReconsideration.project_id == project.id,
+                PerformanceResultReconsideration.member_snapshot_id == snapshot_id,
+                PerformanceResultReconsideration.employee_no == employee_no,
+                PerformanceResultReconsideration.withdrawn_at.is_(None),
+            ))
+            if appeal is None or (appeal.result_snapshot or {}).get("opening_id") != opening.id:
+                continue
+        source = effective["source_task"]
+        contents = project_result_view_contents(
+            (view.config or {}).get("template") or {}, (final.config or {}).get("template") or {},
+            [SimpleNamespace(id=source.id, target_employee_no=employee_no, status="completed",
+                             submitted_at=source.submitted_at, answers=effective["answers"])], employee_no=employee_no,
+        )
+        ratings = []
+        for content in contents:
+            for section in content["form_schema"]:
+                for field in section.get("fields") or []:
+                    if field.get("type") == "rating":
+                        option = _matrix_rating_value(content["answers"].get(field["id"]), field.get("options") or [])
+                        if option is not None and option.get("label"):
+                            ratings.append({"name": field["label"], "value": str(option["label"])})
+        if not ratings:
+            continue
+        detail = None
+        if project.status == PROJECT_STATUS_STARTED:
+            if cycle.id not in detail_scopes:
+                try:
+                    scope = await resolve_result_view_scope(db, context, cycle_id=cycle.id, kind="team")
+                    detail_scopes[cycle.id] = scope.scopes
+                except PerformanceIdentityMappingNotFound:
+                    detail_scopes[cycle.id] = {}
+            if employee_no in detail_scopes[cycle.id].get(project.id, set()):
+                member = next(member for member in members if member.employee_no == employee_no)
+                detail = {"cycle_id": cycle.id, "project_id": project.id, "root_review_id": member.id}
+        records.append({"opening_id": opening.id, "cycle_name": cycle.name, "start_at": cycle.start_at,
+                        "end_at": cycle.end_at, "ratings": ratings, "detail": detail})
+    return records
 
 
 def _latest_member_snapshot_statement(project_id: int):

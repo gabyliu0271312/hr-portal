@@ -1,5 +1,8 @@
 <template>
-  <section class="performance-reference-content" :aria-label="reference.node_name">
+  <section v-if="reference.kind === 'more_reference' && reference.task_id" class="performance-reference-content performance-reference-content--history" :aria-label="reference.node_name">
+    <PerformanceHistoryReference :title="reference.performance_title || '绩效信息'" :task-id="reference.task_id" :employee-no="reference.employee_no" />
+  </section>
+  <section v-else class="performance-reference-content" :aria-label="reference.node_name">
     <h2 v-if="showTitle" class="reference-content-title">{{ reference.node_name }}</h2>
     <PerformanceComparisonNotice v-if="reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
@@ -38,6 +41,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { performanceOkrApi, type EmployeeOkrResponse, type PerformanceReferenceTab } from '@/api/performance'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
+import PerformanceHistoryReference from './PerformanceHistoryReference.vue'
 import PerformanceOkrPanel from './PerformanceOkrPanel.vue'
 import PerformanceReviewer360Preview from './PerformanceReviewer360Preview.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
@@ -99,5 +103,5 @@ onBeforeUnmount(() => { ++requestId; okrRequests.clear(); okrCache.clear() })
 
 <style scoped>
 .reference-content-title{flex:none;margin:0 0 20px;color:var(--color-text-primary);font:600 16px/24px var(--font-sans)}
-.performance-reference-content{width:100%;min-height:100%;box-sizing:border-box}.performance-reference-empty{display:flex;min-height:360px;flex-direction:column;align-items:center;justify-content:center;color:#646a73}.performance-reference-empty p{margin:8px 0 20px;color:#646a73;font-size:16px;line-height:24px}
+.performance-reference-content{width:100%;min-height:100%;box-sizing:border-box}.performance-reference-content--history{display:flex;flex:1 0 auto;flex-direction:column;min-height:0}.performance-reference-empty{display:flex;min-height:360px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary)}.performance-reference-empty p{margin:8px 0 20px;color:var(--color-text-tertiary);font-size:16px;line-height:24px}
 </style>

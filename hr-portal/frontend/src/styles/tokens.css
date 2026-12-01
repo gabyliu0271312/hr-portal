@@ -716,6 +716,8 @@
   --performance-notice-info-icon: var(--color-primary-hover);
   --performance-notice-info-text: var(--performance-text-secondary);
   --performance-prompt-info-background: #f0f4ff;
+  --performance-reference-record-padding: 11px 11px 11px var(--spacing-4);
+  --performance-evaluation-drawer-action-hover: #2a5fd8;
   --performance-prompt-warning-background: #fff3e5;
   --performance-prompt-error-background: #fef0f0;
   --performance-prompt-success-background: #e4fae1;

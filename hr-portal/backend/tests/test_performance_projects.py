@@ -15885,3 +15885,98 @@ def test_report_note_migration_upgrade_downgrade_and_postgresql_ddl():
         assert "ON DELETE CASCADE" in ddl and "uq_performance_report_note_scope" in ddl
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_task_performance_reference_sql_returns_only_published_prior_ratings(monkeypatch):
+    from fastapi import HTTPException
+    from sqlalchemy import CheckConstraint, Integer, JSON, MetaData, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from sqlalchemy.schema import CreateTable
+    from app.performance import models as pm, projects_router as routes, result_view_scope
+
+    metadata = MetaData()
+    for model in (pm.PerformanceCycle, pm.PerformanceProject, pm.PerformanceProjectNodeSnapshot,
+                  pm.PerformanceProjectMemberSnapshot, pm.PerformanceProjectMember, pm.PerformanceNodeTask,
+                  pm.PerformanceNodeTaskAuthorization, pm.PerformanceResultOpening):
+        table = model.__table__.to_metadata(metadata)
+        for constraint in list(table.constraints):
+            if isinstance(constraint, CheckConstraint):
+                table.constraints.remove(constraint)
+        for column in table.columns:
+            if isinstance(column.type, JSONB):
+                column.type = JSON()
+            if column.primary_key:
+                column.type = Integer()
+            else:
+                column.nullable = True
+
+    reference = {"content_slot": "reference", "reference_kind": "more", "reference_value": "more_reference",
+                 "reference_settings": {"page_name": "往期资料", "more_reference_units": {"performance": {"name": "往期绩效", "viewable": True}}}}
+    final_content = {"content_id": "final", "type": "assessment", "name": "终评内容", "content_slot": "fill", "items": [
+        {"id": "rating", "kind": "rating", "label": "终评", "options": [{"id": "a", "label": "A"}]},
+        {"id": "note", "kind": "rich_text", "label": "终评评语"},
+    ]}
+    actor = SimpleNamespace(actor_ref="M-new", actor_type="EMPLOYEE")
+    async def trusted(*args, **kwargs):
+        return actor
+    async def scope(*args, **kwargs):
+        return SimpleNamespace(scopes={1: {"E1"}} if kwargs["cycle_id"] == 1 else {})
+    monkeypatch.setattr(routes, "resolve_trusted_performance_actor", trusted)
+    monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", scope)
+
+    with create_engine("sqlite://").begin() as connection, Session(connection) as session:
+        for table in metadata.tables.values():
+            connection.execute(CreateTable(table, include_foreign_key_constraints=[]))
+        for project_id, year in ((1, 2024), (2, 2025), (3, 2026), (4, 2027)):
+            cycle_ref = f"C{project_id}"
+            session.add(pm.PerformanceCycle(id=project_id, cycle_ref=cycle_ref, name=f"{year}年绩效", start_at=datetime(year, 1, 1), end_at=datetime(year, 12, 31)))
+            session.add(pm.PerformanceProject(id=project_id, cycle_ref=cycle_ref, project_ref=f"P{project_id}", status="STARTED", settings={}))
+            session.add(pm.PerformanceProjectMemberSnapshot(id=project_id, project_id=project_id, cycle_ref=cycle_ref, snapshot_version=1))
+            session.add(pm.PerformanceProjectMember(id=project_id, snapshot_id=project_id, employee_no="E1", display_name="员工"))
+            template = {"node_type": "evaluation", "executor_role_code": "assessment.line_manager", "include_final_result": True, "content": [final_content, reference]}
+            node = pm.PerformanceProjectNodeSnapshot(id=project_id * 10, project_id=project_id, node_type="evaluation", node_id="manager", node_order=1, config={"template": template})
+            session.add(node)
+            session.add(pm.PerformanceProjectNodeSnapshot(id=project_id * 10 + 1, project_id=project_id, node_type="result_view", node_id="view", node_order=2,
+                config={"template": {"content": [{**final_content, "content_slot": "view"}]}}))
+            session.add(pm.PerformanceNodeTask(id=project_id, node_snapshot_id=node.id, project_id=project_id, cycle_ref=cycle_ref, member_snapshot_id=project_id,
+                handler_ref="M-new" if project_id == 3 else "M-old", target_employee_no="E1", task_kind="evaluation", status="completed",
+                answer_version=1, submitted_at=datetime(2025, 1, 1), answers={"rating": "a", "note": "不应返回的历史评语"}))
+            session.add(pm.PerformanceResultOpening(id=project_id, project_id=project_id, cycle_ref=cycle_ref, employee_no="E1",
+                opened_at=datetime(2025, 1, 1), result_version={str(project_id): 1}))
+        for project_id, employee, cycle_ref, version in ((5, "E1", "C2", {"999": 1}), (6, "E2", "C2", {"2": 1}), (7, "E1", "C1", {"2": 1})):
+            session.add(pm.PerformanceProject(id=project_id, cycle_ref="C2", project_ref=f"P{project_id}", status="STARTED", settings={}))
+            session.add(pm.PerformanceResultOpening(id=project_id, project_id=project_id, cycle_ref=cycle_ref, employee_no=employee,
+                opened_at=datetime(2025, 1, 1), result_version=version))
+        session.add(pm.PerformanceProject(id=8, cycle_ref="C2", project_ref="P8", status="STARTED", settings={}))
+        session.flush()
+
+        class Db:
+            async def get(self, model, key): return session.get(model, key)
+            async def scalar(self, statement): return session.scalar(statement)
+            async def execute(self, statement): return session.execute(statement)
+
+        db = Db()
+        result = await routes.get_task_performance_reference(3, context(), db)
+        assert [record["opening_id"] for record in result["records"]] == [2, 1]
+        newer, older = result["records"]
+        assert newer["ratings"] == older["ratings"] == [{"name": "终评", "value": "A"}]
+        assert "不应返回" not in str(result)
+        assert newer["detail"] is None
+        assert older["detail"] == {"cycle_id": 1, "project_id": 1, "root_review_id": 1}
+        task = session.get(pm.PerformanceNodeTask, 3)
+        node = session.get(pm.PerformanceProjectNodeSnapshot, 30)
+        project = session.get(pm.PerformanceProject, 3)
+        tab = routes._performance_reference_tab(task, node, project, actor, context())
+        assert (tab["node_name"], tab["performance_title"], tab["answers"]) == ("往期资料", "往期绩效", {})
+        actor.actor_ref = "M-outsider"
+        with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
+            await routes.get_task_performance_reference(3, context(), db)
+        actor.actor_ref = "M-new"
+        from copy import deepcopy
+        config = deepcopy(node.config)
+        config["template"]["content"][1]["reference_settings"]["more_reference_units"]["performance"]["viewable"] = False
+        node.config = config
+        with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+            await routes.get_task_performance_reference(3, context(), db)

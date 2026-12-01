@@ -618,6 +618,10 @@ export const performanceReviewApi = {
     const { data } = await api.get<PerformanceTemplateTask>(`/performance/tasks/${encodeURIComponent(String(taskId))}/template-task`, { params: Object.keys(params).length ? params : undefined })
     return data
   },
+  async performanceReference(taskId: number): Promise<{ records: PerformanceReferenceRecord[] }> {
+    const path = `/performance/tasks/${taskId}/performance-reference`
+    return mergeInFlight(requestKey(path), async () => (await api.get(path)).data)
+  },
   async previewComparison(taskId: number | string, answers: Record<string, unknown>, version?: number, employeeNo?: string, resultVersion?: number | null): Promise<{ comparison: PerformanceComparisonResult | null }> {
     const { data } = await api.post(`/performance/tasks/${encodeURIComponent(String(taskId))}/comparison/preview`, { answers, version, ...(resultVersion === undefined ? {} : { result_version: resultVersion }) }, { params: employeeNo ? { employee_no: employeeNo } : undefined })
     return data
@@ -1877,6 +1881,14 @@ export type PerformanceReconsiderationDetail = {
   can_edit: boolean
   edit_task_id?: number | null
 }
+export type PerformanceReferenceRecord = {
+  opening_id: number
+  cycle_name: string
+  start_at: string
+  end_at: string
+  ratings: Array<{ name: string; value: string }>
+  detail: { cycle_id: number; project_id: number; root_review_id: number } | null
+}
 export type PerformanceReferenceTab = {
   can_fill?: boolean
   project_id?: number
@@ -1884,8 +1896,8 @@ export type PerformanceReferenceTab = {
   comparison?: PerformanceComparisonResult | null
   key: string
   content_loaded?: boolean
-  /** node=引用其他环节内容；okr=内置 OKR；reviewer_360=逐人360参考内容 */
-  kind?: 'node' | 'okr' | 'reviewer_360'
+  kind?: 'node' | 'okr' | 'reviewer_360' | 'more_reference'
+  performance_title?: string
   node_id: string
   node_name: string
   task_id?: number | null
