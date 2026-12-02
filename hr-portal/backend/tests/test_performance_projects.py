@@ -1548,28 +1548,32 @@ def test_project_schedule_reconsideration_submission_and_processing_order(appeal
 
 
 @pytest.mark.asyncio
-async def test_project_empty_calibration_rule_draft_saves_despite_previous_completion(monkeypatch):
+@pytest.mark.parametrize("status", ["DRAFT", "STARTED"])
+async def test_project_deletes_last_calibration_rule_despite_previous_completion(monkeypatch, status):
     from copy import deepcopy
     from unittest.mock import AsyncMock
     from app.performance.calibration_service import canonical_flow, resolve_calibration
     flow = canonical_flow(_calibration_rules("PROJECT_ALL"), 1)
-    flow["node_times"] = {"calibration-1": {"phase_times": {"first": {"start_at": "2099-01-01T00:00:00Z", "end_at": "2099-01-02T00:00:00Z"}}}}
-    target = project("STARTED")
+    window = {"start_at": "2020-01-01T00:00:00Z", "end_at": "2020-01-02T00:00:00Z"}
+    flow["node_times"] = {"calibration-1": {**window, "phase_times": {"first": window}}}
+    target = project(status)
     target.settings = {"configuration_completed": True, "flow_settings": flow}
     updated = deepcopy(flow)
     removed = updated["node_settings"]["calibration-1"]["calibration"]["phases"][0]["rules"].pop()
     db = SimpleNamespace(add=lambda row: None, commit=AsyncMock(), refresh=AsyncMock())
     service = PerformanceProjectService(db)
     monkeypatch.setattr(service, "_validate_manual_opening_policy", AsyncMock())
+    monkeypatch.setattr(service, "_validate_draft_conflicts", AsyncMock())
     monkeypatch.setattr(service, "_sync_node_task_times", AsyncMock())
     delta = AsyncMock(return_value=({"revoked_tasks": 1}, set()))
     monkeypatch.setattr("app.performance.project_service.apply_calibration_delta", delta)
     payload = {"flow_settings": updated, "calibration_operations": [{"operation": "delete_rule", "node_id": "calibration-1", "phase_id": "first", "rule_id": removed["rule_id"]}]}
     await service.update_project(target, payload, actor_type="PORTAL_USER", actor_id=1)
     assert target.settings["flow_settings"]["node_settings"]["calibration-1"]["calibration"]["phases"][0]["rules"] == []
-    assert target.settings["configuration_completed"] is True
+    assert target.settings["flow_settings"]["node_times"] == flow["node_times"]
+    assert target.settings["configuration_completed"] is (status == "STARTED")
     db.commit.assert_awaited_once()
-    delta.assert_awaited_once()
+    assert delta.await_count == (1 if status == "STARTED" else 0)
     with pytest.raises(ValueError, match="校准规则"):
         resolve_calibration({"node_id": "calibration-1"}, updated, {}, [], require_complete=True)
     with pytest.raises(ProjectValidationError, match="校准规则"):
@@ -9732,10 +9736,13 @@ def test_cr013_calibration_old_window_and_cross_node_distribution_guard():
     assert not editing_policy(target, old, now)["calibration_nodes"]["other"]["can_edit_distribution"]
     new = deepcopy(old)
     new["node_times"]["calibration-1"]["phase_times"]["first"]["end_at"] = (now+timedelta(days=1)).isoformat()
-    rule = new["node_settings"]["calibration-1"]["calibration"]["phases"][0]["rules"].pop()
+    node = new["node_settings"]["calibration-1"]["calibration"]
+    rule = node["phases"][0]["rules"].pop()
     operation = {"operation": "delete_rule", "node_id": "calibration-1", "phase_id": "first", "rule_id": rule["rule_id"]}
+    assert validate_calibration_change(target, old, new, [operation], None, now)[2]
+    node["phases"] = []
     with pytest.raises(CalibrationConflict) as error:
-        validate_calibration_change(target, old, new, [operation], None, now)
+        validate_calibration_change(target, old, new, [{"operation": "delete_phase", "node_id": "calibration-1", "phase_id": "first"}], None, now)
     assert error.value.code == "CALIBRATION_PHASE_CLOSED"
     new = deepcopy(old)
     new["node_settings"]["other"]["calibration"]["force_distribution_enabled"] = True

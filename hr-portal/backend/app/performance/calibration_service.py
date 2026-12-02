@@ -184,10 +184,9 @@ def validate_calibration_change(project, old_flow, new_flow, operations, base_di
             br = {r["rule_id"]: r for r in b.get(phase_id, {}).get("rules") or []}
             if len(ar) != len(a[phase_id].get("rules") or []) or len(br) != len(b.get(phase_id, {}).get("rules") or []):
                 raise CalibrationConflict("CALIBRATION_RULE_ID_CONFLICT", "校准规则标识重复")
-            if removed or ar.keys() - br.keys():
+            if removed:
                 if not policy.get(node_id, {}).get("phases", {}).get(phase_id, {}).get("can_delete"):
                     raise CalibrationConflict("CALIBRATION_PHASE_CLOSED", "校准阶段已截止，请先单独延期保存")
-            if removed:
                 expected.add(("delete_phase", node_id, phase_id, None))
                 continue
             if {k: v for k, v in a[phase_id].items() if k != "rules"} != {k: v for k, v in b[phase_id].items() if k != "rules"}:

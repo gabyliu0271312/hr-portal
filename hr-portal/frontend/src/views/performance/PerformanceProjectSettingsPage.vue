@@ -421,6 +421,7 @@ function flowSaved(project: ProjectSettingsResponse, submitted?: ProjectFlowSett
   initializeProjectFlow(workflowNodes.value, form.flow_settings)
   if (rawBaseline.value) rawBaseline.value.flow_settings = JSON.parse(JSON.stringify(saved))
   if (displayBaseline.value) displayBaseline.value.flow_settings = JSON.parse(JSON.stringify(payload().flow_settings))
+  if (project.configuration_completed !== undefined) configurationCompleted.value = project.configuration_completed
   if (project.calibration_base_digest !== undefined) calibrationBaseDigest.value = project.calibration_base_digest
   if (project.editing_policy) editingPolicy.value = project.editing_policy
 }

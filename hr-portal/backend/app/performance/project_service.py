@@ -1263,6 +1263,20 @@ class PerformanceProjectService:
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"], project.settings or {})
         self._validate_schedule(project.status, old_flow, settings["flow_settings"])
+        operations = payload.get("calibration_operations") or []
+        if project.status == PROJECT_STATUS_DRAFT and settings.get("configuration_completed") and payload.get("configuration_completed") is not True:
+            deleted_rules = {(op["node_id"], op["phase_id"], op.get("rule_id")) for op in operations if op["operation"] == "delete_rule"}
+            if deleted_rules:
+                old_nodes = before["flow_settings"].get("node_settings") or {}
+                for node_id, setting in settings["flow_settings"]["node_settings"].items():
+                    old_rules = {phase["phase_id"]: phase.get("rules") for phase in old_nodes.get(node_id, {}).get("calibration", {}).get("phases", [])}
+                    if any(
+                        not phase["rules"] and (previous := old_rules.get(phase.get("phase_id")))
+                        and all((node_id, phase["phase_id"], rule["rule_id"]) in deleted_rules for rule in previous)
+                        for phase in setting.get("calibration", {}).get("phases", [])
+                    ):
+                        settings["configuration_completed"] = False
+                        break
         avatar_employee_nos = set()
         if payload.get("configuration_completed") is True or (project.status == PROJECT_STATUS_DRAFT and settings.get("configuration_completed") and (settings.get("flow_settings") != old_flow or settings.get("template_id") != (project.settings or {}).get("template_id"))):
             avatar_employee_nos = await self._validate_configuration(settings, project.status, old_flow, cycle_ref=project.cycle_ref if project.status == PROJECT_STATUS_DRAFT else None)

@@ -841,6 +841,34 @@ describe('CR-013 project partial saves', () => {
     expect(wrapper.findComponent(PerformanceProjectTimeSettings).exists()).toBe(true)
     wrapper.unmount()
   })
+  it('saves an existing rule deletion separately and keeps the new phase in the form', async () => {
+    const project = await started()
+    const phase = project.flow_settings.node_settings.calibration.calibration.phases[0]
+    Object.assign(phase, { phase_id: 'phase-1', rules: [{ ...phase.rules[0], rule_id: 'rule-1' }, { ...phase.rules[0], rule_id: 'rule-2' }] })
+    mocks.update.mockImplementation(async (_id, patch) => ({ ...project, ...patch, calibration_base_digest: 'base-2' }))
+    const wrapper = page(false, true); await flushPromises()
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    const flow = wrapper.getComponent(PerformanceProjectFlowSettings)
+    await wrapper.get('.add-phase').trigger('click')
+    await wrapper.findAll('.add-rule').at(-1)!.trigger('click')
+    wrapper.getComponent(PerformanceCalibrationRuleDrawer).vm.$emit('confirm', phase.rules[0])
+    await flushPromises()
+    const newPhase = flow.props('modelValue')!.node_settings.calibration.calibration!.phases[1]
+    await wrapper.get('.rule-actions button[aria-label="删除"]').trigger('click')
+    await wrapper.get('.performance-confirm-dialog__button--danger').trigger('click'); await flushPromises()
+    expect(mocks.update).toHaveBeenCalledOnce()
+    const patch = mocks.update.mock.calls[0][1]
+    expect(patch.calibration_operations).toEqual([{ operation: 'delete_rule', node_id: 'calibration', phase_id: 'phase-1', rule_id: 'rule-1' }])
+    expect(patch.flow_settings.node_settings.calibration.calibration.phases).toEqual([{ phase_id: 'phase-1', rules: [phase.rules[1]] }])
+    expect(flow.props('modelValue')?.node_settings.calibration.calibration?.phases[1]).toEqual(newPhase)
+    expect(flow.props('baselineFlowSettings')?.node_settings.calibration.calibration?.phases).toHaveLength(1)
+    expect(flow.props('calibrationBaseDigest')).toBe('base-2')
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    expect(wrapper.findComponent(PerformanceProjectTimeSettings).exists()).toBe(true)
+    expect(mocks.update).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('adds in flow, edits dates only in the time step and saves the complete phase once', async () => {
     const project = await started()
     mocks.update.mockImplementation(async (_id, patch) => ({ ...project, ...patch, calibration_base_digest: 'base-2' }))

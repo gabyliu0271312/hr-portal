@@ -1152,10 +1152,22 @@ describe('CR-013 calibration editing policy', () => {
     expect(wrapper.findAll('.calibration-phase')[1].findAll('.rule-row')).toHaveLength(0)
     wrapper.unmount()
   })
-  it('disables rule deletion for a closed phase without treating a single rule as the reason', async () => {
+  it('saves rule deletion in a closed phase without enabling phase deletion or rule editing', async () => {
+    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings, editing_policy: policy(false) } as any))
     const wrapper = started(false)
-    expect(wrapper.findAll('.rule-actions button').filter(button => button.text() === '删除')[0].attributes('disabled')).toBeDefined()
-    expect(wrapper.findAll('.rule-actions button').filter(button => button.text() === '删除')[2].attributes('disabled')).toBeUndefined()
+    const phase = wrapper.findAll('.calibration-phase')[0]
+    expect(phase.get('.phase-heading button').attributes('disabled')).toBeDefined()
+    expect(phase.get('.rule-actions button[aria-label="编辑"]').attributes('disabled')).toBeDefined()
+    const deletion = phase.get('.rule-actions button[aria-label="删除"]')
+    expect(deletion.attributes('disabled')).toBeUndefined()
+    await deletion.trigger('click')
+    ;(document.body.querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click(); await flushPromises()
+    expect(update).toHaveBeenCalledOnce()
+    const patch = update.mock.calls[0][1]
+    expect(patch.calibration_operations).toEqual([{ operation: 'delete_rule', node_id: 'calibration-1', phase_id: 'p1', rule_id: 'r1' }])
+    expect(patch.flow_settings?.node_times).toEqual(initial().node_times)
+    expect(phase.findAll('.rule-row')).toHaveLength(1)
+    expect(phase.get('.phase-heading button').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
   it('uses saved phase windows even when current draft dates were extended', async () => {

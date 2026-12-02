@@ -79,7 +79,7 @@
               <PerformanceCalibrationRuleSummary :rule="rule" subject :people-options="peopleOptions" :organization-tree="organizationTree" @open-options="emit('open-options')" />
               <PerformanceCalibrationRuleSummary :rule="rule" :people-options="peopleOptions" :organization-tree="organizationTree" @open-options="emit('open-options')" />
               <span class="rule-authorization">{{ rule.allow_authorize ? '是' : '否' }}</span>
-              <span class="rule-actions"><PerformanceTextButton label="编辑" :disabled="ruleLocked(node, phaseIndex, ruleIndex)" @click="openRuleEditor(node, phaseIndex, ruleIndex)" /><PerformanceTextButton label="删除" :disabled="Boolean(ruleDeleteReason(node, phaseIndex))" :title="ruleDeleteReason(node, phaseIndex)" @click="openDeleteRule(node, phaseIndex, ruleIndex)" /></span>
+              <span class="rule-actions"><PerformanceTextButton label="编辑" :disabled="ruleLocked(node, phaseIndex, ruleIndex)" @click="openRuleEditor(node, phaseIndex, ruleIndex)" /><PerformanceTextButton label="删除" @click="openDeleteRule(node, phaseIndex, ruleIndex)" /></span>
             </div>
             </div>
             <PerformanceTextButton class="link-button add-rule" label="＋ 添加校准规则" @click="openRuleEditor(node, phaseIndex)" />
@@ -378,9 +378,6 @@ function distributionReason(node: PerformanceWorkflowNode) {
 }
 function phaseDeleteReason(node: PerformanceWorkflowNode, index: number) {
   if (calibrationSettings(node).phases.length <= 1) return '至少保留一个校准阶段'
-  return ruleDeleteReason(node, index)
-}
-function ruleDeleteReason(node: PerformanceWorkflowNode, index: number) {
   if (props.projectStatus !== 'STARTED') return ''
   if (!existingPhase(node, index) || !props.projectId && !props.editingPolicy) return ''
   const phaseId = calibrationPhaseKey(calibrationSettings(node).phases[index], index)
@@ -400,18 +397,20 @@ function settingsForSave(settings: PerformanceProjectFlowSettings) {
   if (invite) invite.allow_voluntary_okr_access ??= false
   return submitted
 }
-function acceptSaved(project: ProjectSettingsResponse, submitted: PerformanceProjectFlowSettings) {
+function acceptSaved(project: ProjectSettingsResponse, submitted: PerformanceProjectFlowSettings, settings: PerformanceProjectFlowSettings, remainingDraft?: PerformanceProjectFlowSettings) {
   savedFlow.value = cloneSettings(project.flow_settings || submitted)
   draft.value = projectFlowWithLocalTimes(savedFlow.value)
   ensureAllNodes()
   baselineFlow.value = cloneSettings(draft.value)
+  if (remainingDraft) draft.value = cloneSettings(mergeProjectDisplayChanges(baselineFlow.value, settings, remainingDraft))
   lastEmitted.value = JSON.stringify(draft.value)
   if (project.calibration_base_digest !== undefined) baseDigest.value = project.calibration_base_digest
   if (project.editing_policy) { savedPolicy.value = project.editing_policy; serverClockOffset.value = Date.parse(project.editing_policy.server_now) - Date.now() }
-  emit('update:modelValue', cloneSettings(draft.value))
+  if (!remainingDraft) emit('update:modelValue', cloneSettings(draft.value))
   emit('saved', { ...project, flow_settings: cloneSettings(savedFlow.value) }, submitted)
+  if (remainingDraft) emit('update:modelValue', cloneSettings(draft.value))
 }
-async function persistFlow(settings: PerformanceProjectFlowSettings, notify = false) {
+async function persistFlow(settings: PerformanceProjectFlowSettings, notify = false, remainingDraft?: PerformanceProjectFlowSettings) {
   const submitted = settingsForSave(settings)
   const patch: ProjectSettingsPatch = { flow_settings: submitted }
   const operations = calibrationOperations(baselineFlow.value, settings)
@@ -420,7 +419,7 @@ async function persistFlow(settings: PerformanceProjectFlowSettings, notify = fa
   if (baseDigest.value) patch.calibration_base_digest = baseDigest.value
   if (operations.some(operation => operation.operation.startsWith('delete_'))) patch.notify_calibrators = notify
   const project = await performanceProjectApi.update(props.projectId!, patch) as ProjectSettingsResponse
-  acceptSaved(project, submitted)
+  acceptSaved(project, submitted, settings, remainingDraft)
 }
 function defaultFor(node: PerformanceWorkflowNode) {
   if (is360SettingsNode(node)) return { invite: { default_invite: 'DIRECT_SUBORDINATES' as const, minimum_invited_count: 5, exclude_default_invite_from_limit: true, recommended_invite: [], allow_voluntary_evaluation: false, allow_voluntary_okr_access: false } }
@@ -555,8 +554,6 @@ function calibrationInvalid(node: PerformanceWorkflowNode) {
   return !phases.length || phases.some(phase => !phase.rules.length)
 }
 function openDeleteRule(node: PerformanceWorkflowNode, phaseIndex: number, ruleIndex: number) {
-  if (ruleDeleteReason(node, phaseIndex)) return
-  if (props.projectId && hasPendingPhases.value && existingRule(node, phaseIndex, ruleIndex)) { phaseSaveError.value = '请先在“起止时间”中填写新增阶段时间并点击“完成”，或移除未保存的新增阶段，再删除已有规则'; return }
   deleteError.value = ''; notifyCalibrators.value = false; deletion.value = { node, phaseIndex, ruleIndex }
 }
 function openDeletePhase(node: PerformanceWorkflowNode, phaseIndex: number) {
@@ -566,17 +563,29 @@ function openDeletePhase(node: PerformanceWorkflowNode, phaseIndex: number) {
 }
 async function confirmDeletion() {
   const target = deletion.value
-  if (!target || deleteSaving.value) return
-  const reason = target.ruleIndex === undefined ? phaseDeleteReason(target.node, target.phaseIndex) : ruleDeleteReason(target.node, target.phaseIndex)
+  if (!target || flowSaving.value) return
+  const { node, phaseIndex, ruleIndex } = target
+  const reason = ruleIndex === undefined ? phaseDeleteReason(node, phaseIndex) : ''
   if (reason) { deleteError.value = reason; return }
   const settings = cloneSettings(draft.value)
-  const phases = settings.node_settings[nodeKey(target.node)].calibration!.phases
-  if (target.ruleIndex === undefined) phases.splice(target.phaseIndex, 1)
-  else phases[target.phaseIndex].rules.splice(target.ruleIndex, 1)
+  const key = nodeKey(node)
+  const phases = settings.node_settings[key].calibration!.phases
+  const pendingSavedRule = hasPendingPhases.value && ruleIndex !== undefined && existingRule(node, phaseIndex, ruleIndex)
+  let submitted = settings
+  if (ruleIndex === undefined) phases.splice(phaseIndex, 1)
+  else {
+    const phase = phases[phaseIndex]
+    const [rule] = phase.rules.splice(ruleIndex, 1)
+    if (pendingSavedRule && props.projectId) {
+      submitted = cloneSettings(baselineFlow.value)
+      const savedPhase = submitted.node_settings[key].calibration!.phases.find((item, index) => calibrationPhaseKey(item, index) === calibrationPhaseKey(phase, phaseIndex))!
+      savedPhase.rules.splice(rule.rule_id ? savedPhase.rules.findIndex(item => item.rule_id === rule.rule_id) : ruleIndex, 1)
+    }
+  }
   syncCalibrationPhaseTimes(settings.node_settings, settings.node_times)
-  if (!props.projectId || hasPendingPhases.value) { draft.value = settings; deletion.value = null; return }
+  if (!props.projectId || hasPendingPhases.value && !pendingSavedRule) { draft.value = settings; deletion.value = null; return }
   deleteSaving.value = true
-  try { await persistFlow(settings, notifyCalibrators.value); deletion.value = null }
+  try { await persistFlow(submitted, notifyCalibrators.value, pendingSavedRule ? settings : undefined); deletion.value = null }
   catch (error: any) { deleteError.value = error?.response?.data?.detail?.message || error?.response?.data?.detail || '删除保存失败，请重试' }
   finally { deleteSaving.value = false }
 }
@@ -663,7 +672,7 @@ watch(draft, value => { ensureCalibrationPhaseIds(value.node_settings); syncCali
 .result-view-choices :deep(.performance-radio-option){height:auto;min-height:22px;white-space:normal}
 .result-view-choices :deep(.radio-label){white-space:normal}
 .result-view-error{margin:4px 0;color:var(--performance-field-error-color);font-size:var(--font-size-md)}
-.project-flow-settings{display:grid;width:100%;gap:16px}.flow-state{padding:32px;color:var(--performance-text-secondary);text-align:center}.flow-state--error{color:var(--performance-field-error-color)}.flow-node-card{width:100%;box-sizing:border-box;padding:24px 32px;border-radius:8px;background:var(--color-bg-card);box-shadow:0 1px 4px rgba(31,35,41,.05)}.flow-node-header{display:flex;align-items:flex-start;gap:12px}.flow-node-icon{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:8px;background:var(--ui-page-background);color:var(--color-primary)}.flow-node-icon :deep(.stage-icon){width:24px;height:24px}.flow-node-heading{min-width:0;padding-top:3px}.flow-node-heading h2{margin:0;color:var(--color-text-primary);font-size:16px;line-height:24px}.flow-node-heading p{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.node-settings{margin:20px 0 0 52px}.settings-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.settings-heading h3,.node-settings h3{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.settings-heading p,.calibration-distribution-help,.setting-help{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.outline-button{height:32px;padding:4px 20px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit;cursor:pointer}.invite-grid{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:16px;padding:16px;border-radius:8px;background:var(--ui-page-background)}.invite-summary{display:flex;flex-direction:column;gap:8px;margin-top:16px;padding:12px 16px;border-radius:6px;background:var(--ui-page-background)}.invite-summary div{display:flex;align-items:center;justify-content:space-between;gap:16px}.invite-summary span{color:var(--performance-text-secondary)}.invite-summary strong{color:var(--color-text-primary);font-weight:400}.invite-column{min-width:0}.field-label{display:block;margin:0 0 8px;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.invite-count-label{margin-top:18px}.field-control{width:100%;height:32px;padding:4px 10px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit}.setting-value{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.number-field{display:flex;align-items:center;gap:8px;color:var(--performance-text-secondary);font-size:14px;line-height:32px}.number-field input{width:72px;height:32px;padding:4px 8px;box-sizing:border-box;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);font:inherit}.check-line{display:block;margin-top:8px}.calibration-heading{margin-top:20px}.required-mark{color:var(--performance-field-error-color)}.info-mark,.info-circle{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--color-primary);color:var(--color-bg-card);font-size:11px;font-style:normal}.info-mark{margin-left:4px}.calibration-summary{display:flex;align-items:center;gap:8px;margin-top:12px;padding:12px 16px;border-radius:6px;background:var(--performance-notice-info-background);color:var(--color-text-primary);font-size:14px;line-height:22px}.calibration-summary .link-button{margin-left:auto}.link-button,.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.calibration-phase{margin-top:20px}.phase-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.phase-heading :deep(.performance-icon-button){--performance-icon-button-size:24px;width:24px;height:24px}.phase-title{color:var(--color-text-primary);font-size:14px;line-height:22px}.rule-table{padding:0;background:var(--color-bg-card);color:var(--color-text-primary);font-size:var(--font-size-md);line-height:var(--performance-popover-line-height)}.rule-table-header,.rule-row{display:grid;grid-template-columns:var(--performance-rule-table-columns);align-items:center;column-gap:0;min-width:var(--performance-rule-table-min-width)}.rule-table-header{box-sizing:border-box;min-height:var(--performance-rule-table-header-height);padding-bottom:var(--spacing-2);border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider);color:var(--color-text-secondary)}.rule-row{box-sizing:border-box;min-height:var(--performance-rule-table-row-height);padding:var(--spacing-3) 0;border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider)}.rule-authorization{color:var(--color-text-primary)}.rule-actions{display:flex;gap:var(--spacing-2);white-space:nowrap}.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.add-rule{display:block;margin-top:12px}.add-phase{margin-top:12px}.result-view-settings h3{margin-bottom:12px}.result-view-settings :deep(.performance-checkbox){margin:8px 0}.setting-help{max-width:720px;margin-left:24px}
+.project-flow-settings{display:grid;width:100%;gap:16px}.flow-state{padding:32px;color:var(--performance-text-secondary);text-align:center}.flow-state--error{color:var(--performance-field-error-color)}.flow-node-card{width:100%;box-sizing:border-box;padding:24px 32px;border-radius:8px;background:var(--color-bg-card);box-shadow:0 1px 4px rgba(31,35,41,.05)}.flow-node-header{display:flex;align-items:flex-start;gap:12px}.flow-node-icon{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:8px;background:var(--ui-page-background);color:var(--color-primary)}.flow-node-icon :deep(.stage-icon){width:24px;height:24px}.flow-node-heading{min-width:0;padding-top:3px}.flow-node-heading h2{margin:0;color:var(--color-text-primary);font-size:16px;line-height:24px}.flow-node-heading p{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.node-settings{margin:20px 0 0 52px}.settings-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.settings-heading h3,.node-settings h3{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.settings-heading p,.calibration-distribution-help,.setting-help{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.outline-button{height:32px;padding:4px 20px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit;cursor:pointer}.invite-grid{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:16px;padding:16px;border-radius:8px;background:var(--ui-page-background)}.invite-summary{display:flex;flex-direction:column;gap:8px;margin-top:16px;padding:12px 16px;border-radius:6px;background:var(--ui-page-background)}.invite-summary div{display:flex;align-items:center;justify-content:space-between;gap:16px}.invite-summary span{color:var(--performance-text-secondary)}.invite-summary strong{color:var(--color-text-primary);font-weight:400}.invite-column{min-width:0}.field-label{display:block;margin:0 0 8px;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.invite-count-label{margin-top:18px}.field-control{width:100%;height:32px;padding:4px 10px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit}.setting-value{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.number-field{display:flex;align-items:center;gap:8px;color:var(--performance-text-secondary);font-size:14px;line-height:32px}.number-field input{width:72px;height:32px;padding:4px 8px;box-sizing:border-box;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);font:inherit}.check-line{display:block;margin-top:8px}.calibration-heading{margin-top:20px}.required-mark{color:var(--performance-field-error-color)}.info-mark,.info-circle{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--color-primary);color:var(--color-bg-card);font-size:11px;font-style:normal}.info-mark{margin-left:4px}.calibration-summary{display:flex;align-items:center;gap:8px;margin-top:12px;padding:12px 16px;border-radius:6px;background:var(--performance-notice-info-background);color:var(--color-text-primary);font-size:14px;line-height:22px}.calibration-summary .link-button{margin-left:auto}.link-button,.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.calibration-phase{margin-top:20px}.phase-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.phase-heading :deep(.performance-icon-button){--performance-icon-button-size:24px;width:24px;height:24px}.phase-title{color:var(--color-text-primary);font-size:14px;line-height:22px}.rule-table{padding:var(--spacing-4) var(--spacing-5);border-radius:var(--radius-lg);background:var(--ui-page-background);color:var(--color-text-primary);font-size:var(--font-size-md);line-height:var(--performance-popover-line-height)}.rule-table-header,.rule-row{display:grid;grid-template-columns:var(--performance-rule-table-columns);align-items:center;column-gap:0;min-width:var(--performance-rule-table-min-width)}.rule-table-header{box-sizing:border-box;min-height:var(--performance-rule-table-header-height);padding-bottom:var(--spacing-2);border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider);color:var(--color-text-secondary)}.rule-row{box-sizing:border-box;min-height:var(--performance-rule-table-row-height);padding:var(--spacing-3) 0;border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider)}.rule-authorization{color:var(--color-text-primary)}.rule-actions{display:flex;gap:var(--spacing-2);white-space:nowrap}.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.add-rule{display:block;margin-top:12px}.add-phase{margin-top:12px}.result-view-settings h3{margin-bottom:12px}.result-view-settings :deep(.performance-checkbox){margin:8px 0}.setting-help{max-width:720px;margin-left:24px}
 .reconsideration-settings{max-inline-size:var(--performance-reconsideration-picker-width)}
 .reconsideration-settings h3{margin-bottom:var(--spacing-2);font-weight:var(--font-weight-semibold)}
 .reconsideration-settings :deep(.reconsideration-handler-select.disabled){background:var(--color-surface-disabled)}
