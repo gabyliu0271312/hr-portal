@@ -32,7 +32,7 @@
           :key="option.value"
           class="performance-flat-option-list__option"
           :class="[
-            { 'is-selected': selectedValues.includes(option.value), 'is-active': activeValue === option.value, 'is-disabled': option.disabled, 'has-avatar': option.showAvatar, 'has-sublabel': Boolean(option.subLabel) },
+            { 'is-selected': selectedValues.includes(option.value), 'is-active': highlightActiveOption && activeValue === option.value, 'is-disabled': option.disabled, 'has-avatar': option.showAvatar, 'has-sublabel': Boolean(option.subLabel) },
             option.optionClass,
           ]"
           type="button"
@@ -93,6 +93,8 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   loadingText?: string
   multiple?: boolean
+  closeOnSelect?: boolean
+  highlightActiveOption?: boolean
   optionStyle?: 'checkmark' | 'none'
   optionLayout?: 'default' | 'detailed'
   /** 有搜索关键词后才显示结果（REA 员工选择器机制：输入→请求→列表） */
@@ -119,6 +121,8 @@ const props = withDefaults(defineProps<{
   loading: false,
   loadingText: '搜索中',
   multiple: false,
+  closeOnSelect: false,
+  highlightActiveOption: true,
   optionStyle: 'checkmark',
   optionLayout: 'default',
   remoteSearch: false,
@@ -224,7 +228,8 @@ function select(value: string, close: () => void, focus: () => void) {
     if (values.has(value)) values.delete(value)
     else values.add(value)
     emit('update:modelValue', [...values])
-    focus()
+    if (props.closeOnSelect) close()
+    else focus()
   } else {
     emit('update:modelValue', value)
     close()

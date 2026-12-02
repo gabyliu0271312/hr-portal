@@ -175,7 +175,7 @@ describe('PerformanceProjectFlowSettings', () => {
     wrapper.unmount()
   })
 
-  it('searches by keyword and displays selected reconsideration handlers by name', async () => {
+  it.each(['click', 'keyboard'])('closes reconsideration search and focuses after the selected name on %s', async method => {
     const search = vi.spyOn(performanceProjectApi, 'searchEvaluatorPeople').mockResolvedValue([{ value: 'E002', label: '李四', sub_label: '总部/研发' }])
     const wrapper = mount(PerformanceProjectFlowSettings, {
       attachTo: document.body,
@@ -202,8 +202,23 @@ describe('PerformanceProjectFlowSettings', () => {
     const option = document.body.querySelector<HTMLButtonElement>('[aria-label="兜底复议处理人选项"] [role="option"]')!
     expect(option.textContent).toContain('总部/研发')
     expect(option.querySelector('.performance-flat-option-list__avatar')).not.toBeNull()
-    option.click()
-    await input.trigger('keydown', { key: 'Escape' })
+    expect(option.classList.contains('is-active')).toBe(false)
+    option.dispatchEvent(new MouseEvent('mouseenter'))
+    option.dispatchEvent(new MouseEvent('mouseleave'))
+    await wrapper.vm.$nextTick()
+    expect(option.classList.contains('is-active')).toBe(false)
+    if (method === 'click') {
+      option.focus()
+      option.click()
+    } else {
+      await input.trigger('keydown', { key: 'Enter' })
+    }
+    await flushPromises()
+    expect(document.body.querySelector('[aria-label="兜底复议处理人选项"]')).toBeNull()
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(input.element.value).toBe('')
+    expect(document.activeElement).toBe(input.element)
+    expect(input.element.previousElementSibling?.querySelector('.performance-select-shell__tag-content')?.textContent).toBe('李四')
     const emitted = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as any
     expect(emitted.node_settings['result_reconsideration-1'].result_reconsideration.handler_employee_nos).toEqual(['E001', 'E002'])
     expect(picker.findAll('.performance-select-shell__tag-content').map(item => item.text())).toEqual(['张三', '李四'])

@@ -137,6 +137,8 @@
           aria-label="兜底复议处理人"
           placeholder="请选择"
           multiple
+          close-on-select
+          :highlight-active-option="false"
           hide-arrow
           auto-height
           tag-shape="round"
