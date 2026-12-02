@@ -130,6 +130,21 @@ def result_missing(answers, schema, now):
     return not routes._result_ready([SimpleNamespace(status="completed", submitted_at=now, answers=answers)], schema)
 
 
+async def scope_results(db, project, tasks):
+    from app.performance import projects_router as routes
+    members = sorted({member_key(task) for task in tasks})
+    nodes = (await db.execute(select(PerformanceProjectNodeSnapshot).where(
+        PerformanceProjectNodeSnapshot.project_id == project.id,
+    ).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all()
+    result_tasks = (await db.execute(select(PerformanceNodeTask).where(
+        PerformanceNodeTask.project_id == project.id,
+        PerformanceNodeTask.cycle_ref == project.cycle_ref,
+        PerformanceNodeTask.revoked_at.is_(None),
+        tuple_(PerformanceNodeTask.member_snapshot_id, PerformanceNodeTask.target_employee_no).in_(members),
+    ).order_by(PerformanceNodeTask.id))).scalars().all()
+    return await routes._effective_project_results(project, nodes, result_tasks, db, require_final=True)
+
+
 async def missing_results(db, project_id, node_id, phase_id, key, context):
     from app.performance import projects_router as routes
     from app.performance.calibration_workspace_service import resolve_scope
@@ -142,17 +157,9 @@ async def missing_results(db, project_id, node_id, phase_id, key, context):
     completed = all(is_completed(task, record, node, group["source_rule_id"]) for task, record in completion_targets(group))
     missing = 0
     if started and not completed:
-        members = sorted({member_key(task) for task in tasks})
-        nodes = (await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id))).scalars().all()
-        result_tasks = (await db.execute(select(PerformanceNodeTask).where(
-            PerformanceNodeTask.project_id == project.id,
-            PerformanceNodeTask.cycle_ref == project.cycle_ref,
-            PerformanceNodeTask.revoked_at.is_(None),
-            tuple_(PerformanceNodeTask.member_snapshot_id, PerformanceNodeTask.target_employee_no).in_(members),
-        ).order_by(PerformanceNodeTask.id))).scalars().all()
         schema = routes.build_self_summary_schema(await routes._self_summary_template(tasks[0], node, db))
-        results = await routes._effective_project_results(project, nodes, result_tasks, db, require_final=True)
-        missing = sum(result_missing(results.get(member, {}).get("answers"), schema, now) for member in members)
+        results = await scope_results(db, project, tasks)
+        missing = sum(result_missing(results.get(member, {}).get("answers"), schema, now) for member in {member_key(task) for task in tasks})
     return {"missing_result_count": missing, "completed": completed, "started": started}
 
 
@@ -169,13 +176,14 @@ async def scoped_completion(db, project_id, node_id, phase_id, key, context, *, 
     schema = routes.build_self_summary_schema(await routes._self_summary_template(tasks[0], node, db))
     metadata = routes._task_rating_metadata(schema)
     versions, ratings, missing = [], {}, 0
-    for task in tasks:
-        member = member_key(task)
-        if member in ratings:
-            continue
-        result = await routes._effective_member_result(project.id, project.cycle_ref, task.member_snapshot_id, task.target_employee_no, db)
+    members = dict.fromkeys(map(member_key, tasks))
+    results = await scope_results(db, project, tasks) if node_id is None else None
+    if results is not None and not members.keys() <= results.keys():
+        raise HTTPException(404, "TASK_NOT_FOUND")
+    for member in members:
+        result = results[member] if results is not None else await routes._effective_member_result(project.id, project.cycle_ref, *member, db)
         state = result.get("shared_state") or {}
-        versions.append([task.member_snapshot_id, task.target_employee_no, state.get("revision", 0), result["answers"]])
+        versions.append([*member, state.get("revision", 0), result["answers"]])
         ratings[member] = routes._rating_values_from_answers(result["answers"], metadata)
         missing += result_missing(result["answers"], schema, now)
     tips = distribution_tips(project, node, [group], ratings, metadata)

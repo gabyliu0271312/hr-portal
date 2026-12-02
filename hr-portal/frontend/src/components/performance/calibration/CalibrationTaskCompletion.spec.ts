@@ -24,7 +24,15 @@ describe('task-scoped calibration completion', () => {
   it('silently waits for one missing-results read and opens the complete dialog', async () => {
     let resolve: (result: CalibrationMissingResults) => void = () => {}
     vi.mocked(performanceCalibrationApi.missingResults).mockReturnValueOnce(new Promise(done => { resolve = done }))
-    const wrapper = create(scope, tips({ ...hard, violated: false }, soft))
+    const seenWhileRefreshing = vi.fn(() => new Promise<void>(() => {}))
+    let dialogAtRefresh: Element | null | undefined
+    const wrapper = mount(CalibrationTaskCompletion, {
+      attachTo: document.body,
+      props: { scope, distributionTips: tips({ ...hard, violated: false }, soft), onCompleted: () => {
+        dialogAtRefresh = dialog()
+        return seenWhileRefreshing()
+      } },
+    })
     const entry = wrapper.get('button')
     vi.useFakeTimers()
     try {
@@ -47,13 +55,18 @@ describe('task-scoped calibration completion', () => {
     expect(dialog()?.textContent).toContain('不符合建议分布')
     expect(dialog()?.textContent).toContain('良好 ≥ 50%： 最少需 2 人，当前 1 人，需增加 1 人')
     expect(dialog()?.textContent).not.toMatch(/优秀|正在校验|展开全部|取整|系统将不再提醒/)
-    expect(actions()).toEqual(['确定', '取消'])
+    expect(actions()).toEqual(['取消', '确定'])
     let finish: (result: PerformanceCalibrationCompletion) => void = () => {}
     vi.mocked(performanceCalibrationApi.confirm).mockReturnValueOnce(new Promise(done => { finish = done }))
     await click('确定')
     expect(performanceCalibrationApi.confirm).toHaveBeenCalledWith(scope)
     expect(wrapper.emitted('busy')).toEqual([[true]])
+    expect(seenWhileRefreshing).not.toHaveBeenCalled()
+    expect(dialog()).not.toBeNull()
     finish({ ...preview, completed: true }); await flushPromises()
+    expect(seenWhileRefreshing).toHaveBeenCalledTimes(1)
+    expect(dialogAtRefresh).toBeNull()
+    expect(performanceCalibrationApi.confirm).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('busy')).toEqual([[true], [false]])
     expect(wrapper.emitted('completed')).toHaveLength(1)
     expect(dialog()).toBeNull()
@@ -76,6 +89,20 @@ describe('task-scoped calibration completion', () => {
     wrapper.unmount()
   })
 
+  it('groups violated conditions under one heading per assessment item, not per label or control mode', async () => {
+    const distribution = tips(hard, { ...hard, grades: ['卓越'] }, soft, { ...soft, grades: ['达标'], violated: false })
+    distribution.rules.push({ assessment_item_id: 'other', assessment_label: '绩效评级', conditions: [{ ...soft, grades: ['待改进'] }] })
+    const wrapper = create(scope, distribution)
+    await click('完成校准')
+    const groups = [...(dialog()?.querySelectorAll('.distribution-tips__group') ?? [])]
+    expect(groups).toHaveLength(2)
+    expect(groups.map(group => group.querySelectorAll('h3').length)).toEqual([1, 1])
+    expect([...groups[0].querySelectorAll('.distribution-tips__rule-formula')].map(rule => rule.textContent?.trim())).toEqual(['优秀 ≤ 25%', '卓越 ≤ 25%', '良好 ≥ 50%'])
+    expect([...groups[0].querySelectorAll('.distribution-tips__status-tag')].map(tag => tag.textContent)).toEqual(['不符合强制分布', '不符合建议分布'])
+    expect(groups[1].textContent).toContain('待改进')
+    wrapper.unmount()
+  })
+
   it('waits for scoped distribution to be ready and refreshes a stale HARD block after continue', async () => {
     const wrapper = create(scope, null)
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
@@ -86,7 +113,7 @@ describe('task-scoped calibration completion', () => {
     expect(wrapper.emitted('refresh-distribution')).toHaveLength(1)
     await wrapper.setProps({ distributionTips: emptyTips })
     await click('完成校准')
-    expect(actions()).toEqual(['确定', '取消'])
+    expect(actions()).toEqual(['取消', '确定'])
     wrapper.unmount()
   })
 

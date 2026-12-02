@@ -23,7 +23,7 @@ def data(monkeypatch):
     connection = engine.raw_connection()
     connection.create_function("jsonb_typeof", 1, lambda value: "array" if isinstance(json.loads(value), list) else "object")
     connection.close()
-    tables = [model.__table__ for model in (models.PerformanceCycle, models.PerformanceProject, models.PerformanceProjectNodeSnapshot, models.PerformanceProjectMemberSnapshot, models.PerformanceAuthorizationSnapshotPerson, models.PerformanceProjectMember, models.PerformanceNodeTask, models.PerformanceNodeTaskAuthorization, models.PerformanceResultReconsideration, models.PerformanceAuditEvent)]
+    tables = [model.__table__ for model in (models.PerformanceCycle, models.PerformanceProject, models.PerformanceProjectNodeSnapshot, models.PerformanceProjectMemberSnapshot, models.PerformanceAuthorizationSnapshot, models.PerformanceAuthorizationSnapshotPerson, models.PerformanceProjectMember, models.PerformanceNodeTask, models.PerformanceNodeTaskAuthorization, models.PerformanceResultReconsideration, models.PerformanceAuditEvent)]
     models.PerformanceProject.metadata.create_all(engine, tables=tables)
     session = Session(engine, expire_on_commit=False)
     actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="H")
@@ -44,6 +44,7 @@ def data(monkeypatch):
         for employee in ("E1", "E2"):
             session.add(models.PerformanceProjectMember(snapshot_id=snapshot.id, employee_no=employee, display_name=employee))
         projects.append(project); nodes.append(node)
+    session.add(models.PerformanceAuthorizationSnapshot(id=1, cycle_ref="c", status="LOCKED"))
     session.add_all([models.PerformanceAuthorizationSnapshotPerson(id=index, snapshot_id=1, employee_no=employee, display_name=f"姓名{employee}") for index, employee in enumerate(("E1", "E2", "H", "SECRET"), 1)])
     session.commit()
     db = AsyncDb(session)
@@ -57,6 +58,13 @@ def data(monkeypatch):
     monkeypatch.setattr(routes, "_sync_automatic_openings", AsyncMock())
     yield SimpleNamespace(db=db, session=session, actor=actor, projects=projects, nodes=nodes, tasks=tasks)
     session.close(); engine.dispose(); deregister(JSONB); deregister(BigInteger)
+
+
+@pytest.fixture
+def formal_results(data):
+    data.session.add(models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {"include_final_result": True}}))
+    data.session.commit()
+    return {member.employee_no: member for member in data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == 100))}
 
 
 @pytest.mark.asyncio
@@ -173,7 +181,7 @@ async def test_readonly_scope_can_read_distribution_but_cannot_complete(data):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("overdue", [False, True])
-async def test_selected_rule_confirmation_uses_latest_distribution_and_result(data, monkeypatch, overdue):
+async def test_selected_rule_confirmation_uses_latest_distribution_and_result(data, monkeypatch, overdue, formal_results):
     if overdue:
         monkeypatch.setattr(routes, "_task_window", lambda *_args: (None, datetime(2000, 1, 1, tzinfo=UTC)))
     hard = {"assessment_item_id": "grade", "min_people_count": 1, "conditions": [{"control_mode": "HARD", "grade_codes": ["A"], "operator": "LTE", "value": 0, "unit": "PEOPLE"}]}
@@ -187,7 +195,9 @@ async def test_selected_rule_confirmation_uses_latest_distribution_and_result(da
     monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value=missing))
     assert (await completion.preview_completion(data.db, 1, b, None))["can_complete"]
 
-    monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value={"answers": {"grade": "A"}, "shared_state": {"revision": 3}}))
+    formal_results["E1"].shared_result_state = {"answers": {"grade": "A"}, "revision": 3}
+    data.session.commit()
+    routes._effective_member_result.reset_mock()
     with pytest.raises(HTTPException) as error:
         await completion.confirm_completion(data.db, 1, routes.CalibrationTaskConfirmPayload(scope_key=b.scope_key), None)
     assert error.value.status_code == 409
@@ -196,11 +206,14 @@ async def test_selected_rule_confirmation_uses_latest_distribution_and_result(da
     assert data.tasks[0].calibration_completed_at is None
     assert data.session.scalars(select(models.PerformanceAuditEvent)).all() == []
 
-    monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value=missing))
+    formal_results["E1"].shared_result_state = {"answers": {}, "revision": 4}
+    data.session.commit()
     with pytest.raises(HTTPException) as stale:
         await completion.confirm_completion(data.db, 1, routes.CalibrationCompletionConfirmPayload(**a.model_dump(), scope_version=preview["scope_version"]), None)
     assert stale.value.detail == "CALIBRATION_SCOPE_CHANGED"
+    routes._effective_member_result.reset_mock()
     confirmed = await completion.confirm_completion(data.db, 1, routes.CalibrationTaskConfirmPayload(scope_key=a.scope_key), None)
+    routes._effective_member_result.assert_not_awaited()
     assert confirmed["completed"] and confirmed["missing_result_count"] == 2
     assert workspace.rule_completed(data.tasks[0], "a") and not workspace.rule_completed(data.tasks[0], "b")
 
@@ -322,7 +335,7 @@ async def test_confirm_transaction_rolls_back_all_rules_and_audit_on_commit_fail
 
 
 @pytest.mark.asyncio
-async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data):
+async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, formal_results):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     app = FastAPI()
@@ -337,6 +350,8 @@ async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data):
         path = "/api/v1/performance/projects/1/calibration-completion"
         preview = await client.post(path + "/preview", json=payload)
         assert preview.status_code == 200 and "distribution_tips" in preview.json()
+        stale = await client.post(path + "/confirm", json={**payload, "scope_version": "stale"})
+        assert stale.status_code == 409 and stale.json()["detail"] == "CALIBRATION_SCOPE_CHANGED"
         confirm_payload = {"scope_key": task["scope_key"]}
         confirmed = await client.post(path + "/confirm", json=confirm_payload)
         assert confirmed.status_code == 200 and confirmed.json()["completed"]
@@ -362,14 +377,13 @@ async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data):
 
 
 @pytest.mark.asyncio
-async def test_missing_results_batches_current_formal_results_without_distribution(data, monkeypatch):
+async def test_missing_results_batches_current_formal_results_without_distribution(data, monkeypatch, formal_results):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy import event
 
-    data.session.add(models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {"include_final_result": True}}))
-    for member in data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == 100)):
-        member.shared_result_state = {"revision": 1, "answers": {"grade": "A"} if member.employee_no == "E1" else {}}
+    for employee, member in formal_results.items():
+        member.shared_result_state = {"revision": 1, "answers": {"grade": "A"} if employee == "E1" else {}}
     data.tasks[1].draft_answers = {"grade": "A"}
     data.session.commit()
     monkeypatch.setattr(completion, "distribution_tips", lambda *_args: pytest.fail("missing-results must not calculate distributions"))
@@ -408,6 +422,66 @@ async def test_missing_results_batches_current_formal_results_without_distributi
         monkeypatch.setattr(routes, "_task_window", lambda *_args: (datetime(2099, 1, 1, tzinfo=UTC), None))
         assert (await client.get(path, params=params)).json() == {"missing_result_count": 0, "completed": False, "started": False}
     assert data.session.scalars(select(models.PerformanceAuditEvent)).all() == []
+
+
+@pytest.mark.asyncio
+async def test_latest_confirmation_batches_reads_for_each_scope(data, formal_results):
+    from sqlalchemy import event
+
+    rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    formal_results["E1"].shared_result_state = {"revision": 1, "answers": {"grade": "A"}}
+    data.tasks[1].draft_answers = {"grade": "A"}
+    data.session.commit()
+    reads = []
+    def count(_conn, _cursor, statement, *_args):
+        if statement.lstrip().upper().startswith("SELECT"):
+            reads.append(statement)
+    engine = data.session.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        counts = []
+        for row, expected in zip(rows[:2], (1, 0)):
+            reads.clear()
+            result = await completion.confirm_completion(data.db, 1, routes.CalibrationTaskConfirmPayload(scope_key=row["scope_key"]), None)
+            assert result["completed"] and result["missing_result_count"] == expected
+            counts.append(len(reads))
+        assert counts[0] == counts[1] and counts[0] > 0
+        print(f"confirm SELECT statements (two people / one person): {counts}")
+        routes._self_summary_task.assert_not_awaited()
+        routes._effective_member_result.assert_not_awaited()
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+
+@pytest.mark.asyncio
+async def test_latest_confirmation_enforces_locked_snapshot_and_management_scope(data, formal_results, monkeypatch):
+    rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    payload = routes.CalibrationTaskConfirmPayload(scope_key=rows[1]["scope_key"])
+    snapshot = data.session.get(models.PerformanceAuthorizationSnapshot, 1)
+    snapshot.status = "DRAFT"
+    data.session.commit()
+    with pytest.raises(HTTPException) as unlocked:
+        await completion.confirm_completion(data.db, 1, payload, None)
+    assert unlocked.value.status_code == 404
+    data.session.delete(snapshot)
+    data.session.commit()
+    with pytest.raises(HTTPException) as missing:
+        await completion.confirm_completion(data.db, 1, payload, None)
+    assert missing.value.status_code == 404
+    data.session.add(models.PerformanceAuthorizationSnapshot(id=1, cycle_ref="c", status="LOCKED"))
+    data.session.commit()
+    manager = SimpleNamespace(management_role=True)
+    data_scope = AsyncMock(return_value={"E2"})
+    monkeypatch.setattr(routes, "_project_data_scope", data_scope)
+    with pytest.raises(HTTPException) as denied:
+        await completion.confirm_completion(data.db, 1, payload, manager)
+    assert denied.value.status_code == 404
+    allowed = await completion.confirm_completion(data.db, 1, routes.CalibrationTaskConfirmPayload(scope_key=rows[0]["scope_key"]), manager)
+    assert allowed["completed_count"] == 1
+    assert data.tasks[0].calibration_completed_at is None
+    assert data.tasks[1].calibration_completed_at is not None
+    assert data_scope.await_count == 2
+    data_scope.assert_awaited_with(manager, data.projects[0], data.db, "performance.frontend.data-view")
 
 
 @pytest.mark.asyncio
@@ -586,6 +660,7 @@ async def test_analysis_history_scopes_reauthorize_and_do_not_use_management(ana
     config = deepcopy(data.nodes[0].config)
     config["template"] = {"include_final_result": True}
     data.session.add_all([
+        models.PerformanceAuthorizationSnapshot(id=2, cycle_ref="old", status="LOCKED"),
         models.PerformanceProject(id=3, project_ref="old-project", cycle_ref="old", name="历史项目", status="STARTED", settings={}),
         models.PerformanceProjectNodeSnapshot(id=30, project_id=3, node_id="old-cal", node_type="calibration", name="历史校准", node_order=1, config=config),
         models.PerformanceProjectMemberSnapshot(id=300, project_id=3, cycle_ref="old", snapshot_version=1, source_snapshot_id=1),

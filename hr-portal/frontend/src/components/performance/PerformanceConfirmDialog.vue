@@ -39,9 +39,9 @@
         <footer class="performance-confirm-dialog__footer">
           <div v-if="$slots['footer-left']" class="performance-confirm-dialog__footer-left"><slot name="footer-left" /></div>
           <div class="performance-confirm-dialog__footer-actions">
-            <UiButton v-if="appearance === 'calibration-completion'" ref="confirmRef" class="performance-confirm-dialog__button--danger" :variant="confirmVariant === 'primary' ? 'primary' : 'danger'" :disabled="!canConfirm" :loading="loading" @click="$emit('confirm')">{{ confirmText }}</UiButton>
             <button v-if="showCancel" ref="cancelRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--cancel" type="button" :disabled="loading" @click="cancel">{{ cancelText }}</button>
-            <button v-if="appearance !== 'calibration-completion'" ref="confirmRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--danger" type="button" :disabled="loading || !canConfirm" :aria-busy="loading" @click="$emit('confirm')">{{ confirmText }}</button>
+            <UiButton v-if="appearance === 'calibration-completion'" ref="confirmRef" class="performance-confirm-dialog__button--danger" :variant="confirmVariant === 'primary' ? 'primary' : 'danger'" :disabled="!canConfirm" :loading="loading" @click="$emit('confirm')">{{ confirmText }}</UiButton>
+            <button v-else ref="confirmRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--danger" type="button" :disabled="loading || !canConfirm" :aria-busy="loading" @click="$emit('confirm')">{{ confirmText }}</button>
           </div>
         </footer>
       </section>

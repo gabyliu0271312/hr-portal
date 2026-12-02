@@ -10,12 +10,14 @@
       </button>
     </div>
     <template v-if="expanded">
-      <section v-for="group in groups" :key="group.control_mode" class="distribution-tips__group">
-        <h3 class="distribution-tips__group-title" :class="completion ? ['distribution-tips__status-tag', group.control_mode === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'] : undefined">{{ completion ? `不符合${group.label}` : group.label }}</h3>
+      <section v-for="group in groups" :key="group.key" class="distribution-tips__group">
+        <h3 v-if="completion" class="distribution-tips__rule-heading">{{ group.label }}：校准范围内全部人员需满足</h3>
+        <h3 v-else class="distribution-tips__group-title">{{ group.label }}</h3>
         <div v-for="(rule, ruleIndex) in group.rules" :key="ruleIndex" class="distribution-tips__rule">
           <span v-if="!completion" class="distribution-tips__status-tag" :class="!rule.violated ? 'distribution-tips__status-tag--success' : group.control_mode === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ rule.violated ? '不符合' : '已符合' }}</span>
           <div class="distribution-tips__rule-body">
-            <p class="distribution-tips__rule-heading">{{ rule.assessment_label }}：校准范围内全部人员需满足</p>
+            <p v-if="!completion" class="distribution-tips__rule-heading">{{ rule.assessment_label }}：校准范围内全部人员需满足</p>
+            <span v-else-if="rule.warning" class="distribution-tips__status-tag distribution-tips__completion-label" :class="rule.warning === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ rule.warning === 'HARD' ? '不符合强制分布' : '不符合建议分布' }}</span>
             <p class="distribution-tips__rule-line">
               <span class="distribution-tips__rule-formula">{{ rule.formula }}</span>：
               <span class="distribution-tips__rule-state">{{ rule.needLabel }}，当前 {{ rule.current_people }} 人</span>
@@ -50,9 +52,11 @@ const roundingLabel = computed(() => {
 })
 
 interface TipGroup {
-  control_mode: 'HARD' | 'SOFT'
+  key: string
+  control_mode?: 'HARD' | 'SOFT'
   label: string
   rules: Array<{
+    warning?: 'HARD' | 'SOFT'
     violated: boolean
     assessment_label: string
     formula: string
@@ -67,14 +71,20 @@ interface TipGroup {
 const groups = computed<TipGroup[]>(() => {
   const tips = props.tips
   if (!tips?.rules?.length) return []
-  const byMode = new Map<'HARD' | 'SOFT', TipGroup>([
-    ['HARD', { control_mode: 'HARD', label: '强制分布', rules: [] }],
-    ['SOFT', { control_mode: 'SOFT', label: '建议分布', rules: [] }],
+  const groups = new Map<string, TipGroup>(props.completion ? [] : [
+    ['HARD', { key: 'HARD', control_mode: 'HARD', label: '强制分布', rules: [] }],
+    ['SOFT', { key: 'SOFT', control_mode: 'SOFT', label: '建议分布', rules: [] }],
   ])
   for (const rule of tips.rules) {
     for (const condition of rule.conditions) {
-      const group = byMode.get(condition.control_mode)
-      if (!group || (props.completion && !condition.violated)) continue
+      const mode = condition.control_mode
+      if ((mode !== 'HARD' && mode !== 'SOFT') || (props.completion && !condition.violated)) continue
+      const key = props.completion ? rule.assessment_item_id : mode
+      let group = groups.get(key)
+      if (!group) {
+        group = { key, label: rule.assessment_label, rules: [] }
+        groups.set(key, group)
+      }
       const unitLabel = condition.unit === 'PERCENT' ? '%' : '人'
       const operator = condition.operator
       const formula = `${condition.grades.join(' + ')} ${(props.completion ? formulaSymbols[operator] : operatorLabels[operator]) || operator} ${condition.value}${unitLabel}`
@@ -94,6 +104,7 @@ const groups = computed<TipGroup[]>(() => {
         diffClass = 'distribution-tips__diff--warning'
       }
       group.rules.push({
+        warning: props.completion ? mode : undefined,
         violated: condition.violated,
         assessment_label: rule.assessment_label,
         formula,
@@ -105,7 +116,16 @@ const groups = computed<TipGroup[]>(() => {
       })
     }
   }
-  return [byMode.get('HARD')!, byMode.get('SOFT')!].filter(group => group.rules.length > 0)
+  return [...groups.values()].filter(group => group.rules.length > 0).map(group => {
+    if (!props.completion) return group
+    const hard = group.rules.filter(rule => rule.warning === 'HARD')
+    const soft = group.rules.filter(rule => rule.warning === 'SOFT')
+    for (const rules of [hard, soft]) {
+      for (const rule of rules.slice(1)) rule.warning = undefined
+    }
+    group.rules = [...hard, ...soft]
+    return group
+  })
 })
 </script>
 
@@ -146,6 +166,6 @@ const groups = computed<TipGroup[]>(() => {
 .distribution-tips__diff--warning { color: var(--color-warning); font-style: normal; }
 .distribution-tips__note { margin: 12px 0 0; color: var(--color-text-secondary); font-size: 12px; line-height: 22px; }
 .performance-distribution-tips--completion { gap: var(--spacing-3); padding: 0; margin: 0; background: transparent; }
-.performance-distribution-tips--completion .distribution-tips__group { margin: 0; }
-.performance-distribution-tips--completion .distribution-tips__group-title { width: fit-content; font-weight: var(--font-weight-normal); }
+.performance-distribution-tips--completion .distribution-tips__group { gap: var(--spacing-1); margin: 0; }
+.distribution-tips__completion-label { margin-bottom: var(--spacing-1); }
 </style>

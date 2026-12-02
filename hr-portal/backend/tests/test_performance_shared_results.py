@@ -96,6 +96,30 @@ def test_automatic_opening_requires_explicit_calibration_completion():
 
 
 @pytest.mark.asyncio
+async def test_automatic_opening_skips_project_reads_only_when_disabled(monkeypatch):
+    from app.performance import projects_router as routes
+
+    config = {"automatic_enabled": False, "automatic_rule": "PREVIOUS_IMMEDIATE"}
+    project = SimpleNamespace(status="STARTED", settings={"flow_settings": {"node_settings": {"view": {"result_view": config}}}})
+    view = SimpleNamespace(node_id="view")
+    final = SimpleNamespace()
+    member = SimpleNamespace(employee_no="E1")
+    state = AsyncMock(return_value=(view, final, None, [member], [], []))
+    opened = AsyncMock(return_value=True)
+    monkeypatch.setattr(routes, "_opening_state", state)
+    monkeypatch.setattr(routes, "_member_result_ready", lambda *_args: True)
+    monkeypatch.setattr(routes, "_open_result", opened)
+    db = SimpleNamespace()
+    assert await routes._sync_automatic_openings(db, project) == 0
+    state.assert_not_awaited()
+    opened.assert_not_awaited()
+    config["automatic_enabled"] = True
+    assert await routes._sync_automatic_openings(db, project) == 1
+    state.assert_awaited_once_with(project, db)
+    opened.assert_awaited_once_with(db, project, "E1", actor_type="SYSTEM", actor_ref="automatic", tasks=[], final=final, member=member)
+
+
+@pytest.mark.asyncio
 async def test_none_authorization_completion_is_persisted_without_completing_parent(monkeypatch):
     from sqlalchemy import BigInteger, create_engine
     from sqlalchemy.dialects.postgresql import JSONB

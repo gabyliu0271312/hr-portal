@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { PerformanceDistributionTips } from '@/api/performance'
 import { performanceCalibrationApi, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
@@ -25,8 +25,9 @@ function failure(cause: unknown, fallback: string) {
   const status = (cause as { response?: { status?: number } })?.response?.status
   return status === 403 ? '你没有完成此任务的权限。' : status === 404 ? '当前校准任务已失效，请刷新页面。' : fallback
 }
-function finish() {
-  completed.value = true; visible.value = false; emit('completed')
+function finish(request: number) {
+  completed.value = true; visible.value = false
+  void nextTick(() => { if (request === sequence) emit('completed') })
 }
 async function inspect() {
   const distribution = props.distributionTips
@@ -36,7 +37,7 @@ async function inspect() {
   try {
     const result = await performanceCalibrationApi.missingResults(props.scope)
     if (request !== sequence) return
-    if (result.completed) { finish(); return }
+    if (result.completed) { finish(request); return }
     if (!result.started) { error.value = '当前校准任务尚未开始。'; return }
     tips.value = distribution
     missingCount.value = result.missing_result_count
@@ -60,7 +61,7 @@ async function confirm() {
   try {
     const result = await performanceCalibrationApi.confirm(props.scope)
     if (request !== sequence) return
-    if (result.completed) { finish(); return }
+    if (result.completed) { finish(request); return }
     if (result.blocked_reason === 'CALIBRATION_DISTRIBUTION_VIOLATED') {
       latestBlock.value = true
       tips.value = result.distribution_tips ?? null

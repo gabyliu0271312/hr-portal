@@ -13,7 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -899,11 +899,11 @@ async def _effective_project_results(project, nodes, tasks, db, *, members=None,
         if getattr(task, "project_id", project.id) == project.id and getattr(task, "cycle_ref", project.cycle_ref) == project.cycle_ref and getattr(task, "revoked_at", None) is None:
             grouped.setdefault((task.member_snapshot_id, task.target_employee_no), []).append(task)
     appeals = {}
-    if any(getattr(task, "task_kind", None) == "result_reconsideration" for task in tasks):
+    appeal_keys = {key for key, values in grouped.items() if any(getattr(task, "task_kind", None) == "result_reconsideration" for task in values)}
+    if appeal_keys:
         rows = list((await db.execute(select(PerformanceResultReconsideration).where(
             PerformanceResultReconsideration.project_id == project.id,
-            PerformanceResultReconsideration.member_snapshot_id.in_({key[0] for key in grouped}),
-            PerformanceResultReconsideration.employee_no.in_({key[1] for key in grouped}),
+            tuple_(PerformanceResultReconsideration.member_snapshot_id, PerformanceResultReconsideration.employee_no).in_(sorted(appeal_keys)),
             PerformanceResultReconsideration.withdrawn_at.is_(None),
         ))).scalars().all())
         appeals = {(row.member_snapshot_id, row.employee_no): row for row in rows}
@@ -2618,6 +2618,9 @@ async def _open_result(db: AsyncSession, project: PerformanceProject, employee_n
 
 async def _sync_automatic_openings(db: AsyncSession, project: PerformanceProject, *, now: datetime | None = None) -> int:
     if project.status != PROJECT_STATUS_STARTED:
+        return 0
+    settings = ((project.settings or {}).get("flow_settings") or {}).get("node_settings") or {}
+    if not any(((item or {}).get("result_view") or {}).get("automatic_enabled") for item in settings.values()):
         return 0
     state = await _opening_state(project, db)
     if state is None:

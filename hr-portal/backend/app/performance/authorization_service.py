@@ -388,11 +388,11 @@ class PerformanceObjectAuthorizationService:
             raise PerformanceObjectAuthorizationDenied("无权维护该人员组成员")
         return actor, [person for person in people if person.employee_no in scope]
 
-    async def authorize(self, request: ObjectAuthorizationRequest) -> None:
+    async def require_locked_snapshot(self, cycle_ref: str) -> None:
         snapshot = (
             await self.db.execute(
                 select(PerformanceAuthorizationSnapshot).where(
-                    PerformanceAuthorizationSnapshot.cycle_ref == request.cycle_ref
+                    PerformanceAuthorizationSnapshot.cycle_ref == cycle_ref
                 )
             )
         ).scalar_one_or_none()
@@ -401,6 +401,8 @@ class PerformanceObjectAuthorizationService:
         if snapshot.status != AUTHORIZATION_SNAPSHOT_STATUS_LOCKED:
             raise PerformanceObjectAuthorizationDenied("周期授权快照尚未锁定")
 
+    async def authorize(self, request: ObjectAuthorizationRequest) -> None:
+        await self.require_locked_snapshot(request.cycle_ref)
         if request.action == OBJECT_ACTION_CALIBRATE and any(value is not None for value in (request.project_id, request.node_id, request.phase_id)):
             await self._authorize_project_calibration(request)
             return

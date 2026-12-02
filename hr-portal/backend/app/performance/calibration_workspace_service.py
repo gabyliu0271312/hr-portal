@@ -1,15 +1,17 @@
 """Authorized business scopes over frozen calibration tasks and delegation chains."""
 import hashlib
 import json
+from collections import Counter
 from copy import deepcopy
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.performance.authorization_service import PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.calibration_service import calibration_task_scope
 from app.performance.models import PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceProject, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceAuthorizationSnapshotPerson, PROJECT_STATUS_STARTED
-from app.performance.task_authorization_service import task_handler_condition
+from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 
 
 def rule_ids(task, node):
@@ -57,7 +59,8 @@ def scope_groups(project, node, tasks, records, actor_ref):
     from app.performance import projects_router as routes
     by_id = {task.id: task for task in tasks}
     records = [record for record in records if record.task_id in by_id and record.project_id == project.id and record.cycle_ref == project.cycle_ref and record.status == "ACTIVE"]
-    owned = [task for task in tasks if str(task.handler_ref) == actor_ref and not any(record.task_id == task.id and record.authorization_type == "TRANSFER" for record in records)]
+    transferred = {record.task_id for record in records if record.authorization_type == "TRANSFER"}
+    owned = [task for task in tasks if str(task.handler_ref) == actor_ref and task.id not in transferred]
     result = []
     for (phase_id, handler, rule_id), values in routes._calibration_rule_task_groups(node, owned, None).items():
         result.append({"scope_key": scope_key(project, node, phase_id, handler, rule_id), "tasks": values, "authorizations": [], "source_rule_ids": [rule_id] if rule_id is not None else None, "source_rule_id": rule_id, "mode": "INHERIT", "read_only": False})
@@ -100,40 +103,42 @@ def task_handler_allowed(task, actor_ref, records):
 async def project_scopes(db, project, node, actor_ref, context, *, tasks=None, records=None, allowed_targets=None):
     from app.performance import projects_router as routes
     preloaded = tasks is not None
-    if tasks is None:
+    if preloaded:
+        tasks = [task for task in tasks if task.node_snapshot_id == node.id and task_handler_allowed(task, actor_ref, records or [])]
+    else:
         tasks = list((await db.execute(select(PerformanceNodeTask).where(
             PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.cycle_ref == project.cycle_ref,
             PerformanceNodeTask.node_snapshot_id == node.id, PerformanceNodeTask.task_kind == "calibration",
             PerformanceNodeTask.revoked_at.is_(None), task_handler_condition(actor_ref),
         ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=True))).scalars().all())
-    else:
-        tasks = [task for task in tasks if task.node_snapshot_id == node.id and task_handler_allowed(task, actor_ref, records or [])]
-    if allowed_targets is not None:
-        tasks = [task for task in tasks if task.target_employee_no in allowed_targets]
+        records = list((await db.execute(select(PerformanceNodeTaskAuthorization).where(
+            PerformanceNodeTaskAuthorization.task_id.in_([task.id for task in tasks]),
+            PerformanceNodeTaskAuthorization.status == "ACTIVE",
+        ).order_by(PerformanceNodeTaskAuthorization.id).execution_options(populate_existing=True))).scalars().all()) if tasks else []
+        handlers = {}
+        for record in records:
+            handlers.setdefault(record.task_id, []).append(record)
+        counts = Counter((task.phase_id, task.target_employee_no) for task in tasks)
     visible = []
     for task in tasks:
+        if allowed_targets is not None and task.target_employee_no not in allowed_targets:
+            continue
         if not calibration_task_scope(task, node):
             continue
-        if preloaded:
-            visible.append(task)
-            continue
-        try:
-            await routes._self_summary_task(task.id, context, db, "evaluation")
-        except HTTPException as error:
-            if error.status_code in {403, 404}:
+        if not preloaded:
+            if not node.node_id or not task.phase_id or actor_ref not in effective_handlers(task.handler_ref, handlers.get(task.id, ())):
                 continue
-            raise
+            if counts[task.phase_id, task.target_employee_no] > 1:
+                try:
+                    await routes._self_summary_task(task.id, context, db, "evaluation")
+                except HTTPException as error:
+                    if error.status_code in {403, 404}:
+                        continue
+                    raise
         visible.append(task)
-    if records is None:
-        records = list((await db.execute(select(PerformanceNodeTaskAuthorization).where(
-            PerformanceNodeTaskAuthorization.project_id == project.id,
-            PerformanceNodeTaskAuthorization.cycle_ref == project.cycle_ref,
-            PerformanceNodeTaskAuthorization.task_id.in_([task.id for task in visible]),
-            PerformanceNodeTaskAuthorization.status == "ACTIVE",
-        ).order_by(PerformanceNodeTaskAuthorization.id).execution_options(populate_existing=True))).scalars().all()) if visible else []
-    else:
-        visible_ids = {task.id for task in visible}
-        records = [record for record in records if record.task_id in visible_ids and record.status == "ACTIVE"]
+    visible_ids = {task.id for task in visible}
+    records = [record for record in (records or []) if record.task_id in visible_ids and record.status == "ACTIVE"
+               and record.project_id == project.id and record.cycle_ref == project.cycle_ref]
     return scope_groups(project, node, visible, records, actor_ref), records
 
 
@@ -159,8 +164,19 @@ async def resolve_scope(db, project_id, node_id, key, context, *, lock=False, ph
         candidates = [node] if node is not None else []
     else:
         candidates = (await db.execute(nodes.order_by(PerformanceProjectNodeSnapshot.id))).scalars().all()
+    if not candidates or actor.actor_type != "EMPLOYEE":
+        raise HTTPException(404, "TASK_NOT_FOUND")
+    try:
+        await PerformanceObjectAuthorizationService(db).require_locked_snapshot(project.cycle_ref)
+        allowed_targets = await routes._project_data_scope(context, project, db, "performance.frontend.data-view") if getattr(context, "management_role", None) else None
+    except PerformanceObjectAuthorizationDenied:
+        raise HTTPException(404, "TASK_NOT_FOUND") from None
+    except HTTPException as error:
+        if error.status_code not in {403, 404}:
+            raise
+        raise HTTPException(404, "TASK_NOT_FOUND") from None
     for node in candidates:
-        groups, records = await project_scopes(db, project, node, str(actor.actor_ref), context)
+        groups, records = await project_scopes(db, project, node, str(actor.actor_ref), context, allowed_targets=allowed_targets)
         for group in groups:
             if group["scope_key"] == key and (phase_id is None or group["tasks"][0].phase_id == phase_id):
                 return project, node, actor, group, records
