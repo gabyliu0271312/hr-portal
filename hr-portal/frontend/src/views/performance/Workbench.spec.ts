@@ -4,6 +4,7 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { performanceApi, performanceNavigationApi, performanceWorkbenchApi, type PerformanceNavigationContext, type PerformanceWorkbenchProject, type PerformanceWorkbenchTaskGroup, type PerformanceWorkbenchTimelineNode } from '@/api/performance'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import Workbench from './Workbench.vue'
+import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
 import WorkbenchAnnouncementAckDialog from '@/components/performance/WorkbenchAnnouncementAckDialog.vue'
 
 const push = vi.fn()
@@ -37,16 +38,14 @@ const navigationOf = (cycleId = 1, overrides: Partial<PerformanceNavigationConte
 })
 
 let pinia: Pinia
-function mountView() {
+function mountView(attachTo?: HTMLElement) {
   return mount(Workbench, {
+    attachTo,
     global: {
       plugins: [pinia],
       stubs: {
-        'el-dropdown': { template: '<div><slot /><button class="select-cycle-two" @click="$emit(\'command\', 2)">切换周期</button><slot name="dropdown" /></div>', emits: ['command'] },
         'el-select': { template: '<button class="select-project-one" @click="$emit(\'change\', 1)">切换项目</button>', emits: ['change'] },
         'el-option': { template: '<span />', props: ['label', 'value'] },
-        'el-dropdown-menu': { template: '<div><slot /></div>' },
-        'el-dropdown-item': { template: '<div><slot /></div>', props: ['command'] },
         'el-icon': { template: '<span><slot /></span>' },
         'el-button': { template: '<button><slot /></button>' },
       },
@@ -97,7 +96,8 @@ describe('PerformanceWorkbench project context', () => {
     expect(wrapper.findAll('.quick-group')).toHaveLength(4)
     let rejectNavigation!: (cause: Error) => void
     vi.mocked(performanceNavigationApi.get).mockReturnValueOnce(new Promise((_resolve, reject) => { rejectNavigation = reject }))
-    await wrapper.get('.select-cycle-two').trigger('click')
+    wrapper.getComponent(PerformanceReferenceCyclePicker).vm.$emit('update:modelValue', '2')
+    await flushPromises()
     expect(wrapper.findAll('.quick-group')).toHaveLength(0)
     expect(wrapper.text()).toContain('正在加载绩效流程')
     expect(wrapper.text()).toContain('正在加载待办')
@@ -484,7 +484,7 @@ describe('PerformanceWorkbench project context', () => {
     vi.mocked(performanceWorkbenchApi.announcements).mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValue({ announcement_enabled: true, items: [notice(2)] })
     const wrapper = mountView()
     await flushPromises()
-    await wrapper.get('.select-cycle-two').trigger('click')
+    wrapper.getComponent(PerformanceReferenceCyclePicker).vm.$emit('update:modelValue', '2')
     await flushPromises()
     resolveOld({ announcement_enabled: true, cycle_ref: 'cycle-1', items: [notice(1)] })
     await flushPromises()
@@ -500,7 +500,7 @@ describe('PerformanceWorkbench project context', () => {
     const wrapper = mountView()
     await flushPromises()
     wrapper.getComponent(WorkbenchAnnouncementAckDialog).vm.$emit('acknowledge')
-    await wrapper.get('.select-cycle-two').trigger('click')
+    wrapper.getComponent(PerformanceReferenceCyclePicker).vm.$emit('update:modelValue', '2')
     await flushPromises()
     expect(wrapper.getComponent(WorkbenchAnnouncementAckDialog).props('submitting')).toBe(false)
     resolveAck({ acknowledged: true })
@@ -563,7 +563,7 @@ describe('PerformanceWorkbench project context', () => {
     vi.mocked(performanceWorkbenchApi.announcementImage).mockReturnValueOnce(new Promise(resolve => { resolveImage = resolve }))
     const wrapper = mountView()
     await flushPromises()
-    await wrapper.get('.select-cycle-two').trigger('click')
+    wrapper.getComponent(PerformanceReferenceCyclePicker).vm.$emit('update:modelValue', '2')
     await flushPromises()
     resolveImage(new Blob(['old'], { type: 'image/png' }))
     await flushPromises()
@@ -599,7 +599,7 @@ describe('PerformanceWorkbench project context', () => {
       : Promise.resolve([{ ...timeline[0], node_name: '新周期节点' }]))
     const wrapper = mountView()
     await flushPromises()
-    await wrapper.get('.select-cycle-two').trigger('click')
+    wrapper.getComponent(PerformanceReferenceCyclePicker).vm.$emit('update:modelValue', '2')
     await flushPromises()
     resolveFirst([{ ...timeline[0], node_name: '旧周期节点' }])
     await flushPromises()
@@ -609,16 +609,29 @@ describe('PerformanceWorkbench project context', () => {
     wrapper.unmount()
   })
 
-  it('switches the shared cycle from the workbench selector and reloads that cycle projects', async () => {
+  it('shows the shared cycle menu and reloads projects when an option is chosen', async () => {
     const context = usePerformanceProjectContextStore()
-    const wrapper = mountView()
-    await flushPromises()
-    await wrapper.get('.select-cycle-two').trigger('click')
-    await flushPromises()
+    const wrapper = mountView(document.body)
+    try {
+      await flushPromises()
+      const trigger = wrapper.get('.cycle-picker')
+      await trigger.trigger('click')
+      await vi.waitFor(() => expect(trigger.attributes('aria-expanded')).toBe('true'))
+      const menu = document.querySelector('.reference-cycle-popper')!
+      const options = menu.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      expect(options).toHaveLength(2)
+      expect(options[0].getAttribute('aria-current')).toBe('true')
+      expect(options[0].querySelector('.reference-cycle-option__check')).not.toBeNull()
+      expect(options[1].textContent).toContain('起止时间：2026-01-01 - 2026-12-31')
+      options[1].click()
+      await flushPromises()
 
-    expect(context.activeCycleId).toBe(2)
-    expect(performanceNavigationApi.get).toHaveBeenCalledWith(2)
-    expect(performanceWorkbenchApi.listProjects).toHaveBeenLastCalledWith(undefined, 2)
-    expect(wrapper.get('.cycle-picker-text').text()).toBe('2026周期')
+      expect(context.activeCycleId).toBe(2)
+      expect(performanceNavigationApi.get).toHaveBeenCalledWith(2)
+      expect(performanceWorkbenchApi.listProjects).toHaveBeenLastCalledWith(undefined, 2)
+      expect(wrapper.get('.cycle-picker-text').text()).toBe('2026周期')
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

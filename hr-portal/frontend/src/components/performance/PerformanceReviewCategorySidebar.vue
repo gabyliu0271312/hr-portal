@@ -2,20 +2,13 @@
   <aside ref="sidebarRoot" class="review-sidebar" :class="{ 'is-collapsed': sidebarCollapsed, 'has-flyout': activeFlyoutCategory }" aria-label="绩效评估节点导航" @mouseleave="closeFlyout" @focusout="handleFocusOut" @keydown.esc="closeFlyout">
     <div class="sidebar-scroll">
       <div v-if="!sidebarCollapsed" class="cycle-section">
-        <el-dropdown trigger="click" @command="emit('select-filter', $event)">
-          <button class="cycle-picker" type="button">
-            <span>{{ filterLabel }}</span>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11.22 18.46a1 1 0 0 0 1.56 0l8.305-10.334a1 1 0 0 0-.78-1.626H3.696a1 1 0 0 0-.78 1.626L11.22 18.46Z" fill="currentColor" /></svg>
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item v-for="option in filterOptions" :key="String(option.value)" :command="option.value">
-                <span>{{ option.label }}</span>
-                <small v-if="option.secondary">{{ option.secondary }}</small>
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <PerformanceReferenceCyclePicker
+          variant="sidebar"
+          :model-value="activeCycleId"
+          :title="cycleTitle"
+          :cycles="cycles"
+          @update:model-value="emit('select-cycle', $event)"
+        />
       </div>
       <slot name="cycle-actions" />
       <div v-if="!sidebarCollapsed" class="sidebar-divider" aria-hidden="true"></div>
@@ -86,13 +79,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { PerformanceReviewCategory, PerformanceReviewNode, PerformanceReviewOverview } from '@/api/performance'
-
-export interface SidebarFilterOption {
-  value: number | string
-  label: string
-  secondary?: string
-}
+import type { PerformanceCycleNavigationItem, PerformanceReviewCategory, PerformanceReviewNode } from '@/api/performance'
+import PerformanceReferenceCyclePicker from './PerformanceReferenceCyclePicker.vue'
 
 export interface ReviewNavigationNode extends PerformanceReviewNode {
   navigation_id?: string
@@ -103,43 +91,24 @@ const nodeKey = (node: ReviewNavigationNode) => node.navigation_id || node.node_
 
 const props = withDefaults(defineProps<{
   categories: Array<Omit<PerformanceReviewCategory, 'nodes'> & { nodes: ReviewNavigationNode[] }>
-  projects: PerformanceReviewOverview['projects']
-  activeProject: PerformanceReviewOverview['active_project']
   selectedNodeId: string
   loading?: boolean
-  filterOptions?: SidebarFilterOption[]
-  activeFilterValue?: number | string
-  filterPlaceholder?: string
+  cycles: PerformanceCycleNavigationItem[]
+  activeCycleId: number | null
+  cyclePlaceholder?: string
   showNodeStatus?: boolean
 }>(), {
-  filterOptions: undefined,
-  activeFilterValue: undefined,
-  filterPlaceholder: '暂无绩效周期',
+  cyclePlaceholder: '暂无绩效周期',
   showNodeStatus: true,
 })
 
 const emit = defineEmits<{
-  'select-project': [projectId: number | string]
-  'select-filter': [value: number | string]
+  'select-cycle': [cycleId: string]
   'select-node': [node: PerformanceReviewNode]
 }>()
 
-const filterLabel = computed(() => {
-  if (props.filterOptions) {
-    const active = props.filterOptions.find(option => String(option.value) === String(props.activeFilterValue))
-    return active?.label || (props.loading ? '加载中…' : props.filterPlaceholder)
-  }
-  return props.activeProject?.cycle_name || (props.loading ? '加载中…' : '暂无绩效周期')
-})
-
-const filterOptions = computed<SidebarFilterOption[]>(() => {
-  if (props.filterOptions) return props.filterOptions
-  return props.projects.map(project => ({
-    value: project.project_id,
-    label: project.cycle_name,
-    secondary: project.project_name,
-  }))
-})
+const cycleTitle = computed(() => props.cycles.find(cycle => cycle.cycle_id === props.activeCycleId)?.cycle_name
+  || (props.loading ? '加载中…' : props.cyclePlaceholder))
 
 const collapsed = ref<Record<string, boolean>>({})
 const visibleCategories = computed(() => props.categories.filter(category => category.nodes.length > 0))
@@ -212,12 +181,8 @@ const statusLabel: Record<PerformanceReviewNode['status'], string> = {
 .flyout-node.active { background: var(--performance-tag-blue-background); color: var(--color-primary); font-weight: 500; }
 .flyout-empty { margin: 8px; color: var(--color-text-placeholder); font-size: 12px; }
 .is-collapsed.has-flyout .sidebar-collapse { right: -204px; z-index: 6; }
-.cycle-section, .project-section { padding: 0 16px 8px; }
-.project-picker { font-weight: 400; }
+.cycle-section { padding: 0 var(--spacing-4) var(--spacing-2) var(--spacing-1); }
 .sidebar-empty { padding: 12px 16px; color: var(--color-text-placeholder); font-size: 12px; line-height: 20px; }
-.cycle-picker { display: flex; width: 100%; align-items: center; justify-content: flex-start; gap: 8px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-primary); cursor: pointer; font-size: 14px; font-weight: 600; line-height: 26px; text-align: left; }
-.cycle-picker:hover { background: rgba(31, 35, 41, 0.06); }
-.cycle-picker svg { color: var(--color-text-tertiary); }
 .sidebar-divider { height: 1px; margin: 0 8px 4px; background: rgba(31, 35, 41, 0.15); }
 .review-category { min-width: 0; }
 .category-toggle { display: flex; width: calc(100% - 16px); height: 38px; align-items: center; margin: 1px 8px; padding: 0 16px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text-tertiary); cursor: pointer; font-size: 14px; font-weight: 400; line-height: 22px; text-align: left; transition: color .1s linear, background .1s linear; }
@@ -246,7 +211,5 @@ const statusLabel: Record<PerformanceReviewNode['status'], string> = {
 .universe-icon svg.flipped { transform: rotate(180deg); }
 .is-collapsed .sidebar-collapse { color: var(--performance-review-collapse-color); }
 .sidebar-collapse:hover, .sidebar-collapse:focus-visible { color: var(--color-primary); box-shadow: var(--performance-review-collapse-shadow); }
-:deep(.el-dropdown-menu__item) { display: flex; min-width: 220px; justify-content: space-between; gap: 18px; }
-:deep(.el-dropdown-menu__item small) { color: var(--color-text-placeholder); }
 @media (max-width: 720px) { .review-sidebar { width: 100%; height: auto; flex-basis: auto; } .sidebar-scroll { padding: 14px 8px 16px; } .review-node-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } .review-node { width: auto; padding-left: 16px; } }
 </style>

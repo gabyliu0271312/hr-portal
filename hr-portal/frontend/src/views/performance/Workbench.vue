@@ -4,30 +4,13 @@
       开发调试模式：绩效管理员可预览全部人员任务
     </section>
     <section class="workbench-main">
-      <div class="cycle-picker-row">
-        <el-dropdown trigger="click" @command="selectCycle">
-          <button class="cycle-picker" type="button">
-            <span class="cycle-picker-text">{{ activeCycle?.cycle_name || '我的绩效周期' }}</span>
-            <DownOutlinedIcon class="cycle-picker-icon" />
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu class="project-menu">
-              <el-dropdown-item
-                v-for="cycle in projectContext.cycles"
-                :key="cycle.cycle_id"
-                :command="cycle.cycle_id"
-                :class="{ selected: cycle.cycle_id === projectContext.activeCycleId }"
-              >
-                <div class="project-option">
-                  <strong>{{ cycle.cycle_name }}</strong>
-                  <span>{{ formatRange(cycle.cycle_start_at, cycle.cycle_end_at) }}</span>
-                  <em v-if="cycle.cycle_id === projectContext.activeCycleId">当前周期</em>
-                </div>
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
+      <PerformanceReferenceCyclePicker
+        variant="workbench"
+        :model-value="projectContext.activeCycleId"
+        :title="activeCycle?.cycle_name || '我的绩效周期'"
+        :cycles="projectContext.cycles"
+        @update:model-value="selectCycle"
+      />
 
       <p v-if="error" role="alert">{{ error }} <button type="button" @click="retryWorkbench">重新加载</button></p>
       <section v-if="timelineProject || loading" class="timeline-section">
@@ -179,7 +162,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Document, Tickets, User } from '@element-plus/icons-vue'
-import DownOutlinedIcon from '@/components/performance/DownOutlinedIcon.vue'
+import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
 import FileLinkOtherfileOutlinedIcon from '@/components/performance/FileLinkOtherfileOutlinedIcon.vue'
 import GroupOutlinedIcon from '@/components/performance/GroupOutlinedIcon.vue'
 import InviteTaskIcon from '@/components/performance/InviteTaskIcon.vue'
@@ -513,10 +496,6 @@ onMounted(async () => {
 .dev-debug-banner { grid-column: 1 / -1; padding: 8px 12px; border: 1px solid var(--color-warning-border); border-radius: 6px; background: var(--color-warning-light); color: var(--performance-workbench-debug-text); font-size: 13px; }
 .workbench-page { display: grid; grid-template-columns: minmax(640px, 1fr) 340px; align-items: start; gap: 12px; width: min(1408px, calc(100vw - 40px)); min-width: 992px; max-width: 1408px; min-height: 100%; margin: 0 auto; padding: 18px 0 32px; background: var(--performance-page-surface); color: var(--color-text-primary); }
 .workbench-main { display: flex; min-width: 0; width: auto; flex-direction: column; padding: 20px; border: 0.666667px solid transparent; border-radius: 12px; background: var(--color-bg-card); box-shadow: rgba(31, 35, 41, 0.03) 0 4px 16px 4px, rgba(31, 35, 41, 0.02) 0 4px 8px 0, rgba(31, 35, 41, 0.02) 0 2px 4px -4px; }
-.cycle-picker-row { margin: 0 0 16px; }
-.cycle-picker { display: inline-flex; min-width: 0; max-width: 760px; align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; cursor: pointer; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; }
-.cycle-picker-text { overflow: hidden; color: var(--color-text-primary); font-size: 20px; font-weight: 600; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
-.cycle-picker-icon { width: 20px; height: 20px; flex: 0 0 20px; color: var(--color-text-tertiary); }
 .project-title { margin: 0 0 12px; color: var(--color-text-primary); font-size: 16px; font-weight: 600; }
 .project-section { margin-bottom: 24px; }
 .todo-project { overflow: hidden; max-width: 40%; text-overflow: ellipsis; white-space: nowrap; }

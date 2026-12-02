@@ -2,15 +2,13 @@
   <div class="project-management-page">
     <PerformanceReviewCategorySidebar
       :categories="categories"
-      :projects="[]"
-      :active-project="null"
       :selected-node-id="selectedKey"
       :loading="loading"
-      :filter-options="filterOptions"
-      :active-filter-value="activeCycleId ?? undefined"
-      filter-placeholder="暂无可管理的周期"
+      :cycles="projectContext.cycles"
+      :active-cycle-id="activeCycleId"
+      cycle-placeholder="暂无可管理的周期"
       :show-node-status="false"
-      @select-filter="selectCycle"
+      @select-cycle="selectCycle"
       @select-node="selectNode"
     />
     <section ref="managementContent" class="management-content" aria-live="polite">
@@ -447,7 +445,6 @@ const otherModules = ref<AuthorizationItem[]>([
   { key: 'focus-people', title: '人员组管理', description: '可将管理范围内的人员，添加进对应的人员组中' },
 ])
 
-const filterOptions = computed(() => projectContext.cycles.map(cycle => ({ value: cycle.cycle_id, label: cycle.cycle_name })))
 
 const managementCategories = computed(() => overview.value?.categories ?? [{
   key: 'project_admin' as const, label: overview.value?.category?.label || '项目管理员', projects: overview.value?.projects || [],

@@ -93,15 +93,13 @@ const ElTableColumnStub = defineComponent({
   template: '<td><slot name="header" /><template v-for="row in tableRows"><slot :row="row" /></template></td>',
 })
 
-function mountView() {
+function mountView(attachTo?: HTMLElement) {
   return mount(Review, {
+    attachTo,
     global: {
       plugins: [pinia],
       stubs: {
         'el-icon': { template: '<span><slot /></span>' },
-        'el-dropdown': { template: '<div><slot /><slot name="dropdown" /></div>' },
-        'el-dropdown-menu': { template: '<div><slot /></div>' },
-        'el-dropdown-item': { template: '<div><slot /></div>', props: ['command'] },
         ElTable: ElTableStub,
         ElTableColumn: ElTableColumnStub,
       },
@@ -625,7 +623,7 @@ describe('PerformanceReview', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('工作总结环节')
     expect(wrapper.text()).not.toContain('正在加载绩效评估')
-    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-filter', 2)
+    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-cycle', '2')
     await flushPromises()
     resolveOld({ projects, overviews: [{ ...structuredClone(overview), projects, active_project: projects[1], categories: [{ key: 'mine', label: '我的绩效', nodes: [{ ...overview.categories[0].nodes[0], node_name: '旧周期敏感节点' }] }] }] })
     await flushPromises()
@@ -1907,15 +1905,31 @@ describe('PerformanceReview', () => {
     const context = usePerformanceProjectContextStore()
     vi.mocked(performanceNavigationApi.get).mockImplementation(async (cycleId) => navigationOf(cycleId || 1))
     vi.mocked(performanceReviewApi.overview).mockResolvedValue(overview)
-    const wrapper = mountView()
+    const wrapper = mountView(document.body)
     await flushPromises()
 
-    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-filter', 2)
-    await flushPromises()
+    const trigger = wrapper.get('.cycle-picker')
+    const openCycleMenu = async () => {
+      await trigger.trigger('click')
+      await vi.waitFor(() => expect(trigger.attributes('aria-expanded')).toBe('true'))
+      return document.querySelectorAll<HTMLElement>('.reference-cycle-popper [role="menuitem"]')
+    }
+    try {
+      const current = (await openCycleMenu())[0]
+      current.focus()
+      current.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await vi.waitFor(() => expect(trigger.attributes('aria-expanded')).toBe('false'))
+      expect(document.activeElement).toBe(trigger.element)
+      expect(context.activeCycleId).toBe(1)
 
-    expect(context.activeCycleId).toBe(2)
-    expect(performanceNavigationApi.get).toHaveBeenCalledWith(2)
-    expect(performanceReviewApi.overview).toHaveBeenLastCalledWith(undefined, undefined, 2)
+      ;(await openCycleMenu())[1].click()
+      await flushPromises()
+      expect(context.activeCycleId).toBe(2)
+      expect(performanceNavigationApi.get).toHaveBeenCalledWith(2)
+      expect(performanceReviewApi.overview).toHaveBeenLastCalledWith(undefined, undefined, 2)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('redirects to the workbench when the selected cycle has no review access', async () => {

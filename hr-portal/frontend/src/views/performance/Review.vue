@@ -2,14 +2,11 @@
   <div class="review-page">
     <PerformanceReviewCategorySidebar
       :categories="sidebarCategories"
-      :filter-options="cycleOptions"
-      :active-filter-value="projectContext.activeCycleId ?? undefined"
-      @select-filter="selectCycle"
-      :projects="reviewProjects"
-      :active-project="overview?.active_project || null"
+      :cycles="projectContext.cycles"
+      :active-cycle-id="projectContext.activeCycleId"
       :selected-node-id="resultScopeKind ? selectedNodeId : calibrationSelected ? '__calibration__' : isReviewer360Node(selectedNode || {}) ? '__reviewer-360__' : `${activeProjectId}:${selectedNodeId}`"
       :loading="loading"
-      @select-project="selectProject"
+      @select-cycle="selectCycle"
       @select-node="selectNode"
     >
       <template v-if="reviewNavigationError" #cycle-actions>
@@ -265,7 +262,6 @@ const visibleCategories = computed(() => projectCategories.value.map(category =>
 }))
 const sidebarCategories = computed(() => navigationProjects.value || overview.value || reviewNavigationError.value || projectContext.navigation?.review_projects.length === 0
   ? visibleCategories.value : [])
-const cycleOptions = computed(() => projectContext.cycles.map(cycle => ({ value: cycle.cycle_id, label: cycle.cycle_name })))
 const allNodes = computed(() => projectCategories.value.flatMap(category => category.nodes).filter(node => !node.project_id || node.project_id === activeProjectId.value))
 const selectedNode = computed(() => resultScopeKind.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : overview.value?.active_project?.project_id === activeProjectId.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : null)
 const calibrationSelected = computed(() => selectedNode.value?.node_type === 'calibration' && selectedNode.value.status !== 'not_started' || route.query.calibration_open === '1')
