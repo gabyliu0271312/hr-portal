@@ -16,12 +16,12 @@
             {{ contentTitle || node.node_name }}
             <slot name="heading-status" />
           </h2>
-          <template v-if="node.node_type !== 'result_view' && !(shows360Feedback && (feedbackSources?.length || 0) > 1)">
-          <span v-if="isNotStarted && node.start_at" class="review-deadline">启动时间：{{ formatStartTime(node.start_at) }}</span>
-          <span v-else-if="node.status !== 'completed' && node.end_at" class="review-deadline">截止时间：{{ formatDeadline(node.end_at) }}</span>
-          <span v-else-if="node.status !== 'completed' && templateName" class="review-deadline">{{ templateName }}</span>
-          </template>
           <div v-if="$slots['heading-meta']" class="review-deadline"><slot name="heading-meta" /></div>
+          <template v-else-if="node.node_type !== 'result_view' && !(shows360Feedback && (feedbackSources?.length || 0) > 1)">
+            <span v-if="isNotStarted && node.start_at" class="review-deadline">启动时间：{{ formatStartTime(node.start_at) }}</span>
+            <span v-else-if="node.status !== 'completed' && node.end_at" class="review-deadline">截止时间：{{ formatReviewDeadline(node.end_at) ?? '--' }}</span>
+            <span v-else-if="node.status !== 'completed' && templateName" class="review-deadline">{{ templateName }}</span>
+          </template>
         </div>
         <slot name="heading-actions" :distribution-tips="distributionTips" :refresh-distribution="loadDistributionTips" />
         <div v-if="shows360Feedback && showsFeedbackTable && feedbackPanel?.voluntaryEnabled" class="review-heading-actions">
@@ -133,6 +133,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { formatReviewDeadline } from '@/utils/datetime'
 import type { PerformanceColumnPreferenceScope, PerformanceDistributionTips, PerformanceReviewMemberContext, PerformanceReviewNode, PerformanceReview360Source } from '@/api/performance'
 import { performanceWorkbenchApi, performanceFilterPresetApi, type PerformanceMemberFilters } from '@/api/performance'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
@@ -240,17 +241,6 @@ function openFeedbackTask(member: PerformanceReviewMemberContext & { project_id?
   emit('open-member', { node: { ...props.node, ...(member.node_id ? { node_id: member.node_id } : {}) }, member })
 }
 
-function formatDeadline(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  const remaining = date.getTime() - Date.now()
-  if (remaining > 0) {
-    const hours = Math.floor(remaining / 3600000)
-    const minutes = Math.floor((remaining % 3600000) / 60000)
-    return `${hours} 小时 ${minutes} 分钟后`
-  }
-  return `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
 function formatEditDeadline(value: string | null) {
   if (!value) return ''
   const date = new Date(value)

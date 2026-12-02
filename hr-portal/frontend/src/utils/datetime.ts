@@ -29,6 +29,19 @@ export function formatDisplayDateTime(v: string | number | Date | null | undefin
   return local ? local.replace('T', ' ') : fallback
 }
 
+export function formatReviewDeadline(v: string | null | undefined, now = Date.now()): string | null {
+  const date = toDate(v)
+  if (!date) return null
+  const hour = 60 * 60 * 1000
+  const remaining = date.getTime() - now
+  if (remaining > 0 && remaining <= 36 * hour) {
+    const hours = Math.floor(remaining / hour)
+    const minutes = Math.floor((remaining % hour) / 60000)
+    return `${hours} 小时 ${minutes} 分钟后`
+  }
+  return `${formatDisplayDateTime(date)}（GMT+8）`
+}
+
 // 纯日期字段（如入职日期），不做时区偏移，仅取日期部分
 export function formatDateOnly(v: string | number | Date | null | undefined, fallback = '—'): string {
   if (v === null || v === undefined || v === '') return fallback

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDateTime, formatDisplayDateTime, shanghaiLocalToUtcIso, utcToShanghaiLocal } from './datetime'
+import { formatDateTime, formatDisplayDateTime, formatReviewDeadline, shanghaiLocalToUtcIso, utcToShanghaiLocal } from './datetime'
 
 it('formats business timestamps without changing log precision', () => {
   const format = formatDisplayDateTime
@@ -17,6 +17,16 @@ it('formats business timestamps without changing log precision', () => {
   for (const value of [null, undefined, '', 'invalid', new Date('invalid')]) expect(format(value)).toBe('—')
   expect(format(null, '--')).toBe('--')
   expect(formatDateTime('2022-12-06T10:06:59Z')).toContain('18:06:59')
+})
+
+it('shows a review countdown only in the last 36 hours before the deadline', () => {
+  const now = Date.parse('2026-12-31T16:00:30Z')
+  expect(formatReviewDeadline('2026-12-31T15:59:00Z', now)).toBe('2026-12-31 23:59（GMT+8）')
+  expect(formatReviewDeadline('2026-12-31T16:00:30', now)).toBe('2027-01-01 00:00（GMT+8）')
+  expect(formatReviewDeadline('2026-12-31T17:05:30Z', now)).toBe('1 小时 5 分钟后')
+  expect(formatReviewDeadline('2027-01-02T04:00:30Z', now)).toBe('36 小时 0 分钟后')
+  expect(formatReviewDeadline('2027-01-02T04:00:31Z', now)).toBe('2027-01-02 12:00（GMT+8）')
+  expect(formatReviewDeadline(null, now)).toBeNull()
 })
 
 describe('performance cycle datetime helpers', () => {

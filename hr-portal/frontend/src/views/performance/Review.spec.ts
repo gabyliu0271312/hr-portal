@@ -1484,6 +1484,18 @@ describe('PerformanceReview', () => {
     expect(wrapper.findAll('.review-panel')).toHaveLength(1)
   })
 
+  it('shows the full review heading deadline except within 36 hours before expiry', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-31T16:00:00Z'))
+    const node = { ...overview.categories[0].nodes[0], end_at: '2026-12-31T15:59:00Z' }
+    const wrapper = mount(PerformanceReviewContent, { props: { node, loading: false, error: '', templateName: '' } })
+    expect(wrapper.get('.review-heading .review-deadline').text()).toBe('截止时间：2026-12-31 23:59（GMT+8）')
+    await wrapper.setProps({ node: { ...node, end_at: '2026-12-31T17:05:00Z' } })
+    expect(wrapper.get('.review-heading .review-deadline').text()).toBe('截止时间：1 小时 5 分钟后')
+    await wrapper.setProps({ node: { ...node, end_at: '2027-01-02T04:01:00Z' } })
+    expect(wrapper.get('.review-heading .review-deadline').text()).toBe('截止时间：2027-01-02 12:01（GMT+8）')
+    wrapper.unmount()
+  })
+
   it('renders an unstarted direct-manager evaluation with the shared unstarted state', async () => {
     const scheduled = structuredClone(overview)
     Object.assign(scheduled.categories[2].nodes[0], {

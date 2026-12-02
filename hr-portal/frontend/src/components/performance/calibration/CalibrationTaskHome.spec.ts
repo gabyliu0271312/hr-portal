@@ -1,5 +1,5 @@
 import { mount, flushPromises } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import CalibrationTaskHome from './CalibrationTaskHome.vue'
 import CalibrationScopeLink from './CalibrationScopeLink.vue'
 import PerformanceCalibrationRuleSummary from '../PerformanceCalibrationRuleSummary.vue'
@@ -9,7 +9,7 @@ import summarySource from '../PerformanceCalibrationRuleSummary.vue?raw'
 import scopeLinkSource from './CalibrationScopeLink.vue?raw'
 import type { PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 const task = (id: number, status: PerformanceCalibrationTaskScope['status'], project = 1): PerformanceCalibrationTaskScope => ({ scope_key: `scope-${id}`, project_id: project, project_name: `项目${project}`, node_id: 'calibration', node_name: '校准', phase_id: 'phase-1', source_rule_id: `rule-${id}`, task_number: id, scope_label: '项目全员', rule: { scope: 'PROJECT_ALL' } as any, status, start_at: null, end_at: null, member_count: 2, can_complete: true, read_only: false })
-afterEach(() => { document.body.innerHTML = '' })
+afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = '' })
 describe('calibration task home', () => {
   it('places state radios and table in the shared white card and preserves controlled filter clicks', async () => {
     const wrapper = mount(CalibrationTaskHome, { props: { tasks: [task(1, 'pending'), task(2, 'completed')], pendingMemberCount: 1, filter: 'all', loading: false, error: '' } })
@@ -28,6 +28,18 @@ describe('calibration task home', () => {
     await wrapper.setProps({ filter: 'completed' })
     expect(card.findAll('[role="radio"]')[2].attributes('aria-checked')).toBe('true')
     expect(wrapper.findAll('[data-scope]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+  it('uses the 36-hour countdown only in the calibration heading', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-31T16:00:00Z'))
+    const expired = { ...task(1, 'overdue'), end_at: '2026-12-31T15:59:00Z' }
+    const wrapper = mount(CalibrationTaskHome, { props: { tasks: [expired], pendingMemberCount: 1, filter: 'all', loading: false, error: '' } })
+    expect(wrapper.get('.calibration-home__summary').text()).toContain('截止时间：2026-12-31 23:59（GMT+8）')
+    await wrapper.setProps({ tasks: [expired, { ...task(2, 'pending'), end_at: '2026-12-31T17:05:00Z' }] })
+    expect(wrapper.get('.calibration-home__summary').text()).toContain('截止时间：1 小时 5 分钟后')
+    expect(wrapper.get('[data-scope="scope-2"] td:last-child').text()).toBe('2027-01-01 01:05（GMT+8）')
+    await wrapper.setProps({ tasks: [expired, { ...task(2, 'pending'), end_at: '2027-01-02T04:01:00Z' }] })
+    expect(wrapper.get('.calibration-home__summary').text()).toContain('截止时间：2027-01-02 12:01（GMT+8）')
     wrapper.unmount()
   })
   it('uses the shared SVG expansion control and only collapses its project', async () => {

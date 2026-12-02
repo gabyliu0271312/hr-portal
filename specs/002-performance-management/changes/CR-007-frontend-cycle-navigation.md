@@ -745,6 +745,11 @@
 - UI证据：本地Vite真实Vue组件、独立Chrome1440×1000，业务API全部隔离为合成数据，无真实写入。上级三个页签在单白卡外，页签与内容左边沿一致；保留截止时间故相对团队单行标题多16px，不为强行同高删除信息。上级列表滚动400px后页签top=0、表头top=81，矩阵页签切换成功，pageerror=0。截图 `ui-blueprints/CR-007-F20-R02-layout-20261127.png`、`ui-blueprints/CR-007-F20-R02-sticky-20261127.png`均已读取。右侧隔离组件因使用登录路由默认展示团队总览，团队成员／报表及focus布局由组件回归覆盖，不冒充完整登录路由、全页签浏览器或生产验收。初轮浏览器夹具因运行时路由注入不一致失败，复用原应用注入后通过；未创建脚本或测试文档。
 - 边界：本地实现与上述验收完成，无迁移；真实登录全链、移动端及生产部署未验收，不提升F20整体生产状态。
 
+### 评估页头到期时间格式统一（2026-12-02）
+
+- 用户确认仅调整「绩效评估」标题下方：已到期（含恰好到期）或剩余超过 36 小时时，显示完整北京时间 `YYYY-MM-DD HH:mm（GMT+8）`；未到期且剩余不超过 36 小时时，显示 `X 小时 Y 分钟后`。通用评估页头、单任务校准和多任务校准首页复用 `formatReviewDeadline`。不改原显示条件、启动时间、表格日期、任务侧栏、已提交提示、接口或数据库。
+- 以 `main` 为基线隔离复验：`npm.cmd --prefix hr-portal/frontend test -- src/utils/datetime.spec.ts src/components/performance/calibration src/views/performance/Review.spec.ts --cache=false --silent` → **10 文件 255 通过**；覆盖恰好到期、北京时间跨年、恰好 36 小时、超过 36 小时 1 秒、三个页头、单任务截止时间不重复及表格日期不变。`npm.cmd --prefix hr-portal/frontend run build` 通过，仅既有 VueUse PURE 注释告警；三个改动 Vue 文件的 UI 规则检查 **0 违规**。本轮未做实际页面、真实业务数据或生产验收。
+
 ## CR-007-F19 多项目时间轴与评估菜单修复（2026-11-19）
 
 ### F19-T02 未开始空态修复（2026-11-23）

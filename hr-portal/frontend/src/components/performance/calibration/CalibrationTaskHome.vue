@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { formatDisplayDateTime } from '@/utils/datetime'
+import { formatDisplayDateTime, formatReviewDeadline } from '@/utils/datetime'
 import type { PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 import UiTable from '@/components/ui/UiTable.vue'
 import PerformanceSegmentedControl from '../PerformanceSegmentedControl.vue'
@@ -28,7 +28,7 @@ const endAt = computed(() => props.tasks.reduce<string | null>((end, task) => ta
 <template>
   <section class="calibration-home">
     <h1>绩效校准</h1>
-    <p class="calibration-home__summary">截止时间：{{ date(endAt) }}　待校准：{{ pendingMemberCount === null ? '--' : pendingMemberCount }} 人</p>
+    <p class="calibration-home__summary">截止时间：{{ formatReviewDeadline(endAt) ?? '--' }}　待校准：{{ pendingMemberCount === null ? '--' : pendingMemberCount }} 人</p>
     <PerformanceSurfaceCard class="calibration-home__surface">
       <PerformanceSegmentedControl variant="calibration" aria-label="校准任务状态" :options="filters" :model-value="filter" @update:model-value="emit('update:filter', $event)" />
       <CalibrationState v-if="error" :error="error" @retry="emit('retry')" />
