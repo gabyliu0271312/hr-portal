@@ -8747,7 +8747,7 @@ async def test_reference_tabs_project_relation_settings_and_keep_projected_answe
     }
     node = SimpleNamespace(node_id="target", node_type="evaluation", config={"template": {"content": [relation]}})
     source_node = SimpleNamespace(id=32, node_id="source", node_type="work_summary", name="来源节点", config={"template": {"content": [content]}})
-    task = SimpleNamespace(member_snapshot_id=21, target_employee_no="E001", handler_ref="M001")
+    task = SimpleNamespace(member_snapshot_id=21, target_employee_no="E001", handler_ref="M001", task_kind="evaluation")
     source = SimpleNamespace(id=11, status="completed", submitted_at=datetime.now(UTC), answers={"visible": answer, "hidden": "隐藏答案", "extra": "未知答案"})
     project = SimpleNamespace(id=3, cycle_ref="C1")
     source.project_id, source.cycle_ref, source.member_snapshot_id = 3, "C1", 21
@@ -8800,7 +8800,7 @@ async def test_reference_tab_prefers_relation_page_name_over_source_stage_name()
     }
     node = SimpleNamespace(node_id="target", node_type="evaluation", config={"template": {"content": [relation]}})
     source_node = SimpleNamespace(id=32, node_id="source", node_type="work_summary", name="来源节点", config={"template": {"content": [content]}})
-    task = SimpleNamespace(member_snapshot_id=21, target_employee_no="E001", handler_ref="M001")
+    task = SimpleNamespace(member_snapshot_id=21, target_employee_no="E001", handler_ref="M001", task_kind="evaluation")
     source = SimpleNamespace(id=11, status="completed", submitted_at=datetime.now(UTC), answers={"visible": "答"})
     project = SimpleNamespace(id=3, cycle_ref="C1")
     source.project_id, source.cycle_ref, source.member_snapshot_id = 3, "C1", 21
@@ -13634,6 +13634,9 @@ async def test_final_history_detail_is_lazy_and_respects_reference_visibility(ma
     final = next(tab for tab in detail["management_tabs"] if tab["node_id"] == "node-20")
     assert final["result_history"][0]["adjustments"][0]["after"] == "新文"
     assert final["result_history"][0]["display_name"] == "冻结处理人2"
+    drawer = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1,
+        view="drawer", reference_node_id="node-20", task_drawer_source=data.tasks[0])
+    assert drawer["management_tabs"][0]["result_history"] == final["result_history"]
     data.nodes[1].config["template"]["content"][0]["items"][0]["settings"] = {"mode": "hidden"}
     detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1, view="drawer", tab="management-node-20")
     assert all(not tab["result_history"] for tab in detail["management_tabs"])
@@ -13894,6 +13897,12 @@ async def test_explicit_calibration_completion_locks_final_without_rewriting_tas
             assert final_tab["final_result_locked"] is True and final_tab["answers"] == detail["answers"]
             stage = next(view for view in body["stage_views"] if view["node_id"] == "node-20")
             assert stage["can_fill"] is False and stage["final_result_locked"] is True
+        drawer = await client.get(path + "?view=drawer")
+        assert drawer.status_code == 200, drawer.text
+        detail = drawer.json()
+        assert detail["final_result_locked"] and not detail["editable"] and not detail["submit_allowed"]
+        assert [tab["node_id"] for tab in detail["management_tabs"]] == ["node-20"]
+        assert detail["management_tabs"][0]["answers"] == {"text": "首次校准结果"}
         for suffix, method in [("/draft", client.patch), ("/submit", client.post)]:
             refused = await method(path + suffix, json={"answers": {"text": "试图覆盖"}, "version": 1})
             assert refused.status_code == 409 and refused.json()["detail"] == "FINAL_RESULT_CALIBRATED"
@@ -13967,6 +13976,129 @@ async def test_management_detail_denies_before_content_read(management_member_da
         await data.routes._project_member_detail(data.project, "E1", context(), data.db, 999 if scenario == "foreign_root" else 1)
     assert error.value.status_code == (403 if scenario == "forbidden" else 404)
     assert len(data.db.queries) == (1 if scenario == "foreign_root" else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reference", [None, "visible", "hidden"])
+async def test_final_evaluation_drawer_uses_task_references_without_changing_management(management_member_data, monkeypatch, reference):
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    data = management_member_data
+    data.project.status = "ENDED"
+    task, node = data.tasks[1], data.nodes[1]
+    if reference is not None:
+        node.config["template"]["content"].append({
+            "content_slot": "reference", "reference_kind": "node", "reference_value": "node-10",
+            "reference_settings": {"page_name": "总结参考"}, "settings": {"allowView": reference == "visible"},
+        })
+    monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(task, node)))
+    monkeypatch.setattr(data.routes, "_overdue_submission_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="activity_manager"))
+    app = FastAPI()
+    app.include_router(data.routes.router, prefix="/api/v1")
+    app.dependency_overrides[data.routes.get_session] = lambda: data.db
+    app.dependency_overrides[data.routes.get_performance_access_context] = lambda: context()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        path = f"/api/v1/performance/tasks/{task.id}/template-task"
+        for query in ["?view=drawer", "?view=drawer&tab=management-node-30"]:
+            response = await client.get(path + query)
+            assert response.status_code == 200, response.text
+            detail = response.json()
+            assert detail["default_active_tab"] == "management-node-20"
+            assert [tab["node_id"] for tab in detail["management_tabs"]] == ["node-20"] + (["node-10"] if reference == "visible" else [])
+            assert [stage["node_id"] for stage in detail["stage_views"]] == ["node-20"]
+            assert set(detail["management_tabs"][0]["answers"].values()) == {"已提交2"}
+            if reference == "visible":
+                assert not detail["management_tabs"][1]["content_loaded"]
+        write = (await client.get(path)).json()
+        assert [tab["node_id"] for tab in write["reference_tabs"]] == (["node-10"] if reference == "visible" else [])
+        if reference == "visible":
+            detail = (await client.get(path + "?view=drawer&tab=management-node-10")).json()
+            current, summary = detail["management_tabs"]
+            assert not current["content_loaded"]
+            assert summary["content_loaded"] and summary["node_name"] == "总结参考"
+            assert summary["answers"] == write["reference_tabs"][0]["answers"] == {"text": "已提交1"}
+        management = (await client.get("/api/v1/performance/projects/1/members/E1/detail?root_review_id=1&view=drawer")).json()
+        assert management["default_active_tab"] == "management-node-30"
+        assert [tab["node_id"] for tab in management["management_tabs"]] == ["node-30", "node-20", "node-10"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["no_tasks", "hidden_fields", "anonymous", "hidden_tab", "unconfigured"])
+async def test_configured_360_reference_matches_task_drawer_in_member_views(management_member_data, monkeypatch, scenario):
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.performance import result_view_scope
+
+    data = management_member_data
+    data.project.status = "ENDED"
+    monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", AsyncMock(return_value=SimpleNamespace(
+        scopes={1: {"E1"}}, projects=[data.project],
+    )))
+    monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"activity_manager": [], "leader": []}))
+    feedback_node, communication = data.nodes[1:]
+    feedback_node.config["template"].update(executor_role_code="assessment.reviewer_360", include_final_result=False)
+    feedback, task = data.tasks[1], data.tasks[-1]
+    data.tasks[:] = [data.tasks[0], task] + ([feedback] if scenario != "no_tasks" else [])
+    if scenario != "unconfigured":
+        settings = {"page_name": "360°评估参考"}
+        if scenario == "hidden_fields":
+            settings["content_settings"] = {"content": {"root": {"allowView": False}}}
+        communication.config["template"]["content"].append({
+            "content_slot": "reference", "reference_kind": "node", "reference_value": feedback_node.node_id,
+            "reference_settings": settings, "settings": {"allowView": scenario != "hidden_tab"},
+        })
+    if scenario == "anonymous":
+        data.project.settings["anonymous_360_snapshot"] = {"config": {"enable": True, "anonymous_object": "all", "anonymous_low_limit": 1}}
+    monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(task, communication)))
+    monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="activity_manager"))
+    app = FastAPI()
+    app.include_router(data.routes.router, prefix="/api/v1")
+    app.dependency_overrides[data.routes.get_session] = lambda: data.db
+    app.dependency_overrides[data.routes.get_performance_access_context] = lambda: context()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        path = f"/api/v1/performance/tasks/{task.id}/template-task"
+        write = await client.get(path)
+        drawer = await client.get(path + "?view=drawer")
+        assert write.status_code == drawer.status_code == 200, (write.text, drawer.text)
+        detail = drawer.json()
+        current, *references = detail["management_tabs"]
+        assert detail["default_active_tab"] == current["key"] == "management-node-30"
+        assert current["answers"] == {"text": "已提交6"}
+        expected = [feedback_node.node_id] if scenario not in {"unconfigured", "hidden_tab"} else []
+        assert [tab["node_id"] for tab in write.json()["reference_tabs"]] == expected
+        assert [tab["node_id"] for tab in references] == expected
+        if references:
+            assert not references[0]["content_loaded"]
+            response = await client.get(path + f"?view=drawer&tab={references[0]['key']}")
+            assert response.status_code == 200, response.text
+            tab = response.json()["management_tabs"][1]
+            assert tab["content_loaded"] and tab["kind"] == "reviewer_360" and tab["node_name"] == "360°评估参考"
+            if scenario == "anonymous":
+                assert tab["visibility"] == "anonymous" and "expected_count" not in tab
+                reviewer, = tab["reviewers"]
+                assert reviewer["reviewer"] == {"display_name": "匿名评估人"} and "task_id" not in reviewer
+                assert reviewer["answers"] == {"text": "已提交2"}
+            else:
+                assert tab["reviewers"] == [] and tab["expected_count"] == 0
+        for member_path in (
+            "/api/v1/performance/projects/1/members/E1/detail?root_review_id=1&view=drawer",
+            "/api/v1/performance/result-views/team/projects/1/members/E1/detail?cycle_id=1&root_review_id=1&view=drawer",
+        ):
+            response = await client.get(member_path)
+            assert response.status_code == 200, response.text
+            member_tabs = response.json()["management_tabs"]
+            assert [item["node_id"] for item in member_tabs] == ["node-30", *expected, "node-10"]
+            if expected:
+                assert not member_tabs[1]["content_loaded"]
+                response = await client.get(member_path + f"&tab={member_tabs[1]['key']}")
+                assert response.status_code == 200, response.text
+                member_reference = response.json()["management_tabs"][1]
+                for key in ("kind", "node_name", "content_loaded", "reviewers", "visibility", "expected_count"):
+                    assert member_reference.get(key) == tab.get(key)
 
 
 @pytest.mark.asyncio

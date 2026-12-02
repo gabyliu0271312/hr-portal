@@ -1090,6 +1090,20 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(source).not.toContain('padding:12px 20px 32px')
   })
 
+  it('renders a pending configured reference without management stage metadata', async () => {
+    const reference = { key: 'management-summary', node_id: 'summary', node_name: '总结参考', kind: 'node', status: 'pending', task_id: 12, task_kind: 'work_summary', employee_no: 'E001', can_fill: true, form_schema: [], answers: {} }
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), management_tabs: [reference], default_active_tab: reference.key, stage_views: [] })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, detailLoader } })
+    await flushPromises()
+    const content = document.body.querySelector('.performance-reference-content[aria-label="总结参考"]')!
+    expect(content.textContent).toContain('暂未提交')
+    const fill = content.querySelector<HTMLButtonElement>('button')!
+    expect(fill.textContent).toContain('去完成')
+    fill.click()
+    expect(wrapper.emitted('edit')?.[0]?.[0]).toMatchObject({ task_id: 12, node_id: 'summary', employee_no: 'E001' })
+    wrapper.unmount()
+  })
+
   it('renders the empty stage with fill action and emits edit for the pending task', async () => {
     const detailLoader = vi.fn().mockResolvedValue({
       ...structuredClone(task),

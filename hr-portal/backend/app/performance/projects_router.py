@@ -481,6 +481,10 @@ def _more_reference_tab(config, employee_no, *, history_task_id=None):
     }
 
 
+def _reference_is_viewable(content):
+    return content is not None and content.get("content_slot") == "reference" and (content.get("settings") or {}).get("allowView") is not False
+
+
 async def _reference_tabs(
     task: PerformanceNodeTask,
     node: PerformanceProjectNodeSnapshot,
@@ -501,7 +505,7 @@ async def _reference_tabs(
     has_okr_reference = False
     okr_reference_name = "OKR"
     for content in template.get("content") or []:
-        if (content.get("content_slot") or "fill") != "reference":
+        if not _reference_is_viewable(content):
             continue
         if more_reference is not None and _more_reference_config(content) is not None:
             if MORE_REFERENCE_TAB not in order:
@@ -773,7 +777,7 @@ async def _node_reference_tabs(
         completed = status == "completed"
         relation = next((
             item for item in template.get("content") or []
-            if (item.get("content_slot") or "fill") == "reference"
+            if _reference_is_viewable(item)
             and item.get("reference_kind") == "node"
             and str(item.get("reference_value") or "").strip() == reference_node_id
         ), {})
@@ -1157,8 +1161,9 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         editable, submit_allowed = False, False
     submission_sources = []
     content_options = {"submission_sources": submission_sources} if task.task_kind == "calibration" else {}
+    current_template = (node.config or {}).get("template") or {}
     manager_drawer = view == "drawer" and task.task_kind == "evaluation" and node_role_code({
-        "node_type": getattr(node, "node_type", task.task_kind), **((node.config or {}).get("template") or {}),
+        "node_type": getattr(node, "node_type", task.task_kind), **current_template,
     }) in MANAGER_ROLE_CODES
     if reviewer_task:
         from app.performance.reviewer_360_task_service import previous_ready
@@ -1220,7 +1225,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     management_detail = None
     current_role_code = node_role_code({
         "node_type": getattr(node, "node_type", task.task_kind),
-        **((node.config or {}).get("template") or {}),
+        **current_template,
     })
     manager_evaluation = task.task_kind == "evaluation" and current_role_code in MANAGER_ROLE_CODES
     if manager_evaluation and task.submitted_at is not None:
@@ -1233,6 +1238,10 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
             project, task.target_employee_no, context, db,
             root_review_id=member.id, skip_scope=True, visibility_role=visibility_role,
             reference_node_id=node.node_id, source_task_id=task.id,
+            **({"task_drawer_source": task} if (
+                view == "drawer" and task.task_kind == "result_communication"
+                or manager_drawer and current_template.get("include_final_result")
+            ) else {}),
             **({"view": view, "tab": tab} if view == "drawer" else {}),
         )
     reconsideration_detail = None
@@ -4346,7 +4355,7 @@ async def result_view_member_detail(
     project = next(project for project in scope.projects if project.id == project_id)
     return await _project_member_detail(
         project, employee_no, context, db, root_review_id, skip_scope=True, visibility_role="leader",
-        **({"view": view, "tab": tab if isinstance(tab, str) else None} if view == "drawer" else {}),
+        **({"view": view, "tab": tab if isinstance(tab, str) else None, "keep_configured_360": kind == "team"} if view == "drawer" else {}),
     )
 
 
@@ -5145,6 +5154,8 @@ async def _project_member_detail(
     read_context: dict | None = None,
     reference_source_only: bool = False,
     published_reference_actor: TrustedPerformanceActor | None = None,
+    task_drawer_source: PerformanceNodeTask | None = None,
+    keep_configured_360=False,
 ):
     """被评估人管理详情（management_tabs + stage_views）。
 
@@ -5198,12 +5209,15 @@ async def _project_member_detail(
     for task in tasks:
         if task.node_snapshot_id in by_node:
             by_node[task.node_snapshot_id].append(task)
-    submitted_communications = [(task, node) for node in nodes if node.node_type == "result_communication" for task in by_node[node.id] if task.submitted_at is not None]
-    selected_node = max(submitted_communications, key=lambda pair: (pair[0].submitted_at, pair[0].id))[1] if submitted_communications else _final_result_snapshot(nodes)
-    selected_node = selected_node or next((node for node in reversed(nodes) if by_node[node.id]), None)
-    if reference_node_id is not None:
-        selected_node = next((node for node in nodes if node.node_type == "result_reconsideration"
-                              and node.node_id == reference_node_id and by_node[node.id]), selected_node)
+    if task_drawer_source is not None:
+        selected_node = next((node for node in nodes if node.id == task_drawer_source.node_snapshot_id), None)
+    else:
+        submitted_communications = [(task, node) for node in nodes if node.node_type == "result_communication" for task in by_node[node.id] if task.submitted_at is not None]
+        selected_node = max(submitted_communications, key=lambda pair: (pair[0].submitted_at, pair[0].id))[1] if submitted_communications else _final_result_snapshot(nodes)
+        selected_node = selected_node or next((node for node in reversed(nodes) if by_node[node.id]), None)
+        if reference_node_id is not None:
+            selected_node = next((node for node in nodes if node.node_type == "result_reconsideration"
+                                  and node.node_id == reference_node_id and by_node[node.id]), selected_node)
     if selected_node is None:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
     management_reference = None
@@ -5242,11 +5256,24 @@ async def _project_member_detail(
         await preload_member_reminders(project, [member], context, db, tasks=tasks, nodes=all_nodes, active_by_task=active_by_task, actor=actor)
     selected_tasks = by_node[selected_node.id]
     selected_task = max(selected_tasks, key=lambda task: (task.submitted_at is not None, task.submitted_at.isoformat() if task.submitted_at else "", task.id), default=None)
-    active_tab = tab if isinstance(tab, str) and tab else f"management-{selected_node.node_id}"
+    current_tab = f"management-{selected_node.node_id}"
+    active_tab = tab if isinstance(tab, str) and tab else current_tab
+    task_references = []
+    display_nodes = nodes
+    if task_drawer_source is not None:
+        reference_tab = active_tab.replace("management-", "reference-", 1) if active_tab.startswith("management-") else active_tab
+        task_references = await _reference_tabs(task_drawer_source, selected_node, project, str(actor.actor_ref), db,
+            view="drawer", tab=reference_tab, context=context, history_actor=actor)
+        if not any(item["key"] == reference_tab for item in task_references):
+            active_tab = current_tab
+        for item in task_references:
+            if item["key"] != MORE_REFERENCE_TAB:
+                item["key"] = item["key"].replace("reference-", "management-", 1)
+        display_nodes = [selected_node]
     templates, raw_templates = {}, {}
     for node in nodes:
         source = next(iter(by_node[node.id]), None)
-        if view != "drawer" or active_tab == f"management-{node.node_id}":
+        if view != "drawer" or (node in display_nodes and active_tab == f"management-{node.node_id}"):
             templates[node.id] = await _reference_template(source, node, project, db)
         else:
             raw_templates[node.id] = await _reference_template_metadata(source, node, project, db)
@@ -5272,7 +5299,7 @@ async def _project_member_detail(
             appeal = await reconsideration_for_task(db, reconsideration_task)
             frozen_result = (appeal.result_snapshot or {}).get("full_result_answers")
     tabs = []
-    for node in reversed(nodes):
+    for node in reversed(display_nodes):
         content_loaded = view != "drawer" or active_tab == f"management-{node.node_id}"
         related = by_node[node.id]
         if node.node_type == "result_reconsideration":
@@ -5310,8 +5337,11 @@ async def _project_member_detail(
         schema, answers = [], {}
         anonymous = node_role_code(template_metadata[node.id]) == ROLE_REVIEWER_360 or template_metadata[node.id].get("executor_label") == "360°评估人"
         if anonymous:
-            feedback = await _reviewer_360_reference(project, snapshot_id, employee_no, node, related, relations.get(node.node_id), db, content_loaded=content_loaded, template=template_metadata[node.id], names=handler_names, viewer_ref=str(actor.actor_ref))
-            if not feedback.get("expected_count", len(related)) and node is not selected_node:
+            relation = relations.get(node.node_id)
+            feedback = await _reviewer_360_reference(project, snapshot_id, employee_no, node, related, relation, db, content_loaded=content_loaded, template=template_metadata[node.id], names=handler_names, viewer_ref=str(actor.actor_ref))
+            if node is not selected_node and not (
+                _reference_is_viewable(relation) if keep_configured_360 else feedback.get("expected_count", len(related))
+            ):
                 continue
         else:
             feedback = {}
@@ -5385,8 +5415,8 @@ async def _project_member_detail(
             "form_schema": schema, "answers": answers, "can_remind": False, "content_loaded": content_loaded,
             **feedback,
         })
-    okr_relation = next((content for template in template_metadata.values() for content in template.get("content") or [] if content.get("content_slot") == "reference" and content.get("reference_kind") == "more" and content.get("reference_value") == "okr"), None)
-    if okr_relation is not None and not published_reference:
+    okr_relation = None if task_drawer_source is not None or published_reference else next((content for template in template_metadata.values() for content in template.get("content") or [] if content.get("content_slot") == "reference" and content.get("reference_kind") == "more" and content.get("reference_value") == "okr"), None)
+    if okr_relation is not None:
         okr_loaded = view != "drawer" or active_tab == "management-okr"
         okr = None
         okrs = []
@@ -5400,7 +5430,7 @@ async def _project_member_detail(
     if not tabs:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
     selected_tab = next(tab for tab in tabs if tab["node_id"] == selected_node.node_id)
-    more_reference = _snapshot_more_reference(reference_node)
+    more_reference = _snapshot_more_reference(reference_node) if task_drawer_source is None else None
     if more_reference is not None:
         source_task = next((task for task in by_node[reference_node.id] if task.id == source_task_id), None)
         history_task_id = source_task.id if _can_read_performance_reference(source_task, reference_node, project, actor, context, more_reference[1]) else None
@@ -5421,6 +5451,7 @@ async def _project_member_detail(
         by_key = {item["key"]: item for item in tabs}
         configured = iter(by_key[key] for key in dict.fromkeys(configured_keys) if key in by_key)
         tabs = [next(configured) if item["key"] in configured_keys else item for item in tabs]
+    tabs.extend(task_references)
     if visibility_role is None:
         visibility_role = await _member_visibility_role(context, project, member, scope, str(actor.actor_ref), db)
     visible_fields = (await load_subject_visibility_rules(db))[visibility_role]
@@ -5433,7 +5464,7 @@ async def _project_member_detail(
     stage_views = []
     from app.performance.member_reminders import can_remind_member
     now = datetime.now(UTC)
-    for node in reversed(nodes):
+    for node in reversed(display_nodes):
         related = by_node[node.id]
         if node.node_type == "result_reconsideration":
             reference = next((item for item in tabs if item["node_id"] == node.node_id), None)
@@ -5529,7 +5560,10 @@ async def project_member_detail(
     project = await _get_project(db, project_id)
     read_context = {}
     try:
-        detail = await _project_member_detail(project, employee_no, context, db, root_review_id, read_context=read_context, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view == "drawer" else {}))
+        detail = await _project_member_detail(
+            project, employee_no, context, db, root_review_id, read_context=read_context,
+            **({"view": view, "tab": tab if isinstance(tab, str) else None, "keep_configured_360": True} if view == "drawer" else {}),
+        )
     except HTTPException as exc:
         if exc.status_code != 404 or exc.detail != "PROJECT_MEMBER_DETAIL_NOT_FOUND":
             raise
