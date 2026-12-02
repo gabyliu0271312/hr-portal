@@ -6,7 +6,7 @@
       <div class="reviewee-tags"><PerformanceMemberIdentity v-for="reviewee in reviewees" :key="`${reviewee.project_id}:${reviewee.employee_no}`" :display-name="reviewee.display_name || reviewee.employee_no || ''" size="sm" tag /></div>
     </PerformanceFormItem>
     <PerformanceFormItem :label="calibration ? '授权给' : `${verb}给`" required>
-      <PerformanceSearchSelect v-model="recipient" :options="options" :placeholder="calibration ? '请选择被授权人' : '搜索成员'" aria-label="选择授权接收人" :disabled="locked || loading" :loading="loading" />
+      <PerformanceSearchSelect v-model="recipient" :options="options" :placeholder="calibration ? '请选择被授权人' : '搜索成员'" aria-label="选择授权接收人" :disabled="locked || (loading && !allowRecipientSearchWhileLoading)" :loading="loading" />
     </PerformanceFormItem>
     <PerformanceFormItem v-if="!calibration && mapped" :label="`${verb}环节`" class="stage-field">
       <PerformancePromptNotice v-if="hasNoOriginReviewer" class="stage-notice" type="warning">存在无原处理人的任务：授权前需选择是否授权；无原处理人的任务不可转交。</PerformancePromptNotice>
@@ -65,7 +65,7 @@ import UiButton from '../ui/UiButton.vue'
 import PerformanceRadioGroup from './PerformanceRadioGroup.vue'
 import UiSwitch from '../ui/UiSwitch.vue'
 
-const props = defineProps<{ modelValue: boolean; action: 'AUTHORIZE' | 'TRANSFER'; tasks: Array<PerformanceTaskDelegationTarget & { source_rule_id?: string; source_authorization_id?: number; direct_supervisor_employee_no?: string; department_path?: string }>; calibration?: boolean; readOnly?: boolean; distributionLines?: string[]; hasDistributionRules?: boolean }>()
+const props = defineProps<{ modelValue: boolean; action: 'AUTHORIZE' | 'TRANSFER'; tasks: Array<PerformanceTaskDelegationTarget & { source_rule_id?: string; source_authorization_id?: number; direct_supervisor_employee_no?: string; department_path?: string }>; calibration?: boolean; readOnly?: boolean; distributionLines?: string[]; hasDistributionRules?: boolean; allowRecipientSearchWhileLoading?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; completed: [count: number, notificationStatus?: string, recordId?: number | string, skippedCount?: number]; refresh: [] }>()
 const open = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
 const verb = computed(() => props.action === 'TRANSFER' ? '转交' : '授权')

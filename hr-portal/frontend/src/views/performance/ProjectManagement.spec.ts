@@ -215,6 +215,44 @@ describe('ProjectManagement', () => {
     wrapper.unmount()
   })
 
+  it.each(['授权他人处理', '转交他人处理'])('allows typing in %s while recipient candidates load', async action => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const task = { task_id: 11, stage_key: 'manager', stage_label: '上级评估', role_key: 'DIRECT_SUPERVISOR', role_label: '直属上级', handler_ref: 'M1', can_authorize: true }
+    const member = { id: 1, root_review_id: 1, project_id: 3, employee_no: 'E1', display_name: '被评估人', avatar_url: null, rating: null, rating_tone: null, completion: '0/0', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null, can_authorize: true, task_id: 11, task_map: [task] }
+    vi.mocked(mockedApi.cycleMembers).mockResolvedValue({ items: [member], total: 1, page: 1, page_size: 50, rating_columns: [] })
+    let resolveCandidates!: (people: Awaited<ReturnType<typeof projectManagementApi.delegationCandidates>>) => void
+    const candidates = vi.spyOn(projectManagementApi, 'delegationCandidates').mockImplementation(() => new Promise(resolve => { resolveCandidates = resolve }))
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      await wrapper.get('tbody input[type="checkbox"]').setValue(true)
+      await wrapper.get(`[aria-label="${action}"]`).trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(candidates).toHaveBeenCalledWith(3, 11)
+      const input = document.querySelector<HTMLInputElement>('.delegation-dialog [role="combobox"][aria-label="选择授权接收人"]')!
+      const confirm = [...document.querySelectorAll<HTMLButtonElement>('.delegation-dialog button')].find(button => button.textContent?.trim() === '确定')!
+      expect(input.disabled).toBe(false)
+      document.querySelector<HTMLInputElement>('.delegation-stages input[type="checkbox"]')!.click()
+      input.focus()
+      input.value = '张'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+      expect(document.querySelector('[aria-label="选择授权接收人选项"][role="listbox"]')?.textContent).toContain('搜索中')
+      expect(confirm.disabled).toBe(true)
+      resolveCandidates([{ employee_no: 'R1', display_name: '张三' }, { employee_no: 'R2', display_name: '李四' }])
+      await flushPromises()
+      expect(input.value).toBe('张')
+      const options = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="选择授权接收人选项"][role="listbox"] [role="option"]')]
+      expect(options.map(option => option.textContent?.trim())).toEqual(['张三'])
+      expect(confirm.disabled).toBe(true)
+      options[0].click()
+      await flushPromises()
+      expect(confirm.disabled).toBe(false)
+    } finally { wrapper.unmount(); candidates.mockRestore() }
+  })
+
   it.each([false, true])('restores the real readonly member drawer with server actions=%s', async allowed => {
     Object.assign(routeQuery, { rootReviewId: '5', member_project_id: '3', employee_no: 'E001' })
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())

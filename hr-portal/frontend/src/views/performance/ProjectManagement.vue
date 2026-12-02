@@ -79,7 +79,7 @@
       @transfer="openDrawerDelegation('TRANSFER', $event)"
       @delete="removeDrawerMember"
     />
-    <PerformanceTaskDelegationDialog v-if="delegationOpen" v-model="delegationOpen" :action="delegationAction" :tasks="delegationTasks" @completed="delegationCompleted" @refresh="projectContext.invalidate(); viewRefreshKey++" />
+    <PerformanceTaskDelegationDialog v-if="delegationOpen" v-model="delegationOpen" :action="delegationAction" :tasks="delegationTasks" :allow-recipient-search-while-loading="selectedDelegationMembers.length > 0" @completed="delegationCompleted" @refresh="projectContext.invalidate(); viewRefreshKey++" />
     <RevieweeAddDialog
       v-if="revieweeAddOpen"
       v-model="revieweeAddOpen"
