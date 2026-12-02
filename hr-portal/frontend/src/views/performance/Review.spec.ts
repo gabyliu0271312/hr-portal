@@ -228,8 +228,8 @@ describe('PerformanceReview', () => {
     const schema = { columns: [{ key: 'name', label: '姓名', locked: true, sortable: true }, { key: 'department', label: '部门', sortable: true }], allowed_column_keys: ['name', 'department'], default_column_keys: ['name', 'department'], locked_column_keys: ['name'], sort_keys: ['name', 'department'] }
     const members = Array.from({ length: 105 }, (_, index) => ({ id: index + 1, root_review_id: index + 1, project_id: 3, employee_no: `E${index}`, display_name: `成员${index}`, department: '研发部', column_values: { name: `成员${index}`, department: '研发部' }, can_view_detail: true } as any))
     const get = vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
-      const { page, page_size, keyword, sort_order } = config!.params
-      const rows = members.filter(member => !keyword || member.display_name.includes(keyword))
+      const { page, page_size, keyword, employee_no, sort_order } = config!.params
+      const rows = members.filter(member => (!keyword || member.display_name.includes(keyword)) && (!employee_no || member.employee_no === employee_no))
       if (sort_order === 'desc') rows.reverse()
       return { data: { ...schema, items: rows.slice((page - 1) * page_size, page * page_size), total: rows.length, page, page_size } }
     })
@@ -255,11 +255,14 @@ describe('PerformanceReview', () => {
     expect(exported[1]).toEqual(['成员104', '研发部'])
     expect(exported[105]).toEqual(['成员0', '研发部'])
     expect(get).toHaveBeenLastCalledWith(`/performance/result-views/${kind}/members`, { params: expect.objectContaining({ page: 2, page_size: 100, sort_by: 'name', sort_order: 'desc' }) })
-    const toolbar = panel.getComponent({ name: 'PerformanceListToolbar' })
-    toolbar.vm.$emit('update:keyword', '成员104')
-    await wrapper.vm.$nextTick()
-    toolbar.vm.$emit('search')
+    const input = panel.get('input[role="combobox"][aria-label="搜索成员"]')
+    await input.setValue('成员104')
+    await vi.waitFor(() => expect(get).toHaveBeenLastCalledWith(`/performance/result-views/${kind}/members`, { params: expect.objectContaining({ cycle_id: 1, page: 1, keyword: '成员104' }) }))
     await flushPromises()
+    expect(table.props('total')).toBe(105)
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(get).toHaveBeenLastCalledWith(`/performance/result-views/${kind}/members`, { params: expect.objectContaining({ page: 1, employee_no: 'E104', keyword: undefined }) })
     expect((await exportRows()).slice(1)).toEqual([['成员104', '研发部']])
     get.mockRejectedValueOnce(new Error('page failed'))
     await expect(exportRows()).rejects.toThrow('page failed')
@@ -2279,7 +2282,7 @@ describe('PerformanceReview', () => {
     const row = { task_id: 51, employee_no: 'E51', display_name: '第二页员工', status: 'pending', due_at: null, completion: '0/0', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue({ items: [row], total: 101, rating_columns: [{ key: 'rating:final', label: '终评' }] } as any)
     const wrapper = entry === 'review'
-      ? mount(ProjectMemberListPanel, { props: { projectId: 1, reviewContext: { nodeId: 'manager', state: 'all', phaseId: 'phase-2' } } })
+      ? mount(ProjectMemberListPanel, { props: { projectId: 1, memberPicker: true, reviewContext: { nodeId: 'manager', state: 'all', phaseId: 'phase-2' } } })
       : mount(PerformanceReview360FeedbackPanel, { props: { projectId: 1, nodeId: 'communication', mode: 'communication' } })
     await flushPromises()
     const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
@@ -2291,10 +2294,15 @@ describe('PerformanceReview', () => {
     expect(performanceWorkbenchApi.taskPeople).toHaveBeenLastCalledWith(1, entry === 'review' ? 'manager' : 'communication', 'all', undefined, entry === 'review' ? 'phase-2' : undefined, 2, 50, undefined, undefined)
     table.vm.$emit('sort-change', { key: 'name', order: 'desc' })
     await flushPromises()
-    await wrapper.get('input').setValue('第二页')
-    await wrapper.get('input').trigger('keyup.enter')
+    const input = wrapper.get('input[role="combobox"][aria-label="搜索成员"]')
+    await input.setValue('第二页')
+    const args = [1, entry === 'review' ? 'manager' : 'communication', 'all', '第二页', entry === 'review' ? 'phase-2' : undefined, 1, 50] as const
+    await vi.waitFor(() => expect(performanceWorkbenchApi.taskPeople).toHaveBeenLastCalledWith(...(entry === 'review' ? [...args, undefined, undefined] : args)))
     await flushPromises()
-    expect(performanceWorkbenchApi.taskPeople).toHaveBeenLastCalledWith(1, entry === 'review' ? 'manager' : 'communication', 'all', '第二页', entry === 'review' ? 'phase-2' : undefined, 1, 50, 'name', 'desc')
+    expect(table.props('total')).toBe(101)
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(performanceWorkbenchApi.taskPeople).toHaveBeenLastCalledWith(1, entry === 'review' ? 'manager' : 'communication', 'all', undefined, entry === 'review' ? 'phase-2' : undefined, 1, 50, 'name', 'desc', undefined, 'E51')
     wrapper.unmount()
   })
 

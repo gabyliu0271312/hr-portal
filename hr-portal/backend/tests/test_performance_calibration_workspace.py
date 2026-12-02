@@ -434,6 +434,15 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
         assert [rating["key"] for rating in value["ratings"]] == ["S", "A", "B"]
         assert value["ratings"][0]["color"] == "#3370ff" and value["completed_rows"][0]["cells"]["S"]["count"] == 0
         assert value["total"] == 2 and value["indicatorKey"] == "rating:grade"
+        exact_params = {**params, "employee_no": "E2", "page_size": 1}
+        exact = await client.get(url + "members", params=exact_params)
+        assert exact.status_code == 200, exact.text
+        assert exact.json()["total"] == 1 and exact.json()["items"][0]["employee_no"] == "E2"
+        later = await client.get(url + "members", params={**exact_params, "page": 2})
+        assert later.json()["total"] == 1 and later.json()["items"] == []
+        narrow = await client.get(url + "members", params={**exact_params, "scope_keys": json.dumps([rows[1]["scope_key"]])})
+        assert narrow.status_code == 200 and narrow.json()["total"] == 0
+        assert (await client.get(url + "matrix", params=exact_params)).json() == value
         person = value["completed_rows"][0]["cells"]["A"]["people"][0]
         assert person["task_id"] == 1 and person["node_id"] == "cal" and person["phase_id"] == "p1" and person["can_view_detail"]
         assert person["status"] == "pending" and "due_at" in person
@@ -455,6 +464,8 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
             assert report["distribution"] == {"S": 0, "A": 2, "B": 0}
             assert report["departments"][0]["children"] and set(report["heatLevels"]) == {"S", "A", "B"}
         filtered = {**params, "filters": json.dumps({"logic": "and", "conditions": [{"key": "name", "op": "in", "values": ["E2"]}]})}
+        mismatched = await client.get(url + "members", params={**filtered, "employee_no": "E1"})
+        assert mismatched.status_code == 200 and mismatched.json()["total"] == 0
         for kind, total_key in (("matrix", "total"), ("statistics", "totalParticipants"), ("members", "total")):
             response = await client.get(url + kind, params=filtered)
             assert response.status_code == 200, response.text
@@ -482,7 +493,7 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
             invalid = await client.get(url + kind, params={**params, **extra})
             assert invalid.status_code == 422, invalid.text
         for raw in ("[]", "{}", "[1]", "not-json", json.dumps([rows[0]["scope_key"], "forged"])):
-            invalid = await client.get(url + "members", params={**params, "scope_keys": raw})
+            invalid = await client.get(url + "members", params={**exact_params, "scope_keys": raw})
             assert invalid.status_code == (404 if "forged" in raw else 422)
 
 

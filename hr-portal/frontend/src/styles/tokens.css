@@ -415,6 +415,7 @@
   --performance-task-status-line-height: 22px;
   --performance-task-status-pending: var(--color-text-warning-strong);
   --performance-task-status-completed: #62d256;
+  --performance-calibration-authorization-status-authorized: #34b658;
   --performance-task-status-overdue: var(--color-text-danger-strong);
   --performance-task-status-rejected: var(--color-text-danger-strong);
   --performance-task-status-rejected-offset: 1px;

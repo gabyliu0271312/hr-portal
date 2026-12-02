@@ -29,6 +29,8 @@ const props = defineProps<{
   columns?: PerformanceTableColumn[]
   groups?: PerformancePeopleGroup[]
   rows: PerformanceFocusGroupChangePerson[]
+  useMemberPicker?: boolean
+  memberSearchKey?: string
   total?: number
   loading: boolean
   error: string
@@ -38,14 +40,26 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const keyword = ref('')
+const employeeNo = ref<string | null>(null)
+const memberPickerEnabled = computed(() => props.useMemberPicker && !props.loadFn)
 const page = ref(1)
 const pageSize = ref(10)
 const grouped = ref(false)
 const collapsed = ref(new Set<string>())
 const filteredRows = computed(() => {
+  if (memberPickerEnabled.value) return employeeNo.value ? props.rows.filter(row => row.employee_no === employeeNo.value) : props.rows
   const query = keyword.value.trim()
   return props.loadFn || !query ? props.rows : props.rows.filter(row => searchableText(row).includes(query))
 })
+function searchMembers(query: string) {
+  const normalized = query.trim().toLowerCase()
+  return props.rows.filter(row => row.display_name.toLowerCase().includes(normalized) || row.employee_no.toLowerCase().includes(normalized))
+}
+function selectMember(value: string | null) {
+  employeeNo.value = value
+  page.value = 1
+  collapsed.value = new Set()
+}
 const groupedRows = computed(() => {
   const people = new Map(filteredRows.value.map(person => [person.employee_no, person]))
   const groups = props.groups || []
@@ -109,12 +123,7 @@ function leafDepartment(row: PerformanceFocusGroupChangePerson): string {
   return parts[parts.length - 1] ?? ''
 }
 
-const resultCount = computed(() => {
-  if (props.loadFn) return props.total ?? 0
-  const query = keyword.value.trim()
-  if (!query) return props.rows.length
-  return props.rows.filter(row => searchableText(row).includes(query)).length
-})
+const resultCount = computed(() => props.loadFn ? props.total ?? 0 : filteredRows.value.length)
 const displayedRows = computed(() => {
   if (grouped.value) return groupedRows.value.map(entry => ({ ...entry.person, __key: entry.key, __group: entry.group, __depth: entry.depth }))
   if (props.loadFn) return props.rows
@@ -153,12 +162,11 @@ function onFilter() {
   onSearch()
 }
 
-watch(() => props.modelValue, open => {
+watch([() => props.modelValue, () => props.memberSearchKey], ([open]) => {
   if (open) {
     keyword.value = ''
-    page.value = 1
+    selectMember(null)
     grouped.value = false
-    collapsed.value = new Set()
   }
 })
 
@@ -174,7 +182,7 @@ function close() {
     <div class="focus-group-people-page">
       <UiSurface class="focus-group-people-surface" radius="all" min-width="0" padding="var(--ui-surface-padding-spacious)">
       <p v-if="props.error" class="focus-group-people-error" role="alert">{{ props.error }}</p>
-      <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :filter-disabled="props.loading" @search="onSearch" @clear="onClear" @filter="onFilter"><template v-if="$slots.actions" #actions><slot name="actions" /></template></PerformanceListToolbar>
+      <PerformanceListToolbar v-model:keyword="keyword" :employee-no="employeeNo" :member-search="memberPickerEnabled ? searchMembers : undefined" :member-search-key="memberSearchKey" :member-search-disabled="loading || Boolean(error)" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :filter-disabled="props.loading" @update:employee-no="selectMember" @search="onSearch" @clear="onClear" @filter="onFilter"><template v-if="$slots.actions" #actions><slot name="actions" /></template></PerformanceListToolbar>
       <div class="focus-group-people-result" aria-live="polite"><span>{{ resultCount }}个结果</span><PerformancePeopleGrouping v-if="props.groups" v-model="grouped" :disabled="props.loading || Boolean(props.error)" /></div>
       <PerformanceManagementTable
         :rows="displayedRows"

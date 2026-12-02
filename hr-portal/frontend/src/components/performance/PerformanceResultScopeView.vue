@@ -6,7 +6,7 @@
       <PerformancePageTitle :title="title" />
       <PerformanceTabbedSurface :model-value="activeTab" :tabs="tabs" @update:model-value="selectTab">
         <CompletionRatePanel v-if="activeTab === 'overview'" :embedded="true" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
-        <ProjectMemberListPanel v-else-if="activeTab === 'members'" v-model:filters="analysisFilters" variant="review" :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
+        <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
         <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="overview.cycle.cycle_name" readonly :provider="matrixProvider" @open-member="openMember" />
         <ProjectStatisticsReportPanel v-else v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="overview.cycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
       </PerformanceTabbedSurface>
@@ -34,7 +34,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type PeoplePageQuery, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
+import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
 import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import PerformanceMemberReminderDialog from './PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
@@ -126,9 +126,11 @@ async function load() {
 }
 const memberProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId
-  return (query: { keyword?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc' }) => analysisFilters.value.conditions.length
-    ? resultViewApi.members(kind, cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, analysisFilters.value)
-    : resultViewApi.members(kind, cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder)
+  return (query: { keyword?: string; employeeNo?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc'; filters?: PerformanceMemberFilters }) => {
+    const args = [kind, cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder] as const
+    if (query.employeeNo) return resultViewApi.members(...args, query.filters, query.employeeNo)
+    return query.filters ? resultViewApi.members(...args, query.filters) : resultViewApi.members(...args)
+  }
 })
 const matrixProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId

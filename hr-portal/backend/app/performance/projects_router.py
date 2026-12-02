@@ -3570,13 +3570,15 @@ async def _member_task_options(
     return options
 
 
-async def _task_authorization_members(project, scope, context, db, keyword, page, page_size, sort_by, sort_order):
+async def _task_authorization_members(project, scope, context, db, keyword, page, page_size, sort_by, sort_order, *, employee_no=None):
     if sort_by not in (None, "name"):
         raise HTTPException(status_code=403, detail="PROJECT_DATA_FORBIDDEN")
     snapshot_id = _latest_member_snapshot_statement(project.id)
     statement = select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == snapshot_id)
     if scope is not None:
         statement = statement.where(PerformanceProjectMember.employee_no.in_(scope))
+    if employee_no is not None:
+        statement = statement.where(PerformanceProjectMember.employee_no == employee_no)
     if isinstance(keyword, str) and keyword.strip():
         pattern = f"%{keyword.strip()}%"
         statement = statement.where(or_(PerformanceProjectMember.display_name.ilike(pattern), PerformanceProjectMember.employee_no.ilike(pattern)))
@@ -3615,6 +3617,7 @@ async def export_project_members(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     _enable_member_read_reuse(db)
     project = await _get_project(db, project_id)
@@ -3627,7 +3630,8 @@ async def export_project_members(
         raise HTTPException(status_code=403, detail="PERFORMANCE_MEMBER_EXPORT_FORBIDDEN") from None
     scope = export_scope if view_scope is None else view_scope if export_scope is None else view_scope & export_scope
     schema = await _management_member_schema(context, db, project=project, scope=scope)
-    items, rating_columns = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db)
+    exact = {"employee_nos": {employee_no}} if employee_no is not None else {}
+    items, rating_columns = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, **exact)
     if filters is not None:
         cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
         items, _ = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle.id, export=True)
@@ -3649,6 +3653,7 @@ async def list_project_members(
     matrix_rating: str | None = None,
     matrix_bu: str | None = None,
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     _enable_member_read_reuse(db)
     project = await _get_project(db, project_id)
@@ -3662,16 +3667,17 @@ async def list_project_members(
         if matrix_level and matrix_rating:
             raise
         scope = await _task_management_scope(context, project, db, TASK_EVALUATION_AUTHORIZATION_KEY)
-        return await _task_authorization_members(project, scope, context, db, keyword, page, page_size, sort_by, sort_order)
+        return await _task_authorization_members(project, scope, context, db, keyword, page, page_size, sort_by, sort_order, **({"employee_no": employee_no} if employee_no is not None else {}))
 
     schema = await _management_member_schema(context, db, project=project, scope=scope)
     if matrix_level and matrix_rating:
         scope = await _matrix_drilldown_scope(project, scope, matrix_level, matrix_rating, db, bu=matrix_bu)
+    exact = {"employee_nos": {employee_no}} if employee_no is not None else {}
     if filters is None and isinstance(page, int) and sort_by in (None, "name") and sort_order != "desc":
-        items, rating_columns, total = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size)
+        items, rating_columns, total = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, **exact)
         await hydrate_project_member_rows(db, items, context=context, verified_view=True)
         return ProjectMemberPage(items=items, total=total, page=page, page_size=page_size, rating_columns=rating_columns, **schema)
-    items, rating_columns = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db)
+    items, rating_columns = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, **exact)
     if filters is not None:
         cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
         items, _ = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle.id)
@@ -3956,7 +3962,7 @@ async def _filter_member_pairs(matches, pairs):
             if project.id in matches and member.employee_no in matches[project.id]]
 
 
-async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None):
+async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None, employee_no=None):
     from app.performance.member_filters_service import parse_member_filters, filter_member_rows
 
     parsed_filters = parse_member_filters(filters)
@@ -3989,17 +3995,18 @@ async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db
     merged_schema = await _management_member_schema(context, db, authorized=authorized)
     if schema_out is not None:
         schema_out.update(merged_schema)
+    exact = {"employee_no": employee_no} if employee_no is not None else {}
     if parsed_filters is not None:
-        items, columns, _total = await _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, export=export)
+        items, columns, _total = await _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, export=export, **exact)
         items, _filter_schema = await _apply_member_filters(items, merged_schema, filters, context, db, cycle_id=cycle_id, export=export)
         total = len(items)
         if page is not None and not export:
             items = items[(page - 1) * page_size:page * page_size]
         return items, columns, total
-    return await _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, export=export, page=page, page_size=page_size)
+    return await _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, export=export, page=page, page_size=page_size, **exact)
 
 
-async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, *, export=False, page=None, page_size=50, readonly=False):
+async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, *, export=False, page=None, page_size=50, readonly=False, employee_no=None):
     _sort_member_rows([], sort_by, sort_order, [], merged_schema)
     columns = {column["key"]: {"key": column["key"], "label": column["label"]}
                for column in merged_schema.get("columns", []) if column["key"].startswith("rating:")}
@@ -4015,6 +4022,8 @@ async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, cont
         ).where(or_(*(and_(latest.c.project_id == project.id,
             PerformanceProjectMember.employee_no.in_(scope)) if scope is not None else latest.c.project_id == project.id
             for project, scope in authorized)))
+        if employee_no is not None:
+            statement = statement.where(PerformanceProjectMember.employee_no == employee_no)
         if isinstance(keyword, str) and keyword.strip():
             pattern = f"%{keyword.strip()}%"
             statement = statement.where(or_(PerformanceProjectMember.display_name.ilike(pattern),
@@ -4038,8 +4047,9 @@ async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, cont
         order = {(member.employee_no, project_id): index for index, (member, project_id) in enumerate(selected)}
         items.sort(key=lambda item: order.get((item.employee_no, item.project_id), len(order)))
     else:
+        exact = {"employee_nos": {employee_no}} if employee_no is not None else {}
         for project, scope in authorized:
-            project_items, project_columns = await _project_member_rows(project, scope, keyword, None, None, context, db, **({"readonly": True} if readonly else {}))
+            project_items, project_columns = await _project_member_rows(project, scope, keyword, None, None, context, db, **({"readonly": True} if readonly else {}), **exact)
             items.extend(project_items)
             for column in project_columns:
                 columns.setdefault(column["key"], column)
@@ -4096,7 +4106,7 @@ async def result_view_overview(
     }
 
 
-async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, schema_out=None, filters=None):
+async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, schema_out=None, filters=None, employee_no=None):
     _enable_member_read_reuse(db)
     scope = await _result_view_scope(kind, cycle_id, context, db)
     authorized = [(project, scope.scopes[project.id]) for project in scope.projects]
@@ -4106,6 +4116,7 @@ async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order,
     items, columns, total = await _authorized_member_rows(
         authorized, keyword, sort_by, sort_order, context, db, schema,
         page=page if filters is None else None, page_size=page_size, readonly=True,
+        **({"employee_no": employee_no} if employee_no is not None else {}),
     )
     if filters is not None:
         async def history_loader(previous_id):
@@ -4130,9 +4141,13 @@ async def result_view_members(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     schema = {}
-    _scope, items, columns, total = await _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema, **({"filters": filters} if filters is not None else {}))
+    options = {"filters": filters} if filters is not None else {}
+    if employee_no is not None:
+        options["employee_no"] = employee_no
+    _scope, items, columns, total = await _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema, **options)
     if filters is None and sort_by not in {None, "name"}:
         items = items[(page - 1) * page_size:page * page_size]
     await hydrate_project_member_rows(db, items, context=context, verified_view=True)
@@ -4338,9 +4353,11 @@ async def cycle_project_members(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     schema = {}
-    items, columns, total = await _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema, filters=filters)
+    exact = {"employee_no": employee_no} if employee_no is not None else {}
+    items, columns, total = await _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema, filters=filters, **exact)
     if filters is None and sort_by not in {None, "name"}:
         items = items[(page - 1) * page_size:page * page_size]
     await hydrate_project_member_rows(db, items, context=context, verified_view=True)
@@ -4711,9 +4728,11 @@ async def export_cycle_project_members(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     schema = {}
-    items, columns, _total = await _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, export=True, schema_out=schema, filters=filters)
+    exact = {"employee_no": employee_no} if employee_no is not None else {}
+    items, columns, _total = await _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, export=True, schema_out=schema, filters=filters, **exact)
     await hydrate_project_member_rows(db, items, context=context, verified_view=True)
     return ProjectMemberPage(items=items, total=len(items), page=1, page_size=len(items), rating_columns=columns, **schema)
 
@@ -6660,7 +6679,7 @@ async def _completion_reconsideration_valid(db, task, *, lock=False):
     return appeal.withdrawn_at is None and appeal.closed_at is None
 
 
-async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None) -> list[dict]:
+async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None, employee_no: str | None = None) -> list[dict]:
     if node_key not in {key for key, _title in _COMPLETION_NODE_DEFINITIONS} or node_key == "view-result":
         raise HTTPException(status_code=422, detail="REMINDER_NODE_NOT_SUPPORTED")
     if permitted_projects is not None:
@@ -6685,6 +6704,8 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
         members = list((await db.execute(select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == snapshot_id))).scalars().all())
         if scope is not None:
             members = [member for member in members if member.employee_no in scope]
+        if employee_no is not None:
+            members = [member for member in members if member.employee_no == employee_no]
         if department_filter is not None:
             members = [member for member in members if department_filter(member)]
         member_by_employee = {member.employee_no: member for member in members}
@@ -7407,8 +7428,9 @@ async def project_management_reminder_people(
     db: AsyncSession = Depends(get_session),
     result_kind: Literal["team"] | None = Query(default=None),
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
-    scope = {}
+    scope = {"employee_no": employee_no} if employee_no is not None else {}
     if filters is not None:
         from app.performance.member_filters_service import invalid_filter, parse_member_filters
         if result_kind == "team":
@@ -9662,9 +9684,9 @@ async def _previous_published_position_levels(db, project, employee_nos):
     return {employee: next(iter(values)) if len(values) == 1 else None for employee, values in levels.items()}
 
 
-async def _communication_final_rating_values(project, rows, db, *, for_filter=False):
+async def _communication_final_rating_values(project, rows, db, *, for_filter=False, include_schema=False):
     communication_rows = [(task, member) for task, node, member in rows if node.node_type == "result_communication"]
-    if project is None or not communication_rows:
+    if project is None or not (communication_rows or include_schema):
         return [], {}
     nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(
         PerformanceProjectNodeSnapshot.project_id == project.id,
@@ -9673,8 +9695,8 @@ async def _communication_final_rating_values(project, rows, db, *, for_filter=Fa
     if final_node is None:
         return [], {}
     metadata = _task_rating_metadata(await _matrix_node_schema(final_node, project, db))
-    if not metadata:
-        return [], {}
+    if not metadata or not communication_rows:
+        return metadata, {}
     employee_nos = {task.target_employee_no for task, _member in communication_rows}
     snapshot_ids = {task.member_snapshot_id for task, _member in communication_rows}
     tasks = list((await db.execute(select(PerformanceNodeTask).where(
@@ -9854,6 +9876,7 @@ async def calibration_analysis(
     page_size: int = Query(default=50, ge=1, le=200),
     sort_by: str | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     from app.performance import calibration_workspace_service as workspace
     from app.performance.member_filters_service import member_filter_options
@@ -9918,6 +9941,8 @@ async def calibration_analysis(
         if x_rating_key not in {rating.key for rating in report.xRatings} or y_rating_key not in {rating.key for rating in report.yRatings}:
             raise HTTPException(422, "INVALID_RATING_KEY")
         employees = {employee for employee in x["values"].keys() & y["values"].keys() if x["values"][employee] == x_rating_key and y["values"][employee] == y_rating_key}
+    if analysis_kind == "members" and employee_no is not None:
+        employees = {employee_no}
     result = (await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)).model_dump()
     for item in result["items"]:
         item.update(task_contexts[(item["project_id"], item["employee_no"])])
@@ -10001,7 +10026,7 @@ async def workbench_task_analysis(
 
 
 @router.get("/workbench/tasks/{node_id}/people")
-async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None):
+async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None):
     paged = isinstance(page, int)
     page_size = page_size if isinstance(page_size, int) else 50
     sort_by = sort_by if isinstance(sort_by, str) else "task_id"
@@ -10052,6 +10077,8 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
     if isinstance(keyword, str) and keyword.strip():
         search = keyword.strip().casefold()
         rows = [row for row in rows if any(search in str(value or "").casefold() for value in (getattr(row[2], "display_name", None), getattr(row[2], "employee_no", None), getattr(row[2], "organization_ref", None), row[0].target_employee_no))]
+    if employee_no is not None:
+        rows = [row for row in rows if row[0].target_employee_no == employee_no]
     aggregate_task_id = rows[0][0].id if rows else None
     total = len(rows)
     sort_by = "display_name" if sort_by == "name" else sort_by
@@ -10075,7 +10102,8 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
     progress = {employee: detail["completion"] for employee, detail in progress_detail.items()}
     supervisor_names = await _snapshot_supervisor_names(db, [member for _task, _node, member in rows if member])
     previous_levels = await _previous_published_position_levels(db, project, communication_people) if project and communication_people else {}
-    communication_metadata, communication_ratings = await _communication_final_rating_values(project, rows, db)
+    communication_schema = {"include_schema": True} if employee_no is not None and any(node.node_type == "result_communication" for _, node, _ in schema_rows) else {}
+    communication_metadata, communication_ratings = await _communication_final_rating_values(project, rows, db, **communication_schema)
     allowed_sort_keys.update(item["key"] for item in communication_metadata)
     if sort_by not in allowed_sort_keys and not sort_by.startswith("stage:"):
         raise HTTPException(422, "INVALID_MEMBER_SORT_KEY")

@@ -352,6 +352,7 @@ export interface PerformanceReminderSelection {
   selected_task_ids: number[]
   deselected_task_ids: number[]
   keyword?: string
+  employee_no?: string
   filters?: string
 }
 
@@ -1544,8 +1545,8 @@ export const resultViewApi = {
     const { data } = await api.get<PerformanceResultViewOverview>(`/performance/result-views/${kind}/overview`, { params: { cycle_id: cycleId, ...memberFilterParams(filters) } })
     return data
   },
-  async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/result-views/${kind}/members`, { params: { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters) } })
+  async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/result-views/${kind}/members`, { params: { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) } })
     return data
   },
   async matrix(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {
@@ -1585,8 +1586,8 @@ export const projectManagementApi = {
     const { data } = await api.get<ProjectManagementDepartmentCompletion>('/performance/project-management/department-completion', { params: { cycle_id: cycleId, ...scope, ...memberFilterParams(filters) } })
     return data
   },
-  async reminderPeople(cycleId: number, nodeKey: string, keyword = '', page = 1, pageSize = 50, department?: string, resultKind?: 'team', filters?: PerformanceMemberFilters, suppressServerErrorToast = false): Promise<ReminderPeoplePage> {
-    const config = { params: { cycle_id: cycleId, node_key: nodeKey, keyword: keyword || undefined, department: department || undefined, result_kind: resultKind, page, page_size: pageSize, ...memberFilterParams(filters) }, suppressServerErrorToast }
+  async reminderPeople(cycleId: number, nodeKey: string, keyword = '', page = 1, pageSize = 50, department?: string, resultKind?: 'team', filters?: PerformanceMemberFilters, suppressServerErrorToast = false, employeeNo?: string): Promise<ReminderPeoplePage> {
+    const config = { params: { cycle_id: cycleId, node_key: nodeKey, keyword: keyword || undefined, ...(employeeNo ? { employee_no: employeeNo } : {}), department: department || undefined, result_kind: resultKind, page, page_size: pageSize, ...memberFilterParams(filters) }, suppressServerErrorToast }
     const { data } = await api.get<ReminderPeoplePage>('/performance/project-management/reminder-people', config)
     return data
   },
@@ -1682,23 +1683,23 @@ export const projectManagementApi = {
   async deleteCycleMemberFilterPreset(cycleId: number, id: number): Promise<void> {
     await api.delete(`/performance/project-management/cycles/${cycleId}/members/filter-presets/${id}`)
   },
-  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...(filters?.conditions.length ? { filters: JSON.stringify(filters) } : {}) } })
+  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) } })
     return data
   },
-  async cycleExportMembers(cycleId: number, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members/export`, { params: { keyword, sort_by: sortBy, sort_order: sortOrder, ...(filters?.conditions.length ? { filters: JSON.stringify(filters) } : {}) } })
+  async cycleExportMembers(cycleId: number, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members/export`, { params: { keyword, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) } })
     return data
   },
-  async members(projectId: number | string, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', matrixLevel?: string, matrixRating?: string, matrixBu?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
+  async members(projectId: number | string, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', matrixLevel?: string, matrixRating?: string, matrixBu?: string | null, filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/projects/${encodeURIComponent(String(projectId))}/members`, {
-      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}), ...(matrixLevel && matrixRating ? { matrix_level: matrixLevel, matrix_rating: matrixRating } : {}), ...(matrixBu != null ? { matrix_bu: matrixBu } : {}), page, page_size: pageSize },
+      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}), ...(matrixLevel && matrixRating ? { matrix_level: matrixLevel, matrix_rating: matrixRating } : {}), ...(matrixBu != null ? { matrix_bu: matrixBu } : {}), page, page_size: pageSize },
     })
     return data
   },
-  async exportMembers(projectId: number | string, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
+  async exportMembers(projectId: number | string, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/export`, {
-      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}) },
+      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}) },
     })
     return data
   },
@@ -2118,9 +2119,9 @@ export const performanceWorkbenchApi = {
     const { data } = await api.get<PerformanceWorkbenchTaskGroup[]>('/performance/workbench/tasks', { params: { project_id: projectId, state } })
     return data
   },
-  async taskPeople<TPage extends number | undefined = undefined>(projectId: number, nodeId: string, state: 'pending' | 'completed' | 'all', keyword?: string, phaseId?: string | null, page?: TPage, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters): Promise<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]> {
+  async taskPeople<TPage extends number | undefined = undefined>(projectId: number, nodeId: string, state: 'pending' | 'completed' | 'all', keyword?: string, phaseId?: string | null, page?: TPage, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]> {
     const path = `/performance/workbench/tasks/${encodeURIComponent(nodeId)}/people`
-    const params = { ...memberFilterParams(filters), project_id: projectId, state, ...(keyword ? { keyword } : {}), ...(phaseId ? { phase_id: phaseId } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) }
+    const params = { ...memberFilterParams(filters), project_id: projectId, state, ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(phaseId ? { phase_id: phaseId } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) }
     return mergeInFlight(requestKey(path, params), async () => {
       const { data } = await api.get<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]>(path, { params })
       return data

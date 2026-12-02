@@ -227,6 +227,54 @@ describe('FocusGroupPeopleDialog', () => {
     wrapper.unmount()
   })
 
+  it('uses exact employee selection for opted-in lists without leaking across scope changes or reopening', async () => {
+    const rows = [person({ display_name: '同名员工', department: '产品中心' }), person({ employee_no: 'E0010', display_name: '同名员工', department: '运营中心' })]
+    const groups = [{ id: 'M1', parent_id: null, label: '直属上级甲', employee_nos: ['E001'] }, { id: 'M2', parent_id: null, label: '直属上级乙', employee_nos: ['E0010'] }]
+    const wrapper = mount(FocusGroupPeopleDialog, {
+      attachTo: document.body,
+      props: { modelValue: true, title: '可校准人员', rows, groups, useMemberPicker: true, memberSearchKey: 'authorized:row-1', loading: false, error: '' },
+      global: { stubs: { teleport: true, ElSelect: { props: ['modelValue'], template: '<select :value="modelValue"><slot /></select>' }, ElOption: { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' } } },
+    })
+    const table = wrapper.getComponent(PerformanceManagementTable)
+    const { default: Grouping } = await import('../PerformancePeopleGrouping.vue')
+    const grouping = wrapper.getComponent(Grouping)
+    const candidates = () => wrapper.findAll('[role="listbox"][aria-label="搜索成员选项"] [role="option"]')
+    const search = () => wrapper.get('input[aria-label="搜索成员"]')
+    table.vm.$emit('page-change', 2)
+    await search().setValue('同名')
+    await vi.waitFor(() => expect(candidates()).toHaveLength(2))
+    expect(table.props('page')).toBe(2)
+    expect(table.props('total')).toBe(2)
+    await candidates().find(item => item.text().includes('产品中心'))!.trigger('click')
+    expect(table.props('page')).toBe(1)
+    expect(table.props('rows')).toEqual([rows[0]])
+    grouping.vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(wrapper.findAll('.people-group-row').map(row => row.text())).toEqual(['直属上级甲'])
+    await wrapper.get('[aria-label="搜索成员清空已选"]').trigger('click')
+    expect(wrapper.text()).toContain('2个结果')
+    expect(wrapper.findAll('.people-group-row').map(row => row.text())).toEqual(['直属上级甲', '直属上级乙'])
+
+    await search().setValue('E0010')
+    await vi.waitFor(() => expect(candidates()).toHaveLength(1))
+    await candidates()[0].trigger('click')
+    expect(wrapper.findAll('.people-group-row').map(row => row.text())).toEqual(['直属上级乙'])
+    await wrapper.setProps({ title: '未授权人员', memberSearchKey: 'unauthorized:row-2', rows: [rows[0]] })
+    await flushPromises()
+    expect(wrapper.getComponent(Grouping).props('modelValue')).toBe(false)
+    expect(wrapper.getComponent(PerformanceManagementTable).props('rows')).toEqual([rows[0]])
+    expect(wrapper.find('[aria-label="搜索成员清空已选"]').exists()).toBe(false)
+    await search().setValue('同名')
+    await vi.waitFor(() => expect(candidates()).toHaveLength(1))
+    expect(candidates()[0].text()).toContain('产品中心')
+    await candidates()[0].trigger('click')
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true, rows })
+    expect(wrapper.getComponent(PerformanceManagementTable).props('rows')).toEqual(rows)
+    expect(wrapper.find('[aria-label="搜索成员清空已选"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('calls loadFn on search and page change when provided', async () => {
     const loadFn = vi.fn().mockResolvedValue({ total: 2, items: [person()] })
     const wrapper = mount(FocusGroupPeopleDialog, {

@@ -301,6 +301,58 @@ async def test_api_export_reuses_filters_and_export_permission(api, monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["projects/1/members", "project-management/cycles/1/members"])
+async def test_exact_employee_query_runs_before_count_page_and_export(scope_db, monkeypatch, path):
+    from app.performance import member_reminders
+
+    db = scope_db
+    db.session.connection().connection.driver_connection.create_collation("C", lambda a, b: (a > b) - (a < b))
+    db.insert(PerformanceProjectMember, id=19, snapshot_id=10, employee_no="VISIBLE10",
+              display_name="A", organization_ref="集团/A", position_level="P6")
+    column_schema_data = schema()
+    monkeypatch.setattr(routes, "_management_member_schema", AsyncMock(return_value=column_schema_data))
+    monkeypatch.setattr(routes, "_project_member_column_schema", AsyncMock(return_value=column_schema_data))
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"hrbp": ["position_level"]}))
+    monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="ADMIN")))
+    monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
+    monkeypatch.setattr(member_reminders, "preload_member_reminders", AsyncMock())
+    monkeypatch.setattr(member_reminders, "can_remind_member", AsyncMock(return_value=False))
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: context()
+    url = f"/api/v1/performance/{path}"
+    params = {"employee_no": "VISIBLE1", "keyword": "VISIBLE1", "page_size": 1}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        fuzzy = await client.get(url, params={"keyword": "VISIBLE1", "page_size": 1})
+        assert fuzzy.status_code == 200 and fuzzy.json()["total"] == 2
+        assert fuzzy.json()["items"][0]["employee_no"] == "VISIBLE10"
+        exact = await client.get(url, params=params)
+        assert exact.status_code == 200, exact.text
+        assert exact.json()["total"] == 1
+        assert [row["employee_no"] for row in exact.json()["items"]] == ["VISIBLE1"]
+        assert exact.json()["columns"] == fuzzy.json()["columns"]
+        page_two = await client.get(url, params={**params, "page": 2})
+        assert page_two.json()["total"] == 1 and page_two.json()["items"] == []
+        for endpoint in (url, url + "/export"):
+            for extra in ({"employee_no": "OUTSIDE1"}, {"employee_no": "visible1"}, {"keyword": "VISIBLE10"},
+                          {"filters": payload(("position_level", "in", ["P6"]))}):
+                empty = await client.get(endpoint, params={**params, **extra})
+                assert empty.status_code == 200, empty.text
+                assert empty.json()["total"] == 0 and empty.json()["items"] == []
+            match = await client.get(endpoint, params={**params, "filters": payload(("position_level", "in", ["P5"]))})
+            assert match.status_code == 200, match.text
+            assert [row["employee_no"] for row in match.json()["items"]] == ["VISIBLE1"]
+        for invalid in ("", "x" * 129):
+            assert (await client.get(url, params={"employee_no": invalid})).status_code == 422
+        role = db.session.get(routes.PerformanceRole, 1)
+        role.function_permission_keys = ["performance.frontend.data-view"]
+        db.session.flush()
+        denied = await client.get(url + "/export", params=params)
+        assert denied.status_code == 403 and denied.json()["detail"] == "PERFORMANCE_MEMBER_EXPORT_FORBIDDEN"
+
+
+@pytest.mark.asyncio
 async def test_api_options_use_full_authorized_cycle_and_reject_invalid_filters(api):
     url = "/api/v1/performance/project-management/cycles/1/members"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:

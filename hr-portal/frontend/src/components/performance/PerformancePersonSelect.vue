@@ -14,6 +14,7 @@
     :option-style="optionStyle"
     :tag-shape="tagShape"
     @open="$emit('open')"
+    @close="$emit('close')"
     @search="$emit('search', $event)"
     @update:model-value="$emit('update:modelValue', $event)"
   />
@@ -62,5 +63,5 @@ watch([normalizedOptions, selectedValues], () => {
   selectedPeople.value = selectedValues.value.map(value => normalizedOptions.value.find(person => person.value === value) || selectedPeople.value.find(person => person.value === value) || { value, label: '人员信息不可用', searchText: value })
 }, { immediate: true })
 const personOptions = computed(() => [...normalizedOptions.value, ...selectedPeople.value.filter(person => !normalizedOptions.value.some(option => option.value === person.value))])
-defineEmits<{ 'update:modelValue': [value: string | string[] | null]; open: []; search: [value: string] }>()
+defineEmits<{ 'update:modelValue': [value: string | string[] | null]; open: []; close: []; search: [value: string] }>()
 </script>

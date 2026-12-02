@@ -47,6 +47,28 @@ describe('all authorized calibration people', () => {
     wrapper.unmount()
   })
 
+  it('searches across only the active calibration scopes and applies the exact employee on selection', async () => {
+    const tasks = [scope('a'), scope('b', 2)]
+    const target = { ...member(2, 'b'), employee_no: 'E10' }
+    const load = vi.spyOn(performanceCalibrationApi, 'scopeMembers').mockImplementation(async (_scopes, _cycleId, query) =>
+      query.employeeNo ? page([target]) : query.keyword ? page([target]) : page([member(1, 'a'), target]))
+    const cyclePeople = vi.spyOn(projectManagementApi, 'searchCyclePeople')
+    const wrapper = mount(CalibrationAllPeople, { props: { tasks, cycleId: 1 } })
+    await flushPromises()
+    const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
+    const input = wrapper.get('input[role="combobox"][aria-label="搜索成员"]')
+    await input.setValue('E10')
+    await vi.waitFor(() => expect(load).toHaveBeenLastCalledWith(tasks, 1, { keyword: 'E10', page: 1, pageSize: 50 }))
+    await flushPromises()
+    expect(table.props('total')).toBe(2)
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(load).toHaveBeenLastCalledWith(tasks, 1, expect.objectContaining({ employeeNo: 'E10', keyword: undefined, page: 1 }))
+    expect(table.props('rows')).toEqual([target])
+    expect(cyclePeople).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('does not open rows denied by the server or fall back to management after a scope error', async () => {
     const load = vi.spyOn(performanceCalibrationApi, 'scopeMembers').mockResolvedValue(page([{ ...member(1, 'a'), can_view_detail: false }]))
     vi.spyOn(performanceCalibrationApi, 'scopeFilterOptions').mockResolvedValue({ fields: [] })

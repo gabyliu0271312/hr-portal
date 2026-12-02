@@ -341,6 +341,37 @@ async def test_cycle_member_sql_pagination_filters_before_count_and_skips_empty_
     assert filtered.total == 1 and filtered.items[0].employee_no == "VISIBLE2"
 
 
+@pytest.mark.asyncio
+async def test_task_authorization_member_fallback_applies_exact_employee_before_paging(scope_db, monkeypatch):
+    db = scope_db
+    role = db.session.get(PerformanceRole, 1)
+    role.function_permission_keys = [router.TASK_EVALUATION_AUTHORIZATION_KEY]
+    db.insert(PerformanceProjectMember, id=19, snapshot_id=10, employee_no="VISIBLE10",
+              display_name="A", organization_ref="集团/A")
+    monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="ADMIN")))
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_project_member_avatars", AsyncMock())
+
+    async def members(employee_no=None, *, keyword="VISIBLE1", page=1):
+        return await router.list_project_members(1, keyword, page, 1, None, None, context(), db, employee_no=employee_no)
+
+    fuzzy = await members()
+    assert fuzzy.total == 2 and fuzzy.items[0].employee_no == "VISIBLE10"
+    exact = await members("VISIBLE1")
+    assert exact.total == 1 and exact.items[0].employee_no == "VISIBLE1"
+    assert exact.columns == fuzzy.columns and not exact.items[0].can_view_detail
+    page_two = await members("VISIBLE1", page=2)
+    assert page_two.total == 1 and page_two.items == []
+    for requested, keyword in (("VISIBLE1", "VISIBLE10"), ("OUTSIDE1", "OUTSIDE"), ("OLD", None)):
+        empty = await members(requested, keyword=keyword)
+        assert empty.total == 0 and empty.items == []
+    role.function_permission_keys = []
+    db.session.flush()
+    with pytest.raises(HTTPException) as denied:
+        await members("VISIBLE1")
+    assert denied.value.status_code == 403
+
+
 def seed_review_analysis(db, monkeypatch):
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="ADMIN")))
     for node_id, project_id, kind in ((11, 1, "evaluation"), (12, 1, "work_summary"), (21, 2, "evaluation")):
@@ -359,6 +390,41 @@ def seed_review_analysis(db, monkeypatch):
                   node_snapshot_id=node, member_snapshot_id=snapshot, target_employee_no=employee,
                   handler_ref=handler, phase_id=phase, revoked_at=revoked, status="completed" if task_id == 1 else "pending")
     db.session.commit()
+
+
+@pytest.mark.asyncio
+async def test_workbench_exact_employee_intersects_handler_phase_state_and_keyword(scope_db, monkeypatch):
+    from app.performance import member_reminders
+
+    db = scope_db
+    seed_review_analysis(db, monkeypatch)
+    db.insert(PerformanceProjectMember, id=19, snapshot_id=10, employee_no="VISIBLE10", display_name="A")
+    db.insert(PerformanceNodeTask, id=8, project_id=1, cycle_ref="C1", node_snapshot_id=11,
+              member_snapshot_id=10, target_employee_no="VISIBLE10", handler_ref="ADMIN", phase_id="P1", status="completed")
+    monkeypatch.setattr(router, "load_subject_visibility_rules", AsyncMock(return_value={"leader": []}))
+    monkeypatch.setattr(router, "resolve_subject_visibility_role", AsyncMock(return_value="leader"))
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_avatar_bindings", AsyncMock())
+    monkeypatch.setattr(member_reminders, "preload_member_reminders", AsyncMock())
+    monkeypatch.setattr(member_reminders, "can_remind_member", AsyncMock(return_value=False))
+
+    async def people(employee_no=None, *, state="completed", keyword=None, page=1, sort_by="name"):
+        return await router.workbench_task_people("N11", 1, state, context(None), db, keyword=keyword,
+            phase_id="P1", page=page, page_size=1, sort_by=sort_by, employee_no=employee_no)
+
+    fuzzy = await people(keyword="VISIBLE1")
+    assert fuzzy["total"] == 2 and fuzzy["items"][0]["employee_no"] == "VISIBLE10"
+    for sort_by in ("name", "status"):
+        exact = await people("VISIBLE1", keyword="VISIBLE1", sort_by=sort_by)
+        assert exact["total"] == 1 and exact["items"][0]["task_id"] == 1
+        assert exact["columns"] == fuzzy["columns"]
+        later = await people("VISIBLE1", sort_by=sort_by, page=2)
+        assert later["total"] == 1 and later["items"] == []
+    for employee in ("OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN"):
+        empty = await people(employee, state="all")
+        assert empty["total"] == 0 and empty["items"] == []
+    assert (await people("VISIBLE1", keyword="VISIBLE10"))["total"] == 0
+    assert (await people("VISIBLE1", state="pending"))["total"] == 0
 
 
 @pytest.mark.asyncio

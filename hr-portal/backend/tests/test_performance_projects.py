@@ -4867,7 +4867,7 @@ async def test_result_communication_people_use_submitted_final_result_rating_wit
         "include_final_result": True, "content": [{"content_id": "assessment", "type": "rating",
         "items": [{"id": "grade", "kind": "rating", "options": schema[0]["fields"][0]["options"]}]}],
     }})
-    communication_node = SimpleNamespace(id=20, node_type="result_communication", node_order=2, config={})
+    communication_node = SimpleNamespace(id=20, node_type="result_communication", node_order=2, config={"template": {}})
     communication_task = SimpleNamespace(member_snapshot_id=7, target_employee_no="E1")
     final_task = SimpleNamespace(id=11, project_id=1, cycle_ref="cycle:1", node_snapshot_id=10,
         task_kind="evaluation", status="completed", member_snapshot_id=7, target_employee_no="E1",
@@ -4891,6 +4891,23 @@ async def test_result_communication_people_use_submitted_final_result_rating_wit
     _, filter_values = await routes._communication_final_rating_values(
         project, [(communication_task, communication_node, SimpleNamespace())], Db(), for_filter=True)
     assert filter_values[(7, "E1")]["rating:grade"] == "good"
+
+    async def available_rows(*args):
+        return [(communication_task, communication_node, None)]
+
+    class ListingDb(Db):
+        async def get(self, model, key): return project
+
+    monkeypatch.setattr(routes, "_workbench_task_member_rows", available_rows)
+    monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="M1")))
+    monkeypatch.setattr(routes, "resolve_subject_visibility_role", AsyncMock(return_value="leader"))
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"leader": []}))
+    queries.clear()
+    outside = await routes.workbench_task_people("communicate", 1, "all", context(), ListingDb(),
+        page=1, sort_by="rating:grade", employee_no="OUTSIDE")
+    assert outside["total"] == 0 and outside["items"] == []
+    assert outside["rating_columns"] == [{"key": "rating:grade", "label": "绩效评级"}]
+    assert len(queries) == 1 and queries[0].column_descriptions[0]["entity"] is PerformanceProjectNodeSnapshot
 
 
 @pytest.mark.asyncio
@@ -7263,6 +7280,7 @@ async def test_result_member_schema_and_rows_use_leader_permissions_and_isolated
 @pytest.mark.parametrize("kind", ["team", "focus"])
 @pytest.mark.parametrize("sort_by,sort_order,page", [(None, None, 1), ("name", "asc", 2), ("name", "desc", 1), ("name", "desc", 9), ("completion", "desc", 1), ("rating:p1", "asc", 1)])
 async def test_result_member_paging_filters_latest_snapshot_before_enrichment(cycle_adjustment_sqlite, monkeypatch, kind, sort_by, sort_order, page):
+    from fastapi import HTTPException
     from unittest.mock import AsyncMock
     from app.performance import projects_router as routes, result_view_scope
     from app.performance.member_columns_service import column_schema
@@ -7272,9 +7290,9 @@ async def test_result_member_paging_filters_latest_snapshot_before_enrichment(cy
     session.connection().connection.driver_connection.create_collation("C", lambda left, right: (left > right) - (left < right))
     session.add(pm.PerformanceProjectMemberSnapshot(id=10, project_id=1, cycle_ref=data.cycle.cycle_ref, snapshot_version=2, source_snapshot_id=100))
     session.add_all([pm.PerformanceProjectMember(id=100 + index, snapshot_id=10 if index < 2 else 2,
-        employee_no=no, display_name=name) for index, (no, name) in enumerate([("A", "Zulu"), ("DIRECT", "Beta"), ("INDIRECT", "Alpha")])])
+        employee_no=no, display_name=name) for index, (no, name) in enumerate([("DIRECT10", "Zulu"), ("DIRECT", "Beta"), ("INDIRECT", "Alpha")])])
     session.flush()
-    scope = result_view_scope.ResultViewScope(cycle=SimpleNamespace(id=1), actor_ref="M1", projects=data.projects, scopes={1: {"A", "DIRECT"}, 2: {"INDIRECT"}})
+    scope = result_view_scope.ResultViewScope(cycle=SimpleNamespace(id=1), actor_ref="M1", projects=data.projects, scopes={1: {"DIRECT10", "DIRECT"}, 2: {"INDIRECT"}})
     monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", AsyncMock(return_value=scope))
     async def schema(project, *_args, **kwargs):
         assert kwargs["readonly"] is True
@@ -7290,18 +7308,29 @@ async def test_result_member_paging_filters_latest_snapshot_before_enrichment(cy
             and (employee_nos is None or member.employee_no in employee_nos) and (not keyword or keyword in member.display_name)]
         enriched.extend(member.employee_no for member in selected)
         return [routes.ProjectMemberResponse(id=member.id, root_review_id=member.id, project_id=project.id, employee_no=member.employee_no,
-            display_name=member.display_name, column_values={"completion": "1/1" if member.employee_no == "A" else "0/1",
+            display_name=member.display_name, column_values={"completion": "1/1" if member.employee_no == "DIRECT10" else "0/1",
                 "rating:p1": {"label": member.display_name}}) for member in selected], []
     monkeypatch.setattr(routes, "_project_member_rows", rows)
     result = await routes.result_view_members(kind, 1, None, page, 1, sort_by, sort_order, context(), data.db)
-    expected = [] if page == 9 else ["A"] if sort_order == "desc" else ["DIRECT"] if page == 2 else ["INDIRECT"]
+    expected = [] if page == 9 else ["DIRECT10"] if sort_order == "desc" else ["DIRECT"] if page == 2 else ["INDIRECT"]
     assert result.total == 3 and [item.employee_no for item in result.items] == expected
     assert {column.key for column in result.rating_columns} == {"rating:p1", "rating:p2"}
     assert result.columns and result.locked_column_keys == ["name"]
-    assert set(enriched) == (set(expected) if sort_by in {None, "name"} else {"A", "DIRECT", "INDIRECT"})
+    assert set(enriched) == (set(expected) if sort_by in {None, "name"} else {"DIRECT10", "DIRECT", "INDIRECT"})
     searched = await routes.result_view_members(kind, 1, "Beta", 1, 1, "name", "asc", context(), data.db)
     assert searched.total == 1 and [item.employee_no for item in searched.items] == ["DIRECT"]
     assert searched.allowed_column_keys == result.allowed_column_keys
+
+    exact = await routes.result_view_members(kind, 1, None, page, 1, sort_by, sort_order, context(), data.db, employee_no="DIRECT")
+    assert exact.total == 1 and [item.employee_no for item in exact.items] == (["DIRECT"] if page == 1 else [])
+    assert exact.columns == result.columns
+    for employee, keyword in (("DIRECT", "Zulu"), ("KEEP1", None)):
+        empty = await routes.result_view_members(kind, 1, keyword, 1, 1, sort_by, sort_order, context(), data.db, employee_no=employee)
+        assert empty.total == 0 and empty.items == []
+    scope.scopes.clear()
+    with pytest.raises(HTTPException) as denied:
+        await routes.result_view_members(kind, 1, None, 1, 1, sort_by, sort_order, context(), data.db, employee_no="DIRECT")
+    assert denied.value.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -12320,8 +12349,9 @@ async def test_cycle_reminder_department_filter_matches_path_prefix_and_unassign
         PerformanceProjectMember(snapshot_id=10, employee_no="E1", display_name="甲", company_org="集团", department="研发部", direct_supervisor_employee_no="M1", job_family="产品", job_category="技术", position_level="P6", hrbp_employee_no="H1"),
         PerformanceProjectMember(snapshot_id=10, employee_no="E2", display_name="乙", company_org="集团", department="销售部", direct_supervisor_employee_no="M1", job_family="产品", job_category="技术", position_level="P6", hrbp_employee_no="H1"),
         PerformanceProjectMember(snapshot_id=10, employee_no="E3", display_name="丙", direct_supervisor_employee_no="M1", job_family="产品", job_category="技术", position_level="P6", hrbp_employee_no="H1"),
+        PerformanceProjectMember(snapshot_id=10, employee_no="E10", display_name="丁", company_org="集团", department="销售部"),
     ]
-    tasks = [SimpleNamespace(id=i, project_id=3, cycle_ref="cycle:1", member_snapshot_id=10, node_snapshot_id=5, target_employee_no=employee, handler_ref="M1", status="pending", submitted_at=None, available_at=None, due_at=None) for i, employee in [(1, "E1"), (2, "E2"), (3, "E3")]]
+    tasks = [SimpleNamespace(id=i, project_id=3, cycle_ref="cycle:1", member_snapshot_id=10, node_snapshot_id=5, target_employee_no=employee, handler_ref="M1", status="pending", submitted_at=None, available_at=None, due_at=None) for i, employee in [(1, "E1"), (2, "E2"), (3, "E3"), (4, "E10")]]
     async def managed(*args): return [(project, None)]
     async def actor(*args): return SimpleNamespace(actor_ref="ADMIN")
     async def rules(*args): return {"activity_manager": ["department"]}
@@ -12345,13 +12375,22 @@ async def test_cycle_reminder_department_filter_matches_path_prefix_and_unassign
         async def execute(self, query):
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: values[query.column_descriptions[0]["entity"]]))
     rows = await router._completion_reminder_rows(1, "work-summary", context(), Db())
-    assert {row["employee_no"] for row in rows} == {"E1", "E2", "E3"}
+    assert {row["employee_no"] for row in rows} == {"E1", "E2", "E3", "E10"}
     scoped = await router._completion_reminder_rows(1, "work-summary", context(), Db(), department="集团/研发部")
     assert [row["employee_no"] for row in scoped] == ["E1"]
     assert scoped[0]["department_path"] == "集团/研发部"
     unassigned = await router._completion_reminder_rows(1, "work-summary", context(), Db(), department="未分配部门")
     assert [row["employee_no"] for row in unassigned] == ["E3"]
     assert unassigned[0]["department_path"] == ""
+
+    async def exact(**options):
+        return await router._completion_reminder_rows(1, "work-summary", context(), Db(),
+            display_task_ids=set(), employee_no="E1", **options)
+    assert [row["task_id"] for row in await exact(keyword="E1")] == [1]
+    assert await exact(keyword="E10") == []
+    assert await exact(department="集团/销售部") == []
+    assert await exact(permitted_projects=[(project, {"E10"})]) == []
+    assert await exact(expected_snapshot_ids={project.id: 9}) == []
 
 
 @pytest.mark.asyncio

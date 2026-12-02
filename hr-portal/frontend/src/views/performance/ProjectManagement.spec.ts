@@ -673,13 +673,13 @@ describe('ProjectManagement', () => {
       const input = panel.get('input[role="combobox"][aria-label="搜索成员"]')
       expect(input.attributes('aria-expanded')).toBe('false')
       await input.setValue('E001')
+      await vi.waitFor(() => expect(people).toHaveBeenCalledWith(1, 'E001'))
       await flushPromises()
-      expect(people).toHaveBeenCalledWith(1, 'E001')
       const option = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="搜索成员选项"] [role="option"]')!
       expect(option.textContent).toContain('测试成员')
       option.click()
       await flushPromises()
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, 'E001', 1, 50, undefined, undefined)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, undefined, 'E001')
 
       await panel.get('.filter-button').trigger('click')
       await flushPromises()
@@ -688,7 +688,8 @@ describe('ProjectManagement', () => {
       expect(filterOptions).toHaveBeenCalled()
       filter.vm.$emit('apply', filters)
       await flushPromises()
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, 'E001', 1, 50, undefined, undefined, filters)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, filters, 'E001')
+      expect(panel.get('.search-input--fill').text()).toContain('测试成员')
 
       await panel.get('button[aria-label="搜索成员清空已选"]').trigger('click')
       await flushPromises()
@@ -709,8 +710,10 @@ describe('ProjectManagement', () => {
     // cycleId 仍传递以承载项目内筛选候选与已存条件；成员数据走项目接口。
     const panel = wrapper.getComponent(ProjectMemberListPanel)
     expect(panel.props()).toMatchObject({ projectId: 4, cycleId: 1 })
-    expect(panel.find('input[aria-label="搜索成员"]').attributes('role')).not.toBe('combobox')
+    const input = panel.get('input[role="combobox"][aria-label="搜索成员"]')
     expect(mockedApi.members).toHaveBeenCalled()
+    await input.setValue('E002')
+    await vi.waitFor(() => expect(mockedApi.members).toHaveBeenLastCalledWith(4, 'E002', 1, 50, undefined, undefined, undefined, undefined, undefined, undefined))
     expect(mockedApi.cycleMembers).not.toHaveBeenCalled()
     expect(mockedApi.overview).toHaveBeenCalledWith(1, { management_role: 'hrbp', project_id: 4 }, false)
     await wrapper.findAll('.line-tab')[0].trigger('click')

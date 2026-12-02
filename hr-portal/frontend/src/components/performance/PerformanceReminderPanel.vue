@@ -9,12 +9,17 @@
       <div class="performance-reminder-card__toolbar">
         <PerformanceListToolbar
           v-model:keyword="keyword"
+          :employee-no="employeeNo"
+          :member-search="memberPickerEnabled ? searchMembers : undefined"
+          :member-search-key="memberSearchKey"
+          :member-search-disabled="actionLoading || remindConfirmOpen || delegationOpen"
           search-placeholder="搜索成员"
           search-aria-label="搜索成员"
           :filter-disabled="!filterOptionsProvider || actionLoading || remindConfirmOpen"
           :filter-active="Boolean(filters?.conditions.length)"
           :filter-count="filters?.conditions.length"
           :search-fill="mode !== 'preview'"
+          @update:employee-no="selectMember"
           @search="reload"
           @clear="reload"
           @filter="handleFilter"
@@ -145,7 +150,7 @@ import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTab
 import { createReminderRequestId, defaultReminderColumns, reminderCellValue as defaultReminderCellValue, reminderColumnsForVisibility, reminderPeople, type ReminderCapabilities, type ReminderColumn, type ReminderContext, type ReminderListResult, type ReminderProvider } from './performanceReminder'
 import { REMINDER_DELEGATION_HIDDEN_NODE_KEYS } from './performanceReminderDelegation'
 
-const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
+const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; useMemberPicker?: boolean }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
 const emit = defineEmits<{ filter: []; loaded: [total: number]; action: [action: 'authorize' | 'transfer'] }>()
 const emptyFilters: PerformanceMemberFilters = { logic: 'and', conditions: [] }
 const filters = ref<PerformanceMemberFilters>()
@@ -154,6 +159,9 @@ const filterVisible = ref(false)
 const keyword = ref('')
 const searchKeyword = ref('')
 const loadedKeyword = ref('')
+const employeeNo = ref<string | null>(null)
+const loadedEmployeeNo = ref<string | null>(null)
+const memberPickerEnabled = computed(() => props.mode === 'cycle-remind' && props.useMemberPicker)
 const columnsInitialized = ref(false)
 const rows = ref<ReminderListResult['items']>([])
 const columns = ref<ReminderColumn[]>(defaultReminderColumns)
@@ -237,6 +245,17 @@ const sortedRows = computed(() => sortPerformanceRows(rows.value, sortKey.value,
 const hiddenColumnCount = computed(() => Math.max(0, columns.value.length - selectedColumnKeys.value.length))
 const selectAllEligible = computed(() => props.selectAllAvailable ?? (props.mode === 'cycle-remind' || props.mode === 'open-result'))
 const preservePageSelection = computed(() => props.mode === 'open-result' || selectAllEligible.value)
+const reminderScopeKey = computed(() => {
+  const { projectId, cycleId, nodeId, reviewType, employeeNo, sourceTaskId, targetTaskId, departmentPath, resultKind } = props.context
+  return JSON.stringify([projectId, cycleId, nodeId, reviewType, employeeNo, sourceTaskId, targetTaskId, departmentPath, resultKind, props.mode, memberPickerEnabled.value])
+})
+const memberSearchKey = computed(() => JSON.stringify([reminderScopeKey.value, filters.value]))
+
+async function searchMembers(keyword: string) {
+  const query = { context: props.context, keyword, page: 1, pageSize: 50, ...queryFilters() }
+  const result = await (props.provider ? props.provider(query) : defaultProvider(query, true))
+  return result.items
+}
 
 function cacheOpeningPeople(items: ReminderListResult['items']) {
   if (props.mode !== 'open-result') return items
@@ -275,11 +294,13 @@ function openingColumns(items: ReminderListResult['items'], ratingColumns: Array
 async function defaultProvider(query: Parameters<ReminderProvider>[0], silent = false): Promise<ReminderListResult> {
   if (props.mode === 'cycle-remind') {
     const args = [query.context.cycleId, query.context.nodeId, query.keyword, query.page, query.pageSize, query.context.departmentPath] as const
-    const result = silent
-      ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters, true)
-      : query.filters
-        ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters)
-        : query.context.resultKind ? await projectManagementApi.reminderPeople(...args, query.context.resultKind) : await projectManagementApi.reminderPeople(...args)
+    const result = query.employeeNo
+      ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters, silent, query.employeeNo)
+      : silent
+        ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters, true)
+        : query.filters
+          ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters)
+          : query.context.resultKind ? await projectManagementApi.reminderPeople(...args, query.context.resultKind) : await projectManagementApi.reminderPeople(...args)
     return {
       items: result.items,
       total: result.total,
@@ -321,12 +342,13 @@ async function load({ silent = false } = {}) {
     error.value = ''
     openingForbidden.value = false
   }
-  const requestedKeyword = searchKeyword.value
-  const query = { context: props.context, keyword: requestedKeyword, page: page.value, pageSize: pageSize.value, ...queryFilters() }
+  const requestedEmployeeNo = employeeNo.value
+  const query = { context: props.context, keyword: searchKeyword.value, page: page.value, pageSize: pageSize.value, ...queryFilters(requestedEmployeeNo) }
   try {
     const result = await (props.provider ? props.provider(query) : defaultProvider(query, silent))
     if (sequence !== requestSequence) return
-    loadedKeyword.value = requestedKeyword
+    loadedKeyword.value = query.keyword
+    loadedEmployeeNo.value = requestedEmployeeNo
     rows.value = cacheOpeningPeople(result.items)
     for (const row of result.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, avatar_url: row.avatar_url, avatar_fallback_text: row.avatar_fallback_text, task_map: row.task_map || [], can_authorize: row.can_authorize })
     total.value = result.total
@@ -360,7 +382,8 @@ async function initialize() {
   clearSelection()
   taskMap.value = new Map()
   openingPeopleMap.value = new Map()
-  const query = { context: { ...props.context }, keyword: searchKeyword.value, page: page.value, pageSize: pageSize.value, ...queryFilters() }
+  const requestedEmployeeNo = employeeNo.value
+  const query = { context: { ...props.context }, keyword: searchKeyword.value, page: page.value, pageSize: pageSize.value, ...queryFilters(requestedEmployeeNo) }
   try {
     const provider = props.provider || defaultProvider
     const result = await provider(query)
@@ -403,6 +426,7 @@ async function initialize() {
       selectedKeys.value = [...new Set(selection)]
     }
     loadedKeyword.value = query.keyword
+    loadedEmployeeNo.value = requestedEmployeeNo
   } catch (cause) {
     if (sequence === requestSequence) { selectedKeys.value = []; setLoadError(cause, '人员加载失败，请重新加载'); rows.value = [] }
   } finally {
@@ -410,20 +434,29 @@ async function initialize() {
   }
 }
 
+function selectMember(value: string | null) {
+  if (!memberPickerEnabled.value || value === employeeNo.value || actionLoading.value || remindConfirmOpen.value || delegationOpen.value) return
+  employeeNo.value = value
+  searchKeyword.value = ''
+  page.value = 1
+  void initialize()
+}
+
 function reload() {
+  if (memberPickerEnabled.value) return
   searchKeyword.value = keyword.value.trim()
   page.value = 1
   void initialize()
 }
 
 function changePage(nextPage: number) {
-  if (actionLoading.value) return
+  if (actionLoading.value || (memberPickerEnabled.value && loading.value)) return
   page.value = nextPage
   if (!preservePageSelection.value) selectedKeys.value = []
   void load()
 }
 
-function changePageSize(size: number) { if (actionLoading.value) return; pageSize.value = size; page.value = 1; void load() }
+function changePageSize(size: number) { if (actionLoading.value || (memberPickerEnabled.value && loading.value)) return; pageSize.value = size; page.value = 1; void load() }
 function changeSort(value: { key: string; order: PerformanceSortOrder }) { sortKey.value = value.key; sortOrder.value = value.order }
 
 function applyColumns(keys: string[]) {
@@ -445,13 +478,13 @@ function applyFilters(value: PerformanceMemberFilters) {
   void initialize()
 }
 
-function queryFilters() {
-  return filters.value ? { filters: filters.value } : {}
+function queryFilters(employeeNo?: string | null) {
+  return { ...(filters.value ? { filters: filters.value } : {}), ...(employeeNo ? { employeeNo } : {}) }
 }
 
 async function exportPreviewRows() {
   const provider = props.provider || defaultProvider
-  const query = { context: { ...props.context }, keyword: loadedKeyword.value, page: 1, pageSize: 100, ...queryFilters() }
+  const query = { context: { ...props.context }, keyword: loadedKeyword.value, page: 1, pageSize: 100, ...queryFilters(loadedEmployeeNo.value) }
   const exportColumns = [...visibleColumns.value]
   const exported = [exportColumns.map(column => column.label)]
   let count = 0
@@ -479,8 +512,9 @@ async function handleAction(action: 'remind' | 'authorize' | 'transfer' | 'open-
       try {
         const keys: string[] = []
         const provider = props.provider || defaultProvider
+        const query = { context: props.context, keyword: loadedKeyword.value, pageSize: 100, ...queryFilters(loadedEmployeeNo.value) }
         for (let nextPage = 1; (nextPage - 1) * 100 < total.value; nextPage++) {
-          const result = await provider({ context: props.context, keyword: loadedKeyword.value, page: nextPage, pageSize: 100, ...queryFilters() })
+          const result = await provider({ ...query, page: nextPage })
           if (disposed) return
           if (!result.items.length) throw new Error('名单已变化')
           for (const row of result.items) {
@@ -511,7 +545,7 @@ async function confirmRemind() {
   try {
     if (props.mode === 'cycle-remind') {
       const serializedFilters = filters.value && JSON.stringify(filters.value)
-      const requestKey = JSON.stringify([props.context, allMatching.value, submittedKeys, excludedKeys.value, loadedKeyword.value, skipRecentlyReminded.value, serializedFilters])
+      const requestKey = JSON.stringify([reminderScopeKey.value, allMatching.value, submittedKeys, excludedKeys.value, loadedKeyword.value, loadedEmployeeNo.value, skipRecentlyReminded.value, serializedFilters])
       if (requestKey !== reminderRequestKey) { reminderRequestId = ''; reminderRequestKey = requestKey }
       reminderRequestId ||= createReminderRequestId()
       await projectManagementApi.submitCycleReminder(props.context.cycleId, props.context.nodeId, {
@@ -519,6 +553,7 @@ async function confirmRemind() {
         selected_task_ids: allMatching.value ? [] : submittedKeys.map(Number),
         deselected_task_ids: allMatching.value ? excludedKeys.value.map(Number) : [],
         keyword: loadedKeyword.value || undefined,
+        ...(loadedEmployeeNo.value ? { employee_no: loadedEmployeeNo.value } : {}),
         ...(serializedFilters ? { filters: serializedFilters } : {}),
       }, props.context.departmentPath, skipRecentlyReminded.value, props.context.resultKind, reminderRequestId)
     } else {
@@ -571,7 +606,13 @@ async function confirmResults() {
   }
 }
 
-watch(() => [props.context.projectId, props.context.cycleId, props.context.nodeId, props.context.reviewType, props.context.employeeNo, props.context.sourceTaskId, props.context.targetTaskId, props.mode], () => {
+watch(reminderScopeKey, () => {
+  if (memberPickerEnabled.value || employeeNo.value) {
+    employeeNo.value = null
+    loadedEmployeeNo.value = null
+    searchKeyword.value = ''
+    keyword.value = ''
+  }
   columnsInitialized.value = false
   openedEmployeeNos.value = new Set()
   page.value = 1

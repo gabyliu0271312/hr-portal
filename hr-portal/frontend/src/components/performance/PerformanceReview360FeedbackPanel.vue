@@ -32,6 +32,7 @@ import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTab
 import { communicationColumns, reviewer360ConfirmColumns } from './performanceReviewDisplay'
 import { formatDisplayDateTime } from '@/utils/datetime'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 
 const props = withDefaults(defineProps<{
   projectId: number | string
@@ -54,6 +55,7 @@ const loading = ref(false)
 const error = ref('')
 const invitationTips = ref<string[]>([])
 const keyword = ref('')
+const employeeNo = ref<string | null>(null)
 type FeedbackRow = Omit<PerformanceReview360FeedbackItem, 'status'> & Partial<Omit<PerformanceWorkbenchTaskPerson, 'employee_no' | 'task_id'>> & { status: string; project_id?: number; node_id?: string }
 const items = ref<FeedbackRow[]>([])
 const total = ref(0)
@@ -64,6 +66,8 @@ const taskPeopleMode = computed(() => props.mode !== 'feedback')
 const communicationMode = computed(() => props.mode === 'communication')
 const filterCycleId = computed(() => props.cycleId || projectContext.activeCycleId || undefined)
 const filterContextKey = computed(() => JSON.stringify(['communication', props.projectId, props.nodeId]))
+const taskScopeKey = computed(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources, ...(communicationMode.value ? [filterCycleId.value, employeeSwitchEpoch.value] : [])]))
+const memberSearchKey = computed(() => JSON.stringify([taskScopeKey.value, filters.value]))
 const filterOptionsProvider = computed(() => {
   const projectId = Number(props.projectId), nodeId = props.nodeId
   return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(projectId, nodeId, undefined, key, keyword)
@@ -130,6 +134,20 @@ const visibleColumns = computed(() => selectedColumnKeys.value.map(key => active
 
 const remotePaging = ref(true)
 let requestSequence = 0
+async function findMemberCandidates(keyword: string) {
+  const args = [Number(props.projectId), props.nodeId, 'all', keyword, undefined, 1, 50] as const
+  const result = filters.value.conditions.length
+    ? await performanceWorkbenchApi.taskPeople(...args, undefined, undefined, filters.value)
+    : await performanceWorkbenchApi.taskPeople(...args)
+  return Array.isArray(result) ? result : result.items
+}
+
+function onMemberPickerChange(value: string | null) {
+  employeeNo.value = value
+  page.value = 1
+  void load()
+}
+
 async function load() {
   const sequence = ++requestSequence
   loading.value = true
@@ -140,10 +158,11 @@ async function load() {
   voluntaryDisabledReason.value = ''
   try {
     if (taskPeopleMode.value) {
-      const args = [Number(props.projectId), props.nodeId, 'all', keyword.value.trim() || undefined, undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
-      const result = communicationMode.value && filters.value.conditions.length
-        ? await performanceWorkbenchApi.taskPeople(...args, filters.value)
-        : await performanceWorkbenchApi.taskPeople(...args)
+      const args = [Number(props.projectId), props.nodeId, 'all', communicationMode.value ? undefined : keyword.value.trim() || undefined, undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
+      const activeFilters = communicationMode.value && filters.value.conditions.length ? filters.value : undefined
+      const result = communicationMode.value && employeeNo.value
+        ? await performanceWorkbenchApi.taskPeople(...args, activeFilters, employeeNo.value)
+        : activeFilters ? await performanceWorkbenchApi.taskPeople(...args, activeFilters) : await performanceWorkbenchApi.taskPeople(...args)
       if (sequence !== requestSequence) return
       remotePaging.value = !Array.isArray(result)
       const rows = Array.isArray(result) ? result : result.items
@@ -347,8 +366,9 @@ watch(filters, () => {
   page.value = 1
   void load()
 }, { deep: true })
-watch(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources]), () => {
+watch(taskScopeKey, () => {
   page.value = 1
+  employeeNo.value = null
   dialogOpen.value = false
   candidates.value = []
   ++candidateSequence
@@ -366,6 +386,10 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
     <PerformancePromptNotice v-for="tip in invitationTips" :key="tip" class="feedback-invitation-tip" type="info" multiline role="status">{{ tip }}</PerformancePromptNotice>
     <PerformanceListToolbar
       v-model:keyword="keyword"
+      :employee-no="employeeNo"
+      :member-search="communicationMode ? findMemberCandidates : undefined"
+      :member-search-key="memberSearchKey"
+      @update:employee-no="onMemberPickerChange"
       search-placeholder="搜索成员"
       search-aria-label="搜索成员"
       search-fill

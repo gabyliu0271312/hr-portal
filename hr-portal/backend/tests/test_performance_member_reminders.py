@@ -979,6 +979,8 @@ def batch_request(**updates):
     {"selection": {"is_select_all": False, "selected_task_ids": [0], "deselected_task_ids": []}},
     {"selection": {"is_select_all": False, "selected_task_ids": [True], "deselected_task_ids": []}},
     {"selection": {"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "extra": 1}},
+    {"selection": {"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "employee_no": ""}},
+    {"selection": {"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "employee_no": "x" * 129}},
     {"extra": 1}, {"request_id": "not-uuid"},
 ])
 def test_batch_request_rejects_invalid_and_unknown(updates):
@@ -987,9 +989,10 @@ def test_batch_request_rejects_invalid_and_unknown(updates):
 
 
 def test_batch_request_normalizes_selection():
-    request = batch_request(selection={"is_select_all": False, "selected_task_ids": [3, 1, 3], "deselected_task_ids": [], "keyword": "  测试  "})
+    request = batch_request(selection={"is_select_all": False, "selected_task_ids": [3, 1, 3], "deselected_task_ids": [], "keyword": "  测试  ", "employee_no": " E1 "})
     assert request.selection.selected_task_ids == [1, 3]
     assert request.selection.keyword == "测试"
+    assert request.selection.employee_no == " E1 "
 
 
 @pytest.mark.asyncio
@@ -1055,6 +1058,39 @@ async def test_batch_idempotency_existing_owner_request(environment, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_batch_exact_employee_keeps_old_fingerprint_and_conflicts_when_changed(environment, monkeypatch):
+    from hashlib import sha256
+    from json import dumps
+    from app.performance import batch_reminders as batch
+
+    db, context, sender = environment
+    db.scalar = AsyncMock(side_effect=[None, 10])
+    db.execute = AsyncMock(return_value=result([37]))
+    monkeypatch.setattr(batch, "reminder_projects", AsyncMock(return_value=[(db.project, None)]))
+    request = batch_request()
+    await batch.accept_request(request, context, db)
+    payload = db.execute.await_args.args[0].compile().params["payload"]
+    legacy_request = request.model_dump(mode="json")
+    legacy_request["selection"] = {"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "keyword": None}
+    legacy_fingerprint = sha256(dumps([legacy_request, payload["owner"]], sort_keys=True).encode()).hexdigest()
+    assert payload["request"] == legacy_request and payload["fingerprint"] == legacy_fingerprint
+    db.scalar = AsyncMock(return_value=SimpleNamespace(id=37, payload={"fingerprint": legacy_fingerprint}))
+    assert await batch.accept_request(request, context, db) == 37
+    chosen = batch_request(selection={**legacy_request["selection"], "employee_no": "E1"})
+    with pytest.raises(HTTPException) as conflict:
+        await batch.accept_request(chosen, context, db)
+    assert (conflict.value.status_code, conflict.value.detail) == (409, "REMINDER_REQUEST_CONFLICT")
+    db.scalar = AsyncMock(side_effect=[None, 10])
+    assert await batch.accept_request(chosen, context, db) == 37
+    chosen_payload = db.execute.await_args.args[0].compile().params["payload"]
+    assert chosen_payload["request"]["selection"]["employee_no"] == "E1"
+    assert chosen_payload["fingerprint"] != legacy_fingerprint
+    db.scalar = AsyncMock(return_value=SimpleNamespace(id=37, payload=chosen_payload))
+    assert await batch.accept_request(chosen, context, db) == 37
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_batch_page_hydrates_only_current_page(environment, monkeypatch):
     db, context, _ = environment
     calls = []
@@ -1106,18 +1142,20 @@ async def test_filtered_batch_and_list_intersect_member_visibility_and_reminder_
     rows = AsyncMock(return_value=[{"task_id": 1, "selectable": True}])
     monkeypatch.setattr(shared, "_completion_reminder_rows", rows)
 
-    listing = await shared.project_management_reminder_people(1, "work-summary", "E", "Group", 1, 50, context, db, None, filters)
+    listing = await shared.project_management_reminder_people(1, "work-summary", "E", "Group", 1, 50, context, db, None, filters, employee_no="E1")
     assert listing["total"] == listing["selectable_count"] == 1
     assert [call.kwargs["permitted_projects"] for call in rows.await_args_list] == [[(db.project, {"E1"})]] * 2
+    assert [call.kwargs["employee_no"] for call in rows.await_args_list] == ["E1", "E1"]
     assert rows.await_args.args[4:6] == ("E", "Group")
 
     job = SimpleNamespace(payload={"owner": {}, "projects": [{"project_id": 1, "snapshot_id": 10, "employee_nos": ["E1", "E2", "E3"]}],
-        "request": batch_request(department="Group", selection={"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "filters": filters, "keyword": "E"}).model_dump(mode="json")})
+        "request": batch_request(department="Group", selection={"is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [], "filters": filters, "keyword": "E", "employee_no": "E1"}).model_dump(mode="json")})
     db.scalar = AsyncMock(return_value=10)
     monkeypatch.setattr(batch, "load_owner", AsyncMock(return_value=context))
-    _, eligible = await batch.eligible_rows(job, db)
+    _, eligible = await batch.eligible_rows(job, db, [1])
     assert [row["task_id"] for row in eligible] == [1]
     assert rows.await_args.kwargs["permitted_projects"] == [(db.project, {"E1"})]
+    assert rows.await_args.kwargs["employee_no"] == "E1" and rows.await_args.kwargs["candidate_task_ids"] == {1}
     assert rows.await_args.args[4:6] == ("E", "Group")
     sender.assert_not_awaited()
 

@@ -60,6 +60,7 @@ export type ReminderListResult = {
 export type ReminderListQuery = {
   context: ReminderContext
   keyword: string
+  employeeNo?: string
   filters?: PerformanceMemberFilters
   page: number
   pageSize: number

@@ -36,7 +36,7 @@ function openMember(member: CalibrationMember) {
 
 <template>
   <section class="calibration-all-people" aria-label="全部被校准人">
-    <ProjectMemberListPanel v-if="tab === 'members'" variant="embedded" :key="taskKey" v-model:filters="filters" :project-id="0" :cycle-id="cycleId" readonly :show-export="false" :provider="provider" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" @select-member="openMember($event as CalibrationMember)" />
+    <ProjectMemberListPanel v-if="tab === 'members'" variant="embedded" member-picker :key="taskKey" v-model:filters="filters" :project-id="0" :cycle-id="cycleId" readonly :show-export="false" :provider="provider" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" @select-member="openMember($event as CalibrationMember)" />
     <CalibrationScopeAnalysis v-else v-model:filters="filters" :scopes="tasks" :cycle-id="cycleId" :tab="tab" @open-member="emit('open-member', $event)" />
   </section>
 </template>

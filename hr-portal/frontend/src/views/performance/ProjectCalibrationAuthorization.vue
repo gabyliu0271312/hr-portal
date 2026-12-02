@@ -46,7 +46,7 @@
       </PerformanceManagementTable>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     </section>
-    <FocusGroupPeopleDialog v-model="peopleOpen" :title="peopleUnauthorized ? '未授权人员' : '可校准人员'" :subtitle="peopleSubtitle" :columns="peopleColumns" :rows="peopleRows" :groups="peopleContext?.people_groups || []" :loading="loading" :error="error">
+    <FocusGroupPeopleDialog v-model="peopleOpen" use-member-picker :member-search-key="peopleScopeKey" :title="peopleUnauthorized ? '未授权人员' : '可校准人员'" :subtitle="peopleSubtitle" :columns="peopleColumns" :rows="peopleRows" :groups="peopleContext?.people_groups || []" :loading="loading" :error="error">
       <template v-if="peopleUnauthorized" #actions><UiButton variant="primary" class="people-authorize" :disabled="!peopleContext?.can_authorize || !peopleContext?.allow_authorize || !peopleContext?.task_ids.length || loading || saving" @click="peopleContext && openAuthorization(peopleContext)"><AddOutlinedIcon />协助授权</UiButton></template>
     </FocusGroupPeopleDialog>
     <PerformanceTaskDelegationDialog v-model="dialogOpen" action="AUTHORIZE" calibration :read-only="target?.status === '已校准'" :tasks="delegationTasks" :distribution-lines="distributionLines" :has-distribution-rules="target?.distribution_info?.force_distribution_enabled" @completed="authorized" @refresh="load" />
@@ -125,6 +125,7 @@ const target = ref<ProjectCalibrationAuthorization | null>(null)
 const peopleOpen = ref(false)
 const peopleTarget = ref<ProjectCalibrationAuthorization | null>(null)
 const peopleUnauthorized = ref(false)
+const peopleScopeKey = computed(() => JSON.stringify([cycleId.value, peopleTarget.value?.id, peopleUnauthorized.value]))
 const peopleContext = computed(() => rows.value.find(row => row.id === peopleTarget.value?.id) || null)
 const peopleRows = computed(() => {
   const row = peopleContext.value
@@ -201,11 +202,11 @@ onMounted(async () => { try { if (!cycleStore.navigationReady) await cycleStore.
 
 :where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
 
-.calibration-authorization { position:relative; display:flex; width:100vw; height:100vh; min-width:0; min-height:0; flex-direction:column; overflow:auto; background:#f5f6f7; color:#1f2329; }
+.calibration-authorization { position:relative; display:flex; width:100vw; height:100vh; min-width:0; min-height:0; flex-direction:column; overflow:auto; background:var(--ui-page-background); color:var(--color-text-primary); }
 .calibration-toolbar { display:flex; justify-content:flex-end; padding:calc(var(--layout-topbar-height) + 20px) 24px 12px; }
 .cycle-picker { flex:0 0 186px; width:186px; margin-left:auto; }
 .cycle-picker :deep(.performance-select-shell) { width:100%; }
-.calibration-surface { min-width:0; min-height:0; flex:1; margin:0 20px 24px; padding:24px; border-radius:8px; background:#fff; }
+.calibration-surface { min-width:0; min-height:0; flex:1; margin:0 20px 24px; padding:24px; border-radius:8px; background:var(--ui-surface-background); }
 .info-banner { margin-bottom:var(--spacing-4); }
 .authorization-person { display:flex; align-items:center; min-width:0; }
 .authorization-expand, .authorization-expand-placeholder { display:inline-flex; align-items:center; justify-content:center; flex:0 0 var(--spacing-4); width:var(--spacing-4); height:var(--spacing-6); margin-right:var(--spacing-1); padding:0; border:0; background:transparent; color:var(--color-text-secondary); }
@@ -214,7 +215,7 @@ onMounted(async () => { try { if (!cycleStore.navigationReady) await cycleStore.
 .authorization-expand svg.is-collapsed { transform:rotate(-90deg); }
 .status-cell { display:inline-flex; align-items:center; gap:8px; }
 .status-cell.is-pending i { background: var(--color-text-warning-strong); }
-.status-cell i { width:8px; height:8px; border-radius:50%; background:#34b658; }
+.status-cell i { width:8px; height:8px; border-radius:50%; background:var(--performance-calibration-authorization-status-authorized); }
 .count-link { padding:0; border:0; background:none; color:var(--color-primary); font:inherit; cursor:pointer; }
 .count-link:hover { color:var(--color-primary-hover); }
 .distribution-cell { display:inline-flex; align-items:center; gap:var(--spacing-1); }
@@ -222,12 +223,12 @@ onMounted(async () => { try { if (!cycleStore.navigationReady) await cycleStore.
 .distribution-info :deep(.performance-info-popover__anchor:hover) { color:var(--color-primary) !important; }
 .people-authorize :deep(.performance-button__content) { gap: var(--spacing-1); }
 .people-authorize svg { width: var(--font-size-md); height: var(--font-size-md); }
-.notice { color:#646a73; }
+.notice { color:var(--color-text-tertiary); }
 </style>
 
 <style scoped>
 .actions { display:inline-flex; gap:12px; }
-.actions button { padding:0; border:0; background:transparent; color:#3370ff; font:inherit; cursor:pointer; }
-.actions button:disabled { color:#bbbfc4; cursor:not-allowed; }
-textarea { width:100%; box-sizing:border-box; border:1px solid #d0d3d6; border-radius:6px; padding:8px; font:inherit; }
+.actions button { padding:0; border:0; background:transparent; color:var(--color-primary); font:inherit; cursor:pointer; }
+.actions button:disabled { color:var(--performance-button-link-disabled-color); cursor:not-allowed; }
+textarea { width:100%; box-sizing:border-box; border:1px solid var(--performance-control-border); border-radius:6px; padding:8px; font:inherit; }
 </style>
