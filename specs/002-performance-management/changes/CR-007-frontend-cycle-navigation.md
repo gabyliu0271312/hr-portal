@@ -711,6 +711,13 @@
 - 用户明确要求移除结果总览“查看数据表”功能和级别统计“数据来源”说明；删除对应DOM及数据表专属样式，保留柱图/tooltip、个人备注、司龄说明与全部统计接口。属于既有页面小范围移除，无新蓝图、token、后端或迁移。
 - 对应Distribution/Panel既有测试更新为不展示断言；首轮两项残留数据表断言失败，修正后两文件30 passed、13.56s，git diff --check通过。未运行完整构建或浏览器验收；未提交推送、部署或操作生产。
 
+### CR-007-F20-T04 统计报表提示符文案（2026-12-02）
+
+- [x] 在绩效前台项目管理的既有统计报表中，使用 `PerformanceReportSectionTitle` 和 `PerformanceInfoPopover` 接入九个章节说明，序列、级别、司龄说明分两段换行。共用报表组件的其他入口复用同一套静态说明。仅改文案和显示换行，无新信息架构或整页蓝图；按 Spec 012 N000/N0005 复用浮层、图标和全局 token。
+- 口径：F23 及现有后端按查询当天计算司龄，本轮文案如实说明，不切换到周期截止日；差异分析使用页面图例“重点关注区域”，历史对比说明分别关注两次均较低和差异较大的情况，不更改矩阵高亮范围。
+- 边界与验收：只改报表文案、既有标题组件及既有测试；不动数据请求、权限、快照、数据库、UCP 或部署。打开各章节提示符应显示对应说明，键盘聚焦可打开、离开可关闭，三项长文案保留换行；不引入新加载、空态或失败状态，原报表状态由既有测试回归。可独立撤回本任务增量。
+- 本地证据：`npm --prefix hr-portal/frontend test -- src/components/performance/ProjectStatisticsReportPanel.spec.ts src/components/performance/PerformanceInfoPopover.spec.ts src/components/performance/projectStatisticsReport.spec.ts src/views/performance/ProjectManagement.spec.ts --no-cache --silent --maxWorkers=2 --minWorkers=1` → 4 文件 134 项通过。组件测试验证九项提示实际打开和关闭、三处换行、键盘聚焦及打开提示不额外请求；`npm --prefix hr-portal/frontend run build -- --outDir <临时目录>` 重跑通过（首轮为新增断言的可空属性类型错误，已修正）；标题组件 UI 规则 0 违规。未做真实登录或浏览器截图，未提交、推送或部署。
+
 ### 矩阵待评人员详情点击补接（2026-11-25）
 
 - 用户要求待评人员点击与已完成人员按姓名展示时完全复用同一弹窗。ProjectPerformanceMatrix 的 pending PeopleCell 补接既有 select-person→onPersonSelect→open-member，沿父级原详情弹窗及 can_view_detail 权限，不新建组件、API、token或迁移，不改变评估状态。

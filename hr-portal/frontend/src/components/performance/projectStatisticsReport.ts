@@ -1,5 +1,4 @@
 import { PERFORMANCE_LEVEL_COLORS } from './performanceColorOptions'
-import { PERFORMANCE_INFO_PLACEHOLDER } from './performanceInfoPlaceholder'
 
 export type ReportHeatLevel = 1 | 2 | 3
 export type ProjectReportDimension = 'department' | 'team' | 'sequence' | 'level' | 'tenure'
@@ -84,15 +83,15 @@ export const reportGroups = [
 ]
 
 export const reportSectionInfo: Record<string, string> = {
-  overview: PERFORMANCE_INFO_PLACEHOLDER,
-  department: PERFORMANCE_INFO_PLACEHOLDER,
-  team: PERFORMANCE_INFO_PLACEHOLDER,
-  sequence: PERFORMANCE_INFO_PLACEHOLDER,
-  level: PERFORMANCE_INFO_PLACEHOLDER,
-  tenure: PERFORMANCE_INFO_PLACEHOLDER,
-  'self-final': PERFORMANCE_INFO_PLACEHOLDER,
-  dimension: PERFORMANCE_INFO_PLACEHOLDER,
-  history: PERFORMANCE_INFO_PLACEHOLDER,
+  overview: '查看本次绩效结果的分布情况',
+  department: '逐层查看下级部门绩效结果的分布情况',
+  team: '逐层查看下级团队绩效结果的分布情况',
+  sequence: '查看不同序列的人员在绩效分布上的差异，\n观察是否某个序列的高（或低）绩效人员明显偏多',
+  level: '查看不同级别的人员在绩效分布上的差异，\n观察是否某个级别的高（或低）绩效人员明显偏多',
+  tenure: '查看不同司龄人员在绩效分布上的差异（司龄按当前日期计算），\n重点关注司龄 1 年内或 3 年以上的高（或低）绩效人员',
+  'self-final': '查看「重点关注区域」内绩效自评和终评差异较大的情况',
+  dimension: '查看「重点关注区域」内不同评估项差异较大的情况',
+  history: '关注两次绩效均较低的情况，以及「重点关注区域」内两次绩效差异较大的情况',
 }
 
 export function reportTotal(counts: Record<string, number>) {

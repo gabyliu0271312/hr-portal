@@ -28,6 +28,41 @@ beforeEach(() => { setActivePinia(createPinia()); vi.spyOn(reportNotesApi, 'read
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
 describe('ProjectStatisticsReportPanel', () => {
+  it('opens the matching explanation for each section and preserves the requested line breaks', async () => {
+    const provider = vi.fn(async query => apiReport(await mockProjectReportProvider(query)))
+    const wrapper = mount(ProjectStatisticsReportPanel, { attachTo: document.body, props: { cycleId: 7, provider, allowComments: false }, global })
+    const explanations = {
+      overview: '查看本次绩效结果的分布情况',
+      department: '逐层查看下级部门绩效结果的分布情况',
+      team: '逐层查看下级团队绩效结果的分布情况',
+      sequence: ['查看不同序列的人员在绩效分布上的差异，', '观察是否某个序列的高（或低）绩效人员明显偏多'],
+      level: ['查看不同级别的人员在绩效分布上的差异，', '观察是否某个级别的高（或低）绩效人员明显偏多'],
+      tenure: ['查看不同司龄人员在绩效分布上的差异（司龄按当前日期计算），', '重点关注司龄 1 年内或 3 年以上的高（或低）绩效人员'],
+      'self-final': '查看「重点关注区域」内绩效自评和终评差异较大的情况',
+      dimension: '查看「重点关注区域」内不同评估项差异较大的情况',
+      history: '关注两次绩效均较低的情况，以及「重点关注区域」内两次绩效差异较大的情况',
+    }
+    try {
+      await flushPromises()
+      vi.useFakeTimers()
+      for (const [key, content] of Object.entries(explanations)) {
+        const section = wrapper.get(`[data-report-section="${key}"]`)
+        const anchor = section.get(`[aria-label="${section.attributes('aria-label')}说明"]`)
+        const keyboard = key === 'history'
+        await anchor.trigger(keyboard ? 'focusin' : 'mouseenter')
+        vi.advanceTimersByTime(124)
+        await wrapper.vm.$nextTick()
+        const tooltip = document.getElementById(anchor.attributes('aria-describedby') ?? '')
+        expect(tooltip?.getAttribute('role')).toBe('tooltip')
+        expect(tooltip?.querySelector('.performance-info-popover__content')?.textContent).toBe(Array.isArray(content) ? content.join('\n') : content)
+        expect(Boolean(tooltip?.querySelector('.performance-info-popover__multiline'))).toBe(Array.isArray(content))
+        await anchor.trigger(keyboard ? 'focusout' : 'mouseleave')
+        expect(document.querySelector('[role="tooltip"]')).toBeNull()
+      }
+      expect(provider).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('uses one entry spinner without delaying note reads, then keeps the overview while a section loads', async () => {
     let resolveOverview!: (value: ProjectStatisticsReport) => void
     let resolveLevel!: (value: ProjectStatisticsReport) => void
