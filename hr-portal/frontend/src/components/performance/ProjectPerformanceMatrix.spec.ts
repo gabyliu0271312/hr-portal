@@ -35,6 +35,30 @@ const matrixOf = (overrides: Partial<ProjectMatrix> = {}): ProjectMatrix => ({
 })
 
 describe('ProjectPerformanceMatrix', () => {
+  it('keeps a single matrix spinner and never paints the previous scope header', async () => {
+    let resolveOld!: (value: ProjectMatrix) => void
+    let resolveNew!: (value: ProjectMatrix) => void
+    const provider = vi.fn(() => new Promise<ProjectMatrix>(done => { resolveOld = done }))
+    const nextProvider = vi.fn(() => new Promise<ProjectMatrix>(done => { resolveNew = done }))
+    const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 0, provider, stableLoading: true } })
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(1)
+      expect(wrapper.find('thead').exists()).toBe(false)
+      await wrapper.setProps({ provider: nextProvider })
+      resolveOld(matrixOf({ ratings: [{ key: 'old', label: '旧表头', color: '#3370ff' }] }))
+      await flushPromises()
+      expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(1)
+      expect(wrapper.text()).not.toContain('旧表头')
+      resolveNew(matrixOf())
+      await flushPromises()
+      expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('1星')
+      expect(wrapper.text()).toContain('员工一')
+      expect(provider).toHaveBeenCalledOnce()
+      expect(nextProvider).toHaveBeenCalledOnce()
+    } finally { wrapper.unmount() }
+  })
   it('ignores stale people-provider replies and keeps query state after member selection', async () => {
     let resolve!: (value: any) => void
     const first = vi.fn(() => new Promise<any>(done => { resolve = done }))

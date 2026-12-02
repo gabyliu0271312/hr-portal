@@ -1,6 +1,6 @@
 <template>
   <div class="report-note" :aria-busy="loading || saving">
-    <p v-if="loading" role="status">正在加载备注…</p>
+    <p v-if="loading" role="status" :class="{ 'report-note-pending': quietLoading }">正在加载备注…</p>
     <template v-else-if="editing">
       <PerformanceTextField v-model="draft" type="textarea" aria-label="个人图表备注" :maxlength="2000" :show-count="true" :disabled="saving" :invalid="!!error" />
       <div class="report-note-actions"><UiButton :disabled="saving" @click="cancel">取消</UiButton><UiButton variant="primary" :loading="saving" @click="save">确定</UiButton></div>
@@ -21,7 +21,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceTextField from './PerformanceTextField.vue'
 import { reportNotesApi, type ReportNote, type ReportNoteScope } from '@/api/performanceReportNotes'
-const props = withDefaults(defineProps<{ cycleId: number; section: string; scope?: ReportNoteScope; identityKey?: string }>(), { scope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; section: string; scope?: ReportNoteScope; identityKey?: string; quietLoading?: boolean }>(), { scope: () => ({}) })
 const note = ref<ReportNote>({ content: '', version: 0 })
 const draft = ref('')
 const editing = ref(false)
@@ -61,6 +61,7 @@ onBeforeUnmount(() => { generation++ })
 
 <style scoped>
 .report-note { margin-top: var(--spacing-4); color: var(--color-text-secondary); font-size: var(--font-size-md); }
+.report-note-pending { visibility: hidden; }
 .performance-report-comment-button { display: inline-flex; align-items: center; gap: var(--spacing-1); padding: var(--spacing-1); border: 0; border-radius: var(--performance-control-radius); background: transparent; color: var(--color-text-secondary); cursor: pointer; font: inherit; }
 .performance-report-comment-button:hover { background: var(--performance-button-text-neutral-hover-background); }
 .performance-report-comment-button:focus-visible { outline: none; box-shadow: var(--performance-button-focus-ring); }

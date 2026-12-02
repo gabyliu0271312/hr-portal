@@ -28,6 +28,36 @@ beforeEach(() => { setActivePinia(createPinia()); vi.spyOn(reportNotesApi, 'read
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
 describe('ProjectStatisticsReportPanel', () => {
+  it('uses one entry spinner without delaying note reads, then keeps the overview while a section loads', async () => {
+    let resolveOverview!: (value: ProjectStatisticsReport) => void
+    let resolveLevel!: (value: ProjectStatisticsReport) => void
+    const provider = vi.fn<ProjectReportProvider>(({ dimension }) => new Promise(done => {
+      if (dimension === 'department') resolveOverview = done
+      if (dimension === 'level') resolveLevel = done
+    }))
+    vi.mocked(reportNotesApi.read).mockImplementation(() => new Promise(() => {}))
+    const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, provider, stableLoading: true }, global })
+    try {
+      expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(1)
+      expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载统计报表')
+      expect(wrapper.get('.report-layout').classes()).toContain('report-layout--pending')
+      expect(provider).toHaveBeenCalledWith({ cycleId: 7, dimension: 'department' })
+      expect(reportNotesApi.read).toHaveBeenCalledWith(7, 'overview', {})
+      resolveOverview(apiReport(await mockProjectReportProvider({ cycleId: 7, dimension: 'department' })))
+      await flushPromises()
+      const overview = wrapper.getComponent(ProjectReportDistribution).element
+      expect(wrapper.find('.report-entry-loading').exists()).toBe(false)
+      expect(wrapper.find('.report-note-pending').exists()).toBe(true)
+
+      await wrapper.get('[data-key="level"]').trigger('click')
+      expect(wrapper.getComponent(ProjectReportDistribution).element).toBe(overview)
+      expect(wrapper.find('[data-report-section="level"] [role="progressbar"]').exists()).toBe(true)
+      resolveLevel(levelReport())
+      await flushPromises()
+      expect(wrapper.find('[data-report-section="level"] [role="progressbar"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('does not mount comments or call note APIs when comments are disabled', async () => {
     const provider = vi.fn(async query => apiReport(await mockProjectReportProvider(query)))
     const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, provider, allowComments: false }, global })

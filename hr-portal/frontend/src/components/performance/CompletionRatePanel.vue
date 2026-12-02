@@ -7,7 +7,7 @@
       <PerformanceWorkspaceFilter :cycle-id="cycleId" :context-key="filterContextKey" :model-value="filters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" :default-conditions="false" @update:model-value="emit('update:filters', $event)" />
     </div>
     <div v-if="viewMode === 'by-org'" class="department-view">
-      <div v-if="departmentLoading" class="department-state">正在加载组织完成率…</div>
+      <PerformanceLoadingIndicator v-if="departmentLoading" class="department-state" label="正在加载组织完成率" />
       <div v-else-if="departmentError" class="department-state department-state--error">{{ departmentError }}<button type="button" @click="loadDepartment">重新加载</button></div>
       <div v-else class="department-table-wrap">
         <table class="department-table">

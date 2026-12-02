@@ -1,6 +1,7 @@
 <template>
   <PerformanceSurfaceCard ref="rootEl" :embedded="embedded" class="project-matrix" role="region" aria-label="矩阵分析">
-    <div v-if="loading" class="matrix-state">正在加载矩阵分析…</div>
+    <PerformanceLoadingIndicator v-if="loading && stableLoading" class="matrix-loading" label="正在加载矩阵分析" />
+    <div v-else-if="loading" class="matrix-state">正在加载矩阵分析…</div>
     <div v-else-if="error" class="matrix-state matrix-state-error">
       <p>{{ error }}</p>
       <button type="button" @click="load">重新加载</button>
@@ -108,12 +109,13 @@ import MatrixBuNavigation from './MatrixBuNavigation.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { projectManagementApi, type ProjectMatrix, type ProjectMatrixRating, type ProjectMatrixRow, type PeoplePageQuery, type PerformancePeopleProvider } from '@/api/performance'
 import PerformanceSurfaceCard from './PerformanceSurfaceCard.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
 import type { PerformanceMemberFilters } from '@/api/performance'
 import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import { performanceLevelBackground } from './performanceColorOptions'
 
-const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: () => Promise<ProjectMatrix>; peopleProvider?: (selection: { level: string; ratingKey: string; bu: string | null }, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
+const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: () => Promise<ProjectMatrix>; peopleProvider?: (selection: { level: string; ratingKey: string; bu: string | null }, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const emit = defineEmits<{ filter: [event: MouseEvent]; 'open-member': [member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }] }>()
 const sourceMatrix = ref<ProjectMatrix>({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] })
@@ -392,7 +394,8 @@ export default { components: { PeopleCell } }
 .count-number { display: block; font-size: 14px; line-height: 22px; }
 .matrix-zero, .matrix-empty { color: var(--color-text-placeholder); }
 .matrix-empty { padding: 20px !important; text-align: center !important; }
-.matrix-state { display: grid; place-items: center; min-height: 220px; color: var(--color-text-secondary); }
+.matrix-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
+.matrix-state { display: grid; place-items: center; min-height: var(--performance-completion-state-min-height); color: var(--color-text-secondary); }
 .matrix-state-error { color: var(--color-danger); }
 .matrix-state-error button { padding: 6px 18px; border: 0; border-radius: 6px; background: var(--color-primary); color: var(--color-bg-card); cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

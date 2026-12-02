@@ -13,6 +13,7 @@ import PerformanceTaskStatus from './PerformanceTaskStatus.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
 import { normalizePerformanceTaskStatus, performanceTaskStatusLabel } from './performanceTaskStatus'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
 import ProjectMemberColumnDrawer, { type MemberColumnOption } from './ProjectMemberColumnDrawer.vue'
@@ -50,6 +51,7 @@ const props = withDefaults(defineProps<{
   filterPresetProvider?: import('./performanceFilterTypes').PerformanceFilterPresetProvider
   filters?: PerformanceMemberFilters
   memberPicker?: boolean
+  stableLoading?: boolean
   provider?: (query: MemberQuery) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
 }>(), {
   reviewContext: undefined,
@@ -247,6 +249,8 @@ const displayRows = computed(() => props.reviewContext && !remoteReviewPaging.va
 
 const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
 const memberSearchKey = computed(() => JSON.stringify([memberScopeKey.value, effectiveFilters.value]))
+const loadedMemberScope = ref('')
+const awaitingTable = computed(() => props.stableLoading && (loadedMemberScope.value !== memberScopeKey.value || preferenceLoading.value || Boolean(preferenceError.value)))
 
 function memberCriteria() {
   return {
@@ -293,6 +297,7 @@ async function findMemberCandidates(keyword: string): Promise<MemberSearchPerson
 let requestSequence = 0
 const loadMembers = async () => {
   const sequence = ++requestSequence
+  const scope = memberScopeKey.value
   const query = { ...memberCriteria(), page: page.value, pageSize: pageSize.value }
   loading.value = true
   error.value = ''
@@ -363,6 +368,7 @@ const loadMembers = async () => {
       const key = memberSelectionKey(member)
       if (selectedKeys.value.includes(key)) selectedRows.value[key] = member
     }
+    loadedMemberScope.value = scope
   } catch (cause: any) {
     if (sequence === requestSequence) error.value = cause?.response?.status === 403 ? '你没有当前成员范围的访问权限' : '成员列表加载失败，请稍后重试'
   } finally {
@@ -507,6 +513,7 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
   void loadPreference()
 }, { immediate: true })
 watch(memberScopeKey, () => {
+  loadedMemberScope.value = ''
   page.value = 1
   employeeNo.value = null
   memberFilters.value = { logic: 'and', conditions: [] }
@@ -552,15 +559,18 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       @filter="supportsMemberFilters ? openMemberFilter() : variant === 'calibration' || variant === 'embedded' ? (page = 1, loadMembers()) : openMemberFilter()"
     >
       <template v-if="showExport" #actions>
-        <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || Boolean(error) || !total" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
+        <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || Boolean(error) || !total || awaitingTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
       </template>
     </PerformanceListToolbar>
     <PerformanceMemberFilter v-if="supportsMemberFilters && filterMounted" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="preferenceScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
-    <PerformanceTableSummary :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
+    <PerformanceTableSummary v-if="!awaitingTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
+    <PerformanceLoadingIndicator v-if="awaitingTable && !preferenceError && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />
+    <div v-else-if="awaitingTable && !preferenceError && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
     <PerformanceManagementTable
+      v-else-if="!awaitingTable"
       v-model:selected-keys="selectedKeys"
-      :rows="displayRows"
+      :rows="stableLoading && error ? [] : displayRows"
       :loading="loading || preferenceLoading"
       loading-text="正在加载成员…"
       :empty-text="error || '暂无成员'"
@@ -598,7 +608,8 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <span v-else class="table-text">{{ cellValue(row, column.key) }}</span>
       </template>
       <template #empty>
-        <div v-if="loading || preferenceLoading" role="status">
+        <PerformanceLoadingIndicator v-if="stableLoading && loading" label="正在加载成员列表" />
+        <div v-else-if="loading || preferenceLoading" role="status">
           {{ preferenceLoading ? '正在加载列设置…' : '正在加载成员…' }}
           <el-skeleton :rows="2" animated aria-hidden="true" />
         </div>
@@ -625,6 +636,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 .member-list-panel.member-list-panel--review { padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: var(--performance-review-table-sticky-top, 0px); }
 .member-list-panel--review .card-sticky-mask { top: calc(var(--performance-table-sticky-top) - var(--performance-review-surface-inset)); height: var(--performance-review-surface-inset); margin: calc(-1 * var(--performance-review-surface-inset)) calc(-1 * var(--performance-review-surface-inset)) 0; }
 .member-list-toolbar{height:var(--control-height)}
+.member-entry-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
 .rating-badge{display:inline-flex;align-items:center;justify-content:center;min-width:var(--performance-member-rating-min-width);height:var(--spacing-6);padding:0 var(--performance-comparison-detail-gap);box-sizing:border-box;border-radius:var(--radius-pill);font-size:var(--font-size-md);line-height:var(--spacing-6)}.rating-badge--teal{background:var(--performance-member-rating-teal-background);color:var(--performance-member-rating-teal-color)}.rating-badge--blue{background:var(--performance-member-rating-blue-background);color:var(--performance-member-rating-blue-color)}.rating-badge--green{background:var(--performance-member-rating-green-background);color:var(--performance-member-rating-green-color)}
 .table-text{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .completion-text{color:var(--color-primary)}

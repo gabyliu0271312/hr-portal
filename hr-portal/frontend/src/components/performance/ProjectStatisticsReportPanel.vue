@@ -10,35 +10,50 @@
             <p v-if="feedback" class="report-feedback" role="status">{{ feedback }}</p>
           </div>
         </div>
-        <div class="report-layout">
+        <PerformanceLoadingIndicator v-if="initialReportLoading" class="report-entry-loading" label="正在加载统计报表" />
+        <div class="report-layout" :class="{ 'report-layout--pending': initialReportLoading, 'report-layout--stable': stableLoading }" :inert="initialReportLoading">
           <div class="report-contents">
             <template v-for="group in reportGroups" :key="group.key">
               <h2 class="report-primary-heading"><span>{{ group.label }}</span></h2>
               <section v-for="section in group.sections" :key="section.key" :data-report-section="section.key" class="report-section" :aria-label="section.label">
                 <PerformanceReportSectionTitle :label="section.label" :info="reportSectionInfo[section.key]" />
                 <template v-if="section.key === 'overview'">
-                  <p v-if="loadingDimensions.department && !reports.department" class="report-state" role="status">正在加载统计报表…</p>
+                  <div v-if="stableLoading && loadingDimensions.department && !reports.department" class="report-state report-overview-pending">
+                    <PerformanceLoadingIndicator v-if="!initialReportLoading" label="正在加载统计报表" />
+                  </div>
+                  <p v-else-if="loadingDimensions.department && !reports.department" class="report-state" role="status">正在加载统计报表…</p>
                   <div v-else-if="errors.department" class="report-state" role="alert"><p>{{ errors.department }}</p><button type="button" @click="loadDimension('department')">重新加载</button></div>
                   <ProjectReportDistribution v-else-if="reports.department" :report="reports.department" :comparison-reports="reports" @compare="loadComparisonDimension" @people="selection => openStatisticsPeople(selection.dimension, selection)" @indicator-change="changeIndicator('department', $event)" />
-                  <p v-if="comparisonDimensionLoading" class="report-state" role="status">正在加载对比数据…</p>
+                  <PerformanceLoadingIndicator v-if="stableLoading && (comparisonDimensionLoading || (reports.department && loadingDimensions.department))" class="report-comparison-loading" :label="comparisonDimensionLoading ? '正在加载对比数据' : '正在加载统计报表'" />
+                  <p v-else-if="comparisonDimensionLoading" class="report-state" role="status">正在加载对比数据…</p>
                   <p v-if="comparisonDimensionError" class="report-state" role="alert">{{ comparisonDimensionError }}</p>
                 </template>
                 <template v-else-if="isDimension(section.key)">
-                  <p v-if="loadingDimensions[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
+                  <div v-if="stableLoading && loadingDimensions[section.key] && !reports[section.key]" class="report-placeholder report-placeholder--loading">
+                    <PerformanceLoadingIndicator v-if="!initialReportLoading" :label="`正在加载${section.label}`" />
+                  </div>
+                  <p v-else-if="!stableLoading && loadingDimensions[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
                   <div v-else-if="errors[section.key]" class="report-state" role="alert"><p>{{ errors[section.key] }}</p><button type="button" @click="loadDimension(section.key)">重新加载</button></div>
                   <template v-else-if="reports[section.key]">
                     <p v-if="section.key === 'tenure'" class="report-source-notice">数据来源：统计 API（入职日期，按当前日期计算）</p>
                     <ProjectReportMatrix :report="reports[section.key]!" @people="openStatisticsPeople(section.key, $event)" @indicator-change="changeIndicator(section.key, $event)" />
+                    <PerformanceLoadingIndicator v-if="stableLoading && loadingDimensions[section.key]" class="report-comparison-loading" :label="`正在加载${section.label}`" />
                   </template>
-                  <p v-else class="report-placeholder">统计数据尚未加载</p>
+                  <p v-else class="report-placeholder report-placeholder--idle">统计数据尚未加载</p>
                 </template>
                 <template v-else-if="isComparison(section.key)">
-                  <p v-if="comparisonLoading[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
+                  <div v-if="stableLoading && comparisonLoading[section.key] && !comparisons[section.key]" class="report-placeholder report-placeholder--loading">
+                    <PerformanceLoadingIndicator v-if="!initialReportLoading" :label="`正在加载${section.label}`" />
+                  </div>
+                  <p v-else-if="!stableLoading && comparisonLoading[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
                   <div v-else-if="comparisonErrors[section.key]" class="report-state" role="alert"><p>{{ comparisonErrors[section.key] }}</p><button type="button" @click="loadComparison(section.key)">重新加载</button></div>
-                  <ProjectReportComparison v-else-if="comparisons[section.key]" :kind="section.key" :cycle-name="cycleName" :comparison="comparisons[section.key]!" :load-history="loadHistoryOptions" :allow-examples="allowExamples" @cell="openComparisonPeople(section.key, $event)" @change="changeComparison(section.key, $event)" />
-                  <p v-else class="report-placeholder">{{ section.label }}数据尚未加载</p>
+                  <template v-else-if="comparisons[section.key]">
+                    <ProjectReportComparison :kind="section.key" :cycle-name="cycleName" :comparison="comparisons[section.key]!" :load-history="loadHistoryOptions" :allow-examples="allowExamples" @cell="openComparisonPeople(section.key, $event)" @change="changeComparison(section.key, $event)" />
+                    <PerformanceLoadingIndicator v-if="stableLoading && comparisonLoading[section.key]" class="report-comparison-loading" :label="`正在加载${section.label}`" />
+                  </template>
+                  <p v-else class="report-placeholder report-placeholder--idle">{{ section.label }}数据尚未加载</p>
                 </template>
-                <PerformanceReportCommentButton v-if="allowComments" :cycle-id="cycleId" :section="section.key" :scope="noteScope" :identity-key="String(reportStore.cacheVersion)" />
+                <PerformanceReportCommentButton v-if="allowComments" :cycle-id="cycleId" :section="section.key" :scope="noteScope" :identity-key="String(reportStore.cacheVersion)" :quiet-loading="stableLoading" />
               </section>
             </template>
           </div>
@@ -53,6 +68,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PerformanceSurfaceCard from './PerformanceSurfaceCard.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
 import type { PerformanceMemberFilters } from '@/api/performance'
 import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
@@ -70,7 +86,7 @@ import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type ProjectReportComparisonKind, type ProjectReportComparisonProvider, type ProjectReportComparisonQuery, type ProjectReportDimension, type ProjectReportProvider, type ProjectStatisticsReport } from './projectStatisticsReport'
 import { useProjectReportNavigation } from './useProjectReportNavigation'
 
-const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; stableLoading?: boolean; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
 const reportStore = usePerformanceProjectContextStore()
@@ -119,6 +135,8 @@ const requestIds: Record<ProjectReportDimension, number> = { department: 0, team
 const comparisonIds: Record<ProjectReportComparisonKind, number> = { 'self-final': 0, dimension: 0, history: 0 }
 let generation = 0
 const reportLoading = computed(() => Object.values(loadingDimensions.value).some(Boolean) || Object.values(comparisonLoading.value).some(Boolean))
+const firstReportSettled = ref(false)
+const initialReportLoading = computed(() => props.stableLoading && !firstReportSettled.value && Boolean(loadingDimensions.value.department))
 function isDimension(key: string): key is ProjectReportDimension { return key in requestIds }
 function isComparison(key: string): key is ProjectReportComparisonKind { return key in comparisonIds }
 function failureMessage(cause: unknown, label: string) {
@@ -147,6 +165,7 @@ async function loadDimension(dimension: ProjectReportDimension, preserve = false
     if (id === requestIds[dimension]) errors.value = { ...errors.value, [dimension]: failureMessage(cause, '统计报表') }
   } finally {
     if (id === requestIds[dimension]) {
+      if (dimension === 'department') firstReportSettled.value = true
       loadingDimensions.value = { ...loadingDimensions.value, [dimension]: false }
       void refresh()
     }
@@ -227,6 +246,7 @@ watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider,
   for (const dimension of Object.keys(requestIds) as ProjectReportDimension[]) requestIds[dimension]++
   for (const kind of Object.keys(comparisonIds) as ProjectReportComparisonKind[]) comparisonIds[kind]++
   reports.value = {}
+  firstReportSettled.value = false
   indicators.value = {}
   loadingDimensions.value = {}
   errors.value = {}
@@ -265,6 +285,14 @@ onBeforeUnmount(() => {
 .report-wrapper { position: relative; min-width: 0; }
 .report-top-spacer { position: sticky; top: calc(var(--ui-dialog-fullscreen-header-height) - var(--report-scroll-padding, 0rem)); z-index: calc(var(--performance-member-sticky-mask-z-index) - 9); height: var(--spacing-5); background: var(--color-bg-card); }
 .report-layout { display: flex; align-items: flex-start; min-width: 0; }
+.report-layout--pending, .report-layout--stable .report-placeholder--idle { visibility: hidden; }
+.report-entry-loading { position: absolute; inset: 0 0 auto; min-block-size: min(var(--performance-report-entry-loading-height), 60dvh); }
+.report-overview-pending { margin-block: 1em; }
+.report-overview-pending, .report-placeholder--loading { position: relative; }
+.report-overview-pending::before, .report-placeholder--loading::before { content: '\00a0'; }
+.report-overview-pending > .performance-loading, .report-placeholder--loading > .performance-loading { position: absolute; inset: 0; }
+.report-comparison-loading { margin-block: var(--spacing-3); }
+.report-placeholder.report-placeholder--loading { background: var(--color-bg-card); }
 .report-contents { display: flex; flex: 1 1 0%; min-width: 0; flex-direction: column; margin-right: calc(var(--spacing-7) + var(--spacing-1)); }
 .directory-collapsed .report-contents { margin-right: 0; }
 .report-primary-heading { position: sticky; top: var(--report-sticky-top); z-index: calc(var(--performance-member-sticky-mask-z-index) - 9); box-sizing: border-box; height: calc(var(--spacing-6) * 2); flex: 0 0 calc(var(--spacing-6) * 2); margin: 0; padding: 0 0 var(--spacing-4); background: var(--color-bg-card); font-size: var(--performance-page-title-size); font-weight: var(--performance-page-title-weight); line-height: var(--spacing-7); }

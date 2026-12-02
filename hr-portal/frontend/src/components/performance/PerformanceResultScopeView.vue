@@ -1,14 +1,14 @@
 <template>
-  <section class="result-view-page" aria-live="polite">
+  <section class="result-view-page" :class="{ 'result-view-page--team': kind === 'team' }" aria-live="polite">
     <PerformancePageTitle :title="title" />
     <PerformanceTabbedSurface :model-value="activeTab" :tabs="tabs" @update:model-value="selectTab">
       <template v-if="activeTab === 'overview'">
         <div v-if="error" class="result-view-state result-view-state--error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新加载</button></div>
         <CompletionRatePanel v-else :embedded="true" :loading="loading || !overview" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
       </template>
-      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
-      <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" @open-member="openMember" />
-      <ProjectStatisticsReportPanel v-else v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
+      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" :stable-loading="kind === 'team'" member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
+      <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" :stable-loading="kind === 'team'" v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" @open-member="openMember" />
+      <ProjectStatisticsReportPanel v-else :stable-loading="kind === 'team'" v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
     </PerformanceTabbedSurface>
     <PerformanceReviewEvaluationDrawer
       v-if="drawerMember"
@@ -253,6 +253,7 @@ onBeforeUnmount(() => { ++request })
 
 <style scoped>
 .result-view-page { display:flex; min-width:0; min-height:0; flex:1; flex-direction:column; overflow-y:auto; padding:var(--performance-review-surface-inset); box-sizing:border-box; background:var(--performance-review-page-bg); --performance-review-table-sticky-top:var(--performance-tab-area-height); }
+.result-view-page--team { scrollbar-gutter: stable; }
 .result-view-state { display:grid; min-height:calc(var(--spacing-8) * 8); place-items:center; color:var(--color-text-secondary); }
 .result-view-state--error { color:var(--color-danger); }
 .result-view-state button { border:0; background:transparent; color:var(--color-primary); cursor:pointer; }

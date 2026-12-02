@@ -150,6 +150,21 @@ describe('CompletionRatePanel', () => {
 
 
 describe('department completion interactions', () => {
+  it('keeps the completion controls while waiting for the department table', async () => {
+    let resolve!: (value: import('@/api/performance').ProjectManagementDepartmentCompletion) => void
+    const provider = vi.fn(() => new Promise<import('@/api/performance').ProjectManagementDepartmentCompletion>(done => { resolve = done }))
+    const wrapper = mount(CompletionRatePanel, { props: { nodes, cycleId: 3, viewMode: 'by-org', departmentProvider: provider } })
+    try {
+      expect(wrapper.find('.toolbar').exists()).toBe(true)
+      expect(wrapper.get('.department-view [role="progressbar"]').attributes('aria-label')).toBe('正在加载组织完成率')
+      expect(wrapper.find('thead').exists()).toBe(false)
+      resolve({ columns: [{ key: 'self-review', title: '自评' }], rows: [{ id: 'dept', department: '部门A', metrics: {} }] })
+      await flushPromises()
+      expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+      expect(wrapper.get('thead').text()).toContain('自评')
+      expect(wrapper.get('tbody').text()).toContain('部门A')
+    } finally { wrapper.unmount() }
+  })
   it('loads scoped rows, expands children and sorts the departments', async () => {
     const provider = vi.fn().mockResolvedValue({ columns: [{ key: 'self-review', title: '自评' }], rows: [
       { id: '公司/部门A', department: '部门A', metrics: { 'self-review': { completion_rate: 50, completed_count: 1, total_count: 2 } }, children: [{ id: '公司/部门A/子部门C', department: '子部门C', metrics: { 'self-review': { completion_rate: 0, completed_count: 0, total_count: 1 } } }] },

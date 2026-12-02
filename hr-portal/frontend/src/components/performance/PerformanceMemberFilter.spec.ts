@@ -1,7 +1,7 @@
 import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
-import { projectManagementApi, type PerformanceMemberFilterField as MemberFilterField } from '@/api/performance'
+import { fetchPerformanceColumnPreference, projectManagementApi, type PerformanceColumnPreferenceScope, type PerformanceMemberFilterField as MemberFilterField, type ProjectMember, type ProjectMemberPage } from '@/api/performance'
 import PerformanceMemberFilter from './PerformanceMemberFilter.vue'
 import PerformanceMemberFilterValue from './PerformanceMemberFilterValue.vue'
 import PerformanceMemberFilterField from './PerformanceMemberFilterField.vue'
@@ -22,7 +22,7 @@ enableAutoUnmount(afterEach)
 vi.mock('@/api/performanceFieldSettings', async () => ({ getPerformanceFilterConditions: vi.fn(), performanceFilterConditionsRevision: (await import('vue')).ref(0) }))
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
-  return { ...actual, projectManagementApi: { ...actual.projectManagementApi, cycleMemberFilterOptions: vi.fn(), cycleMemberFilterPresets: vi.fn(), saveCycleMemberFilterPreset: vi.fn(), deleteCycleMemberFilterPreset: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn() } }
+  return { ...actual, fetchPerformanceColumnPreference: vi.fn(), projectManagementApi: { ...actual.projectManagementApi, cycleMemberFilterOptions: vi.fn(), cycleMemberFilterPresets: vi.fn(), saveCycleMemberFilterPreset: vi.fn(), deleteCycleMemberFilterPreset: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn() } }
 })
 const field: MemberFilterField = { key: 'rating:configured', label: '当前周期绩效结果/动态评级', kind: 'select', operators: [{ value: 'in', label: '包含' }, { value: 'not_in', label: '不包含' }], options: [{ value: 'option-id', label: '3星', subLabel: '符合预期' }] }
 const applied = { logic: 'and' as const, conditions: [{ key: field.key, op: 'in' as const, values: ['option-id'] }] }
@@ -40,6 +40,50 @@ beforeEach(() => {
 })
 
 describe('cycle member advanced filters', () => {
+  it('shows one spinner until rows and authorized columns are ready, then keeps the header during refresh', async () => {
+    const scope: PerformanceColumnPreferenceScope = { cycle_ref: 7, scene: 'management', role_key: 'project_admin' }
+    const schema = { columns: [{ key: 'name', label: '姓名', sortable: true }, { key: 'department', label: '所属部门' }], allowed_column_keys: ['name', 'department'], default_column_keys: ['name', 'department'], locked_column_keys: ['name'], sort_keys: ['name'] }
+    const member = { id: 1, root_review_id: 1, employee_no: 'E1', display_name: '首行员工' } as ProjectMember
+    let resolveColumns!: (value: Awaited<ReturnType<typeof fetchPerformanceColumnPreference>>) => void
+    vi.mocked(fetchPerformanceColumnPreference).mockImplementationOnce(() => new Promise(done => { resolveColumns = done }))
+    vi.mocked(projectManagementApi.cycleMembers).mockResolvedValueOnce({ ...schema, items: [member], total: 1, page: 1, page_size: 50 })
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, preferenceScope: scope, stableLoading: true, showExport: false } })
+    await flushPromises()
+    expect(fetchPerformanceColumnPreference).toHaveBeenCalledWith(scope)
+    expect(vi.mocked(fetchPerformanceColumnPreference).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(projectManagementApi.cycleMembers).mock.invocationCallOrder[0])
+    expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(1)
+    expect(wrapper.find('thead').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('首行员工')
+    resolveColumns({ ...schema, column_keys: ['name'] })
+    await flushPromises()
+    const heading = wrapper.get('thead').element
+    expect(wrapper.findAll('thead th')).toHaveLength(2)
+    expect(wrapper.text()).toContain('首行员工')
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+
+    let resolvePage!: (value: ProjectMemberPage) => void
+    vi.mocked(projectManagementApi.cycleMembers).mockImplementationOnce(() => new Promise(done => { resolvePage = done }))
+    await wrapper.get('thead button').trigger('click')
+    expect(wrapper.get('thead').element).toBe(heading)
+    expect(wrapper.findAll('tbody [role="progressbar"]')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('首行员工')
+    resolvePage({ ...schema, items: [{ ...member, display_name: '刷新员工' }], total: 1, page: 1, page_size: 50 })
+    await flushPromises()
+    expect(wrapper.get('thead').element).toBe(heading)
+    expect(wrapper.text()).toContain('刷新员工')
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+  })
+
+  it('never reveals fallback columns after a column-preference rejection', async () => {
+    const scope: PerformanceColumnPreferenceScope = { cycle_ref: 7, scene: 'management' }
+    vi.mocked(fetchPerformanceColumnPreference).mockRejectedValueOnce({ response: { status: 403 } })
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, preferenceScope: scope, stableLoading: true, showExport: false } })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('列设置加载失败')
+    expect(wrapper.find('thead').exists()).toBe(false)
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+  })
+
   it('uses scoped field/person candidates and never mounts management presets or falls back on rejection', async () => {
     vi.useFakeTimers()
     try {
