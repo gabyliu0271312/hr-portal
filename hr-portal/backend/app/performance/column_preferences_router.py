@@ -19,7 +19,7 @@ from app.performance.auth_context import (
     resolve_trusted_performance_actor,
 )
 from app.performance.column_preferences_model import PerformanceColumnPreference
-from app.performance.member_columns_service import column_schema, normalize_column_keys
+from app.performance.member_columns_service import SCHEMA_KEYS, normalize_column_keys
 from app.performance.models import PerformanceCycle, PerformanceProject, PerformanceProjectNodeSnapshot
 
 router = APIRouter(prefix="/performance/column-preferences", tags=["performance-column-preferences"])
@@ -65,7 +65,6 @@ async def _schema_for(
     role_key: str | None,
 ):
     from app.performance import projects_router as routes
-    from app.performance.member_columns_service import SCHEMA_KEYS
     cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))
     if cycle is None and cycle_ref.isdigit():
         cycle = await db.get(PerformanceCycle, int(cycle_ref))
@@ -87,21 +86,37 @@ async def _schema_for(
         expected = node_role_code({**((node.config or {}).get("template") or {}), "node_type": node.node_type})
         if role_key and role_key != expected:
             raise HTTPException(422, "ROLE_SCOPE_MISMATCH")
-        result = await routes.workbench_task_people(node_id, project_id, "all", context, db, keyword=None, phase_id=None, page=1, page_size=1, sort_by="task_id", sort_order="asc")
+        handler = str((await resolve_trusted_performance_actor(db, context)).actor_ref)
+        scope = routes._review_task_scope_conditions(project_id, node_id, None)
+        rows = await routes._workbench_task_member_rows(db, scope, handler)
+        ratings, _ = await routes._workbench_rating_metadata(rows, db)
+        communication, _ = await routes._communication_final_rating_values(
+            project, [], db, include_schema=bool(rows and rows[0][1].node_type == "result_communication"),
+        )
+        schema, *_ = await routes._workbench_member_column_schema(rows, project, context, handler, db, ratings, communication)
     else:
         if role_key:
             if role_key not in {"hrbp", "project_admin"}:
                 raise HTTPException(422, "INVALID_MANAGEMENT_ROLE")
             context = replace(context, management_role=role_key, management_cycle_id=cycle.id, management_project_id=project_id)
         if project_id is not None:
+            routes._enable_member_read_reuse(db)
             project = await routes._get_project(db, project_id)
             if project.cycle_ref != cycle.cycle_ref:
                 raise HTTPException(404, "PROJECT_NOT_FOUND")
-            result = await routes.list_project_members(project_id, keyword=None, page=1, page_size=1, sort_by=None, sort_order=None, context=context, db=db)
+            try:
+                scope = await routes._project_data_scope(context, project, db, "performance.frontend.data-view")
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+                await routes._task_management_scope(context, project, db, routes.TASK_EVALUATION_AUTHORIZATION_KEY)
+                await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
+                return {key: [] for key in SCHEMA_KEYS}
+            schema = await routes._management_member_schema(context, db, project=project, scope=scope)
         else:
-            result = await routes.cycle_project_members(cycle.id, keyword=None, page=1, page_size=1, sort_by=None, sort_order=None, context=context, db=db)
-    data = result if isinstance(result, dict) else result.model_dump()
-    return {key: data[key] for key in SCHEMA_KEYS}
+            authorized = await routes._cycle_member_scope(cycle.id, context, db)
+            schema = await routes._management_member_schema(context, db, authorized=authorized)
+    return {key: schema[key] for key in SCHEMA_KEYS}
 
 
 async def _canonical_cycle_ref(db, cycle_ref):

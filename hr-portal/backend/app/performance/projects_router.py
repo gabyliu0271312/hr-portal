@@ -3962,10 +3962,7 @@ async def _filter_member_pairs(matches, pairs):
             if project.id in matches and member.employee_no in matches[project.id]]
 
 
-async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None, employee_no=None):
-    from app.performance.member_filters_service import parse_member_filters, filter_member_rows
-
-    parsed_filters = parse_member_filters(filters)
+async def _cycle_member_scope(cycle_id, context, db, *, export=False):
     _enable_member_read_reuse(db)
     if context.management_role:
         from app.performance.management_scope import management_projects
@@ -3992,6 +3989,14 @@ async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db
         authorized.append((project, scope))
     if not authorized:
         raise HTTPException(status_code=403, detail="PERFORMANCE_MEMBER_EXPORT_FORBIDDEN" if export else "PROJECT_DATA_FORBIDDEN")
+    return authorized
+
+
+async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None, employee_no=None):
+    from app.performance.member_filters_service import parse_member_filters
+
+    parsed_filters = parse_member_filters(filters)
+    authorized = await _cycle_member_scope(cycle_id, context, db, export=export)
     merged_schema = await _management_member_schema(context, db, authorized=authorized)
     if schema_out is not None:
         schema_out.update(merged_schema)
@@ -10025,6 +10030,44 @@ async def workbench_task_analysis(
     return await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)
 
 
+async def _workbench_rating_metadata(schema_rows, db):
+    rating_metadata = {}
+    reconsideration_results = {}
+    for task, node, _member in schema_rows:
+        if node.node_type == "result_reconsideration":
+            schema, answers = await _task_visible_content(task, node, db)
+            metadata = _task_rating_metadata(schema, include_readonly=True)
+            reconsideration_results[task.id] = (schema, metadata, _rating_values_from_answers(answers, metadata))
+            node_metadata = rating_metadata.setdefault(node.id, ([], []))[1]
+            for item in metadata:
+                if not any(existing["key"] == item["key"] for existing in node_metadata):
+                    node_metadata.append(item)
+        elif node.id not in rating_metadata:
+            schema = build_self_summary_schema(await _self_summary_template(task, node, db))
+            rating_metadata[node.id] = (schema, _task_rating_metadata(schema))
+    return rating_metadata, reconsideration_results
+
+
+async def _workbench_member_column_schema(rows, project, context, handler, db, rating_metadata, communication_metadata):
+    from app.performance.member_columns_service import column_schema, SNAPSHOT_PROFILE_FIELDS
+
+    visibility_rules = await load_subject_visibility_rules(db)
+    nodes = list({node.id: node for _task, node, _member in rows}.values())
+    fields = set()
+    roles = {}
+    with subject_read_batch(db):
+        for _task, node, member in rows:
+            key = (node.id, getattr(member, "employee_no", None))
+            if key not in roles:
+                roles[key] = await resolve_subject_visibility_role(db, context, handler, member, node, project)
+            fields.update(visibility_rules[roles[key]])
+    schema = column_schema(
+        communication_metadata or [item for _schema, metadata in rating_metadata.values() for item in metadata],
+        fields, nodes, "evaluation", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level"},
+    )
+    return schema, nodes, roles, visibility_rules
+
+
 @router.get("/workbench/tasks/{node_id}/people")
 async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None):
     paged = isinstance(page, int)
@@ -10043,20 +10086,7 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
     rows = [row for row in schema_rows if state == "all" or row[0].status == state]
     if state == "pending":
         rows = [row for row in rows if _task_is_available(row[0], row[1], project)]
-    rating_metadata = {}
-    reconsideration_results = {}
-    for task, node, _member in schema_rows:
-        if node.node_type == "result_reconsideration":
-            schema, answers = await _task_visible_content(task, node, db)
-            metadata = _task_rating_metadata(schema, include_readonly=True)
-            reconsideration_results[task.id] = (schema, metadata, _rating_values_from_answers(answers, metadata))
-            node_metadata = rating_metadata.setdefault(node.id, ([], []))[1]
-            for item in metadata:
-                if not any(existing["key"] == item["key"] for existing in node_metadata):
-                    node_metadata.append(item)
-        elif node.id not in rating_metadata:
-            schema = build_self_summary_schema(await _self_summary_template(task, node, db))
-            rating_metadata[node.id] = (schema, _task_rating_metadata(schema))
+    rating_metadata, reconsideration_results = await _workbench_rating_metadata(schema_rows, db)
     if filters:
         target_nos = {row[0].target_employee_no for row in rows}
         if project is not None and rows and all(node.node_type == "result_communication" for _, node, _ in rows):
@@ -10107,21 +10137,8 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
     allowed_sort_keys.update(item["key"] for item in communication_metadata)
     if sort_by not in allowed_sort_keys and not sort_by.startswith("stage:"):
         raise HTTPException(422, "INVALID_MEMBER_SORT_KEY")
-    visibility_rules = await load_subject_visibility_rules(db)
-    workbench_nodes = list(dict((node.id, node) for _task, node, _member in schema_rows).values())
-    from app.performance.member_columns_service import column_schema as build_column_schema, SNAPSHOT_PROFILE_FIELDS
-    schema_fields = set()
-    visibility_roles = {}
-    with subject_read_batch(db):
-        for _task, schema_node, schema_member in schema_rows:
-            role_key = (schema_node.id, getattr(schema_member, "employee_no", None))
-            if role_key not in visibility_roles:
-                visibility_roles[role_key] = await resolve_subject_visibility_role(db, context, handler, schema_member, schema_node, project)
-            schema_fields.update(visibility_rules[visibility_roles[role_key]])
-    workbench_schema = build_column_schema(
-        communication_metadata or [item for _schema, metadata in rating_metadata.values() for item in metadata],
-        schema_fields, workbench_nodes, "evaluation",
-        available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level"},
+    workbench_schema, workbench_nodes, visibility_roles, visibility_rules = await _workbench_member_column_schema(
+        schema_rows, project, context, handler, db, rating_metadata, communication_metadata,
     )
     schema_sort_key = "name" if sort_by == "display_name" else sort_by
     if schema_rows and schema_sort_key not in workbench_schema["sort_keys"] and sort_by not in {"task_id", "employee_no", "rating"}:

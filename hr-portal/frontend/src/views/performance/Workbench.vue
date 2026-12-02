@@ -29,11 +29,14 @@
         </el-dropdown>
       </div>
 
-      <p v-if="error" role="alert">{{ error }} <button type="button" @click="loadCycle">重新加载</button></p>
+      <p v-if="error" role="alert">{{ error }} <button type="button" @click="retryWorkbench">重新加载</button></p>
       <section v-if="timelineProject || loading" class="timeline-section">
         <div class="timeline-card">
           <div class="timeline-card-content">
-            <div v-if="loading && !timelineProject" class="timeline-placeholder" role="status">正在加载绩效流程…</div>
+            <div v-if="loading && !timelineProject" class="timeline-placeholder" role="status">
+              <span>正在加载绩效流程…</span>
+              <el-skeleton :rows="2" animated aria-hidden="true" />
+            </div>
             <PerformanceWorkbenchTimeline v-else-if="timelineProject" :nodes="projectNodes(timelineProject.project_id)" />
           </div>
         </div>
@@ -53,7 +56,7 @@
       <section class="todo-section">
         <p class="todo-title">我的待办</p>
         <div class="todo-card">
-          <div class="todo-tabs" role="tablist">
+          <div v-if="!loading" class="todo-tabs" role="tablist">
             <button :class="{ active: todoTab === 'pending' }" type="button" @click="todoTab = 'pending'">
               待完成 ({{ pendingCount }})
             </button>
@@ -75,7 +78,10 @@
               <span class="todo-action">{{ todoTab === 'pending' ? '去完成' : '查看' }}</span>
             </a>
           </div>
-          <div v-else class="todo-empty" role="status">{{ loading ? '正在加载待办…' : '暂无内容' }}</div>
+          <div v-else class="todo-empty" role="status">
+            {{ loading ? '正在加载待办…' : '暂无内容' }}
+            <el-skeleton v-if="loading" :rows="2" animated aria-hidden="true" />
+          </div>
         </div>
       </section>
     </section>
@@ -83,6 +89,11 @@
     <aside class="workbench-side">
       <section class="side-card quick-card">
         <div class="quick-title">快捷入口</div>
+        <div v-if="loading" role="status">
+          <span>正在加载快捷入口…</span>
+          <el-skeleton :rows="2" animated aria-hidden="true" />
+        </div>
+        <template v-else>
         <div class="quick-group">
           <div class="quick-group-label">我的绩效</div>
           <button class="quick-link" type="button" @click="goToResults()">
@@ -121,6 +132,7 @@
             <RightOutlinedIcon class="chevron" />
           </button>
         </div>
+        </template>
       </section>
       <section v-if="announcementEnabled" class="side-card announcement-card">
         <h2>公告</h2>
@@ -274,7 +286,9 @@ function resetAnnouncements() {
 watch(() => projectContext.cacheVersion, resetAnnouncements, { flush: 'sync' })
 watch(() => pendingAnnouncement.value?.id, () => { void loadAnnouncementImage() })
 
-watch(activeCycleId, () => {
+watch(activeCycleId, (cycleId) => {
+  loading.value = Boolean(cycleId)
+  error.value = ''
   projects.value = []
   selectionVersion += 1
   snapshots.value = {}
@@ -459,7 +473,23 @@ async function selectCycle(rawCycleId: number | string) {
     if (projectContext.activeCycleId !== cycleId) return
     await router.replace({ query: { cycle_id: String(cycleId) } })
     await loadCycle()
-  } catch { error.value = projectContext.navigationError || '工作台数据加载失败，请稍后重试' }
+  } catch {
+    if (projectContext.activeCycleId === cycleId) {
+      error.value = projectContext.navigationError || '工作台数据加载失败，请稍后重试'
+      loading.value = false
+    }
+  }
+}
+async function retryWorkbench() {
+  loading.value = true
+  error.value = ''
+  try {
+    if (!navigation.value) await projectContext.ensureNavigation()
+    await loadCycle()
+  } catch {
+    error.value = projectContext.navigationError || '工作台数据加载失败，请稍后重试'
+    loading.value = false
+  }
 }
 onMounted(async () => {
   void projectContext.loadResource('access-context', () => performanceApi.getAccessContext(), 30_000)
@@ -480,66 +510,66 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.dev-debug-banner { grid-column: 1 / -1; padding: 8px 12px; border: 1px solid #f3c56b; border-radius: 6px; background: #fff8e6; color: #8a5a00; font-size: 13px; }
-.workbench-page { display: grid; grid-template-columns: minmax(640px, 1fr) 340px; align-items: start; gap: 12px; width: min(1408px, calc(100vw - 40px)); min-width: 992px; max-width: 1408px; min-height: 100%; margin: 0 auto; padding: 18px 0 32px; background: var(--performance-page-surface); color: #172033; }
-.workbench-main { display: flex; min-width: 0; width: auto; flex-direction: column; padding: 20px; border: 0.666667px solid transparent; border-radius: 12px; background: #fff; box-shadow: rgba(31, 35, 41, 0.03) 0 4px 16px 4px, rgba(31, 35, 41, 0.02) 0 4px 8px 0, rgba(31, 35, 41, 0.02) 0 2px 4px -4px; }
+.dev-debug-banner { grid-column: 1 / -1; padding: 8px 12px; border: 1px solid var(--color-warning-border); border-radius: 6px; background: var(--color-warning-light); color: var(--performance-workbench-debug-text); font-size: 13px; }
+.workbench-page { display: grid; grid-template-columns: minmax(640px, 1fr) 340px; align-items: start; gap: 12px; width: min(1408px, calc(100vw - 40px)); min-width: 992px; max-width: 1408px; min-height: 100%; margin: 0 auto; padding: 18px 0 32px; background: var(--performance-page-surface); color: var(--color-text-primary); }
+.workbench-main { display: flex; min-width: 0; width: auto; flex-direction: column; padding: 20px; border: 0.666667px solid transparent; border-radius: 12px; background: var(--color-bg-card); box-shadow: rgba(31, 35, 41, 0.03) 0 4px 16px 4px, rgba(31, 35, 41, 0.02) 0 4px 8px 0, rgba(31, 35, 41, 0.02) 0 2px 4px -4px; }
 .cycle-picker-row { margin: 0 0 16px; }
 .cycle-picker { display: inline-flex; min-width: 0; max-width: 760px; align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; cursor: pointer; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; }
-.cycle-picker-text { overflow: hidden; color: #1f2329; font-size: 20px; font-weight: 600; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
-.cycle-picker-icon { width: 20px; height: 20px; flex: 0 0 20px; color: #646a73; }
+.cycle-picker-text { overflow: hidden; color: var(--color-text-primary); font-size: 20px; font-weight: 600; line-height: 26px; text-overflow: ellipsis; white-space: nowrap; }
+.cycle-picker-icon { width: 20px; height: 20px; flex: 0 0 20px; color: var(--color-text-tertiary); }
 .project-title { margin: 0 0 12px; color: var(--color-text-primary); font-size: 16px; font-weight: 600; }
 .project-section { margin-bottom: 24px; }
 .todo-project { overflow: hidden; max-width: 40%; text-overflow: ellipsis; white-space: nowrap; }
-.timeline-card, .side-card { border: 1px solid #dee0e3; border-radius: 8px; background: #fff; box-shadow: none; }
+.timeline-card, .side-card { border: 1px solid var(--perf-n-300); border-radius: 8px; background: var(--color-bg-card); box-shadow: none; }
 .timeline-card { margin-bottom: 28px; padding: 24px; overflow: hidden; border-width: 0.666667px; box-shadow: none; }
 .timeline-placeholder { display: grid; min-height: 86px; place-items: center; color: var(--color-text-secondary); font-size: 14px; }
 .timeline-card-content { margin: -4px 0; }
-.result-card { display: flex; align-items: center; gap: 22px; margin-top: 14px; padding: 24px 30px; border: 1px solid #edf0f4; border-radius: 12px; background: #fff; box-shadow: 0 5px 18px rgb(26 41 70 / 3%); }
-.result-icon { display: grid; flex: 0 0 auto; width: 56px; height: 56px; place-items: center; border-radius: 12px; background: #f1f5fb; color: #3478f6; font-size: 27px; }
+.result-card { display: flex; align-items: center; gap: 22px; margin-top: 14px; padding: 24px 30px; border: 1px solid var(--color-border-light); border-radius: 12px; background: var(--color-bg-card); box-shadow: 0 5px 18px rgb(26 41 70 / 3%); }
+.result-icon { display: grid; flex: 0 0 auto; width: 56px; height: 56px; place-items: center; border-radius: 12px; background: var(--color-bg-hover); color: var(--color-primary); font-size: 27px; }
 .result-copy { display: grid; flex: 1; gap: 8px; }
 .result-copy strong { font-size: 17px; font-weight: 500; }
-.result-copy span { color: #718098; font-size: 14px; }
-.result-card :deep(.el-button) { min-width: 120px; height: 42px; color: #245fd5; }
+.result-copy span { color: var(--color-text-secondary); font-size: 14px; }
+.result-card :deep(.el-button) { min-width: 120px; height: 42px; color: var(--color-primary-active); }
 .todo-section { margin-top: 0; }
 .todo-title { margin: 0 0 16px; color: rgba(0, 0, 0, 0.65); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: 18px; font-weight: 600; line-height: 27px; }
-.todo-card { display: flex; min-width: 0; min-height: 0; flex-direction: column; border: 0.666667px solid #dee0e3; border-radius: 8px; background: #fff; box-shadow: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; }
+.todo-card { display: flex; min-width: 0; min-height: 0; flex-direction: column; border: 0.666667px solid var(--perf-n-300); border-radius: 8px; background: var(--color-bg-card); box-shadow: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; }
 .todo-tabs { position: relative; display: flex; height: 52px; align-items: flex-start; gap: 0; margin-bottom: 12px; padding: 4px 0 0 16px; border-bottom: 1px solid rgba(31, 35, 41, 0.15); }
-.todo-tabs button { position: relative; display: inline-flex; height: 48px; max-width: 240px; align-items: center; margin-right: 28px; padding: 12px 0; border: 0; background: transparent; color: #1f2329; cursor: pointer; font-family: inherit; font-size: 16px; font-weight: 400; line-height: 24px; transition: color .1s linear, background-color .1s linear, border-color .1s linear; }
+.todo-tabs button { position: relative; display: inline-flex; height: 48px; max-width: 240px; align-items: center; margin-right: 28px; padding: 12px 0; border: 0; background: transparent; color: var(--color-text-primary); cursor: pointer; font-family: inherit; font-size: 16px; font-weight: 400; line-height: 24px; transition: color .1s linear, background-color .1s linear, border-color .1s linear; }
 .todo-tabs button.active { color: var(--color-primary); font-weight: 600; }
-.todo-tabs button.active::after { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; background: #3370ff; content: ''; }
+.todo-tabs button.active::after { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; background: var(--color-primary); content: ''; }
 .todo-list { padding: 8px 20px 0; }
 .todo-empty { display: flex; align-items: center; justify-content: center; margin: 30px 0; padding: 0 20px; color: rgba(0, 0, 0, 0.65); font-size: 14px; line-height: 21px; }
 .todo-item { display: flex; width: 100%; height: 44px; align-items: center; margin: 0 0 16px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
-.todo-icon { display: grid; width: 44px; height: 44px; flex: 0 0 44px; place-items: center; margin-right: 16px; padding: 10px; border-radius: 8px; background: #f5f6f7; color: #3370ff; }
+.todo-icon { display: grid; width: 44px; height: 44px; flex: 0 0 44px; place-items: center; margin-right: 16px; padding: 10px; border-radius: 8px; background: var(--ui-page-background); color: var(--color-primary); }
 .todo-icon :deep(svg) { display: block; width: 24px; height: 24px; color: currentColor; fill: currentColor; }
 .todo-content { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .todo-heading { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.todo-name { overflow: hidden; color: #1f2329; font-size: 14px; font-weight: 400; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
-.todo-heading em { display: flex; overflow: hidden; max-width: 100%; align-items: center; padding: 0 6px; border-radius: 4px; background: rgba(245, 74, 69, 0.2); color: #c02a26; font-size: 12px; font-style: normal; font-weight: 400; line-height: 20px; white-space: nowrap; }
-.todo-content small { margin-top: 4px; color: #646a73; font-size: 12px; font-weight: 400; line-height: 18px; }
-.todo-action { display: flex; min-width: 80px; height: 32px; align-items: center; justify-content: center; margin-left: 16px; padding: 4px 11px; border: 1px solid #bacefd; border-radius: 6px; background: #fff; color: #3370ff; font-size: 14px; font-weight: 400; line-height: 22px; text-align: center; white-space: nowrap; }
+.todo-name { overflow: hidden; color: var(--color-text-primary); font-size: 14px; font-weight: 400; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
+.todo-heading em { display: flex; overflow: hidden; max-width: 100%; align-items: center; padding: 0 6px; border-radius: 4px; background: rgba(245, 74, 69, 0.2); color: var(--performance-workbench-todo-overdue-text); font-size: 12px; font-style: normal; font-weight: 400; line-height: 20px; white-space: nowrap; }
+.todo-content small { margin-top: 4px; color: var(--color-text-tertiary); font-size: 12px; font-weight: 400; line-height: 18px; }
+.todo-action { display: flex; min-width: 80px; height: 32px; align-items: center; justify-content: center; margin-left: 16px; padding: 4px 11px; border: 1px solid var(--performance-workbench-todo-action-border); border-radius: 6px; background: var(--color-bg-card); color: var(--color-primary); font-size: 14px; font-weight: 400; line-height: 22px; text-align: center; white-space: nowrap; }
 .workbench-side { display: grid; align-content: start; gap: 18px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; }
 .side-card { width: 340px; padding: 20px; }
-.quick-card { min-height: 0; border: 0.666667px solid transparent; border-radius: 12px; background: #fff; box-shadow: rgba(31, 35, 41, 0.03) 0 4px 16px 4px, rgba(31, 35, 41, 0.02) 0 4px 8px 0, rgba(31, 35, 41, 0.02) 0 2px 4px -4px; color: rgba(0, 0, 0, 0.65); font-size: 14px; font-weight: 400; line-height: 21px; }
-.quick-title { min-width: 0; min-height: 0; margin-bottom: 12px; color: #1f2329; font-family: inherit; font-size: 18px; font-weight: 600; line-height: 22px; }
+.quick-card { min-height: 0; border: 0.666667px solid transparent; border-radius: 12px; background: var(--color-bg-card); box-shadow: rgba(31, 35, 41, 0.03) 0 4px 16px 4px, rgba(31, 35, 41, 0.02) 0 4px 8px 0, rgba(31, 35, 41, 0.02) 0 2px 4px -4px; color: rgba(0, 0, 0, 0.65); font-size: 14px; font-weight: 400; line-height: 21px; }
+.quick-title { min-width: 0; min-height: 0; margin-bottom: 12px; color: var(--color-text-primary); font-family: inherit; font-size: 18px; font-weight: 600; line-height: 22px; }
 .quick-group { display: flex; min-width: 0; min-height: 0; flex-direction: column; margin: 0 0 12px; }
 .quick-group:last-child { margin-bottom: 0; }
-.quick-group-label { min-width: 0; min-height: 0; color: #646a73; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; }
-.quick-link { display: flex; width: calc(100% + 16px); height: 30px; min-width: 0; align-items: center; margin: 0 -8px; padding: 4px 8px; border: 0; border-radius: 4px; background: transparent; color: #1479e1; cursor: pointer; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 21px; text-align: left; transition: color .3s, background-color .3s; }
-.quick-link:hover { background: #f5f6f7; }
-.quick-icon-slot { display: inline-block; width: 16px; height: 16px; flex: 0 0 16px; margin-right: 8px; color: #3370ff; line-height: 0; text-align: center; }
+.quick-group-label { min-width: 0; min-height: 0; color: var(--color-text-tertiary); font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; }
+.quick-link { display: flex; width: calc(100% + 16px); height: 30px; min-width: 0; align-items: center; margin: 0 -8px; padding: 4px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--color-link); cursor: pointer; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 21px; text-align: left; transition: color .3s, background-color .3s; }
+.quick-link:hover { background: var(--ui-page-background); }
+.quick-icon-slot { display: inline-block; width: 16px; height: 16px; flex: 0 0 16px; margin-right: 8px; color: var(--color-primary); line-height: 0; text-align: center; }
 .quick-icon-slot.is-warning { color: var(--color-text-warning-strong); }
 .quick-icon-slot :deep(svg) { display: inline-block; overflow: hidden; width: 16px; height: 16px; line-height: 16px; }
-.quick-link-text { min-width: 0; overflow: hidden; flex: 1; box-sizing: border-box; color: #1f2329; cursor: pointer; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
+.quick-link-text { min-width: 0; overflow: hidden; flex: 1; box-sizing: border-box; color: var(--color-text-primary); cursor: pointer; font-family: inherit; font-size: 14px; font-weight: 400; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
 .quick-result-spacer { flex: 0 0 auto; margin-right: 4px; margin-left: 16px; }
-.quick-group .chevron { display: block; width: 12px; height: 12px; flex: 0 0 12px; color: #8f959e; line-height: 0; }
-.announcement-card h2 { margin: 0 0 12px; color: #1f2329; font-family: inherit; font-size: 18px; font-weight: 500; line-height: 27px; }
+.quick-group .chevron { display: block; width: 12px; height: 12px; flex: 0 0 12px; color: var(--color-text-placeholder); line-height: 0; }
+.announcement-card h2 { margin: 0 0 12px; color: var(--color-text-primary); font-family: inherit; font-size: 18px; font-weight: 500; line-height: 27px; }
 .announcement-card .announcement-link { display: flex; width: 100%; align-items: center; justify-content: space-between; margin-top: 12px; padding: 0; border: 0; background: transparent; cursor: pointer; font-family: inherit; text-align: left; text-decoration: none; }
 .announcement-card .announcement-link:first-of-type { margin-top: 0; }
-.announcement-card .announcement-link span { overflow: hidden; color: #3370ff; font-size: 14px; font-weight: 400; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
-.announcement-card time { color: #8b96a7; font-size: 13px; white-space: nowrap; }
+.announcement-card .announcement-link span { overflow: hidden; color: var(--color-primary); font-size: 14px; font-weight: 400; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
+.announcement-card time { color: var(--color-text-placeholder); font-size: 13px; white-space: nowrap; }
 .announcement-ack-status { flex-shrink: 0; margin-inline: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-sm); }
 .announcement-link:focus-visible { outline: 0; box-shadow: var(--performance-button-focus-ring); }
-.announcement-state { color: #8b96a7; font-size: 13px; line-height: 20px; }
+.announcement-state { color: var(--color-text-placeholder); font-size: 13px; line-height: 20px; }
 @media (max-width: 720px) { .workbench-page { width: calc(100vw - 32px); min-width: 0; grid-template-columns: 1fr; padding: 16px 0; } .workbench-main, .side-card { width: 100%; } .workbench-side { grid-template-columns: 1fr; } .timeline-card { overflow-x: auto; padding: 24px 12px 18px; } .result-card { align-items: flex-start; padding: 18px; } .result-card :deep(.el-button) { min-width: 76px; } .todo-tabs { padding: 0 14px; } .todo-item { gap: 12px; } .todo-icon { width: 44px; height: 44px; font-size: 21px; } .todo-action { padding: 8px 12px; } }
 </style>

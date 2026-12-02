@@ -262,6 +262,61 @@ async def test_column_preferences_canonical_scope_owner_and_normalized_roundtrip
 
 
 @pytest.mark.asyncio
+async def test_column_preferences_builds_cycle_schema_without_loading_member_page(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.performance import column_preferences_router as routes, projects_router
+
+    cycle = SimpleNamespace(id=7, cycle_ref="C7")
+    db = SimpleNamespace(scalar=AsyncMock(return_value=cycle))
+    account = context()
+    authorized = [(SimpleNamespace(id=3), {"E1"})]
+    schema = column_schema([], ["department"])
+    scope = AsyncMock(return_value=authorized)
+    build = AsyncMock(return_value=schema)
+    read_page = AsyncMock(side_effect=AssertionError("column settings must not read member rows"))
+    monkeypatch.setattr(projects_router, "_cycle_member_scope", scope)
+    monkeypatch.setattr(projects_router, "_management_member_schema", build)
+    monkeypatch.setattr(projects_router, "cycle_project_members", read_page)
+
+    assert await routes._schema_for(db, account, "C7", "management", None, None, "hrbp") == schema
+    scoped_context = scope.await_args.args[1]
+    assert scoped_context.management_role == "hrbp" and scoped_context.management_cycle_id == 7
+    build.assert_awaited_once_with(scoped_context, db, authorized=authorized)
+    read_page.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_evaluation_column_preferences_uses_handler_scope_without_row_hydration(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.performance import column_preferences_router as routes, projects_router
+
+    cycle = SimpleNamespace(id=7, cycle_ref="C7")
+    project = SimpleNamespace(cycle_ref="C7")
+    node = SimpleNamespace(id=12, node_type="result_communication", config={})
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=[cycle, node]))
+    account = context()
+    rows = [(SimpleNamespace(id=1), node, None)]
+    scope = AsyncMock(return_value=rows)
+    metadata = AsyncMock(return_value=([], {}))
+    schema = column_schema([], ["department"], scene="evaluation")
+    monkeypatch.setattr(projects_router, "_get_project", AsyncMock(return_value=project))
+    monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="E1")))
+    monkeypatch.setattr(projects_router, "_workbench_task_member_rows", scope)
+    monkeypatch.setattr(projects_router, "_workbench_rating_metadata", AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(projects_router, "_communication_final_rating_values", metadata)
+    build = AsyncMock(return_value=(schema, [], {}, {}))
+    monkeypatch.setattr(projects_router, "_workbench_member_column_schema", build)
+    read_page = AsyncMock(side_effect=AssertionError("column settings must not hydrate evaluation rows"))
+    monkeypatch.setattr(projects_router, "workbench_task_people", read_page)
+
+    assert await routes._schema_for(db, account, "C7", "evaluation", 3, "communicate", None) == schema
+    assert scope.await_args.args[2] == "E1"
+    metadata.assert_awaited_once_with(project, [], db, include_schema=True)
+    build.assert_awaited_once_with(rows, project, account, "E1", db, {}, [])
+    read_page.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_column_preferences_deny_before_writing_and_validate_payload(monkeypatch):
     from pydantic import ValidationError
     from unittest.mock import AsyncMock

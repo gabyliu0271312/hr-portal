@@ -98,7 +98,10 @@ describe('PerformanceWorkbench project context', () => {
     let rejectNavigation!: (cause: Error) => void
     vi.mocked(performanceNavigationApi.get).mockReturnValueOnce(new Promise((_resolve, reject) => { rejectNavigation = reject }))
     await wrapper.get('.select-cycle-two').trigger('click')
-    expect(wrapper.findAll('.quick-group')).toHaveLength(1)
+    expect(wrapper.findAll('.quick-group')).toHaveLength(0)
+    expect(wrapper.text()).toContain('正在加载绩效流程')
+    expect(wrapper.text()).toContain('正在加载待办')
+    expect(wrapper.text()).toContain('正在加载快捷入口')
     rejectNavigation(new Error('navigation failed'))
     await flushPromises()
     expect(wrapper.findAll('.quick-group')).toHaveLength(1)

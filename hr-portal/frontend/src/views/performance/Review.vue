@@ -1,19 +1,22 @@
 <template>
   <div class="review-page">
     <PerformanceReviewCategorySidebar
-      :categories="visibleCategories"
+      :categories="sidebarCategories"
       :filter-options="cycleOptions"
       :active-filter-value="projectContext.activeCycleId ?? undefined"
       @select-filter="selectCycle"
-      :projects="overview?.projects || []"
+      :projects="reviewProjects"
       :active-project="overview?.active_project || null"
       :selected-node-id="resultScopeKind ? selectedNodeId : calibrationSelected ? '__calibration__' : isReviewer360Node(selectedNode || {}) ? '__reviewer-360__' : `${activeProjectId}:${selectedNodeId}`"
       :loading="loading"
       @select-project="selectProject"
       @select-node="selectNode"
     >
+      <template v-if="reviewNavigationError" #cycle-actions>
+        <p role="alert">{{ reviewNavigationError }} <button type="button" @click="loadReviewNavigation(projectContext.activeCycleId)">重试</button></p>
+      </template>
     </PerformanceReviewCategorySidebar>
-    <PerformanceResultScopeView v-if="resultScopeKind && projectContext.activeCycleId" :kind="resultScopeKind" :cycle-id="projectContext.activeCycleId" />
+    <PerformanceResultScopeView v-if="resultScopeKind && projectContext.activeCycleId" :kind="resultScopeKind" :cycle-id="projectContext.activeCycleId" :cycle-name="projectContext.navigation?.active_cycle?.cycle_name" />
     <PerformanceCalibrationWorkspace
       v-else-if="calibrationSelected && projectContext.activeCycleId"
       :cycle-id="projectContext.activeCycleId"
@@ -125,6 +128,9 @@ const routeProjectId = Number(route.query.project_id)
 if (Number.isFinite(routeProjectId) && routeProjectId > 0) projectContext.setActiveProjectId(routeProjectId)
 const activeProjectId = computed(() => projectContext.activeProjectId || undefined)
 const overview = ref<PerformanceReviewOverview | null>(null)
+const navigationProjects = ref<PerformanceReviewOverview['projects'] | null>(null)
+const reviewNavigationError = ref('')
+const reviewProjects = computed(() => overview.value?.projects || navigationProjects.value || [])
 const selectedNodeId = ref(String(route.query.node || projectContext.selectedReviewNode(activeProjectId.value) || ''))
 const loading = ref(true)
 const error = ref('')
@@ -207,14 +213,17 @@ const resultScopeKind = computed<'team' | 'focus' | null>(() => {
   return null
 })
 const scopeRoute = () => route.query.node === TEAM_RESULT_NODE_ID || route.query.node === FOCUS_RESULT_NODE_ID
-const resultScopeNodes = computed<PerformanceReviewNode[]>(() => [
-  ...(projectContext.navigation?.can_view_team_results ? [{ node_id: TEAM_RESULT_NODE_ID, node_name: '查看团队绩效结果', node_type: 'team_results', entry_mode: 'none' as const, executor_label: '', status: 'completed' as const, start_at: null, end_at: null, action_url: '' }] : []),
-  ...(projectContext.navigation?.can_view_focus_results ? [{ node_id: FOCUS_RESULT_NODE_ID, node_name: '关注人员的绩效结果', node_type: 'focus_results', entry_mode: 'none' as const, executor_label: '', status: 'completed' as const, start_at: null, end_at: null, action_url: '' }] : []),
-])
+const resultScopeNodes = computed<PerformanceReviewNode[]>(() => {
+  const navigation = projectContext.navigation
+  if (projectContext.navigationLoading || navigation?.active_cycle?.cycle_id !== projectContext.activeCycleId) return []
+  return [
+    ...(navigation?.can_view_team_results ? [{ node_id: TEAM_RESULT_NODE_ID, node_name: '查看团队绩效结果', node_type: 'team_results', entry_mode: 'none' as const, executor_label: '', status: 'completed' as const, start_at: null, end_at: null, action_url: '' }] : []),
+    ...(navigation?.can_view_focus_results ? [{ node_id: FOCUS_RESULT_NODE_ID, node_name: '关注人员的绩效结果', node_type: 'focus_results', entry_mode: 'none' as const, executor_label: '', status: 'completed' as const, start_at: null, end_at: null, action_url: '' }] : []),
+  ]
+})
 const projectCategories = computed(() => {
   const categories: Array<{ key: string; label: string; nodes: ReviewNavigationNode[] }> = []
-  const projects = overview.value?.projects || []
-  for (const project of projects) {
+  for (const project of reviewProjects.value) {
     const source = project.project_id === overview.value?.active_project?.project_id ? overview.value : projectContext.reviewOverview(project.project_id)
     for (const category of source?.categories || []) {
       if (!category.nodes.length) continue
@@ -235,7 +244,7 @@ const reviewer360Nodes = computed(() => projectCategories.value.flatMap(category
   .filter(node => node.project_id && isReviewer360Node(node)))
 const reviewer360NotStarted = computed(() => reviewer360Nodes.value.length > 0 && reviewer360Nodes.value.every(node => node.status === 'not_started'))
 const reviewer360Sources = computed(() => reviewer360Nodes.value
-  .map(node => ({ project_id: node.project_id!, node_id: node.node_id, project_name: overview.value?.projects.find(project => project.project_id === node.project_id)?.project_name || '', node_name: node.node_name })))
+  .map(node => ({ project_id: node.project_id!, node_id: node.node_id, project_name: reviewProjects.value.find(project => project.project_id === node.project_id)?.project_name || '', node_name: node.node_name })))
 const visibleCategories = computed(() => projectCategories.value.map(category => {
   const nodes: ReviewNavigationNode[] = []
   const feedback = category.nodes.filter(isReviewer360Node)
@@ -254,6 +263,8 @@ const visibleCategories = computed(() => projectCategories.value.map(category =>
   }
   return { ...category, nodes }
 }))
+const sidebarCategories = computed(() => navigationProjects.value || overview.value || reviewNavigationError.value || projectContext.navigation?.review_projects.length === 0
+  ? visibleCategories.value : [])
 const cycleOptions = computed(() => projectContext.cycles.map(cycle => ({ value: cycle.cycle_id, label: cycle.cycle_name })))
 const allNodes = computed(() => projectCategories.value.flatMap(category => category.nodes).filter(node => !node.project_id || node.project_id === activeProjectId.value))
 const selectedNode = computed(() => resultScopeKind.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : overview.value?.active_project?.project_id === activeProjectId.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : null)
@@ -369,15 +380,22 @@ function routeTaskId() {
 let overviewRequest = 0
 let disposed = false
 onBeforeUnmount(() => { disposed = true; ++overviewRequest })
-async function loadReviewNavigation(cycleId: number) {
+async function loadReviewNavigation(cycleId: number | null) {
+  if (!cycleId) return
   const cacheVersion = projectContext.cacheVersion
-  const value = await projectContext.loadResource(`review-navigation:${cycleId}`, () => performanceReviewApi.navigation(cycleId))
-  if (disposed || cycleId !== projectContext.activeCycleId || cacheVersion !== projectContext.cacheVersion) return value
-  for (const item of value.overviews) {
-    const projectId = item.active_project?.project_id
-    if (!projectId || !projectContext.reviewOverview(projectId)) projectContext.setReviewOverview(item)
+  const current = () => !disposed && cycleId === projectContext.activeCycleId && cacheVersion === projectContext.cacheVersion
+  reviewNavigationError.value = ''
+  try {
+    const value = await projectContext.loadResource(`review-navigation:${cycleId}`, () => performanceReviewApi.navigation(cycleId))
+    if (!current()) return
+    for (const item of value.overviews) {
+      const projectId = item.active_project?.project_id
+      if (projectId && !projectContext.reviewOverview(projectId)) projectContext.setReviewOverview(item)
+    }
+    navigationProjects.value = value.projects
+  } catch {
+    if (current()) reviewNavigationError.value = '部分项目评估导航加载失败'
   }
-  return value
 }
 async function loadOverview(projectId?: number, silent = false) {
   if (disposed) return
@@ -406,6 +424,8 @@ async function selectCycle(rawCycleId: number | string) {
   const cycleId = Number(rawCycleId)
   if (!Number.isFinite(cycleId) || cycleId <= 0 || cycleId === projectContext.activeCycleId) return
   overview.value = null
+  navigationProjects.value = null
+  reviewNavigationError.value = ''
   selectedNodeId.value = ''
   drawerMember.value = null
   loading.value = true
@@ -414,6 +434,7 @@ async function selectCycle(rawCycleId: number | string) {
     if (projectContext.activeCycleId !== cycleId) return
     if (!navigation.can_review) { await router.replace('/performance/workbench'); return }
     await router.replace({ query: { cycle_id: String(cycleId) } })
+    void loadReviewNavigation(cycleId)
     await loadOverview()
   } catch { error.value = '绩效评估加载失败，请稍后重试' }
   finally { loading.value = false }
@@ -540,10 +561,7 @@ onMounted(async () => {
       ...(route.query.member_project_id ? { member_project_id: route.query.member_project_id, employee_no: route.query.employee_no, rootReviewId: route.query.rootReviewId, activeTab: route.query.activeTab } : {}),
     } })
   }
-  const cycleId = projectContext.activeCycleId
-  if (cycleId) void loadReviewNavigation(cycleId).catch(() => {
-    if (!disposed) error.value = '部分项目评估导航加载失败，请重试'
-  })
+  void loadReviewNavigation(projectContext.activeCycleId)
   if (projectContext.navigation && !projectContext.navigation.review_projects.some(project => project.project_id === activeProjectId.value)) {
     if (routeProjectId > 0 && !scopeRoute()) { error.value = '当前项目不存在或无权查看'; loading.value = false; return }
     projectContext.setActiveProjectId(projectContext.navigation.review_projects[0]?.project_id ?? null)

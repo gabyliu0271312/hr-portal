@@ -1,5 +1,10 @@
 <template>
   <PerformanceSurfaceCard title="完成率">
+    <div v-if="loading" class="completion-loading" role="status">
+      <span>正在加载总览统计…</span>
+      <el-skeleton :rows="3" animated aria-hidden="true" />
+    </div>
+    <template v-else>
     <div class="toolbar">
       <PerformanceSegmentedControl :model-value="viewMode" :options="viewOptions" aria-label="完成率查看维度" @update:model-value="selectViewMode" />
       <PerformanceWorkspaceFilter :cycle-id="cycleId" :context-key="filterContextKey" :model-value="filters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" :default-conditions="false" @update:model-value="emit('update:filters', $event)" />
@@ -43,6 +48,7 @@
         </template>
       </CompletionNodeCard>
     </div>
+    </template>
   </PerformanceSurfaceCard>
 </template>
 
@@ -61,7 +67,7 @@ import ViewVideoOutlinedIcon from './ViewVideoOutlinedIcon.vue'
 import OrganizationOutlinedIcon from './OrganizationOutlinedIcon.vue'
 
 import type { PerformanceManagementReturnSnapshot } from '@/stores/performanceProjectContext'
-const props = defineProps<{ nodes: CompletionNode[]; cycleId?: number; filters?: PerformanceMemberFilters; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; filterContextKey?: string; departmentProvider?: (cycleId: number) => Promise<ProjectManagementDepartmentCompletion>; viewMode?: string; initialState?: PerformanceManagementReturnSnapshot['completion'] }>()
+const props = defineProps<{ nodes: CompletionNode[]; loading?: boolean; cycleId?: number; filters?: PerformanceMemberFilters; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; filterContextKey?: string; departmentProvider?: (cycleId: number) => Promise<ProjectManagementDepartmentCompletion>; viewMode?: string; initialState?: PerformanceManagementReturnSnapshot['completion'] }>()
 const emit = defineEmits<{ 'update:filters': [filters: PerformanceMemberFilters]; action: [payload: { action: 'remind' | 'enable-result'; nodeKey: string; title: string; description?: string; departmentPath?: string }]; 'update:viewMode': [value: string] }>()
 const viewMode = computed(() => props.viewMode || 'by-person')
 const viewOptions = [
@@ -117,8 +123,17 @@ async function loadDepartment() {
   departmentError.value = ''
   try { const data = await props.departmentProvider(props.cycleId); if (request === departmentRequest) departmentData.value = data } catch { if (request === departmentRequest) departmentError.value = '组织完成率加载失败，请稍后重试' } finally { if (request === departmentRequest) departmentLoading.value = false }
 }
-watch(() => props.viewMode, (value) => { if (value === 'by-org') void loadDepartment() }, { immediate: true })
-watch(() => [props.cycleId, props.departmentProvider, props.filterContextKey, JSON.stringify(props.filters)], () => { ++departmentRequest; departmentData.value = null; expanded.value = new Set(); departmentLoading.value = false; departmentError.value = ''; if (viewMode.value === 'by-org') void loadDepartment() })
+watch([() => props.loading, viewMode, () => props.cycleId, () => props.departmentProvider, () => props.filterContextKey, () => JSON.stringify(props.filters)],
+  ([loading, mode, ...scope], previous) => {
+    if (previous.length && scope.some((value, index) => value !== previous[index + 2])) {
+      ++departmentRequest
+      departmentData.value = null
+      expanded.value = new Set()
+      departmentLoading.value = false
+      departmentError.value = ''
+    }
+    if (!loading && mode === 'by-org') void loadDepartment()
+  }, { immediate: true })
 onBeforeUnmount(() => { ++departmentRequest })
 </script>
 
@@ -139,6 +154,7 @@ onBeforeUnmount(() => { ++departmentRequest })
 .rate-link { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; font-family: inherit; }
 .rate-link:focus-visible { outline: 0; box-shadow: 0 0 0 var(--ui-radio-focus-width) var(--performance-completion-focus-ring); }
 .department-table small { color: var(--ui-table-text-color); font-size: var(--font-size-xs); line-height: var(--performance-member-status-line-height); }
+.completion-loading { display: grid; gap: var(--spacing-3); min-height: var(--performance-completion-state-min-height); color: var(--performance-text-secondary); }
 .department-state { display: grid; min-height: var(--performance-completion-state-min-height); place-items: center; gap: var(--spacing-2); color: var(--performance-text-secondary); }
 .department-state--error { color: var(--performance-completion-error-color); }
 .department-state button { border: 0; background: transparent; color: var(--color-primary); cursor: pointer; font: inherit; }
