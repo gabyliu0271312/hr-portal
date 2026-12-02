@@ -322,7 +322,13 @@ export interface ProjectCalibrationAuthorization {
   authorized_at: string | null
 }
 
+export interface PerformanceReminderDisplayPerson {
+  display_name: string
+}
+
 export interface ProjectManagementReminderPerson extends PerformanceWorkbenchTaskPerson {
+  reminder_targets?: PerformanceReminderDisplayPerson[]
+  hrbp_people?: PerformanceReminderDisplayPerson[]
   project_id: number
   can_authorize: boolean
   project_name: string
@@ -1607,7 +1613,7 @@ export const projectManagementApi = {
       cycle_id: cycleId, node_key: nodeKey, selection, department, result_kind: resultKind,
       skip_recently_reminded: skipRecentlyReminded, request_id: requestId,
     })
-    if (data.success !== true || data.code !== 0) throw new Error(data.msg)
+    if (data.success !== true) throw new Error(data.msg)
     return data
   },
   async delegationCandidates(projectId: number, taskId: number): Promise<Array<{ employee_no: string; display_name: string; department_path?: string; direct_supervisor_employee_no?: string }>> {

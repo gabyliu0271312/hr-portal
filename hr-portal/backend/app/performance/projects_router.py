@@ -6740,6 +6740,14 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     "selectable": bool(eligible_handlers),
                     "unavailable_reason": None if eligible_handlers else "处理人不在当前快照或已离职" if not active_handlers else "处理人未关联可用的飞书账号",
                 }
+                if node_key == "manager-review":
+                    hrbp_name = handler_names.get(str(member.hrbp_employee_no)) if "hrbp" in visible_fields else None
+                    values["hrbp"] = hrbp_name
+                    values["hrbp_people"] = [{"display_name": hrbp_name}] if hrbp_name else []
+                    values["reminder_targets"] = [
+                        {"display_name": handler_names[handler]}
+                        for handler in sorted(handlers) if handler_names.get(handler)
+                    ]
                 rows.append(mask_profile_values(values, visible_fields))
     return rows
 

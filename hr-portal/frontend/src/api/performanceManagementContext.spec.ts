@@ -41,7 +41,9 @@ describe('management request scope', () => {
     expect(requests[0].params).toMatchObject({ cycle_id: '9', project_id: '29', management_role: 'hrbp' })
     expect(JSON.parse(requests[0].data)).toEqual({ cycle_id: 9, node_key: 'work-summary', selection, department: '部门', skip_recently_reminded: true, request_id: 'request-1' })
     expect(receipt.data.job_id).toBe(7)
-    api.defaults.adapter = async config => ({ ...response(config), data: { code: 1, success: false, msg: '未受理', data: {} } })
+    api.defaults.adapter = async config => ({ ...response(config), data: { success: true, msg: '操作成功', data: {} } })
+    await expect(projectManagementApi.submitCycleReminder(9, 'work-summary', selection, undefined, true, undefined, 'request-1')).resolves.toMatchObject({ success: true })
+    api.defaults.adapter = async config => ({ ...response(config), data: { code: 0, success: false, msg: '未受理', data: {} } })
     await expect(projectManagementApi.submitCycleReminder(9, 'work-summary', selection, undefined, true, undefined, 'request-1')).rejects.toThrow('未受理')
   })
   it('sends reviewer invitation source task in the query and only roster fields in the body', async () => {

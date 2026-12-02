@@ -4,12 +4,12 @@ import PerformanceReminderPanel from './PerformanceReminderPanel.vue'
 import PerformanceTaskOverlay from './PerformanceTaskOverlay.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
 import PerformanceColumnVisibilityDrawer from './PerformanceColumnVisibilityDrawer.vue'
-import type { ReminderListResult } from './performanceReminder'
+import { reminderCellValue, type ReminderListResult } from './performanceReminder'
 import type { ProjectManagementReminderPerson } from '@/api/performance'
 
 vi.mock('@/api/client', () => ({ getToken: () => null, api: { get: vi.fn().mockRejectedValue(new Error('Unexpected network request')), post: vi.fn().mockRejectedValue(new Error('Unexpected network request')) } }))
 enableAutoUnmount(afterEach)
-afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = ''; document.body.style.overflow = '' })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.innerHTML = ''; document.body.style.overflow = '' })
 
 const result = (): ReminderListResult => ({
   items: [{ task_id: 11, aggregate_task_id: 11, project_id: 3, employee_no: 'E001', display_name: '张三', job_family: '产品', job_category: '策划', job_sequence: '产品-策划', position_level: 'P6', hire_date: '2020-01-01', department: '产品中心', employee_type: '正式员工', employment_status: '在职', status: 'pending', due_at: '2026-09-30T00:00:00Z' }],
@@ -517,8 +517,10 @@ describe('cycle reminder selection', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('已选择 150 条')
     expect(wrapper.get('.selection-bar .performance-button--primary').text()).toBe('催办')
+    expect(wrapper.get('.selection-bar .performance-button--primary').find('svg').exists()).toBe(false)
     await wrapper.get('.selection-bar__clear').trigger('click')
     await flushPromises()
+    expect(wrapper.find('.selection-bar').exists()).toBe(false)
     expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('selectedKeys')).toEqual([])
     await wrapper.findAll('tbody input[type="checkbox"]')[1].setValue(true)
     expect(wrapper.get('.selection-bar').text()).toContain('已选择 1 条')
@@ -542,6 +544,41 @@ describe('cycle reminder selection', () => {
     expect(wrapper.find('.selection-bar .performance-button--primary').text()).toBe('催办')
     expect(wrapper.findAll('.selection-bar button').filter(button => /授权他人处理|转交他人处理/.test(button.text()))).toHaveLength(0)
     wrapper.unmount(); people.mockRestore()
+  })
+
+  it('shows the people that fit and opens only the remaining people in both columns', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('compact-people') ? 140 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.classList.contains('compact-people__tag') ? 82 : 24, 24)
+    })
+    const data = result()
+    const row = {
+      ...data.items[0],
+      reminder_targets: [{ display_name: '处理人甲' }, { display_name: '处理人乙' }],
+      hrbp_people: [{ display_name: '人力伙伴甲' }, { display_name: '人力伙伴乙' }],
+    }
+    data.items = [row, { ...row, task_id: 12, hrbp: '不得回退的姓名', hrbp_people: [] }]
+    data.columns.push({ key: 'reminder_target', label: '催办对象' }, { key: 'hrbp', label: 'HRBP' })
+    const wrapper = mount(PerformanceReminderPanel, { attachTo: document.body, props: { context, mode: 'cycle-remind', provider: vi.fn().mockResolvedValue(data) } })
+    await flushPromises()
+    const cells = wrapper.get('tbody tr').findAll('.compact-people--tags')
+    for (const [index, [visible, hidden]] of [['处理人甲', '处理人乙'], ['人力伙伴甲', '人力伙伴乙']].entries()) {
+      expect(cells[index].get(':scope > .compact-people__tag .member-name').text()).toBe(visible)
+      const overflow = cells[index].get(':scope > button')
+      expect(overflow.text()).toBe('+1')
+      await overflow.trigger(index === 0 ? 'mouseenter' : 'focus')
+      await flushPromises()
+      expect(document.body.querySelector('.performance-compact-people-popover .member-name')?.textContent).toBe(hidden)
+      expect(document.body.querySelector('.performance-compact-people-popover')?.textContent).not.toContain(visible)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await flushPromises()
+      expect(document.body.querySelector('.performance-compact-people-popover')).toBeNull()
+    }
+    expect(reminderCellValue(row, 'reminder_target')).toBe('处理人甲、处理人乙')
+    expect(reminderCellValue(data.items[1], 'hrbp')).toBe('--')
+    expect(wrapper.text()).not.toContain('不得回退的姓名')
   })
 
   it('reuses the member-list delegation dialog with its complete task contract', async () => {
@@ -568,9 +605,9 @@ describe('cycle reminder selection', () => {
     })
     await flushPromises()
     await wrapper.find('tbody input[type="checkbox"]').setValue(true)
-    expect(wrapper.get('.selection-bar').text()).toContain('授权他人处理')
-    expect(wrapper.get('.selection-bar').text()).toContain('转交他人处理')
-    await wrapper.findAll('.selection-bar button').find(button => button.text() === '授权他人处理')!.trigger('click')
+    const delegationButtons = wrapper.findAll('.selection-bar .performance-button--outline-primary')
+    expect(delegationButtons.map(button => button.text())).toEqual(['授权他人处理', '转交他人处理'])
+    await delegationButtons[0].trigger('click')
     await flushPromises()
     const dialog = wrapper.getComponent({ name: 'PerformanceTaskDelegationDialog' })
     expect(dialog.props('action')).toBe('AUTHORIZE')
@@ -582,10 +619,16 @@ describe('cycle reminder selection', () => {
       can_authorize: true,
       task_map: taskMap,
     }])
+    dialog.vm.$emit('update:modelValue', false)
+    await delegationButtons[1].trigger('click')
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(dialog.props('action')).toBe('TRANSFER')
+    expect(dialog.props('tasks')).toHaveLength(1)
     wrapper.unmount(); people.mockRestore()
   })
 
-  it('matches the live range request after durable acceptance', async () => {
+  it('submits with a valid UUID without randomUUID and hides the bar after acceptance', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
     const { ElMessage } = await import('element-plus')
     const success = vi.spyOn(ElMessage, 'success')
     const api = await import('@/api/performance')
@@ -600,8 +643,11 @@ describe('cycle reminder selection', () => {
     ;(ElMessage.success as ReturnType<typeof vi.fn>).mockClear?.()
     ;(document.body.querySelector('.performance-confirm-dialog--submit .performance-confirm-dialog__button--danger') as HTMLButtonElement).click()
     await flushPromises()
-    expect(sending).toHaveBeenCalledWith(1, 'evaluation-1', { is_select_all: true, selected_task_ids: [], deselected_task_ids: [], keyword: undefined }, undefined, true, undefined, expect.any(String))
+    expect(sending).toHaveBeenCalledWith(1, 'evaluation-1', { is_select_all: true, selected_task_ids: [], deselected_task_ids: [], keyword: undefined }, undefined, true, undefined, expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i))
     expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('selectedKeys')).toEqual([])
+    expect((wrapper.get('tbody input[type="checkbox"]').element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.find('.selection-bar').exists()).toBe(false)
+    expect(wrapper.find('.selection-bar-spacer').exists()).toBe(false)
     expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
     expect(wrapper.find('.performance-reminder-notice').exists()).toBe(false)
     expect(success).toHaveBeenCalledWith('催办成功')
@@ -628,13 +674,14 @@ describe('cycle reminder selection', () => {
     await flushPromises()
     expect(sending).toHaveBeenCalledWith(1, 'evaluation-1', { is_select_all: true, selected_task_ids: [], deselected_task_ids: [2, 51], keyword: undefined }, undefined, true, undefined, expect.any(String))
     expect(table.props('selectionCount')).toBe(0)
-    expect(wrapper.get('.selection-bar').text()).toContain('已选择 0 条')
+    expect(wrapper.find('.selection-bar').exists()).toBe(false)
   })
 
   it('keeps the same request ID on acceptance failure and never shows success before acceptance', async () => {
     const api = await import('@/api/performance')
     const { ElMessage } = await import('element-plus')
     const success = vi.spyOn(ElMessage, 'success')
+    const failure = vi.spyOn(ElMessage, 'error')
     const sending = vi.spyOn(api.projectManagementApi, 'submitCycleReminder').mockRejectedValue(new Error('not accepted'))
     const wrapper = mount(PerformanceReminderPanel, { props: { context, provider: vi.fn().mockResolvedValue(result()), mode: 'cycle-remind' } })
     await flushPromises()
@@ -645,6 +692,8 @@ describe('cycle reminder selection', () => {
       await flushPromises()
     }
     expect(success).not.toHaveBeenCalled()
+    expect(failure).toHaveBeenCalledWith('催办未确认受理，请稍后重试')
+    expect(wrapper.get('.selection-bar').text()).toContain('已选择 1 条')
     expect(sending).toHaveBeenCalledTimes(2)
     expect(sending.mock.calls[0][6]).toBe(sending.mock.calls[1][6])
     expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('selectionCount')).toBe(1)

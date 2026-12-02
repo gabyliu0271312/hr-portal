@@ -1,4 +1,4 @@
-import type { PerformanceMemberFilters, PerformanceWorkbenchTaskPerson, ProjectMemberTaskOption } from '@/api/performance'
+import type { PerformanceMemberFilters, PerformanceWorkbenchTaskPerson, ProjectManagementReminderPerson, ProjectMemberTaskOption } from '@/api/performance'
 import { normalizePerformanceTaskStatus, performanceTaskStatusLabel } from './performanceTaskStatus'
 
 export function supportsReminderSourceTask(taskKind?: string | null) {
@@ -22,7 +22,16 @@ export type ReminderContext = {
   resultKind?: 'team'
 }
 
-export type ReminderPerson = Omit<PerformanceWorkbenchTaskPerson, 'task_id'> & { task_id: number | string; selectable?: boolean; unavailable_reason?: string | null; project_name?: string; project_id?: number; can_authorize?: boolean; task_map?: ProjectMemberTaskOption[]; rating?: string | null; organization_path?: string | null }
+export type ReminderPerson = Omit<PerformanceWorkbenchTaskPerson, 'task_id'> & Pick<ProjectManagementReminderPerson, 'reminder_targets' | 'hrbp_people'> & { task_id: number | string; selectable?: boolean; unavailable_reason?: string | null; project_name?: string; project_id?: number; can_authorize?: boolean; task_map?: ProjectMemberTaskOption[]; rating?: string | null; organization_path?: string | null }
+
+export function createReminderRequestId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
 
 export type ReminderColumn = {
   key: string
@@ -97,7 +106,14 @@ export function reminderColumnsForVisibility(rows: ReminderPerson[]) {
   return defaultReminderColumns.filter(column => !configurableProfileColumns.has(column.key) || visible.has(profileColumnKeys[column.key]))
 }
 
+export function reminderPeople(person: ReminderPerson, key: string) {
+  if (key === 'reminder_target') return person.reminder_targets
+  if (key === 'hrbp') return person.hrbp_people
+}
+
 export function reminderCellValue(person: ReminderPerson, key: string) {
+  const people = reminderPeople(person, key)
+  if (people) return people.map(item => item.display_name).join('、') || '--'
   if (key === 'status') {
     return performanceTaskStatusLabel(normalizePerformanceTaskStatus(person.status, person.due_at))
   }

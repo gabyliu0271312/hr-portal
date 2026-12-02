@@ -31,7 +31,6 @@
         :selection-count="rangeMode ? selectedCount : undefined"
         :scope-selection="rangeMode ? { all: allMatching && !excludedKeys.length, some: selectedCount > 0 && (!allMatching || excludedKeys.length > 0) } : undefined"
         :selection-disabled="loading || actionLoading"
-        :keep-selection-bar="rangeMode"
         @update:selected-keys="updateSelection"
         @select-all="selectMatching"
         @clear-selection="clearSelection"
@@ -62,6 +61,7 @@
       >
         <template #cell="{ row, column }">
           <PerformanceMemberIdentity v-if="column.key === 'display_name'" :display-name="row.display_name" size="sm" :identity-status="row.identity_status" />
+          <PerformanceCompactPeople v-else-if="rangeMode && reminderPeople(row, column.key)" :people="reminderPeople(row, column.key) || []" variant="tags" />
           <span v-else-if="column.key === 'reminder_target'" class="reminder-target"><PerformanceMemberIdentity :display-name="String(reminderCellValue(row, column.key))" size="sm" /></span>
           <PerformanceMemberIdentity v-else-if="(column.key === 'direct_supervisor' || column.key === 'hrbp') && row[column.key]" :display-name="row[column.key]" size="sm" />
           <PerformanceRatingTag v-else-if="mode === 'open-result' && column.key.startsWith('rating:') && row.ratings?.[column.key]?.label" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
@@ -76,9 +76,10 @@
         </template>
         <template #selection-actions>
           <UiButton v-if="mode === 'open-result'" variant="primary" :disabled="!selectedKeys.length || actionLoading" @click="handleAction('open-result')">开通结果</UiButton>
+          <UiButton v-else-if="rangeMode" variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')">催办</UiButton>
           <PerformanceReminderButton v-else variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')" />
-          <UiButton v-if="capabilities.canAuthorize" :disabled="actionLoading" @click="handleAction('authorize')">授权他人处理</UiButton>
-          <UiButton v-if="capabilities.canTransfer" :disabled="actionLoading" @click="handleAction('transfer')">转交他人处理</UiButton>
+          <UiButton v-if="capabilities.canAuthorize" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('authorize')">授权他人处理</UiButton>
+          <UiButton v-if="capabilities.canTransfer" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('transfer')">转交他人处理</UiButton>
         </template>
       </PerformanceManagementTable>
       <div v-if="notice" class="performance-reminder-notice" role="status">{{ notice }}</div>
@@ -135,11 +136,12 @@ import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import PerformanceTableSummary from './PerformanceTableSummary.vue'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
+import PerformanceCompactPeople from './PerformanceCompactPeople.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceTaskStatus from './PerformanceTaskStatus.vue'
 import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTableSort'
-import { defaultReminderColumns, reminderCellValue as defaultReminderCellValue, reminderColumnsForVisibility, type ReminderCapabilities, type ReminderColumn, type ReminderContext, type ReminderListResult, type ReminderProvider } from './performanceReminder'
+import { createReminderRequestId, defaultReminderColumns, reminderCellValue as defaultReminderCellValue, reminderColumnsForVisibility, reminderPeople, type ReminderCapabilities, type ReminderColumn, type ReminderContext, type ReminderListResult, type ReminderProvider } from './performanceReminder'
 import { REMINDER_DELEGATION_HIDDEN_NODE_KEYS } from './performanceReminderDelegation'
 
 const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
@@ -211,6 +213,7 @@ const sortOrder = ref<PerformanceSortOrder>('')
 const total = ref(0)
 const loading = ref(false)
 const actionLoading = ref(false)
+const delegationDisabled = computed(() => loading.value || actionLoading.value || (!allMatching.value && !delegationTasks.value.length))
 const error = ref('')
 const notice = ref('')
 const columnDrawerOpen = ref(false)
@@ -485,6 +488,7 @@ async function handleAction(action: 'remind' | 'authorize' | 'transfer' | 'open-
         excludedKeys.value = []
       } catch { return } finally { actionLoading.value = false }
     }
+    if (!delegationTasks.value.length) return
     delegationAction.value = action === 'transfer' ? 'TRANSFER' : 'AUTHORIZE'
     delegationOpen.value = true
     return
@@ -503,7 +507,7 @@ async function confirmRemind() {
       const serializedFilters = filters.value && JSON.stringify(filters.value)
       const requestKey = JSON.stringify([props.context, allMatching.value, submittedKeys, excludedKeys.value, loadedKeyword.value, skipRecentlyReminded.value, serializedFilters])
       if (requestKey !== reminderRequestKey) { reminderRequestId = ''; reminderRequestKey = requestKey }
-      reminderRequestId ||= crypto.randomUUID()
+      reminderRequestId ||= createReminderRequestId()
       await projectManagementApi.submitCycleReminder(props.context.cycleId, props.context.nodeId, {
         is_select_all: allMatching.value,
         selected_task_ids: allMatching.value ? [] : submittedKeys.map(Number),
@@ -520,7 +524,7 @@ async function confirmRemind() {
     ElMessage.success('催办成功')
     if (rangeMode.value) void load()
   } catch {
-    if (disposed) return
+    if (!disposed && rangeMode.value) ElMessage.error('催办未确认受理，请稍后重试')
   } finally {
     actionLoading.value = false
     remindConfirmOpen.value = false

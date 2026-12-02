@@ -12177,8 +12177,9 @@ async def test_cycle_reminder_preview_without_mapping_records_intended_employee(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("node_key,action,hrbp_visible", [("work-summary", None, False), ("manager-review", "AUTHORIZE", True), ("manager-review", "TRANSFER", False)])
 @pytest.mark.parametrize("delivery_enabled,mapped,handler_status,expected", [(False, False, "在职", True), (True, False, "在职", False), (True, True, "在职", True), (False, False, "离职", False)])
-async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibility(monkeypatch, delivery_enabled, mapped, handler_status, expected):
+async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibility(monkeypatch, delivery_enabled, mapped, handler_status, expected, node_key, action, hrbp_visible):
     from app.performance import projects_router as router
     from app.integrations.feishu import notification_service as service
     from app.performance.models import PerformanceProjectMember, PerformanceProjectNodeSnapshot, PerformanceNodeTask, PerformanceAuthorizationSnapshotPerson, PerformanceIdentityLink, PerformanceNodeTaskAuthorization
@@ -12187,11 +12188,11 @@ async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibilit
     monkeypatch.setattr(service, "_global_delivery_mode", AsyncMock(return_value="normal" if delivery_enabled else "blocked"))
     project = SimpleNamespace(id=3, name="测试项目", cycle_ref="cycle:1", settings={})
     member = PerformanceProjectMember(snapshot_id=10, employee_no="E1", display_name="员工", organization_ref="集团/研发", department="研发", direct_supervisor_employee_no="M1", hrbp_employee_no="H1", job_family="产品", job_category="技术", position_level="P6")
-    node = SimpleNamespace(id=5, project_id=3, node_id="summary", node_type="work_summary", config={})
+    node = SimpleNamespace(id=5, project_id=3, node_id="stage", node_type="evaluation" if action else "work_summary", config={"template": {"executor_types": ["DIRECT_MANAGER"]}} if action else {})
     task = SimpleNamespace(id=1, project_id=3, cycle_ref="cycle:1", member_snapshot_id=10, node_snapshot_id=5, target_employee_no="E1", handler_ref="M1", status="pending", submitted_at=None, available_at=None, due_at=None)
     async def managed(*args): return [(project, {"E1"})]
     async def actor(*args): return SimpleNamespace(actor_ref="ADMIN")
-    async def rules(*args): return {"activity_manager": ["department"]}
+    async def rules(*args): return {"activity_manager": ["department", "hrbp"] if hrbp_visible else ["department"]}
     async def role(*args): return "activity_manager"
     async def scope(*args): return {"E1"}
     async def progress(*args): return {"E1": "2/3"}
@@ -12199,20 +12200,29 @@ async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibilit
     async def ratings(*args, **kwargs): return [], {}, []
     for name, value in [("_managed_completion_projects", managed), ("resolve_trusted_performance_actor", actor), ("load_subject_visibility_rules", rules), ("resolve_subject_visibility_role", role), ("_communication_progress", progress), ("_previous_published_position_levels", previous), ("_project_final_ratings", ratings), ("_project_data_scope", scope)]:
         monkeypatch.setattr(router, name, value)
+    monkeypatch.setattr(router, "_delegatable_stages", AsyncMock(return_value={}))
     values = {
         PerformanceProjectMember: [member],
         PerformanceProjectNodeSnapshot: [node],
         PerformanceNodeTask: [task],
-        PerformanceAuthorizationSnapshotPerson: [SimpleNamespace(employee_no="M1", display_name="快照经理", employment_status=handler_status), SimpleNamespace(employee_no="H1", display_name="快照HRBP")],
-        PerformanceIdentityLink: ["M1"] if mapped else [], PerformanceNodeTaskAuthorization: [],
+        PerformanceAuthorizationSnapshotPerson: [SimpleNamespace(employee_no="M1", display_name="快照经理", employment_status=handler_status), SimpleNamespace(employee_no="M2", display_name="快照代理", employment_status=handler_status), SimpleNamespace(employee_no="H1", display_name="快照HRBP")],
+        PerformanceIdentityLink: ["M1", "M2"] if mapped else [],
+        PerformanceNodeTaskAuthorization: [SimpleNamespace(task_id=1, status="ACTIVE", authorization_type=action, recipient_employee_no="M2")] if action else [],
     }
     class Db:
         async def scalar(self, query): return 10
         async def get(self, model, key): return SimpleNamespace(source_snapshot_id=20)
         async def execute(self, query):
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: values[query.column_descriptions[0]["entity"]]))
-    rows = await router._completion_reminder_rows(1, "work-summary", context(), Db())
-    assert rows[0]["reminder_target"] == "快照经理"
+    rows = await router._completion_reminder_rows(1, node_key, context(), Db())
+    names = ["快照经理", "快照代理"] if action == "AUTHORIZE" else ["快照代理"] if action == "TRANSFER" else ["快照经理"]
+    assert rows[0]["reminder_target"] == "、".join(names)
+    if action:
+        assert rows[0]["reminder_targets"] == [{"display_name": name} for name in names]
+        assert rows[0]["hrbp"] == ("快照HRBP" if hrbp_visible else None)
+        assert rows[0]["hrbp_people"] == ([{"display_name": "快照HRBP"}] if hrbp_visible else [])
+    else:
+        assert "reminder_targets" not in rows[0] and "hrbp_people" not in rows[0]
     assert rows[0]["completion"] == "2/3"
     assert rows[0]["selectable"] is expected
     assert rows[0]["direct_supervisor"] is None

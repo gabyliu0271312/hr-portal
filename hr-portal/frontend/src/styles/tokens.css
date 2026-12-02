@@ -379,6 +379,8 @@
   --performance-member-pill-padding-right: var(--spacing-2);
   --performance-member-pill-background: rgba(31, 35, 41, 0.1);
   --performance-member-pill-color: var(--color-text-tertiary);
+  --performance-compact-people-height: calc(var(--performance-popover-line-height) + 2 * var(--spacing-1));
+  --performance-compact-people-name-width: 76px;
   --performance-invite-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --performance-invite-tag-background: var(--performance-member-pill-background);
   --performance-invite-tag-editable-background: rgba(51, 112, 255, 0.12);
