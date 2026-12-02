@@ -14,7 +14,10 @@
       @select-node="selectNode"
     />
     <section ref="managementContent" class="management-content" aria-live="polite">
-      <div v-if="loading" class="state-message">正在加载项目管理…</div>
+      <div v-if="loading" class="state-message" role="status">
+        <span>正在加载项目管理…</span>
+        <el-skeleton :rows="3" animated aria-hidden="true" />
+      </div>
       <div v-else-if="error" class="state-message error-state">
         <p>{{ error }}</p>
         <button type="button" @click="retryOverview()">重新加载</button>
@@ -38,12 +41,11 @@
                 <p v-else-if="timelineError" role="alert">{{ timelineError }} <button type="button" @click="loadTimeline">重新加载</button></p>
                 <PerformanceWorkbenchTimeline v-else :key="scopeKey" :nodes="timelineNodes" />
               </section>
-              <div v-if="statisticsLoading" class="state-message" role="status">正在加载总览统计…</div>
-              <div v-else-if="statisticsError" class="state-message error-state" role="alert">
+              <div v-if="statisticsError" class="state-message error-state" role="alert">
                 <p>{{ statisticsError }}</p>
                 <button type="button" @click="retryOverview(true)">重新加载</button>
               </div>
-              <CompletionRatePanel v-else ref="completionPanel" :initial-state="returnCompletion" :key="scopeKey" :nodes="completionNodes" :cycle-id="activeCycle.cycle_id" v-model:view-mode="overviewViewMode" v-model:filters="overviewFilters" :filter-context-key="`${scopeKey}:overview`" :filter-options-provider="overviewFilterOptionsProvider" :filter-preset-provider="overviewFilterPresetProvider" :department-provider="overviewDepartmentProvider" @action="handleCompletionAction" />
+              <CompletionRatePanel v-else ref="completionPanel" :loading="statisticsLoading || !statisticsLoaded" :initial-state="returnCompletion" :key="scopeKey" :nodes="completionNodes" :cycle-id="activeCycle.cycle_id" v-model:view-mode="overviewViewMode" v-model:filters="overviewFilters" :filter-context-key="`${scopeKey}:overview`" :filter-options-provider="overviewFilterOptionsProvider" :filter-preset-provider="overviewFilterPresetProvider" :department-provider="overviewDepartmentProvider" @action="handleCompletionAction" />
               <AuthorizationManagementPanel :authorizations="authorizations" @view="handleAuthorizationView" />
               <AuthorizationManagementPanel title="其他" :authorizations="otherModules" @view="handleOtherView" />
             </template>

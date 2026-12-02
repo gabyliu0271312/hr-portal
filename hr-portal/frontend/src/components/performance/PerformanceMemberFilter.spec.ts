@@ -353,7 +353,9 @@ describe('cycle member advanced filters', () => {
   it('applies the same filters to list and export and clears them on identity changes', async () => {
     const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 1, showExport: true }, global: { stubs: { PerformanceMemberFilter: true, PerformanceManagementTable: true } } })
     await flushPromises()
-    wrapper.findComponent(PerformanceMemberFilter).vm.$emit('apply', applied)
+    expect(wrapper.findComponent(PerformanceMemberFilter).exists()).toBe(false)
+    await wrapper.get('.filter-button').trigger('click')
+    wrapper.getComponent(PerformanceMemberFilter).vm.$emit('apply', applied)
     await flushPromises()
     expect(projectManagementApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, applied)
     expect(wrapper.text()).toContain('筛选 (1)')

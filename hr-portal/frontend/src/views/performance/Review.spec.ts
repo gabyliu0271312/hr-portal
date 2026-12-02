@@ -224,7 +224,7 @@ describe('PerformanceReview', () => {
 
   it.each(['team', 'focus'] as const)('renders real %s members with response columns, paging and complete ordered export', async kind => {
     routeQuery = reactive({ tab: 'members' })
-    vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ kind, cycle: navigationOf(1).active_cycle!, projects: [], member_count: 105, completion_nodes: [] })
+    const loadOverview = vi.spyOn(resultViewApi, 'overview')
     const schema = { columns: [{ key: 'name', label: '姓名', locked: true, sortable: true }, { key: 'department', label: '部门', sortable: true }], allowed_column_keys: ['name', 'department'], default_column_keys: ['name', 'department'], locked_column_keys: ['name'], sort_keys: ['name', 'department'] }
     const members = Array.from({ length: 105 }, (_, index) => ({ id: index + 1, root_review_id: index + 1, project_id: 3, employee_no: `E${index}`, display_name: `成员${index}`, department: '研发部', column_values: { name: `成员${index}`, department: '研发部' }, can_view_detail: true } as any))
     const get = vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
@@ -239,6 +239,7 @@ describe('PerformanceReview', () => {
     const table = panel.getComponent({ name: 'PerformanceManagementTable' })
     expect(table.props('columns').map((column: { key: string }) => column.key)).toEqual(['name', 'department'])
     expect(table.props()).toMatchObject({ selectable: false, showSelectionBar: false, total: 105 })
+    expect(loadOverview).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('成员0')
     expect(wrapper.text()).toContain('研发部')
     table.vm.$emit('page-change', 2)
@@ -597,6 +598,19 @@ describe('PerformanceReview', () => {
     expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('total')).toBe(0)
     expect((wrapper.vm as unknown as { allowVoluntary: boolean }).allowVoluntary).toBe(false)
     expect(list).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('renders cycle navigation before the full project overview returns', async () => {
+    let finish!: (value: PerformanceReviewOverview) => void
+    vi.mocked(performanceReviewApi.overview).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.category-label').map(label => label.text())).toEqual(['我的绩效', '给他人的评估', '我团队的绩效', '其他事项'])
+    expect(wrapper.text()).toContain('正在加载绩效评估')
+    finish(overview)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('正在加载绩效评估')
     wrapper.unmount()
   })
 
@@ -1362,7 +1376,7 @@ describe('PerformanceReview', () => {
     await categories[0].trigger('mouseenter')
     expect(categories[0].find('.flyout-notch-inner').exists()).toBe(true)
     expect(sidebarSource).toMatch(/\.flyout-notch\s*\{[^}]*right:\s*-8px;[^}]*z-index:\s*1000;[^}]*border:\s*6px solid transparent;[^}]*border-right-color:\s*rgba\(31, 35, 41, 0\.15\)/s)
-    expect(sidebarSource).toMatch(/\.flyout-notch-inner\s*\{[^}]*top:\s*-5px;[^}]*left:\s*-3px;[^}]*border:\s*5px solid transparent;[^}]*border-right-color:\s*#fff/s)
+    expect(sidebarSource).toMatch(/\.flyout-notch-inner\s*\{[^}]*top:\s*-5px;[^}]*left:\s*-3px;[^}]*border:\s*5px solid transparent;[^}]*border-right-color:\s*var\(--color-bg-card\)/s)
     expect(wrapper.findAll('.flyout-node').map(node => node.text())).toEqual(['工作总结环节', '自评'])
     expect(wrapper.get('.flyout-node.active').text()).toBe('工作总结环节')
     expect(categories[0].attributes('aria-expanded')).toBe('true')

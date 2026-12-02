@@ -1,16 +1,15 @@
 <template>
   <section class="result-view-page" aria-live="polite">
-    <div v-if="loading" class="result-view-state">正在加载绩效结果…</div>
-    <div v-else-if="error" class="result-view-state result-view-state--error"><p>{{ error }}</p><button type="button" @click="load">重新加载</button></div>
-    <template v-else-if="overview">
-      <PerformancePageTitle :title="title" />
-      <PerformanceTabbedSurface :model-value="activeTab" :tabs="tabs" @update:model-value="selectTab">
-        <CompletionRatePanel v-if="activeTab === 'overview'" :embedded="true" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
-        <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
-        <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="overview.cycle.cycle_name" readonly :provider="matrixProvider" @open-member="openMember" />
-        <ProjectStatisticsReportPanel v-else v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="overview.cycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
-      </PerformanceTabbedSurface>
-    </template>
+    <PerformancePageTitle :title="title" />
+    <PerformanceTabbedSurface :model-value="activeTab" :tabs="tabs" @update:model-value="selectTab">
+      <template v-if="activeTab === 'overview'">
+        <div v-if="error" class="result-view-state result-view-state--error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新加载</button></div>
+        <CompletionRatePanel v-else :embedded="true" :loading="loading || !overview" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
+      </template>
+      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
+      <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" @open-member="openMember" />
+      <ProjectStatisticsReportPanel v-else v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
+    </PerformanceTabbedSurface>
     <PerformanceReviewEvaluationDrawer
       v-if="drawerMember"
       v-model="drawerOpen"
@@ -32,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
 import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
@@ -48,7 +47,7 @@ import ProjectPerformanceMatrix from '@/components/performance/ProjectPerformanc
 import ProjectStatisticsReportPanel from '@/components/performance/ProjectStatisticsReportPanel.vue'
 import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
 
-const props = defineProps<{ kind: 'team' | 'focus'; cycleId: number }>()
+const props = defineProps<{ kind: 'team' | 'focus'; cycleId: number; cycleName?: string }>()
 const router = useRouter()
 const route = useRoute()
 const filterScope = computed(() => JSON.stringify([props.kind, props.cycleId]))
@@ -237,9 +236,19 @@ function handleCompletionAction(payload: { action: 'remind' | 'enable-result'; n
   void router.push({ name: 'PerformanceProjectReminder', query: { cycle_id: String(props.cycleId), node_key: payload.nodeKey, department: payload.departmentPath || '', source: 'team-results' } })
 }
 watch(analysisFiltersKey, () => { drawerOpen.value = false; drawerMember.value = null })
-watch(() => [props.kind, props.cycleId, overviewFiltersKey.value], () => { completionViewMode.value = 'by-person'; drawerOpen.value = false; drawerMember.value = null; void load() })
+const overviewKey = computed(() => JSON.stringify([props.kind, props.cycleId, overviewFiltersKey.value]))
+watch([overviewKey, activeTab], ([key, tab], previous) => {
+  if (key !== previous[0]) {
+    ++request
+    overview.value = null
+    loading.value = false
+    error.value = ''
+    completionViewMode.value = 'by-person'
+    if (previous.length) { drawerOpen.value = false; drawerMember.value = null }
+  }
+  if (tab === 'overview' && !overview.value && !loading.value) void load()
+}, { immediate: true })
 onBeforeUnmount(() => { ++request })
-onMounted(load)
 </script>
 
 <style scoped>

@@ -419,6 +419,14 @@
   --performance-task-status-overdue: var(--color-text-danger-strong);
   --performance-task-status-rejected: var(--color-text-danger-strong);
   --performance-task-status-rejected-offset: 1px;
+  --performance-review-status-pending-background: #feead2;
+  --performance-review-status-pending-text: #6b3900;
+  --performance-review-status-overdue-background: #ffe8e8;
+  --performance-review-status-completed-background: #e4f7eb;
+  --performance-review-status-completed-text: #16803c;
+  --performance-workbench-debug-text: #8a5a00;
+  --performance-workbench-todo-overdue-text: #c02a26;
+  --performance-workbench-todo-action-border: #bacefd;
   --performance-project-status-wait-config: #ed6d0c;
   --performance-project-status-wait-start: #8f959e;
   --performance-project-status-started: #32a645;
