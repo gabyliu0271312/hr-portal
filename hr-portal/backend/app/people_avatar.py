@@ -58,6 +58,16 @@ class _Subject:
         kind, value = ("portal", self.open_id) if self.open_id else ("roster", self.contacts)
         return f"{kind}:{hashlib.sha256(json.dumps(value).encode()).hexdigest()}"
 
+    @property
+    def sso_binding_key(self):
+        return self.binding_key.replace("portal:", "sso:", 1) if self.open_id else None
+
+
+def _matches_binding(row, key, subject):
+    return row["binding_key"] == subject.binding_key or (
+        key[0] == "portal" and subject.open_id and row["binding_key"] == subject.sso_binding_key
+    )
+
 
 def _employee_nos(values):
     return {value.strip() for value in values if isinstance(value, str) and 0 < len(value.strip()) <= 64}
@@ -191,7 +201,7 @@ async def load_avatar_fields(db, *, employee_nos=(), portal_user_ids=()) -> dict
     for key, subject in subjects.items():
         row = cached.get(key)
         url = None
-        if (row and row["binding_key"] == subject.binding_key
+        if (row and _matches_binding(row, key, subject)
                 and (not subject.open_id or row["open_id"] == subject.open_id)
                 and (not subject.contacts or owners.get(row["open_id"], key[1]) == key[1])):
             url = _avatar_url(row["avatar_url"])
@@ -205,6 +215,27 @@ async def load_avatar_fields(db, *, employee_nos=(), portal_user_ids=()) -> dict
             record["avatar_url"] = fields[("employee", no)]["avatar_url"]
         result[user_id] = record
     return result
+
+
+async def cache_login_avatar(db, portal_user_id, open_id, avatar_url):
+    app_id = settings.FEISHU_APP_ID
+    open_id, url = _open_id(open_id), _avatar_url(avatar_url)
+    if not app_id or not open_id or not url:
+        return
+    await db.flush()
+    try:
+        async with db.begin_nested():
+            statement = insert(_CACHE).values(
+                app_id=app_id, subject_kind="portal", subject_ref=str(portal_user_id),
+                binding_key=_Subject(open_id=open_id).sso_binding_key, open_id=open_id,
+                avatar_url=url, next_refresh_at=datetime.now(UTC) + _REFRESH_AFTER,
+            )
+            await db.execute(statement.on_conflict_do_update(
+                index_elements=list(_CACHE.primary_key),
+                set_={name: statement.excluded[name] for name in ("binding_key", "open_id", "avatar_url", "next_refresh_at")},
+            ))
+    except SQLAlchemyError as exc:
+        logger.warning("Login avatar cache unavailable (%s)", type(exc).__name__)
 
 
 async def queue_avatar_refresh(db, employee_nos):
@@ -366,6 +397,11 @@ async def refresh_avatar_cache(db, job):
         return 0, "avatar refresh job is not active"
     now = datetime.now(UTC)
     retry_at = now + _RETRY_AFTER
+    may_refresh = or_(
+        ~func.coalesce(_CACHE.c.binding_key, "").startswith("sso:"),
+        _CACHE.c.avatar_url.is_(None),
+        _CACHE.c.next_refresh_at <= now,
+    )
     payload = job.payload if isinstance(job.payload, dict) else {}
     previous_pause = payload.get("_avatar_retry_after")
     pause = dict(previous_pause) if isinstance(previous_pause, dict) else {}
@@ -375,7 +411,7 @@ async def refresh_avatar_cache(db, job):
     orphans = [key for key, has_source in due.items() if not has_source]
     if orphans:
         await db.execute(_CACHE.delete().where(
-            _CACHE.c.app_id == app_id, tuple_(_CACHE.c.subject_kind, _CACHE.c.subject_ref).in_(orphans),
+            _CACHE.c.app_id == app_id, tuple_(_CACHE.c.subject_kind, _CACHE.c.subject_ref).in_(orphans), may_refresh,
         ))
     keys = {key for key, has_source in due.items() if has_source}
     if not keys:
@@ -433,7 +469,7 @@ async def refresh_avatar_cache(db, job):
         if unavailable:
             invalidated.append(_CACHE.c.open_id.in_(unavailable))
     if invalidated:
-        await db.execute(_CACHE.update().where(_CACHE.c.app_id == app_id, or_(*invalidated))
+        await db.execute(_CACHE.update().where(_CACHE.c.app_id == app_id, or_(*invalidated), may_refresh)
                          .values(avatar_url=None, next_refresh_at=retry_at))
     rows = []
     retries = 0
@@ -447,7 +483,7 @@ async def refresh_avatar_cache(db, job):
         url = urls.get(open_id) if not unresolved else None
         invalid = avatar_denied or (unresolved and contact_denied) or open_id in unavailable
         retry = unresolved or (open_id is not None and url is None)
-        if retry and not invalid and previous and previous["binding_key"] == subject.binding_key and previous["open_id"] == open_id:
+        if retry and not invalid and previous and _matches_binding(previous, key, subject) and previous["open_id"] == open_id:
             url = _avatar_url(previous["avatar_url"])
         retries += retry
         rows.append({"app_id": app_id, "subject_kind": key[0], "subject_ref": key[1],
@@ -457,5 +493,6 @@ async def refresh_avatar_cache(db, job):
     await db.execute(statement.on_conflict_do_update(
         index_elements=list(_CACHE.primary_key),
         set_={name: statement.excluded[name] for name in ("binding_key", "open_id", "avatar_url", "next_refresh_at")},
+        where=may_refresh,
     ))
     return len(urls), f"avatar refresh: checked={len(rows)} updated={len(urls)} retry={retries} unavailable={len(unavailable)} denied={int(avatar_denied or contact_denied)}"

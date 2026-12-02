@@ -37,6 +37,7 @@ class FeishuUser:
     access_token: str = field(default="", repr=False)
     expires_in: int = 0
     scope: str = ""
+    avatar_url: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -135,4 +136,5 @@ async def exchange_user_info(code: str, timeout: float = 15.0) -> FeishuUser:
         access_token=user_access_token if settings.FEISHU_DOCUMENT_TITLE_ENABLED else "",
         expires_in=int(grant.get("expires_in", 0)),
         scope=str(grant.get("scope", "")),
+        avatar_url=d.get("avatar_url"),
     )

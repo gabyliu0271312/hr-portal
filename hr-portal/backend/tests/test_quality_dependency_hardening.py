@@ -130,6 +130,118 @@ async def test_avatar_read_uses_current_roster_and_rejects_an_old_binding(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url,cache_available,expected", [
+    ("https://image.test/scan", True, "https://image.test/scan"),
+    (None, True, None),
+    ("http://image.test/unsafe", True, None),
+    ("https://image.test/scan", False, None),
+])
+async def test_feishu_login_avatar_is_available_to_me_without_employee_link(monkeypatch, url, cache_available, expected):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, Mock
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app import people_avatar as avatar
+    from app.auth import router as auth
+    from app.auth.feishu_client import FeishuUser
+    from app.performance.models import PerformanceIdentityLink
+    from app.users.models import Role, User, UserRole
+
+    monkeypatch.setattr(avatar.settings, "FEISHU_APP_ID", "test_app")
+    monkeypatch.setattr(avatar.settings, "FEISHU_SSO_ENABLED", True)
+    monkeypatch.setattr(avatar.settings, "FEISHU_DOCUMENT_TITLE_ENABLED", False)
+    monkeypatch.setattr(avatar, "_roster", lambda: None)
+    external = Mock(side_effect=AssertionError("login and /me must not call the contact API"))
+    monkeypatch.setattr(avatar, "get_feishu_client", external)
+    monkeypatch.setattr(auth, "get_user_menus", AsyncMock(return_value=[]))
+    identity = FeishuUser("ou_scan", "User", "sample@example.test", None, avatar_url=url)
+    monkeypatch.setattr(auth.feishu_client, "exchange_user_info", AsyncMock(return_value=identity))
+    engine = create_engine("sqlite://")
+    tables = [User.__table__, Role.__table__, UserRole.__table__, PerformanceIdentityLink.__table__]
+    if cache_available:
+        tables.append(avatar._CACHE)
+    User.metadata.create_all(engine, tables=tables)
+    with Session(engine) as session:
+        session.add(User(id=7, login_name="sample", display_name="Alias", email=identity.email,
+                         password_hash="unused", is_active=True))
+        session.commit()
+
+        @asynccontextmanager
+        async def begin_nested():
+            with session.begin_nested():
+                yield
+
+        db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute), flush=AsyncMock(side_effect=session.flush),
+                             commit=AsyncMock(side_effect=session.commit), begin_nested=begin_nested)
+        assert (await auth.feishu_callback("code", db)).access_token
+        db.commit.assert_awaited_once()
+    with Session(engine) as session:
+        user = session.get(User, 7)
+        assert user.feishu_user_id == "ou_scan" and user.last_login_at is not None
+        if cache_available:
+            db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute))
+            me = await auth.me(user, db)
+            assert me.user.avatar_url == expected
+            assert me.user.avatar_fallback_text is None
+            if expected:
+                user.feishu_user_id = "ou_changed"
+                assert (await auth.me(user, db)).user.avatar_url is None
+    external.assert_not_called()
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["orphan", "redirected", "denied", "unavailable", "expired"])
+async def test_avatar_refresh_does_not_erase_fresh_login_cache(monkeypatch, outcome):
+    from contextlib import asynccontextmanager
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import create_engine, select
+
+    from app import people_avatar as avatar
+
+    monkeypatch.setattr(avatar.settings, "FEISHU_APP_ID", "test_app")
+    monkeypatch.setattr(avatar.settings, "FEISHU_APP_SECRET", "test-secret")
+    monkeypatch.setattr(avatar, "get_feishu_client", lambda: SimpleNamespace(_ensure_token=AsyncMock(return_value="test")))
+    monkeypatch.setattr(avatar, "_subjects", AsyncMock(return_value=({("portal", "7"): avatar._Subject(open_id="ou_scan")}, {})))
+    login_url, job_url = "https://image.test/scan", "https://image.test/job"
+    with create_engine("sqlite://").begin() as conn:
+        avatar._CACHE.create(conn)
+
+        @asynccontextmanager
+        async def begin_nested():
+            with conn.begin_nested():
+                yield
+
+        db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), scalar=AsyncMock(return_value=True),
+                             refresh=AsyncMock(), flush=AsyncMock(), begin_nested=begin_nested)
+
+        async def due(*args):
+            if outcome in ("orphan", "expired"):
+                await avatar.cache_login_avatar(db, 7, "ou_scan", login_url)
+            if outcome == "expired":
+                conn.execute(avatar._CACHE.update().values(next_refresh_at=datetime.now(UTC) - timedelta(hours=1)))
+            return {("portal", "7"): outcome != "orphan"}
+
+        async def refresh_urls(*args):
+            if outcome != "expired":
+                await avatar.cache_login_avatar(db, 7, "ou_scan", login_url)
+            if outcome == "denied":
+                return {}, True, True, set()
+            if outcome == "unavailable":
+                return {}, False, False, {"ou_scan"}
+            return {"ou_scan": job_url}, False, False, set()
+
+        monkeypatch.setattr(avatar, "_due_subjects", due)
+        monkeypatch.setattr(avatar, "_refresh_urls", refresh_urls)
+        await avatar.refresh_avatar_cache(db, SimpleNamespace(enabled=True, payload={}))
+        assert conn.execute(select(avatar._CACHE.c.avatar_url)).scalar_one() == (job_url if outcome == "expired" else login_url)
+
+
+@pytest.mark.asyncio
 async def test_avatar_refresh_queue_only_registers_local_hints(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 

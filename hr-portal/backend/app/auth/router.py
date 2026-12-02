@@ -17,7 +17,7 @@ from app.core.config import settings
 from app.core.db import get_session
 from app.core.deps import current_user, get_user_menus
 from app.core.jwt import create_access_token
-from app.people_avatar import load_avatar_fields
+from app.people_avatar import cache_login_avatar, load_avatar_fields
 from app.users.models import User
 
 
@@ -260,6 +260,7 @@ async def feishu_callback(
                 await retain_user_grant(db, user, token, fs_user)
         except Exception:
             pass
+    await cache_login_avatar(db, user.id, fs_user.open_id, fs_user.avatar_url)
     await db.commit()
 
     expires_at = now + timedelta(minutes=settings.JWT_EXPIRE_MINUTES)

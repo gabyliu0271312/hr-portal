@@ -180,16 +180,21 @@ async def test_disabled_oauth_keeps_legacy_login_and_does_not_retain_token(monke
     assert "scope=" not in feishu_client.get_authorize_url("state")
     monkeypatch.setattr(feishu_client, "_get_app_access_token", AsyncMock(return_value="app-token"))
     real_client = httpx.AsyncClient
+    paths = []
     def handler(request):
+        paths.append(request.url.path)
         if request.method == "POST":
             assert str(request.url).endswith("/authen/v1/oidc/access_token")
             assert request.headers["Authorization"] == "Bearer app-token"
             return httpx.Response(200, json={"code": 0, "data": {"access_token": "user-token"}})
-        return httpx.Response(200, json={"code": 0, "data": {"open_id": "open-id", "name": "User"}})
+        assert request.headers["Authorization"] == "Bearer user-token"
+        return httpx.Response(200, json={"code": 0, "data": {"open_id": "ou_scan", "name": "User", "avatar_url": "https://image.test/scan"}})
     monkeypatch.setattr(feishu_client.httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
     identity = await feishu_client.exchange_user_info("code")
     assert identity.access_token == ""
-    assert identity.open_id == "open-id"
+    assert identity.open_id == "ou_scan"
+    assert identity.avatar_url == "https://image.test/scan"
+    assert paths == ["/open-apis/authen/v1/oidc/access_token", "/open-apis/authen/v1/user_info"]
 
 
 def test_portal_tokens_are_unique_for_session_binding():
@@ -226,19 +231,24 @@ async def test_callback_retains_grant_without_leaking_token_and_logout_revokes(m
 
 
 @pytest.mark.asyncio
-async def test_callback_rejects_email_match_already_bound_to_different_identity(monkeypatch):
+@pytest.mark.parametrize("active,status", [(True, 403), (False, 401)])
+async def test_callback_rejects_conflicting_or_disabled_identity_without_caching(monkeypatch, active, status):
     from app.auth import router as auth
     from fastapi import HTTPException
     monkeypatch.setattr(settings, "FEISHU_SSO_ENABLED", True)
-    identity = feishu_client.FeishuUser("new-open-id", "User", "test@example.com", None)
+    identity = feishu_client.FeishuUser("ou_new", "User", "test@example.com", None, avatar_url="https://image.test/scan")
     monkeypatch.setattr(feishu_client, "exchange_user_info", AsyncMock(return_value=identity))
-    user = SimpleNamespace(id=7, feishu_user_id="old-open-id", is_active=True)
-    db = SimpleNamespace(execute=AsyncMock(side_effect=[SimpleNamespace(scalar_one_or_none=lambda: None), SimpleNamespace(scalar_one_or_none=lambda: user)]), commit=AsyncMock())
+    cache = AsyncMock()
+    monkeypatch.setattr(auth, "cache_login_avatar", cache)
+    user = SimpleNamespace(id=7, feishu_user_id="ou_old" if active else "ou_new", is_active=active)
+    rows = [None, user] if active else [user]
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[SimpleNamespace(scalar_one_or_none=lambda row=row: row) for row in rows]), commit=AsyncMock())
     with pytest.raises(HTTPException) as caught:
         await auth.feishu_callback("code", db)
-    assert caught.value.status_code == 403
-    assert user.feishu_user_id == "old-open-id"
-    db.commit.assert_not_called()
+    assert caught.value.status_code == status
+    assert user.feishu_user_id == ("ou_old" if active else "ou_new")
+    cache.assert_not_awaited()
+    db.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
