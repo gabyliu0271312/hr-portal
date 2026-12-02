@@ -778,7 +778,13 @@ describe('PerformanceProjectFlowSettings', () => {
     expect(drawer().hasAttribute('inert')).toBe(false)
     expect(document.activeElement).toBe(button(drawer(), '导入'))
     await click(drawer(), '导入')
-    expect(dialog().textContent).toContain('请先下载模板,填写被评估人和360°评估人后上传,上传后将全量替换原导入数据')
+    const notice = dialog().querySelector<HTMLElement>('.prompt-notice')!
+    expect(notice.style.backgroundColor).toBe('var(--performance-prompt-info-background)')
+    expect(notice.textContent).toBe('请先下载模板,填写被评估人和360°评估人后上传,上传后将全量替换原导入数据')
+    expect(notice.contains(button(dialog(), '下载模板'))).toBe(true)
+    const icon = dialog().querySelector('.invite-import__drop > [data-icon="FileAddColorful"]')!
+    expect(icon.getAttribute('aria-hidden')).toBe('true')
+    expect(icon.nextElementSibling?.contains(button(dialog(), '选择文件上传'))).toBe(true)
     expect(button(dialog(), '确定').disabled).toBe(true)
     expect(button(drawer(), '确定').disabled).toBe(true)
     await click(dialog(), '下载模板')
