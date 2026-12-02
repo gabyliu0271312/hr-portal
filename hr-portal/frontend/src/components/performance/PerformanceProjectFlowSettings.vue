@@ -143,6 +143,7 @@
           auto-height
           tag-shape="round"
           :tag-closable="!reconsiderationLocked"
+          :clearable="!reconsiderationLocked"
           :disabled="reconsiderationLocked"
           :loading="reconsiderationSearching"
           empty-text="无搜索结果"

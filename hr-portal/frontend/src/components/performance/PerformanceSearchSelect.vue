@@ -11,6 +11,7 @@
     :tag-shape="tagShape"
     :search-prefix="searchPrefix"
     :tag-closable="tagClosable"
+    :clearable="clearable"
     :input-fill="!multiple"
     :hide-selected-on-query="!multiple"
     :disabled-surface="disabledSurface"
@@ -107,6 +108,7 @@ const props = withDefaults(defineProps<{
   searchPrefix?: boolean
   /** 是否在标签上渲染单个移除 ×（单选用 false，仅右侧整体清除） */
   tagClosable?: boolean
+  clearable?: boolean
   disabledSurface?: 'muted' | 'white'
   hideArrow?: boolean
   /** 多选时按内容换行展示全部标签（筛选弹窗多选状态实测行为） */
@@ -131,6 +133,7 @@ const props = withDefaults(defineProps<{
   tagShape: 'default',
   searchPrefix: false,
   tagClosable: true,
+  clearable: true,
   disabledSurface: 'muted',
   hideArrow: false,
   autoHeight: false,
