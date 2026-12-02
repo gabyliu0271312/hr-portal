@@ -1,6 +1,6 @@
 <template>
   <aside ref="sidebarRoot" class="review-sidebar" :class="{ 'is-collapsed': sidebarCollapsed, 'has-flyout': activeFlyoutCategory }" aria-label="绩效评估节点导航" @mouseleave="closeFlyout" @focusout="handleFocusOut" @keydown.esc="closeFlyout">
-    <div class="sidebar-scroll">
+    <div class="sidebar-scroll" :class="{ 'sidebar-scroll--loading': showLoading }">
       <div v-if="!sidebarCollapsed" class="cycle-section">
         <PerformanceReferenceCyclePicker
           variant="sidebar"
@@ -13,10 +13,7 @@
       <slot name="cycle-actions" />
       <div v-if="!sidebarCollapsed" class="sidebar-divider" aria-hidden="true"></div>
 
-      <div v-if="!props.categories.length && loading && !sidebarCollapsed" class="sidebar-empty" role="status">
-        <span>正在加载导航…</span>
-        <el-skeleton :rows="3" animated aria-hidden="true" />
-      </div>
+      <PerformanceLoadingIndicator v-if="showLoading" class="sidebar-loading" label="正在加载导航" />
       <div v-else-if="!props.categories.length && !loading" class="sidebar-empty" role="status">当前周期暂无可处理的绩效评估任务</div>
       <div v-for="category in visibleCategories" :key="category.key" class="review-category">
         <button
@@ -80,6 +77,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import type { PerformanceCycleNavigationItem, PerformanceReviewCategory, PerformanceReviewNode } from '@/api/performance'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceReferenceCyclePicker from './PerformanceReferenceCyclePicker.vue'
 
 export interface ReviewNavigationNode extends PerformanceReviewNode {
@@ -113,6 +111,7 @@ const cycleTitle = computed(() => props.cycles.find(cycle => cycle.cycle_id === 
 const collapsed = ref<Record<string, boolean>>({})
 const visibleCategories = computed(() => props.categories.filter(category => category.nodes.length > 0))
 const sidebarCollapsed = ref(false)
+const showLoading = computed(() => !props.categories.length && props.loading && !sidebarCollapsed.value)
 const sidebarRoot = ref<HTMLElement | null>(null)
 const openFlyoutKey = ref<string | null>(null)
 const activeFlyoutCategory = computed(() => props.categories.find(category => category.key === openFlyoutKey.value) || null)
@@ -165,6 +164,8 @@ const statusLabel: Record<PerformanceReviewNode['status'], string> = {
 <style scoped>
 .review-sidebar { position: relative; z-index: 40; width: 260px; height: 100%; min-height: 0; flex: 0 0 260px; box-sizing: border-box; background: var(--color-bg-card); color: var(--color-text-primary); box-shadow: 1px 0 0 var(--color-border-light); }
 .sidebar-scroll { height: 100%; box-sizing: border-box; overflow-y: auto; padding: 14px 0 24px 8px; }
+.sidebar-scroll--loading { display: flex; flex-direction: column; }
+.sidebar-loading { flex: 1; margin-block-end: var(--spacing-5); }
 .review-sidebar.is-collapsed { width: 72px; flex-basis: 72px; box-shadow: 4px 0 6px rgba(31, 35, 41, 0.03); }
 .is-collapsed .sidebar-scroll { overflow: visible; padding: 8px; }
 .is-collapsed .category-toggle { position: relative; width: 56px; height: auto; flex-direction: column; align-items: center; margin: 2px 0; padding: 4px; border-radius: 4px; text-align: center; }

@@ -1,6 +1,8 @@
 <template>
   <div class="review-page">
+    <PerformanceLoadingIndicator v-if="entryLoading" page label="正在加载绩效评估" />
     <PerformanceReviewCategorySidebar
+      v-show="!entryLoading"
       :categories="sidebarCategories"
       :cycles="projectContext.cycles"
       :active-cycle-id="projectContext.activeCycleId"
@@ -13,7 +15,7 @@
         <p role="alert">{{ reviewNavigationError }} <button type="button" @click="loadReviewNavigation(projectContext.activeCycleId)">重试</button></p>
       </template>
     </PerformanceReviewCategorySidebar>
-    <PerformanceResultScopeView v-if="resultScopeKind && projectContext.activeCycleId" :kind="resultScopeKind" :cycle-id="projectContext.activeCycleId" :cycle-name="projectContext.navigation?.active_cycle?.cycle_name" />
+    <PerformanceResultScopeView v-if="resultScopeKind && projectContext.activeCycleId" v-show="!entryLoading" :kind="resultScopeKind" :cycle-id="projectContext.activeCycleId" :cycle-name="projectContext.navigation?.active_cycle?.cycle_name" />
     <PerformanceCalibrationWorkspace
       v-else-if="calibrationSelected && projectContext.activeCycleId"
       :cycle-id="projectContext.activeCycleId"
@@ -27,6 +29,7 @@
     </PerformanceCalibrationWorkspace>
     <PerformanceReviewContent
       v-else
+      v-show="!entryLoading"
       :loading="loading"
       :error="error"
       :template-name="overview?.template_name || ''"
@@ -97,6 +100,7 @@ import {
   type PerformanceReviewOverview,
   type PerformanceResultRegion,
 } from '@/api/performance'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import PerformanceMemberReminderDialog from '@/components/performance/PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
 import PerformanceResultReconsideration from '@/components/performance/PerformanceResultReconsideration.vue'
@@ -265,6 +269,7 @@ const sidebarCategories = computed(() => navigationProjects.value || overview.va
 const allNodes = computed(() => projectCategories.value.flatMap(category => category.nodes).filter(node => !node.project_id || node.project_id === activeProjectId.value))
 const selectedNode = computed(() => resultScopeKind.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : overview.value?.active_project?.project_id === activeProjectId.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : null)
 const calibrationSelected = computed(() => selectedNode.value?.node_type === 'calibration' && selectedNode.value.status !== 'not_started' || route.query.calibration_open === '1')
+const entryLoading = computed(() => loading.value && !projectContext.navigationReady && !(calibrationSelected.value && projectContext.activeCycleId))
 watch([activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
 const drawerMember = ref<{ node: PerformanceReviewNode; member: PerformanceReviewMemberContext; task_id: number; active_tab: string } | null>(null)
 const drawerOpen = ref(false)

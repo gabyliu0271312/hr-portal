@@ -1,6 +1,8 @@
 <template>
   <div class="project-management-page">
+    <PerformanceLoadingIndicator v-if="entryLoading" page label="正在加载项目管理" />
     <PerformanceReviewCategorySidebar
+      v-show="!entryLoading"
       :categories="categories"
       :selected-node-id="selectedKey"
       :loading="loading"
@@ -11,11 +13,8 @@
       @select-cycle="selectCycle"
       @select-node="selectNode"
     />
-    <section ref="managementContent" class="management-content" aria-live="polite">
-      <div v-if="loading" class="state-message" role="status">
-        <span>正在加载项目管理…</span>
-        <el-skeleton :rows="3" animated aria-hidden="true" />
-      </div>
+    <section v-show="!entryLoading" ref="managementContent" class="management-content" aria-live="polite">
+      <PerformanceLoadingIndicator v-if="loading" class="management-loading" label="正在加载项目管理" />
       <div v-else-if="error" class="state-message error-state">
         <p>{{ error }}</p>
         <button type="button" @click="retryOverview()">重新加载</button>
@@ -113,6 +112,7 @@ import {
   type PerformanceTaskDelegationTarget,
   type ProjectManagementOverview,
 } from '@/api/performance'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import PerformanceReviewCategorySidebar from '@/components/performance/PerformanceReviewCategorySidebar.vue'
 import PerformanceLineTabs, { type PerformanceLineTab } from '@/components/performance/PerformanceLineTabs.vue'
 import PerformancePageTitle from '@/components/performance/PerformancePageTitle.vue'
@@ -266,6 +266,7 @@ function restoreMember() {
 watch(() => [route.query.rootReviewId, route.query.activeTab, route.query.employee_no, route.query.member_project_id], () => { if (!loading.value) restoreMember() })
 const overviewTabs = OVERVIEW_TABS
 const loading = ref(true)
+const entryLoading = computed(() => loading.value && !overview.value)
 const error = ref('')
 const overviewViewMode = ref(String(route.query.view || 'by-person'))
 watch(overviewViewMode, (value) => {
@@ -864,6 +865,7 @@ onBeforeUnmount(() => { disposed = true; closeDelegationToast(); overviewRequest
 
 .project-management-page { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--performance-page-surface); }
 .management-content { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow-y: auto; padding: var(--performance-review-surface-inset) var(--performance-review-surface-inset) var(--spacing-6); background: var(--performance-line-tabs-surface); }
+.management-loading { flex: 1; border-radius: var(--radius-lg); }
 .management-timeline { padding: var(--spacing-6) var(--spacing-4); margin-bottom: var(--spacing-4); background: var(--color-bg-card); border-radius: var(--radius-lg); }
 .management-timeline p { margin: 0; color: var(--color-text-secondary); }
 .management-timeline button { border: 0; background: transparent; color: var(--color-primary); cursor: pointer; }

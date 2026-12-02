@@ -6,6 +6,8 @@
  * ============================================================ */
 
 :root {
+  --performance-loading-size: var(--spacing-6);
+  --performance-loading-color: #1456f0;
   --performance-completion-header-height: 68px;
   --performance-completion-metric-min-width: 144px;
   --performance-completion-state-min-height: 220px;

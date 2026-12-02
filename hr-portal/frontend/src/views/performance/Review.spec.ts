@@ -599,16 +599,35 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
-  it('renders cycle navigation before the full project overview returns', async () => {
+  it('keeps page and pane loading indicators separate as navigation becomes ready', async () => {
+    usePerformanceProjectContextStore().resetIdentity()
+    let finishEntry!: (value: PerformanceNavigationContext) => void
+    let finishNavigation!: (value: Awaited<ReturnType<typeof performanceReviewApi.navigation>>) => void
     let finish!: (value: PerformanceReviewOverview) => void
+    vi.mocked(performanceNavigationApi.get).mockImplementationOnce(() => new Promise(resolve => { finishEntry = resolve }))
+    vi.mocked(performanceReviewApi.navigation).mockImplementationOnce(() => new Promise(resolve => { finishNavigation = resolve }))
     vi.mocked(performanceReviewApi.overview).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const wrapper = mountView()
+    const wrapper = mountView(document.body)
+    await flushPromises()
+    expect(wrapper.get('.performance-loading--page').isVisible()).toBe(true)
+    expect(wrapper.get('.review-sidebar').isVisible()).toBe(false)
+    expect(wrapper.get('.review-content').isVisible()).toBe(false)
+    expect(performanceReviewApi.overview).not.toHaveBeenCalled()
+    finishEntry(navigationOf(1))
+    await flushPromises()
+    expect(wrapper.find('.performance-loading--page').exists()).toBe(false)
+    expect(wrapper.get('.sidebar-loading').isVisible()).toBe(true)
+    expect(wrapper.get('.review-loading').isVisible()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在加载导航')
+    expect(wrapper.text()).not.toContain('正在加载绩效评估')
+    finishNavigation({ projects: structuredClone(overview.projects), overviews: [structuredClone(overview)] })
     await flushPromises()
     expect(wrapper.findAll('.category-label').map(label => label.text())).toEqual(['我的绩效', '给他人的评估', '我团队的绩效', '其他事项'])
-    expect(wrapper.text()).toContain('正在加载绩效评估')
+    expect(wrapper.find('.sidebar-loading').exists()).toBe(false)
+    expect(wrapper.get('.review-loading').isVisible()).toBe(true)
     finish(overview)
     await flushPromises()
-    expect(wrapper.text()).not.toContain('正在加载绩效评估')
+    expect(wrapper.find('.review-loading').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -622,7 +641,7 @@ describe('PerformanceReview', () => {
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.text()).toContain('工作总结环节')
-    expect(wrapper.text()).not.toContain('正在加载绩效评估')
+    expect(wrapper.find('.review-loading').exists()).toBe(false)
     wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-cycle', '2')
     await flushPromises()
     resolveOld({ projects, overviews: [{ ...structuredClone(overview), projects, active_project: projects[1], categories: [{ key: 'mine', label: '我的绩效', nodes: [{ ...overview.categories[0].nodes[0], node_name: '旧周期敏感节点' }] }] }] })
@@ -1310,7 +1329,7 @@ describe('PerformanceReview', () => {
     await wrapper.vm.$nextTick()
 
     expect(wrapper.text()).toContain('半年度绩效评估模板')
-    expect(wrapper.text()).not.toContain('正在加载绩效评估')
+    expect(wrapper.find('.performance-loading').exists()).toBe(false)
     expect(performanceReviewApi.overview).toHaveBeenCalledWith(1, undefined, 1)
   })
 

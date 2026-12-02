@@ -465,8 +465,7 @@ describe('ProjectManagement', () => {
     const returned = mountView()
     await flushPromises()
     expect(returned.text()).toContain('25.00%')
-    expect(returned.text()).not.toContain('正在加载项目管理')
-    expect(returned.text()).not.toContain('正在加载总览统计')
+    expect(returned.find('.performance-loading').exists()).toBe(false)
     expect((returned.get('.management-content').element as HTMLElement).scrollTop).toBe(180)
     expect(mockedApi.overview).toHaveBeenCalledTimes(calls)
   })
@@ -507,10 +506,16 @@ describe('ProjectManagement', () => {
 
   it('loads the return page shell before statistics when no valid return snapshot exists', async () => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', from_reminder: '1' })
+    let resolveShell!: (value: ProjectManagementOverview) => void
     let resolve!: (value: ProjectManagementOverview) => void
     const loadResource = vi.spyOn(usePerformanceProjectContextStore(), 'loadResource')
-    vi.mocked(mockedApi.overview).mockResolvedValueOnce(overviewOf({ completion_nodes: [] })).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    vi.mocked(mockedApi.overview).mockImplementationOnce(() => new Promise(done => { resolveShell = done })).mockImplementationOnce(() => new Promise(done => { resolve = done }))
     const wrapper = mountView()
+    await flushPromises()
+    expect(vi.mocked(mockedApi.overview).mock.calls.map(call => call[2])).toEqual([false])
+    expect(wrapper.get('.performance-loading--page').attributes('aria-label')).toBe('正在加载项目管理')
+    expect(wrapper.get('.management-content').isVisible()).toBe(false)
+    resolveShell(overviewOf({ completion_nodes: [] }))
     await flushPromises()
     expect(vi.mocked(mockedApi.overview).mock.calls.map(call => call[2])).toEqual([false, true])
     expect(loadResource.mock.calls.map(([key, _loader, ttl]) => [JSON.parse(key), ttl])).toEqual([
@@ -518,10 +523,12 @@ describe('ProjectManagement', () => {
       [['management-overview', 1, { management_role: 'project_admin' }, true], 15_000],
     ])
     expect(wrapper.findAll('.line-tab')).toHaveLength(4)
-    expect(wrapper.text()).not.toContain('正在加载项目管理')
-    expect(wrapper.text()).toContain('正在加载总览统计')
+    expect(wrapper.find('.performance-loading--page').exists()).toBe(false)
+    expect(wrapper.get('.surface-card [role="progressbar"][aria-label="正在加载总览统计"]').isVisible()).toBe(true)
+    expect(wrapper.text()).not.toContain('正在加载总览统计')
     resolve(overviewOf())
     await flushPromises()
+    expect(wrapper.find('.performance-loading').exists()).toBe(false)
   })
 
   it('mounts members after the lightweight read and loads statistics only when opening overview', async () => {
@@ -538,7 +545,7 @@ describe('ProjectManagement', () => {
     await wrapper.findAll('.line-tab')[0].trigger('click')
     await flushPromises()
     expect(mockedApi.overview).toHaveBeenLastCalledWith(1, { management_role: 'project_admin' }, true)
-    expect(wrapper.text()).toContain('正在加载总览统计')
+    expect(wrapper.get('.surface-card [role="progressbar"][aria-label="正在加载总览统计"]').isVisible()).toBe(true)
     expect(wrapper.getComponent({ name: 'CompletionRatePanel' }).props('loading')).toBe(true)
     expect(wrapper.text()).toContain('授权管理')
     expect(wrapper.findComponent(ProjectMemberListPanel).exists()).toBe(false)

@@ -1,9 +1,10 @@
 <template>
-  <div class="workbench-page">
-    <section v-if="devAdminDebug" class="dev-debug-banner" role="status">
+  <div class="workbench-page" :class="{ 'workbench-page--loading': loading }">
+    <PerformanceLoadingIndicator v-if="loading" page label="正在加载工作台" />
+    <section v-if="devAdminDebug && !loading" class="dev-debug-banner" role="status">
       开发调试模式：绩效管理员可预览全部人员任务
     </section>
-    <section class="workbench-main">
+    <section v-show="!loading" class="workbench-main">
       <PerformanceReferenceCyclePicker
         variant="workbench"
         :model-value="projectContext.activeCycleId"
@@ -13,14 +14,10 @@
       />
 
       <p v-if="error" role="alert">{{ error }} <button type="button" @click="retryWorkbench">重新加载</button></p>
-      <section v-if="timelineProject || loading" class="timeline-section">
+      <section v-if="timelineProject" class="timeline-section">
         <div class="timeline-card">
           <div class="timeline-card-content">
-            <div v-if="loading && !timelineProject" class="timeline-placeholder" role="status">
-              <span>正在加载绩效流程…</span>
-              <el-skeleton :rows="2" animated aria-hidden="true" />
-            </div>
-            <PerformanceWorkbenchTimeline v-else-if="timelineProject" :nodes="projectNodes(timelineProject.project_id)" />
+            <PerformanceWorkbenchTimeline :nodes="projectNodes(timelineProject.project_id)" />
           </div>
         </div>
       </section>
@@ -61,22 +58,15 @@
               <span class="todo-action">{{ todoTab === 'pending' ? '去完成' : '查看' }}</span>
             </a>
           </div>
-          <div v-else class="todo-empty" role="status">
-            {{ loading ? '正在加载待办…' : '暂无内容' }}
-            <el-skeleton v-if="loading" :rows="2" animated aria-hidden="true" />
-          </div>
+          <div v-else-if="!loading" class="todo-empty" role="status">暂无内容</div>
         </div>
       </section>
     </section>
 
-    <aside class="workbench-side">
+    <aside v-show="!loading" class="workbench-side">
       <section class="side-card quick-card">
         <div class="quick-title">快捷入口</div>
-        <div v-if="loading" role="status">
-          <span>正在加载快捷入口…</span>
-          <el-skeleton :rows="2" animated aria-hidden="true" />
-        </div>
-        <template v-else>
+        <template v-if="!loading">
         <div class="quick-group">
           <div class="quick-group-label">我的绩效</div>
           <button class="quick-link" type="button" @click="goToResults()">
@@ -163,6 +153,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from
 import { useRoute, useRouter } from 'vue-router'
 import { Document, Tickets, User } from '@element-plus/icons-vue'
 import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import FileLinkOtherfileOutlinedIcon from '@/components/performance/FileLinkOtherfileOutlinedIcon.vue'
 import GroupOutlinedIcon from '@/components/performance/GroupOutlinedIcon.vue'
 import InviteTaskIcon from '@/components/performance/InviteTaskIcon.vue'
@@ -501,7 +492,6 @@ onMounted(async () => {
 .todo-project { overflow: hidden; max-width: 40%; text-overflow: ellipsis; white-space: nowrap; }
 .timeline-card, .side-card { border: 1px solid var(--perf-n-300); border-radius: 8px; background: var(--color-bg-card); box-shadow: none; }
 .timeline-card { margin-bottom: 28px; padding: 24px; overflow: hidden; border-width: 0.666667px; box-shadow: none; }
-.timeline-placeholder { display: grid; min-height: 86px; place-items: center; color: var(--color-text-secondary); font-size: 14px; }
 .timeline-card-content { margin: -4px 0; }
 .result-card { display: flex; align-items: center; gap: 22px; margin-top: 14px; padding: 24px 30px; border: 1px solid var(--color-border-light); border-radius: 12px; background: var(--color-bg-card); box-shadow: 0 5px 18px rgb(26 41 70 / 3%); }
 .result-icon { display: grid; flex: 0 0 auto; width: 56px; height: 56px; place-items: center; border-radius: 12px; background: var(--color-bg-hover); color: var(--color-primary); font-size: 27px; }
@@ -551,4 +541,5 @@ onMounted(async () => {
 .announcement-link:focus-visible { outline: 0; box-shadow: var(--performance-button-focus-ring); }
 .announcement-state { color: var(--color-text-placeholder); font-size: 13px; line-height: 20px; }
 @media (max-width: 720px) { .workbench-page { width: calc(100vw - 32px); min-width: 0; grid-template-columns: 1fr; padding: 16px 0; } .workbench-main, .side-card { width: 100%; } .workbench-side { grid-template-columns: 1fr; } .timeline-card { overflow-x: auto; padding: 24px 12px 18px; } .result-card { align-items: flex-start; padding: 18px; } .result-card :deep(.el-button) { min-width: 76px; } .todo-tabs { padding: 0 14px; } .todo-item { gap: 12px; } .todo-icon { width: 44px; height: 44px; font-size: 21px; } .todo-action { padding: 8px 12px; } }
+.workbench-page--loading { grid-template-columns: minmax(0, 1fr); align-items: stretch; width: 100%; min-width: 0; max-width: none; padding: 0; background: var(--color-bg-card); }
 </style>

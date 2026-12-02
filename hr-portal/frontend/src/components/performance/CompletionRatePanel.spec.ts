@@ -144,7 +144,7 @@ describe('CompletionRatePanel', () => {
     expect(completionCardSource).toMatch(/font-size:\s*28px;[^}]*color:\s*#3370ff/s)
     expect(gridCardSource).toMatch(/border:\s*1px solid #dee0e3;[^}]*border-radius:\s*8px/s)
     expect(panelSource).toMatch(/grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/)
-    expect(panelSource).toMatch(/gap:\s*16px/)
+    expect(panelSource).toMatch(/\.node-grid\s*\{[^}]*gap:\s*var\(--spacing-4\)/)
   })
 })
 

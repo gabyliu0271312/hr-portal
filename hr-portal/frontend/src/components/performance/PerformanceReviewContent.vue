@@ -1,6 +1,6 @@
 <template>
   <section class="review-content" :class="{ 'review-content--tabbed': showsTabbedWorkspace, 'review-content--calibration': showsTabbedWorkspace && isCalibrationNode }" aria-live="polite">
-    <div v-if="loading" class="review-state">正在加载绩效评估…</div>
+    <PerformanceLoadingIndicator v-if="loading" class="review-loading" label="正在加载绩效评估" />
     <div v-else-if="error" class="review-state error-state">
       <p>{{ error }}</p>
       <UiButton variant="primary" @click="emit('retry')">重新加载</UiButton>
@@ -132,6 +132,7 @@ import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PerformanceColumnPreferenceScope, PerformanceDistributionTips, PerformanceReviewMemberContext, PerformanceReviewNode, PerformanceReview360Source } from '@/api/performance'
 import { performanceWorkbenchApi, performanceFilterPresetApi, type PerformanceMemberFilters } from '@/api/performance'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceReviewCompletionNotice from './PerformanceReviewCompletionNotice.vue'
 import PerformanceDisabledReason from './PerformanceDisabledReason.vue'
 import UiButton from '../ui/UiButton.vue'
@@ -285,6 +286,7 @@ function formatStartTime(value: string) {
 .completed-fallback { margin: auto !important; }
 .review-panel > p, .review-state p { margin: var(--spacing-2) 0 var(--spacing-5); color: var(--color-text-tertiary); font-size: var(--font-size-lg); font-weight: var(--font-weight-normal); line-height: var(--line-height-base); text-align: center; }
 .state-illustration { display: grid; width: var(--performance-calibration-empty-size); height: var(--performance-calibration-empty-size); place-items: center; }
+.review-loading { flex: 1; margin-block: var(--spacing-4) var(--spacing-5); border-radius: var(--radius-lg); }
 .review-state { display: flex; min-height: calc(var(--spacing-8) * 16); flex-direction: column; align-items: center; justify-content: center; color: var(--color-text-tertiary); }
 .error-state { color: var(--color-text-danger-strong); }
 @media (max-width: 45rem) { .review-content { padding: var(--spacing-6) var(--spacing-4) var(--spacing-7); } .review-panel { min-height: calc(var(--spacing-8) * 9); } }
