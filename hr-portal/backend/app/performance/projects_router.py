@@ -882,9 +882,9 @@ async def _effective_member_result(project_id, cycle_ref, snapshot_id, employee_
     return resolve_effective_result(nodes, tasks, appeal, before_calibration=before_calibration, shared_state=shared_state)
 
 
-async def _effective_project_results(project, nodes, tasks, db, *, members=None):
+async def _effective_project_results(project, nodes, tasks, db, *, members=None, require_final=False):
     from app.performance.result_service import resolve_effective_result
-    if not any(((node.config or {}).get("template") or {}).get("include_final_result") for node in nodes):
+    if not require_final and not any(((node.config or {}).get("template") or {}).get("include_final_result") for node in nodes):
         return {}
     grouped = {}
     for task in tasks:
@@ -1755,6 +1755,11 @@ class CalibrationCompletionConfirmPayload(CalibrationCompletionPayload):
     scope_version: str = Field(min_length=1, max_length=128)
 
 
+class CalibrationTaskConfirmPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope_key: str = Field(min_length=1, max_length=128)
+
+
 @router.get("/review/calibration-tasks")
 async def review_calibration_tasks(cycle_id: int = Query(..., ge=1), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
     from app.performance.calibration_workspace_service import list_scopes
@@ -1767,8 +1772,21 @@ async def preview_calibration_completion(project_id: int, payload: CalibrationCo
     return await preview_completion(db, project_id, payload, context)
 
 
+@router.get("/projects/{project_id}/calibration-completion/missing-results")
+async def calibration_missing_results(
+    project_id: int,
+    node_id: str = Query(..., min_length=1, max_length=128),
+    scope_key: str = Query(..., min_length=1, max_length=128),
+    phase_id: str | None = Query(default=None, max_length=96),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.calibration_completion_service import missing_results
+    return await missing_results(db, project_id, node_id, phase_id, scope_key, context)
+
+
 @router.post("/projects/{project_id}/calibration-completion/confirm")
-async def confirm_calibration_completion(project_id: int, payload: CalibrationCompletionConfirmPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+async def confirm_calibration_completion(project_id: int, payload: CalibrationTaskConfirmPayload | CalibrationCompletionConfirmPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
     from app.performance.calibration_completion_service import confirm_completion
     return await confirm_completion(db, project_id, payload, context)
 

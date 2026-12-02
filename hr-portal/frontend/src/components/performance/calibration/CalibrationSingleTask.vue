@@ -2,26 +2,34 @@
 import { computed } from 'vue'
 import type { PerformanceReviewMemberContext, PerformanceReviewNode } from '@/api/performance'
 import { calibrationReviewNode, performanceCalibrationApi, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
+import UiTag from '@/components/ui/UiTag.vue'
 import CalibrationScopeAnalysis from './CalibrationScopeAnalysis.vue'
 import PerformanceReviewContent from '../PerformanceReviewContent.vue'
 import CalibrationTaskCompletion from './CalibrationTaskCompletion.vue'
-const props = defineProps<{ scope: PerformanceCalibrationTaskScope; cycleId: number }>()
+const props = defineProps<{ scope: PerformanceCalibrationTaskScope; cycleId: number; pendingMemberCount: number | null }>()
 const emit = defineEmits<{
   completed: []
   'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }]
   'remind-evaluate': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; pendingCount: number }]
 }>()
 const node = computed(() => calibrationReviewNode(props.scope))
+const isCompleted = computed(() => props.scope.status === 'completed')
 const memberProvider = computed(() => { const scopes = [props.scope], cycleId = props.cycleId; return (query: Parameters<typeof performanceCalibrationApi.scopeMembers>[2]) => performanceCalibrationApi.scopeMembers(scopes, cycleId, query) })
 const memberFilterOptionsProvider = computed(() => { const scopes = [props.scope], cycleId = props.cycleId; return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(scopes, cycleId, key, keyword) })
 </script>
 <template>
   <PerformanceReviewContent :loading="false" error="" template-name="" :node="node" :project-id="scope.project_id" :member-provider="memberProvider" :cycle-id="cycleId" :member-filter-options-provider="memberFilterOptionsProvider" :member-preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id }" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
+    <template v-if="isCompleted" #heading-status><UiTag class="calibration-heading-status">已校准</UiTag></template>
+    <template #heading-meta><span class="calibration-heading-meta">待校准：{{ isCompleted ? 0 : pendingMemberCount ?? '--' }} 人</span></template>
     <template #analysis="{ tab }">
       <CalibrationScopeAnalysis :scope="scope" :cycle-id="cycleId" :tab="tab === 'matrix' ? 'matrix' : 'report'" @open-member="emit('open-member', $event)" />
     </template>
-    <template #heading-actions>
-      <CalibrationTaskCompletion :scope="scope" @completed="emit('completed')" />
+    <template #heading-actions="{ distributionTips, refreshDistribution }">
+      <CalibrationTaskCompletion :scope="scope" :distribution-tips="distributionTips" @completed="emit('completed')" @refresh-distribution="refreshDistribution" />
     </template>
   </PerformanceReviewContent>
 </template>
+
+<style scoped>
+.calibration-heading-status { min-height: var(--ui-tag-line-height); background: var(--performance-review-status-completed-background); color: var(--performance-review-status-completed-text); font-size: var(--font-size-xs); }
+</style>

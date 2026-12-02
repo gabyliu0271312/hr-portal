@@ -51,8 +51,10 @@ onBeforeUnmount(() => { ++sequence })
 <template>
   <CalibrationContentSurface class="calibration-scope-content">
     <template #heading><header class="calibration-scope-content__header">
-      <h1><span>校准 {{ scope.task_number }}：</span><CalibrationScopeLink :scope="scope" snapshot /></h1>
-      <CalibrationTaskCompletion :scope="scope" @completed="completed" @busy="emit('busy', $event)" />
+      <div><h1><span>校准 {{ scope.task_number }}：</span><CalibrationScopeLink :scope="scope" snapshot /><span v-if="scope.status === 'completed'"> 已校准</span></h1>
+        <p class="calibration-scope-content__pending">待校准：{{ scope.status === 'completed' ? 0 : scope.member_count }} 人</p>
+      </div>
+      <CalibrationTaskCompletion :scope="scope" :distribution-tips="tips" @completed="completed" @busy="emit('busy', $event)" @refresh-distribution="loadTips" />
     </header></template>
     <p v-if="scope.read_only" class="calibration-scope-content__notice">当前任务只读，不能完成校准。</p>
     <p v-if="tipsLoading" role="status">正在加载分布提示…</p>
@@ -72,4 +74,5 @@ onBeforeUnmount(() => { ++sequence })
 h1 { display: flex; align-items: center; min-width: 0; max-width: 100%; flex: 1; margin: 0; font-size: var(--font-size-xl); line-height: var(--performance-page-title-line-height); }
 h1 > span { flex: none; }
 .calibration-scope-content__notice { color: var(--color-text-secondary); }
+.calibration-scope-content__pending { margin: 0; color: var(--color-text-tertiary); font-size: var(--font-size-xs); }
 </style>

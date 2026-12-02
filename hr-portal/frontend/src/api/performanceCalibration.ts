@@ -22,6 +22,7 @@ export interface PerformanceCalibrationTaskScope {
   read_only: boolean
   history_ambiguous?: boolean
 }
+export type CalibrationMissingResults = { missing_result_count: number; completed: boolean; started: boolean }
 export interface CalibrationPeopleQuery {
   keyword?: string
   employeeNo?: string
@@ -92,12 +93,17 @@ export const performanceCalibrationApi = {
     const { data } = await api.get<PerformanceDistributionTips>(`/performance/workbench/tasks/${encodeURIComponent(scope.node_id)}/distribution-tips`, { params: scopeParams(scope) })
     return data
   },
-  async preview(scope: PerformanceCalibrationTaskScope): Promise<PerformanceCalibrationCompletion> {
-    const { data } = await api.post<PerformanceCalibrationCompletion>(`/performance/projects/${scope.project_id}/calibration-completion/preview`, completionPayload(scope))
+  async missingResults(scope: PerformanceCalibrationTaskScope): Promise<CalibrationMissingResults> {
+    const { data } = await api.get<CalibrationMissingResults>(`/performance/projects/${scope.project_id}/calibration-completion/missing-results`, { params: completionPayload(scope) })
     return data
   },
-  async confirm(scope: PerformanceCalibrationTaskScope, scopeVersion: string): Promise<PerformanceCalibrationCompletion> {
-    const { data } = await api.post<PerformanceCalibrationCompletion>(`/performance/projects/${scope.project_id}/calibration-completion/confirm`, { ...completionPayload(scope), scope_version: scopeVersion })
-    return data
+  async confirm(scope: PerformanceCalibrationTaskScope): Promise<PerformanceCalibrationCompletion> {
+    const { data } = await api.post<PerformanceCalibrationCompletion | { detail: string | { completion?: PerformanceCalibrationCompletion } | null }>(
+      `/performance/projects/${scope.project_id}/calibration-completion/confirm`, { scope_key: scope.scope_key },
+      { validateStatus: status => status === 200 || status === 409 },
+    )
+    if (!('detail' in data)) return data
+    if (typeof data.detail === 'object' && data.detail?.completion) return data.detail.completion
+    throw new Error(typeof data.detail === 'string' ? data.detail : '校准提交失败，请重试。')
   },
 }

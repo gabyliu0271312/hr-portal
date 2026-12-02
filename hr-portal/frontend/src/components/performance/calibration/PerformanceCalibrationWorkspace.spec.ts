@@ -27,7 +27,7 @@ const a = task('a'), b = task('b', 2)
 async function setup(path = '/performance/review?calibration_filter=pending', slots = {}) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/performance/review', component: { template: '<div />' } }] })
   await router.push(path); await router.isReady()
-  const wrapper = mount(PerformanceCalibrationWorkspace, { attachTo: document.body, props: { cycleId: 1 }, slots, global: { plugins: [router, createPinia()], stubs: { CalibrationSingleTask: { props: ['scope', 'cycleId'], template: '<div class="single-task-stub" />' }, CalibrationScopeContent: { props: ['scope', 'cycleId', 'tab'], template: '<div class="scope-stub"><slot name="matrix" :scope="scope" /><slot name="report" :scope="scope" /></div>' } } } })
+  const wrapper = mount(PerformanceCalibrationWorkspace, { attachTo: document.body, props: { cycleId: 1 }, slots, global: { plugins: [router, createPinia()], stubs: { CalibrationSingleTask: { props: ['scope', 'cycleId', 'pendingMemberCount'], template: '<div class="single-task-stub" />' }, CalibrationScopeContent: { props: ['scope', 'cycleId', 'tab'], template: '<div class="scope-stub"><slot name="matrix" :scope="scope" /><slot name="report" :scope="scope" /></div>' } } } })
   await flushPromises()
   return { wrapper, router }
 }
@@ -35,7 +35,7 @@ beforeEach(() => { vi.clearAllMocks(); vi.mocked(performanceCalibrationApi.tasks
 afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = '' })
 describe('single calibration real content analysis routing', () => {
   const page = { items: [{ task_id: 1, employee_no: 'E1', display_name: '成员1', status: 'pending', due_at: null, ratings: { 'rating:grade': { label: '达预期' } } }], total: 1, rating_columns: [{ key: 'rating:grade', label: '绩效评级' }] }
-  const mountSingle = () => mount(CalibrationSingleTask, { props: { scope: a, cycleId: 1 }, global: { stubs: { ProjectMemberListPanel: true, CalibrationTaskCompletion: true, ProjectPerformanceMatrix: { name: 'ProjectPerformanceMatrix', props: ['provider'], template: '<div class="scoped-matrix" />' }, ProjectStatisticsReportPanel: { name: 'ProjectStatisticsReportPanel', props: ['provider', 'allowExamples', 'allowComments'], template: '<div class="scoped-report" />' } } } })
+  const mountSingle = () => mount(CalibrationSingleTask, { props: { scope: a, cycleId: 1, pendingMemberCount: 1 }, global: { stubs: { ProjectMemberListPanel: true, CalibrationTaskCompletion: true, ProjectPerformanceMatrix: { name: 'ProjectPerformanceMatrix', props: ['provider'], template: '<div class="scoped-matrix" />' }, ProjectStatisticsReportPanel: { name: 'ProjectStatisticsReportPanel', props: ['provider', 'allowExamples', 'allowComments'], template: '<div class="scoped-report" />' } } } })
   const selectTab = async (wrapper: ReturnType<typeof mountSingle>, label: string) => {
     const tab = wrapper.findAll('[role="tab"]').find(tab => tab.text() === label)
     expect(tab).toBeTruthy()
@@ -46,7 +46,8 @@ describe('single calibration real content analysis routing', () => {
   })
 
   it('routes members, matrix and reports through the exact calibration scope, not review analysis', async () => {
-    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: page })
+    const filterMetadata = '/performance/system-settings/fields/filter-conditions'
+    const get = vi.spyOn(api, 'get').mockImplementation(async url => ({ data: url === filterMetadata ? { filter_conditions: [] } : page }))
     const wrapper = mountSingle(); await flushPromises()
     expect(wrapper.findComponent(PerformanceReviewContent).exists()).toBe(true)
     const provider = wrapper.getComponent(ProjectMemberListPanel).props('provider')!
@@ -65,7 +66,7 @@ describe('single calibration real content analysis routing', () => {
     expect(wrapper.getComponent({ name: 'ProjectStatisticsReportPanel' }).props('allowComments')).toBe(false)
     expect(wrapper.findComponent(PerformanceReviewScopeAnalysis).exists()).toBe(false)
     expect(get).toHaveBeenCalledWith('/performance/review/calibration-analysis/matrix', { params: expect.objectContaining({ cycle_id: 1, scope_keys: '["a"]' }) })
-    expect(get.mock.calls.every(([url]) => String(url).startsWith('/performance/review/calibration-analysis/'))).toBe(true)
+    expect(get.mock.calls.map(([url]) => String(url)).filter(url => url !== filterMetadata && !url.startsWith('/performance/review/calibration-analysis/'))).toEqual([])
     wrapper.unmount()
   })
 
@@ -108,9 +109,10 @@ describe('calibration workspace route and scope isolation', () => {
     wrapper.unmount()
   })
   it.each(['pending', 'completed', 'overdue'] as const)('keeps the existing direct single-task UI for %s, including old fullscreen links', async status => {
-    vi.mocked(performanceCalibrationApi.tasks).mockResolvedValueOnce({ tasks: [{ ...a, status }], pending_member_count: 1 })
+    const pendingMemberCount = status === 'completed' ? 0 : 1
+    vi.mocked(performanceCalibrationApi.tasks).mockResolvedValueOnce({ tasks: [{ ...a, status }], pending_member_count: pendingMemberCount })
     const { wrapper } = await setup('/performance/review?calibration_open=1&calibration_scope=a&calibration_filter=completed')
-    expect(wrapper.findComponent(CalibrationSingleTask).props('scope')).toMatchObject({ scope_key: 'a', status })
+    expect(wrapper.findComponent(CalibrationSingleTask).props()).toMatchObject({ scope: { scope_key: 'a', status }, pendingMemberCount })
     expect(wrapper.findComponent(CalibrationTaskHome).exists()).toBe(false)
     expect(document.querySelector('.calibration-fullscreen')).toBeNull()
     wrapper.unmount()

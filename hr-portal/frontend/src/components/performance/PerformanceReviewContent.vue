@@ -12,14 +12,18 @@
     <template v-else>
       <div class="review-heading">
         <div class="review-heading-copy">
-          <h2>{{ contentTitle || node.node_name }}</h2>
+          <h2 :class="{ 'review-heading-title--with-status': $slots['heading-status'] }">
+            {{ contentTitle || node.node_name }}
+            <slot name="heading-status" />
+          </h2>
           <template v-if="node.node_type !== 'result_view' && !(shows360Feedback && (feedbackSources?.length || 0) > 1)">
           <span v-if="isNotStarted && node.start_at" class="review-deadline">启动时间：{{ formatStartTime(node.start_at) }}</span>
           <span v-else-if="node.status !== 'completed' && node.end_at" class="review-deadline">截止时间：{{ formatDeadline(node.end_at) }}</span>
           <span v-else-if="node.status !== 'completed' && templateName" class="review-deadline">{{ templateName }}</span>
           </template>
+          <div v-if="$slots['heading-meta']" class="review-deadline"><slot name="heading-meta" /></div>
         </div>
-        <slot name="heading-actions" />
+        <slot name="heading-actions" :distribution-tips="distributionTips" :refresh-distribution="loadDistributionTips" />
         <div v-if="shows360Feedback && showsFeedbackTable && feedbackPanel?.voluntaryEnabled" class="review-heading-actions">
           <PerformanceDisabledReason :disabled="!feedbackPanel?.allowVoluntary" :reason="feedbackPanel?.voluntaryDisabledReason">
             <UiButton variant="primary" aria-label="自愿评估" :disabled="!feedbackPanel?.allowVoluntary" @click="feedbackPanel?.openVoluntaryDialog()">自愿评估</UiButton>
@@ -36,7 +40,7 @@
           <ProjectMemberListPanel
             v-if="evaluationTab === 'members' && props.projectId && node.node_id"
             :project-id="props.projectId"
-            :key="analysisScopeKey"
+            :key="isCalibrationNode && node.scope_key ? `${analysisScopeKey}:${node.status}` : analysisScopeKey"
             v-model:filters="analysisFilters"
             :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
             :preference-scope="props.memberPreferenceScope"
@@ -221,7 +225,7 @@ async function loadDistributionTips() {
     if (request === distributionRequest) distributionError.value = cause?.response?.status === 403 ? '无权查看当前任务的分布。' : '分布提示加载失败，请重试。'
   } finally { if (request === distributionRequest) distributionLoading.value = false }
 }
-watch(() => [props.node?.node_type, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.projectId, employeeSwitchEpoch.value], loadDistributionTips, { immediate: true })
+watch(() => [props.node?.node_type, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.node?.scope_key && props.node?.status, props.projectId, employeeSwitchEpoch.value], loadDistributionTips, { immediate: true })
 onBeforeUnmount(() => { ++distributionRequest })
 
 const emit = defineEmits<{
@@ -273,6 +277,7 @@ function formatStartTime(value: string) {
 .review-heading-copy { flex: 1; min-width: 0; margin-right: var(--spacing-8); box-sizing: border-box; color: var(--color-text-primary); font-size: var(--font-size-md); font-weight: var(--font-weight-normal); line-height: var(--line-height-base); }
 .review-heading-actions { display: flex; flex: none; align-items: center; gap: var(--spacing-2); }
 .review-heading-copy h2 { min-width: 0; min-height: 0; margin: 0; box-sizing: border-box; color: var(--color-text-primary); font-size: var(--performance-page-title-size); font-weight: var(--performance-page-title-weight); line-height: var(--page-title-line-height); }
+.review-heading-title--with-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--spacing-2); }
 .review-deadline { display: block; min-width: 0; min-height: 0; box-sizing: border-box; color: var(--color-text-tertiary); font-size: var(--font-size-xs); font-weight: var(--font-weight-normal); line-height: var(--performance-button-line-height); }
 .evaluation-workspace { display: flex; width: 100%; min-width: 0; align-self: stretch; flex: none; flex-direction: column; --performance-line-tabs-surface: var(--performance-content-surface-background); }
 .evaluation-pane-hint { display: grid; min-height: calc(var(--spacing-8) * 9); place-items: center; margin: 0; color: var(--color-text-placeholder); font-size: var(--font-size-md); }

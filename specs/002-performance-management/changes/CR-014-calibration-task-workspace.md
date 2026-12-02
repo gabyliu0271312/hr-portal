@@ -19,10 +19,10 @@
 
 - `GET /performance/review/calibration-tasks?cycle_id=N` → `{tasks,pending_member_count}`。`pending_member_count` 定义为未显式完成业务任务（含逾期）覆盖成员，按 `(project_id,member_snapshot_id,employee_no)` 去重；同项目跨规则／阶段不重复、跨项目分别计数。这是本地明确契约，本次实采不能单独证明飞书是否包含未重叠的逾期成员。tasks每条含 `scope_key,project_id,project_name,node_id,node_name,phase_id,source_rule_id,task_number,scope_label,rule,people_options,status,start_at,end_at,member_count,can_complete,read_only,history_ambiguous`。rule使用既有flow结构或null，people_options在任务顶层。status为pending/completed/overdue；scope_key服务端权威引用，非授权凭证。
 - 原 `GET /performance/workbench/tasks/{node_id}/people`、`distribution-tips` 接受 `scope_key`，成员过滤先于人数、排序及分页；原project_id/phase_id继续校验与范围相符。
-- 原 `POST /performance/projects/{project_id}/calibration-completion/{preview|confirm}` 接受scope_key；confirm携带scope_version。带key时严格范围匹配，不合法绝不回退阶段全量。旧调用的兼容范围由后端明确处理。
+- 工作台进页加载分布，点击「完成校准」只读 `GET /performance/projects/{project_id}/calibration-completion/missing-results`，查询传 `node_id`、`scope_key` 和可选 `phase_id`；返回 `{missing_result_count,completed,started}`。只查合法范围内的正式结果，批量读取，不查分布、不生成版本。沿用原 `POST …/confirm`，工作台只传 `{scope_key}`。旧 `POST …/preview` 及同时携带 `node_id`、`scope_version` 的确认请求保留原校验。
 - 完成返回原PerformanceCalibrationCompletion及distribution_tips、blocked_reason等。只使用正式结果版本，草稿不作为已完成。
-- 权限／不存在按既有隐藏资源策略；409 CALIBRATION_SCOPE_CHANGED、CALIBRATION_DISTRIBUTION_VIOLATED、CALIBRATION_HISTORY_CONFLICT、SUBMISSION_NOT_ALLOWED；403只读，422非法参数。具体返回沿统一服务，不能前端自行扩大任务集合。
-- 范围版本覆盖成员、任务、来源、授权与祖先链、窗口、分布和正式结果版本。项目锁串行，完成事实、审计及必要后置同事务；沿原锁序。授权组key使用其最小授权记录形成稳定引用：删除非最小成员且key仍有效时版本冲突409；删除最小成员或全部撤销导致旧key失效时404。两者均要求重新加载，不扩大范围或回退阶段全量。
+- 当前工作台业务阻断为结构化409（`detail.code`、`detail.completion`）；强制分布违规直接返回最新明细。任务失效404、只读403、非法参数422。旧确认请求保留原错误格式及 `CALIBRATION_SCOPE_CHANGED`。
+- 项目锁串行，完成事实、审计及必要后置同事务；沿原锁序。授权组key以最小授权记录形成稳定引用：key仍有效时按最新合法范围校验和提交，不因数据变化本身拒绝；key已失效时404，不扩大范围或重试阶段全量。
 - 规则级完成持久化由唯一新迁移提供，不复制物理任务／正式答案；ANY终评锁和ALL前置判断明确区分。新增持久化和消费者由T02单一owner维护，不并行创建迁移head。
 
 ## 非范围及权限边界
@@ -56,10 +56,17 @@
   - Given切范围或身份，When旧请求后返回，Then不覆盖新范围；跨项目成员可打开正确详情，不能跳至另项目数据。
   - 验证：Review及新组件Vitest、分析纯适配测试、build；独立PNG CR-014-T04-implemented-calibration-workspace.png。
 - [ ] CR-014-T05 任务级预检、完成与分布阻断
-  - 允许：T02完成服务与T03全屏组件owner分别执行，公共确认／分布壳复用。
-  - 输出：当前scope预检和version确认、强制阻断、缺结果可确认、幂等与冲突反馈。
-  - Given预检后范围或正式结果变化，When旧版本确认，Then409并重预检，不自动扩大完成范围；仅任务A状态更新。
-  - 验证：后端完成测试、前端接口参数／弹窗／error测试；独立PNG CR-014-T05-implemented-calibration-completion.png。
+  - 允许：现有完成服务、范围解析和路由局部、校准组件／API及必要的公共确认／分布组件隔离变体，关联既有测试；不动迁移、授权政策、规则计算、通知或生产。
+  - 最新用户确认：对齐点击体感。单／多任务复用进页加载的分布；分布未就绪先不开放完成按钮，失败复用页面重试。点击只发一次 `missing-results`；查询期间不展示加载提示、不改变按钮外观，重复点击由内部拦截。成功后用页面分布显示完整弹窗；查询失败才提示重试。关闭强制阻断后刷新页面分布，防止旧阻断一直留存。`confirm` 仍只传 `{scope_key}`，服务端按当前身份、项目、任务在原锁内使用最新状态校验。旧版带版本的确认调用不变。
+  - Given预检后数据变化，When当前任务确认，Then最新状态允许则直接完成；最新强制违规返回409及当前分布，任务失效404、只读403、尚未开始409；不回退阶段全量；重复提交已完成任务无重复写入。缺结果或建议违规不阻断。
+  - UI：沿已确认的单／多任务布局和校准确认壳，普通／强制分支同壳、600px、只列违规项；无警告说明、缺失人数独立高亮、确定在取消前；人数下钻未采集，不定义名单行为。提交成功原地刷新、显示已校准、隐藏完成入口，不影响校准期内的编辑权限。
+  - 后端：`test_performance_calibration_workspace.py`、`test_performance_shared_results.py` 共 **31 passed**（SQLite／ASGI，1 条既有 multipart 弃用提示）。覆盖最新强制阻断不写入、缺结果可完成、任务隔离、重复写幂等及旧无key版本校验。
+  - 前端：校准目录、公共分布与确认组件及 `Review.spec.ts` 共 **11 文件 277 passed**；`vue-tsc`＋Vite 构建通过，UI 检查 **0 违规**。范围隔离回归仅放行共享只读筛选字段元数据，成员和分析仍按校准范围请求。
+  - PC：本地实际 Vue 路由＋隔离 Chrome＋受控 API。四种首屏组合、600px 对话框、等待时无弹窗、点击不重复请求页面分布、最新409原弹窗切换、成功留在同页且待校准变0均通过。浏览器两次确认分别模拟409与成功，均只传 `{scope_key}`；无页面脚本异常。通用身份上下文未配置夹具，未验证真实身份认证。弹窗实现截图（受控夹具，用于核对弹窗，不作为页头版式验收）：[CR-014-T05-latest-state-completion-implemented.png](../ui-blueprints/CR-014-T05-latest-state-completion-implemented.png)。
+  - 体感优化复验：后端专项 **32 passed**，共享分布与正式结果解析补跑 **65 passed**。SQLite/ASGI 的缺绩效查询分别覆盖 1、2 人，均 7 条 SQL；旧预检仍可访问，新查询不执行分布、版本摘要或逐人结果读取。前端联合 **11 文件 277 passed**，迟到结果用例修正类型后定向复跑通过，`vue-tsc`＋Vite 构建通过，UI 检查 **0 违规**。本地 Chrome 单／多任务各 5 次，夹具设 40 ms 响应延迟，点击至完整弹窗 DOM 分别为 49–57 ms／51–62 ms，点击后两次动画帧回调的观测值分别为 73–79 ms／74–86 ms；均只发缺绩效查询，无全量预检或分布请求。另验证慢请求等待提示、最新409原弹窗阻断、成功原地刷新。测试使用受控响应，不代表真实数据库或生产耗时。
+  - 静默等待复验：前端联合 **10 文件 267 passed**；全屏忙态隔离补跑 **3 文件 36 passed**，覆盖模拟等待 800 ms 无提示、不改按钮外观、重复点击只发一次、成功显示完整弹窗、失败后点击重试，实际提交仍防退出。前端类型检查通过，UI 检查 **0 违规**。
+  - 主线隔离复验：Vitest **11 文件 276 passed**；校准与共享结果 **32 passed**，项目分布与终评解析 **86 passed**（SQLite／ASGI）；`vue-tsc`＋Vite 构建通过，UI 检查 **0 违规**。不纳入并行的单任务页头版式及通用截止时间改动。
+  - 未验收：真实 PostgreSQL 并发／事务回读、真实 JWT、生产。无新增迁移或生产部署；保留 T05 未勾选及历史验收记录。
 - [ ] CR-014-T06 联合验收与记录
   - 允许：相关测试与本文件证据；不以未执行命令报通过。
   - 输出：定向pytest/Vitest、vue-tsc+Vite、git diff --check；本地真实Vue浏览器的正常／空／错误／任务切换／完成分支，与受控API夹具和真实SQL分开标注。

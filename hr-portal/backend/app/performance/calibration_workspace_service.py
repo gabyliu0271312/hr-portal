@@ -150,17 +150,21 @@ async def resolve_scope(db, project_id, node_id, key, context, *, lock=False, ph
     if project is None or project.status != PROJECT_STATUS_STARTED:
         raise HTTPException(404, "PROJECT_NOT_FOUND")
     actor = await routes.resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
-    node = await db.scalar(select(PerformanceProjectNodeSnapshot).where(
-        PerformanceProjectNodeSnapshot.project_id == project.id, PerformanceProjectNodeSnapshot.node_id == node_id,
+    nodes = select(PerformanceProjectNodeSnapshot).where(
+        PerformanceProjectNodeSnapshot.project_id == project.id,
         PerformanceProjectNodeSnapshot.node_type == "calibration",
-    ).execution_options(populate_existing=True))
-    if node is None:
-        raise HTTPException(404, "TASK_NOT_FOUND")
-    groups, records = await project_scopes(db, project, node, str(actor.actor_ref), context)
-    group = next((group for group in groups if group["scope_key"] == key and (phase_id is None or group["tasks"][0].phase_id == phase_id)), None)
-    if group is None:
-        raise HTTPException(404, "TASK_NOT_FOUND")
-    return project, node, actor, group, records
+    ).execution_options(populate_existing=True)
+    if node_id is not None:
+        node = await db.scalar(nodes.where(PerformanceProjectNodeSnapshot.node_id == node_id))
+        candidates = [node] if node is not None else []
+    else:
+        candidates = (await db.execute(nodes.order_by(PerformanceProjectNodeSnapshot.id))).scalars().all()
+    for node in candidates:
+        groups, records = await project_scopes(db, project, node, str(actor.actor_ref), context)
+        for group in groups:
+            if group["scope_key"] == key and (phase_id is None or group["tasks"][0].phase_id == phase_id):
+                return project, node, actor, group, records
+    raise HTTPException(404, "TASK_NOT_FOUND")
 
 
 def group_completed(group):

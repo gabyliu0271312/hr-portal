@@ -3,9 +3,10 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from math import ceil, floor
+from types import SimpleNamespace
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from app.performance.models import PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceProject, PerformanceProjectNodeSnapshot, PROJECT_STATUS_STARTED
 from app.performance.task_authorization_service import task_handler_condition
@@ -111,6 +112,50 @@ def is_completed(task, authorization, node=None, source_rule_id=None):
     return rule_completed(task, source_rule_id) if source_rule_id is not None else responsibility_completed(task, node)
 
 
+def completion_targets(group):
+    tasks = group["tasks"]
+    if not group["authorizations"]:
+        return [(task, None) for task in tasks]
+    by_id = {task.id: task for task in tasks}
+    return [(by_id[record.task_id], record) for record in group["authorizations"]]
+
+
+def scope_started(tasks, node, project, now):
+    from app.performance import projects_router as routes
+    return all(start is None or start <= now for start, _ in (routes._task_window(task, node, project) for task in tasks))
+
+
+def result_missing(answers, schema, now):
+    from app.performance import projects_router as routes
+    return not routes._result_ready([SimpleNamespace(status="completed", submitted_at=now, answers=answers)], schema)
+
+
+async def missing_results(db, project_id, node_id, phase_id, key, context):
+    from app.performance import projects_router as routes
+    from app.performance.calibration_workspace_service import resolve_scope
+    project, node, _, group, _ = await resolve_scope(db, project_id, node_id, key, context, phase_id=phase_id)
+    if group["read_only"]:
+        raise HTTPException(403, "TASK_AUTHORIZATION_READ_ONLY")
+    tasks = group["tasks"]
+    now = datetime.now(UTC)
+    started = scope_started(tasks, node, project, now)
+    completed = all(is_completed(task, record, node, group["source_rule_id"]) for task, record in completion_targets(group))
+    missing = 0
+    if started and not completed:
+        members = sorted({member_key(task) for task in tasks})
+        nodes = (await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id))).scalars().all()
+        result_tasks = (await db.execute(select(PerformanceNodeTask).where(
+            PerformanceNodeTask.project_id == project.id,
+            PerformanceNodeTask.cycle_ref == project.cycle_ref,
+            PerformanceNodeTask.revoked_at.is_(None),
+            tuple_(PerformanceNodeTask.member_snapshot_id, PerformanceNodeTask.target_employee_no).in_(members),
+        ).order_by(PerformanceNodeTask.id))).scalars().all()
+        schema = routes.build_self_summary_schema(await routes._self_summary_template(tasks[0], node, db))
+        results = await routes._effective_project_results(project, nodes, result_tasks, db, require_final=True)
+        missing = sum(result_missing(results.get(member, {}).get("answers"), schema, now) for member in members)
+    return {"missing_result_count": missing, "completed": completed, "started": started}
+
+
 async def scoped_completion(db, project_id, node_id, phase_id, key, context, *, lock=False, writable=True):
     from app.performance import projects_router as routes
     from app.performance.calibration_workspace_service import resolve_scope
@@ -118,10 +163,9 @@ async def scoped_completion(db, project_id, node_id, phase_id, key, context, *, 
     if writable and group["read_only"]:
         raise HTTPException(403, "TASK_AUTHORIZATION_READ_ONLY")
     tasks = group["tasks"]
-    by_id = {task.id: task for task in tasks}
-    targets = [(by_id[record.task_id], record) for record in group["authorizations"]] if group["authorizations"] else [(task, None) for task in tasks]
+    targets = completion_targets(group)
     now = datetime.now(UTC)
-    in_window = all(start is None or start <= now for start, end in [routes._task_window(task, node, project) for task in tasks])
+    in_window = scope_started(tasks, node, project, now)
     schema = routes.build_self_summary_schema(await routes._self_summary_template(tasks[0], node, db))
     metadata = routes._task_rating_metadata(schema)
     versions, ratings, missing = [], {}, 0
@@ -133,7 +177,7 @@ async def scoped_completion(db, project_id, node_id, phase_id, key, context, *, 
         state = result.get("shared_state") or {}
         versions.append([task.member_snapshot_id, task.target_employee_no, state.get("revision", 0), result["answers"]])
         ratings[member] = routes._rating_values_from_answers(result["answers"], metadata)
-        missing += not routes._result_ready([type("Result", (), {"status": "completed", "submitted_at": now, "answers": result["answers"]})()], schema)
+        missing += result_missing(result["answers"], schema, now)
     tips = distribution_tips(project, node, [group], ratings, metadata)
     blocked = any(condition["control_mode"] == "HARD" and condition["violated"] for rule in tips["rules"] for condition in rule["conditions"])
     completed = [is_completed(task, record, node, group["source_rule_id"]) for task, record in targets]
@@ -215,7 +259,7 @@ async def completion_scope(db, project_id, node_id, phase_id, context, *, lock=F
         state = result.get("shared_state") or {}
         versions.append([task.member_snapshot_id, task.target_employee_no, state.get("revision", 0), result["answers"]])
         ratings[key] = routes._rating_values_from_answers(result["answers"], metadata)
-        missing += not routes._result_ready([type("Result", (), {"status": "completed", "submitted_at": now, "answers": result["answers"]})()], schema)
+        missing += result_missing(result["answers"], schema, now)
     tips = distribution_tips(project, node, groups, ratings, metadata)
     blocked = any(condition["control_mode"] == "HARD" and condition["violated"] for rule in tips["rules"] for condition in rule["conditions"])
     completed = all(is_completed(task, record) for task, record in targets.values())
@@ -234,13 +278,17 @@ async def preview_completion(db, project_id, payload, context):
 
 async def confirm_completion(db, project_id, payload, context):
     from app.performance.projects_router import _sync_automatic_openings
-    project, node, actor, targets, response = await completion_scope(db, project_id, payload.node_id, payload.phase_id, context, lock=True, **({"scope_key": payload.scope_key} if getattr(payload, "scope_key", None) else {}))
+    scope_key = getattr(payload, "scope_key", None)
+    node_id, phase_id = getattr(payload, "node_id", None), getattr(payload, "phase_id", None)
+    scope = {"scope_key": scope_key} if scope_key else {}
+    project, node, actor, targets, response = await completion_scope(db, project_id, node_id, phase_id, context, lock=True, **scope)
     if response["completed"]:
         return response
-    if response["scope_version"] != payload.scope_version:
+    if node_id is not None and response["scope_version"] != payload.scope_version:
         raise HTTPException(409, "CALIBRATION_SCOPE_CHANGED")
     if not response["can_complete"]:
-        raise HTTPException(409, response.get("blocked_reason") or "SUBMISSION_NOT_ALLOWED")
+        code = response.get("blocked_reason") or "SUBMISSION_NOT_ALLOWED"
+        raise HTTPException(409, {"code": code, "completion": response} if scope_key and node_id is None else code)
     now = datetime.now(UTC)
     for task, record in targets:
         if is_completed(task, record, node, response.get("source_rule_id")):
@@ -257,12 +305,14 @@ async def confirm_completion(db, project_id, payload, context):
     PerformanceAuditService(db).append_event(AuditEventInput(
         event_type="CALIBRATION_COMPLETED", cycle_ref=project.cycle_ref, actor_type=actor.actor_type,
         actor_ref=actor.actor_ref, subject_type="PERFORMANCE_PROJECT", subject_ref=str(project.id),
-        after_state={"scope_key": getattr(payload, "scope_key", None), "source_rule_id": response.get("source_rule_id"), "node_id": node.node_id, "phase_id": payload.phase_id, "task_ids": sorted({task.id for task, _record in targets}),
+        after_state={"scope_key": scope_key, "source_rule_id": response.get("source_rule_id"), "node_id": node.node_id, "phase_id": targets[0][0].phase_id if scope_key else phase_id, "task_ids": sorted({task.id for task, _record in targets}),
                      "authorization_ids": [record.id for _task, record in targets if record is not None],
                      "scope_version": response["scope_version"], "missing_result_count": response["missing_result_count"]},
     ))
     if any(record is None for _task, record in targets):
         await _sync_automatic_openings(db, project)
     await db.commit()
-    *_, response = await completion_scope(db, project_id, payload.node_id, payload.phase_id, context, **({"scope_key": payload.scope_key} if getattr(payload, "scope_key", None) else {}))
+    if scope_key and node_id is None:
+        return {**response, "completed": True, "completed_count": response["total_count"]}
+    *_, response = await completion_scope(db, project_id, node_id, phase_id, context, **scope)
     return response

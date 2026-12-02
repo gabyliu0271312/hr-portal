@@ -205,6 +205,7 @@ export interface PerformanceCalibrationCompletion {
   completed: boolean
   blocked_reason?: 'SUBMISSION_NOT_ALLOWED' | 'CALIBRATION_DISTRIBUTION_VIOLATED' | null
   has_original_tasks?: boolean
+  distribution_tips?: PerformanceDistributionTips
 }
 
 export interface PerformanceMemberReminderTask {

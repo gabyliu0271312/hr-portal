@@ -9,10 +9,10 @@
       <section
         class="performance-confirm-dialog"
         :class="{ 'performance-confirm-dialog--calibration-completion': appearance === 'calibration-completion', 'performance-confirm-dialog--wide': requireConfirm, 'performance-confirm-dialog--primary': confirmVariant === 'primary', 'performance-confirm-dialog--submit': appearance === 'submit', 'performance-confirm-dialog--project-start': appearance === 'project-start', 'performance-confirm-dialog--delegation': appearance === 'delegation', 'performance-confirm-dialog--result-opening': appearance === 'result-opening' }"
-        role="alertdialog"
+        :role="appearance === 'calibration-completion' ? 'dialog' : 'alertdialog'"
         aria-modal="true"
         aria-labelledby="performance-confirm-title"
-        :aria-describedby="subject || description || details.length ? 'performance-confirm-description' : undefined"
+        :aria-describedby="subject || description || details.length ? 'performance-confirm-description' : appearance === 'calibration-completion' && $slots.check ? 'performance-confirm-check' : undefined"
         @keydown="onKeydown"
       >
         <header class="performance-confirm-dialog__header">
@@ -34,14 +34,14 @@
             <label class="performance-confirm-dialog__confirm-label" :for="confirmInputId">{{ confirmLabel }}<span class="performance-confirm-dialog__required-mark" aria-hidden="true">*</span></label>
             <input :id="confirmInputId" v-model="confirmInput" class="performance-confirm-dialog__confirm-input" type="text" autocomplete="off" :disabled="loading" />
           </div>
-          <div v-if="$slots.check" class="performance-confirm-dialog__check-field"><slot name="check" /></div>
+          <div v-if="$slots.check" id="performance-confirm-check" class="performance-confirm-dialog__check-field"><slot name="check" /></div>
         </header>
         <footer class="performance-confirm-dialog__footer">
           <div v-if="$slots['footer-left']" class="performance-confirm-dialog__footer-left"><slot name="footer-left" /></div>
           <div class="performance-confirm-dialog__footer-actions">
-            <button v-if="showCancel" ref="cancelRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--cancel" type="button" :disabled="loading" @click="cancel">{{ cancelText }}</button>
             <UiButton v-if="appearance === 'calibration-completion'" ref="confirmRef" class="performance-confirm-dialog__button--danger" :variant="confirmVariant === 'primary' ? 'primary' : 'danger'" :disabled="!canConfirm" :loading="loading" @click="$emit('confirm')">{{ confirmText }}</UiButton>
-            <button v-else ref="confirmRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--danger" type="button" :disabled="loading || !canConfirm" :aria-busy="loading" @click="$emit('confirm')">{{ confirmText }}</button>
+            <button v-if="showCancel" ref="cancelRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--cancel" type="button" :disabled="loading" @click="cancel">{{ cancelText }}</button>
+            <button v-if="appearance !== 'calibration-completion'" ref="confirmRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--danger" type="button" :disabled="loading || !canConfirm" :aria-busy="loading" @click="$emit('confirm')">{{ confirmText }}</button>
           </div>
         </footer>
       </section>
@@ -384,7 +384,8 @@ onBeforeUnmount(() => {
 .performance-confirm-dialog--submit .performance-confirm-dialog__button--danger:hover:not(:disabled){background:var(--performance-button-primary-hover-background);border-color:var(--performance-button-primary-hover-background);color:var(--color-surface-card)}
 .performance-confirm-dialog--submit .performance-confirm-dialog__button--danger:active:not(:disabled){background:var(--performance-confirm-submit-active);border-color:var(--performance-confirm-submit-active);color:var(--color-surface-card)}
 .performance-confirm-dialog--submit .performance-confirm-dialog__button--cancel:active:not(:disabled){background:var(--color-surface-disabled)}
-.performance-confirm-dialog--calibration-completion{--performance-confirm-width:var(--performance-dialog-calibration-completion-width)}
+.performance-confirm-dialog--calibration-completion{--performance-confirm-width:var(--performance-dialog-wide-width)}
+.performance-confirm-dialog--calibration-completion .performance-confirm-dialog__check-field{display:block;margin-inline-start:var(--performance-dialog-body-indent)}
 .performance-confirm-dialog--calibration-completion .performance-confirm-dialog__header{min-height:0}
 .performance-confirm-dialog--calibration-completion .performance-confirm-dialog__title{align-items:flex-start;font-size:var(--performance-dialog-header-title-size);line-height:var(--performance-dialog-header-title-line-height);font-weight:var(--performance-dialog-header-title-weight)}
 .performance-confirm-dialog--calibration-completion .performance-confirm-dialog__icon{align-items:center;color:var(--performance-dialog-warning-icon)}

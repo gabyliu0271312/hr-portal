@@ -1,6 +1,6 @@
 <template>
-  <div v-if="tips && tips.enabled" class="performance-distribution-tips" aria-label="绩效结果强制建议分布提示">
-    <div class="distribution-tips__head">
+  <div v-if="tips && (completion ? groups.length : tips.enabled)" class="performance-distribution-tips" :class="{ 'performance-distribution-tips--completion': completion }" :aria-label="completion ? '不符合的分布规则' : '绩效结果强制建议分布提示'">
+    <div v-if="!completion" class="distribution-tips__head">
       <span class="distribution-tips__title">绩效结果强制 / 建议分布</span>
       <button v-if="hasRules" type="button" class="distribution-tips__toggle" :aria-expanded="expanded" @click="expanded = !expanded">
         {{ expanded ? '收起全部' : '展开全部' }}
@@ -11,20 +11,20 @@
     </div>
     <template v-if="expanded">
       <section v-for="group in groups" :key="group.control_mode" class="distribution-tips__group">
-        <h3 class="distribution-tips__group-title">{{ group.label }}</h3>
+        <h3 class="distribution-tips__group-title" :class="completion ? ['distribution-tips__status-tag', group.control_mode === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'] : undefined">{{ completion ? `不符合${group.label}` : group.label }}</h3>
         <div v-for="(rule, ruleIndex) in group.rules" :key="ruleIndex" class="distribution-tips__rule">
-          <span class="distribution-tips__status-tag" :class="!rule.violated ? 'distribution-tips__status-tag--success' : group.control_mode === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ rule.violated ? '不符合' : '已符合' }}</span>
+          <span v-if="!completion" class="distribution-tips__status-tag" :class="!rule.violated ? 'distribution-tips__status-tag--success' : group.control_mode === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ rule.violated ? '不符合' : '已符合' }}</span>
           <div class="distribution-tips__rule-body">
             <p class="distribution-tips__rule-heading">{{ rule.assessment_label }}：校准范围内全部人员需满足</p>
             <p class="distribution-tips__rule-line">
               <span class="distribution-tips__rule-formula">{{ rule.formula }}</span>：
               <span class="distribution-tips__rule-state">{{ rule.needLabel }}，当前 {{ rule.current_people }} 人</span>
-              <span v-if="rule.diffAction">，{{ rule.diffAction }}<span class="distribution-tips__diff" :class="rule.diffClass">{{ rule.diffCount }}</span>人</span>
+              <span v-if="rule.diffAction">，{{ rule.diffAction }}<span class="distribution-tips__diff" :class="rule.diffClass">{{ rule.diffCount }}</span>{{ completion ? ' 人' : '人' }}</span>
             </p>
           </div>
         </div>
       </section>
-      <p class="distribution-tips__note">说明：当基于比例计算所得的人数为小数时，会采用【{{ roundingLabel }}】的方式取整。</p>
+      <p v-if="!completion" class="distribution-tips__note">说明：当基于比例计算所得的人数为小数时，会采用【{{ roundingLabel }}】的方式取整。</p>
     </template>
   </div>
 </template>
@@ -33,12 +33,14 @@
 import { computed, ref, watch } from 'vue'
 import type { PerformanceDistributionTips } from '@/api/performance'
 
-const props = defineProps<{ tips: PerformanceDistributionTips | null }>()
+const props = defineProps<{ tips: PerformanceDistributionTips | null; completion?: boolean }>()
 
 const expanded = ref(true)
 watch(() => props.tips, () => { expanded.value = true })
 
 const operatorLabels: Record<string, string> = { EQ: '等于', LT: '小于', LTE: '小于等于', GT: '大于', GTE: '大于等于' }
+const formulaSymbols: Record<string, string> = { EQ: '=', LT: '<', LTE: '≤', GT: '>', GTE: '≥' }
+const thresholdLabels: Record<string, string> = { EQ: '需', LT: '最多需', LTE: '最多需', GT: '最少需', GTE: '最少需' }
 const roundingLabels: Record<string, string> = { ROUND: '四舍五入', CEIL: '向上取整', FLOOR: '向下取整', NONE: '不强制取整' }
 
 const hasRules = computed(() => Boolean(props.tips?.rules?.length))
@@ -72,10 +74,12 @@ const groups = computed<TipGroup[]>(() => {
   for (const rule of tips.rules) {
     for (const condition of rule.conditions) {
       const group = byMode.get(condition.control_mode)
-      if (!group) continue
+      if (!group || (props.completion && !condition.violated)) continue
       const unitLabel = condition.unit === 'PERCENT' ? '%' : '人'
-      const formula = `${condition.grades.join(' + ')} ${operatorLabels[condition.operator] || condition.operator} ${condition.value}${unitLabel}`
-      const needLabel = `需${operatorLabels[condition.operator] || condition.operator} ${condition.target_people} 人`
+      const operator = condition.operator
+      const formula = `${condition.grades.join(' + ')} ${(props.completion ? formulaSymbols[operator] : operatorLabels[operator]) || operator} ${condition.value}${unitLabel}`
+      const limit = condition.target_people + (operator === 'LT' ? -1 : operator === 'GT' ? 1 : 0)
+      const needLabel = props.completion ? `${thresholdLabels[operator] || '需'} ${limit} 人` : `需${operatorLabels[operator] || operator} ${condition.target_people} 人`
       let diffAction = ''
       let diffCount = ''
       let diffClass: TipGroup['rules'][number]['diffClass'] = ''
@@ -141,4 +145,7 @@ const groups = computed<TipGroup[]>(() => {
 .distribution-tips__diff--error { color: var(--color-danger); font-style: normal; }
 .distribution-tips__diff--warning { color: var(--color-warning); font-style: normal; }
 .distribution-tips__note { margin: 12px 0 0; color: var(--color-text-secondary); font-size: 12px; line-height: 22px; }
+.performance-distribution-tips--completion { gap: var(--spacing-3); padding: 0; margin: 0; background: transparent; }
+.performance-distribution-tips--completion .distribution-tips__group { margin: 0; }
+.performance-distribution-tips--completion .distribution-tips__group-title { width: fit-content; font-weight: var(--font-weight-normal); }
 </style>

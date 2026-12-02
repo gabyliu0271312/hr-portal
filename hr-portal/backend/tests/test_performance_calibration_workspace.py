@@ -173,7 +173,7 @@ async def test_readonly_scope_can_read_distribution_but_cannot_complete(data):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("overdue", [False, True])
-async def test_selected_rule_distribution_and_stale_result_or_scope_block(data, monkeypatch, overdue):
+async def test_selected_rule_confirmation_uses_latest_distribution_and_result(data, monkeypatch, overdue):
     if overdue:
         monkeypatch.setattr(routes, "_task_window", lambda *_args: (None, datetime(2000, 1, 1, tzinfo=UTC)))
     hard = {"assessment_item_id": "grade", "min_people_count": 1, "conditions": [{"control_mode": "HARD", "grade_codes": ["A"], "operator": "LTE", "value": 0, "unit": "PEOPLE"}]}
@@ -182,17 +182,27 @@ async def test_selected_rule_distribution_and_stale_result_or_scope_block(data, 
     rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
     a, b = [routes.CalibrationCompletionPayload(node_id="cal", scope_key=item["scope_key"]) for item in rows[:2]]
     preview = await completion.preview_completion(data.db, 1, a, None)
-    assert preview["can_complete"]
-    blocked = await completion.preview_completion(data.db, 1, b, None)
-    assert not blocked["can_complete"] and blocked["blocked_reason"] == "CALIBRATION_DISTRIBUTION_VIOLATED"
+    assert preview["can_complete"] and preview["missing_result_count"] == 0
+    missing = {"answers": {}, "shared_state": {"revision": 2}}
+    monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value=missing))
+    assert (await completion.preview_completion(data.db, 1, b, None))["can_complete"]
+
+    monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value={"answers": {"grade": "A"}, "shared_state": {"revision": 3}}))
     with pytest.raises(HTTPException) as error:
-        await completion.confirm_completion(data.db, 1, routes.CalibrationCompletionConfirmPayload(**b.model_dump(), scope_version=blocked["scope_version"]), None)
-    assert error.value.detail == "CALIBRATION_DISTRIBUTION_VIOLATED"
-    monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value={"answers": {"grade": "A"}, "shared_state": {"revision": 2}}))
+        await completion.confirm_completion(data.db, 1, routes.CalibrationTaskConfirmPayload(scope_key=b.scope_key), None)
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "CALIBRATION_DISTRIBUTION_VIOLATED"
+    assert error.value.detail["completion"]["distribution_tips"]["rules"][0]["conditions"][0]["violated"]
+    assert data.tasks[0].calibration_completed_at is None
+    assert data.session.scalars(select(models.PerformanceAuditEvent)).all() == []
+
+    monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value=missing))
     with pytest.raises(HTTPException) as stale:
         await completion.confirm_completion(data.db, 1, routes.CalibrationCompletionConfirmPayload(**a.model_dump(), scope_version=preview["scope_version"]), None)
     assert stale.value.detail == "CALIBRATION_SCOPE_CHANGED"
-    assert data.tasks[0].calibration_completed_at is None
+    confirmed = await completion.confirm_completion(data.db, 1, routes.CalibrationTaskConfirmPayload(scope_key=a.scope_key), None)
+    assert confirmed["completed"] and confirmed["missing_result_count"] == 2
+    assert workspace.rule_completed(data.tasks[0], "a") and not workspace.rule_completed(data.tasks[0], "b")
 
 
 @pytest.mark.asyncio
@@ -327,14 +337,77 @@ async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data):
         path = "/api/v1/performance/projects/1/calibration-completion"
         preview = await client.post(path + "/preview", json=payload)
         assert preview.status_code == 200 and "distribution_tips" in preview.json()
-        confirmed = await client.post(path + "/confirm", json={**payload, "scope_version": preview.json()["scope_version"]})
+        confirm_payload = {"scope_key": task["scope_key"]}
+        confirmed = await client.post(path + "/confirm", json=confirm_payload)
         assert confirmed.status_code == 200 and confirmed.json()["completed"]
+        assert confirmed.json()["completed_count"] == 2
+        repeated = await client.post(path + "/confirm", json=confirm_payload)
+        assert repeated.status_code == 200 and repeated.json()["completed"]
+        audits = data.session.scalars(select(models.PerformanceAuditEvent)).all()
+        assert len(audits) == 1 and audits[0].after_state["phase_id"] == task["phase_id"]
+        assert (await client.post(path.replace("projects/1/", "projects/2/") + "/confirm", json=confirm_payload)).status_code == 404
+        assert (await client.post(path + "/confirm", json={"scope_key": ""})).status_code == 422
+        grant(data, 11, 1, "R", readonly=True); data.session.commit()
+        data.actor.actor_ref = "R"
+        readonly = (await client.get("/api/v1/performance/review/calibration-tasks?cycle_id=1")).json()["tasks"][0]
+        assert (await client.post(path + "/confirm", json=confirm_payload)).status_code == 404
+        assert (await client.post(path + "/confirm", json={"scope_key": readonly["scope_key"]})).status_code == 403
+        data.actor.actor_ref = "H"
         reopened = await client.get("/api/v1/performance/review/calibration-tasks?cycle_id=1")
         assert [item["status"] for item in reopened.json()["tasks"]][:2] == ["completed", "pending"]
         denied = await client.post(path + "/preview", json={**payload, "scope_key": "bad"})
         assert denied.status_code == 404 and denied.json()["detail"] == "TASK_NOT_FOUND"
         invalid = await client.post(path + "/preview", json={**payload, "scope_key": ""})
         assert invalid.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_missing_results_batches_current_formal_results_without_distribution(data, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import event
+
+    data.session.add(models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {"include_final_result": True}}))
+    for member in data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == 100)):
+        member.shared_result_state = {"revision": 1, "answers": {"grade": "A"} if member.employee_no == "E1" else {}}
+    data.tasks[1].draft_answers = {"grade": "A"}
+    data.session.commit()
+    monkeypatch.setattr(completion, "distribution_tips", lambda *_args: pytest.fail("missing-results must not calculate distributions"))
+    monkeypatch.setattr(completion, "completion_digest", lambda *_args: pytest.fail("missing-results must not generate a preview digest"))
+    monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(side_effect=AssertionError("per-person result fetch")))
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    requests = []
+    def count(*args):
+        requests.append(args[2])
+    event.listen(data.session.get_bind(), "before_cursor_execute", count)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+        path = "/api/v1/performance/projects/1/calibration-completion/missing-results"
+        counts = []
+        for row, missing in zip(rows[:2], (1, 0)):
+            params = {key: row[key] for key in ("node_id", "phase_id", "scope_key")}
+            requests.clear()
+            result = await client.get(path, params=params)
+            assert result.status_code == 200
+            assert result.json() == {"missing_result_count": missing, "completed": False, "started": True}
+            counts.append(len(requests))
+        assert counts[0] == counts[1]
+        print(f"missing-results SQL statements (two people / one person): {counts}")
+        assert (await client.get(path, params={**params, "scope_key": "forged"})).status_code == 404
+        assert (await client.get(path, params={**params, "phase_id": "p2"})).status_code == 404
+        assert (await client.get(path.replace("projects/1", "projects/2"), params=params)).status_code == 404
+        grant(data, 11, 1, "R", readonly=True)
+        data.session.commit()
+        data.actor.actor_ref = "R"
+        row = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]
+        assert (await client.get(path, params={key: row[key] for key in ("node_id", "phase_id", "scope_key")})).status_code == 403
+        data.actor.actor_ref = "H"
+        monkeypatch.setattr(routes, "_task_window", lambda *_args: (datetime(2099, 1, 1, tzinfo=UTC), None))
+        assert (await client.get(path, params=params)).json() == {"missing_result_count": 0, "completed": False, "started": False}
+    assert data.session.scalars(select(models.PerformanceAuditEvent)).all() == []
 
 
 @pytest.mark.asyncio

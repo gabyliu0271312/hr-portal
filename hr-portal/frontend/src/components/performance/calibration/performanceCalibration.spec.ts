@@ -15,11 +15,22 @@ describe('calibration scoped API adapter', () => {
     expect(result.allowed_column_keys).toEqual(['name'])
     expect(result.items[0]).toMatchObject({ id: 17, task_id: 17, project_id: 8, node_id: scope.node_id, phase_id: scope.phase_id, scope_key: scope.scope_key, column_values: page.items[0].column_values, ratings: page.items[0].ratings })
   })
-  it('binds completion to a single task and confirmed scope version', async () => {
+  it('binds the confirm write to the single selected task without a preview version', async () => {
     vi.mocked(api.post).mockResolvedValue({ data: { completed: true } })
-    await performanceCalibrationApi.preview(scope)
-    expect(api.post).toHaveBeenLastCalledWith('/performance/projects/8/calibration-completion/preview', { node_id: scope.node_id, phase_id: scope.phase_id, scope_key: scope.scope_key })
-    await performanceCalibrationApi.confirm(scope, 'version-A')
-    expect(api.post).toHaveBeenLastCalledWith('/performance/projects/8/calibration-completion/confirm', { node_id: scope.node_id, phase_id: scope.phase_id, scope_key: scope.scope_key, scope_version: 'version-A' })
+    const result = { missing_result_count: 1, started: true, completed: false }
+    vi.mocked(api.get).mockResolvedValueOnce({ data: result })
+    await expect(performanceCalibrationApi.missingResults(scope)).resolves.toEqual(result)
+    expect(api.get).toHaveBeenLastCalledWith('/performance/projects/8/calibration-completion/missing-results', { params: { node_id: scope.node_id, phase_id: scope.phase_id, scope_key: scope.scope_key } })
+    await performanceCalibrationApi.confirm(scope)
+    expect(api.post).toHaveBeenLastCalledWith('/performance/projects/8/calibration-completion/confirm', { scope_key: 'scope-1' }, { validateStatus: expect.any(Function) })
+  })
+  it('delivers the current server-side distribution rejection back to the dialog', async () => {
+    const completion = { completed: false, can_complete: false, blocked_reason: 'CALIBRATION_DISTRIBUTION_VIOLATED' }
+    vi.mocked(api.post).mockResolvedValueOnce({ status: 409, data: { detail: { code: completion.blocked_reason, completion } } })
+    await expect(performanceCalibrationApi.confirm(scope)).resolves.toEqual(completion)
+  })
+  it('rejects a conflict without current completion data', async () => {
+    vi.mocked(api.post).mockResolvedValueOnce({ status: 409, data: { detail: { code: 'OTHER_CONFLICT' } } })
+    await expect(performanceCalibrationApi.confirm(scope)).rejects.toThrow('校准提交失败，请重试。')
   })
 })
