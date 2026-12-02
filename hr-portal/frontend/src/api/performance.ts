@@ -1993,6 +1993,8 @@ export type PerformanceTemplateTask = {
   entry_mode: 'template_task' | 'route' | 'none'
   node_name: string
   content_page_name?: string
+  phase_id?: string | null
+  calibration_result?: { node_id: string; node_name: string; content_page_name: string; submitted: boolean; can_remind: boolean }
   deadline_at?: string | null
   editable: boolean
   submit_allowed: boolean

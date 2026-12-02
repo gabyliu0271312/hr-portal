@@ -4084,6 +4084,17 @@ async def test_reference_targets_prefer_fill_then_exact_reminder_then_display(re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry_kind,can_fill", [("calibration", False), ("evaluation", True)])
+async def test_final_reference_cannot_bypass_calibration_task(reference_task_data, entry_kind, can_fill):
+    data = reference_task_data
+    data.entry.task_kind = entry_kind
+    data.node.node_type = data.tasks[0].task_kind = "evaluation"
+    data.node.config["template"]["include_final_result"] = True
+    tabs = await data.routes._node_reference_tabs(data.entry, data.node, data.project, "ACTOR", data.db, data.template, ["source"], context=context(), view="drawer")
+    assert tabs[0]["can_fill"] is can_fill
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field,value", [("project_id", 99), ("cycle_ref", "OTHER"), ("member_snapshot_id", 99),
     ("target_employee_no", "OTHER"), ("node_snapshot_id", 99), ("task_kind", "evaluation"), ("revoked_at", "revoked")])
 async def test_reference_targets_reject_tasks_outside_frozen_scope(reference_task_data, field, value):
@@ -9975,7 +9986,7 @@ def calibration_content_data(monkeypatch):
         {"id": "grade", "kind": "rating", "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
         {"id": "hidden", "kind": "fill", "settings": {"mode": "hidden"}},
     ]}
-    final = SimpleNamespace(id=11, project_id=3, node_id="final", node_type="evaluation", config={"template": {"include_final_result": True, "content": [content]}})
+    final = SimpleNamespace(id=11, project_id=3, node_id="final", node_type="evaluation", name="年度终评", config={"template": {"include_final_result": True, "content_page_name": "年度评估填写", "content": [content]}})
     raw = {"node_id": "cal", "calibration_settings": {"content": {"items": {"locked": {"allowModify": False}}}}}
     calibration = SimpleNamespace(id=12, project_id=3, node_id="cal", node_type="calibration", config={
         "template": calibration_template(raw, final.config["template"], []),
@@ -10227,6 +10238,7 @@ async def test_calibration_http_detail_submit_and_reopen(calibration_content_dat
         assert response.json()["answers"] == {"locked": "trusted", "editable": "original", "grade": "a"}
         assert response.json()["phase_id"] == "first"
         assert response.json()["return_view"] == "drawer"
+        assert response.json()["calibration_result"] == {"node_id": "final", "node_name": "年度终评", "content_page_name": "年度评估填写", "submitted": True, "can_remind": False}
         assert response.json()["submitted_at"] is None
         assert response.json()["answer_submissions"] == [{"display_name": "冻结上级", "submitted_at": data.db.tasks[0].submitted_at.isoformat()}]
         assert data.task.answers == {}
@@ -10241,6 +10253,59 @@ async def test_calibration_http_detail_submit_and_reopen(calibration_content_dat
             {"display_name": "冻结上级", "submitted_at": data.db.tasks[0].submitted_at.isoformat()},
             {"display_name": "校准人", "submitted_at": data.task.submitted_at.isoformat()},
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["open", "expired", "final_submitted_empty", "calibration_submitted"])
+async def test_calibration_drawer_projects_shared_submission_and_own_window(calibration_content_data, monkeypatch, state):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.performance import member_reminders
+
+    data = calibration_content_data
+    data.node.name = "校准环节自定义名称"
+    final_task = data.db.tasks[0]
+    now = datetime.now(UTC)
+    final_task.answers = {}
+    if state != "final_submitted_empty":
+        final_task.status, final_task.submitted_at = "pending", None
+        final_task.draft_answers = {"editable": "不共享的草稿"}
+    if state == "calibration_submitted":
+        data.task.status, data.task.submitted_at = "completed", now
+        data.task.answers = {"editable": "校准人补填的共享终评"}
+    deadline = now + timedelta(days=-1 if state == "expired" else 1)
+    project = SimpleNamespace(settings={"flow_settings": {"node_times": {
+        "cal": {"phase_times": {"first": {"end_at": deadline.isoformat()}}},
+        "final": {"end_at": (now + timedelta(days=3)).isoformat()},
+    }}})
+    monkeypatch.setattr(data.db, "get", AsyncMock(return_value=project))
+    monkeypatch.setattr(data.db, "scalar", AsyncMock(return_value=None), raising=False)
+    monkeypatch.setattr(data.routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="C1", actor_type="EMPLOYEE")))
+    monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="other"))
+    monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"other": []}))
+    reminder = AsyncMock(return_value=state == "open")
+    monkeypatch.setattr(member_reminders, "can_remind_member", reminder)
+    access = context()
+    detail = await data.routes._template_task_detail(data.task, data.node, access, data.db, view="drawer")
+    submitted = state in {"final_submitted_empty", "calibration_submitted"}
+    assert detail["calibration_result"] == {"node_id": "final", "node_name": "年度终评", "content_page_name": "年度评估填写", "submitted": submitted, "can_remind": state == "open"}
+    assert (detail["task_id"], detail["node_id"], detail["phase_id"], detail["deadline_at"]) == (data.task.id, "cal", "first", deadline)
+    assert detail["editable"] is detail["submit_allowed"] is (state != "expired")
+    assert "不共享的草稿" not in str(detail["answers"])
+    if submitted:
+        reminder.assert_not_awaited()
+    else:
+        reminder.assert_awaited_once_with(project, "E1", access, data.db, source_task_id=data.task.id, node_id="final")
+    if state == "expired":
+        with pytest.raises(HTTPException) as exc:
+            await data.routes._save_self_summary(data.task.id, data.routes.SelfSummaryAnswersPayload(answers={"editable": "已截止"}), True, access, data.db, "evaluation")
+        assert exc.value.detail == "SUBMISSION_NOT_ALLOWED"
+    if state == "calibration_submitted":
+        assert detail["answers"]["editable"] == "校准人补填的共享终评"
+        assert detail["answer_submissions"] == [{"display_name": "校准人", "submitted_at": now}]
+        assert final_task.submitted_at is None
+    assert data.db.commits == 0
 
 
 @pytest.mark.asyncio

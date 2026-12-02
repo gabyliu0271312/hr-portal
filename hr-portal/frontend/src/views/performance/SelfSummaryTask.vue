@@ -43,14 +43,14 @@
               <PerformanceReconsiderationContent v-if="isReconsiderationTask" class="task-reconsideration" :title="task.content_page_name || task.node_name" :reason="task.reconsideration_reason" :model-value="keepResultChoice" :show-result-and-modify="showResultAndModify" :interactive="canEdit && !submitting" @update:model-value="changeKeepResult">
                 <PerformanceTemplateRenderer ref="formRef" class="task-template-renderer" :mode="viewing || draftPending || reconsiderationClosed ? 'readonly' : 'edit'" :sections="task.form_schema" :answers="answers" :errors="errors" :editable="canEdit" @update-answer="updateAnswer" @queue-save="queueSave" @reviewer-360-change="updateReviewer360" @reviewer-360-busy="reviewer360Busy = $event" @submit="submit()" />
               </PerformanceReconsiderationContent>
-              <PerformanceTemplateRenderer v-else ref="formRef" class="task-template-renderer" :mode="viewing || draftPending ? 'readonly' : 'edit'" :title="task.content_page_name || task.node_name" :sections="task.form_schema" :answers="answers" :errors="errors" :editable="task.editable && task.submit_allowed && !task.final_result_locked && !submitting" @update-answer="updateAnswer" @queue-save="queueSave" @reviewer-360-change="updateReviewer360" @reviewer-360-busy="reviewer360Busy = $event" @submit="submit()">
+              <PerformanceTemplateRenderer v-else ref="formRef" class="task-template-renderer" :mode="viewing || draftPending || calibrationClosed ? 'readonly' : 'edit'" :title="task.calibration_result?.content_page_name || task.content_page_name || task.node_name" :sections="task.form_schema" :answers="answers" :errors="errors" :editable="task.editable && task.submit_allowed && !task.final_result_locked && !calibrationClosed && !submitting" @update-answer="updateAnswer" @queue-save="queueSave" @reviewer-360-change="updateReviewer360" @reviewer-360-busy="reviewer360Busy = $event" @submit="submit()">
                 <template #after-title><PerformanceComparisonNotice :comparison="viewing || draftPending ? task.comparison : comparison" :task-id="task.task_id" :references="task.reference_tabs" :readonly="viewing || draftPending" /></template>
               </PerformanceTemplateRenderer>
             </div>
           </div>
           <PerformanceReferenceContent v-if="!isSplit && activeReference" class="task-reference-content" show-title :reference="activeReference" @fill="fillReference" @remind="openReminder" />
         </template>
-        <template #footer><PerformanceSelfSummaryFooter v-if="!loading && !loadError && !viewing && !draftPending && !reconsiderationClosed && !task.final_result_locked" v-show="isSplit || activeTab === 'current'" :submitting="submitting" :submit-allowed="task.submit_allowed && !task.final_result_locked && !loading && !reviewer360Busy && !reviewer360Conflict" :editable="canEdit" :can-giveup="canGiveup && !submitting" :message="saveMessage" @submit="submit()" @cancel="closeTask" @giveup="giveupConfirmOpen = true" /></template>
+        <template #footer><PerformanceSelfSummaryFooter v-if="!loading && !loadError && !viewing && !draftPending && !reconsiderationClosed && !calibrationClosed && !task.final_result_locked" v-show="isSplit || activeTab === 'current'" :submitting="submitting" :submit-allowed="task.submit_allowed && !task.final_result_locked && !loading && !reviewer360Busy && !reviewer360Conflict" :editable="canEdit" :can-giveup="canGiveup && !submitting" :message="saveMessage" @submit="submit()" @cancel="closeTask" @giveup="giveupConfirmOpen = true" /></template>
       </PerformanceSplitWorkspace>
     </template>
   </PerformanceTaskWorkspace>
@@ -150,7 +150,7 @@ const ratingAnswersKey = computed(() => JSON.stringify(task.value.form_schema.fl
 watch(ratingAnswersKey, () => { if (hasComparison.value && canEdit.value && !submitting.value && !comparisonDialogOpen.value) scheduleComparison() })
 const formRef = ref<{ focusField: (id: string) => void } | null>(null)
 const activeTab = ref('current')
-const tabs = computed(() => [{ key: 'current', label: task.value.node_name || (loadError.value ? '加载失败' : '加载中…') }, ...(task.value.reference_tabs || []).map(reference => ({ key: reference.key, label: reference.node_name }))])
+const tabs = computed(() => [{ key: 'current', label: task.value.calibration_result?.node_name || task.value.node_name || (loadError.value ? '加载失败' : '加载中…') }, ...(task.value.reference_tabs || []).map(reference => ({ key: reference.key, label: reference.node_name }))])
 const activeReference = computed<PerformanceReferenceTab | null>(() => task.value.reference_tabs?.find(reference => reference.key === activeTab.value) || null)
 const { mode } = usePerformanceWriteMode()
 const splitAvailable = ref(false)
@@ -206,6 +206,7 @@ function reviewer360ConflictMessage(error: unknown) {
 }
 const showResultAndModify = computed(() => task.value.show_result_and_modify !== false)
 const clock = ref(Date.now())
+const calibrationClosed = computed(() => task.value.task_kind === 'calibration' && clock.value > Date.parse(task.value.deadline_at || ''))
 const reconsiderationClosed = computed(() => {
   if (!isReconsiderationTask.value) return false
   const detail = task.value.reconsideration
@@ -228,7 +229,7 @@ function writableAnswers(includeHiddenResults = false) {
   return writable
 }
 watch(() => task.value.reference_tabs, references => { if (!references?.some(reference => reference.key === referenceKey.value)) referenceKey.value = references?.[0]?.key || '' }, { immediate: true })
-const canEdit = computed(() => !task.value.final_result_locked && !viewing.value && !draftPending.value && !reconsiderationClosed.value && !loading.value && !loadError.value && (isReconsiderationTask.value || hasReviewer360Element.value || task.value.form_schema.some(section => section.fields.length > 0)) && task.value.editable && task.value.submit_allowed && (!isReconsiderationTask.value || task.value.reconsideration?.can_edit !== false))
+const canEdit = computed(() => !task.value.final_result_locked && !viewing.value && !draftPending.value && !reconsiderationClosed.value && !calibrationClosed.value && !loading.value && !loadError.value && (isReconsiderationTask.value || hasReviewer360Element.value || task.value.form_schema.some(section => section.fields.length > 0)) && task.value.editable && task.value.submit_allowed && (!isReconsiderationTask.value || task.value.reconsideration?.can_edit !== false))
 const canGiveup = computed(() => !viewing.value && !draftPending.value && !loading.value && !loadError.value && Boolean(task.value.can_giveup) && !task.value.submitted_at)
 let saveTimer: number | undefined
 let saveChain: Promise<void> = Promise.resolve()

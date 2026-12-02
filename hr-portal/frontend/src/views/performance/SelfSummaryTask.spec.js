@@ -1006,6 +1006,7 @@ describe('SelfSummaryTask', () => {
   it('carries calibration source answers through editing, submits only writable fields and shows trusted saved values', async () => {
     const loaded = {
       ...structuredClone(task), task_kind: 'calibration', node_name: '校准', project_id: 1, node_id: 'calibration', return_view: 'drawer',
+      calibration_result: { node_id: 'final', node_name: '年度绩效评估', content_page_name: '终评填写', submitted: true, can_remind: false },
       calibration_notice: '绩效校准人修改评估内容后会产生修改记录',
       form_schema: [{ id: 'result', name: '终评内容', fields: [
         { id: 'locked', type: 'rich_text', label: '不可调整', readonly: true },
@@ -1017,6 +1018,8 @@ describe('SelfSummaryTask', () => {
     const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask').mockResolvedValue({ answers: { locked: '<p>服务器保留的可信值</p>', editable: '<p>校准调整</p>' }, version: 2, submitted_at: '2026-11-10T00:00:00Z', editable: true, submit_allowed: true })
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
     await flushPromises()
+    expect(wrapper.get('.summary-tabs .active').text()).toBe('年度绩效评估')
+    expect(wrapper.get('.task-template-renderer').text()).toContain('终评填写')
     expect(wrapper.get('[data-field-id="locked"]').text()).toContain('终评只读原值')
     expect(wrapper.find('[data-field-id="locked"] [contenteditable="true"]').exists()).toBe(false)
     const input = wrapper.get('[data-field-id="editable"] .rich-input')

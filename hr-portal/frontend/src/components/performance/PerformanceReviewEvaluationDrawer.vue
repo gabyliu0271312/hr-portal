@@ -41,6 +41,20 @@
           <div v-else class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ title }}</span><PerformanceChangeHistory v-if="task?.reconsideration?.history.length" :history="task.reconsideration.history" :sections="task.reconsideration.form_schema" :employee-no="displayPerson.employee_no" :node-name="title" /></div>
             <PerformanceReconsiderationDetail v-if="task?.reconsideration" :detail="task.reconsideration" :employee-no="displayPerson.employee_no" :node-name="title" @edit="editReconsideration" @remind="remindReconsideration" />
+            <template v-else-if="unsubmittedCalibrationResult">
+              <PerformancePromptNotice v-if="calibrationDeadlinePassed" type="warning" multiline role="status">
+                <template #icon><PerformanceWarningFilledIcon inline /></template>
+                该环节已于 {{ formatDate(task?.deadline_at) }} 截止；如有疑问，请联系你的 HRBP。
+              </PerformancePromptNotice>
+              <div class="performance-stage-empty">
+                <img src="/performance-no-submit.svg" alt="" width="120" height="120">
+                <p>暂未提交</p>
+                <div class="performance-stage-empty__actions">
+                  <UiButton v-if="taskEditable" variant="primary" @click="fillCalibrationResult">填写评估</UiButton>
+                  <PerformanceReminderButton v-else-if="!calibrationDeadlinePassed && unsubmittedCalibrationResult.can_remind" @click="remindCalibrationResult" />
+                </div>
+              </div>
+            </template>
             <template v-else>
             <PerformanceReviewCompletionNotice v-if="task?.final_result_locked" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
             <PerformanceReviewCompletionNotice v-for="(message, index) in completionMessages" :key="index" :task-id="task?.task_id ?? undefined" :task-kind="task?.task_kind" :employee-no="displayPerson.employee_no" variant="evaluation-drawer" :editable="taskEditable && index === completionMessages.length - 1" :message="message" @edit="edit" />
@@ -83,6 +97,8 @@ import PerformanceMemberMoreMenu, { type PerformanceMemberContext } from './Perf
 import PerformanceChangeHistory from './PerformanceChangeHistory.vue'
 import PerformanceReconsiderationDetail from './PerformanceReconsiderationDetail.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
+import PerformanceWarningFilledIcon from './PerformanceWarningFilledIcon.vue'
+import UiButton from '../ui/UiButton.vue'
 import { supportsReminderSourceTask } from './performanceReminder'
 
 type DrawerPerson = SelfSummaryPerson & PerformanceReviewMemberContext
@@ -126,7 +142,7 @@ let loadSequence = 0
 let contextSequence = 0
 const pendingDetails = new Map<string, Promise<PerformanceManagementDetail>>()
 const open = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
-const title = computed(() => task.value?.node_name || props.nodeName || '上级评估')
+const title = computed(() => task.value?.calibration_result?.node_name || task.value?.node_name || props.nodeName || '上级评估')
 const referenceTabs = computed(() => task.value?.reference_tabs || [])
 const activeReference = computed<PerformanceReferenceTab | null>(() => referenceTabs.value.find(reference => reference.key === activeTab.value) || referenceTabs.value.find(reference => Boolean(reference.node_id) && reference.node_id === activeTab.value) || null)
 const managementTab = computed(() => task.value?.management_tabs?.find(tab => tab.key === activeTab.value || tab.node_id === activeTab.value))
@@ -167,7 +183,23 @@ const displayPerson = computed<DrawerPerson>(() => {
   const person = error.value ? undefined : props.member ?? props.person
   return { employee_no: props.employeeNo, display_name: error.value ? '' : person?.display_name || props.person.display_name || '', avatar_url: person?.avatar_url, avatar_fallback_text: person?.avatar_fallback_text }
 })
-const taskEditable = computed(() => Boolean(!props.readonly && !task.value?.final_result_locked && task.value?.editable && task.value?.submit_allowed && (task.value.task_kind !== 'calibration' || !task.value.deadline_at || Date.parse(task.value.deadline_at) >= Date.now())))
+const unsubmittedCalibrationResult = computed(() => {
+  const result = task.value?.calibration_result
+  return result && !result.submitted ? result : null
+})
+const calibrationDeadline = computed(() => task.value?.task_kind === 'calibration' ? Date.parse(task.value.deadline_at || '') : NaN)
+const clock = ref(Date.now())
+const calibrationDeadlinePassed = computed(() => clock.value > calibrationDeadline.value)
+watch(calibrationDeadline, (deadline, _, onCleanup) => {
+  clock.value = Date.now()
+  if (!Number.isFinite(deadline) || clock.value > deadline) return
+  const timer = window.setInterval(() => {
+    clock.value = Date.now()
+    if (clock.value > deadline) window.clearInterval(timer)
+  }, 1000)
+  onCleanup(() => window.clearInterval(timer))
+})
+const taskEditable = computed(() => Boolean(!props.readonly && !task.value?.final_result_locked && task.value?.editable && task.value?.submit_allowed && !calibrationDeadlinePassed.value))
 const completionMessages = computed(() => {
   const current = task.value
   if (current?.final_result_locked) return []
@@ -184,7 +216,7 @@ const completionMessages = computed(() => {
     })
   }
   const deadline = formatDate(current.deadline_at)
-  const suffix = deadline && Date.parse(current.deadline_at || '') < Date.now()
+  const suffix = deadline && calibrationDeadlinePassed.value
     ? `，该环节已在 ${deadline} 截止`
     : deadline && taskEditable.value ? `，你可以在 ${deadline} 前继续编辑` : ''
   const submissions = (current.answer_submissions || []).slice(-1)
@@ -270,9 +302,22 @@ function remindReconsideration(taskId: number) {
   forwardReminder({ ...(tab || { key: 'evaluation', node_id: task.value?.node_id || '', node_name: title.value, status: 'pending' as const, form_schema: [], answers: {} }), employee_no: displayPerson.value.employee_no, task_id: taskId, can_remind: true })
 }
 function edit(choice?: 'use' | 'discard') {
+  clock.value = Date.now()
   const current = task.value
   if (!current || current.task_id == null || !taskEditable.value) return
   emit('edit', { task_id: current.task_id, employee_no: displayPerson.value.employee_no, draft_choice: choice })
+}
+function fillCalibrationResult() {
+  clock.value = Date.now()
+  const current = task.value
+  if (!unsubmittedCalibrationResult.value || !current || current.task_id == null || !taskEditable.value) return
+  emit('edit', { task_id: current.task_id, employee_no: displayPerson.value.employee_no, task_kind: current.task_kind, node_id: current.node_id, phase_id: current.phase_id, project_id: current.project_id })
+}
+function remindCalibrationResult() {
+  clock.value = Date.now()
+  const result = unsubmittedCalibrationResult.value
+  if (!result?.can_remind || taskEditable.value || calibrationDeadlinePassed.value) return
+  forwardReminder({ key: 'evaluation', node_id: result.node_id, node_name: result.node_name, employee_no: displayPerson.value.employee_no, status: 'pending', form_schema: [], answers: {}, can_remind: true })
 }
 function fillStage() {
   const stage = stageView.value

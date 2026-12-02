@@ -619,6 +619,60 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each(['fill', 'remind', 'readonly', 'expired'])('shows the unsubmitted final result tab with the %s calibration action', async state => {
+    vi.setSystemTime(new Date('2026-12-02T12:30:00Z'))
+    const expired = state === 'expired'
+    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({
+      ...structuredClone(task), task_kind: 'calibration', node_id: 'cal', node_name: '自定义校准名', project_id: 3, phase_id: 'p2',
+      calibration_result: { node_id: 'final', node_name: '年度绩效评估', content_page_name: '终评填写', submitted: false, can_remind: state !== 'readonly' },
+      deadline_at: expired ? '2026-12-02T12:15:00Z' : '2026-12-02T13:00:00Z',
+      submitted_at: null, editable: expired || state === 'fill', submit_allowed: expired || state === 'fill', answers: {},
+    })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145 } })
+    await flushPromises()
+    expect(document.body.querySelector('.line-tab')?.textContent).toContain('年度绩效评估')
+    expect(document.body.textContent).not.toContain('自定义校准名')
+    const empty = document.body.querySelector('.performance-stage-empty')!
+    expect(empty.textContent).toContain('暂未提交')
+    expect(empty.querySelector('img')?.getAttribute('src')).toBe('/performance-no-submit.svg')
+    expect(document.body.querySelector('.performance-review-completion-notice')).toBeNull()
+    const notice = document.body.querySelector('.prompt-notice')
+    expect(Boolean(notice)).toBe(expired)
+    if (expired) {
+      expect(notice?.textContent?.trim()).toBe('该环节已于 2026-12-02 20:15（GMT+8） 截止；如有疑问，请联系你的 HRBP。')
+      expect(notice?.querySelector('[data-icon="WarningFilled"]')).not.toBeNull()
+    }
+    const action = empty.querySelector('button')
+    if (state === 'fill') {
+      expect(action?.textContent?.trim()).toBe('填写评估')
+      action?.click()
+      expect(wrapper.emitted('edit')).toEqual([[{ task_id: 145, employee_no: 'E001', task_kind: 'calibration', node_id: 'cal', phase_id: 'p2', project_id: 3 }]])
+    } else if (state === 'remind') {
+      expect(action?.textContent).toContain('催办')
+      action?.click()
+      expect(wrapper.emitted('remind')).toEqual([[expect.objectContaining({ node_id: 'final', employee_no: 'E001' }), 145]])
+    } else {
+      expect(action).toBeNull()
+      expect(wrapper.emitted('edit')).toBeUndefined()
+    }
+  })
+
+  it('removes the fill action when the open calibration drawer crosses its deadline', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-12-02T12:14:59Z'))
+    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({
+      ...structuredClone(task), task_kind: 'calibration', submitted_at: null, deadline_at: '2026-12-02T12:15:00Z',
+      calibration_result: { node_id: 'final', node_name: '年度绩效评估', content_page_name: '终评填写', submitted: false, can_remind: false },
+    })
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145 } })
+    await flushPromises()
+    expect(document.body.textContent).toContain('填写评估')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(document.body.textContent).not.toContain('填写评估')
+    expect(document.body.textContent).toContain('该环节已于 2026-12-02 20:15（GMT+8） 截止')
+  })
+
   it.each([
     ['pending', true, '2026-11-18T12:00:00Z', '以下内容由 gaby.liu刘琦在 2026-11-10 16:37（GMT+8） 提交，你可以在 2026-11-18 20:00（GMT+8） 前继续编辑'],
     ['overdue', false, '2026-11-10T12:00:00Z', '以下内容由 gaby.liu刘琦在 2026-11-10 16:37（GMT+8） 提交，该环节已在 2026-11-10 20:00（GMT+8） 截止'],
@@ -627,6 +681,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     vi.setSystemTime(new Date('2026-11-11T00:00:00Z'))
     vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({
       ...structuredClone(task), task_kind: 'calibration', node_name: '绩效校准', submitted_at: null,
+      calibration_result: { node_id: 'final', node_name: '终评', content_page_name: '终评', submitted: true, can_remind: false },
       editable, submit_allowed: editable, deadline_at: deadline,
       answer_submissions: [{ display_name: 'gaby.liu刘琦', submitted_at: '2026-11-10T08:37:00Z' }],
     })
@@ -634,6 +689,8 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     try {
       await flushPromises()
       expect(document.body.textContent).toContain(message)
+      expect(document.body.querySelector('.prompt-notice')).toBeNull()
+      expect(document.body.querySelector('.performance-stage-empty')).toBeNull()
       expect(document.body.querySelector('[contenteditable="true"]')).toBeNull()
       expect(document.body.querySelector('.performance-review-completion-notice__icon')).not.toBeNull()
       const edit = document.body.querySelector<HTMLButtonElement>('.performance-review-completion-notice__edit')

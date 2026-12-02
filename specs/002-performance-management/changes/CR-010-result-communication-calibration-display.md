@@ -349,6 +349,13 @@
 - 上级评估提示增量（2026-11-10用户确认）：manager evaluation详情复用既有提交元数据查询，按当前任务的提交审计/冻结姓名返回answer_submissions；本节点submitted_at和有效deadline_at不被管理页签的另一代表任务替代。当前任务对应管理页签按node_id识别，提示与编辑指向当前获授权task_id；其他参考页签不扩权。截止前文案为“以下内容由 {display_name} 在 {submitted_at} 提交，你可在 {deadline_at} 前继续编辑”，截止后为“以下内容由 {display_name} 在 {submitted_at} 提交，该环节已在 {deadline_at} 截止”，全部Asia/Shanghai展示；保留原共享提示图标、编辑按钮及权限。无可靠姓名时保留中性评估人兜底，不用当前登录用户/被评估人伪造提交者。
 - 本增量验证：抽屉与Review前端106 passed；后端manager_detail_uses_actual_submitter/submission_metadata/self_summary_detail_keeps_template_title/calibration_http_detail定向24 passed，覆盖真实审计提交者/legacy/缺名及旧task.due_at被本节点有效延期配置替代。vue-tsc＋Vite build通过；既有Review 360 XHR stderr、VueUse PURE/multipart警告保留。真实本地页面受控API验证用户两段文案、代表task错人错时间不参与提示、截止前有编辑/截止后无编辑，pageerror=0；Temp截图manager-submission-notice-before.png/after.png已读取。git diff --check通过，真实数据库/生产未执行，不commit/push，保留另一会话沟通评级改动。
 
+### CR-010-F14-T02 校准侧栏终评页签与未提交截止空态（2026-12-02）
+
+- 用户确认：我团队的绩效 → 绩效校准 → 成员列表 → 侧栏。主选项卡取项目冻结的最终绩效评估环节名称；无共享正式提交时展示「暂未提交」，有当前成员的校准写权可进入公共终评填写界面，不能填写但获准催办时仅催办真实终评节点。仍使用校准任务、阶段、可改字段和期限进行保存；正式结果与终评共用，提交人/审计保留实际操作者，不代写终评任务。
+- UI：校准已截止时，即使终评窗口开放也隐藏「填写评估」，仅未提交空态顶部使用既有警告组件、空态图及 `WarningFilled` 图标，文案「该环节已于 {校准阶段截止北京时间} 截止；如有疑问，请联系你的 HRBP。」已有正式提交（包括校准人补填以及已提交的空结果）沿原提交提示，不叠加警告。抽屉重开重新取配置，抽屉持续打开跨截止时也自动撤下填写按钮。Spec 012 N00/N11 通用检查；沿现有侧栏布局，不新建蓝图或页面。
+- 契约：既有 template-task GET 只为校准补 `calibration_result`（终评节点/填写页名称、正式提交状态、催办资格）；不变更任务身份、阶段、保存 API、权限或数据库结构。校准上下文的同终评参考页签不提供直接终评写入口，不影响独立终评入口。催办走现有授权，不发送真实通知。
+- 验证：后端校准/共享正式结果/参考填写定向回归 245 通过、2 跳过；含 ASGI 详情—提交—重开及已截止写入拒绝。前端抽屉、填写、Review、公共确认框 4 文件 473 通过；vue-tsc + Vite 构建通过（既有 VueUse PURE 提示），UI 规则 0 违规。隔离 Chromium 在实际 Vue 路由用受控 API 验证逾期空态、开放填写导航和既有提交态，0 pageerror；已查看 894×631 实现截图 [CR-010-F14-calibration-empty-deadline.png](../ui-blueprints/CR-010-F14-calibration-empty-deadline.png)。未操作真实业务数据库、通知、生产或部署。
+
 ## 21. CR-010-F15/F16 校准、复议统一结果与终评锁定（2026-11-11）
 
 > 以下 F15“首次正式校准提交即锁定终评”、F16“锁定提示替换提交记录”为历史实现口径，已被本文件第22节的用户最新确认覆盖；不得继续据此实现或验收。历史测试结果仅证明当时行为，不代表第22节已完成。

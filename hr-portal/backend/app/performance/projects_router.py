@@ -795,7 +795,8 @@ async def _node_reference_tabs(
             })
             continue
         can_fill, can_remind = False, False
-        for candidate in source_task:
+        from_calibration_result = task.task_kind == "calibration" and reference_template.get("include_final_result")
+        for candidate in (() if from_calibration_result else source_task):
             if await _reference_task_can_fill(candidate, reference_node, project, context, db):
                 source, can_fill = candidate, True
                 break
@@ -846,7 +847,7 @@ async def _node_reference_tabs(
     return result
 
 
-async def _effective_member_result(project_id, cycle_ref, snapshot_id, employee_no, db, *, nodes=None, tasks=None, before_calibration=None, member=None):
+async def _effective_member_result(project_id, cycle_ref, snapshot_id, employee_no, db, *, nodes=None, tasks=None, before_calibration=None, member=None, include_final_node=False):
     from app.performance.result_service import resolve_effective_result
     if nodes is None:
         nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(
@@ -879,7 +880,10 @@ async def _effective_member_result(project_id, cycle_ref, snapshot_id, employee_
             PerformanceResultReconsideration.employee_no == employee_no,
             PerformanceResultReconsideration.withdrawn_at.is_(None),
         ))
-    return resolve_effective_result(nodes, tasks, appeal, before_calibration=before_calibration, shared_state=shared_state)
+    result = resolve_effective_result(nodes, tasks, appeal, before_calibration=before_calibration, shared_state=shared_state)
+    if include_final_node:
+        result["final_node"] = _final_result_snapshot(nodes)
+    return result
 
 
 async def _effective_project_results(project, nodes, tasks, db, *, members=None, require_final=False):
@@ -1165,8 +1169,11 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         answers = project_self_summary_answers(schema, task.answers or {})
     else:
         schema, answers = ([], {}) if manager_drawer else await _task_visible_content(task, node, db, filling=editable and submit_allowed, **content_options)
+    effective = None
+    calibration_final = None
     if task.task_kind == "calibration":
-        effective = await _effective_member_result(task.project_id, task.cycle_ref, task.member_snapshot_id, task.target_employee_no, db)
+        effective = await _effective_member_result(task.project_id, task.cycle_ref, task.member_snapshot_id, task.target_employee_no, db, include_final_node=True)
+        calibration_final = effective.get("final_node")
         if effective["calibrated"] or effective["source_kind"] == "result_reconsideration":
             answers = _calibration_source_projection(schema, schema, effective["answers"])
             submission_sources = effective["source_tasks"]
@@ -1254,8 +1261,24 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     draft_entry = shared_results.private_draft(task, actor_ref) if shared else None
     visible_draft = (draft_entry or {}).get("answers") if shared else getattr(task, "draft_answers", None)
     if shared:
-        effective = await _effective_member_result(task.project_id, task.cycle_ref, task.member_snapshot_id, task.target_employee_no, db)
+        if effective is None:
+            effective = await _effective_member_result(task.project_id, task.cycle_ref, task.member_snapshot_id, task.target_employee_no, db)
         answer_submissions = await _shared_answer_submissions(task, effective, db)
+    calibration_result = None
+    if calibration_final is not None:
+        submitted = bool(effective["source_tasks"] or task.submitted_at or (effective.get("shared_state") or {}).get("submitted_at"))
+        can_remind = False
+        if view == "drawer" and not submitted and project is not None:
+            from app.performance.member_reminders import can_remind_member
+            can_remind = await can_remind_member(project, task.target_employee_no, context, db,
+                source_task_id=task.id, node_id=calibration_final.node_id)
+        calibration_result = {
+            "node_id": calibration_final.node_id,
+            "node_name": calibration_final.name,
+            "content_page_name": _task_content_page_name(calibration_final),
+            "submitted": submitted,
+            "can_remind": can_remind,
+        }
     if isinstance(task, PerformanceNodeTask):
         _, comparison = await comparison_service.evaluate_task(db, task, node, project, visible_draft if visible_draft is not None else answers, include_history=True)
     else:
@@ -1286,6 +1309,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         "entry_mode": _task_entry_mode(task),
         "node_name": node.name,
         "content_page_name": _task_content_page_name(node),
+        **({"calibration_result": calibration_result} if calibration_result is not None else {}),
         "deadline_at": due_at,
         "submitted_at": task.submitted_at,
         "editable": editable,
