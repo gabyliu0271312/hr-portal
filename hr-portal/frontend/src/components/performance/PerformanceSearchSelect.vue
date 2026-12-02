@@ -4,7 +4,6 @@
     :model-value="selectedValues"
     :selected-items="selectedItems"
     :placeholder="placeholder"
-    :hide-placeholder-while-composing="hidePlaceholderWhileComposing"
     :aria-label="ariaLabel"
     :popup-label="`${ariaLabel}选项`"
     :clear-label="`${ariaLabel}清空已选`"
@@ -89,7 +88,6 @@ const props = withDefaults(defineProps<{
   modelValue: SelectValue
   options?: PerformanceSearchSelectOption[]
   placeholder?: string
-  hidePlaceholderWhileComposing?: boolean
   emptyText?: string
   /** 远程搜索请求进行中（结果未返回时列表显示 loadingText 而非空态） */
   loading?: boolean

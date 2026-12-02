@@ -131,6 +131,67 @@ describe('shared performance selectors', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])('hides the placeholder during IME composition without searching (multiple: %s)', async multiple => {
+    const wrapper = mount(PerformancePersonSelect, {
+      props: { modelValue: multiple ? [] : null, options: [], multiple, placeholder: '搜索成员' },
+      global: { stubs },
+    })
+    const input = wrapper.get<HTMLInputElement>('[role="combobox"]')
+    const placeholder = () => wrapper.find('.performance-select-shell__placeholder')
+    async function composition(type: string, data = '') {
+      input.element.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }))
+      await wrapper.vm.$nextTick()
+    }
+    await input.trigger('focus')
+    await composition('compositionstart')
+    expect(placeholder().text()).toBe('搜索成员')
+    if (multiple) {
+      input.element.value = 'li'
+      await input.trigger('input', { isComposing: true })
+    } else {
+      await composition('compositionupdate', 'li')
+    }
+    expect(placeholder().exists()).toBe(false)
+    expect(input.attributes('placeholder')).toBeUndefined()
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.emitted('search')).toBeUndefined()
+
+    input.element.value = ''
+    await composition('compositionend')
+    expect(placeholder().text()).toBe('搜索成员')
+    expect(input.attributes('placeholder')).toBe('搜索成员')
+    expect(wrapper.emitted('search')).toBeUndefined()
+
+    await composition('compositionstart')
+    await composition('compositionupdate', 'li')
+    input.element.value = '李'
+    await composition('compositionend', '李')
+    expect(placeholder().exists()).toBe(false)
+    expect(input.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.emitted('search')).toEqual([['李']])
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('does not overlay the previously selected name on a new single-person composition', async () => {
+    const wrapper = mount(PerformancePersonSelect, {
+      props: { modelValue: 'E1', options: [{ value: 'E1', label: '张三' }] }, global: { stubs },
+    })
+    const input = wrapper.get<HTMLInputElement>('[role="combobox"]')
+    const tag = wrapper.get<HTMLElement>('.performance-select-shell__content > .performance-select-shell__tag')
+    expect(tag.element.style.display).not.toBe('none')
+    input.element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.element.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: 'li' }))
+    await wrapper.vm.$nextTick()
+    expect(tag.element.style.display).toBe('none')
+    expect(wrapper.emitted('search')).toBeUndefined()
+    input.element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(tag.element.style.display).not.toBe('none')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('shows person display names, searches employee numbers and preserves names when remote options change', async () => {
     const wrapper = mount(PerformancePersonSelect, { props: {
       modelValue: ['900162'], multiple: true,

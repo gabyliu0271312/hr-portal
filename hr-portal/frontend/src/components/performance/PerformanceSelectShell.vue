@@ -6,7 +6,7 @@
       </span>
       <div ref="content" class="performance-select-shell__content">
         <span v-if="!selectedItems.length && !query && !hasCompositionText" class="performance-select-shell__placeholder">{{ placeholder }}</span>
-        <PerformanceSelectTag v-for="item in visibleItems" v-show="!query || !hideSelectedOnQuery" :key="item.value" :label="item.label" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :closable="tagClosable && selectionStyle !== 'plain'" :stop-click="!inputFill" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
+        <PerformanceSelectTag v-for="item in visibleItems" v-show="(!query && !hasCompositionText) || !hideSelectedOnQuery" :key="item.value" :label="item.label" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :closable="tagClosable && selectionStyle !== 'plain'" :stop-click="!inputFill" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
         <ElPopover v-if="overflowItems.length" placement="top" trigger="hover" :width="'auto'" :show-after="0" :hide-after="100" :teleported="true" :popper-style="{ zIndex: 'calc(var(--performance-popover-z-index) + 1)' }" popper-class="performance-select-overflow-popper">
           <template #reference><button class="performance-select-shell__overflow-count" type="button" :aria-label="`${ariaLabel}还有${overflowItems.length}项`" @click.stop>+{{ overflowItems.length }}</button></template>
           <div class="performance-select-shell__overflow-items" :aria-label="`${ariaLabel}已选隐藏项`" @pointerdown.stop>
@@ -16,7 +16,8 @@
         <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length || hasCompositionText ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }"
           @focus="onInputFocus"
           @blur="hasCompositionText = false"
-          @compositionupdate="hasCompositionText = hidePlaceholderWhileComposing && Boolean($event.data)"
+          @compositionupdate="hasCompositionText = Boolean($event.data)"
+          @input="onCompositionInput"
           @compositionend="hasCompositionText = false"
           @keydown.esc.stop="close()"
         />
@@ -51,7 +52,6 @@ const props = withDefaults(defineProps<{
   modelValue: string[]
   selectedItems?: PerformanceSelectItem[]
   placeholder?: string
-  hidePlaceholderWhileComposing?: boolean
   ariaLabel?: string
   popupLabel?: string
   clearLabel?: string
@@ -82,7 +82,6 @@ const props = withDefaults(defineProps<{
   hideSelectedOnQuery?: boolean
 }>(), {
   selectedItems: () => [], placeholder: '请选择', ariaLabel: '选择器', popupLabel: '选项', clearLabel: '清空已选',
-  hidePlaceholderWhileComposing: false,
   popupHeight: 'auto', popupWidth: undefined, popupMaxHeight: 320, maxVisibleTags: 0, autoHeight: false, selectionStyle: 'tags', tagShape: 'default', openOnFocus: true, openOnSearch: false, hideArrow: false, disabledSurface: 'muted', disabled: false, lockedValues: () => [], searchPrefix: false, tagClosable: true, inputFill: false, hideSelectedOnQuery: false,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: string[]]; 'update:query': [value: string]; open: []; close: []; keydown: [event: KeyboardEvent] }>()
@@ -164,6 +163,9 @@ function close(restoreFocus = true, fromSelection = false) {
     restoringFocus = true
     void nextTick(() => { searchInput.value?.focus(); restoringFocus = false })
   }
+}
+function onCompositionInput(event: Event) {
+  if ((event as InputEvent).isComposing) hasCompositionText.value = Boolean((event.target as HTMLInputElement).value)
 }
 function onInputFocus() {
   if (!restoringFocus) selectionFocus.value = false
