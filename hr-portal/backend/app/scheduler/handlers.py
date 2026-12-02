@@ -673,7 +673,21 @@ async def _handler_performance_start_recovery(job, db, triggered_by):
     return count, f"pending project starts: {count}"
 
 
+async def _handler_people_avatar_refresh(job, db, triggered_by):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.people_avatar import refresh_avatar_cache
+
+    if not job.enabled or job.business_id != 0:
+        return 0, "avatar refresh job is not active"
+    try:
+        return await refresh_avatar_cache(db, job)
+    except SQLAlchemyError:
+        raise RuntimeError("Avatar cache database update failed") from None
+
+
 JOB_HANDLERS: dict[str, HandlerFn] = {
+    "people_avatar_refresh": _handler_people_avatar_refresh,
     "performance_project_start": _handler_performance_project_start,
     "performance_start_recovery": _handler_performance_start_recovery,
     "performance_reminder_batch": _handler_performance_reminder_batch,

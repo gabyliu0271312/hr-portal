@@ -95,7 +95,7 @@ async function searchPeopleOptions(keywordText: string): Promise<PerformanceSear
       label: person.label,
       ...(department ? { subLabel: department } : {}),
       searchText: [person.label, person.value, department].filter(Boolean).join(' '),
-      avatarFallback: person.label.slice(-1),
+      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
     }
   })
 }

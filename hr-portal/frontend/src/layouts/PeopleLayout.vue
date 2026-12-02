@@ -28,7 +28,7 @@
       <div class="header-right">
         <el-dropdown trigger="click" @command="handleUserCommand">
           <button class="user-trigger" type="button" aria-label="用户菜单">
-            <el-avatar :size="30">{{ userInitial }}</el-avatar>
+            <UiPersonAvatar v-bind="personAvatarProps(userStore.user)" size="var(--ui-person-avatar-account-size)" />
             <span class="user-name">{{ userStore.user?.display_name }}</span>
           </button>
           <template #dropdown>
@@ -68,13 +68,14 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import AppSwitcher from '@/components/app-switcher/AppSwitcher.vue'
 import AppBrand from '@/components/app-switcher/AppBrand.vue'
 
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
-const userInitial = computed(() => userStore.user?.display_name?.trim().slice(0, 1) || '我')
 const canAdmin = computed(() => userStore.menus.some(m => m.code === 'people.admin'))
 
 function isActive(path: string) {

@@ -32,7 +32,7 @@
           :key="option.value"
           class="performance-flat-option-list__option"
           :class="[
-            { 'is-selected': selectedValues.includes(option.value), 'is-active': activeValue === option.value, 'is-disabled': option.disabled, 'has-avatar': Boolean(option.avatarUrl), 'has-sublabel': Boolean(option.subLabel) },
+            { 'is-selected': selectedValues.includes(option.value), 'is-active': activeValue === option.value, 'is-disabled': option.disabled, 'has-avatar': option.showAvatar, 'has-sublabel': Boolean(option.subLabel) },
             option.optionClass,
           ]"
           type="button"
@@ -42,8 +42,7 @@
           @mouseenter="activeValue = option.disabled ? activeValue : option.value"
           @click="select(option.value, () => close(true, true), focus)"
         >
-          <img v-if="option.avatarUrl" class="performance-flat-option-list__avatar" :src="option.avatarUrl" alt="" aria-hidden="true" />
-          <span v-else-if="option.avatarFallback" class="performance-flat-option-list__avatar performance-flat-option-list__avatar--fallback" aria-hidden="true">{{ option.avatarFallback }}</span>
+          <UiPersonAvatar v-if="option.showAvatar" class="performance-flat-option-list__avatar" v-bind="personAvatarProps(option)" />
           <span class="performance-flat-option-list__body">
             <span class="performance-flat-option-list__name" :class="{ 'has-sub': Boolean(option.subLabel) }">
               <template v-if="highlightQuery && searchQuery">
@@ -67,6 +66,8 @@
 </template>
 
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, nextTick, ref, watch } from 'vue'
 import PerformanceSelectShell, { type PerformanceSelectItem } from './PerformanceSelectShell.vue'
 
@@ -74,10 +75,6 @@ export type PerformanceSearchSelectOption = PerformanceSelectItem & {
   display_name?: string
   searchText?: string
   disabled?: boolean
-  /** 选项头像 URL（REA 员工搜索项 32 圆头像） */
-  avatarUrl?: string
-  /** 无头像时的文字兜底（成员列表约定：取名字末字） */
-  avatarFallback?: string
   /** 副标签（REA 员工搜索项部门行 12px #8F959E） */
   subLabel?: string
   /** 附加选项 class（如高亮关键词） */
@@ -245,7 +242,6 @@ function select(value: string, close: () => void, focus: () => void) {
 /* REA 员工搜索项（ud__select__list__item 441×52）：头像 32 圆 + 姓名 14 + 部门 12 */
 .performance-flat-option-list__option.has-avatar, .performance-flat-option-list__option.has-sublabel { min-height: var(--performance-scope-search-item-height); }
 .performance-flat-option-list__avatar { display: inline-flex; width: var(--performance-scope-search-avatar-size); height: var(--performance-scope-search-avatar-size); flex: 0 0 var(--performance-scope-search-avatar-size); align-items: center; justify-content: center; border-radius: 50%; background: var(--performance-member-avatar-background); color: var(--performance-member-avatar-color); font-size: var(--performance-member-avatar-font-size); }
-.performance-flat-option-list__avatar--fallback { background: var(--performance-member-avatar-background); }
 .performance-flat-option-list__body { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .performance-flat-option-list__name { overflow: hidden; color: inherit; font-size: var(--font-size-md); line-height: var(--performance-scope-search-name-line-height); text-overflow: ellipsis; white-space: nowrap; }
 .performance-flat-option-list__name.has-sub { line-height: var(--performance-scope-search-name-line-height); }

@@ -63,7 +63,7 @@ const candidateOptions = computed(() => candidates.value.map(candidate => ({
   value: candidate.employee_no, label: candidate.display_name,
   searchText: `${candidateKeyword.value} ${candidate.display_name} ${candidate.employee_no} ${candidate.department || ''} ${candidate.relationship || ''}`,
   subLabel: [candidate.department, candidate.relationship].filter(Boolean).join(' · ') || undefined,
-  avatarFallback: candidate.display_name.slice(-1),
+  showAvatar: true, avatar_url: candidate.avatar_url, avatar_fallback_text: candidate.avatar_fallback_text,
   disabled: candidateLoading.value || inviting.value || items.value.some(item => item.employee_no === candidate.employee_no),
   disabledText: items.value.some(item => item.employee_no === candidate.employee_no) ? '已邀请' : undefined,
 })))

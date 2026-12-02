@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.db import get_session
 from app.core.deps import current_user, get_user_menus
 from app.core.jwt import create_access_token
+from app.people_avatar import load_avatar_fields
 from app.users.models import User
 
 
@@ -43,6 +44,8 @@ class UserOut(BaseModel):
     display_name: str
     email: str | None = None
     is_active: bool
+    avatar_url: str | None = None
+    avatar_fallback_text: str | None = None
 
 
 class MenuItem(BaseModel):
@@ -142,6 +145,7 @@ async def me(
 ) -> MeOut:
     """返回当前用户 + 角色 + 可见菜单（含操作权限四件套）"""
     menus = await get_user_menus(user, db)
+    avatars = await load_avatar_fields(db, portal_user_ids=[user.id])
     return MeOut(
         user=UserOut(
             id=user.id,
@@ -149,6 +153,7 @@ async def me(
             display_name=user.display_name,
             email=user.email,
             is_active=user.is_active,
+            **avatars.get(user.id, {}),
         ),
         roles=[r.name for r in user.roles],
         menus=[MenuItem(**m) for m in menus],

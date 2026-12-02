@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { ref, watch } from 'vue'
 import { ElTableColumn } from 'element-plus'
 import { performanceCycleApi, type PerformanceCyclePerson } from '@/api/performance'
@@ -158,6 +159,7 @@ function leafDepartment(row: PerformanceCyclePerson): string {
       :cycle-id="cycleId"
       :employee-no="recordsTarget.employee_no"
       :employee-name="recordsTarget.display_name"
+      v-bind="personAvatarProps(recordsTarget)"
     />
     <PerformancePersonUpdateInfoDialog
       v-if="updateTarget"

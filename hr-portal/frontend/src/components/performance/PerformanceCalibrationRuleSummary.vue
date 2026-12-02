@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import type { PerformanceHrbpOrganizationNode, PerformanceProjectFlowRule } from '@/api/performance'
 import PerformanceConditionLogicGroup from './PerformanceConditionLogicGroup.vue'
@@ -98,7 +99,7 @@ onBeforeUnmount(() => {
         <PerformanceSelectTag class="rule-summary__field" :label="first.label" :closable="false" />
         <span class="rule-summary__operator">{{ first.operator }}</span>
         <span v-if="mode === 'measure' || !overflow" class="rule-summary__values">
-          <PerformanceSelectTag v-for="(value, index) in first.values" :key="index" :label="value.label" :closable="false" :class="{ 'rule-summary__person': value.person }" :avatar-url="value.person && value.available ? value.avatarUrl : undefined" :avatar-fallback="value.person && value.available ? value.label.slice(-1) : undefined" />
+          <PerformanceSelectTag v-for="(value, index) in first.values" :key="index" :label="value.label" :closable="false" :class="{ 'rule-summary__person': value.person }" :show-avatar="value.person && value.available" v-bind="personAvatarProps(value)" />
           <span v-if="!first.values.length">暂未配置</span>
         </span>
         <span v-if="more || mode === 'visible' && overflow" class="rule-summary__ellipsis">…</span>
@@ -118,7 +119,7 @@ onBeforeUnmount(() => {
                 <div class="rule-summary__condition">
                   <PerformanceSelectTag class="rule-summary__field" :label="summary.groups[groupIndex].conditions[index].label" :closable="false" />
                   <span class="rule-summary__operator">{{ summary.groups[groupIndex].conditions[index].operator }}</span>
-                  <PerformanceSelectTag v-for="(value, valueIndex) in summary.groups[groupIndex].conditions[index].values" :key="valueIndex" :label="value.label" :closable="false" :class="{ 'rule-summary__person': value.person }" :avatar-url="value.person && value.available ? value.avatarUrl : undefined" :avatar-fallback="value.person && value.available ? value.label.slice(-1) : undefined" :title="value.label" />
+                  <PerformanceSelectTag v-for="(value, valueIndex) in summary.groups[groupIndex].conditions[index].values" :key="valueIndex" :label="value.label" :closable="false" :class="{ 'rule-summary__person': value.person }" :show-avatar="value.person && value.available" v-bind="personAvatarProps(value)" :title="value.label" />
                   <span v-if="!summary.groups[groupIndex].conditions[index].values.length">暂未配置</span>
                 </div>
               </template>

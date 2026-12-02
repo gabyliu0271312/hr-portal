@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -35,7 +35,10 @@ from app.performance.executor_config import normalize_executor_config
 from app.performance.project_service import PerformanceProjectService, ProjectValidationError, _parse_time, _resolve_node_handlers
 from app.performance.navigation_service import cycle_payload, project_payload, resolve_frontend_access, review_node_category
 from app.performance.task_authorization_service import effective_handlers, task_handler_condition
-from app.performance.member_identity_service import hydrate_member_identities, hydrate_project_member_rows, hydrate_task_people_rows
+from app.performance.member_identity_service import (
+    PersonAvatarFields, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
+    hydrate_project_member_avatars, hydrate_project_member_rows, hydrate_task_people_rows,
+)
 from app.performance import shared_result_service as shared_results
 from app.performance import comparison_service
 from app.performance.batch_reminders import ReminderRequest
@@ -146,7 +149,7 @@ class ProjectRatingValue(BaseModel):
     foreground: str | None = None
 
 
-class ResultOpeningPerson(BaseModel):
+class ResultOpeningPerson(PersonAvatarFields):
     employee_no: str
     display_name: str
     identity_status: dict | None = None
@@ -644,11 +647,13 @@ async def _reviewer_360_reference(project, snapshot_id, employee_no, node, tasks
     for task in tasks:
         reviewer_no = str(task.handler_ref)
         progress[reviewer_no] = progress.get(reviewer_no, False) or (task.status == "completed" and task.submitted_at is not None)
+    avatar_bindings = []
     payload["evaluate_ratio"] = _evaluate_ratio_payload(progress, {
         no: {"name": names.get(no) or person.display_name, "dimission": (getattr(person, "live_employment_status", None) or getattr(person, "employment_status", None)) == "离职"}
         for no, person in people.items()
-    })
+    }, avatar_bindings=avatar_bindings)
     if not completed:
+        await hydrate_avatar_bindings(db, avatar_bindings)
         return payload
     events = (await db.execute(select(PerformanceAuditEvent).where(
         PerformanceAuditEvent.cycle_ref == project.cycle_ref,
@@ -674,10 +679,13 @@ async def _reviewer_360_reference(project, snapshot_id, employee_no, node, tasks
                 "source_label": _reviewer_360_source(task, sources.get(reviewer_no), employee_no, people),
             }
             reviewer.update({key: value for key, value in metadata.items() if value})
+            if person is not None:
+                avatar_bindings.append((reviewer, reviewer_no, ""))
             payload["reviewers"].append({
                 "task_id": task.id, "reviewer": reviewer,
                 "form_schema": schema, "answers": answers,
             })
+    await hydrate_avatar_bindings(db, avatar_bindings)
     return payload
 
 
@@ -1249,7 +1257,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         **({"history_actor": actor} if member is not None else {}),
         **({"view": view, "tab": tab} if view == "drawer" else {}),
     )
-    return {
+    payload = {
         "comparison": comparison,
         **({"reviewer_360": reviewer_360} if reviewer_task else {}),
         **comparison_service.actor_draft_projection(task, actor_ref, comparison),
@@ -1304,6 +1312,16 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
             if management_detail is not None and key in management_detail
         }),
     }
+    avatar_bindings = []
+    if management_detail is not None:
+        payload["person"].update({k: v for k, v in management_detail.get("person", {}).items()
+                                  if k in {"avatar_url", "avatar_fallback_text"}})
+    elif member is not None:
+        avatar_bindings.append((payload["person"], task.target_employee_no, ""))
+    if reviewer_360 is not None:
+        avatar_bindings.extend((person, person.get("employee_no"), "") for person in reviewer_360.get("items", ()))
+    await hydrate_avatar_bindings(db, avatar_bindings)
+    return payload
 
 
 @router.get("/tasks/{task_id}/self-summary")
@@ -1756,7 +1774,7 @@ class EvaluatorPreviewPayload(BaseModel):
     list_kind: Literal["matched", "task", "report_only"] = "matched"
 
 
-class EvaluatorPreviewPerson(BaseModel):
+class EvaluatorPreviewPerson(PersonAvatarFields):
     employee_no: str
     display_name: str
     direct_supervisor: str | None = None
@@ -1885,7 +1903,9 @@ class ProjectPage(BaseModel):
     page_size: int
 
 
-class ProjectMemberResponse(BaseModel):
+class ProjectMemberResponse(PersonAvatarFields):
+    retain_null_avatar_url = True
+    _reviewer_avatar_bindings: list = PrivateAttr(default_factory=list)
     filter_values: dict[str, object] = Field(default_factory=dict, exclude=True)
     column_values: dict[str, object] = Field(default_factory=dict)
     project_name: str | None = None
@@ -1905,7 +1925,6 @@ class ProjectMemberResponse(BaseModel):
     department_3: str | None = None
     department_4: str | None = None
     department_5: str | None = None
-    avatar_url: str | None = None
     rating: str | None = None
     rating_tone: str | None = None
     completion: str | None = None
@@ -1928,7 +1947,7 @@ class ProjectMemberResponse(BaseModel):
     identity_status: dict | None = None
 
 
-class ProjectMemberTaskOption(BaseModel):
+class ProjectMemberTaskOption(PersonAvatarFields):
     task_id: int
     stage_key: str
     stage_id: str | None = None
@@ -1953,7 +1972,7 @@ class ProjectMemberPage(BaseModel):
     rating_columns: list[ProjectRatingColumn] = Field(default_factory=list)
 
 
-class MatrixPersonResponse(BaseModel):
+class MatrixPersonResponse(PersonAvatarFields):
     employee_no: str
     display_name: str
     bu: str | None = None
@@ -2387,6 +2406,7 @@ async def project_matrix(
     people = {member.employee_no: _matrix_person(member, project.id, getattr(member, "id", None)) for member in members}
     await hydrate_member_identities(db, [(people[member.employee_no], project.id, member.snapshot_id) for member in members],
                                     context=context, verified_view_keys={(project.id, member.snapshot_id, member.employee_no) for member in members})
+    await hydrate_avatar_rows(db, people.values())
     ratings, final_values, _ = await _project_final_ratings(project, set(people), db)
 
     pending_groups: dict[str, list[dict]] = {}
@@ -2880,6 +2900,7 @@ async def result_opening_people(
     items, _page_columns = await _result_opening_rows(selected, states, context, db)
     snapshots = {(project.id, member.employee_no): member.snapshot_id for project, member in selected}
     await hydrate_member_identities(db, [(item, item.project_id, snapshots.get((item.project_id, item.employee_no))) for item in items], context=context)
+    await hydrate_avatar_rows(db, items)
     for item in items:
         item.unavailable_reason = reasons.get((item.project_id, item.employee_no))
         item.can_open = item.unavailable_reason is None
@@ -3165,8 +3186,13 @@ async def read_my_project_results(
                 projected = [{"form_schema": entry["form_schema"], "answers": entry["answers"], "reviewer": {"display_name": "匿名评估人"}} for entry in entries if entry.get("task_id") in allowed_ids]
                 SystemRandom().shuffle(projected)
                 region.update(contents=[{**entry, "display_key": f"anonymous-{index + 1}"} for index, entry in enumerate(projected)], visibility=policy["visibility"], detail_mode=policy.get("detail_mode", "all"))
-        return result
-    result, _opening, _snapshot_id, _final_template = await _published_employee_result(project, actor.actor_ref, context, db)
+    else:
+        result, _opening, _snapshot_id, _final_template = await _published_employee_result(project, actor.actor_ref, context, db)
+    await hydrate_avatar_rows(db, (
+        entry["reviewer"] for region in result.get("regions") or []
+        if region.get("reference_kind") == "reviewer_360" and region.get("visibility") in {None, "named"}
+        for entry in region.get("contents") or [] if entry.get("task_id") is not None and entry.get("reviewer")
+    ))
     return result
 
 
@@ -3576,6 +3602,7 @@ async def _task_authorization_members(project, scope, context, db, keyword, page
             can_authorize=any(option.can_authorize for option in options), task_map=options,
         ))
     await hydrate_member_identities(db, [(item, project.id, member.snapshot_id) for item, member in zip(items, members)], context=context)
+    await hydrate_project_member_avatars(db, items)
     return ProjectMemberPage(items=items, total=total, page=page, page_size=page_size)
 
 
@@ -4173,6 +4200,7 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
                 pending_groups.setdefault(level, []).append(person)
             else:
                 completed_groups.setdefault(level, {}).setdefault(selected[3]["key"], []).append(person)
+    await hydrate_avatar_rows(db, people_rows)
     pending_rows = [
         {"level": level, "total": len(items), "cells": {"pending": {"count": len(items), "people": sorted(items, key=lambda item: item["display_name"])}}}
         for level, items in sorted(pending_groups.items(), key=lambda item: _matrix_level_sort_key(item[0]))
@@ -4257,7 +4285,7 @@ class CycleMemberSearchQuery(BaseModel):
     keyword: str = Field(default="", max_length=128)
 
 
-class CycleMemberSearchItem(BaseModel):
+class CycleMemberSearchItem(PersonAvatarFields):
     value: str
     label: str
     sub_label: str | None = None
@@ -4293,7 +4321,10 @@ async def search_cycle_member_people(
             department=department,
             display_name=person.display_name,
         ))
-    return result[:50]
+        if len(result) == 50:
+            break
+    await hydrate_avatar_rows(db, result, id_field="value")
+    return result
 
 
 @router.get("/project-management/cycles/{cycle_id}/members", response_model=ProjectMemberPage)
@@ -4361,6 +4392,24 @@ async def _cycle_member_history_filters(cycle_id, items, schema, context, db, *,
                 item.filter_values.update(by_employee.get(item.employee_no, {}))
 
 
+async def _member_filter_options_with_avatars(db, items, schema, *, key, keyword):
+    from app.performance.member_filters_service import member_filter_options, member_filter_values
+
+    payload = member_filter_options(items, schema, key=key, keyword=keyword)
+    fields = {field["key"]: field["options"] for field in payload["fields"]
+              if field["key"] in {"name", "direct_supervisor", "hrbp"} and field["kind"] == "person" and field["options"]}
+    allowed = {key: set() for key in fields}
+    for item in items if fields else ():
+        values = member_filter_values(item)
+        for field, employee_nos in allowed.items():
+            value = values.get(field)
+            if isinstance(value, dict) and isinstance(value.get("value"), str):
+                employee_nos.add(value["value"])
+    await hydrate_avatar_rows(db, (option for field, options in fields.items() for option in options
+                                  if option["value"] in allowed[field]), id_field="value")
+    return payload
+
+
 @router.get("/project-management/cycles/{cycle_id}/members/filter-options")
 async def cycle_member_filter_options(
     cycle_id: int,
@@ -4369,7 +4418,7 @@ async def cycle_member_filter_options(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    from app.performance.member_filters_service import member_filter_options, invalid_filter
+    from app.performance.member_filters_service import invalid_filter
 
     if key is not None and (not key.strip() or len(key) > 256):
         invalid_filter()
@@ -4377,7 +4426,7 @@ async def cycle_member_filter_options(
     items, _columns, _total = await _cycle_member_rows(cycle_id, None, None, None, context, db, schema_out=schema)
     if key is None or key.startswith("history_rating:"):
         await _cycle_member_history_filters(cycle_id, items, schema, context, db)
-    return member_filter_options(items, schema, key=key, keyword=keyword)
+    return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword)
 
 
 async def _member_filter_preset_scope(cycle_id, context, db):
@@ -4526,13 +4575,13 @@ async def project_management_filter_options(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    from app.performance.member_filters_service import member_filter_options, invalid_filter
+    from app.performance.member_filters_service import invalid_filter
     if key is not None and (not key.strip() or len(key) > 256):
         invalid_filter()
     items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=project_id)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
-    return member_filter_options(items, schema, key=key, keyword=keyword)
+    return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword)
 
 
 @router.get("/result-views/{kind}/filter-options")
@@ -4545,13 +4594,13 @@ async def result_view_filter_options(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    from app.performance.member_filters_service import member_filter_options, invalid_filter
+    from app.performance.member_filters_service import invalid_filter
     if key is not None and (not key.strip() or len(key) > 256):
         invalid_filter()
     items, schema = await _filter_schema_items(cycle_id, context, db, source="result", result_kind=kind)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
-    return member_filter_options(items, schema, key=key, keyword=keyword)
+    return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword)
 
 
 @router.get("/filter-presets")
@@ -4735,7 +4784,8 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
         if task.node_snapshot_id in node_by_id and task.project_id == project.id and task.cycle_ref == project.cycle_ref
         and task.task_kind == "evaluation" and node_by_id[task.node_snapshot_id].node_type == "evaluation"
         and task.status in {"pending", "completed"}]
-    progress_detail = await _communication_progress_detail(db, project, {member.employee_no for member in members}, viewer_ref=actor_ref, rows=progress_rows) if members else {}
+    reviewer_avatar_bindings = {}
+    progress_detail = await _communication_progress_detail(db, project, {member.employee_no for member in members}, viewer_ref=actor_ref, rows=progress_rows, avatar_bindings_by_employee=reviewer_avatar_bindings) if members else {}
     progress = {employee: value["completion"] for employee, value in progress_detail.items()}
     if readonly:
         active_by_task = {}
@@ -4833,7 +4883,9 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
                 "color": option.get("color"),
             }
         item["filter_values"] = filter_values
-        items.append(ProjectMemberResponse(**item))
+        projected = ProjectMemberResponse(**item)
+        projected._reviewer_avatar_bindings = reviewer_avatar_bindings.get(member.employee_no, [])
+        items.append(projected)
     _sort_member_rows(items, sort_by, sort_order, rating_columns, column_schema)
     return (items, rating_columns, member_total) if page is not None else (items, rating_columns)
 
@@ -5360,7 +5412,7 @@ async def _project_member_detail(
             "reminder_target": reminder_target,
             "anonymous": anonymous,
         })
-    return {
+    payload = {
         "task_id": selected_tab["task_id"], "project_id": project.id, "root_review_id": member.id,
         "management_tabs": tabs, "default_active_tab": selected_tab["key"], **opening_detail,
         "node_id": selected_node.node_id, "return_view": "drawer", "task_kind": selected_node.node_type,
@@ -5385,6 +5437,8 @@ async def _project_member_detail(
         "has_draft": False, "draft_answers": {}, "prompts": [], "calibration_notice": None,
         "reference_tabs": [tab for tab in tabs if tab is not selected_tab],
     }
+    await hydrate_avatar_rows(db, [payload["person"]])
+    return payload
 
 
 @router.get("/projects/{project_id}/members/{employee_no}/detail")
@@ -5431,6 +5485,7 @@ async def project_member_detail(
                 "direct_supervisor_name": supervisor_name if "direct_supervisor" in visible else None,
                 "visibility_role": role, "profile_fields": subject_profile_items(member, visible, direct_supervisor_name=supervisor_name)},
         }
+        await hydrate_avatar_rows(db, [detail["person"]])
     detail["member_actions"] = {"can_remove": False, "task_map": []}
     if project.status != PROJECT_STATUS_STARTED:
         return detail
@@ -5810,7 +5865,9 @@ async def evaluator_options(
     cycle = await _get_cycle(db, cycle_id)
     await _assert_cycle_project_view(db, cycle, context)
     try:
-        return await PerformanceProjectService(db).evaluator_options(cycle, keyword=keyword)
+        result = await PerformanceProjectService(db).evaluator_options(cycle, keyword=keyword)
+        await hydrate_avatar_rows(db, result.get("people", ()), id_field="value")
+        return result
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -5864,7 +5921,9 @@ async def evaluator_conflicts_people(
         needle = keyword.strip().casefold()
         people = [person for person in people if needle in f"{person.display_name} {person.employee_no}".casefold()]
     start = (page - 1) * page_size
-    return EvaluatorPreviewPeoplePage(items=[_preview_person(person, report_nos) for person in people[start:start + page_size]], total=len(people), page=page, page_size=page_size)
+    items = [_preview_person(person, report_nos) for person in people[start:start + page_size]]
+    await hydrate_avatar_rows(db, items)
+    return EvaluatorPreviewPeoplePage(items=items, total=len(people), page=page, page_size=page_size)
 
 
 @router.post("/cycles/{cycle_id}/evaluator-conflicts/exclude")
@@ -5968,7 +6027,9 @@ async def evaluator_preview_people(
     report_only_numbers = {person.employee_no for person in report_only}
     items = [_preview_person(person, report_only_numbers) for person in selected]
     start = (page - 1) * page_size
-    return EvaluatorPreviewPeoplePage(items=items[start:start + page_size], total=len(items), page=page, page_size=page_size)
+    page_items = items[start:start + page_size]
+    await hydrate_avatar_rows(db, page_items)
+    return EvaluatorPreviewPeoplePage(items=page_items, total=len(items), page=page, page_size=page_size)
 
 
 @router.post("/cycles/{cycle_id}/projects", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -6046,7 +6107,9 @@ async def calibration_rule_preview(project_id: int, payload: CalibrationRulePrev
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        return await PerformanceProjectService(db).calibration_rule_preview(project, payload.project.model_dump(exclude_unset=True), payload.rule)
+        result = await PerformanceProjectService(db).calibration_rule_preview(project, payload.project.model_dump(exclude_unset=True), payload.rule)
+        await hydrate_avatar_rows(db, result.get("people", ()))
+        return result
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -6068,7 +6131,10 @@ async def calibration_details(project_id: int, payload: ProjectPayload, context:
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        return await PerformanceProjectService(db).calibration_details(project, payload.model_dump(exclude_unset=True))
+        result = await PerformanceProjectService(db).calibration_details(project, payload.model_dump(exclude_unset=True))
+        people_lists = {id(node["people"]): node["people"] for node in result.values() if "people" in node}
+        await hydrate_avatar_rows(db, (person for rows in people_lists.values() for person in rows))
+        return result
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -6594,7 +6660,7 @@ async def _completion_reconsideration_valid(db, task, *, lock=False):
     return appeal.withdrawn_at is None and appeal.closed_at is None
 
 
-async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None) -> list[dict]:
+async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None) -> list[dict]:
     if node_key not in {key for key, _title in _COMPLETION_NODE_DEFINITIONS} or node_key == "view-result":
         raise HTTPException(status_code=422, detail="REMINDER_NODE_NOT_SUPPORTED")
     if permitted_projects is not None:
@@ -6749,6 +6815,13 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                         for handler in sorted(handlers) if handler_names.get(handler)
                     ]
                 rows.append(mask_profile_values(values, visible_fields))
+                if avatar_bindings is not None:
+                    avatar_bindings.append((rows[-1], member.employee_no, ""))
+                    if node_key == "manager-review":
+                        avatar_bindings.extend((person, str(member.hrbp_employee_no), "") for person in values["hrbp_people"])
+                        avatar_bindings.extend((person, handler, "") for person, handler in zip(
+                            values["reminder_targets"], (handler for handler in sorted(handlers) if handler_names.get(handler)),
+                        ))
     return rows
 
 
@@ -6866,7 +6939,9 @@ async def task_delegation_candidates(
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
     if not await _authorize_task_delegation(task, node, project, context, actor.actor_ref, db):
         raise HTTPException(status_code=403, detail="TASK_AUTHORIZATION_FORBIDDEN")
-    return await _delegation_candidates_for_task(task, node, project, context, actor.actor_ref, db)
+    result = await _delegation_candidates_for_task(task, node, project, context, actor.actor_ref, db)
+    await hydrate_avatar_rows(db, result)
+    return result
 
 
 class DelegationCandidatesBatchPayload(BaseModel):
@@ -6914,6 +6989,7 @@ async def delegation_candidates_batch(
             "project_id": project.id, "task_id": requested_id,
             "candidates": await _delegation_candidates_for_task(task, node, project, context, actor.actor_ref, db, cache),
         })
+    await hydrate_avatar_rows(db, (candidate for item in result for candidate in item["candidates"]))
     return result
 
 
@@ -7343,9 +7419,11 @@ async def project_management_reminder_people(
     rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=set(), **scope)
     start = (page - 1) * page_size
     selected = {row["task_id"] for row in rows[start:start + page_size]}
-    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, **scope) if selected else []
+    avatar_bindings = []
+    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, avatar_bindings=avatar_bindings, **scope) if selected else []
     items = [row for row in display_rows if row["task_id"] in selected]
     await hydrate_task_people_rows(db, items, context=context)
+    await hydrate_avatar_bindings(db, avatar_bindings)
     return {"items": items, "total": len(rows), "selectable_count": sum(row["selectable"] for row in rows), "page": page, "page_size": page_size}
 
 
@@ -7979,7 +8057,7 @@ async def project_management_authorization_records(
     return result
 
 
-class AuthorizationEmployeeOption(BaseModel):
+class AuthorizationEmployeeOption(PersonAvatarFields):
     value: str
     label: str
     sub_label: str | None = None
@@ -8020,10 +8098,10 @@ async def project_management_authorization_employee_options(
         func.lower(PerformanceAuthorizationSnapshotPerson.organization_ref).contains(needle, autoescape=True),
     )).order_by(PerformanceAuthorizationSnapshotPerson.display_name, PerformanceAuthorizationSnapshotPerson.employee_no).limit(50)
     people = list((await db.execute(statement)).scalars().all())
-    return AuthorizationEmployeeOptions(items=[
-        AuthorizationEmployeeOption(value=person.employee_no, label=person.display_name or person.employee_no, sub_label=person.organization_ref or person.department or None)
-        for person in people
-    ])
+    items = [AuthorizationEmployeeOption(value=person.employee_no, label=person.display_name or person.employee_no, sub_label=person.organization_ref or person.department or None)
+             for person in people]
+    await hydrate_avatar_rows(db, items, id_field="value")
+    return AuthorizationEmployeeOptions(items=items)
 
 
 async def _first_started_calibration_project(projects, db):
@@ -8180,6 +8258,7 @@ async def project_management_calibration_authorization(
     projects = await _task_authorization_projects(cycle_id, context, db, TASK_CALIBRATION_AUTHORIZATION_KEY)
     projects = await _first_started_calibration_project(projects, db)
     items = []
+    avatar_bindings = []
     stage_start: datetime | None = None
     stage_end: datetime | None = None
     template_ids = {int(project.settings.get("template_id")) for project, _scope in projects if str((project.settings or {}).get("template_id") or "").isdigit()}
@@ -8264,6 +8343,10 @@ async def project_management_calibration_authorization(
                         "organization_ref": path if "department" in visible else None,
                         "visible_profile_fields": visible,
                     }
+                    if person is not None:
+                        avatar_bindings.append((task_people[task.id], person.employee_no, ""))
+                    if "direct_supervisor" in visible and supervisor in people_by_no:
+                        avatar_bindings.append((task_people[task.id], supervisor, "direct_supervisor_"))
                 rules = [rule for rule in _calibration_source_rules(phase, group) if rule_id is None or rule["rule_id"] == rule_id]
                 if rule_id is not None:
                     assignments = [{**assignment, "allow_authorize": bool(rules[0].get("allow_authorize"))} for assignment in assignments]
@@ -8306,6 +8389,8 @@ async def project_management_calibration_authorization(
                     "task_people": [task_people[task.id] for task in group], "authorizations": [],
                 }
                 items.append(base)
+                if handler in people_by_no:
+                    avatar_bindings.append((base, handler, "calibrator_"))
                 delegation_row_ids = {record.id: f"{base_id}:delegation:{min(item.id for item in delegated)}" for delegated in delegated_groups for record in delegated}
                 for delegated in delegated_groups:
                     source_ids = {record.task_id: record.id for record in delegated}
@@ -8334,7 +8419,7 @@ async def project_management_calibration_authorization(
                             child_scope_rules = [{"subject_type": "PERSON", "operator": "INCLUDE", "scope": "RULE", "allow_authorize": can_continue,
                                                   "scope_groups": [{"conditions": [{"field": field, "operator": "INCLUDE", "values": values}]}]}]
                             child_scope = ("指定部门：" if kind == "DEPARTMENT" else "指定人员：") + "、".join(value if kind == "DEPARTMENT" else names.get(value, value) for value in values)
-                    items.append({
+                    child = {
                         **base, "id": delegation_row_ids[delegated[0].id], "parent_id": parent_row_id, "source": "DELEGATION",
                         "source_rule_id": settings.get("source_rule_id"), "notify_original": notify_original,
                         "calibrator": names.get(delegated[0].recipient_employee_no, delegated[0].recipient_employee_no),
@@ -8353,10 +8438,14 @@ async def project_management_calibration_authorization(
                         "distribution_info": child_distribution,
                         "task_people": [task_people[task.id] for task in child_tasks],
                         "authorizations": [{"id": record.id, "task_id": record.task_id, "recipient": names.get(record.recipient_employee_no, record.recipient_employee_no)} for record in delegated],
-                    })
+                    }
+                    items.append(child)
+                    if delegated[0].recipient_employee_no in people_by_no:
+                        avatar_bindings.append((child, delegated[0].recipient_employee_no, "calibrator_"))
     for item in items:
         item["people_groups"] = _calibration_people_groups(item["task_people"])
     cycle = await _get_cycle(db, cycle_id)
+    await hydrate_avatar_bindings(db, avatar_bindings)
     return {
         "cycle_id": cycle_id,
         "cycle_name": cycle.name if cycle else None,
@@ -9474,9 +9563,14 @@ async def _communication_progress(db, project, employee_nos):
     return {employee: f"{sum(people.values())}/{len(people)}" for employee, people in reviewers.items()}
 
 
-def _evaluate_ratio_payload(people, person_by_no):
-    evaluated = [{"name": person_by_no.get(no, {}).get("name", no), "dimission": person_by_no.get(no, {}).get("dimission", False)} for no, done in people.items() if done]
-    pending = [{"name": person_by_no.get(no, {}).get("name", no), "dimission": person_by_no.get(no, {}).get("dimission", False)} for no, done in people.items() if not done]
+def _evaluate_ratio_payload(people, person_by_no, *, avatar_bindings=None):
+    evaluated, pending = [], []
+    for no, done in people.items():
+        identity = person_by_no.get(no, {})
+        person = {"name": identity.get("name", no), "dimission": identity.get("dimission", False)}
+        (evaluated if done else pending).append(person)
+        if avatar_bindings is not None and identity:
+            avatar_bindings.append((person, no, ""))
     return {
         "completion": f"{len(evaluated)}/{len(people)}",
         "evaluated": evaluated,
@@ -9486,7 +9580,7 @@ def _evaluate_ratio_payload(people, person_by_no):
     }
 
 
-async def _communication_progress_detail(db, project, employee_nos, *, viewer_ref=None, rows=None):
+async def _communication_progress_detail(db, project, employee_nos, *, viewer_ref=None, rows=None, avatar_bindings_by_employee=None):
     """360° 评估率弹窗数据：评估人名单（含完成状态与离职）、完成比例、评估阶段。
 
     与 _communication_progress 同源查询，但补充每位评估人的 display_name / 离职状态，
@@ -9535,7 +9629,15 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
         person_by_no.setdefault(employee_no, {"name": display_name, "dimission": bool((live_status or emp_status) == "离职")})
     config = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {} if getattr(project, "settings", None) else {}
     anonymous_all = config.get("enable") and config.get("anonymous_object") == "all"
-    return {employee: {**_evaluate_ratio_payload(people, person_by_no), "evaluated": [], "pending": [], "dimission_count": 0} if anonymous_all or config.get("enable") and config.get("anonymous_object") == "reviewee" and employee == viewer_ref else _evaluate_ratio_payload(people, person_by_no) for employee, people in reviewers.items()}
+    payload = {}
+    for employee, people in reviewers.items():
+        anonymous = anonymous_all or config.get("enable") and config.get("anonymous_object") == "reviewee" and employee == viewer_ref
+        bindings = avatar_bindings_by_employee.setdefault(employee, []) if not anonymous and avatar_bindings_by_employee is not None else None
+        ratio = _evaluate_ratio_payload(people, person_by_no, avatar_bindings=bindings)
+        if anonymous:
+            ratio.update(evaluated=[], pending=[], dimission_count=0)
+        payload[employee] = ratio
+    return payload
 
 
 async def _previous_published_position_levels(db, project, employee_nos):
@@ -9859,11 +9961,11 @@ async def workbench_task_analysis(
         communication = await _communication_review_filter_items(cycle.id, context, db, project_id, node_id, phase_id)
         if communication is not None:
             items, schema = communication
-            return member_filter_options(items, schema, key=key, keyword=keyword)
+            return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword)
     authorized = await _review_analysis_scope(cycle.id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
     if analysis_kind == "filter-options":
         _, items, schema = await _filtered_authorized_scope(authorized, context, db, None, readonly=True, options=True)
-        return member_filter_options(items, schema, key=key, keyword=keyword)
+        return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword)
     if filters:
         authorized, _, _ = await _filtered_authorized_scope(authorized, context, db, filters, readonly=True)
     _, projects, scopes = authorized
@@ -9968,7 +10070,8 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
         rows = rows[(page - 1) * page_size:page * page_size]
     communication_people = {task.target_employee_no for task, node, _member in rows if node.node_type == "result_communication"}
     member_nos = {task.target_employee_no for task, _node, _member in rows}
-    progress_detail = await _communication_progress_detail(db, project, member_nos, viewer_ref=handler) if project and rows else {}
+    reviewer_avatar_bindings = {}
+    progress_detail = await _communication_progress_detail(db, project, member_nos, viewer_ref=handler, avatar_bindings_by_employee=reviewer_avatar_bindings) if project and rows else {}
     progress = {employee: detail["completion"] for employee, detail in progress_detail.items()}
     supervisor_names = await _snapshot_supervisor_names(db, [member for _task, _node, member in rows if member])
     previous_levels = await _previous_published_position_levels(db, project, communication_people) if project and communication_people else {}
@@ -10105,6 +10208,10 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
     ], context=context, verified_view_keys={
         (project_id, tasks_by_id[item["task_id"]].member_snapshot_id, item["employee_no"]) for item in result
     })
+    avatar_bindings = [(item, item["employee_no"], "") for item in result]
+    avatar_bindings.extend(binding for employee_no in {item["employee_no"] for item in result}
+                           for binding in reviewer_avatar_bindings.get(employee_no, ()))
+    await hydrate_avatar_bindings(db, avatar_bindings)
     if not paged:
         return result
     rating_columns = []
@@ -10326,7 +10433,7 @@ class RevieweeSearchPayload(BaseModel):
     keyword: str = Field(default="", max_length=128)
 
 
-class RevieweeSearchOption(BaseModel):
+class RevieweeSearchOption(PersonAvatarFields):
     value: str
     label: str
     sub_label: str | None = None
@@ -10430,7 +10537,9 @@ async def search_project_reviewees(
             reason="已在其他项目中" if person.employee_no in occupied else "不符合周期资格或项目限定范围" if person.employee_no not in permitted_nos else None,
         ))
     items.sort(key=lambda item: (item.label, item.value))
-    return RevieweeSearchResult(items=items[:50])
+    items = items[:50]
+    await hydrate_avatar_rows(db, items, id_field="value")
+    return RevieweeSearchResult(items=items)
 
 
 @router.post("/projects/{project_id}/reviewees/conflict-check", response_model=RevieweeConflictResult)
@@ -10497,17 +10606,22 @@ async def add_project_reviewee(
     scope = await _reviewee_management_scope(context, project, people, db)
     if scope is not None and payload.employee_no not in scope:
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    from app.people_avatar import queue_avatar_refresh
     from app.performance.member_service import add_member
+
     person = await add_member(db, project, cycle, people, payload.employee_no,
                               actor_type=context.subject_type, actor_id=context.subject_id,
                               visible_add_okr_notice=payload.visible_add_okr_notice)
+    await queue_avatar_refresh(db, [person.employee_no])
     await db.commit()
-    return RevieweeSearchOption(
+    result = RevieweeSearchOption(
         value=person.employee_no, label=person.display_name,
         sub_label=" · ".join(value for value in (person.employee_no, person.organization_ref or person.department) if value),
         department=person.organization_ref or person.department,
         is_permitted=True, reason=None,
     )
+    await hydrate_avatar_rows(db, [result], id_field="value")
+    return result
 
 
 @router.delete("/projects/{project_id}/members/{employee_no}")

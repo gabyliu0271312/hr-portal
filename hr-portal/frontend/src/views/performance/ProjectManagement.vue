@@ -93,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
@@ -180,7 +181,7 @@ watch(activeTab, tab => {
 watch(() => route.query.tab, tab => {
   if (OVERVIEW_TABS.some(item => item.key === tab)) activeTab.value = String(tab)
 })
-const drawerMember = ref<{ project_id: number; employee_no: string; root_review_id?: number; display_name?: string; task_id?: number | null; task_map?: ProjectMemberTaskOption[] } | null>(null)
+const drawerMember = ref<(PersonAvatarFields & { project_id: number; employee_no: string; root_review_id?: number; display_name?: string; task_id?: number | null; task_map?: ProjectMemberTaskOption[] }) | null>(null)
 const drawerOpen = ref(false)
 const drawerActiveTab = ref(String(route.query.activeTab || ''))
 const drawerSourceTab = ref('')
@@ -193,15 +194,15 @@ function memberQuery() {
 }
 async function openMember(member: ProjectMember) {
   if (!member.can_view_detail) return
-  drawerMember.value = { project_id: member.project_id || memberProjectId.value, employee_no: member.employee_no, root_review_id: member.root_review_id, display_name: member.display_name, task_id: member.task_id, task_map: member.task_map }
+  drawerMember.value = { project_id: member.project_id || memberProjectId.value, employee_no: member.employee_no, root_review_id: member.root_review_id, display_name: member.display_name, avatar_url: member.avatar_url, avatar_fallback_text: member.avatar_fallback_text, task_id: member.task_id, task_map: member.task_map }
   drawerActiveTab.value = ''
   drawerSourceTab.value = activeTab.value
   drawerOpen.value = true
   await router.replace({ query: memberQuery() })
 }
-function openMatrixMember(member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean; display_name?: string; task_id?: number | null; task_map?: ProjectMemberTaskOption[] }) {
+function openMatrixMember(member: PersonAvatarFields & { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean; display_name?: string; task_id?: number | null; task_map?: ProjectMemberTaskOption[] }) {
   if (!member.can_view_detail) return
-  drawerMember.value = { project_id: member.project_id || memberProjectId.value, employee_no: member.employee_no, root_review_id: member.root_review_id, display_name: member.display_name, task_id: member.task_id ?? null, task_map: member.task_map }
+  drawerMember.value = { project_id: member.project_id || memberProjectId.value, employee_no: member.employee_no, root_review_id: member.root_review_id, display_name: member.display_name, avatar_url: member.avatar_url, avatar_fallback_text: member.avatar_fallback_text, task_id: member.task_id ?? null, task_map: member.task_map }
   drawerActiveTab.value = ''
   drawerSourceTab.value = activeTab.value
   drawerOpen.value = true
@@ -293,12 +294,14 @@ function openDelegation(action: 'AUTHORIZE' | 'TRANSFER', members: ProjectMember
     project_id: member.project_id || memberProjectId.value,
     employee_no: member.employee_no,
     display_name: member.display_name,
+    avatar_url: member.avatar_url,
+    avatar_fallback_text: member.avatar_fallback_text,
     task_map: member.task_map || [],
   }))
   delegationOpen.value = true
 }
 
-function openDrawerDelegation(action: 'AUTHORIZE' | 'TRANSFER', payload: { project_id: number; employee_no: string; root_review_id?: number; display_name?: string; task_id?: number | null; task_map?: ProjectMemberTaskOption[] }) {
+function openDrawerDelegation(action: 'AUTHORIZE' | 'TRANSFER', payload: (PersonAvatarFields & { project_id: number; employee_no: string; root_review_id?: number; display_name?: string; task_id?: number | null; task_map?: ProjectMemberTaskOption[] })) {
   if (activeCycleId.value === null) return
   delegationAction.value = action
   selectedDelegationMembers.value = []
@@ -307,6 +310,8 @@ function openDrawerDelegation(action: 'AUTHORIZE' | 'TRANSFER', payload: { proje
     project_id: payload.project_id,
     employee_no: payload.employee_no,
     display_name: payload.display_name,
+    avatar_url: payload.avatar_url,
+    avatar_fallback_text: payload.avatar_fallback_text,
     task_map: payload.task_map || [],
   }]
   delegationOpen.value = true

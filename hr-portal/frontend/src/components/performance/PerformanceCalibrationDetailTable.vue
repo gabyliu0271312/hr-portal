@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, ref } from 'vue'
 import type { PerformanceCalibrationAssignmentRow, PerformanceCalibrationDetails, PerformanceProjectFlowRule, PerformanceHrbpOrganizationNode } from '@/api/performance'
 import UiTable from '@/components/ui/UiTable.vue'
@@ -17,7 +18,7 @@ const props = defineProps<{
 const collapsed = ref<Record<string, boolean>>({})
 const limits = ref<Record<string, number>>({})
 const people = computed(() => new Map(props.details?.people.map(person => [person.employee_no, person]) || []))
-const summaryPeople = computed(() => (props.details?.people || []).map(person => ({ value: person.employee_no, label: person.display_name || person.employee_no, display_name: person.display_name })))
+const summaryPeople = computed(() => (props.details?.people || []).map(person => ({ ...person, value: person.employee_no, label: person.display_name || person.employee_no, display_name: person.display_name })))
 const name = (id: string) => people.value.get(id)?.display_name || '人员信息不可用'
 function summarize(rule: PerformanceProjectFlowRule, subject = false) {
   return summarizeCalibrationRule(rule, { subject, peopleOptions: summaryPeople.value, organizationTree: props.organizations })
@@ -70,9 +71,9 @@ const columns = [{ key: 'handler', label: '校准人', width: 300 }, { key: 'cou
         </td>
       </tr>
       <tr v-else-if="row.kind === 'person'" class="calibration-person-row">
-        <td class="ui-table__cell calibration-person-cell"><PerformanceMemberIdentity :display-name="name(row.handler)" size="sm" :dimission="people.get(row.handler)?.employment_status === '离职'" /></td>
+        <td class="ui-table__cell calibration-person-cell"><PerformanceMemberIdentity v-bind="personAvatarProps(people.get(row.handler))" :display-name="name(row.handler)" size="sm" :dimission="people.get(row.handler)?.employment_status === '离职'" /></td>
         <td class="ui-table__cell">{{ row.members.length }}</td>
-        <td class="ui-table__cell calibration-scope-cell"><PerformanceCompactPeople :people="row.members.map((id: string) => ({ employee_no: id, display_name: name(id) }))" /></td>
+        <td class="ui-table__cell calibration-scope-cell"><PerformanceCompactPeople :people="row.members.map((id: string) => ({ ...people.get(id), employee_no: id, display_name: name(id) }))" /></td>
       </tr>
       <tr v-else class="calibration-more-row">
         <td colspan="3" class="ui-table__cell"><button class="calibration-more" type="button" @click="limits[row.group.id] = (limits[row.group.id] || 5) + 5">展开更多（{{ row.group.handlers.length - (limits[row.group.id] || 5) }}）</button></td>

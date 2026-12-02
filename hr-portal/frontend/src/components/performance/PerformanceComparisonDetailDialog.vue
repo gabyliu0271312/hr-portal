@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { PerformanceComparisonMatch } from '@/api/performance'
 import PerformancePopover from './PerformancePopover.vue'
@@ -45,7 +46,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', outside))
     <div ref="panel" class="comparison-detail__records" tabindex="-1">
       <section v-for="(record, index) in records" :key="index" class="comparison-detail__record">
         <div class="comparison-detail__reviewer">
-          <PerformanceSelectTag v-if="record.reviewer?.display_name" class="comparison-detail__person" :label="record.reviewer.display_name" :avatar-url="record.reviewer.avatar_url" :avatar-fallback="record.reviewer.display_name.slice(-1)" :closable="false" />
+          <PerformanceSelectTag v-if="record.reviewer?.display_name" class="comparison-detail__person" :label="record.reviewer.display_name" show-avatar v-bind="personAvatarProps(record.reviewer)" :closable="false" />
           <span v-else class="comparison-detail__missing-person">评估人信息不可用</span>
           <span class="comparison-detail__node" :title="record.nodeName">{{ record.nodeName }}</span>
         </div>

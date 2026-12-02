@@ -74,7 +74,7 @@ async function search(keyword: string) {
       value: item.value,
       label: item.label,
       subLabel: item.sub_label ?? undefined,
-      avatarFallback: item.label.slice(-1),
+      showAvatar: true, avatar_url: item.avatar_url, avatar_fallback_text: item.avatar_fallback_text,
       disabled: !item.is_permitted,
       disabledText: item.reason ?? undefined,
     }))

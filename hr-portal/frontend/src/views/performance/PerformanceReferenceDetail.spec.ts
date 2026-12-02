@@ -22,7 +22,7 @@ const historyKey = 'reference-more_reference'
 const tabs = [{ key: 'stage-a', label: '上级评估' }, { key: 'stage-b', label: '上级评估' }, { key: historyKey, label: '更多参考' }]
 function data(active_tab: string): PerformanceReferenceDetail {
   return {
-    person: { display_name: '成员', profile_fields: [] }, cycle_name: '历史评估周期', tabs, active_tab,
+    person: { display_name: '成员', profile_fields: [], avatar_fallback_text: '花' }, cycle_name: '历史评估周期', tabs, active_tab,
     section: active_tab === historyKey ? { kind: 'more_reference', title: '阶段绩效信息', records: [{
       opening_id: '7', cycle_name: '更早周期', start_at: '2024-01-01', end_at: '2024-06-30', ratings: [{ name: '评级', value: '良好' }],
     }] } : { kind: 'stage', tab: { key: active_tab, node_name: '上级评估', node_id: active_tab, status: 'completed',
@@ -46,7 +46,7 @@ it('opens the linked history tab on refresh and keeps historical record links in
   expect(getPerformanceReferenceDetail).toHaveBeenCalledWith('10', '21', historyKey)
   const frame = wrapper.get('.reference-detail__frame')
   const headline = frame.get('.reference-detail__headline')
-  expect(headline.get('.performance-review-person-header__avatar').text()).toBe('成')
+  expect(headline.get('.performance-review-person-header__avatar').text()).toBe('花')
   expect(headline.get('[aria-selected="true"]').text()).toBe('更多参考')
   expect(headline.find('.history-record').exists()).toBe(false)
   expect(wrapper.get('.reference-cycle-heading').element.nextElementSibling).toBe(frame.element)

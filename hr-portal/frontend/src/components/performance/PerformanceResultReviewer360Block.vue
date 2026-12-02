@@ -13,7 +13,7 @@
           <svg v-if="isExpanded(contentKey(content))" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11.22 18.46a1 1 0 0 0 1.56 0l8.305-10.334a1 1 0 0 0-.78-1.626H3.696a1 1 0 0 0-.78 1.626L11.22 18.46Z" fill="currentColor"/></svg>
           <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.627 11.22a1 1 0 0 1 0 1.56L8.291 21.084a1 1 0 0 1-1.626-.78V3.696a1 1 0 0 1 1.626-.78l10.335 8.305Z" fill="currentColor"/></svg>
         </button>
-        <PerformanceMemberIdentity :display-name="reviewerName(content)" size="sm" />
+        <PerformanceMemberIdentity v-bind="personAvatarProps(visibility === 'anonymous' || visibility === 'hidden' ? null : content.reviewer)" :display-name="reviewerName(content)" size="sm" />
       </div>
       <div v-if="isExpanded(contentKey(content))" class="pr360-items">
         <div v-for="section in content.form_schema" :key="section.id" class="pr360-section">
@@ -60,6 +60,7 @@ export function hasVisibleReviewer360Content(content: PerformanceResultContent) 
 </script>
 
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, ref, watch } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'

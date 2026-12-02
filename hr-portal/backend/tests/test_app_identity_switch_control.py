@@ -41,6 +41,33 @@ def test_control_payload_is_strict():
         ControlPatch(expected_revision=1, request_id="test", delivery_mode=None)
 
 
+def test_switch_avatars_only_read_the_authorized_effective_identity(monkeypatch):
+    from app.identity_switch import router as switch_routes
+
+    async def scenario():
+        employee = {"employee_no": "E2", "display_name": "Historical alias"}
+        user = SimpleNamespace(id=17)
+        db = AsyncMock()
+        loader = AsyncMock(return_value={"E2": {"avatar_url": "https://example.com/avatar.png", "avatar_fallback_text": "张"}})
+        create = AsyncMock(side_effect=HTTPException(status_code=403))
+        monkeypatch.setattr(switch_routes, "load_avatar_fields", loader)
+        monkeypatch.setattr(switch_routes, "create_session", create)
+        payload = SessionCreate(employee_no="E2", expected_generation=0, request_id="test")
+        with pytest.raises(HTTPException) as exc:
+            await switch_routes.start_session(payload, db, user)
+        assert exc.value.status_code == 403
+        loader.assert_not_awaited()
+
+        create.side_effect = None
+        create.return_value = {"effective_identity": employee}
+        result = await switch_routes.start_session(payload, db, user)
+        loader.assert_awaited_once_with(db, employee_nos=["E2"])
+        assert result["effective_identity"] == {**employee, **loader.return_value["E2"]}
+        assert "avatar_url" not in employee
+
+    asyncio.run(scenario())
+
+
 def test_notification_run_cannot_deliver_when_delivery_disabled(monkeypatch):
     monkeypatch.setattr(settings, "FEISHU_NOTIFICATION_DELIVERY_ENABLED", False)
     run = SimpleNamespace(id="run", source="test", environment="dev", target_employee_no="E1", created_at=None, delivery_revision=3, delivery_requested_at=None, items=[], sample_status="recorded", summary_status="recorded", delivery_error=None)

@@ -1620,13 +1620,16 @@ def test_reconsideration_fallback_people_round_trip_and_legacy_handler_compatibi
 @pytest.mark.parametrize("status,completed", [("DRAFT", False), ("DRAFT", True), ("STARTING", True), ("STARTED", True), ("ARCHIVED", True)])
 async def test_reconsideration_fallback_editing_follows_project_start(monkeypatch, status, completed):
     from unittest.mock import AsyncMock
+    from app import people_avatar
 
     target = project(status)
     target.settings = {"configuration_completed": completed, "flow_settings": {"node_settings": {"appeal": {"result_reconsideration": {"handler": "E1"}}}}}
     db = SimpleNamespace(add=lambda row: None, commit=AsyncMock(), refresh=AsyncMock())
     service = PerformanceProjectService(db)
+    queue = AsyncMock()
+    monkeypatch.setattr(people_avatar, "queue_avatar_refresh", queue)
     monkeypatch.setattr(service, "_validate_manual_opening_policy", AsyncMock())
-    monkeypatch.setattr(service, "_validate_configuration", AsyncMock())
+    monkeypatch.setattr(service, "_validate_configuration", AsyncMock(return_value={"E3"}))
     monkeypatch.setattr(service, "backfill_workflow_nodes", AsyncMock())
     monkeypatch.setattr(service, "_sync_node_task_times", AsyncMock())
 
@@ -1641,10 +1644,15 @@ async def test_reconsideration_fallback_editing_follows_project_start(monkeypatc
         with pytest.raises(ProjectValidationError, match="项目启动中" if status == "STARTING" else "不能修改兜底复议处理人"):
             await update_people(["E2"])
         db.commit.assert_not_awaited()
+        queue.assert_not_awaited()
         if status == "STARTING":
             return
         await update_people(["E1"])
     db.commit.assert_awaited_once()
+    if status == "DRAFT" and completed:
+        queue.assert_awaited_once_with(db, {"E3"})
+    else:
+        queue.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1823,6 +1831,8 @@ async def test_started_preview_uses_actual_members_not_posted_rules(monkeypatch,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["active", "report_only", "outside_scope", "ineligible", "duplicate", "other_project", "missing_manager", "denied", "archived", "calibration_legacy", "calibration_override", "calibration_missing", "calibration_explicit_empty"])
 async def test_reviewee_add_syncs_rules_members_tasks_and_classification(monkeypatch, scenario):
+    from unittest.mock import AsyncMock
+    from app import people_avatar
     from app.performance import projects_router as routes
     from app.performance.models import PerformanceCycle, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceProjectNodeSnapshot, PerformanceNodeTask
     report_only = scenario == "report_only"
@@ -1872,6 +1882,11 @@ async def test_reviewee_add_syncs_rules_members_tasks_and_classification(monkeyp
         def add(self, row): self.rows.append(row)
         async def commit(self): self.commits += 1
     db = Db()
+    def check_hint(_db, employee_nos):
+        assert _db is db and db.commits == 0
+        assert employee_nos == ["E2"] and any(isinstance(row, PerformanceProjectMember) for row in db.rows)
+    queue = AsyncMock(side_effect=check_hint)
+    monkeypatch.setattr(people_avatar, "queue_avatar_refresh", queue)
     monkeypatch.setattr(routes, "_project_started", lambda *args: _resolved(target))
     monkeypatch.setattr(routes, "_can_manage_project_like_overview", lambda *args: _resolved(scenario != "denied"))
     monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", lambda *args: _resolved((SimpleNamespace(status="LOCKED"), [person])))
@@ -1883,9 +1898,11 @@ async def test_reviewee_add_syncs_rules_members_tasks_and_classification(monkeyp
         if scenario in {"calibration_missing", "calibration_explicit_empty"}:
             assert rejected.value.detail["code"] == "CALIBRATION_PHASE_TIME_REQUIRED"
         assert not db.rows and db.commits == 0 and target.evaluated_count == 1
+        queue.assert_not_awaited()
         assert len(target.settings["evaluator_rules"]["groups"]) == 1
         return
     result = await routes.add_project_reviewee(1, routes.RevieweeAddPayload(employee_no="E2"), context("performance.cycles.manage"), db)
+    queue.assert_awaited_once_with(db, ["E2"])
     assert result.value == "E2" and db.commits == 1
     assert any(isinstance(row, PerformanceProjectMember) for row in db.rows)
     assert len([row for row in db.rows if isinstance(row, PerformanceNodeTask)]) == (0 if report_only else 2 if scenario.startswith("calibration_") else 1)
@@ -13747,7 +13764,10 @@ async def test_management_detail_okr_loaded_only_when_configured_without_handler
 @pytest.mark.parametrize("limit,voluntary,expected", [(2, False, "anonymous"), (3, False, "hidden"), (3, True, "anonymous")])
 async def test_anonymous_reference_whitelists_contents_without_identity_side_channels(management_member_data, monkeypatch, limit, voluntary, expected):
     from unittest.mock import AsyncMock
+    from app import people_avatar
     from app.performance import reviewer_360_policy_service as policy
+    blocked_avatar_read = AsyncMock(side_effect=AssertionError("anonymous 360 must not read avatars"))
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", blocked_avatar_read)
     data = management_member_data
     node = data.nodes[1]
     node.config["template"]["executor_role_code"] = "assessment.reviewer_360"
@@ -13775,6 +13795,7 @@ async def test_anonymous_reference_whitelists_contents_without_identity_side_cha
     monkeypatch.setattr(policy, "project_reviewer_360_visibility", AsyncMock(side_effect=AssertionError("denied template must not load policy")))
     denied = await data.routes._reviewer_360_reference(data.project, 7, "E1", node, tasks, {"settings": {"allowView": False}}, data.db)
     assert denied["reviewers"] == []
+    blocked_avatar_read.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -13866,7 +13887,12 @@ def test_360_reference_metadata_relationships_and_source_labels():
 @pytest.mark.asyncio
 async def test_360_reference_metadata_uses_frozen_people_and_scoped_invite_audit(management_member_data, monkeypatch):
     from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+    from app import people_avatar
     from app.performance.models import PerformanceAuditEvent
+    url = "https://avatars.example.net/reviewer.png"
+    load_avatar = AsyncMock(return_value={"M2": {"avatar_url": url, "avatar_fallback_text": "上"}})
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", load_avatar)
     data = management_member_data
     people = [SimpleNamespace(employee_no="E1", display_name="员工", direct_supervisor_employee_no="M2"),
         SimpleNamespace(employee_no="M2", display_name="冻结上级姓名", direct_supervisor_employee_no="G", department_2="研发", department_5="末级测试组")]
@@ -13887,7 +13913,9 @@ async def test_360_reference_metadata_uses_frozen_people_and_scoped_invite_audit
     monkeypatch.setattr(data.db, "execute", execute)
     feedback = await data.routes._reviewer_360_reference(data.project, 7, "E1", data.nodes[1], [data.tasks[1]], {"content_slot": "reference"}, data.db)
     reviewer = feedback["reviewers"][0]["reviewer"]
-    assert reviewer == {"employee_no": "M2", "display_name": "冻结上级姓名", "relationship": "直属上级", "department": "末级测试组", "source_label": "系统默认邀请"}
+    assert reviewer == {"employee_no": "M2", "display_name": "冻结上级姓名", "relationship": "直属上级", "department": "末级测试组", "source_label": "系统默认邀请", "avatar_url": url, "avatar_fallback_text": "上"}
+    assert feedback["evaluate_ratio"]["evaluated"][0]["avatar_url"] == url
+    load_avatar.assert_awaited_once_with(data.db, employee_nos={"M2"}, portal_user_ids=set())
     count = len(data.db.queries)
     hidden = await data.routes._reviewer_360_reference(data.project, 7, "E1", data.nodes[1], [data.tasks[1]], {"settings": {"allowView": False}}, data.db)
     assert hidden["reviewers"] == [] and "evaluate_ratio" not in hidden and len(data.db.queries) == count

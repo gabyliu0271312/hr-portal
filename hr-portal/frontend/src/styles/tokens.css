@@ -994,6 +994,9 @@
   --performance-fullscreen-footer-padding-x: var(--spacing-5);
   --performance-fullscreen-content-bottom-space: var(--performance-fullscreen-footer-height);
 
+  --ui-person-avatar-account-size: 30px;
+  --ui-person-avatar-admin-size: 28px;
+
   /* Font */
   --font-sans: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
   --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;

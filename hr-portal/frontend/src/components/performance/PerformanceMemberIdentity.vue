@@ -1,6 +1,6 @@
 <template>
   <div class="member-identity" :class="[{ 'is-dimission': dimission && !identityStatus, 'is-tag': tag, 'has-identity-status': identityStatus, 'has-group-tags': identityStatus?.group_tags?.length, 'without-avatar': !showAvatar }, `member-identity--${size}`]">
-    <span v-if="showAvatar" class="member-avatar" :class="`member-avatar--${size}`" aria-hidden="true">{{ displayName.slice(-1) }}</span>
+    <UiPersonAvatar v-if="showAvatar" class="member-avatar" :class="`member-avatar--${size}`" :avatar-url="avatarUrl" :fallback-text="fallbackText" />
     <span class="member-name" :class="`member-name--${size}`" :title="displayName">{{ displayName }}<span v-if="dimission && !identityStatus" class="member-dimission-mark">（已离职）</span></span>
     <span v-if="identityStatus" class="member-status-tags">
       <PerformanceMemberDelegationTag type="AUTHORIZE" :records="identityStatus.delegations" />
@@ -12,12 +12,15 @@
 </template>
 
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 import { computed } from 'vue'
 import type { PerformanceMemberGroupTag, PerformanceMemberIdentityStatus } from '@/api/performance'
 import PerformanceMemberDelegationTag from './PerformanceMemberDelegationTag.vue'
 
 const props = withDefaults(defineProps<{
   displayName: string
+  avatarUrl?: string | null
+  fallbackText?: string | null
   size?: 'md' | 'sm'
   dimission?: boolean
   tag?: boolean

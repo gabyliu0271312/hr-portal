@@ -20,7 +20,7 @@
       <div class="header-right">
         <el-dropdown trigger="click" @command="handleUserCommand">
           <button class="user-trigger" type="button">
-            <el-avatar :size="30">{{ userInitial }}</el-avatar>
+            <UiPersonAvatar v-bind="personAvatarProps(employeeSwitchSession?.effective_identity ?? userStore.user)" size="var(--ui-person-avatar-account-size)" />
             <span class="user-name">{{ employeeSwitchSession?.effective_identity.display_name || userStore.user?.display_name }}</span>
             <el-icon><ArrowDown /></el-icon>
           </button>
@@ -72,6 +72,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { performanceApi, type PerformanceAccessContext } from '@/api/performance'
 import { usePerformanceIdentityHeartbeat } from '@/composables/usePerformanceIdentityHeartbeat'
 import { canManagePerformanceSettings } from '@/utils/performanceSettingsAccess'
@@ -109,7 +111,6 @@ const performanceContext = ref<PerformanceAccessContext | null>(null)
 const canAdmin = computed(() =>
   canManagePerformanceSettings(userStore.menus.map((menu) => menu.code), performanceContext.value),
 )
-const userInitial = computed(() => (employeeSwitchSession.value?.effective_identity.display_name || userStore.user?.display_name)?.trim().slice(0, 1) || '我')
 const isWorkbench = computed(() => route.path === '/performance/workbench')
 const isReview = computed(() => route.path === '/performance/review')
 const isReferenceDetail = computed(() => route.name === 'PerformanceReferenceDetail')

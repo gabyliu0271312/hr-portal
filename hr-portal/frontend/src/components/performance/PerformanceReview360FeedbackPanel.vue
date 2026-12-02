@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -402,7 +403,7 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
     >
       <template #cell="{ row, column }">
         <div v-if="column.key === 'name'" class="feedback-member">
-          <PerformanceMemberIdentity :display-name="row.display_name" :identity-status="row.identity_status" />
+          <PerformanceMemberIdentity v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" />
           <small v-if="aggregateMode">{{ sources?.find(source => source.project_id === row.project_id && source.node_id === row.node_id)?.project_name }} · {{ sources?.find(source => source.project_id === row.project_id && source.node_id === row.node_id)?.node_name }}</small>
         </div>
         <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" :allow-rejected="!taskPeopleMode" />

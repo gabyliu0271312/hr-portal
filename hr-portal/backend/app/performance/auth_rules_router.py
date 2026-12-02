@@ -10,6 +10,7 @@ from sqlalchemy import false as sa_false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
+from app.performance.member_identity_service import hydrate_avatar_rows
 from app.data.employee_roster_contract import ORGANIZATION_FIELDS
 from app.performance.auth_rule_service import (
     AUTH_RULE_FIELDS as _AUTH_RULE_FIELDS, AuthRuleGroup,
@@ -161,6 +162,7 @@ async def auth_rule_options(
 ) -> AuthRuleOptions:
     options = await _load_rule_options(db)
     roles = list((await db.execute(_authorizable_role_statement().order_by(PerformanceRole.id))).scalars().all())
+    await hydrate_avatar_rows(db, options["people"], id_field="value")
     return AuthRuleOptions(
         fields=[AuthRuleOptionField(key=key, label=label, operators=operators, option_source=source) for key, label, operators, source in _AUTH_RULE_FIELDS],
         organization_tree=options["organization_tree"],

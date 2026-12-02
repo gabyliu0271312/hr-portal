@@ -1,9 +1,10 @@
 import type { PerformanceCalibrationCondition, PerformanceHrbpOrganizationNode, PerformanceProjectFlowRule } from '@/api/performance'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 import { CALIBRATOR_RELATION_OPTIONS, HIRE_DATE_OPERATOR_OPTIONS } from './performanceConditionFields'
 
-export type CalibrationSummaryPersonOption = { value: string; label: string; display_name?: string; avatar_url?: string }
+export type CalibrationSummaryPersonOption = PersonAvatarFields & { value: string; label: string; display_name?: string }
 export type CalibrationRuleSummaryOptions = { subject?: boolean; peopleOptions?: CalibrationSummaryPersonOption[]; organizationTree?: PerformanceHrbpOrganizationNode[] }
-export type CalibrationSummaryValue = { value: string; label: string; avatarUrl?: string; person: boolean; available: boolean }
+export type CalibrationSummaryValue = PersonAvatarFields & { value: string; label: string; person: boolean; available: boolean }
 export type CalibrationSummaryCondition = { field: PerformanceCalibrationCondition['field']; label: string; operator: string; values: CalibrationSummaryValue[] }
 export type CalibrationRuleSummary = { kind: 'all' | 'empty' | 'conditions'; label: string; groups: Array<{ conditions: CalibrationSummaryCondition[] }> }
 
@@ -37,7 +38,7 @@ export function parseCalibrationRule(rule: PerformanceProjectFlowRule, options: 
     values: condition.values.map(value => {
       const person = people.get(value)
       const label = condition.field === 'employee' ? normalizeCalibrationPersonLabel(person) : condition.field === 'department' ? departments.get(value) || value : condition.field === 'calibrator_relation' ? relations.get(value) || '关系信息不可用' : value
-      return { value, label, person: condition.field === 'employee', available: condition.field !== 'employee' || label !== '人员信息不可用', avatarUrl: person?.avatar_url }
+      return { value, label, person: condition.field === 'employee', available: condition.field !== 'employee' || label !== '人员信息不可用', avatar_url: person?.avatar_url, avatar_fallback_text: person?.avatar_fallback_text }
     }),
   })) }))
   if (!groups.some(group => group.conditions.length)) return { kind: 'empty', label: '暂未配置', groups: [] }

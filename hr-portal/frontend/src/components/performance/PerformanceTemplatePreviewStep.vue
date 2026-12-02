@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 /**
  * 绩效模板编辑向导 · 第 4 步「模板预览」
  *
@@ -313,9 +314,7 @@ function contentDescription(content: PerformanceTemplateContent) {
             <div class="ptp-scroll__wrap">
               <div class="ptp-body ptp-body--reference">
                 <div class="ptp-user">
-                  <span class="ptp-user__avatar" aria-hidden="true">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8.4" r="3.9" fill="#fff"/><path d="M4.6 20.4c1.2-4.1 4.1-6.1 7.4-6.1s6.2 2 7.4 6.1" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>
-                  </span>
+                  <UiPersonAvatar class="ptp-user__avatar" />
                   <span class="ptp-user__name">被评估人</span>
                 </div>
 
@@ -405,7 +404,7 @@ function contentDescription(content: PerformanceTemplateContent) {
                     <div v-if="region.group?.isReviewer360" class="ptp-result-360">
                       <PerformanceResultReviewer360Block
                         :title="region.label"
-                        :contents="[{ task_id: -1, form_schema: region.blocks.flatMap(block => block.sections), answers: Object.fromEntries(region.blocks.flatMap(block => block.sections.flatMap(section => section.fields.map(field => [field.id, field.previewValue])))), reviewer: { employee_no: 'preview', display_name: '评估人' } }]"
+                        :contents="[{ task_id: -1, form_schema: region.blocks.flatMap(block => block.sections), answers: Object.fromEntries(region.blocks.flatMap(block => block.sections.flatMap(section => section.fields.map(field => [field.id, field.previewValue])))), reviewer: { employee_no: 'preview', display_name: '评估人', avatar_fallback_text: '人' } }]"
                       />
                     </div>
                     <template v-else>
@@ -593,7 +592,7 @@ function contentDescription(content: PerformanceTemplateContent) {
 
 /* ---------- 被评估人：头像 40（mt 4）、姓名 16/22 600 #1d252f、行高 49.5、下距 20 ---------- */
 .ptp-user { display: flex; align-items: flex-start; width: 100%; min-height: 50px; margin-bottom: 20px; overflow: hidden; }
-.ptp-user__avatar { width: 40px; height: 40px; margin-top: 4px; flex: none; border-radius: 50%; background: var(--perf-b-500); display: inline-flex; align-items: center; justify-content: center; }
+.ptp-user__avatar { width: var(--performance-preview-avatar-size); height: var(--performance-preview-avatar-size); margin-top: var(--spacing-1); flex: none; background: var(--perf-b-500); color: var(--color-bg-card); }
 .ptp-user__name { margin-left: 12px; margin-right: 4px; max-width: fit-content; font-size: 16px; font-weight: 600; line-height: 22px; color: var(--performance-template-preview-active-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- 参考页签：条高 48、文字 16/24、右间距 28、选中 6px 指示条（bottom -3） ---------- */

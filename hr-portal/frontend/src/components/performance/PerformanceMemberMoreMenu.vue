@@ -38,11 +38,12 @@
 </template>
 
 <script setup lang="ts">
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { ProjectMemberTaskOption } from '@/api/performance'
 import PerformancePopover from './PerformancePopover.vue'
 
-export type PerformanceMemberContext = {
+export type PerformanceMemberContext = PersonAvatarFields & {
   project_id: number
   employee_no: string
   root_review_id?: number

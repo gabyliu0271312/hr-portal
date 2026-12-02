@@ -1,6 +1,7 @@
 import { api } from './client'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 
-export interface UserListItem {
+export interface UserListItem extends PersonAvatarFields {
   id: number
   login_name: string
   feishu_user_id?: string | null

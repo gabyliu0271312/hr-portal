@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { formatDisplayDateTime } from '@/utils/datetime'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import PerformanceDisabledReason from './PerformanceDisabledReason.vue'
@@ -46,8 +48,7 @@ const emit = defineEmits<{
     <el-table-column label="创建人" min-width="160">
       <template #default="{ row }">
         <span class="creator-chip">
-          <img v-if="row.creatorAvatar" :src="row.creatorAvatar" alt="" />
-          <span v-else class="creator-avatar" aria-hidden="true">{{ (row.creator || '—').slice(0, 1) }}</span>
+          <UiPersonAvatar class="creator-avatar" v-bind="personAvatarProps(row)" />
           <span class="creator-name">{{ row.creator || '—' }}</span>
         </span>
       </template>
@@ -71,8 +72,7 @@ const emit = defineEmits<{
 
 <style scoped>
 .creator-chip { display: inline-flex; align-items: center; max-width: 100%; height: 24px; padding: 0 6px 0 2px; border-radius: 12px; background: #eff0f1; }
-.creator-chip img, .creator-avatar { width: 20px; height: 20px; flex: none; border-radius: 50%; }
-.creator-avatar { display: grid; place-items: center; background: #dee0e3; color: #646a73; font-size: 11px; }
+.creator-avatar { width: var(--performance-member-avatar-size-sm); height: var(--performance-member-avatar-size-sm); flex: none; background: var(--perf-n-300); color: var(--perf-n-600); font-size: var(--performance-member-avatar-font-size-sm); }
 .creator-name { margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-actions { display: flex; align-items: center; gap: var(--performance-button-gap); }
 </style>

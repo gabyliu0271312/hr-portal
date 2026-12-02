@@ -15,17 +15,12 @@
 </template>
 
 <script setup lang="ts">
+import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { projectManagementApi } from '@/api/performance'
 import PerformancePersonSelect from './PerformancePersonSelect.vue'
 
-export interface PerformancePersonFilterOption {
-  value: string
-  label: string
-  subLabel?: string
-  searchText?: string
-  avatarFallback?: string
-}
+export type PerformancePersonFilterOption = PerformanceSearchSelectOption
 
 const props = withDefaults(defineProps<{
   modelValue: PerformancePersonFilterOption[]
@@ -78,7 +73,7 @@ async function load(query: string) {
       label: item.label,
       subLabel: item.sub_label || undefined,
       searchText: `${item.label} ${item.value} ${item.sub_label || ''}`,
-      avatarFallback: item.label.slice(-1),
+      showAvatar: true, avatar_url: item.avatar_url, avatar_fallback_text: item.avatar_fallback_text,
     }))
     if (cache.size > 50) cache.clear()
     cache.set(query, options)

@@ -209,7 +209,7 @@ function applySettings(settings: PerformanceOtherPermissionSettings) {
   const options = (Array.isArray(settings.people_options) ? settings.people_options : []).map(person => ({
     value: person.employee_no,
     label: person.display_name,
-    avatarFallback: person.display_name.slice(-1),
+    showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
     subLabel: person.department ?? '',
   }))
   hrbpOptions.value = options
@@ -244,7 +244,7 @@ function searchScopePeople(keyword: string) {
       const options = result.items.map(person => ({
         value: person.employee_no,
         label: person.display_name,
-        avatarFallback: person.display_name.slice(-1),
+        showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
         subLabel: person.organization_label ?? '',
       }))
       invisiblePeopleOptions.value = [...new Map([...invisiblePeopleOptions.value, ...options].map(option => [option.value, option])).values()]

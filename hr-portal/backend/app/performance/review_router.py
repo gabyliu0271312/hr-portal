@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.performance.auth_context import PerformanceAccessContext, require_performance_permission
+from app.performance.member_identity_service import hydrate_creator_avatars
 from app.performance.models import (
     PerformanceCycle,
     PerformanceProjectNodeSnapshot,
@@ -40,6 +41,8 @@ class ReviewRuleOption(BaseModel):
     updated_at: datetime
     remark: str
     creator: str
+    creator_avatar_url: str | None = None
+    creator_avatar_fallback_text: str | None = None
     config_summary: dict[str, Any]
     is_used: bool
     deletable: bool
@@ -442,9 +445,9 @@ async def list_review_rules(
                 )
             ).scalars().all()
         )
-    return ReviewRuleListResponse(
-        items=[_rule_option(rule, is_used=rule.id in used_rule_ids) for rule in rules]
-    )
+    items = [_rule_option(rule, is_used=rule.id in used_rule_ids) for rule in rules]
+    await hydrate_creator_avatars(db, items, rules)
+    return ReviewRuleListResponse(items=items)
 
 
 @router.post(
@@ -537,7 +540,9 @@ async def get_review_rule(
     db: AsyncSession = Depends(get_session),
 ) -> ReviewRuleDetail:
     rule = await _active_rule(db, rule_id)
-    return _rule_detail(rule, is_used=await _is_rule_used(db, rule_id))
+    item = _rule_detail(rule, is_used=await _is_rule_used(db, rule_id))
+    await hydrate_creator_avatars(db, [item], [rule])
+    return item
 
 
 @router.get("/review-questions", response_model=ReviewQuestionListResponse)
@@ -573,13 +578,15 @@ async def list_review_questions(
         )
     ).all()
     blockers = await _question_delete_blockers(db, {question.id for question, _rule in rows})
-    return ReviewQuestionListResponse(items=[
+    items = [
         _question_response(question, rule).model_copy(update={
             "deletable": question.id not in blockers,
             "delete_reason": blockers[question.id][1] if question.id in blockers else "",
         })
         for question, rule in rows
-    ])
+    ]
+    await hydrate_creator_avatars(db, (item.rule for item in items), (rule for _, rule in rows))
+    return ReviewQuestionListResponse(items=items)
 
 
 @router.get("/review-questions/sub-question-options", response_model=ReviewSubQuestionOptionListResponse)
@@ -636,7 +643,9 @@ async def get_review_question(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "PERFORMANCE_REVIEW_RULE_UNAVAILABLE", "message": "评估题关联的评估规则当前不可用"},
         )
-    return _question_response(question, rule)
+    item = _question_response(question, rule)
+    await hydrate_creator_avatars(db, [item.rule], [rule])
+    return item
 
 
 def _apply_level_descriptions(rule: PerformanceReviewRule, descriptions: dict[str, str] | None) -> None:

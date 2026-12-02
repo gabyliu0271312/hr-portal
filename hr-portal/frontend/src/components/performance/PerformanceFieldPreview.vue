@@ -9,8 +9,7 @@
         </span>
       </div>
       <div class="field-preview__body">
-        <img v-if="avatarUrl" class="field-preview__avatar" :src="avatarUrl" :alt="name" />
-        <span v-else class="field-preview__avatar field-preview__avatar--fallback" aria-hidden="true">{{ initial }}</span>
+        <UiPersonAvatar class="field-preview__avatar" :avatar-url="avatarUrl" :fallback-text="fallbackText" />
         <div class="field-preview__info">
           <div class="field-preview__name">{{ name }}</div>
           <p class="field-preview__fields">
@@ -23,11 +22,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
-
-const props = defineProps<{ name: string; fields: string[]; avatarUrl?: string }>()
-
-const initial = computed(() => props.name.slice(-1))
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+defineProps<{ name: string; fields: string[]; avatarUrl?: string | null; fallbackText?: string | null }>()
 </script>
 
 <style scoped>
@@ -40,8 +36,7 @@ const initial = computed(() => props.name.slice(-1))
 .field-preview__dot--yellow { background: var(--performance-preview-dot-yellow); }
 .field-preview__dot--green { background: var(--performance-preview-dot-green); }
 .field-preview__body { display: flex; padding: var(--performance-preview-body-padding); }
-.field-preview__avatar { display: block; flex: 0 0 var(--performance-preview-avatar-size); width: var(--performance-preview-avatar-size); height: var(--performance-preview-avatar-size); object-fit: cover; }
-.field-preview__avatar--fallback { display: grid; place-items: center; background: var(--performance-preview-avatar-fallback-background); color: var(--performance-preview-avatar-fallback-color); font-size: var(--font-size-md); }
+.field-preview__avatar { flex: 0 0 var(--performance-preview-avatar-size); width: var(--performance-preview-avatar-size); height: var(--performance-preview-avatar-size); background: var(--performance-preview-avatar-fallback-background); color: var(--performance-preview-avatar-fallback-color); font-size: var(--font-size-md); }
 .field-preview__info { min-width: 0; margin-left: var(--performance-preview-avatar-gap); }
 .field-preview__name { color: var(--color-text-primary); font-size: var(--font-size-lg); font-weight: 600; line-height: var(--performance-preview-name-line-height); }
 .field-preview__fields { margin: 0; color: var(--performance-preview-fields-color); font-size: var(--font-size-md); line-height: var(--input-line-height); }

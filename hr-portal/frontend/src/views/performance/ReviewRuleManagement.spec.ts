@@ -21,6 +21,7 @@ function mountView() {
     global: {
       stubs: {
         ReviewRuleTable: {
+          name: 'ReviewRuleTable',
           props: ['rules'],
           emits: ['remove'],
           template: '<div aria-label="评估规则表格">暂无评估规则<button v-if="rules.length" data-remove @click="$emit(\'remove\', rules[0])">删除</button></div>',
@@ -64,6 +65,16 @@ describe('ReviewRuleManagement', () => {
     remove.mockResolvedValue(undefined)
     confirm.mockResolvedValue('confirm')
   })
+  it('maps the rule creator avatar fields without deriving an initial from the creator label', async () => {
+    list.mockResolvedValueOnce([{ id: 7, name: '评估规则', creator: '创建人甲', creator_avatar_url: 'https://example.test/creator.png', creator_avatar_fallback_text: '花' }])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'ReviewRuleTable' }).props('rules')).toMatchObject([
+      { creator: '创建人甲', avatar_url: 'https://example.test/creator.png', avatar_fallback_text: '花' },
+    ])
+    wrapper.unmount()
+  })
+
   it('renders the captured toolbar and table placeholder', () => {
     const wrapper = mountView()
     expect(wrapper.get('.rule-create-button').text()).toContain('新建')

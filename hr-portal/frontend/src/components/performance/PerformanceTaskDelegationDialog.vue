@@ -3,7 +3,7 @@
     <template v-if="!calibration" #description>{{ action === 'TRANSFER' ? '转交后，原评估人将失去任务权限' : '授权后，原评估人在截止时间之前仍有该任务的操作权限。' }}</template>
     <PerformancePromptNotice v-if="calibration && readOnly" type="warning" multiline class="stage-notice" role="alert">校准任务已完成。授权后，被授权人仅有查看权限，无法修改被评估人的绩效结果。</PerformancePromptNotice>
     <PerformanceFormItem v-if="!calibration && reviewees.length" label="被评估人">
-      <div class="reviewee-tags"><PerformanceMemberIdentity v-for="reviewee in reviewees" :key="`${reviewee.project_id}:${reviewee.employee_no}`" :display-name="reviewee.display_name || reviewee.employee_no || ''" size="sm" tag /></div>
+      <div class="reviewee-tags"><PerformanceMemberIdentity v-for="reviewee in reviewees" :key="`${reviewee.project_id}:${reviewee.employee_no}`" v-bind="personAvatarProps(reviewee)" :display-name="reviewee.display_name || reviewee.employee_no || ''" size="sm" tag /></div>
     </PerformanceFormItem>
     <PerformanceFormItem :label="calibration ? '授权给' : `${verb}给`" required>
       <PerformanceSearchSelect v-model="recipient" :options="options" :placeholder="calibration ? '请选择被授权人' : '搜索成员'" aria-label="选择授权接收人" :disabled="locked || (loading && !allowRecipientSearchWhileLoading)" :loading="loading" />
@@ -47,6 +47,7 @@
 </template>
 
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, ref, watch } from 'vue'
 import { projectManagementApi, type PerformanceTaskDelegationTarget } from '@/api/performance'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'

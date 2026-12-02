@@ -21,8 +21,8 @@
         <span class="user-name">{{ userStore.user?.display_name }}</span>
         <span class="user-roles">{{ userStore.roles.join(' / ') || '无角色' }}</span>
         <el-dropdown @command="handleCommand">
-          <el-button text>
-            <el-icon><Avatar /></el-icon>
+          <el-button text aria-label="账号菜单">
+            <UiPersonAvatar v-bind="personAvatarProps(userStore.user)" size="var(--spacing-6)" />
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
@@ -76,7 +76,8 @@ import { computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { Avatar } from '@element-plus/icons-vue'
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { authApi } from '@/api/auth'
 import { MENU_ROUTE_MAP } from '@/constants/menuRoutes'
 import { APP_TOP_TAB_CODES } from '@/constants/appCatalog'

@@ -128,7 +128,9 @@ async def _reference_detail(source, opening_id, context, db, tab, *, management=
             tabs = {item["key"]: item for item in detail["management_tabs"] if item["key"] != MORE_REFERENCE_TAB}
         more_title = reference.get("page_name") or "更多参考"
         return {
-            "person": {key: detail["person"][key] for key in ("display_name", "profile_fields")},
+            "person": {key: detail["person"][key] for key in (
+                "display_name", "profile_fields", "avatar_url", "avatar_fallback_text",
+            ) if key in detail["person"]},
             "cycle_name": candidate["cycle_name"],
             "tabs": [{"key": item["key"], "label": item["node_name"]} for item in tabs.values()] + [
                 {"key": MORE_REFERENCE_TAB, "label": more_title},

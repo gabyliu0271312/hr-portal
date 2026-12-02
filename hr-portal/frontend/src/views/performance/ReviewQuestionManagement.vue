@@ -74,6 +74,8 @@ async function loadQuestions() {
       name: item.name,
       type: item.type,
       creator: item.rule?.creator || '',
+      avatar_url: item.rule?.creator_avatar_url,
+      avatar_fallback_text: item.rule?.creator_avatar_fallback_text,
       createdAt: item.created_at,
       remark: item.remark,
       rule_id: item.rule_id,
@@ -101,7 +103,7 @@ async function loadCreatorOptions(query: string): Promise<PerformanceSearchSelec
     options.push({
       value: person.employee_no,
       label: name,
-      avatarFallback: name.slice(-1),
+      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
       searchText: `${name} ${person.employee_no}`,
     })
   }

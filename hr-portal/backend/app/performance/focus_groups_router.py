@@ -34,6 +34,7 @@ from app.performance.models import (
     PerformanceTemplateWorkflow,
 )
 from app.performance.project_service import PerformanceProjectService, ProjectValidationError
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows
 from app.performance.result_view_scope import normalize_focus_group_view_permission
 
 router = APIRouter(prefix="/performance/cycles", tags=["performance-focus-groups"])
@@ -226,7 +227,7 @@ class FocusGroupPersonQuery(BaseModel):
     )
 
 
-class FocusGroupPersonOption(BaseModel):
+class FocusGroupPersonOption(PersonAvatarFields):
     value: str
     label: str
     sub_label: str
@@ -518,6 +519,9 @@ async def focus_group_options(
                 PerformanceProjectNodeSnapshot.node_type == "result_communication",
             )
         ))
+    person_options = [_person_option(person) for person in sorted(people, key=lambda item: (item.display_name, item.employee_no))]
+    if FOCUS_GROUP_PERMISSION in context.permission_codes:
+        await hydrate_avatar_rows(db, person_options, id_field="value")
     return FocusGroupOptionsOut(
         fields=[
             {"key": "department", "label": "部门", "operators": ["eq", "neq"], "option_source": "organization_tree"},
@@ -532,7 +536,7 @@ async def focus_group_options(
             {"key": "dimissionStatus", "label": "离职状态", "operators": ["eq", "neq"], "option_source": "employment_statuses"},
         ],
         organization_tree=options["organization_tree"],
-        people=[_person_option(person) for person in sorted(people, key=lambda item: (item.display_name, item.employee_no))],
+        people=person_options,
         employee_types=options["employee_types"],
         employment_statuses=options["employment_statuses"],
         job_families=options["job_families"],
@@ -565,7 +569,10 @@ async def query_focus_group_people(
         if keyword and keyword not in searchable:
             continue
         result.append(_person_option(person))
-    return result[:50]
+        if len(result) == 50:
+            break
+    await hydrate_avatar_rows(db, result, id_field="value")
+    return result
 
 
 @router.get("/{cycle_id}/focus-groups/priority-check", response_model=FocusGroupPriorityCheck)

@@ -310,7 +310,7 @@ const reconsiderationSelectedPeople = ref(new Map<string, PerformanceSearchSelec
 let reconsiderationSearchVersion = 0
 const reconsiderationPeopleOptions = computed(() => {
   const selected = new Set(props.nodes.flatMap(node => draft.value.node_settings[nodeKey(node)]?.result_reconsideration?.handler_employee_nos || []))
-  const options = [...props.peopleOptions, ...reconsiderationSelectedPeople.value.values()].filter(option => selected.has(option.value))
+  const options = [...props.peopleOptions, ...reconsiderationSelectedPeople.value.values()].filter(option => selected.has(option.value)).map(option => ({ ...option, showAvatar: true }))
   return Array.from(new Map([...options, ...reconsiderationSearchResults.value].map(option => [option.value, option])).values())
 })
 
@@ -331,7 +331,7 @@ async function searchReconsiderationHandlers(keyword: string) {
     reconsiderationSearchResults.value = people.map(person => ({
       value: person.value,
       label: person.label,
-      avatarFallback: person.label.slice(-1),
+      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
       subLabel: person.sub_label ?? undefined,
     }))
   } catch {

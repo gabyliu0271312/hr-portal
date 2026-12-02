@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 
 export interface LoginResp {
   access_token: string
@@ -6,7 +7,7 @@ export interface LoginResp {
   expires_at: string
 }
 
-export interface UserInfo {
+export interface UserInfo extends PersonAvatarFields {
   id: number
   login_name: string
   display_name: string

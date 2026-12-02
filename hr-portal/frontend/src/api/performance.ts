@@ -1,6 +1,7 @@
 import { watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { api, getToken } from './client'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 
 const inFlightRequests = new Map<string, Promise<unknown>>()
 watch(employeeSwitchEpoch, () => inFlightRequests.clear(), { flush: 'sync' })
@@ -166,7 +167,7 @@ export interface PerformanceTaskRatingValue {
   foreground?: string | null
 }
 
-export interface PerformanceWorkbenchTaskPerson extends PerformanceMemberProfile {
+export interface PerformanceWorkbenchTaskPerson extends PerformanceMemberProfile, PersonAvatarFields {
   column_values?: Record<string, unknown>
   can_remind?: boolean
   rating_columns?: Array<{ key: string; label: string }>
@@ -276,7 +277,7 @@ export interface AuthorizationRecordFilters {
   status?: 'authorized' | 'transferred' | 'revoked'
 }
 
-export interface AuthorizationEmployeeOption {
+export interface AuthorizationEmployeeOption extends PersonAvatarFields {
   value: string
   label: string
   sub_label?: string | null
@@ -312,6 +313,8 @@ export interface ProjectCalibrationAuthorization {
   can_authorize: boolean
   can_revoke: boolean
   calibrator: string
+  calibrator_avatar_url?: string | null
+  calibrator_avatar_fallback_text?: string | null
   status: string
   scope: string
   authorized_count: number
@@ -322,7 +325,7 @@ export interface ProjectCalibrationAuthorization {
   authorized_at: string | null
 }
 
-export interface PerformanceReminderDisplayPerson {
+export interface PerformanceReminderDisplayPerson extends PersonAvatarFields {
   display_name: string
 }
 
@@ -359,7 +362,7 @@ export interface PerformanceReminderReceipt {
   data: { job_id: number }
 }
 
-export type PerformanceReviewMemberContext = {
+export type PerformanceReviewMemberContext = PersonAvatarFields & {
   project_id?: number
   phase_id?: string | null
   scope_key?: string
@@ -425,7 +428,7 @@ export interface PerformanceReviewOverview {
   categories: PerformanceReviewCategory[]
 }
 
-export interface PerformanceReview360InvitedReviewer {
+export interface PerformanceReview360InvitedReviewer extends PersonAvatarFields {
   identity_status?: PerformanceMemberIdentityStatus | null
   employee_no: string
   display_name: string
@@ -470,7 +473,7 @@ export interface PerformanceReview360InviteList {
   exclude_default_invite_from_limit: boolean
 }
 
-export interface PerformanceReview360InviteCandidate {
+export interface PerformanceReview360InviteCandidate extends PersonAvatarFields {
   employee_no: string
   display_name: string
   relationship?: string | null
@@ -521,7 +524,7 @@ export const performanceReview360InviteApi = {
   },
 }
 
-export interface PerformanceReview360FeedbackItem {
+export interface PerformanceReview360FeedbackItem extends PersonAvatarFields {
   identity_status?: PerformanceMemberIdentityStatus | null
   task_id: number
   employee_no: string
@@ -643,7 +646,7 @@ export const performanceReviewApi = {
   },
 }
 
-export interface PerformanceOtherPermissionPerson {
+export interface PerformanceOtherPermissionPerson extends PersonAvatarFields {
   employee_no: string
   display_name: string
   department?: string | null
@@ -1213,7 +1216,7 @@ export interface ProjectMemberTaskOption {
   can_authorize?: boolean
 }
 
-export interface PerformanceTaskDelegationTarget {
+export interface PerformanceTaskDelegationTarget extends PersonAvatarFields {
   task_id: number
   project_id: number
   employee_no?: string
@@ -1221,7 +1224,7 @@ export interface PerformanceTaskDelegationTarget {
   task_map?: ProjectMemberTaskOption[]
 }
 
-export interface PerformanceEvaluateRatioPerson {
+export interface PerformanceEvaluateRatioPerson extends PersonAvatarFields {
   name: string
   dimission: boolean
 }
@@ -1234,7 +1237,7 @@ export interface PerformanceEvaluateRatio {
   invite_stage: 'not_started' | 'in_progress' | 'ended'
 }
 
-export interface ProjectMember extends PerformanceMemberProfile {
+export interface ProjectMember extends PerformanceMemberProfile, PersonAvatarFields {
   column_values?: Record<string, unknown>
   can_remind?: boolean
   root_review_id?: number
@@ -1281,7 +1284,7 @@ export async function savePerformanceColumnPreference(query: PerformanceColumnPr
   return data
 }
 
-export interface PerformanceMemberFilterOption {
+export interface PerformanceMemberFilterOption extends PersonAvatarFields {
   value: string
   label: string
   subLabel?: string
@@ -1321,7 +1324,7 @@ export interface ProjectMemberPage extends Partial<PerformanceMemberColumnSchema
   page_size: number
 }
 
-export interface RevieweeSearchOption {
+export interface RevieweeSearchOption extends PersonAvatarFields {
   value: string
   label: string
   sub_label?: string | null
@@ -1345,7 +1348,7 @@ export interface RevieweeConflictResult {
   okr_requires_notice: boolean
 }
 
-export interface ProjectMatrixPerson {
+export interface ProjectMatrixPerson extends PersonAvatarFields {
   bu?: string | null
   identity_status?: PerformanceMemberIdentityStatus | null
   employee_no: string
@@ -1663,7 +1666,7 @@ export const projectManagementApi = {
     const { data } = await api.get(`/performance/project-management/cycles/${cycleId}/members/filter-options`, { params: { key, keyword } })
     return data
   },
-  async searchCyclePeople(cycleId: number, keyword: string): Promise<Array<{ value: string; label: string; sub_label?: string; department?: string | null; display_name?: string | null }>> {
+  async searchCyclePeople(cycleId: number, keyword: string): Promise<Array<PersonAvatarFields & { value: string; label: string; sub_label?: string; department?: string | null; display_name?: string | null }>> {
     const { data } = await api.post(`/performance/project-management/cycles/${cycleId}/members/search-people`, { keyword })
     return data
   },
@@ -1879,7 +1882,7 @@ export type PerformanceReconsiderationDetail = {
   status: 'pending' | 'submitted_editable' | 'deadline_locked'
   handlers: Array<{ task_id: number; employee_no: string; display_name: string; role_key: string; role_label: string; can_remind: boolean }>
   adjustments: PerformanceReconsiderationAdjustment[]
-  history: Array<{ submitted_at: string; display_name: string; adjustments: PerformanceReconsiderationAdjustment[] }>
+  history: Array<PersonAvatarFields & { submitted_at: string; display_name: string; adjustments: PerformanceReconsiderationAdjustment[] }>
   form_schema: PerformanceTemplateSection[]
   answers: Record<string, unknown>
   submitted_at?: string | null
@@ -1924,21 +1927,21 @@ export type PerformanceReferenceTab = {
   submitted_at?: string | null
   answer_submissions?: Array<{ display_name: string; submitted_at: string }>
   final_result_locked?: boolean
-  result_history?: Array<{ id?: number; submitted_at: string; display_name: string; node_name?: string; adjustments: PerformanceReconsiderationAdjustment[] }>
+  result_history?: Array<PersonAvatarFields & { id?: number; submitted_at: string; display_name: string; node_name?: string; adjustments: PerformanceReconsiderationAdjustment[] }>
   form_schema: PerformanceTemplateSection[]
   answers: Record<string, unknown>
   can_remind: boolean
   reconsideration?: PerformanceReconsiderationDetail | null
   visibility?: 'named' | 'anonymous' | 'hidden'
   detail_mode?: 'all' | 'voluntary_only' | 'hidden'
-  reviewers?: Array<{ task_id?: number; display_key?: string; reviewer: { employee_no?: string; display_name: string; relationship?: string; department?: string; source_label?: string }; form_schema: PerformanceTemplateSection[]; answers: Record<string, unknown> }>
+  reviewers?: Array<{ task_id?: number; display_key?: string; reviewer: PersonAvatarFields & { employee_no?: string; display_name: string; relationship?: string; department?: string; source_label?: string }; form_schema: PerformanceTemplateSection[]; answers: Record<string, unknown> }>
   expected_count?: number
   evaluate_ratio?: PerformanceEvaluateRatio | null
   /** kind='okr' 时下发的被评估人 OKR（无数据/未启用数据源为 null） */
   okr?: PerformanceOkrView | null
   okrs?: PerformanceOkrView[]
 }
-export type PerformanceResultContent = { task_id?: number; display_key?: string; form_schema: SelfSummarySection[]; answers: Record<string, unknown>; reviewer?: { employee_no?: string; display_name: string } }
+export type PerformanceResultContent = { task_id?: number; display_key?: string; form_schema: SelfSummarySection[]; answers: Record<string, unknown>; reviewer?: PersonAvatarFields & { employee_no?: string; display_name: string } }
 export type PerformanceResultRegion = {
   key: string
   kind: 'result' | 'reference'
@@ -1956,7 +1959,7 @@ export type SelfSummaryOption = PerformanceTemplateOption
 export type SelfSummaryField = PerformanceTemplateField
 export type SelfSummarySection = PerformanceTemplateSection
 export type SelfSummaryProfileField = { key: string; label: string; value: string }
-export type SelfSummaryPerson = {
+export type SelfSummaryPerson = PersonAvatarFields & {
   employee_no: string
   display_name: string
   department?: string | null
@@ -2183,6 +2186,8 @@ export interface PerformanceReviewRuleOption {
   updated_at: string
   remark: string
   creator: string
+  creator_avatar_url?: string | null
+  creator_avatar_fallback_text?: string | null
   config_summary: Record<string, unknown>
   is_used: boolean
   deletable: boolean
@@ -2616,7 +2621,7 @@ export interface PerformanceWorkflowNode {
 
 export type PerformanceExecutorRoleType = 'REAL_LINE_MANAGER' | 'HRBP' | 'DEPARTMENT_HEAD' | 'SPECIFIED_PERSON'
 export type PerformanceExecutorLevel = 'DIRECT_MANAGER' | 'LEVEL_1_MANAGER' | 'CURRENT_DEPARTMENT' | 'PARENT_DEPARTMENT' | 'LEVEL_1_DEPARTMENT'
-export interface PerformanceExecutorPerson {
+export interface PerformanceExecutorPerson extends PersonAvatarFields {
   employee_no: string
   display_name: string
   department?: string
@@ -2751,7 +2756,7 @@ export interface PerformanceCalibrationAssignment {
     rule_sources?: Array<{ rule_id: string; rule: PerformanceProjectFlowRule; assignments: PerformanceCalibrationAssignmentRow[] }> | null
   }>
 }
-export interface PerformanceCalibrationPerson {
+export interface PerformanceCalibrationPerson extends PersonAvatarFields {
   employee_no: string
   display_name: string
   hire_date: string | null
@@ -2911,7 +2916,7 @@ export interface PerformanceProjectPage {
   page_size: number
 }
 
-export interface PerformanceHrbpPersonOption {
+export interface PerformanceHrbpPersonOption extends PersonAvatarFields {
   value: string
   label: string
 }
@@ -2948,7 +2953,7 @@ export interface PerformanceHrbpPermissionPayload {
   invisible_people: string[]
 }
 
-export interface PerformanceCyclePerson {
+export interface PerformanceCyclePerson extends PersonAvatarFields {
   employee_no: string
   display_name: string
   company_org: string | null
@@ -2990,7 +2995,7 @@ export interface PerformancePersonChangeItem {
   after: string | null
 }
 
-export interface PerformancePersonChangeRecord {
+export interface PerformancePersonChangeRecord extends PersonAvatarFields {
   event_id: number
   event_at: string
   event_type: string
@@ -3062,8 +3067,8 @@ export interface PerformanceComparisonMatch {
   second_value: string
   first_rating?: { label: string; code?: string; color?: string; foreground?: string } | null
   second_rating?: { label: string; code?: string; color?: string; foreground?: string } | null
-  first_reviewer?: { display_name: string; avatar_url?: string } | null
-  second_reviewer?: { display_name: string; avatar_url?: string } | null
+  first_reviewer?: (PersonAvatarFields & { display_name: string }) | null
+  second_reviewer?: (PersonAvatarFields & { display_name: string }) | null
   reference_node_name?: string
   first_node_name?: string
   second_node_name?: string
@@ -3232,7 +3237,7 @@ export const performanceCycleApi = {
 
 export interface PerformanceEvaluatorOptions {
   organization_tree: PerformanceHrbpOrganizationNode[]
-  people: Array<{ value: string; label: string }>
+  people: Array<PersonAvatarFields & { value: string; label: string }>
   employee_types: Array<{ value: string; label: string }>
   hire_date_range?: { min: string | null; max: string | null }
   employment_statuses?: Array<{ value: string; label: string }>
@@ -3259,7 +3264,7 @@ export interface PerformanceEvaluatorPreviewSummary {
   report_only_count: number
   group_counts: number[]
 }
-export interface PerformanceEvaluatorPreviewPerson {
+export interface PerformanceEvaluatorPreviewPerson extends PersonAvatarFields {
   employee_no: string
   display_name: string
   direct_supervisor: string | null
@@ -3333,7 +3338,7 @@ export const performanceProjectApi = {
     const { data } = await api.get<PerformanceEvaluatorOptions>(`/performance/cycles/${cycleId}/evaluator-options`)
     return data
   },
-  async searchEvaluatorPeople(cycleId: number, keyword: string): Promise<Array<{ value: string; label: string; sub_label: string | null }>> {
+  async searchEvaluatorPeople(cycleId: number, keyword: string): Promise<Array<PersonAvatarFields & { value: string; label: string; sub_label: string | null }>> {
     const { data } = await api.get(`/performance/cycles/${cycleId}/evaluator-options`, { params: { keyword } })
     return data.people
   },
@@ -3432,7 +3437,7 @@ export interface PerformanceFocusGroupPayload {
 
 export interface PerformanceFocusGroupOptions extends PerformanceEvaluatorOptions {
   fields: Array<{ key: string; label: string; operators: string[]; option_source: string }>
-  people: Array<{ value: string; label: string; sub_label?: string; department?: string | null; email?: string | null }>
+  people: Array<PersonAvatarFields & { value: string; label: string; sub_label?: string; department?: string | null; email?: string | null }>
   /** 序列树（职位族 → 职位类；value 口径：`族` / `族/类`） */
   job_sequence_tree?: PerformanceHrbpOrganizationNode[]
   api_document_url: string | null
@@ -3503,7 +3508,7 @@ export function hasCompleteScopeRule(groups: PerformanceAudienceGroup[]) {
   return groups.some(group => group.conditions.some(condition => condition.field && condition.values.length > 0))
 }
 
-export interface PerformanceFocusGroupMember {
+export interface PerformanceFocusGroupMember extends PersonAvatarFields {
   value: string
   label: string
   sub_label?: string
@@ -3549,10 +3554,12 @@ export interface PerformanceFocusGroupChangeLogPage {
   items: PerformanceFocusGroupChangeLogItem[]
 }
 
-export interface PerformanceFocusGroupChangePerson {
+export interface PerformanceFocusGroupChangePerson extends PersonAvatarFields {
   employee_no: string
   display_name: string
   direct_supervisor_name?: string | null
+  direct_supervisor_avatar_url?: string | null
+  direct_supervisor_avatar_fallback_text?: string | null
   dotted_supervisor_name?: string | null
   leaf_department?: string | null
   job_sub_sequence?: string | null

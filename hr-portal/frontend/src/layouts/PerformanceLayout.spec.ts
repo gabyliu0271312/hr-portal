@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
+import { useUserStore } from '@/stores/user'
 import PerformanceLayout from './PerformanceLayout.vue'
 import { api } from '@/api/client'
 import { identitySwitchApi } from '@/api/identitySwitch'
@@ -117,6 +118,24 @@ describe('PerformanceLayout identity recovery', () => {
     clearEmployeeSwitch()
     vi.mocked(identitySwitchApi.capability).mockReset().mockResolvedValue({ can_switch: true, can_manage_control: false, others_enabled: true, generation: 7, test_delivery_enabled: false })
     vi.mocked(api.get).mockReset().mockResolvedValue({ data: { expires_at: '2099-02-01' } })
+  })
+
+  it('uses the shared avatar and never shows the operator photo for an effective identity', async () => {
+    useUserStore().user = { id: 1, login_name: 'operator', display_name: 'Operator', email: null, is_active: true, avatar_url: 'https://example.com/operator.png', avatar_fallback_text: '员' }
+    const wrapper = mountLayout()
+    expect(wrapper.get('.ui-person-avatar img').attributes('src')).toBe('https://example.com/operator.png')
+    await wrapper.get('.ui-person-avatar img').trigger('error')
+    expect(wrapper.get('.ui-person-avatar').text()).toBe('员')
+    setEmployeeSwitch({ ...switchedSession(), effective_identity: { employee_no: 'target', display_name: 'Target', avatar_url: 'https://example.com/target.png', avatar_fallback_text: '张' } })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.ui-person-avatar img').attributes('src')).toBe('https://example.com/target.png')
+    await wrapper.get('.ui-person-avatar img').trigger('error')
+    expect(wrapper.get('.ui-person-avatar').text()).toBe('张')
+    setEmployeeSwitch(switchedSession('unmapped'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.ui-person-avatar img').exists()).toBe(false)
+    expect(wrapper.find('.ui-person-avatar svg').exists()).toBe(true)
+    clearEmployeeSwitch()
   })
 
   it('unmounts business pages throughout the session transition and restores them afterward', async () => {

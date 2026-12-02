@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.db import get_session
 from app.performance.auth_context import PerformanceAccessContext, require_performance_permission
+from app.performance.member_identity_service import hydrate_avatar_rows
 from app.performance.models import PerformanceAuditEvent, PerformanceCycle, PerformanceIdentityLink, PerformanceMetricType, PerformanceProject, PerformanceReviewRule, PerformanceTemplate, PerformanceTemplateWorkflow
 from app.performance.template_workflow_service import (
     PerformanceTemplateWorkflowService,
@@ -236,7 +237,7 @@ async def template_people_options(
             )
         )).all()
         portal_user_by_employee_no = {employee_no: portal_user_id for portal_user_id, employee_no in links}
-    return [
+    items = [
         {
             "employee_no": person.value,
             "display_name": person.label,
@@ -245,6 +246,8 @@ async def template_people_options(
         }
         for person in people
     ]
+    await hydrate_avatar_rows(db, items)
+    return items
 
 
 @router.get("", response_model=list[TemplateListItem])

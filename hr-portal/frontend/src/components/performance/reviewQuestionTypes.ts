@@ -1,3 +1,5 @@
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
+
 export type QuestionType = 'regular' | 'okr' | 'bonus' | 'deduction'
 
 export const QUESTION_TYPE_OPTIONS: { key: QuestionType; label: string }[] = [
@@ -11,12 +13,11 @@ export function questionTypeLabel(type: string): string {
   return QUESTION_TYPE_OPTIONS.find((item) => item.key === type)?.label ?? type
 }
 
-export interface ReviewQuestion {
+export interface ReviewQuestion extends PersonAvatarFields {
   id: string
   name: string
   type: string
   creator?: string
-  creatorAvatar?: string
   createdAt: string
   remark: string
   rule_id?: number

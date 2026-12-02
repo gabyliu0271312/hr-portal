@@ -1,6 +1,8 @@
 """Batch identity metadata for people already admitted by a list's access policy."""
 from datetime import UTC, datetime
+from typing import ClassVar
 
+from pydantic import BaseModel, model_serializer
 from sqlalchemy import and_, or_, select, tuple_
 
 from app.performance.assessment_roles import ROLE_REVIEWER_360, node_role_code
@@ -17,8 +19,65 @@ from app.performance.models import (
 )
 
 
+class PersonAvatarFields(BaseModel):
+    retain_null_avatar_url: ClassVar[bool] = False
+    avatar_url: str | None = None
+    avatar_fallback_text: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_avatar_fields(self, serialize):
+        data = serialize(self)
+        if not self.retain_null_avatar_url and data.get("avatar_url") is None:
+            data.pop("avatar_url", None)
+        if data.get("avatar_fallback_text") is None:
+            data.pop("avatar_fallback_text", None)
+        return data
+
+
+def creator_avatar_key(actor_type, actor_ref):
+    if actor_type == "EMPLOYEE":
+        return actor_ref
+    if actor_type == "PORTAL_USER" and isinstance(actor_ref, str) and actor_ref.isascii() and actor_ref.isdecimal():
+        return int(actor_ref)
+    return None
+
+
 def _value(row, field, default=None):
     return row.get(field, default) if isinstance(row, dict) else getattr(row, field, default)
+
+
+async def hydrate_avatar_bindings(db, bindings):
+    from app.people_avatar import load_avatar_fields
+
+    eligible = [(row, key, prefix) for row, key, prefix in bindings
+                if (isinstance(key, str) and key.strip()) or (type(key) is int and key > 0)]
+    if not eligible:
+        return
+    avatars = await load_avatar_fields(
+        db,
+        employee_nos={key for _, key, _ in eligible if isinstance(key, str)},
+        portal_user_ids={key for _, key, _ in eligible if type(key) is int},
+    )
+    for row, key, prefix in eligible:
+        for field in ("avatar_url", "avatar_fallback_text"):
+            value = avatars.get(key, {}).get(field)
+            if not value:
+                continue
+            if isinstance(row, dict):
+                row[f"{prefix}{field}"] = value
+            else:
+                setattr(row, f"{prefix}{field}", value)
+
+
+async def hydrate_avatar_rows(db, rows, *, id_field="employee_no", prefix=""):
+    await hydrate_avatar_bindings(db, ((row, _value(row, id_field), prefix) for row in rows))
+
+
+async def hydrate_creator_avatars(db, rows, source_rows, *, prefix="creator_"):
+    await hydrate_avatar_bindings(db, (
+        (row, creator_avatar_key(getattr(source, "created_by_type", None), getattr(source, "created_by_ref", None)), prefix)
+        for row, source in zip(rows, source_rows)
+    ))
 
 
 def _set_identity(row, identity):
@@ -52,6 +111,15 @@ async def hydrate_project_member_rows(db, items, *, context=None, verified_view=
     ]
     verified = {(project_id, snapshot_id, str(_value(item, "employee_no"))) for item, project_id, snapshot_id in bindings} if verified_view else None
     await hydrate_member_identities(db, bindings, context=context, verified_view_keys=verified)
+    await hydrate_project_member_avatars(db, items)
+
+
+async def hydrate_project_member_avatars(db, items):
+    bindings = [(item, _value(item, "employee_no"), "") for item in items]
+    bindings.extend((task, _value(task, "handler_ref"), "") for item in items
+                    for task in (_value(item, "task_map", []) or []) if _value(task, "handler_name"))
+    bindings.extend(binding for item in items for binding in getattr(item, "_reviewer_avatar_bindings", ()))
+    await hydrate_avatar_bindings(db, bindings)
 
 
 async def inject_current_employment_filter_values(db, items):

@@ -4,7 +4,7 @@
       <PerformanceBrand label="创梦绩效设置" theme="dark" class="brand" />
       <el-dropdown trigger="click" @command="handleUserCommand">
         <button class="user-trigger" type="button" aria-label="用户菜单">
-          <el-avatar :size="28">{{ userInitial }}</el-avatar>
+          <UiPersonAvatar v-bind="personAvatarProps(userStore.user)" size="var(--ui-person-avatar-admin-size)" />
         </button>
         <template #dropdown>
           <el-dropdown-menu>
@@ -90,6 +90,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { performanceAssessmentMethodSettingsApi } from '@/api/performance'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import PerformanceAdminExpandableMenu from '@/components/performance/PerformanceAdminExpandableMenu.vue'
 import PerformanceBrand from '@/components/performance/PerformanceBrand.vue'
 import {
@@ -109,7 +111,6 @@ const evaluationExpanded = ref(false)
 const permissionsExpanded = ref(false)
 const metricManagementExpanded = ref(false)
 const systemExpanded = ref(false)
-const userInitial = computed(() => userStore.user?.display_name?.trim().slice(0, 1) || '我')
 
 onMounted(async () => {
   try {

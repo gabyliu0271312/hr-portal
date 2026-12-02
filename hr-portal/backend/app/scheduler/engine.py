@@ -69,8 +69,10 @@ class SchedulerEngine:
                 ("performance_cycle_lifecycle", {}),
                 ("performance_start_recovery", {}),
                 ("performance_employment_sync", {}),
+                ("people_avatar_refresh", {}),
             ):
                 cron = {
+                    "people_avatar_refresh": "*/2 * * * *",
                     "performance_cycle_lifecycle": "*/5 * * * *",
                     "performance_employment_sync": "0 9 * * *",
                 }.get(kind, "* * * * *")
@@ -377,6 +379,8 @@ class SchedulerEngine:
 
         Scheduler 自身不直接发飞书消息；通过事件让自动化引擎决定动作。
         """
+        if kind == "people_avatar_refresh":
+            return
         try:
             from app.automation.events import AutomationEvent, publish_event
 

@@ -2428,9 +2428,10 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
-  it.each(['成员甲', 'gaby.liu刘琦', '很长的姓名'.repeat(12)])('uses the member list avatar rule without duplicating the accessible name for %s', name => {
+  it.each(['成员甲', 'gaby.liu刘琦', '很长的姓名'.repeat(12)])('uses a generic avatar without guessing from %s', name => {
     const wrapper = mount(PerformanceMemberIdentity, { props: { displayName: name } })
-    expect(wrapper.get('.member-avatar').text()).toBe(name.slice(-1))
+    expect(wrapper.get('.member-avatar').text()).toBe('')
+    expect(wrapper.find('.member-avatar svg').exists()).toBe(true)
     expect(wrapper.get('.member-avatar').attributes('aria-hidden')).toBe('true')
     expect(wrapper.get('.member-name').text()).toBe(name)
     expect(wrapper.find('img').exists()).toBe(false)
@@ -2438,7 +2439,7 @@ describe('PerformanceReview', () => {
   })
 
   it.each(['review', 'feedback', 'communication', 'invite'])('reuses member identity in the %s table and preserves row actions', async entry => {
-    const person = { task_id: 41, employee_no: 'E41', display_name: '测试员工甲', status: 'pending' as const, due_at: '2099-01-01T00:00:00Z', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }
+    const person = { task_id: 41, employee_no: 'E41', display_name: '测试员工甲', avatar_fallback_text: '花', status: 'pending' as const, due_at: '2099-01-01T00:00:00Z', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([person])
     vi.spyOn(performanceReview360FeedbackApi, 'list').mockResolvedValue({ items: [{ ...person, source_label: '邀请评估', relationship: '同事' }], total: 1, node_id: 'feedback', allow_voluntary_evaluation: false })
     vi.spyOn(performanceReview360InviteApi, 'list').mockResolvedValue({ items: [{ ...person, source_label: '自己邀请', invited_at: null }], total: 1, minimum_invited_count: 0, maximum_invited_count: null, maximum_invite_mode: 'SUGGESTED', second_prompt_enabled: false, second_prompt_count: null, second_prompt_mode: 'SUGGESTED', exclude_default_invite_from_limit: false })
@@ -2449,7 +2450,7 @@ describe('PerformanceReview', () => {
         : mount(PerformanceReview360FeedbackPanel, { props: { projectId: 1, nodeId: entry, mode: entry === 'communication' ? 'communication' : 'feedback' } })
     await flushPromises()
     expect(wrapper.findAllComponents(PerformanceMemberIdentity)).toHaveLength(1)
-    expect(wrapper.get('.member-avatar').text()).toBe('甲')
+    expect(wrapper.get('.member-avatar').text()).toBe('花')
     expect(wrapper.get('.member-name').text()).toBe('测试员工甲')
     if (entry === 'invite') {
       expect(wrapper.find('button[aria-label="撤销邀请"]').exists()).toBe(false)

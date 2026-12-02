@@ -1,5 +1,6 @@
 import { api } from './client'
 import type { EmployeeSwitchSession } from '@/stores/identitySwitch'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 
 export interface SwitchCapability {
   can_switch: boolean
@@ -20,7 +21,7 @@ export interface SwitchControl {
   delivery_mode: DeliveryMode
   test_receiver_user_id: number | null
 }
-export interface SwitchPerson { employee_no: string; display_name: string; organization_label?: string }
+export interface SwitchPerson extends PersonAvatarFields { employee_no: string; display_name: string; organization_label?: string }
 export interface NotificationTestRun {
   id: string
   source: string

@@ -27,7 +27,7 @@ from app.performance.auth_context import (
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.reviewer_360_policy_service import reviewer_360_invitation_tip
-from app.performance.member_identity_service import hydrate_member_identities
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows, hydrate_member_identities
 from app.performance.models import (
     DYNAMIC_ASSIGNMENT_ACTOR_TYPE_EMPLOYEE,
     DYNAMIC_IDENTITY_TYPE_REVIEWER_360,
@@ -56,7 +56,7 @@ VOLUNTARY_AUDIT_EVENT = "REVIEWER_360_VOLUNTEERED"
 GIVEUP_AUDIT_EVENT = "REVIEWER_360_VOLUNTARY_GIVEUP"
 
 
-class FeedbackItemOut(BaseModel):
+class FeedbackItemOut(PersonAvatarFields):
     task_id: int
     employee_no: str
     display_name: str
@@ -87,7 +87,7 @@ class FeedbackListOut(BaseModel):
     voluntary_evaluation_disabled_reason: str | None = None
 
 
-class FeedbackCandidateOut(BaseModel):
+class FeedbackCandidateOut(PersonAvatarFields):
     employee_no: str
     display_name: str
     department: str | None = None
@@ -308,6 +308,7 @@ async def list_feedback(
         ]
     await hydrate_member_identities(db, [(item, project.id, member_snapshot_id) for item in items], context=context,
                                     verified_view_keys={(project.id, member_snapshot_id, item.employee_no) for item in items})
+    await hydrate_avatar_rows(db, (item for item in items if item.employee_no in people_by_no))
     return FeedbackListOut(
         invitation_tip=await reviewer_360_invitation_tip(db, project, actor_ref),
         items=items,
@@ -346,18 +347,17 @@ async def list_voluntary_candidates(
             person for person in people
             if lowered in person.display_name.lower() or lowered in person.employee_no.lower()
         ]
-    return FeedbackCandidatesOut(
-        items=[
-            FeedbackCandidateOut(
-                employee_no=person.employee_no,
-                display_name=person.display_name,
-                department=organization_leaf(person),
-                job_sequence=format_job_sequence(person.job_family, person.job_category),
-            )
-            for person in people
-        ],
-        total=len(people),
-    )
+    items = [
+        FeedbackCandidateOut(
+            employee_no=person.employee_no,
+            display_name=person.display_name,
+            department=organization_leaf(person),
+            job_sequence=format_job_sequence(person.job_family, person.job_category),
+        )
+        for person in people
+    ]
+    await hydrate_avatar_rows(db, items)
+    return FeedbackCandidatesOut(items=items, total=len(people))
 
 
 @router.post("/projects/{project_id}/voluntary", response_model=VoluntaryResultOut)

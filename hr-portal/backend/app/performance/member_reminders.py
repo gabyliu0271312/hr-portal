@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_session
 from app.integrations.feishu.models import FeishuNotificationLog
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
+from app.performance.member_identity_service import hydrate_avatar_bindings
 from app.performance.models import (
     PROJECT_STATUS_STARTED,
     PerformanceAuthorizationSnapshot,
@@ -511,6 +512,20 @@ async def project_member_reminder_tasks(
         "visible_profile_fields": visible_fields,
         "unavailable_reason": None if receivers else "TASK_HANDLER_UNAVAILABLE",
     } for task, node, receivers, handlers in candidates]
+    avatar_bindings = [(item, member.employee_no, "") for item in items]
+    for item, (_, node, _, handlers) in zip(items, candidates):
+        template = (node.config or {}).get("template") or {}
+        if shared.node_role_code({"node_type": node.node_type, **template}) == shared.ROLE_REVIEWER_360 or template.get("executor_label") == "360°评估人":
+            continue
+        targets = []
+        for handler in sorted(handlers):
+            if names.get(handler):
+                target = {"display_name": names[handler]}
+                targets.append(target)
+                avatar_bindings.append((target, handler, ""))
+        if targets:
+            item["reminder_targets"] = targets
+    await hydrate_avatar_bindings(db, avatar_bindings)
     return {"items": items, "total": len(items), "can_remind": any(item["selectable"] for item in items)}
 
 

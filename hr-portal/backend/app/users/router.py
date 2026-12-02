@@ -10,6 +10,7 @@ from app.auth.password import hash_password, is_strong_enough
 from app.ai.capabilities import registered_capability_ids
 from app.core.db import get_session
 from app.core.deps import require_op
+from app.people_avatar import load_avatar_fields
 from app.scopes.models import ScopeTag, UserScopeTag
 from app.users.models import Role, User, UserAiCapabilityGrant, UserRole
 from app.users.schemas import (
@@ -141,7 +142,8 @@ async def list_users(
     users = (await db.execute(stmt)).scalars().unique().all()
 
     scope_names = await _scope_names_by_user(db, [u.id for u in users])
-    items = [await _user_to_list_item(u, scope_names) for u in users]
+    avatars = await load_avatar_fields(db, portal_user_ids=[u.id for u in users])
+    items = [(await _user_to_list_item(u, scope_names)).model_copy(update=avatars.get(u.id, {})) for u in users]
     return UserListResp(items=items, total=total, page=page, page_size=page_size)
 
 

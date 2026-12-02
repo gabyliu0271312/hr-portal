@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, ref, watch } from 'vue'
 import type { PerformanceFocusGroupChangePerson, PerformancePeopleGroup } from '@/api/performance'
 import PerformancePeopleGrouping from '../PerformancePeopleGrouping.vue'
@@ -202,7 +203,7 @@ function close() {
           <span class="focus-group-people-total">共 {{ resultCount }} 条</span>
         </template>
         <template #cell="{ row, column }">
-          <PerformanceMemberIdentity v-if="props.groups && (column.key === 'display_name' || column.key === 'direct_supervisor_name') && row[column.key]" :display-name="row[column.key]" size="sm" :style="column.key === 'display_name' && grouped ? { paddingLeft: `calc(${row.__depth} * var(--performance-people-group-indent))` } : undefined" />
+          <PerformanceMemberIdentity v-if="props.groups && (column.key === 'display_name' || column.key === 'direct_supervisor_name') && row[column.key]" v-bind="personAvatarProps(column.key === 'display_name' ? row : { avatar_url: row.direct_supervisor_avatar_url, avatar_fallback_text: row.direct_supervisor_avatar_fallback_text })" :display-name="row[column.key]" size="sm" :style="column.key === 'display_name' && grouped ? { paddingLeft: `calc(${row.__depth} * var(--performance-people-group-indent))` } : undefined" />
           <span v-else-if="column.key === 'leaf_department'">{{ leafDepartment(row as PerformanceFocusGroupChangePerson) || '--' }}</span>
           <span v-else>{{ (row as PerformanceFocusGroupChangePerson)[column.key as keyof PerformanceFocusGroupChangePerson] || '--' }}</span>
         </template>

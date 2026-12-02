@@ -60,10 +60,10 @@
         @sort-change="changeSort"
       >
         <template #cell="{ row, column }">
-          <PerformanceMemberIdentity v-if="column.key === 'display_name'" :display-name="row.display_name" size="sm" :identity-status="row.identity_status" />
+          <PerformanceMemberIdentity v-if="column.key === 'display_name'" v-bind="personAvatarProps(row)" :display-name="row.display_name" size="sm" :identity-status="row.identity_status" />
           <PerformanceCompactPeople v-else-if="rangeMode && reminderPeople(row, column.key)" :people="reminderPeople(row, column.key) || []" variant="tags" />
-          <span v-else-if="column.key === 'reminder_target'" class="reminder-target"><PerformanceMemberIdentity :display-name="String(reminderCellValue(row, column.key))" size="sm" /></span>
-          <PerformanceMemberIdentity v-else-if="(column.key === 'direct_supervisor' || column.key === 'hrbp') && row[column.key]" :display-name="row[column.key]" size="sm" />
+          <span v-else-if="column.key === 'reminder_target'" class="reminder-target"><PerformanceMemberIdentity v-bind="personAvatarProps(row.reminder_targets?.length === 1 ? row.reminder_targets[0] : undefined)" :display-name="String(reminderCellValue(row, column.key))" size="sm" /></span>
+          <PerformanceMemberIdentity v-else-if="(column.key === 'direct_supervisor' || column.key === 'hrbp') && row[column.key]" v-bind="personAvatarProps(column.key === 'hrbp' && row.hrbp_people?.length === 1 ? row.hrbp_people[0] : undefined)" :display-name="row[column.key]" size="sm" />
           <PerformanceRatingTag v-else-if="mode === 'open-result' && column.key.startsWith('rating:') && row.ratings?.[column.key]?.label" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
           <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" />
           <span v-else-if="column.key === 'completion'" class="cell-text completion-text">{{ reminderCellValue(row, column.key) }}</span>
@@ -120,6 +120,7 @@
 </template>
 
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { performanceWorkbenchApi, projectManagementApi, type PerformanceMemberFilters, type PerformanceTaskDelegationTarget } from '@/api/performance'
@@ -322,7 +323,7 @@ async function load() {
     if (sequence !== requestSequence) return
     loadedKeyword.value = requestedKeyword
     rows.value = cacheOpeningPeople(result.items)
-    for (const row of result.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, task_map: row.task_map || [], can_authorize: row.can_authorize })
+    for (const row of result.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, avatar_url: row.avatar_url, avatar_fallback_text: row.avatar_fallback_text, task_map: row.task_map || [], can_authorize: row.can_authorize })
     total.value = result.total
     selectableCount.value = result.selectableCount ?? result.total
     emit('loaded', result.total)
@@ -360,7 +361,7 @@ async function initialize() {
     const result = await provider(query)
     if (sequence !== requestSequence) return
     rows.value = cacheOpeningPeople(result.items)
-    for (const row of result.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, task_map: row.task_map || [], can_authorize: row.can_authorize })
+    for (const row of result.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, avatar_url: row.avatar_url, avatar_fallback_text: row.avatar_fallback_text, task_map: row.task_map || [], can_authorize: row.can_authorize })
     total.value = result.total
     selectableCount.value = result.selectableCount ?? result.total
     columns.value = result.columns
@@ -391,7 +392,7 @@ async function initialize() {
         const next = await provider({ ...query, page: nextPage, pageSize: 100 })
         if (sequence !== requestSequence) return
         if (next.total !== result.total || !next.items.length) throw new Error('人员名单已变化，请刷新后重试')
-        for (const row of next.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, task_map: row.task_map || [], can_authorize: row.can_authorize })
+        for (const row of next.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, avatar_url: row.avatar_url, avatar_fallback_text: row.avatar_fallback_text, task_map: row.task_map || [], can_authorize: row.can_authorize })
         selection.push(...next.items.filter(row => row.selectable !== false).map(row => String(row.task_id)))
       }
       selectedKeys.value = [...new Set(selection)]
@@ -479,7 +480,7 @@ async function handleAction(action: 'remind' | 'authorize' | 'transfer' | 'open-
           if (!result.items.length) throw new Error('名单已变化')
           for (const row of result.items) {
             const key = String(row.task_id)
-            taskMap.value.set(key, { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, task_map: row.task_map || [], can_authorize: row.can_authorize })
+            taskMap.value.set(key, { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, avatar_url: row.avatar_url, avatar_fallback_text: row.avatar_fallback_text, task_map: row.task_map || [], can_authorize: row.can_authorize })
             if (row.selectable !== false && !excludedKeys.value.includes(key)) keys.push(key)
           }
         }

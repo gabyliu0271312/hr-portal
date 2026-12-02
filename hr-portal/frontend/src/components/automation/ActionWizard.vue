@@ -9,6 +9,8 @@ import {
 import type { ReceiverRule, MessageConfig, FeishuChatTarget } from '@/api/feishu'
 import { feishuApi } from '@/api/feishu'
 import { usersApi, type UserListItem } from '@/api/users'
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps, type PersonAvatarFields } from '@/components/ui/personAvatar'
 
 // ── 动作类型定义 ────────────────────────────────────
 interface ActionTypeDef {
@@ -111,11 +113,11 @@ const chatOptions = ref<SelectOption[]>([])
 const dataLoading = ref(false)
 
 // ── @ 提及功能 ─────────────────────────────────────
-interface MentionUserOption { label: string; value: string; feishu_user_id: string | null }
+interface MentionUserOption extends PersonAvatarFields { label: string; value: string; feishu_user_id: string | null }
 const mentionUserOptions = ref<MentionUserOption[]>([])
 const showMentionDropdown = ref(false)
 const mentionSearch = ref('')
-const mentionFilterOptions = ref<{ label: string; value: string }[]>([])
+const mentionFilterOptions = ref<Array<SelectOption & PersonAvatarFields & { value: string }>>([])
 const mentionDropdownStyle = ref<Record<string, string>>({})
 const mentionSearchInputRef = ref<HTMLInputElement | null>(null)
 
@@ -131,7 +133,7 @@ function handleContentInput(e: Event) {
     mentionSearch.value = ''
     mentionFilterOptions.value = mentionUserOptions.value
       .filter(u => u.feishu_user_id)
-      .map(u => ({ label: u.label, value: u.feishu_user_id! }))
+            .map(u => ({ label: u.label, value: u.feishu_user_id!, avatar_url: u.avatar_url, avatar_fallback_text: u.avatar_fallback_text }))
     nextTick(() => { mentionSearchInputRef.value?.focus() })
   }
 }
@@ -141,7 +143,7 @@ function openMentionDropdown() {
   mentionSearch.value = ''
   mentionFilterOptions.value = mentionUserOptions.value
     .filter(u => u.feishu_user_id)
-    .map(u => ({ label: u.label, value: u.feishu_user_id! }))
+          .map(u => ({ label: u.label, value: u.feishu_user_id!, avatar_url: u.avatar_url, avatar_fallback_text: u.avatar_fallback_text }))
   nextTick(() => { mentionSearchInputRef.value?.focus() })
 }
 
@@ -149,7 +151,7 @@ function filterMentionOptions() {
   const q = mentionSearch.value.toLowerCase()
   mentionFilterOptions.value = mentionUserOptions.value
     .filter(u => u.feishu_user_id && u.label.toLowerCase().includes(q))
-    .map(u => ({ label: u.label, value: u.feishu_user_id! }))
+          .map(u => ({ label: u.label, value: u.feishu_user_id!, avatar_url: u.avatar_url, avatar_fallback_text: u.avatar_fallback_text }))
 }
 
 function selectMention(feishuUserId: string, label: string) {
@@ -192,6 +194,8 @@ async function fetchOptions() {
       label: `${u.display_name || u.login_name}`,
       value: String(u.id),
       feishu_user_id: u.feishu_user_id || null,
+      avatar_url: u.avatar_url,
+      avatar_fallback_text: u.avatar_fallback_text,
     }))
     chatOptions.value = (targets as FeishuChatTarget[]).map((t) => ({
       label: `${t.name} (${t.chat_id})`,
@@ -694,7 +698,7 @@ const currentStepIndex = computed(() => steps.findIndex(s => s.key === currentSt
                           class="mention-option"
                           @click="selectMention(opt.value, opt.label)"
                         >
-                          <div class="mention-avatar">{{ opt.label.charAt(0) }}</div>
+                          <UiPersonAvatar class="mention-avatar" v-bind="personAvatarProps(opt)" size="var(--spacing-6)" />
                           <span class="mention-name">{{ opt.label }}</span>
                         </div>
                         <div v-if="mentionFilterOptions.length === 0" class="mention-empty">
@@ -1107,12 +1111,7 @@ const currentStepIndex = computed(() => steps.findIndex(s => s.key === currentSt
   padding: 6px 12px; cursor: pointer; transition: background 0.1s ease;
 }
 .mention-option:hover { background: var(--color-bg-subtle, #f0f2f5); }
-.mention-avatar {
-  width: 24px; height: 24px; border-radius: 50%;
-  background: var(--color-primary-subtle, #ecf5ff); color: var(--color-primary, #409eff);
-  display: flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 600; flex-shrink: 0;
-}
+.mention-avatar { font-weight: 600; }
 .mention-name { font-size: 12px; color: var(--color-text-primary, #303133); }
 .mention-empty { padding: 12px; text-align: center; font-size: 12px; color: var(--color-text-placeholder, #c0c4cc); }
 

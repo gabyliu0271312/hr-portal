@@ -13,10 +13,10 @@
       </div>
       <PerformancePopover :visible="evaluatedTooltipOpen" :anchor="evaluatedAnchor" width="auto" :gap="8" name="r360-evaluated-tooltip" class="is-dark" @close="evaluatedTooltipOpen = false">
         <div class="r360-tooltip__stat">已评估: {{ effectiveEvaluatedCount }}</div>
-        <div class="r360-tooltip__people"><span v-for="(row, index) in visibleEvaluatedReviewers" :key="`evaluated-${index}`" class="r360-tooltip__person"><ReviewerAvatar :row="row" /><span>{{ row.name }}</span></span></div>
+        <div class="r360-tooltip__people"><span v-for="(row, index) in visibleEvaluatedReviewers" :key="`evaluated-${index}`" class="r360-tooltip__person"><UiPersonAvatar class="r360-avatar" :avatar-url="row?.avatarUrl" :fallback-text="row?.fallbackText" /><span>{{ row.name }}</span></span></div>
       </PerformancePopover>
       <PerformancePopover :visible="relationTooltipOpen" :anchor="relationAnchor" width="auto" :gap="8" name="r360-relation-tooltip" class="is-dark" @close="relationTooltipOpen = false">
-        <div class="r360-tooltip__people" aria-label="关系人员"><span v-for="(row, index) in visibleReviewers" :key="`relation-${index}`" class="r360-tooltip__person"><ReviewerAvatar :row="row" /><span>{{ row.name }}</span></span></div>
+        <div class="r360-tooltip__people" aria-label="关系人员"><span v-for="(row, index) in visibleReviewers" :key="`relation-${index}`" class="r360-tooltip__person"><UiPersonAvatar class="r360-avatar" :avatar-url="row?.avatarUrl" :fallback-text="row?.fallbackText" /><span>{{ row.name }}</span></span></div>
       </PerformancePopover>
 
       <PerformancePromptNotice v-if="visibility === 'hidden' || detailMode === 'voluntary_only'" type="warning" multiline>{{ visibility === 'hidden' ? '已提交评价人数未达到匿名下限，暂不可查看评价详情。' : '已提交评价人数未达到匿名下限，当前仅展示自愿评价内容。' }}</PerformancePromptNotice>
@@ -79,7 +79,7 @@
             <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.627 11.22a1 1 0 0 1 0 1.56L8.291 21.084a1 1 0 0 1-1.626-.78V3.696a1 1 0 0 1 1.626-.78l10.335 8.305Z" fill="currentColor"/></svg>
           </button>
           <div class="r360-runtime-card__main">
-            <div class="r360-card__first"><ReviewerAvatar :row="runtimeRow(reviewer)" /><span class="r360-runtime-card__name">{{ reviewer.reviewer.display_name }}</span></div>
+            <div class="r360-card__first"><UiPersonAvatar class="r360-avatar" :avatar-url="runtimeRow(reviewer)?.avatarUrl" :fallback-text="runtimeRow(reviewer)?.fallbackText" /><span class="r360-runtime-card__name">{{ reviewer.reviewer.display_name }}</span></div>
             <div v-if="runtimeRow(reviewer).sub" class="r360-card__desc">{{ runtimeRow(reviewer).sub }}</div>
             <div v-show="isReviewerExpanded(reviewerKey(reviewer))" class="r360-runtime-card__details">
               <PerformanceTemplateRenderer v-if="isReviewerExpanded(reviewerKey(reviewer))" mode="readonly" :sections="reviewer.form_schema" :answers="reviewer.answers" />
@@ -95,7 +95,7 @@
         </button>
         <div class="r360-card__body" role="button" tabindex="0" :aria-expanded="expanded" :aria-label="expanded ? '收起详情' : '展开详情'" @click="toggleExpanded" @keydown.enter.prevent="toggleExpanded" @keydown.space.prevent="toggleExpanded">
           <div class="r360-card__first">
-            <ReviewerAvatar :row="visibleReviewers[0]" />
+            <UiPersonAvatar class="r360-avatar" :avatar-url="visibleReviewers[0]?.avatarUrl" :fallback-text="visibleReviewers[0]?.fallbackText" />
           </div>
           <div class="r360-card__desc">{{ relationLabel }} | 所属部门 | 系统默认邀请</div>
         </div>
@@ -117,8 +117,7 @@
                 </td>
                 <td class="r360-table__cell">
                   <div class="r360-table__person">
-                    <img v-if="row.avatarUrl" class="r360-table__avatar" :src="row.avatarUrl" alt="">
-                    <span v-else class="r360-table__avatar r360-table__avatar--fallback" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M15 13H9c-2.761 0-6 1.931-6 5.4V20c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-1.6c0-3.471-3.239-5.4-6-5.4ZM7 7a5 5 0 1 0 10 0A5 5 0 0 0 7 7Z" fill="currentColor"/></svg></span>
+                    <UiPersonAvatar class="r360-table__avatar" :avatar-url="row.avatarUrl" :fallback-text="row.fallbackText" />
                     <div class="r360-table__info"><div class="r360-table__name">{{ row.name }}</div><div v-if="row.sub" class="r360-table__sub">{{ row.sub }}</div></div>
                   </div>
                 </td>
@@ -155,13 +154,15 @@
 </template>
 
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 /**
  * 参考区「360°反馈」页签预览（REA 实测：360°评估详情视图 + 表格视图切换 + 收起/展开交互）。
  *
  * 360°只拥有自己的统计、筛选和人员卡片外壳；展开后的内容仍然消费来源
  * root/content 与统一 readonly sections，不能在这里伪造固定数量的占位条目。
  */
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PerformanceEvaluateRatio, PerformanceReferenceTab, PerformanceTemplateContent, PerformanceTemplateSection } from '@/api/performance'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
 import PerformancePopover from './PerformancePopover.vue'
@@ -170,17 +171,8 @@ import PerformancePromptNotice from './PerformancePromptNotice.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 
 type RuntimeReviewer = NonNullable<PerformanceReferenceTab['reviewers']>[number]
-type ReviewerRow = { name: string; sub: string; avatarUrl?: string; review?: RuntimeReviewer }
+type ReviewerRow = { name: string; sub: string; avatarUrl?: string | null; fallbackText?: string | null; review?: RuntimeReviewer }
 type FilterKey = 'dimension' | 'relation' | 'personType'
-
-const ReviewerAvatar = defineComponent({
-  props: { row: { type: Object as PropType<ReviewerRow>, required: false } },
-  setup(props) {
-    return () => props.row?.avatarUrl
-      ? h('img', { class: 'r360-avatar', src: props.row.avatarUrl, alt: '' })
-      : h('span', { class: 'r360-avatar r360-avatar--fallback', 'aria-hidden': 'true' }, [h('svg', { width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none' }, [h('path', { d: 'M15 13H9c-2.761 0-6 1.931-6 5.4V20c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-1.6c0-3.471-3.239-5.4-6-5.4ZM7 7a5 5 0 1 0 10 0A5 5 0 0 0 7 7Z', fill: 'currentColor' })])])
-  },
-})
 
 const props = withDefaults(defineProps<{
   relationLabel?: string
@@ -251,7 +243,7 @@ const runtimeReviewers = computed(() => {
     ? values.slice().sort((a, b) => b.reviewer.display_name.localeCompare(a.reviewer.display_name, 'zh-CN')) : values
 })
 function runtimeRow(reviewer: RuntimeReviewer): ReviewerRow {
-  return { name: reviewer.reviewer.display_name, sub: [reviewer.reviewer.relationship, reviewer.reviewer.department, reviewer.reviewer.source_label].filter(Boolean).join(' | '), review: reviewer }
+  return { name: reviewer.reviewer.display_name, sub: [reviewer.reviewer.relationship, reviewer.reviewer.department, reviewer.reviewer.source_label].filter(Boolean).join(' | '), ...personAvatarProps(props.visibility === 'anonymous' || props.visibility === 'hidden' ? null : reviewer.reviewer), review: reviewer }
 }
 function reviewerKey(reviewer: RuntimeReviewer) { return reviewer.display_key || String(reviewer.task_id) }
 const effectiveEvaluatedCount = computed(() => hasRuntimeReviewers.value ? runtimeReviewers.value.length : props.evaluatedCount)
@@ -388,11 +380,9 @@ function sectionsFor(content: PerformanceTemplateContent) {
 }
 .r360-card__toggle svg { display: block; width: 12px; height: 12px; }
 .r360-avatar {
-  display: inline-flex; flex: none; width: 20px; height: 20px;
-  overflow: hidden; border-radius: 50%; object-fit: cover; background: #dbe4f5;
-  color: #3370ff; vertical-align: top;
+  flex: none; width: var(--performance-member-avatar-size-sm); height: var(--performance-member-avatar-size-sm);
+  background: var(--performance-review-person-avatar-background); color: var(--color-primary); vertical-align: top;
 }
-.r360-avatar--fallback { align-items: center; justify-content: center; }
 .r360-card__body { flex: 1; min-width: 0; padding: 12px 0 4px 8px; cursor: pointer; outline: none; }
 .r360-card__body:focus-visible { border-radius: 6px; box-shadow: 0 0 0 2px rgba(51,112,255,.3); }
 .r360-card__first { display: flex; align-items: center; min-height: 22px; }
@@ -420,10 +410,9 @@ function sectionsFor(content: PerformanceTemplateContent) {
 .r360-table__expand-btn svg { display: block; width: 12px; height: 12px; }
 .r360-table__person { display: flex; align-items: center; min-width: 0; height: 40px; margin-left: 12px; overflow: hidden; }
 .r360-table__avatar {
-  display: block; flex: none; width: 26px; height: 26px; overflow: hidden;
-  border-radius: 50%; object-fit: cover; background: #dee0e3; color: #646a73; cursor: pointer;
+  flex: none; width: 26px; height: 26px;
+  background: var(--perf-n-300); color: var(--perf-n-600); cursor: pointer;
 }
-.r360-table__avatar--fallback { display: inline-flex; align-items: center; justify-content: center; }
 .r360-table__info { width: calc(100% - 32px); min-width: 0; margin-left: 12px; }
 .r360-table__name { max-width: 300px; font-size: 12px; line-height: 20px; font-weight: 500; color: #1f2329; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r360-table__sub { font-size: 12px; line-height: 20px; color: #646a73; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

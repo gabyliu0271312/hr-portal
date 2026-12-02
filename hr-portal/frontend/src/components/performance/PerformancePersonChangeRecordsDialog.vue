@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 import { ref, watch } from 'vue'
 import { performanceCycleApi, type PerformancePersonChangeRecord } from '@/api/performance'
 
@@ -7,6 +8,8 @@ const props = defineProps<{
   cycleId: number
   employeeNo: string
   employeeName: string
+  avatarUrl?: string | null
+  fallbackText?: string | null
 }>()
 
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
@@ -46,10 +49,6 @@ function formatValue(value: string | null): string {
   return value && value.length ? value : '（空）'
 }
 
-/** 头像：工号取色 + 首字（REA 头像 32px 圆） */
-function avatarChar(name: string): string {
-  return (name || '?').trim().charAt(0)
-}
 </script>
 
 <template>
@@ -83,7 +82,7 @@ function avatarChar(name: string): string {
             <span class="pcr__dot" aria-hidden="true" />
             <div class="pcr__item-body">
               <div class="pcr__item-head">
-                <span class="pcr__avatar" aria-hidden="true">{{ avatarChar(props.employeeName) }}</span>
+                <UiPersonAvatar class="pcr__avatar" :avatar-url="avatarUrl" :fallback-text="fallbackText" />
                 <span class="pcr__name">{{ props.employeeName }}</span>
                 <span class="pcr__time">{{ formatTime(record.event_at) }}</span>
                 <span class="pcr__tag" :class="`pcr__tag--${tagFor(record.event_type).tone}`">{{ tagFor(record.event_type).label }}</span>
@@ -240,9 +239,8 @@ function avatarChar(name: string): string {
 }
 .pcr__avatar {
   flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
+  width: var(--performance-member-avatar-size);
+  height: var(--performance-member-avatar-size);
   background: var(--performance-tag-blue-background);
   color: var(--performance-tag-blue-text);
   font-size: var(--font-size-md);

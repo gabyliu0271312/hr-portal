@@ -1,7 +1,6 @@
 <template>
   <span :class="measuring ? 'performance-select-measure-tag' : 'performance-select-shell__tag'" @click="stopClick && $event.stopPropagation()">
-    <img v-if="avatarUrl" class="performance-select-shell__tag-avatar" :src="avatarUrl" alt="" aria-hidden="true" />
-    <span v-else-if="avatarFallback" class="performance-select-shell__tag-avatar performance-select-shell__tag-avatar--fallback" aria-hidden="true">{{ avatarFallback }}</span>
+    <UiPersonAvatar v-if="showAvatar" class="performance-select-shell__tag-avatar" :avatar-url="avatarUrl" :fallback-text="fallbackText" />
     <span :class="measuring ? 'performance-select-measure-content' : 'performance-select-shell__tag-content'">{{ label }}</span>
     <span v-if="closable && measuring" class="performance-select-measure-close" />
     <button v-else-if="closable" class="performance-select-shell__tag-close" type="button" :disabled="disabled" :aria-label="`移除${label}`" @click.stop="$emit('remove')">
@@ -11,7 +10,8 @@
 </template>
 
 <script setup lang="ts">
-withDefaults(defineProps<{ label: string; avatarUrl?: string; avatarFallback?: string; closable?: boolean; disabled?: boolean; measuring?: boolean; stopClick?: boolean }>(), { closable: true, disabled: false, measuring: false, stopClick: true })
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+withDefaults(defineProps<{ label: string; showAvatar?: boolean; avatarUrl?: string | null; fallbackText?: string | null; closable?: boolean; disabled?: boolean; measuring?: boolean; stopClick?: boolean }>(), { closable: true, disabled: false, measuring: false, stopClick: true })
 defineEmits<{ remove: [] }>()
 </script>
 
@@ -21,8 +21,7 @@ defineEmits<{ remove: [] }>()
 .performance-select-shell__tag:hover { background: var(--performance-select-tag-background-hover); }
 .performance-select-shell__tag-content, .performance-select-measure-content { overflow: hidden; max-width: var(--performance-select-tag-content-max-width); text-overflow: ellipsis; white-space: nowrap; }
 /* REA 已选 tag 头像：20px 圆（tag 内），与成员列表头像 token 保持一致 */
-.performance-select-shell__tag-avatar, .performance-select-measure-tag .performance-select-shell__tag-avatar { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 16px; margin-right: var(--spacing-1); border-radius: 50%; background: var(--performance-member-avatar-background); color: var(--performance-member-avatar-color); font-size: 10px; line-height: 1; }
-.performance-select-shell__tag-avatar--fallback { background: var(--performance-member-avatar-background); }
+.performance-select-shell__tag-avatar, .performance-select-measure-tag .performance-select-shell__tag-avatar { display: inline-flex; align-items: center; justify-content: center; width: var(--spacing-4); height: var(--spacing-4); flex: 0 0 var(--spacing-4); margin-right: var(--spacing-1); border-radius: 50%; background: var(--performance-member-avatar-background); color: var(--performance-member-avatar-color); font-size: 10px; line-height: 1; }
 .performance-select-shell__tag-close, .performance-select-measure-close { display: inline-flex; align-items: center; justify-content: center; width: var(--performance-select-tag-close-size); height: var(--performance-select-tag-close-size); flex: 0 0 var(--performance-select-tag-close-size); margin-left: var(--spacing-1); padding: 0; border: 0; background: transparent; color: var(--performance-select-icon-color); cursor: pointer; }
 /* REA 删除图标 hover：灰 #646A73 → 蓝 #336DF4（飞书清除 × 实采） */
 .performance-select-shell__tag-close:hover { color: var(--performance-control-focus-border); }

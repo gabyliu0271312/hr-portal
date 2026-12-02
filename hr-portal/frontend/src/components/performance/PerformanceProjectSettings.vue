@@ -87,7 +87,7 @@ async function loadManagerOptions(keyword: string): Promise<PerformanceSearchSel
       value: name,
       label: name,
       subLabel: person.department || person.organization_ref || undefined,
-      avatarFallback: name.slice(-1),
+      showAvatar: true,
       searchText: `${name} ${person.employee_no} ${person.department || ''}`,
     })
   }

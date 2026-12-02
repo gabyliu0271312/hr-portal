@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { projectManagementApi, performanceWorkbenchApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberColumnSchema, type PerformanceColumnPreferenceScope, type ProjectMember, type PerformanceWorkbenchTaskPerson } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
@@ -106,7 +107,7 @@ async function searchCyclePeople(keyword: string) {
         label,
         searchText: `${person.value} ${label} ${person.sub_label || ''}`,
         subLabel: person.sub_label || undefined,
-        avatarFallback: (label || '').slice(-1),
+        showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
       }
     })
   } catch {
@@ -304,7 +305,8 @@ const loadMembers = async () => {
         id: item.task_id,
         employee_no: item.employee_no,
         display_name: item.display_name,
-        avatar_url: null,
+        avatar_url: item.avatar_url ?? null,
+        avatar_fallback_text: item.avatar_fallback_text,
         rating: item.rating ?? null,
         rating_tone: item.rating_tone ?? null,
         ratings: item.ratings,
@@ -588,7 +590,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       @sort-change="onSortChange"
     >
       <template #cell="{ row, column }">
-        <PerformanceMemberIdentity v-if="column.key === 'name'" :display-name="row.display_name" :identity-status="row.identity_status" />
+        <PerformanceMemberIdentity v-if="column.key === 'name'" v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" />
         <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" />
         <PerformanceTaskStatus v-else-if="column.key.startsWith('stage:') && stageStatus(row, column.key)" :status="stageStatus(row, column.key)" allow-rejected />
         <PerformanceRatingTag v-else-if="column.key.startsWith('rating:') && row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />

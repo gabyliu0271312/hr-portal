@@ -8,7 +8,7 @@
   >
     <div class="detail-field-dialog__content">
       <p class="detail-field-dialog__section-title">效果预览</p>
-      <PerformanceFieldPreview :name="previewName" :fields="previewFields" :avatar-url="previewAvatarUrl" />
+      <PerformanceFieldPreview :name="previewName" :fields="previewFields" :avatar-url="previewAvatarUrl" :fallback-text="previewAvatarFallback ?? (previewName === '赵六七' ? '七' : undefined)" />
       <p class="detail-field-dialog__section-title detail-field-dialog__section-title--fields">选择可见字段</p>
       <div class="detail-field-dialog__fields">
         <div v-for="option in options" :key="option.id" class="detail-field-dialog__field">
@@ -46,6 +46,7 @@ const props = withDefaults(defineProps<{
   error?: string
   previewName?: string
   previewAvatarUrl?: string
+  previewAvatarFallback?: string
 }>(), {
   error: '',
   previewName: '赵六七',

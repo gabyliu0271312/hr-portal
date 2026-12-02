@@ -196,7 +196,7 @@ describe('FocusGroupPeopleDialog', () => {
   })
 
   it('shares supervisor grouping, preserves same-name identities, filters and restores flat pagination', async () => {
-    const rows = [person({ employee_no: 'E1', display_name: '甲' }), person({ employee_no: 'E2', display_name: '乙' }), person({ employee_no: 'E3', display_name: '丙' })]
+    const rows = [person({ employee_no: 'E1', display_name: '甲', avatar_fallback_text: '花', direct_supervisor_avatar_fallback_text: '雨' }), person({ employee_no: 'E2', display_name: '乙' }), person({ employee_no: 'E3', display_name: '丙' })]
     const groups = [{ id: 'M1', parent_id: null, label: '同名上级', employee_nos: ['E1'] }, { id: 'M2', parent_id: 'M1', label: '同名上级', employee_nos: ['E2'] }, { id: '', parent_id: null, label: '未分配上级', employee_nos: ['E3'] }]
     const wrapper = mount(FocusGroupPeopleDialog, { attachTo: document.body, props: { modelValue: true, title: '未授权人员', rows, groups, loading: false, error: '' }, global: { stubs: { teleport: true, ElSelect: { props: ['modelValue'], template: '<select :value="modelValue"><slot /></select>' }, ElOption: { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' } } } })
     const { default: Grouping } = await import('../PerformancePeopleGrouping.vue')
@@ -208,6 +208,9 @@ describe('FocusGroupPeopleDialog', () => {
     expect(wrapper.findAll('.people-group-row')).toHaveLength(3)
     expect(wrapper.getComponent(PerformanceManagementTable).props('showPagination')).toBe(false)
     expect(wrapper.findAll('tbody tr')).toHaveLength(6)
+    const identities = wrapper.findAll('.member-identity')
+    expect(identities.find(identity => identity.get('.member-name').text() === '甲')?.get('.member-avatar').text()).toBe('花')
+    expect(identities.find(identity => identity.get('.member-name').text() === '管理员')?.get('.member-avatar').text()).toBe('雨')
     await wrapper.findAll('[aria-label="收起同名上级的分组"]')[0].trigger('click')
     expect(wrapper.findAll('tbody tr')).toHaveLength(3)
     expect(wrapper.text()).toContain('3个结果')

@@ -14,7 +14,7 @@
               <span class="evaluate-ratio-group-label">已评估：{{ evaluated.length }}</span>
             </div>
             <div class="evaluate-ratio-people">
-              <PerformanceMemberIdentity v-for="person in evaluated" :key="`e-${person.name}`" :display-name="person.name" size="sm" tag :dimission="person.dimission" />
+              <PerformanceMemberIdentity v-for="person in evaluated" :key="`e-${person.name}`" v-bind="personAvatarProps(person)" :display-name="person.name" size="sm" tag :dimission="person.dimission" />
             </div>
           </div>
           <div v-if="pending.length" class="evaluate-ratio-group">
@@ -25,7 +25,7 @@
               </span>
             </div>
             <div class="evaluate-ratio-people">
-              <PerformanceMemberIdentity v-for="person in pending" :key="`p-${person.name}`" :display-name="person.name" size="sm" tag :dimission="person.dimission" />
+              <PerformanceMemberIdentity v-for="person in pending" :key="`p-${person.name}`" v-bind="personAvatarProps(person)" :display-name="person.name" size="sm" tag :dimission="person.dimission" />
             </div>
           </div>
         </div>
@@ -38,6 +38,7 @@
 </template>
 
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, ref } from 'vue'
 import type { PerformanceEvaluateRatio } from '@/api/performance'
 import PerformancePopover from './PerformancePopover.vue'

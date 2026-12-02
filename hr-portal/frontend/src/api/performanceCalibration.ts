@@ -34,7 +34,7 @@ export type CalibrationAnalysisScope = Pick<PerformanceCalibrationTaskScope, 'sc
 export type CalibrationMatrix = ProjectMatrix & { indicators?: Array<{ key: string; label: string }>; indicatorKey?: string; indicatorLabel?: string }
 export type CalibrationMember = ProjectMember & { aggregate_task_id?: number | null; phase_id?: string | null; node_id: string; scope_key: string; status: string; due_at: string | null }
 export function calibrationMember(scope: PerformanceCalibrationTaskScope, person: PerformanceWorkbenchTaskPerson): CalibrationMember {
-  return { ...person, id: person.task_id, project_id: scope.project_id, node_id: scope.node_id, phase_id: scope.phase_id, scope_key: scope.scope_key, avatar_url: null, rating: person.rating ?? null, rating_tone: person.rating_tone ?? null, completion: person.completion ?? '0/0' }
+  return { ...person, id: person.task_id, project_id: scope.project_id, node_id: scope.node_id, phase_id: scope.phase_id, scope_key: scope.scope_key, avatar_url: person.avatar_url ?? null, rating: person.rating ?? null, rating_tone: person.rating_tone ?? null, completion: person.completion ?? '0/0' }
 }
 export function calibrationReviewNode(scope: PerformanceCalibrationTaskScope): PerformanceReviewNode & { project_id: number; scope_key: string } {
   return { project_id: scope.project_id, scope_key: scope.scope_key, node_id: scope.node_id, node_name: scope.node_name, node_type: 'calibration', task_kind: 'calibration', executor_role_code: 'assessment.calibrator', executor_label: '校准人', phase_id: scope.phase_id, status: scope.status, start_at: scope.start_at, end_at: scope.end_at, editable: !scope.read_only, action_url: '/performance/review' }

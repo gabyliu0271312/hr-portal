@@ -60,7 +60,7 @@ async function loadCreatorOptions(query: string): Promise<PerformanceSearchSelec
       value: person.portal_user_id || person.employee_no,
       label: name,
       subLabel: person.department || undefined,
-      avatarFallback: name.slice(-1),
+      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
       searchText: `${name} ${person.employee_no} ${person.department || ''}`,
     })
   }

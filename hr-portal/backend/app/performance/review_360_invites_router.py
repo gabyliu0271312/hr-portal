@@ -22,7 +22,7 @@ from app.performance.auth_context import (
     resolve_trusted_performance_actor,
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
-from app.performance.member_identity_service import hydrate_member_identities
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows, hydrate_member_identities
 from app.performance.models import (
     AUTHORIZATION_SNAPSHOT_STATUS_LOCKED,
     DYNAMIC_ASSIGNMENT_ACTOR_TYPE_EMPLOYEE,
@@ -49,7 +49,7 @@ INVITE_SOURCE_LABELS = {
 }
 
 
-class InvitedReviewerOut(BaseModel):
+class InvitedReviewerOut(PersonAvatarFields):
     employee_no: str
     display_name: str
     department: str | None = None
@@ -95,7 +95,7 @@ class InviteListOut(BaseModel):
     exclude_default_invite_from_limit: bool = False
 
 
-class InviteCandidateOut(BaseModel):
+class InviteCandidateOut(PersonAvatarFields):
     employee_no: str
     display_name: str
     department: str | None = None
@@ -362,6 +362,7 @@ async def list_invites(
         lowered = keyword.strip().lower()
         data["items"] = [item for item in data["items"] if lowered in item["display_name"].lower() or lowered in item["employee_no"].lower()]
     await hydrate_member_identities(db, [(item, project.id, snapshot.id) for item in data["items"]], include_delegations=False)
+    await hydrate_avatar_rows(db, data["items"])
     return InviteListOut(**data)
 
 
@@ -391,10 +392,9 @@ async def list_candidates(
         ]
     from app.performance.projects_router import _reviewer_360_relationship
     people_by_no = _people_by_no(await _snapshot_people(db, snapshot.source_snapshot_id))
-    return InviteCandidatesOut(
-        items=[_candidate_out(person).model_copy(update={"relationship": _reviewer_360_relationship(target_ref, person.employee_no, people_by_no)}) for person in candidates],
-        total=len(candidates),
-    )
+    items = [_candidate_out(person).model_copy(update={"relationship": _reviewer_360_relationship(target_ref, person.employee_no, people_by_no)}) for person in candidates]
+    await hydrate_avatar_rows(db, items)
+    return InviteCandidatesOut(items=items, total=len(candidates))
 
 
 @router.post("/projects/{project_id}", response_model=InviteSubmitOut)

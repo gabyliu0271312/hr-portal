@@ -42,6 +42,7 @@ function mountView(realRules = false) {
         },
         PerformanceListToolbar: { template: '<div data-testid="question-toolbar"><slot name="left" /></div>' },
         ReviewQuestionTable: {
+          name: 'ReviewQuestionTable',
           props: ['questions'],
           emits: ['remove'],
           template: '<div data-testid="question-table">评估题表格<button v-for="question in questions" :key="question.id" data-remove @click="$emit(\'remove\', question)">{{ question.name }}</button></div>',
@@ -71,6 +72,16 @@ describe('ReviewQuestionManagement', () => {
     confirm.mockReset().mockResolvedValue('confirm')
     success.mockReset()
     error.mockReset()
+  })
+
+  it('uses the same nested rule as the source of the displayed creator and avatar', async () => {
+    list.mockResolvedValueOnce([{ id: 201, name: '评估题', rule: { creator: '规则创建人甲', creator_avatar_url: 'https://example.test/rule-creator.png', creator_avatar_fallback_text: '花' } }])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'ReviewQuestionTable' }).props('questions')).toMatchObject([
+      { creator: '规则创建人甲', avatar_url: 'https://example.test/rule-creator.png', avatar_fallback_text: '花' },
+    ])
+    wrapper.unmount()
   })
 
   it('sends DELETE to the persisted review-question resource', async () => {

@@ -8,6 +8,8 @@ import {
 import type { ReceiverRule, MessageConfig, FeishuChatTarget, NotificationConfig, CardButtonConfig } from '@/api/feishu'
 import { feishuApi } from '@/api/feishu'
 import { usersApi, type UserListItem } from '@/api/users'
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps, type PersonAvatarFields } from '@/components/ui/personAvatar'
 
 interface Props {
   config: Record<string, any>
@@ -29,7 +31,7 @@ const chatOptions = ref<SelectOption[]>([])
 const dataLoading = ref(false)
 
 // @ 提及专用用户列表（含 feishu_user_id）
-interface MentionUserOption {
+interface MentionUserOption extends PersonAvatarFields {
   id: number
   label: string
   feishu_user_id: string | null
@@ -49,6 +51,8 @@ async function fetchUserOptions() {
       id: u.id,
       label: `${u.display_name || u.login_name}`,
       feishu_user_id: u.feishu_user_id || null,
+      avatar_url: u.avatar_url,
+      avatar_fallback_text: u.avatar_fallback_text,
     }))
   } catch (_e) {
   }
@@ -144,7 +148,7 @@ const previewLoading = ref(false)
 // ===== @ 提及功能 =====
 const showMentionDropdown = ref(false)
 const mentionSearch = ref('')
-const mentionFilterOptions = ref<SelectOption[]>([])
+const mentionFilterOptions = ref<Array<SelectOption & PersonAvatarFields>>([])
 const mentionDropdownStyle = ref<Record<string, string>>({})
 const mentionSearchInputRef = ref<HTMLInputElement | null>(null)
 
@@ -184,7 +188,7 @@ function openMentionDropdown(cursorPos: number) {
   // 初始只显示已绑定飞书的用户
   mentionFilterOptions.value = mentionUserOptions.value
     .filter(u => u.feishu_user_id)
-    .map(u => ({ label: u.label, value: u.feishu_user_id! }))
+    .map(u => ({ label: u.label, value: u.feishu_user_id!, avatar_url: u.avatar_url, avatar_fallback_text: u.avatar_fallback_text }))
   nextTick(() => {
     if (mentionSearchInputRef.value) {
       mentionSearchInputRef.value.focus()
@@ -196,12 +200,12 @@ function filterMentionOptions(query: string) {
   if (!query) {
     mentionFilterOptions.value = mentionUserOptions.value
       .filter(u => u.feishu_user_id)  // 只显示已绑定飞书的用户
-      .map(u => ({ label: u.label, value: u.feishu_user_id! }))
+      .map(u => ({ label: u.label, value: u.feishu_user_id!, avatar_url: u.avatar_url, avatar_fallback_text: u.avatar_fallback_text }))
   } else {
     const q = query.toLowerCase()
     mentionFilterOptions.value = mentionUserOptions.value
       .filter(u => u.feishu_user_id && u.label.toLowerCase().includes(q))
-      .map(u => ({ label: u.label, value: u.feishu_user_id! }))
+      .map(u => ({ label: u.label, value: u.feishu_user_id!, avatar_url: u.avatar_url, avatar_fallback_text: u.avatar_fallback_text }))
   }
 }
 
@@ -694,7 +698,7 @@ async function handleTestSend() {
                 class="mention-option"
                 @click="selectMention(mentionUserOptions.find(u => u.feishu_user_id === opt.value)!)"
               >
-                <div class="mention-avatar">{{ (opt.label as string).charAt(0) }}</div>
+                <UiPersonAvatar class="mention-avatar" v-bind="personAvatarProps(opt)" size="var(--ui-person-avatar-admin-size)" />
                 <span class="mention-name">{{ opt.label }}</span>
               </div>
               <div v-if="mentionFilterOptions.length === 0" class="mention-empty">
@@ -1187,19 +1191,7 @@ async function handleTestSend() {
 .mention-option:hover {
   background: var(--color-primary-subtle, #ecf5ff);
 }
-.mention-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--color-primary, #409eff);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
+.mention-avatar { font-weight: 600; }
 .mention-name {
   font-size: 13px;
   color: var(--color-text-primary, #303133);

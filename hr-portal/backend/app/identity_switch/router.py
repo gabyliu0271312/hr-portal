@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from app.core.db import get_session
 from app.core.deps import current_user
 from app.identity_switch.models import IdentitySwitchSession
+from app.people_avatar import load_avatar_fields
 from app.identity_switch.service import (
     add_favorite, audit, can_switch, change_control, control_out, create_session, fail,
     get_setting, is_admin, list_favorites, remove_favorite, require_admin, roster_statement, validate_session,
@@ -89,12 +90,16 @@ async def people(q: str = "", page: int = 1, page_size: int = 20, db=Depends(get
         statement = statement.where(number.ilike(f"%{query}%", escape="\\") | name.ilike(f"%{query}%", escape="\\"))
     total = await db.scalar(select(func.count()).select_from(statement.subquery()))
     rows = (await db.execute(statement.order_by(number).offset((page - 1) * page_size).limit(page_size))).mappings().all()
-    return {"items": [dict(row) for row in rows], "total": total}
+    avatars = await load_avatar_fields(db, employee_nos=[row["employee_no"] for row in rows])
+    return {"items": [{**row, **avatars.get(row["employee_no"], {})} for row in rows], "total": total}
 
 
 @router.post("/performance/identity-switch/sessions", status_code=201)
 async def start_session(payload: SessionCreate, db=Depends(get_session), user=Depends(current_user)):
-    return await create_session(db, user, payload)
+    session = await create_session(db, user, payload)
+    employee = session["effective_identity"]
+    avatars = await load_avatar_fields(db, employee_nos=[employee["employee_no"]])
+    return {**session, "effective_identity": {**employee, **avatars.get(employee["employee_no"], {})}}
 
 
 @router.get("/performance/identity-switch/favorites")

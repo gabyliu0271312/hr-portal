@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { personAvatarProps, type PersonAvatarFields } from '@/components/ui/personAvatar'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformancePopover from './PerformancePopover.vue'
 
-const props = withDefaults(defineProps<{ people: Array<{ employee_no?: string; display_name: string }>; variant?: 'names' | 'tags' }>(), { variant: 'names' })
+const props = withDefaults(defineProps<{ people: Array<PersonAvatarFields & { employee_no?: string; display_name: string }>; variant?: 'names' | 'tags' }>(), { variant: 'names' })
 const root = ref<HTMLElement>()
 const probe = ref<HTMLElement>()
 const button = ref<InstanceType<typeof UiButton> | null>(null)
@@ -65,14 +66,14 @@ onBeforeUnmount(() => { observer?.disconnect(); close() })
   <div ref="root" class="compact-people" :class="{ 'compact-people--tags': tags }">
     <template v-if="tags">
       <span v-if="!people.length">--</span>
-      <PerformanceMemberIdentity v-for="(person, index) in visible" :key="person.employee_no ?? index" class="compact-people__tag" :display-name="person.display_name" size="sm" tag />
+      <PerformanceMemberIdentity v-for="(person, index) in visible" :key="person.employee_no ?? index" class="compact-people__tag" v-bind="personAvatarProps(person)" :display-name="person.display_name" size="sm" tag />
       <UiButton v-if="remaining.length" ref="button" class="compact-people__overflow compact-people__overflow--tag" variant="link"
         :aria-label="`查看其余 ${remaining.length} 人`" :aria-describedby="open ? popoverId : undefined"
         @mouseenter="show" @mouseleave="scheduleHide" @focus="show" @blur="close" @click.stop="show" @mouseover.stop @mouseout.stop>+{{ remaining.length }}</UiButton>
       <PerformancePopover v-if="remaining.length" :id="popoverId" :visible="open" :anchor="anchor" width="auto" max-width="var(--performance-popover-width)" max-height="var(--performance-popover-max-height)"
         name="performance-compact-people-popover" close-on-outside @mouseenter="show" @mouseleave="scheduleHide" @close="close">
         <ul class="compact-people__remainder">
-          <li v-for="(person, index) in remaining" :key="person.employee_no ?? index"><PerformanceMemberIdentity :display-name="person.display_name" size="sm" /></li>
+          <li v-for="(person, index) in remaining" :key="person.employee_no ?? index"><PerformanceMemberIdentity v-bind="personAvatarProps(person)" :display-name="person.display_name" size="sm" /></li>
         </ul>
       </PerformancePopover>
     </template>
@@ -84,7 +85,7 @@ onBeforeUnmount(() => { observer?.disconnect(); close() })
     </template>
     <div ref="probe" class="compact-people__probe" aria-hidden="true" inert>
       <template v-if="tags">
-        <PerformanceMemberIdentity v-for="(person, index) in people" :key="person.employee_no ?? index" class="compact-people__tag" :display-name="person.display_name" size="sm" tag />
+        <PerformanceMemberIdentity v-for="(person, index) in people" :key="person.employee_no ?? index" class="compact-people__tag" v-bind="personAvatarProps(person)" :display-name="person.display_name" size="sm" tag />
         <UiButton v-if="people.length > 1" class="compact-people__overflow compact-people__overflow--tag" variant="link" tabindex="-1">+{{ probeCount }}</UiButton>
       </template>
       <template v-else>

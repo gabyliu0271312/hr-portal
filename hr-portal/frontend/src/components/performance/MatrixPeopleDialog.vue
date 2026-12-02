@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { projectManagementApi, type ProjectMatrixPerson, type ProjectMember, type PerformancePeopleProvider, type ProjectMemberPage } from '@/api/performance'
 import type { PerformanceTableColumn } from './performanceTableColumns'
@@ -59,7 +60,8 @@ function matrixPersonRow(person: ProjectMatrixPerson, index: number): ProjectMem
     employee_no: person.employee_no,
     display_name: person.display_name,
     employment_status: person.employment_status,
-    avatar_url: null,
+    avatar_url: person.avatar_url ?? null,
+    avatar_fallback_text: person.avatar_fallback_text,
     rating: props.ratingLabel,
     rating_tone: null,
     completion: null,
@@ -188,7 +190,7 @@ onBeforeUnmount(() => { requestId++ })
         @sort-change="changeSort"
       >
         <template #cell="{ row, column }">
-          <PerformanceMemberIdentity v-if="column.key === 'name'" :display-name="(row as ProjectMember).display_name" :identity-status="(row as ProjectMember).identity_status" :class="{ 'is-detail-link': (row as ProjectMember).can_view_detail }" />
+          <PerformanceMemberIdentity v-if="column.key === 'name'" v-bind="personAvatarProps(row as ProjectMember)" :display-name="(row as ProjectMember).display_name" :identity-status="(row as ProjectMember).identity_status" :class="{ 'is-detail-link': (row as ProjectMember).can_view_detail }" />
           <span v-else-if="column.key === 'department_path'">{{ departmentPath(row as ProjectMember) }}</span>
           <PerformanceRatingTag v-else-if="column.key === 'rating' && (row as ProjectMember).rating" :label="(row as ProjectMember).rating!" :color="(row as ProjectMember).rating_tone || undefined" />
           <PerformanceEvaluateRatioPopover v-else-if="column.key === 'completion' && (row as ProjectMember).evaluate_ratio" :completion="(row as ProjectMember).completion || '0/0'" :ratio="(row as ProjectMember).evaluate_ratio" />

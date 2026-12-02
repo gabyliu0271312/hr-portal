@@ -1,3 +1,5 @@
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
+
 export type ReviewRuleMethod = 'rating' | 'score' | 'score_mapping'
 
 export const REVIEW_RULE_METHOD_LABELS: Record<ReviewRuleMethod, string> = {
@@ -6,12 +8,11 @@ export const REVIEW_RULE_METHOD_LABELS: Record<ReviewRuleMethod, string> = {
   score_mapping: '评分映射等级型',
 }
 
-export interface ReviewRule {
+export interface ReviewRule extends PersonAvatarFields {
   id: string
   name: string
   method: ReviewRuleMethod
   creator: string
-  creatorAvatar?: string
   createdAt: string
   remark: string
   deletable?: boolean

@@ -3,7 +3,7 @@
     <button class="back-button" type="button" aria-label="返回" @click="$emit('back')">
       <SpaceLeftOutlinedIcon class="back-icon" />
     </button>
-    <span class="person-avatar" aria-hidden="true">{{ initial }}</span>
+    <UiPersonAvatar class="person-avatar" v-bind="personAvatarProps(person)" />
     <div class="person-info">
       <strong>{{ person.display_name }}</strong>
       <span v-if="profileParts.length" class="person-meta">
@@ -18,6 +18,8 @@
 </template>
 
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed } from 'vue'
 import PerformanceProfileSeparator from './PerformanceProfileSeparator.vue'
 import type { SelfSummaryPerson } from '@/api/performance'
@@ -25,7 +27,6 @@ import SpaceLeftOutlinedIcon from '@/components/performance/SpaceLeftOutlinedIco
 
 const props = defineProps<{ person: SelfSummaryPerson }>()
 defineEmits<{ back: [] }>()
-const initial = computed(() => props.person.display_name.trim().slice(0, 1) || '我')
 const profileParts = computed(() => Array.isArray(props.person.profile_fields)
   ? props.person.profile_fields.filter(field => field.value).map(field => field.key === 'direct_supervisor' ? `直属上级：${field.value}` : field.key === 'hire_date' ? `${field.value} 入职` : field.value)
   : [props.person.department, props.person.direct_supervisor_name ? `直属上级：${props.person.direct_supervisor_name}` : ''].filter(Boolean))
@@ -37,7 +38,7 @@ const profileParts = computed(() => Array.isArray(props.person.profile_fields)
 .back-button:hover{background:var(--color-bg-hover)}
 .back-button:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
 .back-icon{display:block;width:20px;height:20px;flex:0 0 20px;color:inherit;line-height:20px}
-.person-avatar{display:grid;width:40px;height:40px;flex:0 0 40px;place-items:center;border-radius:50%;background:var(--color-primary-light);color:var(--color-primary);font-size:14px;font-weight:600}
+.person-avatar{width:var(--performance-preview-avatar-size);height:var(--performance-preview-avatar-size);flex:0 0 var(--performance-preview-avatar-size);background:var(--color-primary-light);color:var(--color-primary);font-size:var(--font-size-md);font-weight:600}
 .person-info{min-width:0;margin-left:12px}
 .person-info strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text-primary);font-size:16px;line-height:24px}
 .person-meta{display:flex;align-items:center;min-width:0;max-width:100%;color:var(--color-text-secondary);font-size:14px;line-height:20px}

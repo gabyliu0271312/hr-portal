@@ -19,6 +19,7 @@ from app.performance.cycle_service import (
     normalize_cycle_datetime,
 )
 from app.performance.reviewer_360_policy_service import Anonymous360Config, InvitationOutOfRangeTipsConfig, validate_cycle_360_configs
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows
 from app.performance.scope_options import build_organization_tree
 from app.performance.comparison_schema import ComparisonCandidatesPayload, ComparisonRule
 from app.performance.comparison_config_service import PerformanceComparisonConfigService
@@ -127,7 +128,7 @@ class CyclePatch(BaseModel):
         return self
 
 
-class CyclePerson(BaseModel):
+class CyclePerson(PersonAvatarFields):
     employee_no: str
     display_name: str
     company_org: str | None
@@ -754,6 +755,7 @@ async def get_cycle_people(
     changed_nos = await service.changed_employee_nos(cycle)
     for person in people:
         person["has_change"] = person["employee_no"] in changed_nos
+    await hydrate_avatar_rows(db, people)
     return people
 
 
@@ -786,6 +788,7 @@ async def page_cycle_people(
         people = [person for person in people if pattern in person["display_name"].casefold() or pattern in person["employee_no"].casefold()]
     total = len(people)
     items = people[offset : offset + limit]
+    await hydrate_avatar_rows(db, items)
     return {"items": items, "total": total, "offset": offset, "limit": limit}
 
 

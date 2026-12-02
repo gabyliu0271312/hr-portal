@@ -1,8 +1,7 @@
 <template>
   <div class="performance-review-person-header" :class="{ 'is-reference': reference }">
     <div class="performance-review-person-header__identity">
-      <img v-if="person.avatar_url" class="performance-review-person-header__avatar" :src="person.avatar_url" :alt="name">
-      <span v-else class="performance-review-person-header__avatar performance-review-person-header__avatar--fallback" aria-hidden="true">{{ initial }}</span>
+      <UiPersonAvatar class="performance-review-person-header__avatar" v-bind="personAvatarProps(person)" />
       <div class="performance-review-person-header__info">
         <div class="performance-review-person-header__primary-row">
           <strong>{{ name }}</strong>
@@ -30,6 +29,8 @@
 </template>
 
 <script setup lang="ts">
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed } from 'vue'
 import PerformanceProfileSeparator from './PerformanceProfileSeparator.vue'
 import type { PerformanceReviewMemberContext, SelfSummaryPerson } from '@/api/performance'
@@ -38,7 +39,6 @@ type Person = Omit<SelfSummaryPerson & PerformanceReviewMemberContext, 'employee
 const props = defineProps<{ person: Person; reference?: boolean }>()
 const emit = defineEmits<{ translate: []; 'translate-menu': []; 'copy-link': [] }>()
 const name = computed(() => props.person.display_name || props.person.employee_no || '')
-const initial = computed(() => name.value.trim().slice(0, 1) || '人')
 const profileParts = computed(() => Array.isArray(props.person.profile_fields)
   ? props.person.profile_fields.filter(field => field.value).map(field => field.key === 'direct_supervisor' ? `直属上级：${field.value}` : field.key === 'hire_date' ? `${field.value} 入职` : field.value)
   : [
@@ -53,8 +53,7 @@ const profileParts = computed(() => Array.isArray(props.person.profile_fields)
 <style scoped>
 .performance-review-person-header{display:flex;min-width:0;min-height:49.5px;flex:1;align-items:flex-start}
 .performance-review-person-header__identity{display:flex;width:100%;min-width:0;flex:1;align-items:flex-start}
-.performance-review-person-header__avatar{display:block;width:40px;height:40px;flex:0 0 40px;margin-top:4px;overflow:hidden;border-radius:50%;object-fit:cover}
-.performance-review-person-header__avatar--fallback{display:grid;place-items:center;background:var(--performance-review-person-avatar-background);color:var(--color-primary);font-size:14px;font-weight:600}
+.performance-review-person-header__avatar{width:var(--performance-preview-avatar-size);height:var(--performance-preview-avatar-size);flex:0 0 var(--performance-preview-avatar-size);margin-top:var(--spacing-1);background:var(--performance-review-person-avatar-background);color:var(--color-primary);font-size:var(--font-size-md);font-weight:600}
 .performance-review-person-header__info{display:grid;min-width:0;flex:1;margin-left:12px}
 .performance-review-person-header__primary-row{display:flex;width:100%;min-width:0;min-height:26px;align-items:center}
 .performance-review-person-header__primary-row>strong{display:block;min-width:0;max-width:fit-content;flex:1;margin-right:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--performance-template-preview-active-text);font-size:16px;font-weight:600;line-height:24px}

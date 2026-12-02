@@ -1,10 +1,11 @@
 import { ref, shallowRef } from 'vue'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 
 export interface EmployeeSwitchSession {
   session_id: string
   session_token: string
   expires_at: string
-  effective_identity: { employee_no: string; display_name: string }
+  effective_identity: { employee_no: string; display_name: string } & PersonAvatarFields
   mode: 'TARGET_POLICY'
 }
 

@@ -88,7 +88,7 @@ describe('calibration task home', () => {
     expect(legacy.getComponent(PerformancePopover).props('width')).toBe('auto')
     legacy.unmount()
 
-    const scope = { ...task(1, 'pending'), scope_label: '人员 包含 员工一', rule, people_options: [{ employee_no: 'E1', display_name: '员工一' }] }
+    const scope = { ...task(1, 'pending'), scope_label: '人员 包含 员工一', rule, people_options: [{ employee_no: 'E1', display_name: '员工一', avatar_fallback_text: '员' }] }
     const wrapper = mount(CalibrationScopeLink, { attachTo: document.body, props: { scope } })
     expect(wrapper.get('.rule-summary').classes()).toContain('rule-summary--scope')
     await wrapper.get('.rule-summary').trigger('focusin')
@@ -96,7 +96,7 @@ describe('calibration task home', () => {
     const details = document.querySelector('.rule-summary__details--scope')!
     expect(details.querySelector('.rule-summary__field')?.textContent).toBe('人员')
     expect(details.querySelector('.rule-summary__person')?.textContent).toContain('员工一')
-    expect(details.querySelector('.performance-select-shell__tag-avatar--fallback')?.textContent).toBe('一')
+    expect(details.querySelector('.performance-select-shell__tag-avatar')?.textContent).toBe('员')
     expect(wrapper.getComponent(PerformancePopover).props('width')).toBe('auto')
     await wrapper.setProps({ snapshot: true })
     expect(wrapper.getComponent(PerformancePopover).props('width')).toBe('var(--performance-calibration-scope-max-width)')

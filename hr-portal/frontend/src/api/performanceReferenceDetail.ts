@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 import type { PerformanceManagementReferenceSource, PerformanceReferenceRecord, PerformanceReferenceTab, SelfSummaryProfileField } from './performance'
 
 export type PerformanceReferenceSource = string | number | PerformanceManagementReferenceSource
@@ -20,7 +21,7 @@ export async function getManagementPerformanceReference(source: PerformanceManag
 }
 
 export interface PerformanceReferenceDetail {
-  person: { display_name: string; profile_fields: SelfSummaryProfileField[] }
+  person: PersonAvatarFields & { display_name: string; profile_fields: SelfSummaryProfileField[] }
   cycle_name: string
   tabs: Array<{ key: string; label: string }>
   active_tab: string

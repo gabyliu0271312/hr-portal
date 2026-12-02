@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
+from app.performance.member_identity_service import hydrate_avatar_rows
 from app.data.employee_roster_contract import format_job_sequence
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied
@@ -444,6 +445,17 @@ async def get_focus_group_members(
     result["total"] = len(result["people"])
     if size:
         result["people"] = result["people"][(current - 1) * size: current * size]
+    if "performance.cycles.manage" in context.permission_codes:
+        eligible = {person.employee_no for person in snapshot_people}
+    else:
+        try:
+            _, scoped_people = await _scope(db, context, cycle, group)
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            scoped_people = []
+        eligible = {person.employee_no for person in scoped_people}
+    await hydrate_avatar_rows(db, (person for person in result["people"] if person["value"] in eligible), id_field="value")
     return result
 
 

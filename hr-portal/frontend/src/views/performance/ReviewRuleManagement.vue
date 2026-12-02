@@ -54,6 +54,8 @@ async function loadRules() {
       name: item.name,
       method: item.review_type === '评级' ? 'rating' : item.review_type === '评分' ? 'score' : 'score_mapping',
       creator: item.creator,
+      avatar_url: item.creator_avatar_url,
+      avatar_fallback_text: item.creator_avatar_fallback_text,
       createdAt: item.created_at,
       remark: item.remark,
       deletable: item.deletable,
@@ -77,7 +79,7 @@ async function loadCreatorOptions(query: string): Promise<PerformanceSearchSelec
     options.push({
       value: person.employee_no,
       label: name,
-      avatarFallback: name.slice(-1),
+      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
       searchText: `${name} ${person.employee_no}`,
     })
   }

@@ -4,7 +4,7 @@
       <AppBrand app-key="people" label="创梦人力后台" theme="dark" class="brand" />
       <el-dropdown trigger="click" @command="handleUserCommand">
         <button class="user-trigger" type="button" aria-label="用户菜单">
-          <el-avatar :size="28">{{ userInitial }}</el-avatar>
+          <UiPersonAvatar v-bind="personAvatarProps(userStore.user)" size="var(--ui-person-avatar-admin-size)" />
         </button>
         <template #dropdown>
           <el-dropdown-menu>
@@ -41,10 +41,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Collection, Document, List, Stamp } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
+import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import AppBrand from '@/components/app-switcher/AppBrand.vue'
 
 interface PeopleAdminMenuItem {
@@ -57,7 +58,6 @@ interface PeopleAdminMenuItem {
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
-const userInitial = computed(() => userStore.user?.display_name?.trim().slice(0, 1) || '我')
 
 const menuItems: PeopleAdminMenuItem[] = [
   { key: 'master-data', label: '主数据定义', path: '/people/settings/master-data', icon: Collection },

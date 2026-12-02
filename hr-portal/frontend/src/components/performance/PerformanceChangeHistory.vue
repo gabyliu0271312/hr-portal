@@ -2,13 +2,14 @@
   <div v-if="history.length" class="reconsideration-detail__history-link"><UiButton variant="text" @click="historyOpen = true">变更记录（{{ history.length }}）</UiButton></div>
   <PerformanceDialogShell v-model="historyOpen" title="变更记录" width="800px" dialog-class="reconsideration-history-dialog" overlay-class="reconsideration-history-overlay">
     <details v-for="(item, index) in history" :key="item.id ?? `${item.submitted_at}:${index}`" :open="index === 0" class="reconsideration-detail__history">
-      <summary><svg class="reconsideration-detail__history-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.627 11.22a1 1 0 0 1 0 1.56L8.291 21.084a1 1 0 0 1-1.626-.78V3.696a1 1 0 0 1 1.626-.78l10.335 8.305Z" fill="currentColor" /></svg><span class="reconsideration-detail__history-creator"><PerformanceMemberIdentity :display-name="item.display_name" size="sm" /><i aria-hidden="true"></i><span class="reconsideration-detail__history-node">{{ item.node_name || nodeName }}</span></span><span class="reconsideration-detail__history-time">{{ formatDate(item.submitted_at) }}</span></summary>
+      <summary><svg class="reconsideration-detail__history-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.627 11.22a1 1 0 0 1 0 1.56L8.291 21.084a1 1 0 0 1-1.626-.78V3.696a1 1 0 0 1 1.626-.78l10.335 8.305Z" fill="currentColor" /></svg><span class="reconsideration-detail__history-creator"><PerformanceMemberIdentity v-bind="personAvatarProps(item)" :display-name="item.display_name" size="sm" /><i aria-hidden="true"></i><span class="reconsideration-detail__history-node">{{ item.node_name || nodeName }}</span></span><span class="reconsideration-detail__history-time">{{ formatDate(item.submitted_at) }}</span></summary>
       <div class="reconsideration-detail__history-content"><strong>变更内容</strong><PerformanceReconsiderationAdjustments v-if="item.adjustments.length" history :adjustments="item.adjustments" :sections="sections" /><p v-else>本次提交未调整绩效结果</p></div>
     </details>
     <template #footer><UiButton variant="primary" @click="historyOpen = false">确定</UiButton></template>
   </PerformanceDialogShell>
 </template>
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { ref, watch } from 'vue'
 import type { PerformanceReferenceTab, PerformanceTemplateSection } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'

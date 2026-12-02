@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, ref } from 'vue'
 import type { PerformanceReview360InvitedReviewer } from '@/api/performance'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
@@ -65,7 +66,7 @@ const groups = computed(() => {
             <td>
               <div class="reviewer-360-content__people">
                 <div v-for="row in group.rows" :key="row.employee_no" class="reviewer-360-content__person" :class="{ 'is-removable': editable && row.can_revoke === true }">
-                  <slot name="row-person" :row="row"><PerformanceMemberIdentity size="sm" :display-name="row.display_name" :identity-status="row.identity_status" /></slot>
+                  <slot name="row-person" :row="row"><PerformanceMemberIdentity size="sm" v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" /></slot>
                   <slot v-if="editable && row.can_revoke === true" name="actions" :row="row" />
                 </div>
                 <span v-if="!group.rows.length" class="reviewer-360-content__empty">暂无人员</span>

@@ -26,7 +26,7 @@
           <span v-if="column.key === 'calibrator'" class="authorization-person" :style="{ paddingLeft: `calc(${row.depth} * var(--performance-authorization-tree-indent))` }">
             <button v-if="row.hasChildren" class="authorization-expand" type="button" :aria-label="`${collapsed.has(row.id) ? '展开' : '收起'}${row.calibrator}的授权`" :aria-expanded="!collapsed.has(row.id)" @click="toggleAuthorization(row.id)"><svg :class="{ 'is-collapsed': collapsed.has(row.id) }" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.22 18.46a1 1 0 0 0 1.56 0l8.305-10.334a1 1 0 0 0-.78-1.626H3.696a1 1 0 0 0-.78 1.626L11.22 18.46Z" fill="currentColor" /></svg></button>
             <span v-else class="authorization-expand-placeholder" aria-hidden="true" />
-            <PerformanceMemberIdentity :display-name="row.calibrator" size="sm" />
+            <PerformanceMemberIdentity :display-name="row.calibrator" :avatar-url="row.calibrator_avatar_url" :fallback-text="row.calibrator_avatar_fallback_text" size="sm" />
           </span>
           <span v-else-if="column.key === 'status'" class="status-cell" :class="{ 'is-pending': row.status !== '已校准' }"><i />{{ row.status }}</span>
           <template v-else-if="column.key === 'scope'">
@@ -138,7 +138,7 @@ const peopleColumns = [
 ]
 function openPeople(row: ProjectCalibrationAuthorization, unauthorized: boolean) { peopleTarget.value = row; peopleUnauthorized.value = unauthorized; peopleOpen.value = true }
 function simpleScope(row: ProjectCalibrationAuthorization) { return ['项目全员', '全部下级', '直属下级', '间接下级', '任务内全部人员', '被授权人的全部实线下级'].includes(row.scope) }
-function scopePeople(row: ProjectCalibrationAuthorization) { return (row.task_people || []).map(person => ({ value: person.employee_no, label: person.display_name })) }
+function scopePeople(row: ProjectCalibrationAuthorization) { return (row.task_people || []).map(person => ({ ...person, value: person.employee_no, label: person.display_name })) }
 function authorizeReason(row: ProjectCalibrationAuthorization) { return !row.allow_authorize ? '此任务不允许授权他人校准' : !row.can_authorize ? '暂无校准任务授权权限' : '' }
 function revokeReason(row: ProjectCalibrationAuthorization) { return row.source === 'BACKEND' ? '请联系管理员在「项目设置」中移除此用户的校准权限' : !row.can_revoke ? '暂无撤销授权权限' : '' }
 const delegationTasks = computed(() => target.value ? target.value.task_ids.map(task_id => ({ task_id, project_id: target.value!.project_id, ...(target.value!.source_rule_id ? { source_rule_id: target.value!.source_rule_id } : {}), ...target.value!.task_people?.find(person => person.task_id === task_id), ...(target.value!.source_authorization_ids?.[String(task_id)] ? { source_authorization_id: target.value!.source_authorization_ids[String(task_id)] } : {}) })) : [])

@@ -1038,8 +1038,16 @@ class PerformanceProjectService:
                     if node.get("node_type") == "calibration":
                         resolve_calibration(node, flow, {person.employee_no: person for person in people},
                                             [person.employee_no for person in task_people], require_complete=True)
+                return {person.employee_no for person in [*task_people, *report_only]}
         except ValueError as exc:
             raise ProjectValidationError(str(exc)) from exc
+        return set()
+
+    async def _queue_avatar_refresh(self, employee_nos):
+        if employee_nos:
+            from app.people_avatar import queue_avatar_refresh
+
+            await queue_avatar_refresh(self.db, employee_nos)
 
     @staticmethod
     def _validate_workflow_readiness(nodes, flow):
@@ -1183,8 +1191,9 @@ class PerformanceProjectService:
     async def create_project(self, cycle_ref: str, payload: dict[str, Any], *, actor_type: str, actor_id: int) -> PerformanceProject:
         name, description, administrators, settings = self._validate_payload(payload)
         self._validate_schedule(PROJECT_STATUS_DRAFT, {}, settings["flow_settings"])
+        avatar_employee_nos = set()
         if payload.get("configuration_completed") is True:
-            await self._validate_configuration(settings, PROJECT_STATUS_DRAFT, {}, cycle_ref=cycle_ref)
+            avatar_employee_nos = await self._validate_configuration(settings, PROJECT_STATUS_DRAFT, {}, cycle_ref=cycle_ref)
         await self.validate_template(cycle_ref, settings.get("template_id"))
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"])
@@ -1211,6 +1220,7 @@ class PerformanceProjectService:
             subject_ref=project.project_ref,
             after_state=self.serialize(project),
         ))
+        await self._queue_avatar_refresh(avatar_employee_nos)
         await self.db.commit()
         await self.db.refresh(project)
         return project
@@ -1253,8 +1263,9 @@ class PerformanceProjectService:
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"], project.settings or {})
         self._validate_schedule(project.status, old_flow, settings["flow_settings"])
+        avatar_employee_nos = set()
         if payload.get("configuration_completed") is True or (project.status == PROJECT_STATUS_DRAFT and settings.get("configuration_completed") and (settings.get("flow_settings") != old_flow or settings.get("template_id") != (project.settings or {}).get("template_id"))):
-            await self._validate_configuration(settings, project.status, old_flow, cycle_ref=project.cycle_ref if project.status == PROJECT_STATUS_DRAFT else None)
+            avatar_employee_nos = await self._validate_configuration(settings, project.status, old_flow, cycle_ref=project.cycle_ref if project.status == PROJECT_STATUS_DRAFT else None)
         if "flow_settings" in payload or payload.get("calibration_operations"):
             old_flow, new_flow, structural = validate_calibration_change(project, (project.settings or {}).get("flow_settings") or {}, settings["flow_settings"], payload.get("calibration_operations") or [], payload.get("calibration_base_digest"))
             settings["flow_settings"] = new_flow
@@ -1285,6 +1296,7 @@ class PerformanceProjectService:
             before_state=before,
             after_state=self.serialize(project),
         ))
+        await self._queue_avatar_refresh(avatar_employee_nos)
         await self.db.commit()
         await self.db.refresh(project)
         if payload.get("notify_calibrators") and notify:
@@ -1784,6 +1796,7 @@ class PerformanceProjectService:
                 "title": "绩效项目已启动", "content": f"{person.display_name}，你参与的绩效项目“{project.name}”已启动，请查看本人任务。",
                 "receiver_count": 1, "errors": [], "missing_variables": [],
             } for person in selected], [f"employee:{person.employee_no}" for person in selected])
+        await self._queue_avatar_refresh({person.employee_no for person in selected})
         if commit:
             await self.db.commit()
             await self.db.refresh(project)

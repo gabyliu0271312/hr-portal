@@ -71,7 +71,7 @@ describe('PerformanceMemberIdentity', () => {
   })
 
   it('刷新组配置后名称颜色及成员标签跟随响应，纯姓名模式同样复用', async () => {
-    const wrapper = mount(PerformanceMemberIdentity, { props: { displayName: '员工示例', showAvatar: false, identityStatus: { live_employment_status: '在职', delegations: [], group_tags: [{ group_id: 1, name: '旧组名', text_color: '#151b70', bg_color: 'rgba(91,101,245,0.2)' }] } } })
+    const wrapper = mount(PerformanceMemberIdentity, { props: { displayName: '员工示例', showAvatar: false, avatarUrl: 'https://example.test/avatar.png', fallbackText: '花', identityStatus: { live_employment_status: '在职', delegations: [], group_tags: [{ group_id: 1, name: '旧组名', text_color: '#151b70', bg_color: 'rgba(91,101,245,0.2)' }] } } })
     expect(wrapper.find('.member-avatar').exists()).toBe(false)
     expect(wrapper.find('button').exists()).toBe(false)
     await wrapper.setProps({ identityStatus: { live_employment_status: '在职', delegations: [], group_tags: [{ group_id: 1, name: '修改后组名', text_color: '#2f0080', bg_color: 'rgba(141,85,237,0.2)' }] } })

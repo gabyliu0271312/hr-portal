@@ -13,6 +13,8 @@ class UserListItem(BaseModel):
     last_login_at: datetime | None
     locked_until: datetime | None
     feishu_user_id: str | None = None
+    avatar_url: str | None = None
+    avatar_fallback_text: str | None = None
     role_names: list[str] = []
     org_scope_names: list[str] = []
     cost_center_scope_names: list[str] = []
