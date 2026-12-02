@@ -5,7 +5,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16.473 17.887A9.46 9.46 0 0 1 10.5 20a9.5 9.5 0 1 1 9.5-9.5 9.46 9.46 0 0 1-2.113 5.973l3.773 3.773a.996.996 0 0 1-.007 1.407.996.996 0 0 1-1.407.007l-3.773-3.773ZM18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0Z" fill="currentColor" /></svg>
       </span>
       <div ref="content" class="performance-select-shell__content">
-        <span v-if="!selectedItems.length && !query" class="performance-select-shell__placeholder">{{ placeholder }}</span>
+        <span v-if="!selectedItems.length && !query && !hasCompositionText" class="performance-select-shell__placeholder">{{ placeholder }}</span>
         <PerformanceSelectTag v-for="item in visibleItems" v-show="!query || !hideSelectedOnQuery" :key="item.value" :label="item.label" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :closable="tagClosable && selectionStyle !== 'plain'" :stop-click="!inputFill" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
         <ElPopover v-if="overflowItems.length" placement="top" trigger="hover" :width="'auto'" :show-after="0" :hide-after="100" :teleported="true" :popper-style="{ zIndex: 'calc(var(--performance-popover-z-index) + 1)' }" popper-class="performance-select-overflow-popper">
           <template #reference><button class="performance-select-shell__overflow-count" type="button" :aria-label="`${ariaLabel}还有${overflowItems.length}项`" @click.stop>+{{ overflowItems.length }}</button></template>
@@ -13,7 +13,13 @@
             <PerformanceSelectTag v-for="item in overflowItems" :key="item.value" :label="item.label" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value, false)" />
           </div>
         </ElPopover>
-        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }" @focus="onInputFocus" @keydown.esc.stop="close()" />
+        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length || hasCompositionText ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }"
+          @focus="onInputFocus"
+          @blur="hasCompositionText = false"
+          @compositionupdate="hasCompositionText = hidePlaceholderWhileComposing && Boolean($event.data)"
+          @compositionend="hasCompositionText = false"
+          @keydown.esc.stop="close()"
+        />
       </div>
       <button v-if="selectedItems.length && selectionStyle !== 'plain'" class="performance-select-shell__clear" type="button" :disabled="disabled || lockedValues.length > 0" :aria-label="clearLabel" @click.stop="clearAll">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor" /><path d="m8 8 8 8M16 8l-8 8" stroke="white" stroke-width="2" /></svg>
@@ -45,6 +51,7 @@ const props = withDefaults(defineProps<{
   modelValue: string[]
   selectedItems?: PerformanceSelectItem[]
   placeholder?: string
+  hidePlaceholderWhileComposing?: boolean
   ariaLabel?: string
   popupLabel?: string
   clearLabel?: string
@@ -75,6 +82,7 @@ const props = withDefaults(defineProps<{
   hideSelectedOnQuery?: boolean
 }>(), {
   selectedItems: () => [], placeholder: '请选择', ariaLabel: '选择器', popupLabel: '选项', clearLabel: '清空已选',
+  hidePlaceholderWhileComposing: false,
   popupHeight: 'auto', popupWidth: undefined, popupMaxHeight: 320, maxVisibleTags: 0, autoHeight: false, selectionStyle: 'tags', tagShape: 'default', openOnFocus: true, openOnSearch: false, hideArrow: false, disabledSurface: 'muted', disabled: false, lockedValues: () => [], searchPrefix: false, tagClosable: true, inputFill: false, hideSelectedOnQuery: false,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: string[]]; 'update:query': [value: string]; open: []; close: []; keydown: [event: KeyboardEvent] }>()
@@ -89,6 +97,7 @@ let restoringFocus = false
 let popupObserver: ResizeObserver | undefined
 const visibleCount = ref(props.selectedItems.length)
 const query = defineModel<string>('query', { default: '' })
+const hasCompositionText = ref(false)
 const popupStyle = ref<Record<string, string>>({ visibility: 'hidden' })
 const popupHeightStyle = computed(() => props.popupHeight === 'auto' ? 'auto' : `${props.popupHeight}px`)
 const visibleItems = computed(() => props.selectedItems.slice(0, props.selectionStyle === 'plain' ? 1 : visibleCount.value))

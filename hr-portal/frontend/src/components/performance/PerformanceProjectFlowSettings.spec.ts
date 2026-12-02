@@ -225,6 +225,48 @@ describe('PerformanceProjectFlowSettings', () => {
     wrapper.unmount()
   })
 
+  it('hides the reconsideration placeholder during IME input without searching until commit', async () => {
+    const search = vi.spyOn(performanceProjectApi, 'searchEvaluatorPeople').mockResolvedValue([])
+    const wrapper = mount(PerformanceProjectFlowSettings, {
+      attachTo: document.body,
+      props: { nodes: [node('result_reconsideration', 1)], cycleId: 12, projectStatus: 'DRAFT' },
+    })
+    const picker = wrapper.getComponent(PerformancePersonSelect)
+    const input = picker.get<HTMLInputElement>('input[role="combobox"]')
+    const placeholder = () => picker.find('.performance-select-shell__placeholder')
+    const composition = async (type: string, data = '') => {
+      input.element.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }))
+      await wrapper.vm.$nextTick()
+    }
+
+    input.element.focus()
+    await composition('compositionstart')
+    expect(placeholder().text()).toBe('请选择')
+    await composition('compositionupdate', 'li')
+    input.element.value = 'li'
+    await input.trigger('input', { isComposing: true })
+    expect(placeholder().exists()).toBe(false)
+    expect(input.attributes('placeholder')).toBeUndefined()
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(search).not.toHaveBeenCalled()
+
+    input.element.value = ''
+    await composition('compositionend')
+    expect(placeholder().text()).toBe('请选择')
+    expect(input.attributes('placeholder')).toBe('请选择')
+    expect(search).not.toHaveBeenCalled()
+
+    await composition('compositionstart')
+    await composition('compositionupdate', 'li')
+    input.element.value = '李'
+    await composition('compositionend', '李')
+    await flushPromises()
+    expect(placeholder().exists()).toBe(false)
+    expect(input.attributes('aria-expanded')).toBe('true')
+    expect(search.mock.calls).toEqual([[12, '李']])
+    wrapper.unmount()
+  })
+
   it.each(['STARTING', 'STARTED', 'ARCHIVED'])('keeps saved reconsideration names visible but locked in %s', async projectStatus => {
     const wrapper = mount(PerformanceProjectFlowSettings, { props: {
       nodes: [node('result_reconsideration', 1)], projectStatus,

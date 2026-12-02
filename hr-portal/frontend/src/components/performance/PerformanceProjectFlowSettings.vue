@@ -138,6 +138,7 @@
           placeholder="请选择"
           multiple
           close-on-select
+          hide-placeholder-while-composing
           :highlight-active-option="false"
           hide-arrow
           auto-height
