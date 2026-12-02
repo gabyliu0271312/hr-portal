@@ -2823,10 +2823,19 @@ export interface PerformanceDistributionAssessmentOption {
   grade_options: Array<{ value: string; label: string; legacy_value?: string }>
 }
 
+export interface PerformanceProjectDefaultInvitePair {
+  target_employee_no: string
+  reviewer_employee_no: string
+}
+
 export interface PerformanceProjectFlowSettings {
   node_settings: Record<string, {
     invite?: {
       default_invite: 'DIRECT_SUBORDINATES' | 'NONE'
+      limit_employee_types_enabled?: boolean
+      limit_employee_types?: string[]
+      default_invite_participants_only?: boolean
+      imported_default_invites?: PerformanceProjectDefaultInvitePair[]
       minimum_invited_count: number
       maximum_invited_count?: number | null
       maximum_invite_mode?: 'SUGGESTED' | 'LIMIT'
@@ -3354,6 +3363,16 @@ export const performanceProjectApi = {
   },
   async update(id: number, payload: PerformanceProjectPatch): Promise<PerformanceProject> {
     const { data } = await api.patch<PerformanceProject>(`/performance/projects/${id}`, payload)
+    return data
+  },
+  async downloadDefaultInviteTemplate(id: number): Promise<Blob> {
+    const { data } = await api.get<Blob>(`/performance/projects/${id}/review-360/default-invite-template`, { responseType: 'blob' })
+    return data
+  },
+  async previewDefaultInviteImport(id: number, file: File): Promise<{ items: PerformanceProjectDefaultInvitePair[] }> {
+    const payload = new FormData()
+    payload.append('file', file)
+    const { data } = await api.post<{ items: PerformanceProjectDefaultInvitePair[] }>(`/performance/projects/${id}/review-360/default-invite-import`, payload)
     return data
   },
   async backfillWorkflowNodes(id: number, node_times: Record<string, PerformanceProjectNodeTime>): Promise<{ project_id: number; created_node_ids: string[] }> {

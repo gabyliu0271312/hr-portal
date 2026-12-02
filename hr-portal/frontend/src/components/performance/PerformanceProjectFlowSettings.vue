@@ -179,9 +179,12 @@
       v-if="inviteDrawerNode"
       v-model="inviteDrawerOpen"
       :settings="inviteSettings(inviteDrawerNode)"
-      :people-options="peopleOptions"
+      :employee-type-options="employeeTypeOptions"
+      :project-id="projectId"
+      :project-status="projectStatus"
       :saving="inviteSaving"
       :save-error="inviteSaveError"
+      @open-options="emit('open-options')"
       @confirm="saveInviteSettings"
     />
     <PerformanceCalibrationRuleDrawer
@@ -243,6 +246,7 @@ const props = withDefaults(defineProps<{
   nodes: PerformanceWorkflowNode[]
   modelValue?: PerformanceProjectFlowSettings
   peopleOptions?: PeopleOption[]
+  employeeTypeOptions?: Array<{ value: string; label: string }>
   organizationTree?: PerformanceHrbpOrganizationNode[]
   hireDateRange?: { min: string | null; max: string | null }
   evaluatedCount?: number
@@ -393,8 +397,14 @@ function setDistributionEnabled(node: PerformanceWorkflowNode, value: boolean) {
 const hasPendingPhases = computed(() => calibrationHasNewPhases(baselineFlow.value, draft.value))
 function settingsForSave(settings: PerformanceProjectFlowSettings) {
   const submitted = cloneSettings(mergeProjectDisplayChanges(savedFlow.value, projectFlowWithUtcTimes(baselineFlow.value), projectFlowWithUtcTimes(settings)))
-  const invite = first360NodeKey.value ? submitted.node_settings[first360NodeKey.value]?.invite : undefined
-  if (invite) invite.allow_voluntary_okr_access ??= false
+  const inviteKey = first360NodeKey.value
+  const inviteNode = inviteKey ? submitted.node_settings[inviteKey] : undefined
+  if (inviteNode?.invite && inviteKey) {
+    if (!savedFlow.value.node_settings[inviteKey]?.invite) {
+      inviteNode.invite = { ...settings.node_settings[inviteKey]?.invite, ...inviteNode.invite }
+    }
+    inviteNode.invite.allow_voluntary_okr_access ??= false
+  }
   return submitted
 }
 function acceptSaved(project: ProjectSettingsResponse, submitted: PerformanceProjectFlowSettings, settings: PerformanceProjectFlowSettings, remainingDraft?: PerformanceProjectFlowSettings) {

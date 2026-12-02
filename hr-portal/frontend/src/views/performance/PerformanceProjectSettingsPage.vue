@@ -81,6 +81,7 @@
           @pending-change="flowPending = $event"
           :distribution-assessment-options="distributionAssessmentOptions"
           :people-options="evaluatorOptions.people"
+          :employee-type-options="evaluatorOptions.employee_types"
           :organization-tree="evaluatorOptions.organization_tree"
           :hire-date-range="evaluatorOptions.hire_date_range"
           :position-level-options="evaluatorOptions.position_levels"

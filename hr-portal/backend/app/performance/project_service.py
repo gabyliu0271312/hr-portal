@@ -50,6 +50,33 @@ class ProjectValidationError(ValueError):
     pass
 
 
+INVITE_LOCKED_FIELDS = {
+    "default_invite": "DIRECT_SUBORDINATES",
+    "minimum_invited_count": 0,
+    "maximum_invited_count": None,
+    "second_prompt_enabled": False,
+    "second_prompt_count": None,
+    "second_prompt_mode": "SUGGESTED",
+    "exclude_default_invite_from_limit": False,
+    "recommended_invite": [],
+    "allow_voluntary_okr_access": False,
+    "imported_default_invites": [],
+}
+
+
+def validate_started_invite_settings(old_nodes, new_nodes):
+    for node_id in old_nodes.keys() | new_nodes.keys():
+        before = (old_nodes.get(node_id) or {}).get("invite") or {}
+        after = (new_nodes.get(node_id) or {}).get("invite") or {}
+        if not before and after:
+            before = {"minimum_invited_count": 5, "exclude_default_invite_from_limit": True}
+        if (before and not after) or any(
+            before.get(key, default) != after.get(key, default)
+            for key, default in INVITE_LOCKED_FIELDS.items()
+        ):
+            raise CalibrationConflict("PROJECT_360_INVITE_LOCKED", "项目已启动，不能修改已锁定的360°评估人设置")
+
+
 def reconsideration_handler_employee_nos(node_settings) -> list[str]:
     reconsideration = (node_settings or {}).get("result_reconsideration") or {}
     values = reconsideration.get("handler_employee_nos")
@@ -712,6 +739,8 @@ class PerformanceProjectService:
             if invite is not None:
                 if not isinstance(invite, dict):
                     raise ProjectValidationError("360°邀请设置格式不正确")
+                previous_invite = (((existing_flow_settings or {}).get("node_settings") or {}).get(node_id) or {}).get("invite") or {}
+                invite = {**previous_invite, **invite}
                 default_invite = str(invite.get("default_invite") or "DIRECT_SUBORDINATES")
                 if default_invite not in {"DIRECT_SUBORDINATES", "NONE"}:
                     raise ProjectValidationError("默认邀请方式不合法")
@@ -738,9 +767,30 @@ class PerformanceProjectService:
                 recommended = invite.get("recommended_invite", [])
                 if not isinstance(recommended, list) or not all(isinstance(item, str) and item.strip() for item in recommended):
                     raise ProjectValidationError("推荐邀请设置格式不正确")
-                previous_invite = (((existing_flow_settings or {}).get("node_settings") or {}).get(node_id) or {}).get("invite") or {}
                 voluntary = invite.get("allow_voluntary_evaluation", False)
-                voluntary_okr = invite.get("allow_voluntary_okr_access", previous_invite.get("allow_voluntary_okr_access", False))
+                voluntary_okr = invite.get("allow_voluntary_okr_access", False)
+                scope = {}
+                for key in ("limit_employee_types_enabled", "default_invite_participants_only"):
+                    if key in invite:
+                        if not isinstance(invite[key], bool):
+                            raise ProjectValidationError("默认邀请范围设置格式不正确")
+                        scope[key] = invite[key]
+                if "limit_employee_types" in invite:
+                    types = invite["limit_employee_types"]
+                    if not isinstance(types, list) or len(types) > 100 or any(
+                        not isinstance(value, str) or not value.strip() or len(value) > 64 for value in types
+                    ):
+                        raise ProjectValidationError("默认邀请人员类型格式不正确")
+                    scope["limit_employee_types"] = list(dict.fromkeys(value.strip() for value in types))
+                if scope.get("limit_employee_types_enabled") and not scope.get("limit_employee_types"):
+                    raise ProjectValidationError("请至少选择一种人员类型")
+                if "imported_default_invites" in invite:
+                    from app.performance.reviewer_360_import import normalize_default_invite_rows
+
+                    try:
+                        scope["imported_default_invites"] = normalize_default_invite_rows(invite["imported_default_invites"])
+                    except ValueError as exc:
+                        raise ProjectValidationError(str(exc)) from exc
                 if not isinstance(voluntary, bool) or not isinstance(voluntary_okr, bool):
                     raise ProjectValidationError("自愿评估设置格式不正确")
                 normalized["invite"] = {
@@ -757,6 +807,7 @@ class PerformanceProjectService:
                     "recommended_invite": list(dict.fromkeys(recommended)),
                     "allow_voluntary_evaluation": voluntary,
                     "allow_voluntary_okr_access": voluntary_okr,
+                    **scope,
                 }
             calibration = raw.get("calibration")
             if calibration is not None:
@@ -1144,6 +1195,57 @@ class PerformanceProjectService:
                 continue
             raise ProjectValidationError("组织内暂不允许手动开通绩效结果")
 
+    async def _validate_default_invite_config(self, cycle_ref, settings, *, previous=None, people=None, cycle=None, project_id=None):
+        nodes = (settings.get("flow_settings") or {}).get("node_settings") or {}
+        old_nodes = ((previous or {}).get("flow_settings") or {}).get("node_settings") or {}
+        changed = []
+        validate_pairs = previous is None or any(
+            previous.get(key) != settings.get(key) for key in ("evaluator_rules", "scope_rules", "scope_limited", "scope_employee_nos", "template_id")
+        )
+        for node_id, node in nodes.items():
+            invite = node.get("invite") or {}
+            old = (old_nodes.get(node_id) or {}).get("invite") or {}
+            rows = invite.get("imported_default_invites") or []
+            types = invite.get("limit_employee_types") or []
+            check_rows = rows if validate_pairs or rows != (old.get("imported_default_invites") or []) else []
+            check_types = types if invite.get("limit_employee_types_enabled") and (
+                previous is None or types != (old.get("limit_employee_types") or []) or not old.get("limit_employee_types_enabled")
+            ) else []
+            if check_rows or check_types:
+                changed.append((node_id, check_rows, check_types))
+        if not changed:
+            return
+        if cycle is None:
+            cycle = await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))
+        if cycle is None:
+            raise ProjectValidationError("绩效周期不存在")
+        if people is None:
+            _, people = await self._cycle_snapshot_people(cycle)
+        template_id = settings.get("template_id")
+        workflow = await self.db.get(PerformanceTemplateWorkflow, template_id) if template_id else None
+        valid_nodes = {
+            str(node.get("node_id") or f"node-{index + 1}")
+            for index, node in enumerate((workflow.nodes if workflow else None) or [])
+            if node.get("node_type") == "evaluation" and node_role_code(node) == ROLE_REVIEWER_360
+        }
+        valid_types = {normalize_roster_text(person.employee_type) for person in self._cycle_eligible_people(people, cycle)}
+        known = {person.employee_no for person in people}
+        target_nos = set()
+        if any(rows for _, rows, _ in changed):
+            targets, _ = self._classify_people(people, settings, cycle)
+            target_nos = {person.employee_no for person in targets}
+            target_nos -= await self.occupied_employee_nos(cycle_ref, list(target_nos), project_id=project_id)
+        for node_id, rows, types in changed:
+            if node_id not in valid_nodes:
+                raise ProjectValidationError("默认邀请配置不属于当前模板的360°评估环节")
+            if set(types) - valid_types:
+                raise ProjectValidationError("所选人员类型不在当前周期人员类型中")
+            for index, row in enumerate(rows, start=2):
+                if row["target_employee_no"] not in target_nos:
+                    raise ProjectValidationError(f"导入名单第 {index} 行的被评估人不在当前项目参评范围内")
+                if row["reviewer_employee_no"] not in known:
+                    raise ProjectValidationError(f"导入名单第 {index} 行的360°评估人不在当前周期人员快照中")
+
     async def _validate_distribution_template_options(self, template_id: int | None, flow_settings: dict[str, Any]) -> None:
         configured = []
         for node_settings in (flow_settings.get("node_settings") or {}).values():
@@ -1195,6 +1297,7 @@ class PerformanceProjectService:
         if payload.get("configuration_completed") is True:
             avatar_employee_nos = await self._validate_configuration(settings, PROJECT_STATUS_DRAFT, {}, cycle_ref=cycle_ref)
         await self.validate_template(cycle_ref, settings.get("template_id"))
+        await self._validate_default_invite_config(cycle_ref, settings)
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"])
         if settings.get("evaluator_rules", {}).get("groups") or payload.get("configuration_completed") is not None:
@@ -1247,6 +1350,7 @@ class PerformanceProjectService:
         if project.status != PROJECT_STATUS_DRAFT and "flow_settings" in payload:
             before_nodes = old_flow.get("node_settings") or {}
             after_nodes = settings["flow_settings"]["node_settings"]
+            validate_started_invite_settings(before_nodes, after_nodes)
             if any(reconsideration_handler_employee_nos(before_nodes.get(node_id)) != reconsideration_handler_employee_nos(after_nodes.get(node_id))
                    for node_id in before_nodes.keys() | after_nodes.keys()):
                 raise ProjectValidationError("项目已启动，不能修改兜底复议处理人")
@@ -1260,6 +1364,7 @@ class PerformanceProjectService:
             or payload.get("configuration_completed") is not None
         ):
             await self._validate_draft_conflicts(project.cycle_ref, settings, project_id=project.id)
+        await self._validate_default_invite_config(project.cycle_ref, settings, previous=project.settings or {}, project_id=project.id)
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"], project.settings or {})
         self._validate_schedule(project.status, old_flow, settings["flow_settings"])
@@ -1664,6 +1769,7 @@ class PerformanceProjectService:
             calibration = {node["node_id"]: resolve_calibration(node, flow, people_by_employee, [person.employee_no for person in task_people], require_complete=True) for node in nodes if node.get("node_type") == "calibration"}
         except ValueError as exc:
             raise ProjectValidationError(str(exc)) from exc
+        await self._validate_default_invite_config(project.cycle_ref, project.settings or {}, people=people, cycle=cycle, project_id=project.id)
         content_library = list((workflow.content_library if workflow else []) or [])
         before = self.serialize(project)
         from app.performance.comparison_config_service import PerformanceComparisonConfigService
@@ -1703,6 +1809,17 @@ class PerformanceProjectService:
             ))
         flow_settings = (project.settings or {}).get("flow_settings") or {}
         node_times = flow_settings.get("node_times") or {}
+        from app.performance.reviewer_360_task_service import default_people, indexed_default_invites, shared_default_scope
+
+        invite_nodes = flow_settings.get("node_settings") or {}
+        common_invite = shared_default_scope(invite_nodes, (
+            str(node.get("node_id") or f"node-{index + 1}")
+            for index, node in enumerate(nodes) if node.get("node_type") == "evaluation" and node_role_code(node) == ROLE_REVIEWER_360
+        ))
+        direct_reports = {}
+        for reviewer in people:
+            direct_reports.setdefault(reviewer.direct_supervisor_employee_no, []).append(reviewer)
+        participant_nos = {person.employee_no for person in task_people}
         for index, source_node in enumerate(nodes):
             node_type = source_node.get("node_type")
             if node_type in {"calibration", "result_reconsideration"}:
@@ -1748,26 +1865,23 @@ class PerformanceProjectService:
                         status="pending",
                     ))
             if node_type == "evaluation" and node_role_code(raw_node) == ROLE_REVIEWER_360:
-                invite = (((flow_settings.get("node_settings") or {}).get(node_id) or {}).get("invite") or {})
-                if invite.get("default_invite", "DIRECT_SUBORDINATES") == "DIRECT_SUBORDINATES" and not project.settings.get("reviewer_360_default_on_submit"):
+                invite = {**((invite_nodes.get(node_id) or {}).get("invite") or {}), **common_invite}
+                if not project.settings.get("reviewer_360_default_on_submit"):
                     timing = node_times.get(node_id) or {}
                     available_at = _parse_time(timing.get("start_at"))
                     due_at = _parse_time(timing.get("end_at") or timing.get("appeal_deadline"))
-                    direct_reports = {}
-                    for reviewer in people:
-                        direct_reports.setdefault(reviewer.direct_supervisor_employee_no, []).append(reviewer)
+                    imported = indexed_default_invites(invite)
                     for target in task_people:
-                        for reviewer in direct_reports.get(target.employee_no, []):
-                            reviewer_status = getattr(reviewer, "live_employment_status", None) or reviewer.employment_status
-                            if reviewer_status == "离职":
-                                continue
+                        for reviewer_no in default_people(invite, people_by_employee, target.employee_no, participant_nos,
+                                                          direct_reports=direct_reports.get(target.employee_no, ()),
+                                                          imported=imported.get(target.employee_no, ())):
                             self.db.add(PerformanceNodeTask(
                                 project_id=project.id,
                                 cycle_ref=project.cycle_ref,
                                 member_snapshot_id=member_snapshot.id,
                                 node_snapshot_id=node_snapshot.id,
                                 target_employee_no=target.employee_no,
-                                handler_ref=reviewer.employee_no,
+                                handler_ref=reviewer_no,
                                 task_kind="evaluation",
                                 phase_id="",
                                 available_at=available_at,
@@ -1782,7 +1896,7 @@ class PerformanceProjectService:
                                 actor_type="SYSTEM",
                                 actor_ref="0",
                                 subject_type="REVIEWER_360",
-                                subject_ref=reviewer.employee_no,
+                                subject_ref=reviewer_no,
                                 after_state={
                                     "project_id": project.id,
                                     "node_id": node_id,
@@ -1944,6 +2058,12 @@ class PerformanceProjectService:
             "configuration_completed": False,
         }
         name, description, administrators, settings = self._validate_payload(values, source_settings)
+        for node_settings in (settings["flow_settings"].get("node_settings") or {}).values():
+            invite = node_settings.get("invite") or {}
+            invite.pop("imported_default_invites", None)
+            if cycle_ref != project.cycle_ref:
+                invite.pop("limit_employee_types_enabled", None)
+                invite.pop("limit_employee_types", None)
         await self.validate_template(cycle_ref, settings.get("template_id"))
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"])

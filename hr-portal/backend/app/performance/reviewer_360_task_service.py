@@ -8,6 +8,7 @@ import json
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.data.employee_roster_contract import normalize_roster_text
 from app.performance.models import (
     PerformanceAuditEvent, PerformanceAuthorizationSnapshotPerson, PerformanceNodeTask,
     PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot,
@@ -199,14 +200,46 @@ async def candidate_people(db, task, target, snapshot):
                  or allow and (not partial or roles_by_person[person.employee_no] <= selected))]
 
 
-def default_people(settings, people, target_ref):
-    from app.performance import review_360_invites_router as invites
+DEFAULT_SCOPE_FIELDS = (
+    "limit_employee_types_enabled", "limit_employee_types", "default_invite_participants_only", "imported_default_invites",
+)
 
-    if settings.get("default_invite", "DIRECT_SUBORDINATES") != "DIRECT_SUBORDINATES":
-        return []
-    return [person.employee_no for person in people.values()
-            if person.employee_no != target_ref and person.direct_supervisor_employee_no == target_ref
-            and invites._employment_status(person) != "离职"]
+
+def shared_default_scope(settings, evaluation_node_ids):
+    node_id = next(iter(evaluation_node_ids), None)
+    common = (settings.get(node_id) or {}).get("invite") or {}
+    return {key: common[key] for key in DEFAULT_SCOPE_FIELDS if key in common}
+
+
+def indexed_default_invites(settings):
+    indexed = {}
+    for row in settings.get("imported_default_invites") or []:
+        indexed.setdefault(row["target_employee_no"], []).append(row["reviewer_employee_no"])
+    return indexed
+
+
+def default_people(settings, people, target_ref, participants=(), *, direct_reports=None, imported=None):
+    def active(person):
+        return (getattr(person, "live_employment_status", None) or person.employment_status) not in {"离职", "已离职"}
+
+    allowed_types = set(settings.get("limit_employee_types") or [])
+    selected = {}
+    if settings.get("default_invite", "DIRECT_SUBORDINATES") == "DIRECT_SUBORDINATES":
+        for person in people.values() if direct_reports is None else direct_reports:
+            if person.employee_no == target_ref or person.direct_supervisor_employee_no != target_ref or not active(person):
+                continue
+            if settings.get("limit_employee_types_enabled") and normalize_roster_text(person.employee_type) not in allowed_types:
+                continue
+            if settings.get("default_invite_participants_only") and person.employee_no not in participants:
+                continue
+            selected[person.employee_no] = None
+    if imported is None:
+        imported = indexed_default_invites(settings).get(target_ref, ())
+    for reviewer_no in imported:
+        person = people.get(reviewer_no)
+        if person is not None and reviewer_no != target_ref and active(person):
+            selected[reviewer_no] = None
+    return list(selected)
 
 
 def source_code(source, inviter, target_ref, people):
@@ -297,7 +330,25 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
             continue
         entries[employee_no] = (evaluation, event, state, False)
     seen = {str(event.subject_ref) for event in events}
-    defaults = default_people(settings, people, task.target_employee_no) if (project.settings or {}).get("reviewer_360_default_on_submit") else []
+    defaults = []
+    if (project.settings or {}).get("reviewer_360_default_on_submit"):
+        configured = (((project.settings or {}).get("flow_settings") or {}).get("node_settings") or {})
+        common = shared_default_scope(configured, (item.node_id for item in sorted(nodes, key=lambda n: n.node_order or 0) if invites._is_360_evaluation_node(item)))
+        default_settings = {**settings, **common}
+        participants = set()
+        if default_settings.get("default_invite_participants_only"):
+            member_scope = member_snapshot.source_filter or {}
+            if "task_generation_employee_nos" in member_scope:
+                participants = set(member_scope["task_generation_employee_nos"])
+            else:
+                from app.performance.project_service import PerformanceProjectService, ProjectValidationError
+
+                try:
+                    _, task_people, _ = await PerformanceProjectService(db).project_audience(project)
+                    participants = {person.employee_no for person in task_people}
+                except ProjectValidationError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+        defaults = default_people(default_settings, people, task.target_employee_no, participants)
     for employee_no in defaults:
         if employee_no not in seen and employee_no not in entries:
             entries[employee_no] = (None, None, {"source_type": "DEFAULT"}, True)

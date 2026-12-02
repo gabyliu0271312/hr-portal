@@ -1034,6 +1034,36 @@ describe('project save and leave feedback', () => {
   })
 })
 
+describe('project 360° default invite scope', () => {
+  it('loads the cycle employee types only when the scope is enabled and persists selected values', async () => {
+    const project = { ...await mocks.get(), template_id: 11, evaluator_rules: { groups: [{ conditions: [{ field: 'employee_type', operator: 'include', values: ['employee'] }] }] } }
+    mocks.get.mockResolvedValue(project)
+    mocks.getTemplateWorkflow.mockResolvedValue({ nodes: [{ node_id: 'review360', node_type: 'evaluation', name: '360°评估', order: 1, executor_role_code: 'assessment.reviewer_360' }] })
+    mocks.listEvaluatorOptions.mockResolvedValue({ organization_tree: [], people: [], employee_types: [{ value: 'employee', label: '正式员工' }, { value: 'intern', label: '实习生' }] })
+    mocks.update.mockImplementation(async (_id, patch) => ({ ...project, ...patch }))
+    const wrapper = page(false, true)
+    await flushPromises()
+    await button(wrapper, '下一步').trigger('click')
+    await flushPromises()
+    await button(wrapper, '设置').trigger('click')
+    expect(mocks.listEvaluatorOptions).not.toHaveBeenCalled()
+    await wrapper.get('button[aria-label="按人员类型限定默认邀请范围"]').trigger('click')
+    await flushPromises()
+    expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
+    expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
+    const types = wrapper.get('[role="group"][aria-label="人员类型"]')
+    expect(types.find('[role="combobox"]').exists()).toBe(false)
+    await types.get('input[aria-label="实习生"]').setValue(true)
+    await wrapper.get('.performance-drawer-footer__confirm').trigger('click')
+    await flushPromises()
+    expect(mocks.update.mock.calls.at(-1)?.[1].flow_settings.node_settings.review360.invite).toMatchObject({ limit_employee_types_enabled: true, limit_employee_types: ['intern'] })
+    await button(wrapper, '设置').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="实习生"]').element.checked).toBe(true)
+    expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+})
+
 describe('project administrator person picker', () => {
   it('loads cycle snapshot people and submits the chosen names', async () => {
     mocks.get.mockResolvedValue({ ...await mocks.get(), administrators: [] })

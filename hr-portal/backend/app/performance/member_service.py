@@ -13,6 +13,7 @@ from app.performance.models import (PerformanceProject, PerformanceProjectMember
     PerformanceCycleProjectManager, PerformanceResultReconsideration, PerformanceResultOpening,
     PROJECT_STATUS_STARTED)
 from app.performance.assessment_roles import node_role_code, ROLE_PROJECT_MANAGER, ROLE_REVIEWER_360
+from app.performance.reviewer_360_task_service import default_people, shared_default_scope
 
 
 async def add_member(db, project, cycle, people, employee_no, *, actor_type, actor_id,
@@ -78,6 +79,11 @@ async def add_member(db, project, cycle, people, employee_no, *, actor_type, act
     generation_nos = {item.employee_no for item in current_task_people}
     flow_settings = (project.settings or {}).get("flow_settings") or {}
     node_times = flow_settings.get("node_times") or {}
+    invite_nodes = flow_settings.get("node_settings") or {}
+    common_invite = shared_default_scope(invite_nodes, (
+        node.node_id for node in nodes
+        if node.node_type == "evaluation" and node_role_code((node.config or {}).get("template") or {}) == ROLE_REVIEWER_360
+    ))
     calibration_updates = {}
     try:
         if creates_tasks:
@@ -123,21 +129,16 @@ async def add_member(db, project, cycle, people, employee_no, *, actor_type, act
                 due_at=_parse_time(timing.get("end_at") or timing.get("appeal_deadline")),
                 status="pending",
             ))
-        # 360° 评估 invite_review：与 start_project 的 DIRECT_SUBORDINATES 默认邀请分支一致，
-        # 新加入成员同样为其直属下属生成邀请任务
         if node.node_type == "evaluation" and node_role_code(raw_node) == ROLE_REVIEWER_360:
-            invite = (((flow_settings.get("node_settings") or {}).get(node.node_id) or {}).get("invite") or {})
-            if invite.get("default_invite", "DIRECT_SUBORDINATES") == "DIRECT_SUBORDINATES" and not (project.settings or {}).get("reviewer_360_default_on_submit"):
+            invite = {**((invite_nodes.get(node.node_id) or {}).get("invite") or {}), **common_invite}
+            if not (project.settings or {}).get("reviewer_360_default_on_submit"):
                 available_at = _parse_time(timing.get("start_at"))
                 due_at = _parse_time(timing.get("end_at") or timing.get("appeal_deadline"))
-                for reviewer in people:
-                    reviewer_status = getattr(reviewer, "live_employment_status", None) or reviewer.employment_status
-                    if reviewer.direct_supervisor_employee_no != employee_no or reviewer_status == "离职":
-                        continue
+                for reviewer_no in default_people(invite, people_by_employee, employee_no, generation_nos):
                     db.add(PerformanceNodeTask(
                         project_id=project.id, cycle_ref=project.cycle_ref, member_snapshot_id=member_snapshot.id,
                         node_snapshot_id=node.id, target_employee_no=employee_no,
-                        handler_ref=reviewer.employee_no, task_kind="evaluation",
+                        handler_ref=reviewer_no, task_kind="evaluation",
                         phase_id="",
                         available_at=available_at, due_at=due_at,
                         status="pending",
@@ -150,7 +151,7 @@ async def add_member(db, project, cycle, people, employee_no, *, actor_type, act
                         actor_type="SYSTEM",
                         actor_ref="0",
                         subject_type="REVIEWER_360",
-                        subject_ref=reviewer.employee_no,
+                        subject_ref=reviewer_no,
                         after_state={
                             "project_id": project.id,
                             "node_id": node.node_id,

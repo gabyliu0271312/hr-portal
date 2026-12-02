@@ -398,6 +398,34 @@ async def test_reviewer_360_default_submit_timing_and_legacy_not_recomputed(revi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("departure_status", ["离职", "已离职"])
+async def test_reviewer_360_default_scope_and_import_create_only_new_eligible_tasks(reviewer_360_backend, departure_status):
+    data = reviewer_360_backend
+    data.project.settings["reviewer_360_default_on_submit"] = True
+    config = data.project.settings["flow_settings"]["node_settings"]["feedback"]["invite"]
+    config.update(limit_employee_types_enabled=True, limit_employee_types=["正式"], default_invite_participants_only=True,
+                  imported_default_invites=[{"target_employee_no": "E1", "reviewer_employee_no": no} for no in ("N2", "M1")])
+    data.snapshot.source_filter = {"task_generation_employee_nos": ["E1", "D1", "N1"]}
+    data.evaluations[:] = data.evaluations[1:]
+    data.events[:] = data.events[1:]
+    for no in ("D1", "N1", "N2", "R1"):
+        person = next(person for person in data.people if person.employee_no == no)
+        person.direct_supervisor_employee_no = "E1"
+        person.employee_type = "实习" if no in ("N1", "N2") else "正式"
+    next(person for person in data.people if person.employee_no == "M1").live_employment_status = departure_status
+    roster = await data.service.roster(data.db, data.task, data.node, data.project, editable=True)
+    assert [(item["employee_no"], item["source_type"], item["is_draft"]) for item in roster["items"]] == [
+        ("D1", "DEFAULT", True), ("N2", "DEFAULT", True), ("R1", "SELF", False),
+    ]
+    await data.routes._save_self_summary(601, data.routes.SelfSummaryAnswersPayload(version=1,
+        reviewer_360_version=roster["version"]), True, context(), data.db, "evaluation")
+    assert {task.handler_ref for task in data.evaluations if task.source_type == "DEFAULT"} == {"D1", "N2"}
+    config.update(limit_employee_types=["实习"])
+    frozen = await data.service.roster(data.db, data.task, data.node, data.project, snapshot=True)
+    assert [item["employee_no"] for item in frozen["items"]] == ["D1", "N2", "R1"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source,inviter,expected", [("DEFAULT", "E1", "DEFAULT"), ("MANUAL", "E1", "SELF"),
     ("MANUAL", "M1", "MANAGER"), ("MANUAL", "G1", "MANAGER"), ("MANUAL", "N1", "OTHER")])
 async def test_reviewer_360_stable_source_codes_use_frozen_supervisor_chain(reviewer_360_backend, source, inviter, expected):
@@ -1786,6 +1814,121 @@ def project(status="DRAFT", project_ref="project:one"):
         settings={"flow_settings": {"node_settings": {}}},
         template_id=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_default_invite_import_preview_patch_reopen_and_started_locks(monkeypatch):
+    from io import BytesIO
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from openpyxl import Workbook, load_workbook
+
+    from app.performance import models, projects_router as routes
+
+    headers = ("被评估人工号", "360°评估人工号")
+
+    def spreadsheet(*rows):
+        book = Workbook()
+        book.active.append(headers)
+        for row in rows:
+            book.active.append(row)
+        out = BytesIO()
+        book.save(out)
+        book.close()
+        return {"file": ("360.xlsx", out.getvalue())}
+
+    target = project()
+    target.settings.update(template_id=11, evaluator_rules={"groups": [
+        {"conditions": [{"field": "employee", "operator": "include", "values": ["001"]}]},
+    ]})
+    people = [SimpleNamespace(employee_no=no, employee_type=kind, employment_status="在职")
+              for no, kind in [("001", "正式"), ("002", "实习"), ("003", "正式")]]
+    workflow = SimpleNamespace(nodes=[{"node_id": "feedback", "node_type": "evaluation",
+                                       "executor_role_code": "assessment.reviewer_360"}])
+    db = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(cycle_ref=target.cycle_ref)),
+                         get=AsyncMock(side_effect=lambda model, _: workflow if model is models.PerformanceTemplateWorkflow else None),
+                         commit=AsyncMock(), refresh=AsyncMock(), rollback=AsyncMock(), add=lambda _: None)
+    monkeypatch.setattr(routes, "_get_project", AsyncMock(return_value=target))
+    monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", AsyncMock(return_value=(None, people)))
+    monkeypatch.setattr(PerformanceProjectService, "occupied_employee_nos", AsyncMock(return_value=set()))
+    monkeypatch.setattr(PerformanceProjectService, "backfill_workflow_nodes", AsyncMock())
+    monkeypatch.setattr(PerformanceProjectService, "_sync_node_task_times", AsyncMock())
+    app = FastAPI()
+    app.include_router(routes.router)
+    account = context()
+    app.dependency_overrides[routes.get_session] = lambda: db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: account
+
+    project_url = "/performance/projects/1"
+    import_url = project_url + "/review-360/default-invite-import"
+    template_url = project_url + "/review-360/default-invite-template"
+    valid_file = spreadsheet(("001", "002"))
+
+    def flow(patch):
+        return {"flow_settings": {"node_settings": {"feedback": {"invite": patch}}}}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(template_url)).status_code == 403
+        assert (await client.post(import_url, files=valid_file)).status_code == 403
+        account = context("performance.projects.manage", refs=(target.project_ref,))
+        template = await client.get(template_url)
+        assert template.status_code == 200
+        book = load_workbook(BytesIO(template.content))
+        assert list(book.active.values) == [headers]
+        book.close()
+        result = await client.post(import_url, files=valid_file)
+        assert result.status_code == 200, result.text
+        rows = [{"target_employee_no": "001", "reviewer_employee_no": "002"}]
+        assert result.json() == {"items": rows}
+        for invalid, error in [(spreadsheet(("001", "UNKNOWN")), "第 2 行"),
+                               (spreadsheet(("UNKNOWN", "001")), "第 2 行"),
+                               (spreadsheet(("001", "002"), ("001", "002")), "重复"),
+                               (spreadsheet((1, "002")), "文本"),
+                               (spreadsheet(("001", "=1+1")), "公式")]:
+            failed = await client.post(import_url, files=invalid)
+            assert failed.status_code == 422 and error in failed.json()["detail"]
+        with monkeypatch.context() as patch:
+            patch.setattr(routes, "DEFAULT_INVITE_MAX_UPLOAD_BYTES", 3)
+            assert (await client.post(import_url, files=valid_file)).status_code == 413
+        db.commit.assert_not_awaited()
+        assert not target.settings["flow_settings"]["node_settings"]
+        for invalid in (flow({"imported_default_invites": [{"target_employee_no": "003", "reviewer_employee_no": "002"}]}),
+                        flow({"limit_employee_types_enabled": True, "limit_employee_types": ["不存在的类别"]}),
+                        flow({"limit_employee_types_enabled": True, "limit_employee_types": []})):
+            assert (await client.patch(project_url, json=invalid)).status_code == 422
+        saved = await client.patch(project_url, json=flow({"default_invite": "NONE", "minimum_invited_count": 5,
+            "maximum_invited_count": 10, "second_prompt_enabled": True, "second_prompt_count": 12,
+            "allow_voluntary_okr_access": True, "imported_default_invites": rows,
+            "limit_employee_types_enabled": True, "limit_employee_types": ["正式"], "default_invite_participants_only": True}))
+        assert saved.status_code == 200, saved.text
+        saved_invite = saved.json()["flow_settings"]["node_settings"]["feedback"]["invite"]
+        assert saved_invite["imported_default_invites"] == rows and saved_invite["limit_employee_types"] == ["正式"]
+        replacement = [{"target_employee_no": "001", "reviewer_employee_no": "003"}]
+        replaced = await client.patch(project_url, json=flow({"imported_default_invites": replacement}))
+        assert replaced.status_code == 200
+        target.status = "STARTED"
+        assert (await client.get(template_url)).status_code == 409
+        assert (await client.post(import_url, files=valid_file)).status_code == 409
+        for field, forged in [("imported_default_invites", []), ("default_invite", "DIRECT_SUBORDINATES"),
+                              ("minimum_invited_count", 6), ("maximum_invited_count", 11),
+                              ("second_prompt_enabled", False), ("second_prompt_count", 13),
+                              ("second_prompt_mode", "LIMIT"), ("exclude_default_invite_from_limit", True),
+                              ("recommended_invite", ["DOTTED_SUBORDINATES"]), ("allow_voluntary_okr_access", False)]:
+            change = {field: forged, **({"second_prompt_count": None} if field == "second_prompt_enabled" else {})}
+            refused = await client.patch(project_url, json=flow(change))
+            assert refused.status_code == 409 and refused.json()["detail"]["code"] == "PROJECT_360_INVITE_LOCKED"
+        assert (await client.patch(project_url, json={"flow_settings": {"node_settings": {}}})).status_code == 409
+        updated = await client.patch(project_url, json=flow({"maximum_invite_mode": "LIMIT", "allow_voluntary_evaluation": True,
+            "default_invite_participants_only": False, "limit_employee_types": ["实习"]}))
+        assert updated.status_code == 200, updated.text
+        reopened = (await client.get(project_url)).json()["flow_settings"]["node_settings"]["feedback"]["invite"]
+        assert reopened == updated.json()["flow_settings"]["node_settings"]["feedback"]["invite"]
+        assert reopened["imported_default_invites"] == replacement and reopened["second_prompt_count"] == 12
+        assert reopened["allow_voluntary_okr_access"] is True and reopened["limit_employee_types"] == ["实习"]
+        assert reopened["maximum_invite_mode"] == "LIMIT" and reopened["default_invite_participants_only"] is False
+        assert db.commit.await_count == 3
 
 
 def test_audience_adjustment_uses_union_and_excludes_every_branch():

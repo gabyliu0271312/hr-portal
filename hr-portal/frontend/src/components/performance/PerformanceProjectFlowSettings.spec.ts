@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '@/api/client'
 import { performanceProjectApi } from '@/api/performance'
 import type { PerformanceWorkflowNode } from '@/api/performance'
 import PerformanceCalibrationDetailScreen from './PerformanceCalibrationDetailScreen.vue'
@@ -637,6 +638,195 @@ describe('PerformanceProjectFlowSettings', () => {
     ;(document.body.querySelector('[aria-label="允许自愿评估"]') as HTMLButtonElement).click()
     await wrapper.vm.$nextTick()
     expect(document.body.querySelector<HTMLInputElement>('input[aria-label="自愿评估时可查看被评估人的OKR"]')?.checked).toBe(access ?? false)
+    wrapper.unmount()
+  })
+
+  it('keeps previously selected employee types available and validates the enabled scope independently', async () => {
+    const settings = {
+      default_invite: 'DIRECT_SUBORDINATES' as const, minimum_invited_count: 5,
+      exclude_default_invite_from_limit: true, recommended_invite: [], allow_voluntary_evaluation: false,
+      limit_employee_types_enabled: true, limit_employee_types: ['旧类型'],
+    }
+    const wrapper = mount(PerformanceProject360InviteSettingsDrawer, { props: { modelValue: true, settings } })
+    const drawer = document.body.querySelector<HTMLElement>('[aria-label="360°评估人设置"]')!
+    const input = (label: string) => drawer.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const click = async (selector: string) => { drawer.querySelector<HTMLElement>(selector)!.click(); await wrapper.vm.$nextTick() }
+    expect(wrapper.emitted('open-options')).toHaveLength(1)
+    expect(input('旧类型').checked).toBe(true)
+    await wrapper.setProps({ employeeTypeOptions: [{ value: 'full_time', label: '正式员工' }] })
+    expect(input('旧类型').checked).toBe(true)
+    expect(input('正式员工').checked).toBe(false)
+    await click('input[aria-label="旧类型"]')
+    await click('.performance-drawer-footer__confirm')
+    expect(drawer.querySelector('[role="alert"]')?.textContent).toBe('请选择至少一种人员类型')
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+    await click('input[aria-label="正式员工"]')
+    await click('[aria-label="仅参评人员可被默认邀请"]')
+    await click('[aria-label="按人员类型限定默认邀请范围"]')
+    expect(drawer.querySelector('[role="group"][aria-label="人员类型"]')).toBeNull()
+    expect(drawer.querySelector('[aria-label="仅参评人员可被默认邀请"]')?.getAttribute('aria-checked')).toBe('true')
+    await click('.performance-drawer-footer__confirm')
+    expect(wrapper.emitted('confirm')?.at(-1)?.[0]).toMatchObject({ limit_employee_types_enabled: false, limit_employee_types: ['full_time'], default_invite_participants_only: true, exclude_default_invite_from_limit: true })
+    expect(settings.limit_employee_types).toEqual(['旧类型'])
+    wrapper.unmount()
+  })
+
+  it('locks only the restricted controls after start and preserves second-prompt data when max mode changes', async () => {
+    const settings = {
+      default_invite: 'DIRECT_SUBORDINATES' as const, minimum_invited_count: 5,
+      maximum_invited_count: 8, maximum_invite_mode: 'SUGGESTED' as const,
+      second_prompt_enabled: true, second_prompt_count: 10, second_prompt_mode: 'SUGGESTED' as const,
+      exclude_default_invite_from_limit: true, recommended_invite: ['SMART_RECOMMENDATION'],
+      allow_voluntary_evaluation: true, allow_voluntary_okr_access: true,
+      limit_employee_types_enabled: true, limit_employee_types: ['正式员工'],
+    }
+    const wrapper = mount(PerformanceProject360InviteSettingsDrawer, { props: { modelValue: true, settings, projectId: 12, projectStatus: 'STARTED' } })
+    const drawer = document.body.querySelector<HTMLElement>('[aria-label="360°评估人设置"]')!
+    const button = (text: string) => [...drawer.querySelectorAll('button')].find(item => item.textContent?.trim() === text)!
+    const labeled = (label: string) => [...drawer.querySelectorAll<HTMLInputElement | HTMLButtonElement>(`input[aria-label="${label}"], button[aria-label="${label}"]`)]
+    for (const label of ['选择与被评估人的关系', '虚线下级', '智能推荐', '最少邀请人数', '最多邀请人数', '邀请到指定人数后二次触发提示', '二次触发提示方式', '二次触发提示人数', '不计入邀请人数限制的角色', '直属下级', '自愿评估时可查看被评估人的OKR']) {
+      const controls = labeled(label)
+      expect(controls.length, label).toBeGreaterThan(0)
+      expect(controls.every(control => control.disabled), label).toBe(true)
+    }
+    expect(button('导入').disabled).toBe(true)
+    for (const label of ['按人员类型限定默认邀请范围', '仅参评人员可被默认邀请', '正式员工', '最多邀请人数提示方式', '允许自愿评估']) {
+      expect(labeled(label)[0].disabled, label).toBe(false)
+    }
+    expect(button('确定').disabled).toBe(false)
+    expect(button('取消').disabled).toBe(false)
+    labeled('最多邀请人数提示方式')[0].click()
+    await wrapper.vm.$nextTick()
+    const limit = [...document.body.querySelectorAll<HTMLButtonElement>('[aria-label="最多邀请人数提示方式选项"] [role="option"]')].find(item => item.textContent?.includes('限制值'))!
+    limit.click()
+    await wrapper.vm.$nextTick()
+    expect(labeled('邀请到指定人数后二次触发提示')[0]).toHaveProperty('checked', true)
+    expect(labeled('二次触发提示人数')[0]).toHaveProperty('value', '10')
+    labeled('仅参评人员可被默认邀请')[0].click()
+    labeled('允许自愿评估')[0].click()
+    await wrapper.vm.$nextTick()
+    button('确定').click()
+    expect(wrapper.emitted('confirm')?.at(-1)?.[0]).toEqual({ ...settings, maximum_invite_mode: 'LIMIT', default_invite_participants_only: true, allow_voluntary_evaluation: false })
+    await wrapper.setProps({ projectStatus: 'STARTING' })
+    expect(labeled('按人员类型限定默认邀请范围')[0].disabled).toBe(true)
+    expect(labeled('最多邀请人数提示方式')[0].disabled).toBe(true)
+    expect(button('确定').disabled).toBe(true)
+    expect(button('取消').disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('saves only selected scope fields on a legacy started project using the displayed invite defaults', async () => {
+    const initial = { node_settings: {}, node_times: {} }
+    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings }) as Awaited<ReturnType<typeof performanceProjectApi.update>>)
+    const wrapper = mount(PerformanceProjectFlowSettings, { props: {
+      nodes: [reviewer360Node(1)], modelValue: initial, projectStatus: 'STARTED', projectId: 12,
+      projectPayload: { name: '项目', description: null, administrators: [], flow_settings: initial },
+    } })
+    await wrapper.get('.outline-button').trigger('click')
+    const drawer = document.body.querySelector<HTMLElement>('[aria-label="360°评估人设置"]')!
+    drawer.querySelector<HTMLButtonElement>('[aria-label="仅参评人员可被默认邀请"]')!.click()
+    await wrapper.vm.$nextTick()
+    drawer.querySelector<HTMLButtonElement>('.performance-drawer-footer__confirm')!.click()
+    await flushPromises()
+    const invite = update.mock.calls[0][1].flow_settings?.node_settings['evaluation-1'].invite
+    expect(invite).toMatchObject({ default_invite_participants_only: true, minimum_invited_count: 5, exclude_default_invite_from_limit: true })
+    expect(invite).not.toHaveProperty('limit_employee_types_enabled')
+    expect(invite).not.toHaveProperty('limit_employee_types')
+    expect(invite).not.toHaveProperty('imported_default_invites')
+    wrapper.unmount()
+  })
+
+  it('validates imports, previews via multipart, and applies replacement only on drawer confirmation', async () => {
+    const original = [{ target_employee_no: 'A', reviewer_employee_no: 'B' }]
+    const items = [{ target_employee_no: '001', reviewer_employee_no: '002' }]
+    const initial = { node_settings: { 'evaluation-1': { invite: {
+      default_invite: 'DIRECT_SUBORDINATES' as const, minimum_invited_count: 5,
+      exclude_default_invite_from_limit: true, recommended_invite: [], allow_voluntary_evaluation: false,
+      imported_default_invites: original,
+    } } }, node_times: {} }
+    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings }) as Awaited<ReturnType<typeof performanceProjectApi.update>>)
+    let finishPreview!: (response: { data: { items: typeof items } }) => void
+    const post = vi.spyOn(api, 'post')
+      .mockRejectedValueOnce({ response: { data: { detail: '被评估人工号无效' } } })
+      .mockImplementationOnce(() => new Promise(resolve => { finishPreview = resolve }))
+      .mockResolvedValue({ data: { items } })
+    const get = vi.spyOn(api, 'get').mockRejectedValueOnce(new Error('network'))
+    const wrapper = mount(PerformanceProjectFlowSettings, { props: {
+      nodes: [reviewer360Node(1)], modelValue: initial, projectStatus: 'DRAFT', projectId: null,
+      projectPayload: { name: '项目', description: null, administrators: [], flow_settings: initial },
+    } })
+    const drawer = () => document.body.querySelector<HTMLElement>('[aria-label="360°评估人设置"]')!
+    const dialog = () => document.body.querySelector<HTMLElement>('.performance-dialog-overlay [role="dialog"]')!
+    const button = (parent: HTMLElement, label: string) => [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === label)!
+    const click = async (parent: HTMLElement, label: string) => { button(parent, label).click(); await flushPromises() }
+    const drop = async (file: File) => {
+      const event = new Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'dataTransfer', { value: { files: [file] } })
+      dialog().querySelector('.invite-import__drop')!.dispatchEvent(event)
+      await wrapper.vm.$nextTick()
+    }
+    await wrapper.get('.outline-button').trigger('click')
+    expect(button(drawer(), '导入').disabled).toBe(true)
+    await wrapper.setProps({ projectId: 12 })
+    expect(button(drawer(), '导入').querySelector('svg')?.getAttribute('width')).toBe('14')
+    await click(drawer(), '导入')
+    expect(drawer().hasAttribute('inert')).toBe(true)
+    expect(document.activeElement).toBe(dialog())
+    dialog().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(dialog()).toBeNull()
+    expect(drawer().hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(button(drawer(), '导入'))
+    await click(drawer(), '导入')
+    expect(dialog().textContent).toContain('请先下载模板,填写被评估人和360°评估人后上传,上传后将全量替换原导入数据')
+    expect(button(dialog(), '确定').disabled).toBe(true)
+    expect(button(drawer(), '确定').disabled).toBe(true)
+    await click(dialog(), '下载模板')
+    expect(get).toHaveBeenCalledWith('/performance/projects/12/review-360/default-invite-template', { responseType: 'blob' })
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('模板下载失败，请稍后重试')
+    await drop(new File(['fake'], 'invalid.csv'))
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('.xls 或 .xlsx')
+    const tooLarge = new File(['fake'], 'large.xlsx')
+    Object.defineProperty(tooLarge, 'size', { value: 50 * 1024 * 1024 + 1 })
+    await drop(tooLarge)
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('50 MB')
+    expect(button(dialog(), '确定').disabled).toBe(true)
+    expect(post).not.toHaveBeenCalled()
+    const file = new File(['fake'], 'invite.xlsx')
+    const input = dialog().querySelector<HTMLInputElement>('input[type="file"]')!
+    expect(input.accept).toBe('.xls,.xlsx')
+    Object.defineProperty(input, 'files', { value: [file] })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(button(dialog(), '确定').disabled).toBe(false)
+    button(dialog(), '确定').focus()
+    await click(dialog(), '确定')
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('被评估人工号无效')
+    expect(document.activeElement).toBe(dialog())
+    expect(post.mock.calls[0][0]).toBe('/performance/projects/12/review-360/default-invite-import')
+    expect((post.mock.calls[0][1] as FormData).get('file')).toBe(file)
+    await click(dialog(), '确定')
+    expect(button(dialog(), '确定').disabled).toBe(true)
+    expect(button(dialog(), '取消').disabled).toBe(true)
+    dialog().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(dialog()).not.toBeNull()
+    finishPreview({ data: { items } })
+    await flushPromises()
+    expect(dialog()).toBeNull()
+    expect(update).not.toHaveBeenCalled()
+    await click(drawer(), '取消')
+    await wrapper.get('.outline-button').trigger('click')
+    await click(drawer(), '确定')
+    expect(update.mock.calls[0][1].flow_settings?.node_settings['evaluation-1'].invite?.imported_default_invites).toEqual(original)
+    await wrapper.get('.outline-button').trigger('click')
+    await click(drawer(), '导入')
+    await drop(file)
+    await click(dialog(), '确定')
+    expect(update).toHaveBeenCalledTimes(1)
+    await click(drawer(), '确定')
+    expect(update.mock.calls[1][1].flow_settings?.node_settings['evaluation-1'].invite?.imported_default_invites).toEqual(items)
+    expect(initial.node_settings['evaluation-1'].invite.imported_default_invites).toEqual(original)
     wrapper.unmount()
   })
 

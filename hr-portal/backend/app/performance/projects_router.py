@@ -10,7 +10,8 @@ from typing import Annotated, Callable, Literal
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -43,6 +44,13 @@ from app.performance import shared_result_service as shared_results
 from app.performance import comparison_service
 from app.performance.batch_reminders import ReminderRequest
 from app.performance.comparison_schema import ComparisonPreviewPayload
+from app.performance.models import PROJECT_STATUS_DRAFT
+from app.performance.reviewer_360_import import (
+    MAX_UPLOAD_BYTES as DEFAULT_INVITE_MAX_UPLOAD_BYTES,
+    DefaultInviteImportError,
+    build_default_invite_template,
+    parse_default_invite_file,
+)
 
 router = APIRouter(prefix="/performance", tags=["performance-projects"])
 
@@ -6123,6 +6131,64 @@ async def update_project(
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return ProjectResponse(**PerformanceProjectService.serialize(project))
+
+
+@router.get("/projects/{project_id}/review-360/default-invite-template", response_class=Response)
+async def download_default_invite_template(
+    project_id: int,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    project = await _get_project(db, project_id)
+    if not _can_manage_project(context, project):
+        raise HTTPException(status_code=403, detail="无权管理当前项目")
+    if project.status != PROJECT_STATUS_DRAFT:
+        raise HTTPException(status_code=409, detail="仅草稿项目可下载 360° 默认邀请模板")
+    return Response(
+        content=await run_in_threadpool(build_default_invite_template),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": 'attachment; filename="360-default-invite-template.xlsx"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/projects/{project_id}/review-360/default-invite-import")
+async def preview_default_invite_import(
+    project_id: int,
+    response: Response,
+    file: UploadFile = File(...),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    project = await _get_project(db, project_id)
+    if not _can_manage_project(context, project):
+        raise HTTPException(status_code=403, detail="无权管理当前项目")
+    if project.status != PROJECT_STATUS_DRAFT:
+        raise HTTPException(status_code=409, detail="仅草稿项目可预览 360° 默认邀请导入")
+    if file.size is not None and file.size > DEFAULT_INVITE_MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Excel 文件不能超过 50 MB")
+    content = await file.read(DEFAULT_INVITE_MAX_UPLOAD_BYTES + 1)
+    if len(content) > DEFAULT_INVITE_MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Excel 文件不能超过 50 MB")
+    try:
+        rows = await run_in_threadpool(parse_default_invite_file, content, file.filename or "")
+        cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+        if cycle is None:
+            raise HTTPException(status_code=404, detail="周期不存在")
+        _, people = await PerformanceProjectService(db)._cycle_snapshot_people(cycle)
+    except (DefaultInviteImportError, ProjectValidationError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    employee_nos = {person.employee_no for person in people}
+    for number, pair in rows:
+        if pair["target_employee_no"] not in employee_nos:
+            raise HTTPException(status_code=422, detail=f"第 {number} 行：被评估人工号不在周期人员快照中")
+        if pair["reviewer_employee_no"] not in employee_nos:
+            raise HTTPException(status_code=422, detail=f"第 {number} 行：360°评估人工号不在周期人员快照中")
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": [pair for _, pair in rows]}
 
 
 @router.post("/projects/{project_id}/calibration-rule-preview")
