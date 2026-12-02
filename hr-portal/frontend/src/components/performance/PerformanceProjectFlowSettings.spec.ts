@@ -793,6 +793,7 @@ describe('PerformanceProjectFlowSettings', () => {
     expect(chooseFile).toHaveBeenCalledTimes(1)
     uploadButton.click()
     expect(chooseFile).toHaveBeenCalledTimes(2)
+    expect([...dialog().querySelectorAll('.invite-import__actions button')].map(button => button.textContent?.trim())).toEqual(['取消', '确定'])
     expect(button(dialog(), '确定').disabled).toBe(true)
     expect(button(drawer(), '确定').disabled).toBe(true)
     await click(dialog(), '下载模板')

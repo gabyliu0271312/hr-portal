@@ -17,8 +17,8 @@
     <p v-if="errorMessage" class="invite-import__error" role="alert">{{ errorMessage }}</p>
     <template #footer>
       <div class="invite-import__actions">
-        <UiButton variant="primary" :disabled="!selectedFile" :loading="uploading" @click="previewImport">确定</UiButton>
         <UiButton variant="secondary" :disabled="uploading" @click="open = false">取消</UiButton>
+        <UiButton variant="primary" :disabled="!selectedFile" :loading="uploading" @click="previewImport">确定</UiButton>
       </div>
     </template>
   </PerformanceDialogShell>
