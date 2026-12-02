@@ -175,21 +175,55 @@ describe('PerformanceProjectFlowSettings', () => {
     wrapper.unmount()
   })
 
-  it('uses the multi-select person component for reconsideration fallback handlers', async () => {
+  it('searches by keyword and displays selected reconsideration handlers by name', async () => {
+    const search = vi.spyOn(performanceProjectApi, 'searchEvaluatorPeople').mockResolvedValue([{ value: 'E002', label: '李四', sub_label: '总部/研发' }])
     const wrapper = mount(PerformanceProjectFlowSettings, {
+      attachTo: document.body,
       props: {
-        nodes: [node('result_reconsideration', 1)],
-        peopleOptions: [{ value: 'E001', label: '张三（E001）' }, { value: 'E002', label: '李四（E002）' }],
+        nodes: [node('result_reconsideration', 1)], cycleId: 12, projectStatus: 'DRAFT',
+        peopleOptions: [{ value: 'E001', label: '张三（E001）' }],
         modelValue: { node_settings: { 'result_reconsideration-1': { result_reconsideration: { handler_employee_nos: ['E001'] } } }, node_times: {} },
       },
     })
     const picker = wrapper.getComponent(PerformancePersonSelect)
+    const input = picker.get<HTMLInputElement>('input[role="combobox"]')
     expect(picker.props('multiple')).toBe(true)
-    expect(picker.props('modelValue')).toEqual(['E001'])
-    picker.vm.$emit('update:modelValue', ['E001', 'E002'])
-    await wrapper.vm.$nextTick()
+    expect(input.element.readOnly).toBe(false)
+    expect(input.element.disabled).toBe(false)
+    expect(picker.get('.performance-select-shell__tag-content').text()).toBe('张三')
+    expect(picker.find('.performance-select-shell__arrow').exists()).toBe(false)
+    await input.trigger('focus')
+    expect(search).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[aria-label="兜底复议处理人选项"]')).toBeNull()
+    await input.setValue('李')
+    await flushPromises()
+    expect(search).toHaveBeenCalledOnce()
+    expect(search).toHaveBeenCalledWith(12, '李')
+    const option = document.body.querySelector<HTMLButtonElement>('[aria-label="兜底复议处理人选项"] [role="option"]')!
+    expect(option.textContent).toContain('总部/研发')
+    expect(option.querySelector('.performance-flat-option-list__avatar')).not.toBeNull()
+    option.click()
+    await input.trigger('keydown', { key: 'Escape' })
     const emitted = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as any
     expect(emitted.node_settings['result_reconsideration-1'].result_reconsideration.handler_employee_nos).toEqual(['E001', 'E002'])
+    expect(picker.findAll('.performance-select-shell__tag-content').map(item => item.text())).toEqual(['张三', '李四'])
+    wrapper.unmount()
+  })
+
+  it.each(['STARTING', 'STARTED', 'ARCHIVED'])('keeps saved reconsideration names visible but locked in %s', async projectStatus => {
+    const wrapper = mount(PerformanceProjectFlowSettings, { props: {
+      nodes: [node('result_reconsideration', 1)], projectStatus,
+      peopleOptions: [{ value: 'E001', label: '张三' }],
+      modelValue: { node_settings: { 'result_reconsideration-1': { result_reconsideration: { handler_employee_nos: ['E001'] } } }, node_times: {} },
+    } })
+    const picker = wrapper.getComponent(PerformancePersonSelect)
+    expect(picker.get('.reconsideration-handler-select').classes()).toContain('disabled')
+    expect(picker.get<HTMLInputElement>('input[role="combobox"]').element.disabled).toBe(true)
+    expect(picker.get('.performance-select-shell__tag-content').text()).toBe('张三')
+    expect(picker.find('.performance-select-shell__tag-close').exists()).toBe(false)
+    picker.vm.$emit('update:modelValue', [])
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     wrapper.unmount()
   })
 

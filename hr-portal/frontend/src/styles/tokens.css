@@ -796,6 +796,7 @@
   --performance-button-danger-text: var(--color-bg-card);
 
   /* Shared performance selectors: shell, options and overflow tags. */
+  --performance-reconsideration-picker-width: 380px;
   --performance-select-height: var(--performance-control-height);
   --performance-select-content-height: 28px;
   --performance-select-padding-x: 11px;

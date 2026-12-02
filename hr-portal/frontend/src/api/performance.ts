@@ -3327,6 +3327,10 @@ export const performanceProjectApi = {
     const { data } = await api.get<PerformanceEvaluatorOptions>(`/performance/cycles/${cycleId}/evaluator-options`)
     return data
   },
+  async searchEvaluatorPeople(cycleId: number, keyword: string): Promise<Array<{ value: string; label: string; sub_label: string | null }>> {
+    const { data } = await api.get(`/performance/cycles/${cycleId}/evaluator-options`, { params: { keyword } })
+    return data.people
+  },
   async create(cycleId: number, payload: PerformanceProjectPayload): Promise<PerformanceProject> {
     const { data } = await api.post<PerformanceProject>(`/performance/cycles/${cycleId}/projects`, payload)
     return data

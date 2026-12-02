@@ -5805,11 +5805,12 @@ async def evaluator_options(
     cycle_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    keyword: Annotated[str | None, Query(max_length=128)] = None,
 ):
     cycle = await _get_cycle(db, cycle_id)
     await _assert_cycle_project_view(db, cycle, context)
     try:
-        return await PerformanceProjectService(db).evaluator_options(cycle)
+        return await PerformanceProjectService(db).evaluator_options(cycle, keyword=keyword)
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

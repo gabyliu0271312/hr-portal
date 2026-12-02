@@ -134,12 +134,18 @@
           :model-value="reconsiderationSettings(node).handler_employee_nos"
           :options="reconsiderationPeopleOptions"
           class="reconsideration-handler-select"
-          selection-style="plain"
           aria-label="兜底复议处理人"
-          placeholder="请选择人员"
+          placeholder="请选择"
           multiple
-          :remote-search="false"
-          @open="emit('open-options')"
+          hide-arrow
+          auto-height
+          tag-shape="round"
+          :tag-closable="!reconsiderationLocked"
+          :disabled="reconsiderationLocked"
+          :loading="reconsiderationSearching"
+          empty-text="无搜索结果"
+          @search="searchReconsiderationHandlers"
+          @close="resetReconsiderationSearch"
           @update:model-value="setReconsiderationHandlers(node, $event)"
         />
       </section>
@@ -200,7 +206,7 @@
 <script setup lang="ts">
 import PerformanceCalibrationRuleSummary from './PerformanceCalibrationRuleSummary.vue'
 import PerformanceCalibrationDetailScreen from './PerformanceCalibrationDetailScreen.vue'
-import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
+import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import PerformancePersonSelect from './PerformancePersonSelect.vue'
 import { projectCalibrationRangeError, createCalibrationPhaseId, createCalibrationRuleId, calibrationPhaseKey, ensureCalibrationPhaseIds, syncCalibrationPhaseTimes, initializeProjectFlow, projectFlowWithLocalTimes, projectFlowWithUtcTimes, mergeProjectDisplayChanges, calibrationOperations, calibrationHasNewPhases, calibrationSavedTimestamp, type ProjectEditingPolicy, type ProjectSettingsResponse, type ProjectSettingsPatch } from './performanceProjectCalibration'
 import PerformanceConfirmDialog from './PerformanceConfirmDialog.vue'
@@ -238,6 +244,7 @@ const props = withDefaults(defineProps<{
   hireDateRange?: { min: string | null; max: string | null }
   evaluatedCount?: number
   projectId?: number | null
+  cycleId?: number | null
   projectPayload?: PerformanceProjectPayload | null
   savedFlowSettings?: PerformanceProjectFlowSettings
   baselineFlowSettings?: PerformanceProjectFlowSettings
@@ -296,13 +303,43 @@ const first360NodeKey = computed(() => {
   return node ? nodeKey(node) : null
 })
 const peopleOptions = computed(() => props.peopleOptions)
+const reconsiderationLocked = computed(() => Boolean(props.projectStatus && props.projectStatus !== 'DRAFT'))
+const reconsiderationSearching = ref(false)
+const reconsiderationSearchResults = ref<PerformanceSearchSelectOption[]>([])
+const reconsiderationSelectedPeople = ref(new Map<string, PerformanceSearchSelectOption>())
+let reconsiderationSearchVersion = 0
 const reconsiderationPeopleOptions = computed(() => {
-  const selected = props.nodes.flatMap(node => {
-    const settings = draft.value.node_settings[nodeKey(node)]?.result_reconsideration
-    return (settings?.handler_employee_nos || []).map(employeeNo => ({ value: employeeNo, label: employeeNo }))
-  })
-  return Array.from(new Map([...props.peopleOptions, ...selected].map(option => [option.value, option])).values())
+  const selected = new Set(props.nodes.flatMap(node => draft.value.node_settings[nodeKey(node)]?.result_reconsideration?.handler_employee_nos || []))
+  const options = [...props.peopleOptions, ...reconsiderationSelectedPeople.value.values()].filter(option => selected.has(option.value))
+  return Array.from(new Map([...options, ...reconsiderationSearchResults.value].map(option => [option.value, option])).values())
 })
+
+function resetReconsiderationSearch() {
+  reconsiderationSearchVersion++
+  reconsiderationSearching.value = false
+  reconsiderationSearchResults.value = []
+}
+async function searchReconsiderationHandlers(keyword: string) {
+  resetReconsiderationSearch()
+  const query = keyword.trim()
+  if (!query || !props.cycleId || reconsiderationLocked.value) return
+  const version = reconsiderationSearchVersion
+  reconsiderationSearching.value = true
+  try {
+    const people = await performanceProjectApi.searchEvaluatorPeople(props.cycleId, query)
+    if (version !== reconsiderationSearchVersion) return
+    reconsiderationSearchResults.value = people.map(person => ({
+      value: person.value,
+      label: person.label,
+      avatarFallback: person.label.slice(-1),
+      subLabel: person.sub_label ?? undefined,
+    }))
+  } catch {
+    if (version === reconsiderationSearchVersion) reconsiderationSearchResults.value = []
+  } finally {
+    if (version === reconsiderationSearchVersion) reconsiderationSearching.value = false
+  }
+}
 
 function is360SettingsNode(node: PerformanceWorkflowNode) { return first360NodeKey.value !== null && nodeKey(node) === first360NodeKey.value }
 function cloneSettings(value?: PerformanceProjectFlowSettings): PerformanceProjectFlowSettings {
@@ -546,7 +583,11 @@ function addPhase(node: PerformanceWorkflowNode) {
   calibrationSettings(node).phases.push({ phase_id: createCalibrationPhaseId(), rules: [] })
 }
 function setReconsiderationHandlers(node: PerformanceWorkflowNode, value: string | string[] | null) {
+  if (reconsiderationLocked.value) return
   const values = Array.isArray(value) ? value : value ? [value] : []
+  for (const option of reconsiderationSearchResults.value) {
+    if (values.includes(option.value)) reconsiderationSelectedPeople.value.set(option.value, option)
+  }
   reconsiderationSettings(node).handler_employee_nos = [...new Set(values.filter(Boolean))]
 }
 function openingInvalid(node: PerformanceWorkflowNode) { const view = resultViewSettings(node); return props.showOpeningError && !view.automatic_enabled && !view.manual_enabled }
@@ -597,7 +638,7 @@ watch(() => JSON.stringify({ projectId: props.projectId, payload: props.projectP
     }
   }, 150)
 }, { immediate: true })
-onBeforeUnmount(() => { assignmentRequest++; clearTimeout(assignmentTimer); clearInterval(clockTimer) })
+onBeforeUnmount(() => { assignmentRequest++; resetReconsiderationSearch(); clearTimeout(assignmentTimer); clearInterval(clockTimer) })
 watch(() => props.savedFlowSettings, value => { if (value) savedFlow.value = cloneSettings(value) }, { deep: true })
 watch(() => props.baselineFlowSettings, value => { if (value) { baselineFlow.value = projectFlowWithLocalTimes(value); initializeProjectFlow(props.nodes, baselineFlow.value) } }, { deep: true })
 watch(() => props.editingPolicy, value => { savedPolicy.value = value; if (value) serverClockOffset.value = Date.parse(value.server_now) - Date.now() })
@@ -619,7 +660,10 @@ watch(draft, value => { ensureCalibrationPhaseIds(value.node_settings); syncCali
 .result-view-choices :deep(.performance-radio-option){height:auto;min-height:22px;white-space:normal}
 .result-view-choices :deep(.radio-label){white-space:normal}
 .result-view-error{margin:4px 0;color:var(--performance-field-error-color);font-size:var(--font-size-md)}
-.project-flow-settings{display:grid;width:100%;gap:16px}.flow-state{padding:32px;color:var(--performance-text-secondary);text-align:center}.flow-state--error{color:var(--performance-field-error-color)}.flow-node-card{width:100%;box-sizing:border-box;padding:24px 32px;border-radius:8px;background:var(--color-bg-card);box-shadow:0 1px 4px rgba(31,35,41,.05)}.flow-node-header{display:flex;align-items:flex-start;gap:12px}.flow-node-icon{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:8px;background:var(--ui-page-background);color:var(--color-primary)}.flow-node-icon :deep(.stage-icon){width:24px;height:24px}.flow-node-heading{min-width:0;padding-top:3px}.flow-node-heading h2{margin:0;color:var(--color-text-primary);font-size:16px;line-height:24px}.flow-node-heading p{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.node-settings{margin:20px 0 0 52px}.settings-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.settings-heading h3,.node-settings h3{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.settings-heading p,.calibration-distribution-help,.setting-help{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.outline-button{height:32px;padding:4px 20px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit;cursor:pointer}.invite-grid{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:16px;padding:16px;border-radius:8px;background:var(--ui-page-background)}.invite-summary{display:flex;flex-direction:column;gap:8px;margin-top:16px;padding:12px 16px;border-radius:6px;background:var(--ui-page-background)}.invite-summary div{display:flex;align-items:center;justify-content:space-between;gap:16px}.invite-summary span{color:var(--performance-text-secondary)}.invite-summary strong{color:var(--color-text-primary);font-weight:400}.invite-column{min-width:0}.field-label{display:block;margin:0 0 8px;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.invite-count-label{margin-top:18px}.field-control{width:100%;height:32px;padding:4px 10px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit}.setting-value{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.number-field{display:flex;align-items:center;gap:8px;color:var(--performance-text-secondary);font-size:14px;line-height:32px}.number-field input{width:72px;height:32px;padding:4px 8px;box-sizing:border-box;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);font:inherit}.check-line{display:block;margin-top:8px}.calibration-heading{margin-top:20px}.required-mark{color:var(--performance-field-error-color)}.info-mark,.info-circle{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--color-primary);color:var(--color-bg-card);font-size:11px;font-style:normal}.info-mark{margin-left:4px}.calibration-summary{display:flex;align-items:center;gap:8px;margin-top:12px;padding:12px 16px;border-radius:6px;background:var(--performance-notice-info-background);color:var(--color-text-primary);font-size:14px;line-height:22px}.calibration-summary .link-button{margin-left:auto}.link-button,.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.calibration-phase{margin-top:20px}.phase-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.phase-heading :deep(.performance-icon-button){--performance-icon-button-size:24px;width:24px;height:24px}.phase-title{color:var(--color-text-primary);font-size:14px;line-height:22px}.rule-table{padding:0;background:var(--color-bg-card);color:var(--color-text-primary);font-size:var(--font-size-md);line-height:var(--performance-popover-line-height)}.rule-table-header,.rule-row{display:grid;grid-template-columns:var(--performance-rule-table-columns);align-items:center;column-gap:0;min-width:var(--performance-rule-table-min-width)}.rule-table-header{box-sizing:border-box;min-height:var(--performance-rule-table-header-height);padding-bottom:var(--spacing-2);border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider);color:var(--color-text-secondary)}.rule-row{box-sizing:border-box;min-height:var(--performance-rule-table-row-height);padding:var(--spacing-3) 0;border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider)}.rule-authorization{color:var(--color-text-primary)}.rule-actions{display:flex;gap:var(--spacing-2);white-space:nowrap}.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.add-rule{display:block;margin-top:12px}.add-phase{margin-top:12px}.result-view-settings h3{margin-bottom:12px}.result-view-settings :deep(.performance-checkbox){margin:8px 0}.setting-help{max-width:720px;margin-left:24px}.reconsideration-settings{max-width:520px}.reconsideration-settings h3{margin-bottom:12px}
+.project-flow-settings{display:grid;width:100%;gap:16px}.flow-state{padding:32px;color:var(--performance-text-secondary);text-align:center}.flow-state--error{color:var(--performance-field-error-color)}.flow-node-card{width:100%;box-sizing:border-box;padding:24px 32px;border-radius:8px;background:var(--color-bg-card);box-shadow:0 1px 4px rgba(31,35,41,.05)}.flow-node-header{display:flex;align-items:flex-start;gap:12px}.flow-node-icon{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:8px;background:var(--ui-page-background);color:var(--color-primary)}.flow-node-icon :deep(.stage-icon){width:24px;height:24px}.flow-node-heading{min-width:0;padding-top:3px}.flow-node-heading h2{margin:0;color:var(--color-text-primary);font-size:16px;line-height:24px}.flow-node-heading p{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.node-settings{margin:20px 0 0 52px}.settings-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.settings-heading h3,.node-settings h3{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.settings-heading p,.calibration-distribution-help,.setting-help{margin:4px 0 0;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.outline-button{height:32px;padding:4px 20px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit;cursor:pointer}.invite-grid{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:16px;padding:16px;border-radius:8px;background:var(--ui-page-background)}.invite-summary{display:flex;flex-direction:column;gap:8px;margin-top:16px;padding:12px 16px;border-radius:6px;background:var(--ui-page-background)}.invite-summary div{display:flex;align-items:center;justify-content:space-between;gap:16px}.invite-summary span{color:var(--performance-text-secondary)}.invite-summary strong{color:var(--color-text-primary);font-weight:400}.invite-column{min-width:0}.field-label{display:block;margin:0 0 8px;color:var(--performance-text-secondary);font-size:14px;line-height:22px}.invite-count-label{margin-top:18px}.field-control{width:100%;height:32px;padding:4px 10px;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);color:var(--color-text-primary);font:inherit}.setting-value{margin:0;color:var(--color-text-primary);font-size:14px;line-height:22px}.number-field{display:flex;align-items:center;gap:8px;color:var(--performance-text-secondary);font-size:14px;line-height:32px}.number-field input{width:72px;height:32px;padding:4px 8px;box-sizing:border-box;border:1px solid var(--performance-control-border);border-radius:6px;background:var(--color-bg-card);font:inherit}.check-line{display:block;margin-top:8px}.calibration-heading{margin-top:20px}.required-mark{color:var(--performance-field-error-color)}.info-mark,.info-circle{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--color-primary);color:var(--color-bg-card);font-size:11px;font-style:normal}.info-mark{margin-left:4px}.calibration-summary{display:flex;align-items:center;gap:8px;margin-top:12px;padding:12px 16px;border-radius:6px;background:var(--performance-notice-info-background);color:var(--color-text-primary);font-size:14px;line-height:22px}.calibration-summary .link-button{margin-left:auto}.link-button,.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.calibration-phase{margin-top:20px}.phase-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}.phase-heading :deep(.performance-icon-button){--performance-icon-button-size:24px;width:24px;height:24px}.phase-title{color:var(--color-text-primary);font-size:14px;line-height:22px}.rule-table{padding:0;background:var(--color-bg-card);color:var(--color-text-primary);font-size:var(--font-size-md);line-height:var(--performance-popover-line-height)}.rule-table-header,.rule-row{display:grid;grid-template-columns:var(--performance-rule-table-columns);align-items:center;column-gap:0;min-width:var(--performance-rule-table-min-width)}.rule-table-header{box-sizing:border-box;min-height:var(--performance-rule-table-header-height);padding-bottom:var(--spacing-2);border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider);color:var(--color-text-secondary)}.rule-row{box-sizing:border-box;min-height:var(--performance-rule-table-row-height);padding:var(--spacing-3) 0;border-bottom:var(--performance-popover-border-width) solid var(--color-line-divider)}.rule-authorization{color:var(--color-text-primary)}.rule-actions{display:flex;gap:var(--spacing-2);white-space:nowrap}.text-button{padding:0;border:0;background:transparent;color:var(--color-primary);font:inherit;cursor:pointer}.add-rule{display:block;margin-top:12px}.add-phase{margin-top:12px}.result-view-settings h3{margin-bottom:12px}.result-view-settings :deep(.performance-checkbox){margin:8px 0}.setting-help{max-width:720px;margin-left:24px}
+.reconsideration-settings{max-inline-size:var(--performance-reconsideration-picker-width)}
+.reconsideration-settings h3{margin-bottom:var(--spacing-2);font-weight:var(--font-weight-semibold)}
+.reconsideration-settings :deep(.reconsideration-handler-select.disabled){background:var(--color-surface-disabled)}
 @media (max-width:800px){.flow-node-card{padding:var(--spacing-5)}.node-settings{margin-left:0}.invite-grid{grid-template-columns:1fr}.rule-table-scroll{overflow-x:auto}}
 .rule-table-scroll{min-width:0;max-width:100%;overflow-x:auto}
 .calibration-settings,.calibration-phase,.rule-table{min-width:0}.flow-node-card{min-width:0}

@@ -50,6 +50,16 @@ class ProjectValidationError(ValueError):
     pass
 
 
+def reconsideration_handler_employee_nos(node_settings) -> list[str]:
+    reconsideration = (node_settings or {}).get("result_reconsideration") or {}
+    values = reconsideration.get("handler_employee_nos")
+    if values is None:
+        values = [reconsideration.get("handler")]
+    if not isinstance(values, list):
+        return []
+    return list(dict.fromkeys(value.strip() for value in values if isinstance(value, str) and value.strip()))
+
+
 def _parse_hire_date(value: Any) -> date | None:
     if isinstance(value, datetime):
         return value.date()
@@ -242,9 +252,21 @@ class PerformanceProjectService:
         )).scalars().all())
         return snapshot, people
 
-    async def evaluator_options(self, cycle: PerformanceCycle) -> dict[str, Any]:
+    async def evaluator_options(self, cycle: PerformanceCycle, *, keyword: str | None = None) -> dict[str, Any]:
+        needle = keyword.strip().casefold() if keyword is not None else None
+        if needle == "":
+            return {"people": []}
         _, people = await self._cycle_snapshot_people(cycle)
         people = self._cycle_eligible_people(people, cycle)
+        if needle is not None:
+            matches = []
+            for person in people:
+                department = organization_path(person) or None
+                if any(needle in value.casefold() for value in (person.employee_no, person.display_name, department) if value):
+                    matches.append({"value": person.employee_no, "label": person.display_name, "sub_label": department})
+                    if len(matches) == 50:
+                        break
+            return {"people": matches}
         rows = [
             {"employee_no": person.employee_no, "full_name": person.display_name,
              **{field: getattr(person, field, None) for field in ORGANIZATION_FIELDS}}
@@ -1212,6 +1234,12 @@ class PerformanceProjectService:
         if "flow_settings" not in payload:
             values.pop("flow_settings", None)
         name, description, administrators, settings = self._validate_payload(values, project.settings or {})
+        if project.status != PROJECT_STATUS_DRAFT and "flow_settings" in payload:
+            before_nodes = old_flow.get("node_settings") or {}
+            after_nodes = settings["flow_settings"]["node_settings"]
+            if any(reconsideration_handler_employee_nos(before_nodes.get(node_id)) != reconsideration_handler_employee_nos(after_nodes.get(node_id))
+                   for node_id in before_nodes.keys() | after_nodes.keys()):
+                raise ProjectValidationError("项目已启动，不能修改兜底复议处理人")
         if settings.get("template_id") != (project.settings or {}).get("template_id"):
             if project.status == PROJECT_STATUS_STARTED:
                 raise ProjectValidationError("已启动项目不能更换绩效模板")

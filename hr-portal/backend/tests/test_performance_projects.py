@@ -1617,6 +1617,37 @@ def test_reconsideration_fallback_people_round_trip_and_legacy_handler_compatibi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status,completed", [("DRAFT", False), ("DRAFT", True), ("STARTING", True), ("STARTED", True), ("ARCHIVED", True)])
+async def test_reconsideration_fallback_editing_follows_project_start(monkeypatch, status, completed):
+    from unittest.mock import AsyncMock
+
+    target = project(status)
+    target.settings = {"configuration_completed": completed, "flow_settings": {"node_settings": {"appeal": {"result_reconsideration": {"handler": "E1"}}}}}
+    db = SimpleNamespace(add=lambda row: None, commit=AsyncMock(), refresh=AsyncMock())
+    service = PerformanceProjectService(db)
+    monkeypatch.setattr(service, "_validate_manual_opening_policy", AsyncMock())
+    monkeypatch.setattr(service, "_validate_configuration", AsyncMock())
+    monkeypatch.setattr(service, "backfill_workflow_nodes", AsyncMock())
+    monkeypatch.setattr(service, "_sync_node_task_times", AsyncMock())
+
+    async def update_people(employee_nos):
+        flow = {"node_settings": {"appeal": {"result_reconsideration": {"handler_employee_nos": employee_nos}}}}
+        await service.update_project(target, {"flow_settings": flow}, actor_type="PORTAL_USER", actor_id=1)
+
+    if status == "DRAFT":
+        await update_people(["E2"])
+        assert target.settings["flow_settings"]["node_settings"]["appeal"]["result_reconsideration"] == {"handler_employee_nos": ["E2"]}
+    else:
+        with pytest.raises(ProjectValidationError, match="项目启动中" if status == "STARTING" else "不能修改兜底复议处理人"):
+            await update_people(["E2"])
+        db.commit.assert_not_awaited()
+        if status == "STARTING":
+            return
+        await update_people(["E1"])
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_reconsideration_submission_creates_tasks_and_durable_notifications_once(monkeypatch):
     from datetime import UTC, datetime, timedelta
     from fastapi import HTTPException
@@ -7290,6 +7321,8 @@ async def test_evaluator_options_and_counts_use_existing_draft_or_locked_snapsho
     cycle = SimpleNamespace(cycle_ref="cycle:one", leaver_enabled=False)
     options = await service.evaluator_options(cycle)
     assert options["people"] == [{"value": row["employee_no"], "label": row["display_name"]} for row in rows]
+    assert await service.evaluator_options(cycle, keyword=" e1 ") == {"people": [{"value": "E1", "label": "员工1", "sub_label": "总部/研发"}]}
+    assert await service.evaluator_options(cycle, keyword=" ") == {"people": []}
     assert {item["value"] for item in options["employee_types"]} == {"正式员工", "实习生"}
     assert options["hire_date_range"] == {"min": "2026-01-01", "max": "2026-02-01"}
     condition = {"field": "hire_date", "operator": "include", "values": ["2026-01-01", "2026-01-31"]}

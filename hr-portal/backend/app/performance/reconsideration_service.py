@@ -16,7 +16,7 @@ from app.performance.models import (
 )
 from app.performance.executor_config import normalize_executor_config
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
-from app.performance.project_service import _manager_chain_handlers, _parse_time
+from app.performance.project_service import _manager_chain_handlers, _parse_time, reconsideration_handler_employee_nos
 
 
 def valid_reconsideration_task():
@@ -67,15 +67,7 @@ async def reconsideration_tasks(db, appeal, *, lock=False):
 
 def _fallback_employee_nos(project, node) -> list[str]:
     flow_settings = (project.settings or {}).get("flow_settings") or {}
-    node_settings = flow_settings.get("node_settings") or {}
-    reconsideration = (node_settings.get(node.node_id) or {}).get("result_reconsideration") or {}
-    values = reconsideration.get("handler_employee_nos")
-    if values is None and isinstance(reconsideration.get("handler"), str):
-        values = [reconsideration["handler"]]
-    return list(dict.fromkeys(
-        value.strip() for value in (values or [])
-        if isinstance(value, str) and value.strip()
-    ))
+    return reconsideration_handler_employee_nos((flow_settings.get("node_settings") or {}).get(node.node_id))
 
 
 def resolve_handlers(template, member, people, fallback_employee_nos=None):
