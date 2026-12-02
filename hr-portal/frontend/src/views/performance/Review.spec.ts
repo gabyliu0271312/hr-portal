@@ -335,7 +335,7 @@ describe('PerformanceReview', () => {
     vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ kind, cycle: navigationOf(1).active_cycle!, projects: [], member_count: 1, completion_nodes: [] })
     const wrapper = mount(PerformanceResultScopeView, { props: { kind, cycleId: 1 }, global: { stubs: { PerformanceLineTabs: true, PerformanceReviewEvaluationDrawer: true } } })
     await flushPromises()
-    expect(wrapper.getComponent(PerformanceReviewEvaluationDrawer).props()).toMatchObject({ modelValue: true, employeeNo: 'E001', projectId: 3, activeTab: 'management-appeal' })
+    expect(wrapper.getComponent(PerformanceReviewEvaluationDrawer).props()).toMatchObject({ modelValue: true, employeeNo: 'E001', projectId: 3, activeTab: 'management-appeal', showResultOpeningNotice: kind === 'team' })
     wrapper.unmount()
   })
 
@@ -2055,12 +2055,13 @@ describe('PerformanceReview', () => {
     Object.assign(routeQuery, { project_id: '1', node: 'communicate' })
     vi.mocked(performanceReviewApi.overview).mockResolvedValue({ ...overview, categories: [{ key: 'team', label: '我团队的绩效', nodes: [node] }] })
     const reference = (id: string, name: string, taskId: number | null, kind: 'node' | 'reviewer_360' = 'node') => ({ key: `reference-${id}`, node_id: id, node_name: name, task_id: taskId, employee_no: 'E2', kind, status: 'pending' as const, form_schema: [], answers: {}, can_remind: true, reviewers: [], evaluate_ratio: kind === 'reviewer_360' ? { completion: '0/1', evaluated: [], pending: [{ name: '待评估人', dimission: false }], dimission_count: 0, invite_stage: 'in_progress' as const } : undefined })
-    vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ task_id: 22, project_id: 1, node_id: 'communicate', task_kind: 'result_communication', entry_mode: 'template_task', node_name: node.node_name, editable: false, submit_allowed: false, person: { employee_no: 'E2', display_name: '沟通员工' }, form_schema: [], answers: {}, reference_tabs: [reference('summary', '工作总结', 71), reference('self', '自评', 72), reference('feedback', '360°反馈', null, 'reviewer_360')] })
+    vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ task_id: 22, project_id: 1, node_id: 'communicate', task_kind: 'result_communication', entry_mode: 'template_task', node_name: node.node_name, editable: false, submit_allowed: false, opened_at: '2026-02-06T03:30:00Z', opened_by: '系统', person: { employee_no: 'E2', display_name: '沟通员工' }, form_schema: [], answers: {}, reference_tabs: [reference('summary', '工作总结', 71), reference('self', '自评', 72), reference('feedback', '360°反馈', null, 'reviewer_360')] })
     const wrapper = mount(Review, { global: { plugins: [pinia], stubs: { PerformanceMemberReminderDialog: true } } })
     try {
       await flushPromises()
       wrapper.getComponent(PerformanceReviewContent).vm.$emit('open-member', { node, member: { task_id: 22, employee_no: 'E2', display_name: '沟通员工', status: 'completed' } })
       await flushPromises()
+      expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')).toBeNull()
       for (const [index, nodeId, targetTaskId, targetKind] of [[1, 'summary', 71, undefined], [2, 'self', 72, undefined], [3, 'feedback', undefined, 'reviewer_360']] as const) {
         document.body.querySelectorAll<HTMLButtonElement>('.performance-drawer .line-tab')[index]!.click()
         await flushPromises()

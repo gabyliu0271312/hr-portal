@@ -353,7 +353,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
 
   it.each(['management', 'evaluation'] as const)('shows the same final and calibration history through the %s loader', async entry => {
     const detail: PerformanceManagementDetail = {
-      ...structuredClone(task), opened_at: '2026-09-22T07:29:00Z', opened_by: '实际开通人',
+      ...structuredClone(task),
       management_tabs: [{ key: 'final', node_id: 'final', node_name: '模板终评', employee_no: 'E001', status: 'completed', can_remind: false, form_schema: task.form_schema, answers: { good: '当前终评结果' }, result_history: [
         { id: 2, submitted_at: '2026-09-22T08:29:00Z', display_name: '校准人', node_name: '公司级校准', adjustments: [{ section_id: 'value', section_name: '价值贡献', field_id: 'good', field_label: '做得好的', field_type: 'rich_text', before: '原结果', after: '校准结果' }] },
         { id: 1, submitted_at: task.submitted_at, display_name: '终评人', node_name: '模板终评', adjustments: [] },
@@ -363,9 +363,6 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     vi.mocked(performanceReviewApi.templateTask).mockResolvedValue(detail as Awaited<ReturnType<typeof performanceReviewApi.templateTask>>)
     const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, employeeNo: 'E001', ...(entry === 'management' ? { detailLoader: loader } : { taskId: 145 }) } })
     await flushPromises()
-    const opening = document.body.querySelector('.performance-review-evaluation-drawer__opening')!
-    expect(opening.classList.contains('prompt-notice--multiline')).toBe(true)
-    expect(opening.textContent).toBe('本次绩效结果已由 实际开通人 在 2026-09-22 15:29（GMT+8） 开通。')
     expect(document.body.querySelector('.performance-review-evaluation-drawer__card-title .reconsideration-detail__history-link')?.textContent).toContain('变更记录（2）')
     expect(wrapper.getComponent(PerformanceChangeHistory).props('sections')).toEqual(task.form_schema)
     ;(document.body.querySelector('.reconsideration-detail__history-link button') as HTMLButtonElement).click()
@@ -411,11 +408,17 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(document.body.querySelector('.reconsideration-history-dialog')).toBeNull()
   })
 
-  it.each([undefined, null, '', '   ', '系统'])('uses trusted opener metadata without inventing an actor: %s', async openedBy => {
-    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({ ...structuredClone(task), opened_at: '2026-09-22T07:29:00Z', opened_by: openedBy })
-    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145 } })
+  it.each([undefined, '实际开通人', '系统'])('shows only the opening time regardless of opener metadata: %s', async openedBy => {
+    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({ ...structuredClone(task), opened_at: '2026-02-06T03:30:00Z', opened_by: openedBy })
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, showResultOpeningNotice: true } })
     await flushPromises()
-    expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')?.textContent).toBe(openedBy === '系统' ? '本次绩效结果已由 系统 在 2026-09-22 15:29（GMT+8） 开通。' : '本次绩效结果已于 2026-09-22 15:29（GMT+8） 开通。')
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')?.textContent).toBe('本次绩效结果已于 2026-02-06 11:30（GMT+8） 开通')
+  })
+
+  it('does not show an opening notice for an unopened result', async () => {
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, showResultOpeningNotice: true } })
+    await flushPromises()
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')).toBeNull()
   })
 
   it('keeps reconsideration history and displayed results independent from final result changes', async () => {
@@ -927,7 +930,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(detailLoader).toHaveBeenCalledTimes(1)
     expect(performanceReviewApi.templateTask).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('管理只读答案')
-    expect(document.body.textContent).toContain('本次绩效结果已于')
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')).toBeNull()
     expect(document.body.querySelector('.performance-review-completion-notice__edit')).toBeNull()
     ;(document.body.querySelectorAll('.performance-drawer .line-tab')[1] as HTMLButtonElement).click()
     await flushPromises()

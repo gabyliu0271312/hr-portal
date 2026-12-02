@@ -68,6 +68,7 @@
       :active-tab="drawerActiveTab"
       :member="drawerMember"
       member-management
+      show-result-opening-notice
       readonly
       @update:active-tab="updateMemberTab"
       @close="closeMember"
