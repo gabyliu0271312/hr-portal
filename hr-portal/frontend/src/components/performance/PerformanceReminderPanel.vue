@@ -272,12 +272,14 @@ function openingColumns(items: ReminderListResult['items'], ratingColumns: Array
   ]
 }
 
-async function defaultProvider(query: Parameters<ReminderProvider>[0]): Promise<ReminderListResult> {
+async function defaultProvider(query: Parameters<ReminderProvider>[0], silent = false): Promise<ReminderListResult> {
   if (props.mode === 'cycle-remind') {
     const args = [query.context.cycleId, query.context.nodeId, query.keyword, query.page, query.pageSize, query.context.departmentPath] as const
-    const result = query.filters
-      ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters)
-      : query.context.resultKind ? await projectManagementApi.reminderPeople(...args, query.context.resultKind) : await projectManagementApi.reminderPeople(...args)
+    const result = silent
+      ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters, true)
+      : query.filters
+        ? await projectManagementApi.reminderPeople(...args, query.context.resultKind, query.filters)
+        : query.context.resultKind ? await projectManagementApi.reminderPeople(...args, query.context.resultKind) : await projectManagementApi.reminderPeople(...args)
     return {
       items: result.items,
       total: result.total,
@@ -312,14 +314,17 @@ async function defaultProvider(query: Parameters<ReminderProvider>[0]): Promise<
   }
 }
 
-async function load() {
+async function load({ silent = false } = {}) {
   const sequence = ++requestSequence
-  loading.value = true
-  error.value = ''
-  openingForbidden.value = false
+  if (!silent) {
+    loading.value = true
+    error.value = ''
+    openingForbidden.value = false
+  }
   const requestedKeyword = searchKeyword.value
+  const query = { context: props.context, keyword: requestedKeyword, page: page.value, pageSize: pageSize.value, ...queryFilters() }
   try {
-    const result = await (props.provider || defaultProvider)({ context: props.context, keyword: requestedKeyword, page: page.value, pageSize: pageSize.value, ...queryFilters() })
+    const result = await (props.provider ? props.provider(query) : defaultProvider(query, silent))
     if (sequence !== requestSequence) return
     loadedKeyword.value = requestedKeyword
     rows.value = cacheOpeningPeople(result.items)
@@ -340,9 +345,9 @@ async function load() {
     if (!preservePageSelection.value) selectedKeys.value = selectedKeys.value.filter(key => availableKeys.has(key))
     else if (props.mode === 'open-result') selectedKeys.value = selectedKeys.value.filter(key => openingPeopleMap.value.get(key)?.selectable !== false)
   } catch (cause) {
-    if (sequence === requestSequence) setLoadError(cause, props.mode === 'preview' ? '人员加载失败，请稍后重试' : '未完成人员加载失败，请稍后重试')
+    if (sequence === requestSequence && (!silent || (cause as { response?: { status?: number } })?.response?.status === 403)) setLoadError(cause, props.mode === 'preview' ? '人员加载失败，请稍后重试' : '未完成人员加载失败，请稍后重试')
   } finally {
-    if (sequence === requestSequence) loading.value = false
+    if (!silent && sequence === requestSequence) loading.value = false
   }
 }
 
@@ -523,7 +528,7 @@ async function confirmRemind() {
     if (disposed) return
     clearSelection()
     ElMessage.success('催办成功')
-    if (rangeMode.value) void load()
+    if (rangeMode.value && !loading.value) void load({ silent: true })
   } catch {
     if (!disposed && rangeMode.value) ElMessage.error('催办未确认受理，请稍后重试')
   } finally {

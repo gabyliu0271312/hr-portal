@@ -46,6 +46,23 @@ describe('management request scope', () => {
     api.defaults.adapter = async config => ({ ...response(config), data: { code: 0, success: false, msg: '未受理', data: {} } })
     await expect(projectManagementApi.submitCycleReminder(9, 'work-summary', selection, undefined, true, undefined, 'request-1')).rejects.toThrow('未受理')
   })
+  it('suppresses a server error toast only for silent reminder list reads, not access rejection', async () => {
+    const { ElMessage } = await import('element-plus')
+    const toast = vi.mocked(ElMessage.error)
+    toast.mockClear()
+    let status = 503
+    api.defaults.adapter = async config => {
+      throw new AxiosError('unavailable', 'ERR_BAD_RESPONSE', config, undefined, { ...response(config), status, data: { detail: 'unavailable' } })
+    }
+    const read = (silent?: boolean) => projectManagementApi.reminderPeople(9, 'manager-review', '', 1, 50, undefined, undefined, undefined, silent)
+    await expect(read(true)).rejects.toMatchObject({ response: { status: 503 } })
+    expect(toast).not.toHaveBeenCalled()
+    await expect(read()).rejects.toMatchObject({ response: { status: 503 } })
+    expect(toast).toHaveBeenLastCalledWith('服务器错误：unavailable')
+    status = 403
+    await expect(read(true)).rejects.toMatchObject({ response: { status: 403 } })
+    expect(toast).toHaveBeenLastCalledWith('无权限：unavailable')
+  })
   it('sends reviewer invitation source task in the query and only roster fields in the body', async () => {
     window.history.replaceState({}, '', '/performance/review?project_id=29&node=confirm')
     const requests: Parameters<AxiosAdapter>[0][] = []

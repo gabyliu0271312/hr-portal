@@ -1585,8 +1585,9 @@ export const projectManagementApi = {
     const { data } = await api.get<ProjectManagementDepartmentCompletion>('/performance/project-management/department-completion', { params: { cycle_id: cycleId, ...scope, ...memberFilterParams(filters) } })
     return data
   },
-  async reminderPeople(cycleId: number, nodeKey: string, keyword = '', page = 1, pageSize = 50, department?: string, resultKind?: 'team', filters?: PerformanceMemberFilters): Promise<ReminderPeoplePage> {
-    const { data } = await api.get<ReminderPeoplePage>('/performance/project-management/reminder-people', { params: { cycle_id: cycleId, node_key: nodeKey, keyword: keyword || undefined, department: department || undefined, result_kind: resultKind, page, page_size: pageSize, ...memberFilterParams(filters) } })
+  async reminderPeople(cycleId: number, nodeKey: string, keyword = '', page = 1, pageSize = 50, department?: string, resultKind?: 'team', filters?: PerformanceMemberFilters, suppressServerErrorToast = false): Promise<ReminderPeoplePage> {
+    const config = { params: { cycle_id: cycleId, node_key: nodeKey, keyword: keyword || undefined, department: department || undefined, result_kind: resultKind, page, page_size: pageSize, ...memberFilterParams(filters) }, suppressServerErrorToast }
+    const { data } = await api.get<ReminderPeoplePage>('/performance/project-management/reminder-people', config)
     return data
   },
   async remindCycleTasks(cycleId: number, nodeKey: string, taskIds: number[], department?: string, skipRecentlyReminded = false, resultKind?: 'team'): Promise<PerformanceReminderResult> {

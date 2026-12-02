@@ -1,7 +1,7 @@
 import axios, { CanceledError, type AxiosInstance, type InternalAxiosRequestConfig, AxiosError } from 'axios'
 import { employeeSwitchSession, employeeSwitchEpoch, employeeSwitchRequests, clearEmployeeSwitch } from '@/stores/identitySwitch'
 
-type SwitchRequestConfig = InternalAxiosRequestConfig & { switchEpoch?: number; switchAbort?: AbortController; managementContextKey?: string }
+type SwitchRequestConfig = InternalAxiosRequestConfig & { switchEpoch?: number; switchAbort?: AbortController; managementContextKey?: string; suppressServerErrorToast?: boolean }
 import { ElMessage } from 'element-plus'
 
 const TOKEN_KEY = 'hr_portal.token'
@@ -126,7 +126,7 @@ api.interceptors.response.use(
       ElMessage.error(`参数校验失败：${detail}`)
     } else if (status === 423) {
       ElMessage.error(detail)
-    } else if (status && status >= 500) {
+    } else if (status && status >= 500 && !config?.suppressServerErrorToast) {
       ElMessage.error(`服务器错误：${detail}`)
     }
     return Promise.reject(error)
