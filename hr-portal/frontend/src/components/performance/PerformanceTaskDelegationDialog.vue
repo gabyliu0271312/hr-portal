@@ -169,7 +169,13 @@ watch(() => JSON.stringify([props.modelValue, props.action, props.tasks, candida
     }
     if (current !== version) return
     const selectedReviewees = props.calibration ? null : new Set(reviewees.value.map(task => task.employee_no))
-    people.value = lists[0].filter(person => !selectedReviewees?.has(person.employee_no) && lists.every(list => list.some(item => item.employee_no === person.employee_no)))
+    let common = lists[0].filter(person => !selectedReviewees?.has(person.employee_no))
+    for (const list of lists.slice(1)) {
+      if (!common.length) break
+      const employeeNos = new Set(list.map(person => person.employee_no))
+      common = common.filter(person => employeeNos.has(person.employee_no))
+    }
+    people.value = common
     if (!people.value.some(person => person.employee_no === recipient.value)) recipient.value = null
   } catch { if (current === version) { recipient.value = null; error.value = '加载可授权人员失败，请重新打开后重试' } }
   finally { if (current === version) loading.value = false }

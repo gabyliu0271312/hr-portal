@@ -6825,7 +6825,8 @@ async def _authorize_task_delegation(task: PerformanceNodeTask, node: Performanc
 
 async def _task_recipient_scope(context, project, node, db):
     try:
-        return await _task_management_scope(context, project, db, _task_authorization_key(node))
+        scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
+        return scope if node.node_type == "calibration" else None
     except HTTPException as exc:
         if exc.status_code != 403 or exc.detail != "PROJECT_DATA_FORBIDDEN":
             raise

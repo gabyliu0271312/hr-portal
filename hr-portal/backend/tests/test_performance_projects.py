@@ -14699,9 +14699,12 @@ async def test_delegation_batch_revoke_is_scoped_and_preserves_task_history(task
 
 
 @pytest.mark.asyncio
-async def test_delegation_candidates_and_write_reject_same_out_of_scope_recipient(task_delegation_backend):
+async def test_calibration_delegation_candidates_and_write_reject_same_out_of_scope_recipient(task_delegation_backend):
     from fastapi import HTTPException
     data = task_delegation_backend
+    data.task.task_kind = data.node.node_type = "calibration"
+    data.task.phase_id = "p1"
+    data.node.config = {"calibration": {"role_code": "assessment.calibrator", "phases": [{"phase_id": "p1", "assignments": [{"handler_ref": "ORIGINAL", "employee_no": "E1", "allow_authorize": True}]}]}}
     data.scope.return_value = {"E1"}
     assert await data.routes.task_delegation_candidates(3, 7, context(), data.db) == []
     with pytest.raises(HTTPException) as error:

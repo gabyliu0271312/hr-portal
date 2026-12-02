@@ -443,6 +443,62 @@ def member_actions_api(api):
     return client, db, session, app, context
 
 
+@pytest.mark.parametrize('action, recipient', [('AUTHORIZE', 'OUTSIDE'), ('TRANSFER', 'NON_MEMBER')])
+def test_hrbp_can_delegate_to_snapshot_people_without_expanding_task_scope(member_actions_api, action, recipient):
+    from dataclasses import replace
+    client, _db, session, app, context = member_actions_api
+    app.dependency_overrides[get_performance_access_context] = lambda: replace(context, management_role='hrbp')
+    role = session.get(PerformanceRole, 17)
+    original_keys = role.function_permission_keys
+    role.function_permission_keys = [*original_keys, projects.TASK_EVALUATION_AUTHORIZATION_KEY]
+    session.add_all([
+        PerformanceAuthorizationSnapshot(id=2, cycle_ref='C2', status='LOCKED'),
+        PerformanceAuthorizationSnapshotPerson(id=3, snapshot_id=1, employee_no='TARGET', display_name='被评估人', employment_status='在职'),
+        PerformanceAuthorizationSnapshotPerson(id=4, snapshot_id=1, employee_no='OUTSIDE', display_name='其他部门', employment_status='在职'),
+        PerformanceAuthorizationSnapshotPerson(id=5, snapshot_id=1, employee_no='NON_MEMBER', display_name='非项目成员', employment_status='在职'),
+        PerformanceAuthorizationSnapshotPerson(id=6, snapshot_id=1, employee_no='LEAVER', display_name='已离职员工', employment_status='已离职'),
+        PerformanceAuthorizationSnapshotPerson(id=7, snapshot_id=2, employee_no='OTHER_SNAPSHOT', display_name='其他快照人员', employment_status='在职'),
+        PerformanceProjectNodeSnapshot(id=1, project_id=1, node_id='eval', name='上级评价', node_type='evaluation', node_order=1, config={}),
+        PerformanceNodeTask(id=1, project_id=1, cycle_ref='C1', member_snapshot_id=2, node_snapshot_id=1, target_employee_no='TARGET', handler_ref='OWNER', task_kind='evaluation', phase_id=''),
+        PerformanceNodeTask(id=2, project_id=1, cycle_ref='C1', member_snapshot_id=2, node_snapshot_id=1, target_employee_no='OUTSIDE', handler_ref='OWNER', task_kind='evaluation', phase_id=''),
+    ])
+    session.commit()
+    path = '/api/v1/performance/projects'
+    allowed, denied = f'{path}/1/tasks/1', f'{path}/1/tasks/2'
+    payload = {'action': action, 'recipient_employee_no': recipient}
+    expected = {'E8', 'OUTSIDE', 'NON_MEMBER'}
+    response = client.get(allowed + '/delegation-candidates')
+    assert response.status_code == 200, response.text
+    assert {person['employee_no'] for person in response.json()} == expected
+    assert client.get(denied + '/delegation-candidates').status_code == 403
+    batch = client.post(path + '/delegation-candidates/batch', json={'project_id': 1, 'task_ids': [1, 2]})
+    assert batch.status_code == 200, batch.text
+    assert [(group['task_id'], {person['employee_no'] for person in group['candidates']}) for group in batch.json()] == [(1, expected)]
+    forbidden = client.post(denied + '/delegations', json=payload)
+    assert (forbidden.status_code, forbidden.json()['detail']) == (403, 'TASK_AUTHORIZATION_FORBIDDEN')
+    for excluded in ('OWNER', 'TARGET', 'LEAVER', 'OTHER_SNAPSHOT'):
+        invalid = client.post(allowed + '/delegations', json={**payload, 'recipient_employee_no': excluded})
+        assert (invalid.status_code, invalid.json()['detail']) == (422, 'TASK_AUTHORIZATION_RECIPIENT_INVALID')
+    assert session.scalars(select(PerformanceNodeTaskAuthorization)).all() == []
+    assert session.scalars(select(PerformanceAuditEvent)).all() == []
+
+    created = client.post(allowed + '/delegations', json=payload)
+    assert created.status_code == 200, created.text
+    session.expunge_all()
+    saved = session.scalars(select(PerformanceNodeTaskAuthorization)).one()
+    assert (saved.task_id, saved.authorization_type, saved.recipient_employee_no, saved.status) == (1, action, recipient, 'ACTIVE')
+    events = session.scalars(select(PerformanceAuditEvent)).all()
+    assert len(events) == 1 and events[0].after_state['recipient_employee_no'] == recipient
+    reopened = client.get(allowed + '/delegations')
+    assert reopened.status_code == 200, reopened.text
+    assert [row['recipient_employee_no'] for row in reopened.json()] == [recipient]
+
+    session.get(PerformanceRole, 17).function_permission_keys = original_keys
+    session.commit()
+    assert client.get(allowed + '/delegation-candidates').status_code == 403
+    assert client.post(allowed + '/delegations', json=payload).status_code == 403
+
+
 @pytest.mark.parametrize('role_key', ['project_admin', None])
 @pytest.mark.parametrize('function_keys, expected_status', [
     ([projects.TASK_CALIBRATION_AUTHORIZATION_KEY], 403),

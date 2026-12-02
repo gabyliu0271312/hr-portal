@@ -795,7 +795,8 @@ describe('shared task delegation dialog', () => {
       { task_id: 11, project_id: 3, employee_no: 'E1' },
       { task_id: 12, project_id: 3, employee_no: 'E2' },
     ]
-    const batch = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue(tasks.map(task => ({ ...task, candidates: people })))
+    const firstTaskOnly = { employee_no: 'R2', display_name: '仅首个任务快照可选' }
+    const batch = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue(tasks.map((task, index) => ({ ...task, candidates: index === 0 ? [...people, firstTaskOnly] : people })))
     const single = vi.spyOn(projectManagementApi, 'delegationCandidates').mockResolvedValue(people)
     const open = (selected: typeof tasks) => mount(Dialog, { props: { modelValue: true, action, tasks: selected }, global: { stubs: { teleport: true } } })
     const wrapper = open(tasks)
