@@ -50,7 +50,6 @@
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title">{{ activeReference.node_name }}</div>
             <PerformanceReviewCompletionNotice v-if="activeReference.final_result_locked" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
-            <PerformanceReviewCompletionNotice v-if="activeReference.final_result_locked && activeReference.answer_submissions?.length" :editable="false" variant="evaluation-drawer" :message="referenceSubmissionMessage" />
             <PerformanceComparisonNotice v-if="activeReference.final_result_locked" :comparison="activeReference.comparison" :task-id="activeReference.task_id" readonly />
             <PerformanceTemplateRenderer v-if="activeReference.final_result_locked" mode="readonly" :sections="activeReference.form_schema" :answers="activeReference.answers" />
             <PerformanceReferenceContent v-else :reference="activeReference" @fill="fillReference" @remind="forwardReminder" />
@@ -126,12 +125,6 @@ const open = computed({ get: () => props.modelValue, set: value => emit('update:
 const title = computed(() => task.value?.node_name || props.nodeName || '上级评估')
 const referenceTabs = computed(() => task.value?.reference_tabs || [])
 const activeReference = computed<PerformanceReferenceTab | null>(() => referenceTabs.value.find(reference => reference.key === activeTab.value) || referenceTabs.value.find(reference => Boolean(reference.node_id) && reference.node_id === activeTab.value) || null)
-const referenceSubmissionMessage = computed(() => {
-  const reference = activeReference.value
-  if (task.value?.stage_views?.some(stage => stage.node_id === reference?.node_id && stage.anonymous)) return '该评估内容已提交'
-  const latest = reference?.answer_submissions?.at(-1)
-  return latest ? `以下内容由 ${latest.display_name} 在 ${formatDate(latest.submitted_at)} 提交` : ''
-})
 const managementTab = computed(() => task.value?.management_tabs?.find(tab => tab.key === activeTab.value || tab.node_id === activeTab.value))
 const historyReference = computed(() => {
   const selected = managementTab.value || activeReference.value
@@ -153,7 +146,7 @@ const tabs = computed<PerformanceLineTab[]>(() => task.value?.management_tabs
   ])
 const managementCompletionMessages = computed(() => {
   const tab = managementTab.value
-  if (!tab) return []
+  if (!tab || managementTabLocked.value) return []
   const anonymous = task.value?.stage_views?.some(view => view.node_id === tab.node_id && view.anonymous)
   if (anonymous) return tab.submitted_at ? ['该评估内容已提交'] : []
   if (tab.answer_submissions?.length) {
@@ -169,7 +162,7 @@ const displayPerson = computed<DrawerPerson>(() => task.value ? task.value.perso
 const taskEditable = computed(() => Boolean(!props.readonly && !task.value?.final_result_locked && task.value?.editable && task.value?.submit_allowed && (task.value.task_kind !== 'calibration' || !task.value.deadline_at || Date.parse(task.value.deadline_at) >= Date.now())))
 const completionMessages = computed(() => {
   const current = task.value
-  if (current?.final_result_locked && !current.answer_submissions?.length && !current.submitted_at) return []
+  if (current?.final_result_locked) return []
   if (current?.stage_views?.some(view => view.node_id === current.node_id && view.anonymous)) return current.submitted_at ? ['该评估内容已提交'] : []
   if (current?.task_kind !== 'calibration') {
     const deadline = formatDate(current?.deadline_at)

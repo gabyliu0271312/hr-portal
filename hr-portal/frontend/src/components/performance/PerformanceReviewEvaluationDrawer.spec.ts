@@ -684,15 +684,24 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     wrapper.unmount()
   })
 
-  it('replaces completion messages with the exact lock notice and keeps current server answers readonly', async () => {
-    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({ ...structuredClone(task), final_result_locked: true, editable: true, submit_allowed: true, answers: { good: '当前生效校准结果' }, answer_submissions: [{ display_name: '原终评人', submitted_at: '2026-09-22T07:00:00Z' }, { display_name: '校准人', submitted_at: '2026-09-22T08:00:00Z' }] })
-    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145 } })
+  it.each(['task', 'reference', 'management', 'management-fallback'] as const)('shows only the lock notice and keeps calibrated answers readonly: %s', async entry => {
+    const answers = { good: '当前生效校准结果' }
+    const answer_submissions = [{ display_name: '提交人', submitted_at: '2026-09-22T07:00:00Z' }]
+    const lockedTab: PerformanceReferenceTab = {
+      key: 'manager', node_id: 'manager', node_name: task.node_name, task_id: task.task_id, status: 'completed',
+      employee_no: 'E001', final_result_locked: true, form_schema: task.form_schema, answers, can_remind: false,
+      submitted_at: task.submitted_at, deadline_at: task.deadline_at,
+      answer_submissions: entry === 'management-fallback' ? [] : answer_submissions,
+    }
+    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({
+      ...structuredClone(task), node_id: 'manager', answers, answer_submissions, final_result_locked: entry === 'task',
+      ...(entry === 'reference' ? { reference_tabs: [lockedTab] } : entry.startsWith('management') ? { management_tabs: [lockedTab], default_active_tab: lockedTab.key } : {}),
+    })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, activeTab: entry === 'reference' ? lockedTab.key : undefined } })
     try {
       await flushPromises()
-      expect(document.body.querySelector('.performance-review-completion-notice__description')?.textContent).toBe('当前结果已完成校准，你无法再次修改')
-      expect(document.body.querySelectorAll('.performance-review-completion-notice')).toHaveLength(2)
-      expect(document.body.textContent).toContain('以下内容由 校准人')
-      expect(document.body.textContent).not.toContain('原终评人')
+      const notices = document.body.querySelectorAll('.performance-review-completion-notice__description')
+      expect([...notices].map(notice => notice.textContent)).toEqual(['当前结果已完成校准，你无法再次修改'])
       expect(document.body.textContent).toContain('当前生效校准结果')
       expect(document.body.textContent).not.toContain('继续编辑')
       expect(document.body.querySelector('.performance-review-completion-notice__edit')).toBeNull()
