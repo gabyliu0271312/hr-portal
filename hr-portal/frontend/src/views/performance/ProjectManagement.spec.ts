@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 enableAutoUnmount(afterEach)
 import { defineComponent, reactive } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
-import { performanceApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceNavigationContext, type ProjectManagementOverview } from '@/api/performance'
+import { performanceApi, performanceFilterPresetApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceNavigationContext, type ProjectManagementOverview } from '@/api/performance'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 
 const { routeQuery } = vi.hoisted(() => ({ routeQuery: {} as Record<string, string> }))
@@ -657,6 +657,49 @@ describe('ProjectManagement', () => {
     expect(wrapper.findComponent(ProjectMemberListPanel).exists()).toBe(true)
   })
 
+  it('combines the cycle overview member picker with advanced filters', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const people = vi.spyOn(mockedApi, 'searchCyclePeople').mockResolvedValue([
+      { value: 'E001', label: '测试成员', sub_label: '研发部' },
+    ])
+    const filterOptions = vi.spyOn(mockedApi, 'filterOptions').mockResolvedValue({ fields: [] })
+    const presets = vi.spyOn(performanceFilterPresetApi, 'list').mockResolvedValue({ items: [] })
+    const filters = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['研发部'] }] }
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      const panel = wrapper.getComponent(ProjectMemberListPanel)
+      const input = panel.get('input[role="combobox"][aria-label="搜索成员"]')
+      expect(input.attributes('aria-expanded')).toBe('false')
+      await input.setValue('E001')
+      await flushPromises()
+      expect(people).toHaveBeenCalledWith(1, 'E001')
+      const option = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="搜索成员选项"] [role="option"]')!
+      expect(option.textContent).toContain('测试成员')
+      option.click()
+      await flushPromises()
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, 'E001', 1, 50, undefined, undefined)
+
+      await panel.get('.filter-button').trigger('click')
+      await flushPromises()
+      const filter = panel.getComponent({ name: 'PerformanceMemberFilter' })
+      expect(filter.props('visible')).toBe(true)
+      expect(filterOptions).toHaveBeenCalled()
+      filter.vm.$emit('apply', filters)
+      await flushPromises()
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, 'E001', 1, 50, undefined, undefined, filters)
+
+      await panel.get('button[aria-label="搜索成员清空已选"]').trigger('click')
+      await flushPromises()
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, filters)
+    } finally {
+      people.mockRestore()
+      filterOptions.mockRestore()
+      presets.mockRestore()
+    }
+  })
+
   it('shares project tabs, uses project members and real timeline, and preserves role on action navigation', async () => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'hrbp', project_id: '4', tab: 'members' })
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({ active_role: 'hrbp', categories: [{ key: 'hrbp', label: 'HRBP', projects: overviewOf().projects }] }))
@@ -664,7 +707,9 @@ describe('ProjectManagement', () => {
     const wrapper = mountView()
     await flushPromises()
     // cycleId 仍传递以承载项目内筛选候选与已存条件；成员数据走项目接口。
-    expect(wrapper.getComponent(ProjectMemberListPanel).props()).toMatchObject({ projectId: 4, cycleId: 1 })
+    const panel = wrapper.getComponent(ProjectMemberListPanel)
+    expect(panel.props()).toMatchObject({ projectId: 4, cycleId: 1 })
+    expect(panel.find('input[aria-label="搜索成员"]').attributes('role')).not.toBe('combobox')
     expect(mockedApi.members).toHaveBeenCalled()
     expect(mockedApi.cycleMembers).not.toHaveBeenCalled()
     expect(mockedApi.overview).toHaveBeenCalledWith(1, { management_role: 'hrbp', project_id: 4 }, false)

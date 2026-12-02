@@ -76,7 +76,7 @@ const effectiveFilters = computed(() => props.filters ?? memberFilters.value)
 const hasProject = computed(() => Number(props.projectId) > 0)
 const supportsMemberFilters = computed(() => Boolean(props.cycleId) && (props.provider ? Boolean(props.filterOptionsProvider) : props.reviewContext ? Boolean(props.filterOptionsProvider) : Boolean(!props.reviewContext && (!props.variant || props.variant === 'default' || props.variant === 'review'))))
 /** 成员列表「搜索成员」= 人员单选 combobox（对齐飞书：输入弹下拉选人，选中后列表按人过滤） */
-const supportsMemberPicker = computed(() => supportsMemberFilters.value && !props.provider && !props.filterOptionsProvider)
+const supportsMemberPicker = computed(() => Boolean(props.cycleId) && !hasProject.value && !props.provider && !props.reviewContext && (!props.variant || props.variant === 'default'))
 const memberPickerValue = ref<string | null>(null)
 const memberPickerSearchOptions = ref<PerformanceSearchSelectOption[]>([])
 const memberPickerSelected = ref<PerformanceSearchSelectOption | null>(null)
