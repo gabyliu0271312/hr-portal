@@ -137,14 +137,13 @@ describe('PerformanceDistributionTips', () => {
     expect(wrapper.find('.distribution-tips__group').exists()).toBe(true)
   })
 
-  it('renders nothing without tips and hides toggle when no rules', () => {
+  it('renders nothing without tips or when no distribution rules apply', () => {
     const none = mount(PerformanceDistributionTips, { props: { tips: null } })
     expect(none.find('.performance-distribution-tips').exists()).toBe(false)
 
-    const empty = tips()
-    empty.rules = []
+    const empty = { ...tips(), rated_people: 0, rules: [] }
     const wrapper = mount(PerformanceDistributionTips, { props: { tips: empty } })
-    expect(wrapper.find('.distribution-tips__toggle').exists()).toBe(false)
+    expect(wrapper.find('.performance-distribution-tips').exists()).toBe(false)
   })
 
   it('renders nothing when the backend switch is disabled', () => {

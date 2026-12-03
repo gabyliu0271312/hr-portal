@@ -1,8 +1,8 @@
 <template>
-  <div v-if="tips && (completion ? groups.length : tips.enabled)" class="performance-distribution-tips" :class="{ 'performance-distribution-tips--completion': completion }" :aria-label="completion ? '不符合的分布规则' : '绩效结果强制建议分布提示'">
+  <div v-if="(completion || tips?.enabled) && groups.length" class="performance-distribution-tips" :class="{ 'performance-distribution-tips--completion': completion }" :aria-label="completion ? '不符合的分布规则' : '绩效结果强制建议分布提示'">
     <div v-if="!completion" class="distribution-tips__head">
       <span class="distribution-tips__title">绩效结果强制 / 建议分布</span>
-      <button v-if="hasRules" type="button" class="distribution-tips__toggle" :aria-expanded="expanded" @click="expanded = !expanded">
+      <button type="button" class="distribution-tips__toggle" :aria-expanded="expanded" @click="expanded = !expanded">
         {{ expanded ? '收起全部' : '展开全部' }}
         <svg class="distribution-tips__toggle-icon" :class="{ 'distribution-tips__toggle-icon--down': !expanded }" width="1em" height="1em" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <path d="m20.385 16.914.707-.707a1 1 0 0 0 0-1.414l-7.778-7.778a2 2 0 0 0-2.829 0l-7.778 7.778a1 1 0 0 0 0 1.414l.707.707a1 1 0 0 0 1.414 0l7.071-7.07 7.071 7.07a1 1 0 0 0 1.415 0Z" fill="currentColor"></path>
@@ -45,7 +45,6 @@ const formulaSymbols: Record<string, string> = { EQ: '=', LT: '<', LTE: '≤', G
 const thresholdLabels: Record<string, string> = { EQ: '需', LT: '最多需', LTE: '最多需', GT: '最少需', GTE: '最少需' }
 const roundingLabels: Record<string, string> = { ROUND: '四舍五入', CEIL: '向上取整', FLOOR: '向下取整', NONE: '不强制取整' }
 
-const hasRules = computed(() => Boolean(props.tips?.rules?.length))
 const roundingLabel = computed(() => {
   const rounding = props.tips?.rules?.[0]?.conditions?.[0]?.rounding || 'ROUND'
   return roundingLabels[rounding] || rounding
