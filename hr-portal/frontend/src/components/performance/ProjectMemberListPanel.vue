@@ -15,6 +15,7 @@ import { normalizePerformanceTaskStatus, performanceTaskStatusLabel } from './pe
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
+import PerformanceManageReviewersDialog from './PerformanceManageReviewersDialog.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
 import ProjectMemberColumnDrawer, { type MemberColumnOption } from './ProjectMemberColumnDrawer.vue'
 import { type PerformanceTableColumn } from './performanceTableColumns'
@@ -493,6 +494,8 @@ function onRowClick(member: MemberRow) {
   if (props.provider ? member.can_view_detail : props.reviewContext || member.can_view_detail) emit('select-member', member)
 }
 
+const managerInviteTaskId = ref<number | null>(null)
+
 function onEvaluateRemind(member: MemberRow, pendingCount: number) {
   emit('remind-evaluate', { member, pendingCount })
 }
@@ -514,6 +517,7 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
   void loadPreference()
 }, { immediate: true })
 watch(memberScopeKey, () => {
+  managerInviteTaskId.value = null
   loadedMemberScope.value = ''
   page.value = 1
   employeeNo.value = null
@@ -603,7 +607,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <PerformanceRatingTag v-else-if="column.key.startsWith('rating:') && row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
         <span v-else-if="column.key === 'rating' && row.rating" class="rating-badge" :class="ratingClass(row)">{{ row.rating }}</span>
         <span v-else-if="column.key === 'completion'" class="table-text completion-text">
-          <PerformanceEvaluateRatioPopover v-if="row.evaluate_ratio" :completion="cellValue(row, column.key)" :ratio="row.evaluate_ratio" :can-remind="row.can_remind === true" :manager-review="managerReviewRatio" @remind="onEvaluateRemind(row, $event)" />
+          <PerformanceEvaluateRatioPopover v-if="row.evaluate_ratio" :completion="cellValue(row, column.key)" :ratio="row.evaluate_ratio" :can-remind="row.can_remind === true" :manager-review="managerReviewRatio && Boolean(row.task_id)" @manage="managerInviteTaskId = row.task_id || null" @remind="onEvaluateRemind(row, $event)" />
           <template v-else>{{ cellValue(row, column.key) }}</template>
         </span>
         <span v-else class="table-text">{{ cellValue(row, column.key) }}</span>
@@ -622,6 +626,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <UiButton variant="outline-primary" aria-label="转交他人处理" :disabled="!selectedMembers.some(member => member.can_authorize)" @click="emit('transfer-selected', selectedMembers)">转交他人处理</UiButton>
       </template>
     </PerformanceManagementTable>
+    <PerformanceManageReviewersDialog v-if="managerInviteTaskId" :key="managerInviteTaskId" :task-id="managerInviteTaskId" @close="managerInviteTaskId = null" />
     <p v-if="exportNotice" role="status">{{ exportNotice }}</p>
     <ProjectMemberColumnDrawer v-model="columnDrawerOpen" :columns="availableColumns" :selected-keys="selectedColumnKeys" :saving="columnSaving" :confirm-disabled="preferenceLoading || Boolean(preferenceError)" :error-message="columnSaveError || preferenceError" @confirm="applyColumns" />
   </section>

@@ -90,6 +90,66 @@ async def test_reviewer_360_roster_counts_sources_and_readonly_snapshot(reviewer
     assert (await data.service.roster(data.db, data.task, data.node, data.project, editable=True))["total"] == 0
 
 
+@pytest.fixture
+def manager_360_backend(reviewer_360_backend, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    data = reviewer_360_backend
+    data.task.task_kind = data.node.node_type = "evaluation"
+    data.node.config = {"template": {"executor_role_code": "assessment.line_manager"}}
+    data.task.handler_ref = "M1"
+    monkeypatch.setattr(data.invites, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="M1")))
+    monkeypatch.setattr(data.invites, "_latest_member_snapshot_id", AsyncMock(return_value=data.snapshot.id))
+    return data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_voluntary", [False, True])
+async def test_reviewer_360_manager_preview_excludes_drafts_and_counts_invites_only(manager_360_backend, has_voluntary):
+    from app.performance.models import PerformanceNodeTask
+
+    data = manager_360_backend
+    data.project.settings = {**data.project.settings, "anonymous_360_snapshot": {"config": {"enable": True, "anonymous_object": "reviewee"}}}
+    data.task.draft_answers = {data.service.SNAPSHOT_KEY: {"add": {"N2": {"source_type": "MANUAL"}}, "remove": ["R1"]}}
+    for index, (employee, snapshot_id, revoked_at) in enumerate([
+        ("N1", data.snapshot.id, None if has_voluntary else datetime.now(UTC)),
+        ("N2", data.snapshot.id - 1, None),
+    ], 800):
+        data.evaluations.append(PerformanceNodeTask(id=index, project_id=1, cycle_ref="C1", member_snapshot_id=snapshot_id,
+            node_snapshot_id=12, task_kind="evaluation", target_employee_no="E1", handler_ref=employee, status="pending",
+            source_type="VOLUNTARY", revoked_at=revoked_at))
+    result = await data.invites.manager_invite_preview(data.task.id, context(), data.db)
+    assert [item.employee_no for item in result.items] == ["D1", "R1"]
+    assert [item.employee_no for item in result.voluntary_items] == (["N1"] if has_voluntary else [])
+    assert all(item.source_type == "VOLUNTARY" for item in result.voluntary_items)
+    assert (result.total, result.count, result.minimum_invited_count) == (2, 1, 2)
+    assert not any(item.can_revoke or item.is_draft for item in [*result.items, *result.voluntary_items])
+    data.db.flush.assert_not_awaited()
+    data.db.commit.assert_not_awaited()
+    assert not data.audits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason, status", [("other_handler", 404), ("reviewee", 404), ("wrong_role", 404), ("revoked", 404), ("future", 404), ("snapshot", 404), ("anonymous", 403), ("ambiguous", 409)])
+async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rosters(manager_360_backend, reason, status):
+    from fastapi import HTTPException
+
+    data = manager_360_backend
+    if reason == "other_handler": data.task.handler_ref = "M2"
+    if reason == "reviewee": data.task.target_employee_no = "M1"
+    if reason == "wrong_role": data.node.config = data.target.config
+    if reason == "revoked": data.task.revoked_at = datetime.now(UTC)
+    if reason == "future": data.task.available_at = datetime(2099, 1, 1, tzinfo=UTC)
+    if reason == "snapshot": data.invites._latest_member_snapshot_id.return_value = 99
+    if reason == "anonymous": data.project.settings = {"anonymous_360_snapshot": {"config": {"enable": True, "anonymous_object": "all"}}}
+    if reason == "ambiguous": data.invites._project_nodes.return_value.append(SimpleNamespace(id=13, node_id="other", node_type="evaluation", config=data.target.config))
+    with pytest.raises(HTTPException) as error:
+        await data.invites.manager_invite_preview(data.task.id, context(), data.db)
+    assert error.value.status_code == status
+    data.invites._invite_tasks.assert_not_awaited()
+    data.db.commit.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["reviewer_360_invite", "reviewer_360_confirm"])
 async def test_reviewer_360_draft_does_not_complete_and_submit_uses_server_snapshot(reviewer_360_backend, kind):

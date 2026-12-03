@@ -500,7 +500,15 @@ export interface PerformanceReview360InviteSubmitResult {
   reviewer_360?: PerformanceReview360InviteList
 }
 
+export type PerformanceManager360InvitePreview = Pick<PerformanceReview360InviteList, 'items' | 'total' | 'count' | 'minimum_invited_count' | 'exclude_default_invite_from_limit'> & {
+  voluntary_items: PerformanceReview360InvitedReviewer[]
+}
+
 export const performanceReview360InviteApi = {
+  async managerPreview(taskId: number): Promise<PerformanceManager360InvitePreview> {
+    const { data } = await api.get<PerformanceManager360InvitePreview>(`/performance/review-360/invites/manager-preview/${taskId}`)
+    return data
+  },
   async list(projectId: number | string, keyword?: string, sourceTaskId?: number, view?: 'edit'): Promise<PerformanceReview360InviteList> {
     const params = { ...(keyword ? { keyword } : {}), ...(sourceTaskId === undefined ? {} : { source_task_id: sourceTaskId }), ...(view ? { view } : {}) }
     const { data } = await api.get<PerformanceReview360InviteList>(`/performance/review-360/invites/projects/${projectId}`, {

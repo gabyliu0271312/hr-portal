@@ -293,7 +293,7 @@ async def can_revoke_effective(db, task, node, actor_ref, editable):
     return bool(getattr(cycle, "allow_delete_360", False))
 
 
-async def roster(db, task, node, project, *, editable=False, snapshot=False, actor_ref=None):
+async def roster(db, task, node, project, *, editable=False, snapshot=False, actor_ref=None, manager_preview=False):
     from app.performance import projects_router as shared
     from app.performance import review_360_invites_router as invites
 
@@ -316,11 +316,13 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
                     and (item.source_type != "VOLUNTARY" or str(item.handler_ref) in active)}
     people = {person.employee_no: person for person in await invites._snapshot_people(db, member_snapshot.source_snapshot_id)}
     settings = invite_settings(project, node, target)
-    delta = draft_delta(task)
-    overdue_allowed = await shared._task_overdue_submission_allowed(task, node, db)
-    editable = editable and shared._self_summary_state(task, *shared._task_window(task, node, project), overdue_allowed)[0]
-    editable = editable and await shared._task_edit_allowed(db, task, actor_ref or task.handler_ref)
-    editable = editable and await previous_ready(db, task, node) and not await shared._final_result_locked(task, node, db)
+    delta = {"add": {}, "remove": []} if manager_preview else draft_delta(task)
+    editable = not manager_preview and editable
+    if editable:
+        overdue_allowed = await shared._task_overdue_submission_allowed(task, node, db)
+        editable = shared._self_summary_state(task, *shared._task_window(task, node, project), overdue_allowed)[0]
+        editable = editable and await shared._task_edit_allowed(db, task, actor_ref or task.handler_ref)
+        editable = editable and await previous_ready(db, task, node) and not await shared._final_result_locked(task, node, db)
     revoke_effective = await can_revoke_effective(db, task, node, actor_ref or task.handler_ref, editable)
     entries = {}
     for employee_no, evaluation in active_tasks.items():
@@ -329,9 +331,13 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
         if state.get("source_type") == "VOLUNTARY":
             continue
         entries[employee_no] = (evaluation, event, state, False)
+    if manager_preview:
+        for evaluation in tasks:
+            if evaluation.revoked_at is None and evaluation.source_type == "VOLUNTARY":
+                entries.setdefault(str(evaluation.handler_ref), (evaluation, None, {}, False))
     seen = {str(event.subject_ref) for event in events}
     defaults = []
-    if (project.settings or {}).get("reviewer_360_default_on_submit"):
+    if not manager_preview and (project.settings or {}).get("reviewer_360_default_on_submit"):
         configured = (((project.settings or {}).get("flow_settings") or {}).get("node_settings") or {})
         common = shared_default_scope(configured, (item.node_id for item in sorted(nodes, key=lambda n: n.node_order or 0) if invites._is_360_evaluation_node(item)))
         default_settings = {**settings, **common}
@@ -357,19 +363,20 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
             entries[employee_no] = (None, None, state, True)
     for employee_no in delta["remove"]:
         entries.pop(employee_no, None)
-    items = []
+    items, voluntary_items = [], []
     for employee_no, (evaluation, event, state, is_draft) in sorted(entries.items()):
         person = people.get(employee_no)
+        voluntary = manager_preview and evaluation is not None and evaluation.source_type == "VOLUNTARY"
         source = state.get("source_type") or (evaluation.source_type if evaluation else None) or "UNKNOWN"
         inviter = state.get("assigned_by_ref") or (event.actor_ref if event else None)
-        source = source_code(source, inviter, task.target_employee_no, people)
+        source = "VOLUNTARY" if voluntary else source_code(source, inviter, task.target_employee_no, people)
         own_draft = is_draft and str(inviter) == str(actor_ref or task.handler_ref) and source not in {"DEFAULT", "UNKNOWN", "VOLUNTARY"}
         submitted = evaluation is not None and evaluation.submitted_at is not None
         effective_allowed = (not is_draft and evaluation.source_type not in {"DEFAULT", "VOLUNTARY"}
                              and (revoke_effective or can_revoke_own_invite(task, node, actor_ref or task.handler_ref, event)))
         can_revoke = editable and source != "DEFAULT" and not submitted and (own_draft or effective_allowed)
         reason = None if can_revoke else ("系统默认邀请不可删除" if source == "DEFAULT" else "评价已提交，不可撤销" if submitted else REVOKE_REASON)
-        items.append({
+        (voluntary_items if voluntary else items).append({
             "employee_no": employee_no, "display_name": person.display_name if person else employee_no,
             "department": invites.organization_leaf(person) if person else None,
             "job_family": person.job_family if person else None, "job_category": person.job_category if person else None,
@@ -377,7 +384,7 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
             "position_level": person.position_level if person else None,
             "status": "completed" if submitted else "pending", "is_draft": is_draft, "inviter_ref": str(inviter) if inviter else None,
             "source_type": source,
-            "source_label": {"DEFAULT": "系统默认邀请", "SELF": "自己邀请", "MANAGER": "上级邀请", "OTHER": "HRBP或其他人邀请"}[source],
+            "source_label": "自愿评估" if voluntary else {"DEFAULT": "系统默认邀请", "SELF": "自己邀请", "MANAGER": "上级邀请", "OTHER": "HRBP或其他人邀请"}[source],
             "relationship": shared._reviewer_360_relationship(task.target_employee_no, employee_no, people),
             "invited_at": event.event_at.isoformat() if event and event.event_at else state.get("invited_at"),
             "due_at": evaluation.due_at.isoformat() if evaluation and evaluation.due_at else None,
@@ -392,6 +399,7 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
         "project_id": project.id, "task_id": task.id, "task_kind": task.task_kind, "employee_no": task.target_employee_no,
         "node_id": target.node_id, "version": roster_version(tasks, events, delta),
         "items": items, "total": len(items), "count": count,
+        **({"voluntary_items": voluntary_items} if manager_preview else {}),
         "manual_count": sum(item["is_manual_by_actor"] for item in items),
         "can_invite": editable and disabled is None, "editable": editable,
         "effective_limit": limit, "invite_disabled_reason": disabled,

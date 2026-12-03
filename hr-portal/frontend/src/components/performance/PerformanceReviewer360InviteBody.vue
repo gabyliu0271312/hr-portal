@@ -6,14 +6,16 @@ import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 
 const props = withDefaults(defineProps<{
   items?: PerformanceReview360InvitedReviewer[]
+  voluntaryItems?: PerformanceReview360InvitedReviewer[]
   total?: number
   minimumHint?: string
   limitHint?: string
   interactive?: boolean
   editable?: boolean
   showEditor?: boolean
+  managerLayout?: boolean
 }>(), {
-  items: () => [], total: 0,
+  items: () => [], voluntaryItems: () => [], total: 0,
   minimumHint: '除系统默认邀请外，建议至少邀请 5 人。上级和 HRBP 也可继续补充邀请 360° 评估人。',
   limitHint: '', interactive: false, editable: false, showEditor: true,
 })
@@ -37,10 +39,17 @@ const groups = computed(() => {
   }
   return [...grouped].map(([label, rows]) => ({ label, rows }))
 })
+const sections = computed(() => [
+  { key: 'invited', title: '', label: '360° 评估邀请列表', groups: groups.value },
+  ...(props.voluntaryItems.length ? [{
+    key: 'voluntary', title: `自愿评估：共 ${props.voluntaryItems.length} 人`, label: '360° 自愿评估列表',
+    groups: [{ label: '自愿评估', rows: props.voluntaryItems }],
+  }] : []),
+])
 </script>
 
 <template>
-  <div class="reviewer-360-invite-body">
+  <div class="reviewer-360-invite-body" :class="{ 'reviewer-360-invite-body--manager': managerLayout }">
     <div v-if="showEditor" class="reviewer-360-content__intro">
       <div>通过「搜索」添加 360° 评估人</div>
       <div class="reviewer-360-content__description">{{ [minimumHint, limitHint].filter(Boolean).join('') }}</div>
@@ -57,30 +66,35 @@ const groups = computed(() => {
         <span role="radio" aria-checked="false">按邀请人</span>
       </template>
     </div>
-    <div class="reviewer-360-content__table-wrap">
-      <table class="reviewer-360-content__table" aria-label="360° 评估邀请列表">
-        <colgroup><col class="reviewer-360-content__table-title" /><col /></colgroup>
-        <tbody>
-          <tr v-for="group in groups" :key="group.label">
-            <td>{{ group.label }}</td>
-            <td>
-              <div class="reviewer-360-content__people">
-                <div v-for="row in group.rows" :key="row.employee_no" class="reviewer-360-content__person" :class="{ 'is-removable': editable && row.can_revoke === true }">
-                  <slot name="row-person" :row="row"><PerformanceMemberIdentity size="sm" v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" /></slot>
-                  <slot v-if="editable && row.can_revoke === true" name="actions" :row="row" />
+    <template v-for="section in sections" :key="section.key">
+      <div v-if="section.title" class="reviewer-360-content__voluntary-title">{{ section.title }}</div>
+      <div class="reviewer-360-content__table-wrap">
+        <table class="reviewer-360-content__table" :aria-label="section.label">
+          <colgroup><col class="reviewer-360-content__table-title" /><col /></colgroup>
+          <tbody>
+            <tr v-for="group in section.groups" :key="group.label">
+              <td>{{ group.label }}</td>
+              <td>
+                <div class="reviewer-360-content__people">
+                  <div v-for="row in group.rows" :key="row.employee_no" class="reviewer-360-content__person" :class="{ 'is-removable': section.key === 'invited' && editable && row.can_revoke === true }">
+                    <slot name="row-person" :row="row"><PerformanceMemberIdentity size="sm" v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" /></slot>
+                    <slot v-if="section.key === 'invited' && editable && row.can_revoke === true" name="actions" :row="row" />
+                  </div>
+                  <span v-if="!group.rows.length" class="reviewer-360-content__empty">暂无人员</span>
                 </div>
-                <span v-if="!group.rows.length" class="reviewer-360-content__empty">暂无人员</span>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
 .reviewer-360-invite-body{--font-sans:var(--performance-invite-font-family);min-width:0;color:var(--color-text-primary);font:400 var(--font-size-md)/21px var(--font-sans)}
+.reviewer-360-invite-body--manager{line-height:var(--performance-popover-line-height)}
+.reviewer-360-content__voluntary-title{margin:var(--spacing-6) 0 var(--spacing-3);font-weight:var(--font-weight-semibold)}
 .reviewer-360-content__intro{margin-bottom:8px}
 .reviewer-360-content__intro>div:first-child,.reviewer-360-content__list-title{font-weight:600}
 .reviewer-360-content__description{color:var(--performance-invite-text-color);font-weight:400}
@@ -88,6 +102,7 @@ const groups = computed(() => {
 .reviewer-360-content__list-title{margin-top:24px;margin-bottom:6px}
 .reviewer-360-content__list-title.is-readonly{margin-top:0}
 .reviewer-360-content__segmented{display:inline-flex;height:32px;margin:0 0 8px;border-radius:var(--performance-control-radius);background:var(--color-bg-card);vertical-align:top}
+.reviewer-360-invite-body--manager .reviewer-360-content__segmented{height:auto}
 .reviewer-360-content__segmented span,.reviewer-360-content__segmented button{display:block;padding:4px 16px;box-sizing:border-box;border:1px solid var(--performance-invite-border-color);border-radius:6px 0 0 6px;background:var(--color-bg-card);color:inherit;font:inherit;line-height:22px}
 .reviewer-360-content__segmented button{cursor:pointer}
 .reviewer-360-content__segmented span+span,.reviewer-360-content__segmented button+button{border-left:0;border-radius:0 6px 6px 0}

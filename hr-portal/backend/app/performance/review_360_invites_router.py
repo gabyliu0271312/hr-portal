@@ -39,7 +39,7 @@ from app.performance.models import (
     PROJECT_STATUS_STARTED,
 )
 from app.performance.project_service import _parse_time
-from app.performance.assessment_roles import ROLE_REVIEWER_360, node_role_code
+from app.performance.assessment_roles import ROLE_LINE_MANAGER, ROLE_REVIEWER_360, node_role_code
 
 router = APIRouter(prefix="/performance/review-360/invites", tags=["performance-review-360"])
 INVITE_SOURCE_LABELS = {
@@ -93,6 +93,15 @@ class InviteListOut(BaseModel):
     second_prompt_count: int | None = None
     second_prompt_mode: str = "SUGGESTED"
     exclude_default_invite_from_limit: bool = False
+
+
+class ManagerInvitePreviewOut(BaseModel):
+    items: list[InvitedReviewerOut]
+    voluntary_items: list[InvitedReviewerOut]
+    total: int
+    count: int
+    minimum_invited_count: int
+    exclude_default_invite_from_limit: bool
 
 
 class InviteCandidateOut(PersonAvatarFields):
@@ -342,6 +351,35 @@ def _candidate_out(person: PerformanceAuthorizationSnapshotPerson) -> InviteCand
         position_level=person.position_level,
         employment_status=_employment_status(person),
     )
+
+
+@router.get("/manager-preview/{task_id}", response_model=ManagerInvitePreviewOut)
+async def manager_invite_preview(
+    task_id: int,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance import projects_router as shared, reviewer_360_task_service as service
+
+    task, node = await shared._self_summary_task(task_id, context, db, "evaluation")
+    if (task.revoked_at is not None or task.task_kind != "evaluation" or node.node_type != "evaluation"
+            or node_role_code((node.config or {}).get("template") or {}) != ROLE_LINE_MANAGER):
+        raise HTTPException(404, "TASK_NOT_FOUND")
+    project = await _get_project(db, task.project_id)
+    actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
+    if (str(task.handler_ref) != str(actor.actor_ref) or str(task.target_employee_no) == str(actor.actor_ref)
+            or node.project_id != project.id or task.cycle_ref != project.cycle_ref
+            or not shared._task_is_available(task, node, project)
+            or task.member_snapshot_id != await _latest_member_snapshot_id(db, project.id)):
+        raise HTTPException(404, "TASK_NOT_FOUND")
+    anonymous = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {}
+    if anonymous.get("enable") and anonymous.get("anonymous_object") != "reviewee":
+        raise HTTPException(403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
+    data = await service.roster(db, task, node, project, manager_preview=True)
+    people = [*data["items"], *data["voluntary_items"]]
+    await hydrate_member_identities(db, [(item, project.id, task.member_snapshot_id) for item in people], include_delegations=False)
+    await hydrate_avatar_rows(db, people)
+    return ManagerInvitePreviewOut(**data)
 
 
 @router.get("/projects/{project_id}", response_model=InviteListOut)

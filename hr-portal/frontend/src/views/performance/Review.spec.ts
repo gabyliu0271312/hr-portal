@@ -2330,26 +2330,68 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
-  it('only shows the manage-reviewers button for the 360 ratio in manager review', async () => {
+  it.each(['empty', 'voluntary', 'forbidden'])('opens the selected manager task’s readonly 360 roster (%s)', async state => {
     const evaluateRatio = { completion: '1/2', evaluated: [{ name: '已评人', dimission: false }], pending: [{ name: '待评人', dimission: false }], dimission_count: 0, invite_stage: 'in_progress' as const }
-    vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([{ task_id: 1, employee_no: 'E1', display_name: '员工', status: 'completed', due_at: null, completion: '1/2', evaluate_ratio: evaluateRatio, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }])
+    const row = { task_id: 1, employee_no: 'E1', display_name: '员工', status: 'completed', due_at: null, completion: '1/2', evaluate_ratio: evaluateRatio, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }
+    vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([row, { ...row, task_id: 42, employee_no: 'E2' }])
+    const preview = vi.spyOn(performanceReview360InviteApi, 'managerPreview')
+    const candidates = vi.spyOn(performanceReview360InviteApi, 'candidates')
+    const submit = vi.spyOn(performanceReview360InviteApi, 'submit')
+    const revoke = vi.spyOn(performanceReview360InviteApi, 'revoke')
+    if (state === 'forbidden') preview.mockRejectedValue({ response: { status: 403 } })
+    else preview.mockResolvedValue({ items: [], total: 0, count: 0, minimum_invited_count: 2, exclude_default_invite_from_limit: true,
+      voluntary_items: state === 'voluntary' ? [{ employee_no: 'V1', display_name: '测试自愿评估人', department: null, job_family: null, job_category: null, job_sequence: null, position_level: null, status: 'completed', source_label: '自愿评估', invited_at: null, due_at: null }] : [],
+    })
     const wrapper = mount(ProjectMemberListPanel, { attachTo: document.body, props: { projectId: 1, reviewContext: { nodeId: 'manager', state: 'all' } } })
-    await flushPromises()
-    const ratio = wrapper.getComponent(PerformanceEvaluateRatioPopover)
-    expect(ratio.props('ratio')).toEqual(evaluateRatio)
-    await ratio.get('.evaluate-ratio-anchor').trigger('mouseenter')
-    expect(document.body.querySelector('.evaluate-ratio-popover[role="tooltip"]')).not.toBeNull()
-    expect(document.body.querySelector('.evaluate-ratio-popover .evaluate-ratio-manage')).toBeNull()
-    await wrapper.setProps({ managerReviewRatio: true })
-    const popover = document.body.querySelector('.evaluate-ratio-popover')!
-    const button = popover.querySelector<HTMLButtonElement>('button.evaluate-ratio-manage')!
-    expect(popover.getAttribute('data-placement')).toBe('left')
-    expect(button.textContent?.trim()).toBe('管理评估人')
-    const dialogCount = document.body.querySelectorAll('[role="dialog"]').length
-    button.click()
-    expect(wrapper.emitted('select-member')).toBeUndefined()
-    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(dialogCount)
-    wrapper.unmount()
+    try {
+      await flushPromises()
+      const ratio = wrapper.findAllComponents(PerformanceEvaluateRatioPopover)[1]!
+      expect(ratio.props('ratio')).toEqual(evaluateRatio)
+      await ratio.get('.evaluate-ratio-anchor').trigger('mouseenter')
+      expect(document.body.querySelector('.evaluate-ratio-popover[role="tooltip"]')).not.toBeNull()
+      expect(document.body.querySelector('.evaluate-ratio-popover .evaluate-ratio-manage')).toBeNull()
+      await wrapper.setProps({ managerReviewRatio: true })
+      const popover = document.body.querySelector('.evaluate-ratio-popover')!
+      const button = popover.querySelector<HTMLButtonElement>('button.evaluate-ratio-manage')!
+      expect(popover.getAttribute('data-placement')).toBe('left')
+      expect(button.textContent?.trim()).toBe('管理评估人')
+      button.click()
+      await flushPromises()
+      expect(preview.mock.calls).toEqual([[42]])
+      expect(document.body.querySelector('.evaluate-ratio-popover')).toBeNull()
+      const dialog = document.body.querySelector<HTMLElement>('.performance-dialog[aria-modal="true"]')!
+      expect(dialog.querySelector('h2')?.textContent).toBe('邀请 360° 评估人')
+      const roster = () => dialog.querySelector('table[aria-label="360° 评估邀请列表"]')
+      if (state === 'forbidden') {
+        expect(dialog.querySelector('[role="alert"]')?.textContent?.trim()).toBe('当前名单不可查看')
+        expect(roster()).toBeNull()
+      } else {
+        expect(dialog.textContent).toContain('已邀请列表：当前共 0 人')
+        expect(dialog.textContent).not.toContain('已评人')
+        expect(dialog.querySelector<HTMLInputElement>('input[placeholder="搜索成员"]')?.disabled).toBe(true)
+        expect([...roster()!.querySelectorAll('td')].map(cell => cell.textContent?.trim())).toEqual(['不同上级同事', '暂无人员', '相同上级同事', '暂无人员'])
+        const voluntary = dialog.querySelector('table[aria-label="360° 自愿评估列表"]')
+        if (state === 'voluntary') {
+          expect(dialog.textContent).toContain('自愿评估：共 1 人')
+          expect(voluntary?.textContent).toContain('测试自愿评估人')
+        } else {
+          expect(dialog.textContent).not.toContain('自愿评估')
+          expect(voluntary).toBeNull()
+        }
+        dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click()
+        await flushPromises()
+        expect(roster()?.textContent).toContain('自己邀请')
+      }
+      dialog.querySelectorAll<HTMLButtonElement>('footer button')[state === 'voluntary' ? 1 : 0]!.click()
+      await flushPromises()
+      expect(document.body.contains(dialog)).toBe(false)
+      expect(wrapper.emitted('select-member')).toBeUndefined()
+      expect(candidates).not.toHaveBeenCalled()
+      expect(submit).not.toHaveBeenCalled()
+      expect(revoke).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each(['review', 'communication'])('uses remote paging, sorting and search without slicing the %s page twice', async entry => {
