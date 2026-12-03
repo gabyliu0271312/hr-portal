@@ -791,6 +791,7 @@ describe('PerformanceReview', () => {
     expect(wrapper.find('.surface-card .line-tabs-holder').exists()).toBe(false)
     expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['成员列表', '矩阵分析', '统计报表'])
     expect(wrapper.getComponent(ProjectMemberListPanel).props('reviewContext')).toEqual({ nodeId: 'manager', state: 'all', phaseId: undefined })
+    expect(wrapper.getComponent(ProjectMemberListPanel).props('managerReviewRatio')).toBe(true)
     await wrapper.findAll('[role="tab"]')[1].trigger('click')
     expect(wrapper.getComponent(PerformanceReviewScopeAnalysis).props('tab')).toBe('matrix')
     await wrapper.findAll('[role="tab"]')[2].trigger('click')
@@ -799,6 +800,7 @@ describe('PerformanceReview', () => {
     expect(wrapper.getComponent(PerformanceTabbedSurface).props('modelValue')).toBe('members')
     await wrapper.setProps({ node: { ...node, node_type: 'result_reconsideration' } })
     expect(wrapper.findComponent(PerformanceTabbedSurface).exists()).toBe(false)
+    expect(wrapper.getComponent(ProjectMemberListPanel).props('managerReviewRatio')).toBe(false)
     expect(wrapper.find('.review-panel').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -2328,12 +2330,25 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
-  it('passes the shared 360 ratio payload through the review member-list field', async () => {
+  it('only shows the manage-reviewers button for the 360 ratio in manager review', async () => {
     const evaluateRatio = { completion: '1/2', evaluated: [{ name: '已评人', dimission: false }], pending: [{ name: '待评人', dimission: false }], dimission_count: 0, invite_stage: 'in_progress' as const }
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([{ task_id: 1, employee_no: 'E1', display_name: '员工', status: 'completed', due_at: null, completion: '1/2', evaluate_ratio: evaluateRatio, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }])
-    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 1, reviewContext: { nodeId: 'manager', state: 'all' } } })
+    const wrapper = mount(ProjectMemberListPanel, { attachTo: document.body, props: { projectId: 1, reviewContext: { nodeId: 'manager', state: 'all' } } })
     await flushPromises()
-    expect(wrapper.getComponent({ name: 'PerformanceEvaluateRatioPopover' }).props('ratio')).toEqual(evaluateRatio)
+    const ratio = wrapper.getComponent(PerformanceEvaluateRatioPopover)
+    expect(ratio.props('ratio')).toEqual(evaluateRatio)
+    await ratio.get('.evaluate-ratio-anchor').trigger('mouseenter')
+    expect(document.body.querySelector('.evaluate-ratio-popover[role="tooltip"]')).not.toBeNull()
+    expect(document.body.querySelector('.evaluate-ratio-popover .evaluate-ratio-manage')).toBeNull()
+    await wrapper.setProps({ managerReviewRatio: true })
+    const popover = document.body.querySelector('.evaluate-ratio-popover')!
+    const button = popover.querySelector<HTMLButtonElement>('button.evaluate-ratio-manage')!
+    expect(popover.getAttribute('data-placement')).toBe('left')
+    expect(button.textContent?.trim()).toBe('管理评估人')
+    const dialogCount = document.body.querySelectorAll('[role="dialog"]').length
+    button.click()
+    expect(wrapper.emitted('select-member')).toBeUndefined()
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(dialogCount)
     wrapper.unmount()
   })
 

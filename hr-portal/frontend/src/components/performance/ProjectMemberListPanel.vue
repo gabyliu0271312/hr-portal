@@ -51,6 +51,7 @@ const props = withDefaults(defineProps<{
   filterPresetProvider?: import('./performanceFilterTypes').PerformanceFilterPresetProvider
   filters?: PerformanceMemberFilters
   memberPicker?: boolean
+  managerReviewRatio?: boolean
   stableLoading?: boolean
   provider?: (query: MemberQuery) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
 }>(), {
@@ -602,7 +603,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <PerformanceRatingTag v-else-if="column.key.startsWith('rating:') && row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
         <span v-else-if="column.key === 'rating' && row.rating" class="rating-badge" :class="ratingClass(row)">{{ row.rating }}</span>
         <span v-else-if="column.key === 'completion'" class="table-text completion-text">
-          <PerformanceEvaluateRatioPopover v-if="row.evaluate_ratio" :completion="cellValue(row, column.key)" :ratio="row.evaluate_ratio" :can-remind="row.can_remind === true" @remind="onEvaluateRemind(row, $event)" />
+          <PerformanceEvaluateRatioPopover v-if="row.evaluate_ratio" :completion="cellValue(row, column.key)" :ratio="row.evaluate_ratio" :can-remind="row.can_remind === true" :manager-review="managerReviewRatio" @remind="onEvaluateRemind(row, $event)" />
           <template v-else>{{ cellValue(row, column.key) }}</template>
         </span>
         <span v-else class="table-text">{{ cellValue(row, column.key) }}</span>

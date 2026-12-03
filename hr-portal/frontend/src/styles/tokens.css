@@ -584,6 +584,11 @@
   --performance-popover-min-width: 30px;
   --performance-popover-width: 420px;
   --performance-popover-max-height: 480px;
+  --performance-evaluate-ratio-width: 380px;
+  --performance-evaluate-ratio-accent-width: 2px;
+  --performance-evaluate-ratio-group-gap: 14px;
+  --performance-evaluate-ratio-action-padding-y: 2px;
+  --performance-evaluate-ratio-action-icon-size: 14px;
   --performance-comparison-detail-width: 372px;
   --performance-comparison-detail-padding-y: 20px;
   --performance-comparison-detail-padding-x: 24px;

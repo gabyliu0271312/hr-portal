@@ -50,6 +50,7 @@
             :filter-preset-provider="analysisPresetProvider"
             variant="review"
             member-picker
+            :manager-review-ratio="node.node_type === 'evaluation' && node.executor_role_code === ASSESSMENT_ROLE_CODES.LINE_MANAGER"
             :show-export="false"
             @select-member="emit('open-member', { node, member: $event })"
             @remind-evaluate="emit('remind-evaluate', { node, ...$event })"
@@ -147,7 +148,7 @@ import PerformanceReviewScopeAnalysis from './PerformanceReviewScopeAnalysis.vue
 import PerformanceReview360FeedbackPanel from './PerformanceReview360FeedbackPanel.vue'
 import PerformanceDistributionTipsPanel from './PerformanceDistributionTips.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
-import { isReviewer360Node, isSelfEvaluationNode } from './performanceExecutorOptions'
+import { ASSESSMENT_ROLE_CODES, isReviewer360Node, isSelfEvaluationNode } from './performanceExecutorOptions'
 import { performanceReviewDisplay } from './performanceReviewDisplay'
 
 const props = defineProps<{
