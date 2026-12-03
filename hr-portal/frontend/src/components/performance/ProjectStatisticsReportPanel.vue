@@ -81,7 +81,7 @@ import ProjectReportMatrix from './ProjectReportMatrix.vue'
 import PerformanceReportCommentButton from './PerformanceReportCommentButton.vue'
 import type { ReportNoteScope } from '@/api/performanceReportNotes'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
-import { projectManagementApi, type ReportPeopleQuery, type PerformancePeopleProvider, type PeoplePageQuery, type ProjectMember } from '@/api/performance'
+import { projectManagementApi, type ReportPeopleQuery, type PerformancePeopleProvider, type PeoplePageQuery, type ProjectMember, type ProjectReportComparisonData as ApiComparisonData } from '@/api/performance'
 import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type ProjectReportComparisonKind, type ProjectReportComparisonProvider, type ProjectReportComparisonQuery, type ProjectReportDimension, type ProjectReportProvider, type ProjectStatisticsReport } from './projectStatisticsReport'
 import { useProjectReportNavigation } from './useProjectReportNavigation'
@@ -188,7 +188,7 @@ async function loadComparison(kind: ProjectReportComparisonKind) {
   try {
     const { cycleId, comparisonProvider, selfFinalProvider } = props
     const filters = activeFilters.value
-    const load = () => comparisonProvider ? comparisonProvider(query)
+    const load = (): Promise<ProjectReportComparisonData | ApiComparisonData> => comparisonProvider ? comparisonProvider(query)
       : kind === 'self-final' && selfFinalProvider ? selfFinalProvider()
       : filters ? projectManagementApi.comparison(cycleId, query, undefined, filters) : projectManagementApi.comparison(cycleId, query)
     const value = props.cacheScope ? await reportStore.loadTeamReview([props.cacheScope, 'comparison', cycleId, query, filters], load)
