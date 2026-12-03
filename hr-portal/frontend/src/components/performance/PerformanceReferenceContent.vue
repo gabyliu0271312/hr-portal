@@ -20,6 +20,8 @@
         :visibility="reference.visibility"
         :detail-mode="reference.detail_mode"
         :evaluate-ratio="reference.evaluate_ratio"
+        :deadline-at="reference.deadline_at"
+        :manager-roster-task-id="reference.manager_roster_task_id"
         :can-remind="reference.can_remind && !reference.final_result_locked"
         @remind="emit('remind', reference)"
       />

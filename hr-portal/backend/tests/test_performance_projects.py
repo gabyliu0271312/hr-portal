@@ -14100,6 +14100,8 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
     )))
     monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"activity_manager": [], "leader": []}))
     feedback_node, communication = data.nodes[1:]
+    feedback_node.config["time"] = {"end_at": "2026-12-01T09:00:00Z"}
+    data.project.settings["flow_settings"] = {"node_times": {feedback_node.node_id: {"end_at": "2026-12-02T15:59:00Z"}}}
     feedback_node.config["template"].update(executor_role_code="assessment.reviewer_360", include_final_result=False)
     feedback, task = data.tasks[1], data.tasks[-1]
     data.tasks[:] = [data.tasks[0], task] + ([feedback] if scenario != "no_tasks" else [])
@@ -14133,6 +14135,9 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
         assert [tab["node_id"] for tab in references] == expected
         if references:
             assert not references[0]["content_loaded"]
+            write_tab = write.json()["reference_tabs"][0]
+            assert write_tab["deadline_at"].startswith("2026-12-02T15:59:00")
+            assert "manager_roster_task_id" not in write_tab
             response = await client.get(path + f"?view=drawer&tab={references[0]['key']}")
             assert response.status_code == 200, response.text
             tab = response.json()["management_tabs"][1]
@@ -14157,8 +14162,58 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
                 response = await client.get(member_path + f"&tab={member_tabs[1]['key']}")
                 assert response.status_code == 200, response.text
                 member_reference = response.json()["management_tabs"][1]
-                for key in ("kind", "node_name", "content_loaded", "reviewers", "visibility", "expected_count"):
+                for key in ("kind", "node_name", "content_loaded", "reviewers", "visibility", "expected_count", "deadline_at"):
                     assert member_reference.get(key) == tab.get(key)
+                assert "manager_roster_task_id" not in member_reference
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["allowed", "other_handler", "other_node"])
+async def test_manager_task_360_empty_reference_keeps_tab_and_only_projects_authorized_roster_task(management_member_data, monkeypatch, scenario):
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.performance import review_360_invites_router
+
+    data = management_member_data
+    data.project.status = "ENDED"
+    _, manager, _ = data.nodes
+    feedback = data.node(25, "evaluation", "assessment.reviewer_360")
+    feedback.config["time"] = {"end_at": "2026-12-02T15:59:00Z"}
+    data.nodes.append(feedback)
+    manager.config["template"]["include_final_result"] = False
+    manager.config["template"]["content"].append({"content_slot": "reference", "reference_kind": "node", "reference_value": feedback.node_id})
+    if scenario == "other_node":
+        other = data.node(26, "evaluation", "assessment.reviewer_360")
+        data.nodes.append(other)
+        manager.config["template"]["reviewer_360_node_id"] = other.node_id
+    task = data.tasks[1]
+    monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(task, manager)))
+    monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="leader"))
+    monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"leader": []}))
+    monkeypatch.setattr(review_360_invites_router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="OTHER" if scenario == "other_handler" else task.handler_ref)))
+    monkeypatch.setattr(review_360_invites_router, "_latest_member_snapshot_id", AsyncMock(return_value=task.member_snapshot_id))
+    app = FastAPI()
+    app.include_router(data.routes.router, prefix="/api/v1")
+    app.dependency_overrides[data.routes.get_session] = lambda: data.db
+    app.dependency_overrides[data.routes.get_performance_access_context] = lambda: context()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        path = f"/api/v1/performance/tasks/{task.id}/template-task"
+        drawer = await client.get(path + "?view=drawer")
+        assert drawer.status_code == 200, drawer.text
+        unloaded = next(item for item in drawer.json()["management_tabs"] if item["node_id"] == feedback.node_id)
+        assert not unloaded["content_loaded"] and "manager_roster_task_id" not in unloaded
+        for query, collection in [("", "reference_tabs"), (f"?view=drawer&tab=management-{feedback.node_id}", "management_tabs")]:
+            response = await client.get(path + query)
+            assert response.status_code == 200, response.text
+            tab = next(item for item in response.json()[collection] if item["node_id"] == feedback.node_id)
+            assert tab["content_loaded"] and tab["evaluate_ratio"]["completion"] == "0/0"
+            assert tab["expected_count"] == 0 and tab["reviewers"] == []
+            assert tab["deadline_at"].startswith("2026-12-02T15:59:00")
+            if scenario == "allowed":
+                assert tab["manager_roster_task_id"] == task.id
+            else:
+                assert "manager_roster_task_id" not in tab
 
 
 @pytest.mark.asyncio

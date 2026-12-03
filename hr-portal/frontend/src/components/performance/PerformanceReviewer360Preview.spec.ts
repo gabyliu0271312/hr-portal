@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { performanceReview360InviteApi, type PerformanceReferenceTab } from '@/api/performance'
 import PerformanceEvaluateRatioPopover from '@/components/performance/PerformanceEvaluateRatioPopover.vue'
 import PerformanceReviewer360Preview from '@/components/performance/PerformanceReviewer360Preview.vue'
 import PerformanceReferenceContent from '@/components/performance/PerformanceReferenceContent.vue'
 import PerformanceTemplateRenderer from '@/components/performance/PerformanceTemplateRenderer.vue'
-import type { PerformanceReferenceTab } from '@/api/performance'
+import PerformanceManageReviewersDialog from '@/components/performance/PerformanceManageReviewersDialog.vue'
+
+const zeroRatio = { completion: '0/0', evaluated: [], pending: [], dimission_count: 0, invite_stage: 'not_started' } as const
 
 const runtimeReviewers: NonNullable<PerformanceReferenceTab['reviewers']> = ['甲', '乙'].map((name, index) => ({
   task_id: index + 1,
@@ -39,9 +42,51 @@ function mountPreview(props: Record<string, unknown> = {}) {
 afterEach(() => {
   mounted.splice(0).forEach(wrapper => wrapper.unmount())
   document.body.innerHTML = ''
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('PerformanceReviewer360Preview', () => {
+  it('keeps the confirmed empty roster and adds the shared warning at the 360° deadline without reopening', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-02T15:58:59Z'))
+    const wrapper = mountPreview({ reviewers: [], expectedCount: 0, evaluateRatio: zeroRatio, deadlineAt: '2026-12-02T15:59:00Z' })
+    expect(wrapper.get('.r360-info').text()).toBe('已评估0/0')
+    expect(wrapper.get('.r360-empty-roster').text()).toBe('暂未提交')
+    expect(wrapper.get('.r360-empty-roster img').attributes('src')).toBe('/performance-no-submit.svg')
+    expect(wrapper.find('.r360-head, .r360-tools, .r360-deadline').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('.r360-deadline').text()).toBe('该环节已于 2026-12-02 23:59（GMT+8） 截止；如有疑问，请联系你的 HRBP。')
+    expect(wrapper.get('.r360-deadline').element.nextElementSibling).toBe(wrapper.get('.r360-info').element)
+    expect(wrapper.get('.r360-empty-roster').text()).toBe('暂未提交')
+    await wrapper.setProps({ deadlineAt: 'invalid' })
+    expect(wrapper.find('.r360-deadline').exists()).toBe(false)
+  })
+
+  it.each([
+    { expectedCount: 0 },
+    { expectedCount: 1, evaluateRatio: { ...zeroRatio, completion: '0/1', pending: [{ name: '待评估人', dimission: false }] } },
+    { expectedCount: 0, evaluateRatio: zeroRatio, visibility: 'hidden', detailMode: 'hidden', managerRosterTaskId: 77 },
+  ])('does not classify unavailable, pending, or hidden feedback as an empty roster: %j', props => {
+    const wrapper = mountPreview({ ...props, reviewers: [], deadlineAt: '2020-01-01T12:00:00Z' })
+    expect(wrapper.get('.performance-reference-empty').text()).toBe('暂无可查看内容')
+    expect(wrapper.find('.r360-empty-roster, .r360-deadline, .manage-reviewers-button').exists()).toBe(false)
+    expect(wrapper.find('.r360-tools').exists()).toBe(true)
+  })
+
+  it('only opens the existing read-only roster on click with the authorized task and clears it when authorization goes away', async () => {
+    const load = vi.spyOn(performanceReview360InviteApi, 'managerPreview').mockRejectedValue({ response: { status: 403 } })
+    const wrapper = mountPreview({ reviewers: [], expectedCount: 0, evaluateRatio: zeroRatio, deadlineAt: '2020-01-01T12:00:00Z', managerRosterTaskId: 77 })
+    expect(load).not.toHaveBeenCalled()
+    await wrapper.get('.manage-reviewers-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(PerformanceManageReviewersDialog).props('taskId')).toBe(77)
+    expect(load.mock.calls).toEqual([[77]])
+    expect(document.body.textContent).toContain('当前名单不可查看')
+    await wrapper.setProps({ managerRosterTaskId: undefined })
+    expect(wrapper.findComponent(PerformanceManageReviewersDialog).exists()).toBe(false)
+    expect(wrapper.find('.manage-reviewers-button').exists()).toBe(false)
+  })
   it('keeps anonymous entries independent without real task IDs or identity popovers', async () => {
     const reviewers = runtimeReviewers.map(({ task_id, reviewer, ...entry }, index) => ({ ...entry, display_key: `anonymous-${index}`, reviewer: { display_name: '匿名评估人', avatar_url: 'https://example.test/private.png', avatar_fallback_text: '赵' } }))
     const wrapper = mountPreview({ reviewers, visibility: 'anonymous', detailMode: 'voluntary_only' })

@@ -784,12 +784,13 @@ async def _node_reference_tabs(
         content_loaded = view != "drawer" or tab == f"reference-{reference_node.node_id}"
         reference_template = (reference_node.config or {}).get("template") or {}
         if node_role_code(reference_template) == ROLE_REVIEWER_360 or reference_template.get("executor_label") == "360°评估人":
+            deadline = _task_window(source, reference_node, project)[1] if source else _parse_time((_node_timing(project, reference_node) or {}).get("end_at"))
             feedback = await _reviewer_360_reference(project, task.member_snapshot_id, task.target_employee_no, reference_node, source_task, relation, db, content_loaded=content_loaded, viewer_ref=actor_ref)
             result.append({
                 "key": f"reference-{reference_node.node_id}", "node_id": reference_node.node_id,
                 "node_name": (relation.get("reference_settings") or {}).get("page_name") or reference_node.name,
                 "task_id": None, "task_kind": None, "project_id": project.id, "phase_id": None,
-                "employee_no": task.target_employee_no, "status": status,
+                "employee_no": task.target_employee_no, "status": status, "deadline_at": deadline,
                 "submitted_at": None, "form_schema": [], "answers": {}, "can_fill": False,
                 "can_remind": bool(source_task and context is not None and await can_remind_member(
                     project, task.target_employee_no, context, db, source_task_id=task.id,
@@ -1242,7 +1243,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
                 view == "drawer" and task.task_kind == "result_communication"
                 or manager_drawer and current_template.get("include_final_result")
             ) else {}),
-            **({"view": view, "tab": tab} if view == "drawer" else {}),
+            **({"view": view, "tab": tab, "keep_configured_360": manager_evaluation} if view == "drawer" else {}),
         )
     reconsideration_detail = None
     if task.task_kind == "result_reconsideration":
@@ -1297,6 +1298,23 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         **({"history_actor": actor} if member is not None else {}),
         **({"view": view, "tab": tab} if view == "drawer" else {}),
     )
+    if current_role_code == ROLE_LINE_MANAGER and task.task_kind == "evaluation" and project is not None:
+        visible_feedback = [item for item in [*reference_tabs, *(management_detail or {}).get("management_tabs", [])]
+                            if item.get("kind") == "reviewer_360" and item.get("evaluate_ratio") is not None]
+        if visible_feedback:
+            from app.performance.review_360_invites_router import authorize_manager_roster
+            from app.performance.reviewer_360_task_service import evaluation_node
+
+            try:
+                await authorize_manager_roster(db, context, task, node, project)
+                roster_node = await evaluation_node(db, project, node)
+            except HTTPException as exc:
+                if exc.status_code not in {403, 404, 409}:
+                    raise
+            else:
+                for item in visible_feedback:
+                    if item["node_id"] == roster_node.node_id:
+                        item["manager_roster_task_id"] = task.id
     payload = {
         "comparison": comparison,
         **({"reviewer_360": reviewer_360} if reviewer_task else {}),

@@ -1918,6 +1918,7 @@ export type PerformanceManagementReferenceSource = {
 
 export type PerformanceReferenceTab = {
   can_fill?: boolean
+  manager_roster_task_id?: number
   management_reference_source?: PerformanceManagementReferenceSource
   project_id?: number
   phase_id?: string | null

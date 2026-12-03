@@ -584,6 +584,11 @@
   --performance-popover-min-width: 30px;
   --performance-popover-width: 420px;
   --performance-popover-max-height: 480px;
+  --performance-reviewer-360-empty-spacing: 120px;
+  --performance-reviewer-360-control-selected: #e8f1ff;
+  --performance-reviewer-360-menu-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  --performance-reviewer-360-menu-hover: rgba(31, 35, 41, 0.06);
+  --performance-reviewer-360-focus-ring: 0 0 0 2px rgba(51, 112, 255, 0.3);
   --performance-evaluate-ratio-width: 380px;
   --performance-evaluate-ratio-accent-width: 2px;
   --performance-evaluate-ratio-group-gap: 14px;

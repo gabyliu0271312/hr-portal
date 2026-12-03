@@ -1,16 +1,25 @@
 <template>
   <div class="r360-preview" aria-label="360°评估详情">
     <!-- ud__card 白卡容器（REA：x=341 宽 631、bg #fff、radius 8、pd 16/20、无 border 无 shadow） -->
-    <div class="r360-card-wrap">
+    <div class="r360-card-wrap" :class="{ 'r360-card-wrap--empty-roster': emptyRoster }">
+      <PerformancePromptNotice v-if="deadlinePassed" class="r360-deadline" type="warning" multiline role="status">
+        <template #icon><PerformanceWarningFilledIcon inline /></template>
+        该环节已于 {{ formatDisplayDateTime(deadlineAt) }}（GMT+8） 截止；如有疑问，请联系你的 HRBP。
+      </PerformancePromptNotice>
       <!-- 信息条：已评估 1/1：直属上级 1 -->
-      <div v-if="visibility !== 'anonymous' && visibility !== 'hidden'" class="r360-info">
+      <div v-if="namedFeedback && (!hasRuntimeReviewers || evaluateRatio || expectedCount !== 0)" class="r360-info" :class="{ 'r360-info--empty-roster': emptyRoster }">
         <span class="r360-info__label">已评估</span>
         <PerformanceEvaluateRatioPopover v-if="hasRuntimeReviewers" :completion="evaluatedProgress" :ratio="evaluateRatio" :can-remind="canRemind" @remind="emit('remind')" />
         <span v-else ref="evaluatedAnchor" class="r360-info__num" tabindex="0" @mouseenter="evaluatedTooltipOpen = true" @mouseleave="evaluatedTooltipOpen = false" @focusin="evaluatedTooltipOpen = true" @focusout="evaluatedTooltipOpen = false">{{ evaluatedProgress }}</span>
         <span v-if="!hasRuntimeReviewers" class="r360-info__colon">：</span>
         <span v-if="!hasRuntimeReviewers" class="r360-info__relation">{{ relationLabel }}</span>
         <span v-if="!hasRuntimeReviewers" ref="relationAnchor" class="r360-info__num" tabindex="0" @mouseenter="relationTooltipOpen = true" @mouseleave="relationTooltipOpen = false" @focusin="relationTooltipOpen = true" @focusout="relationTooltipOpen = false">{{ relationTotal }}</span>
+        <template v-if="rosterTaskId">
+          <PerformanceProfileSeparator class="r360-info__separator" />
+          <PerformanceManageReviewersButton @click="manageOpen = true" />
+        </template>
       </div>
+      <PerformanceManageReviewersDialog v-if="rosterTaskId && manageOpen" :key="rosterTaskId" :task-id="rosterTaskId" @close="manageOpen = false" />
       <PerformancePopover :visible="evaluatedTooltipOpen" :anchor="evaluatedAnchor" width="auto" :gap="8" name="r360-evaluated-tooltip" class="is-dark" @close="evaluatedTooltipOpen = false">
         <div class="r360-tooltip__stat">已评估: {{ effectiveEvaluatedCount }}</div>
         <div class="r360-tooltip__people"><span v-for="(row, index) in visibleEvaluatedReviewers" :key="`evaluated-${index}`" class="r360-tooltip__person"><UiPersonAvatar class="r360-avatar" :avatar-url="row?.avatarUrl" :fallback-text="row?.fallbackText" /><span>{{ row.name }}</span></span></div>
@@ -22,7 +31,7 @@
       <PerformancePromptNotice v-if="visibility === 'hidden' || detailMode === 'voluntary_only'" type="warning" multiline>{{ visibility === 'hidden' ? '已提交评价人数未达到匿名下限，暂不可查看评价详情。' : '已提交评价人数未达到匿名下限，当前仅展示自愿评价内容。' }}</PerformancePromptNotice>
 
       <!-- 表头：默认灰底黑字，打开后浅蓝底蓝字；同一时刻只打开一个 -->
-      <div ref="filterRoot" class="r360-head">
+      <div v-if="!emptyRoster" ref="filterRoot" class="r360-head">
         <div v-for="filter in filters" :key="filter.key" class="r360-head__filter-wrap">
           <button type="button" class="r360-head__filter" :class="{ 'is-open': openFilter === filter.key }" :aria-expanded="openFilter === filter.key" :aria-controls="`r360-filter-${filter.key}`" @click="toggleFilter(filter.key)">
             <span class="r360-head__filter-text">{{ filter.label }}</span>
@@ -38,7 +47,7 @@
       </div>
 
       <!-- 工具行：详情视图下拉 + 排序 + 收起详情（REA ud__button--text） -->
-      <div class="r360-tools">
+      <div v-if="!emptyRoster" class="r360-tools">
         <div class="r360-view-dropdown">
           <button type="button" class="r360-tools__btn r360-tools__btn--view" tabindex="-1" @click="viewMenuOpen = !viewMenuOpen">
             <span class="r360-icon">
@@ -102,7 +111,7 @@
       </div>
 
       <!-- 表格视图：REA 固定591宽、46px表头、57px人员行，详情作为第二行 -->
-      <div v-if="viewMode === 'table'" class="r360-table-wrap">
+      <div v-if="!emptyRoster && viewMode === 'table'" class="r360-table-wrap">
         <table class="r360-table" style="table-layout: fixed;">
           <colgroup><col class="r360-table__expand-col"><col></colgroup>
           <thead><tr><th class="r360-table__expand-cell"></th><th class="r360-table__head-cell">姓名</th></tr></thead>
@@ -145,9 +154,9 @@
           </div>
         </div>
       </div>
-      <div v-if="hasRuntimeReviewers && !runtimeReviewers.length" class="performance-reference-empty">
+      <div v-if="hasRuntimeReviewers && !runtimeReviewers.length" class="performance-reference-empty" :class="{ 'r360-empty-roster': emptyRoster }">
         <img src="/performance-no-submit.svg" alt="" width="120" height="120">
-        <p>暂无可查看内容</p>
+        <p>{{ emptyRoster ? '暂未提交' : '暂无可查看内容' }}</p>
       </div>
     </div>
   </div>
@@ -164,9 +173,14 @@ import { personAvatarProps } from '@/components/ui/personAvatar'
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PerformanceEvaluateRatio, PerformanceReferenceTab, PerformanceTemplateContent, PerformanceTemplateSection } from '@/api/performance'
+import { formatDisplayDateTime } from '@/utils/datetime'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
+import PerformanceManageReviewersButton from './PerformanceManageReviewersButton.vue'
+import PerformanceManageReviewersDialog from './PerformanceManageReviewersDialog.vue'
 import PerformancePopover from './PerformancePopover.vue'
+import PerformanceProfileSeparator from './PerformanceProfileSeparator.vue'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
+import PerformanceWarningFilledIcon from './PerformanceWarningFilledIcon.vue'
 
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 
@@ -186,6 +200,8 @@ const props = withDefaults(defineProps<{
   readonlySections?: Record<string, PerformanceTemplateSection[]>
   reviewers?: PerformanceReferenceTab['reviewers']
   evaluateRatio?: PerformanceEvaluateRatio | null
+  deadlineAt?: string | null
+  managerRosterTaskId?: number
   canRemind?: boolean
   visibility?: PerformanceReferenceTab['visibility']
   detailMode?: PerformanceReferenceTab['detail_mode']
@@ -218,6 +234,27 @@ const relationTooltipOpen = ref(false)
 const selectedFilters = ref<Record<FilterKey, string>>({ dimension: '', relation: '', personType: '' })
 const nameDescending = ref(false)
 const hasRuntimeReviewers = computed(() => props.reviewers !== undefined)
+const namedFeedback = computed(() => props.visibility !== 'anonymous' && props.visibility !== 'hidden')
+const visibleRoster = computed(() => namedFeedback.value && (!props.detailMode || props.detailMode === 'all') && props.evaluateRatio != null)
+const emptyRoster = computed(() => visibleRoster.value && props.reviewers?.length === 0 && props.expectedCount === 0 && props.evaluateRatio?.completion === '0/0')
+const rosterTaskId = computed(() => visibleRoster.value ? props.managerRosterTaskId : undefined)
+const manageOpen = ref(false)
+watch(rosterTaskId, () => { manageOpen.value = false })
+
+const deadlinePassed = ref(false)
+watch(() => emptyRoster.value ? props.deadlineAt : null, (value, _, onCleanup) => {
+  const deadline = Date.parse(value || '')
+  deadlinePassed.value = false
+  if (!Number.isFinite(deadline)) return
+  let timer: ReturnType<typeof setTimeout>
+  const update = () => {
+    const remaining = deadline - Date.now()
+    deadlinePassed.value = remaining <= 0
+    if (remaining > 0) timer = setTimeout(update, Math.min(remaining, 2_147_483_647))
+  }
+  update()
+  onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
 const sourceReviewers = computed(() => (props.reviewers || []).map(reviewer => ({
   ...reviewer,
   form_schema: reviewer.form_schema.map(section => ({
@@ -289,25 +326,25 @@ function sectionsFor(content: PerformanceTemplateContent) {
 </script>
 
 <style scoped>
-/* 与模板预览字体栈一致（REA 正文 14/21 #1f2329） */
-.r360-preview { color: #1f2329; font-family: inherit; font-size: 14px; line-height: 21px; }
+/* 与模板预览字体栈一致（REA 正文 14/21 var(--color-text-primary)） */
+.r360-preview { color: var(--color-text-primary); font-family: inherit; font-size: 14px; line-height: 21px; }
 
 /* ---------- ud__card 白卡容器（REA：x=341 宽 631 白底 radius 8 pd 16/20，无 border 无 shadow） ---------- */
 .r360-card-wrap {
   box-sizing: border-box;
   border: 0;
   border-radius: 8px;
-  background: #fff;
+  background: var(--color-bg-card);
   padding: 16px 20px;
 }
 
 /* ---------- 信息条：y≈297，14/24；数字独立浮层 ---------- */
 .r360-info { display: flex; align-items: center; min-height: 24px; line-height: 24px; }
-.r360-info__label { color: #646a73; }
-.r360-info__colon { color: #646a73; }
-.r360-info__num { margin-left: 0; color: #3370ff; cursor: default; outline: none; }
+.r360-info__label { color: var(--color-text-tertiary); }
+.r360-info__colon { color: var(--color-text-tertiary); }
+.r360-info__num { margin-left: 0; color: var(--color-primary); cursor: default; outline: none; }
 .r360-info__label + .r360-info__num { margin-left: 4px; }
-.r360-info__relation { margin-left: 4px; color: #646a73; }
+.r360-info__relation { margin-left: 4px; color: var(--color-text-tertiary); }
 .r360-tooltip__stat { white-space: nowrap; }
 .r360-tooltip__people { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-height: 20px; margin-top: 4px; }
 .r360-tooltip__person { display: inline-flex; align-items: center; gap: 8px; }
@@ -320,16 +357,16 @@ function sectionsFor(content: PerformanceTemplateContent) {
 .r360-head__filter-wrap + .r360-head__filter-wrap { margin-left: 8px; }
 .r360-head__filter {
   display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 4px 8px;
-  box-sizing: border-box; border: 0; border-radius: 6px; background: #eff0f1;
-  font-family: inherit; font-size: 14px; line-height: 22px; color: #1f2329; cursor: pointer;
+  box-sizing: border-box; border: 0; border-radius: 6px; background: var(--perf-n-200);
+  font-family: inherit; font-size: 14px; line-height: 22px; color: var(--color-text-primary); cursor: pointer;
   transition: background-color .2s ease-in-out, color .2s ease-in-out;
 }
-.r360-head__filter:hover, .r360-head__filter.is-open { background: #e8f1ff; color: #3370ff; }
+.r360-head__filter:hover, .r360-head__filter.is-open { background: var(--performance-reviewer-360-control-selected); color: var(--color-primary); }
 .r360-head__filter svg { display: block; color: currentColor; }
-.r360-head__menu { position: absolute; top: 38px; left: 4px; z-index: 30; width: 82px; padding: 0; border-radius: 6px; background: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
-.r360-head__option { display: flex; align-items: center; justify-content: space-between; width: 82px; height: 30px; padding: 4px 8px; box-sizing: border-box; border: 0; border-radius: 4px; background: transparent; color: #1f2329; font: inherit; line-height: 22px; cursor: pointer; }
-.r360-head__option:hover { background: rgba(31,35,41,.08); }
-.r360-head__option svg { color: #3370ff; }
+.r360-head__menu { position: absolute; top: 38px; left: 4px; z-index: 30; width: 82px; padding: 0; border-radius: 6px; background: var(--color-bg-card); box-shadow: var(--performance-reviewer-360-menu-shadow); }
+.r360-head__option { display: flex; align-items: center; justify-content: space-between; width: 82px; height: 30px; padding: 4px 8px; box-sizing: border-box; border: 0; border-radius: 4px; background: transparent; color: var(--color-text-primary); font: inherit; line-height: 22px; cursor: pointer; }
+.r360-head__option:hover { background: var(--performance-menu-item-hover-background); }
+.r360-head__option svg { color: var(--color-primary); }
 
 /* ---------- 工具行：y≈368 ---------- */
 .r360-tools { display: flex; align-items: center; margin-top: 16px; }
@@ -337,46 +374,61 @@ function sectionsFor(content: PerformanceTemplateContent) {
 .r360-tools__btn {
   display: inline-flex; align-items: center; box-sizing: border-box;
   border: 0; border-radius: 6px; background: transparent; padding: 2px 4px;
-  font-family: inherit; font-size: 14px; line-height: 22px; color: #1f2329; cursor: pointer;
+  font-family: inherit; font-size: 14px; line-height: 22px; color: var(--color-text-primary); cursor: pointer;
   transition: background-color .1s ease-in;
 }
-.r360-tools__btn:hover { background: rgba(31, 35, 41, 0.1); }
+.r360-tools__btn:hover { background: var(--performance-interactive-hover-background); }
 .r360-tools__btn + .r360-tools__btn { margin-left: 8px; }
 .r360-icon { display: block; flex: none; }
 .r360-icon svg { display: block; }
 .r360-tools__btn--view .r360-icon:first-child { margin: 0 4px 0 0; }
 .r360-tools__btn--view .r360-icon--end { margin: 0 0 0 4px; }
-.r360-tools__btn--view .r360-icon--end svg { color: #646a73; }
+.r360-tools__btn--view .r360-icon--end svg { color: var(--color-text-tertiary); }
 .r360-tools__btn--sort .r360-icon { margin: 0 4px 0 0; }
 .r360-view-dropdown { position: relative; }
 .r360-tools__btn--view { height: 26px; }
 .r360-tools__view-text { display: block; }
 .r360-view-menu {
   position: absolute; top: 32px; left: 0; z-index: 30; min-width: 124px;
-  box-sizing: border-box; padding: 4px; border-radius: 6px; background: #fff;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  box-sizing: border-box; padding: 4px; border-radius: 6px; background: var(--color-bg-card);
+  box-shadow: var(--performance-reviewer-360-menu-shadow);
 }
-.r360-view-menu__item { display: flex; align-items: center; gap: 8px; position: relative; width: 100%; padding: 4px 8px; box-sizing: border-box; border: 0; border-radius: 4px; background: transparent; text-align: left; font-family: inherit; font-size: 14px; line-height: 22px; color: #1f2329; cursor: pointer; }
-.r360-view-menu__item:hover { background: rgba(31, 35, 41, 0.06); }
-.r360-view-menu__item.is-active { color: #3370ff; background: #e8f1ff; }
+.r360-view-menu__item { display: flex; align-items: center; gap: 8px; position: relative; width: 100%; padding: 4px 8px; box-sizing: border-box; border: 0; border-radius: 4px; background: transparent; text-align: left; font-family: inherit; font-size: 14px; line-height: 22px; color: var(--color-text-primary); cursor: pointer; }
+.r360-view-menu__item:hover { background: var(--performance-reviewer-360-menu-hover); }
+.r360-view-menu__item.is-active { color: var(--color-primary); background: var(--performance-reviewer-360-control-selected); }
 .r360-view-menu__item > svg:first-child { flex: none; color: currentColor; }
-.r360-view-menu__check { margin-left: auto; flex: none; color: #3370ff; }
+.r360-view-menu__check { margin-left: auto; flex: none; color: var(--color-primary); }
 .r360-tools__btn--sort { height: 26px; }
 .r360-tools__btn--collapse { height: 28px; }
-.r360-collapse-icon { display: block; color: #1f2329; }
+.r360-collapse-icon { display: block; color: var(--color-text-primary); }
 
 /* ---------- 卡片视图：591.3×66.2 ---------- */
 .r360-runtime-card { display: flex; align-items: flex-start; margin-top: 16px; }
 .r360-runtime-card__main { flex: 1; min-width: 0; padding: 12px 0 4px 8px; }
 .r360-runtime-card__name { margin-left: 8px; overflow-wrap: anywhere; }
-.r360-runtime-card__details { margin-top: 16px; padding: 16px 24px; border-radius: 6px; background: var(--color-bg-secondary, #f5f6f7); }
+.r360-runtime-card__details { margin-top: 16px; padding: 16px 24px; border-radius: 6px; background: var(--color-bg-secondary, var(--perf-n-100)); }
 .performance-reference-empty { display: flex; min-height: 240px; flex-direction: column; align-items: center; justify-content: center; color: var(--color-text-secondary); }
+.r360-card-wrap--empty-roster { padding: 0; }
+.r360-deadline { margin-bottom: var(--spacing-3); }
+.r360-deadline :deep(.prompt-notice__text) { margin-bottom: 0; }
+.r360-info--empty-roster { gap: var(--spacing-1); color: var(--color-text-tertiary); }
+.r360-info--empty-roster :deep(.evaluate-ratio-text) { color: inherit; }
+.r360-info__separator { flex: none; }
+.performance-reference-empty.r360-empty-roster {
+  min-height: 0;
+  padding-block: var(--performance-reviewer-360-empty-spacing);
+  gap: var(--spacing-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-md);
+  line-height: var(--performance-input-line-height);
+}
+.r360-empty-roster p { margin: 0; }
 .r360-tools__btn--collapse:disabled { cursor: default; opacity: .5; }
 .r360-card { display: flex; align-items: flex-start; margin-top: 16px; }
 .r360-card__toggle {
   display: flex; align-items: center; justify-content: center; flex: none;
   width: 20px; height: 20px; margin-top: 14px; padding: 4px; box-sizing: border-box; border: 0;
-  border-radius: 6px; background: transparent; color: #646a73; cursor: pointer;
+  border-radius: 6px; background: transparent; color: var(--color-text-tertiary); cursor: pointer;
 }
 .r360-card__toggle svg { display: block; width: 12px; height: 12px; }
 .r360-avatar {
@@ -384,9 +436,9 @@ function sectionsFor(content: PerformanceTemplateContent) {
   background: var(--performance-review-person-avatar-background); color: var(--color-primary); vertical-align: top;
 }
 .r360-card__body { flex: 1; min-width: 0; padding: 12px 0 4px 8px; cursor: pointer; outline: none; }
-.r360-card__body:focus-visible { border-radius: 6px; box-shadow: 0 0 0 2px rgba(51,112,255,.3); }
+.r360-card__body:focus-visible { border-radius: 6px; box-shadow: var(--performance-reviewer-360-focus-ring); }
 .r360-card__first { display: flex; align-items: center; min-height: 22px; }
-.r360-card__desc { margin-top: 4px; font-size: 12px; line-height: 20px; color: #646a73; }
+.r360-card__desc { margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--color-text-tertiary); }
 
 /* ---------- 表格视图：REA x=361 w=591；表头46、人员行57、展开列0 ---------- */
 .r360-table-wrap { margin-top: 16px; }
@@ -394,18 +446,18 @@ function sectionsFor(content: PerformanceTemplateContent) {
 .r360-table__expand-col { width: 0; }
 .r360-table__expand-cell { position: relative; width: 0; padding: 0; border: 0; text-align: left; vertical-align: middle; }
 .r360-table__head-cell {
-  height: 46px; padding: 12px; box-sizing: border-box; background: #f5f6f7;
-  border: 0; font-weight: 500; font-size: 14px; line-height: 22px; color: #646a73; text-align: left;
+  height: 46px; padding: 12px; box-sizing: border-box; background: var(--perf-n-100);
+  border: 0; font-weight: 500; font-size: 14px; line-height: 22px; color: var(--color-text-tertiary); text-align: left;
 }
 .r360-table__row { height: 57px; cursor: default; outline: none; }
 .r360-table__row td { height: 57px; border: 0; background: transparent; transition: background-color .1s ease-in; }
-.r360-table__row:hover td { background: #eff0f1; }
-.r360-table__row:focus-visible td { background: #eff0f1; }
+.r360-table__row:hover td { background: var(--perf-n-200); }
+.r360-table__row:focus-visible td { background: var(--perf-n-200); }
 .r360-table__cell { height: 57px; padding: 8px 12px; box-sizing: border-box; text-align: left; vertical-align: middle; }
 .r360-table__expand-btn {
   position: absolute; z-index: 2; left: 2px; top: 18px; display: inline-flex; align-items: center; justify-content: center;
   width: 20px; height: 20px; padding: 4px; box-sizing: border-box; border: 0; border-radius: 6px;
-  background: transparent; color: #646a73; cursor: pointer;
+  background: transparent; color: var(--color-text-tertiary); cursor: pointer;
 }
 .r360-table__expand-btn svg { display: block; width: 12px; height: 12px; }
 .r360-table__person { display: flex; align-items: center; min-width: 0; height: 40px; margin-left: 12px; overflow: hidden; }
@@ -414,21 +466,21 @@ function sectionsFor(content: PerformanceTemplateContent) {
   background: var(--perf-n-300); color: var(--perf-n-600); cursor: pointer;
 }
 .r360-table__info { width: calc(100% - 32px); min-width: 0; margin-left: 12px; }
-.r360-table__name { max-width: 300px; font-size: 12px; line-height: 20px; font-weight: 500; color: #1f2329; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.r360-table__sub { font-size: 12px; line-height: 20px; color: #646a73; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.r360-table__name { max-width: 300px; font-size: 12px; line-height: 20px; font-weight: 500; color: var(--color-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.r360-table__sub { font-size: 12px; line-height: 20px; color: var(--color-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .r360-table__expanded-row { height: 0; }
 .r360-table__expanded-row > td { height: 0; padding: 0; border: 0; background: transparent; }
 .r360-table__expanded-row.is-expanded > td { height: auto; }
-.r360-table__details { padding: 0 24px; box-sizing: border-box; border-radius: 6px; background: #f5f6f7; }
+.r360-table__details { padding: 0 24px; box-sizing: border-box; border-radius: 6px; background: var(--perf-n-100); }
 
 /* ---------- 表单区：REA 591.3px 灰底，root/item 仍走统一 readonly 内容链 ---------- */
-.r360-form { margin-top: 16px; padding: 0 24px; box-sizing: border-box; border-radius: 6px; background: #f5f6f7; }
-.r360-form__item { padding: 16px 12px; border-bottom: .666667px dashed rgba(31, 35, 41, .15); box-sizing: border-box; border-radius: 4px 4px 0 0; background: #f5f6f7; }
+.r360-form { margin-top: 16px; padding: 0 24px; box-sizing: border-box; border-radius: 6px; background: var(--perf-n-100); }
+.r360-form__item { padding: 16px 12px; border-bottom: .666667px dashed var(--color-line-divider); box-sizing: border-box; border-radius: 4px 4px 0 0; background: var(--perf-n-100); }
 .r360-form__item:last-child { padding-bottom: 12px; border-bottom: 0; border-radius: 4px; }
-.r360-form__review { box-sizing: border-box; border-radius: 4px; background: #f5f6f7; }
+.r360-form__review { box-sizing: border-box; border-radius: 4px; background: var(--perf-n-100); }
 .r360-form__root { margin-bottom: 16px; }
-.r360-form__root-title { color: #1f2329; font-size: 14px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
-.r360-form__root-description { margin-top: 2px; color: #646a73; font-size: 14px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.r360-form__root-title { color: var(--color-text-primary); font-size: 14px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
+.r360-form__root-description { margin-top: 2px; color: var(--color-text-tertiary); font-size: 14px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .r360-form :deep(.performance-template-renderer--readonly) { padding: 0; background: transparent; }
 .r360-form :deep(.performance-template-section) { margin-bottom: 0; }
 .r360-form :deep(.performance-template-field) { margin-bottom: 16px; }
@@ -438,7 +490,7 @@ function sectionsFor(content: PerformanceTemplateContent) {
 .r360-table__details :deep(.rich-answer) { padding: 0; min-height: 22px; line-height: 22px; }
 .r360-table__details :deep(.performance-template-section) { margin-bottom: 0; }
 .r360-table__details :deep(.performance-item-title) { font-family: inherit; }
-.r360-table__details :deep(.rich-answer), .r360-table__details :deep(.readonly-tag-panel) { background: #f5f6f7; }
+.r360-table__details :deep(.rich-answer), .r360-table__details :deep(.readonly-tag-panel) { background: var(--perf-n-100); }
 .r360-form :deep(.rich-answer),
-.r360-form :deep(.readonly-tag-panel) { background: #f5f6f7; }
+.r360-form :deep(.readonly-tag-panel) { background: var(--perf-n-100); }
 </style>

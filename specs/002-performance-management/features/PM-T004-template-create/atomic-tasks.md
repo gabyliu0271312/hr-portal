@@ -839,6 +839,9 @@
   - 2026-11-19 evidence: 项目后端全文件`DB_HOST=127.0.0.1 python -m pytest hr-portal/backend/tests/test_performance_projects.py -q`843 passed/5 skipped（数据库相关跳过）；定向22 passed，覆盖部分/全部未评估/完成/空/重复handler/跨范围/撤销/冻结姓名离职与引用懒加载。Reviewer360Preview/ReviewEvaluationDrawer/Review三文件208 passed，ProjectManagement另51 passed；最终vue-tsc+Vite生产构建exit0，只有既有VueUse PURE警告。扩大TemplatePreviewStep回归32 passed/1 failed：423行.pr360-block缺失，使用git HEAD未修改Reviewer360Preview通过内存Vite插件替换再次复现同一失败，属于既有基线，本轮未修改该预览结果功能。既有jsdom XHR及stub警告仍有，不计失败。
   - 2026-11-19 UI evidence: 本地5173真实ReferenceContent隔离挂载合成人员，CDP实际鼠标移入2/3→进入浮层→点击内置text催办，事件1次，outline不存在、铃铛SVG存在、pageErrors=[]；独立PNG`../../ui-blueprints/PM-T004-T05-F39-implemented-shared-ratio-popover.png`已打开核对。此证据不代表真实登录页面或API/数据库/生产验收；未触碰共享Chrome原业务页，隔离页已关闭。既有F39整体保留未勾选。
   - DoD: 实现与自动化回归完成；真实认证页面/API数据库联调及生产验收未执行，完整F39保持未勾选。首次运行态修复已随89b3f470提交推送；本次追加元数据未提交推送，无部署。
+  - 2026-12-03 追加：成员详情 360° 空态和截止提示，填写态与只读态共用[详情交互 §9](../../changes/CR-011-feishu-aligned-evaluation-drawer/ui-interaction.md)。仅具名、可见且服务端确认 `0/0` 的空名单显示专用空态；到期按当前 360° 页签的 `deadline_at` 显示黄条。原详情 API 对符合既有名单授权、且绑定对应 360° 环节的实线上级投影 `manager_roster_task_id`；按钮点击只请求原名单 GET，接口继续独立校验。不改邀请写入、流程状态、数据库和部署。REA 实采两个填写态的 DOM/请求元数据，未采响应体和飞书只读态。
+  - 2026-12-03 发布候选验证：基于 `main` 隔离本轮变更，不含并行工作。前端 360° 预览、评估抽屉、填写页定向 294 项通过，UI 规则检查 0 违规；后端 ASGI 定向 35 项通过，覆盖页签截止、0/0、授权与拒绝。真实登录页、业务数据及生产未验收；F39 保持未勾选。
+  - 浏览器：[空态与截止提示截图](../../ui-blueprints/PM-T004-T05-F39-implemented-360-empty-deadline.png)已查看。开发阶段的本地 Vite 组件与合成数据验证：截止前无警示，截止后有警示；无授权的只读态无名单按钮；PC 单行黄条 40px，390px 换行且无横向溢出；插图 120×120，图文间距 16px。点击有权的名单按钮仅发一次原名单 GET，搜索禁用。不是登录态页面或生产验收。
 
 - [ ] PM-T004-T05-F38 OKR 参考内容真实读取与填写页渲染（2026-11-04）
 

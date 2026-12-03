@@ -42,6 +42,24 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(structuredClone(task))
   })
 
+  it.each([false, true])('uses the 360° tab deadline rather than the main task deadline (read-only result scope: %s)', async readonly => {
+    const reference: PerformanceReferenceTab = {
+      key: 'management-feedback', kind: 'reviewer_360', node_id: 'feedback', node_name: '360°评估',
+      employee_no: 'E001', status: 'overdue', deadline_at: '2026-09-22T15:59:00Z', form_schema: [], answers: {},
+      can_remind: false, reviewers: [], expected_count: 0,
+      evaluate_ratio: { completion: '0/0', evaluated: [], pending: [], dimission_count: 0, invite_stage: 'ended' },
+      ...(readonly ? {} : { manager_roster_task_id: task.task_id }),
+    }
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), management_tabs: [reference] })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, activeTab: reference.key, detailLoader, readonly } })
+    await flushPromises()
+    const panel = wrapper.getComponent(PerformanceReferenceContent)
+    expect(panel.get('.r360-deadline').text()).toContain('2026-09-22 23:59（GMT+8）')
+    expect(panel.get('.r360-empty-roster').text()).toBe('暂未提交')
+    expect(panel.find('.manage-reviewers-button').exists()).toBe(!readonly)
+    expect(panel.find('.r360-tools').exists()).toBe(false)
+  })
+
   it.each([true, false])('renders reference task actions from server capability and forwards the real target with can_fill=%s', async allowed => {
     const reference: PerformanceReferenceTab = { key: 'reference-work', node_id: 'work', node_name: '工作总结', task_id: 77, task_kind: 'work_summary', project_id: 3, phase_id: 'phase-a', employee_no: 'E001', status: 'pending', form_schema: [], answers: {}, can_fill: allowed, can_remind: true }
     const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), reference_tabs: [reference] })

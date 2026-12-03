@@ -353,19 +353,12 @@ def _candidate_out(person: PerformanceAuthorizationSnapshotPerson) -> InviteCand
     )
 
 
-@router.get("/manager-preview/{task_id}", response_model=ManagerInvitePreviewOut)
-async def manager_invite_preview(
-    task_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
-    db: AsyncSession = Depends(get_session),
-):
-    from app.performance import projects_router as shared, reviewer_360_task_service as service
+async def authorize_manager_roster(db, context, task, node, project):
+    from app.performance import projects_router as shared
 
-    task, node = await shared._self_summary_task(task_id, context, db, "evaluation")
-    if (task.revoked_at is not None or task.task_kind != "evaluation" or node.node_type != "evaluation"
+    if (getattr(task, "revoked_at", None) is not None or task.task_kind != "evaluation" or node.node_type != "evaluation"
             or node_role_code((node.config or {}).get("template") or {}) != ROLE_LINE_MANAGER):
         raise HTTPException(404, "TASK_NOT_FOUND")
-    project = await _get_project(db, task.project_id)
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
     if (str(task.handler_ref) != str(actor.actor_ref) or str(task.target_employee_no) == str(actor.actor_ref)
             or node.project_id != project.id or task.cycle_ref != project.cycle_ref
@@ -375,6 +368,19 @@ async def manager_invite_preview(
     anonymous = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {}
     if anonymous.get("enable") and anonymous.get("anonymous_object") != "reviewee":
         raise HTTPException(403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
+
+
+@router.get("/manager-preview/{task_id}", response_model=ManagerInvitePreviewOut)
+async def manager_invite_preview(
+    task_id: int,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance import projects_router as shared, reviewer_360_task_service as service
+
+    task, node = await shared._self_summary_task(task_id, context, db, "evaluation")
+    project = await _get_project(db, task.project_id)
+    await authorize_manager_roster(db, context, task, node, project)
     data = await service.roster(db, task, node, project, manager_preview=True)
     people = [*data["items"], *data["voluntary_items"]]
     await hydrate_member_identities(db, [(item, project.id, task.member_snapshot_id) for item in people], include_delegations=False)
