@@ -1880,6 +1880,67 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it.each(['valid', 'submitted', 'denied'] as const)('handles manager-list return state: %s', async scenario => {
+    const invalidated = scenario === 'submitted'
+    const evaluation = structuredClone(overview)
+    Object.assign(evaluation.categories[2].nodes[0], { node_id: 'manager-review', node_name: '主管评估', node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: 'assessment.line_manager', entry_mode: 'template_task', task_id: 22, status: 'pending' })
+    Object.assign(routeQuery, { cycle_id: '1', project_id: '1', node: 'manager-review' })
+    vi.mocked(performanceReviewApi.overview).mockResolvedValue(evaluation)
+    const row = { task_id: 22, employee_no: 'E002', display_name: '缓存的第二页成员', status: 'pending', due_at: null, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }
+    const request = vi.spyOn(api, 'get').mockResolvedValue({ data: { column_keys: ['name', 'status'] } })
+    const people = vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue({ items: [row], total: 102, rating_columns: [] })
+    const wrapper = mountView(document.body)
+    await flushPromises()
+    const filter = { logic: 'and' as const, conditions: [{ key: 'department', op: 'in' as const, values: ['D1'] }] }
+    wrapper.getComponent(ProjectMemberListPanel).vm.$emit('update:filters', filter)
+    await flushPromises()
+    const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
+    table.vm.$emit('sort-change', { key: 'name', order: 'desc' })
+    await flushPromises()
+    table.vm.$emit('page-change', 2)
+    await flushPromises()
+    wrapper.get('.review-content').element.scrollTop = 170
+    table.vm.$emit('row-click', table.props('rows')[0])
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith(expect.stringContaining('task_id=22'))
+    Object.assign(routeQuery, { task_id: '22', employee_no: row.employee_no })
+    const store = usePerformanceProjectContextStore()
+    expect(store.managerEvaluationLabel([1, 'manager-review', '22', 'E002'])).toBe('主管评估')
+    wrapper.unmount()
+    if (!invalidated) {
+      vi.spyOn(performanceReviewApi, 'templateTask').mockImplementationOnce(() => new Promise(() => {}))
+      const write = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { plugins: [pinia] } })
+      expect(write.get('.has-joined-tabs .summary-scroll [role="tab"]').text()).toBe('主管评估')
+      expect(write.get('.has-joined-tabs .summary-scroll [role="progressbar"]').text()).toBe('')
+      write.unmount()
+    }
+
+    if (invalidated) store.invalidateReviewOverview(1)
+    people.mockClear()
+    request.mockClear()
+    let rejectOverview!: (reason: unknown) => void
+    if (!invalidated) vi.mocked(performanceReviewApi.overview).mockImplementationOnce(() => new Promise((_, reject) => { rejectOverview = reject }))
+    const returned = mountView(document.body)
+    await flushPromises()
+    if (invalidated) expect(people).toHaveBeenCalledTimes(1)
+    else {
+      expect(people).not.toHaveBeenCalled()
+      expect(request).not.toHaveBeenCalledWith('/performance/column-preferences', expect.anything())
+      expect(returned.find('.member-entry-loading').exists()).toBe(false)
+      expect(returned.text()).toContain(row.display_name)
+      expect(returned.get('.review-content').element.scrollTop).toBe(170)
+      expect(returned.getComponent(ProjectMemberListPanel).props('filters')).toEqual(filter)
+      expect(returned.getComponent({ name: 'PerformanceManagementTable' }).props()).toMatchObject({ page: 2, sortKey: 'name', sortOrder: 'desc', columns: [{ key: 'name' }, { key: 'status' }] })
+      if (scenario === 'denied') {
+        rejectOverview({ response: { status: 403 } })
+        await flushPromises()
+        expect(returned.findComponent(ProjectMemberListPanel).exists()).toBe(false)
+        expect(returned.text()).toContain('当前项目不存在或无权查看')
+      }
+    }
+    returned.unmount()
+  })
+
   it('passes the reviewee into the evaluation task route', async () => {
     const evaluation = structuredClone(overview)
     Object.assign(evaluation.categories[2].nodes[0], { node_id: 'manager-review', node_name: '上级评估', node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: 'assessment.line_manager', entry_mode: 'template_task', task_id: 22, status: 'pending' })

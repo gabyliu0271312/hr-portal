@@ -4,7 +4,41 @@ import { employeeSwitchEpoch, employeeSwitchSession } from './identitySwitch'
 import { getToken } from '@/api/client'
 import { performanceNavigationApi, clearPerformanceInFlightRequests, type ProjectManagementOverview, type ProjectManagementDepartmentCompletion, type PerformanceCycleNavigationItem, type PerformanceNavigationContext, type PerformanceProjectPayload, type PerformanceReviewOverview, type PerformanceWorkbenchProject, type PerformanceWorkbenchTaskGroup, type PerformanceWorkbenchTimelineNode } from '@/api/performance'
 
+import type { PerformanceMemberColumnSchema, PerformanceMemberFilters, PerformanceWorkbenchTaskPerson, ProjectMember } from '@/api/performance'
+import type { MemberColumnOption } from '@/components/performance/ProjectMemberColumnDrawer.vue'
+
 const STORAGE_KEY = 'performance.active-cycle-id'
+
+export type ReviewMemberRow = ProjectMember & {
+  task_id?: number | null
+  aggregate_task_id?: number | null
+  status?: string
+  due_at?: string | null
+  ratings?: PerformanceWorkbenchTaskPerson['ratings']
+}
+
+export interface ManagerEvaluationReturn {
+  scope: string
+  phaseId: string
+  members: ReviewMemberRow[]
+  total: number
+  page: number
+  pageSize: number
+  keyword: string
+  employeeNo: string | null
+  filters: PerformanceMemberFilters
+  sortBy: string
+  sortOrder: 'asc' | 'desc' | ''
+  remotePaging: boolean
+  responseSchema: Partial<PerformanceMemberColumnSchema> | null
+  preferenceSchema: Partial<PerformanceMemberColumnSchema> | null
+  ratingColumns: MemberColumnOption[] | null
+  selectedColumnKeys: string[]
+  usesDefaultColumns: boolean
+  scrollTop: number
+}
+
+type ManagerEvaluationEntryKey = [projectId: number, nodeId: string, taskId: string, employeeNo: string]
 
 export interface PerformanceWorkbenchSnapshot {
   timeline: PerformanceWorkbenchTimelineNode[]
@@ -65,6 +99,21 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
     return cached && cached.expiresAt > Date.now() && cached.key === managementReturnKey(cycleId, role, projectId) ? cached.value : null
   }
   function clearManagementReturn() { managementReturn = null }
+  const managerEvaluationEntry = shallowRef<{ scope: string; label: string; members?: ManagerEvaluationReturn } | null>(null)
+  function rememberManagerEvaluationEntry(key: ManagerEvaluationEntryKey, label: string, members?: ManagerEvaluationReturn) {
+    managerEvaluationEntry.value = { scope: resourceScope(JSON.stringify(key)), label, members }
+  }
+  function findManagerEvaluationEntry(key: ManagerEvaluationEntryKey) {
+    const entry = managerEvaluationEntry.value
+    return entry?.scope === resourceScope(JSON.stringify(key)) ? entry : null
+  }
+  function managerEvaluationLabel(key: ManagerEvaluationEntryKey) { return findManagerEvaluationEntry(key)?.label }
+  function clearManagerEvaluationEntry() { managerEvaluationEntry.value = null }
+  function takeManagerEvaluationReturn(key: ManagerEvaluationEntryKey) {
+    const members = findManagerEvaluationEntry(key)?.members
+    clearManagerEvaluationEntry()
+    return members
+  }
   let projectCopyAudience: { key: string; rules: NonNullable<PerformanceProjectPayload['evaluator_rules']> } | null = null
   function saveProjectCopyAudience(cycleId: number, projectId: number, rules: NonNullable<PerformanceProjectPayload['evaluator_rules']>) {
     projectCopyAudience = { key: managementReturnKey(cycleId, 'project-copy', projectId), rules: JSON.parse(JSON.stringify(rules)) }
@@ -76,6 +125,7 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
   }
   function invalidate() {
     clearManagementReturn()
+    clearManagerEvaluationEntry()
     projectCopyAudience = null
     clearPerformanceInFlightRequests()
     cacheVersion.value += 1
@@ -223,6 +273,7 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
     }
   }
   function setActiveProjectId(projectId: number | null) {
+    if (activeProjectId.value !== projectId) clearManagerEvaluationEntry()
     activeProjectId.value = projectId
   }
   function setReviewOverview(overview: PerformanceReviewOverview) {
@@ -268,6 +319,10 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
     saveManagementReturn,
     takeManagementReturn,
     clearManagementReturn,
+    rememberManagerEvaluationEntry,
+    managerEvaluationLabel,
+    takeManagerEvaluationReturn,
+    clearManagerEvaluationEntry,
     resetIdentity,
     loadDrawerDetail,
     invalidateDrawerDetails,

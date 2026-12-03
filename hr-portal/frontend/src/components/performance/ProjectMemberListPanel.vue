@@ -3,6 +3,7 @@ import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { projectManagementApi, performanceWorkbenchApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberColumnSchema, type PerformanceColumnPreferenceScope, type ProjectMember, type PerformanceWorkbenchTaskPerson } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import type { ManagerEvaluationReturn, ReviewMemberRow as MemberRow } from '@/stores/performanceProjectContext'
 import PerformanceListToolbar, { type MemberSearchPerson } from './PerformanceListToolbar.vue'
 import PerformanceMemberFilter from './PerformanceMemberFilter.vue'
 import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
@@ -22,14 +23,6 @@ import PerformanceExportButton from './PerformanceExportButton.vue'
 import ProjectMemberColumnDrawer, { type MemberColumnOption } from './ProjectMemberColumnDrawer.vue'
 import { type PerformanceTableColumn } from './performanceTableColumns'
 import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTableSort'
-
-type MemberRow = ProjectMember & {
-  task_id?: number | null
-  aggregate_task_id?: number | null
-  status?: string
-  due_at?: string | null
-  ratings?: PerformanceWorkbenchTaskPerson['ratings']
-}
 
 type MemberQuery = {
   keyword?: string
@@ -55,6 +48,7 @@ const props = withDefaults(defineProps<{
   filters?: PerformanceMemberFilters
   memberPicker?: boolean
   managerReviewRatio?: boolean
+  managerReturn?: ManagerEvaluationReturn
   stableLoading?: boolean
   provider?: (query: MemberQuery) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
 }>(), {
@@ -501,6 +495,37 @@ function onEvaluateRemind(member: MemberRow, pendingCount: number) {
   emit('remind-evaluate', { member, pendingCount })
 }
 
+const panel = ref<HTMLElement | null>(null)
+const scrollPane = () => panel.value?.closest<HTMLElement>('.review-content')
+function captureManagerReturn(): ManagerEvaluationReturn | undefined {
+  if (!props.managerReviewRatio || loading.value || preferenceLoading.value || error.value || preferenceError.value || loadedMemberScope.value !== memberScopeKey.value) return
+  return {
+    scope: memberScopeKey.value, phaseId: props.reviewContext?.phaseId || '', members: members.value, total: total.value,
+    page: page.value, pageSize: pageSize.value, keyword: keyword.value, employeeNo: employeeNo.value, filters: effectiveFilters.value,
+    sortBy: sortBy.value, sortOrder: sortOrder.value, remotePaging: remoteReviewPaging.value,
+    responseSchema: responseSchema.value, preferenceSchema: preferenceSchema.value, ratingColumns: ratingColumns.value,
+    selectedColumnKeys: selectedColumnKeys.value, usesDefaultColumns, scrollTop: scrollPane()?.scrollTop || 0,
+  }
+}
+const returned = props.managerReturn?.scope === memberScopeKey.value ? props.managerReturn : undefined
+if (returned) {
+  loadedMemberScope.value = returned.scope
+  members.value = returned.members
+  total.value = returned.total
+  page.value = returned.page
+  pageSize.value = returned.pageSize
+  keyword.value = returned.keyword
+  employeeNo.value = returned.employeeNo
+  sortBy.value = returned.sortBy
+  sortOrder.value = returned.sortOrder
+  remoteReviewPaging.value = returned.remotePaging
+  responseSchema.value = returned.responseSchema
+  preferenceSchema.value = returned.preferenceSchema
+  ratingColumns.value = returned.ratingColumns
+  usesDefaultColumns = returned.usesDefaultColumns
+  selectedColumnKeys.value = returned.selectedColumnKeys
+}
+
 watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.nodeId, () => Boolean(props.reviewContext), preferenceScopeKey], () => {
   ++preferenceRequest
   ++saveRequest
@@ -516,7 +541,7 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
   sortBy.value = ''
   sortOrder.value = ''
   void loadPreference()
-}, { immediate: true })
+}, { immediate: !returned })
 watch(memberScopeKey, () => {
   managerInviteTaskId.value = null
   loadedMemberScope.value = ''
@@ -536,14 +561,18 @@ function refreshAfterDelegation() {
   selectedRows.value = {}
   return loadMembers()
 }
-defineExpose({ refreshAfterDelegation })
+defineExpose({ refreshAfterDelegation, captureManagerReturn })
 
-onMounted(() => void loadMembers())
+onMounted(() => {
+  if (!returned) { void loadMembers(); return }
+  const pane = scrollPane()
+  if (pane) pane.scrollTop = returned.scrollTop
+})
 onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 </script>
 
 <template>
-  <section class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review' }" aria-label="成员列表">
+  <section ref="panel" class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review' }" aria-label="成员列表">
     <div class="card-sticky-mask" aria-hidden="true"></div>
     <PerformanceListToolbar
       ref="memberToolbar"

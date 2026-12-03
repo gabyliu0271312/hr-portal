@@ -54,6 +54,7 @@ it('keeps a spinner in the write shell until an unlocked evaluation is editable'
   const detail = vi.spyOn(performanceReviewApi, 'templateTask').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   try {
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    expect(wrapper.get('.has-joined-tabs .summary-scroll [role="tab"]').text()).toBe('绩效评估')
     expect(wrapper.get('[role="progressbar"][aria-label="正在加载填写内容"]').text()).toBe('')
     expect(wrapper.get('button[aria-label="返回"]').exists()).toBe(true)
     finish({ ...structuredClone(task), task_kind: 'evaluation', final_result_locked: false })

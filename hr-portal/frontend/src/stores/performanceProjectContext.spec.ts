@@ -43,6 +43,25 @@ describe('performance cycle context', () => {
     expect(store.takeManagementReturn(1, 'hrbp', 3)).toBeNull()
   })
 
+  it('isolates the manager evaluation entry by task, identity, project and cycle', () => {
+    const store = usePerformanceProjectContextStore()
+    const key: [number, string, string, string] = [3, 'manager', '22', 'E1']
+    store.setActiveCycleId(1)
+    store.setActiveProjectId(3)
+    const remember = () => store.rememberManagerEvaluationEntry(key, '上级评估')
+    remember()
+    expect(store.managerEvaluationLabel(key)).toBe('上级评估')
+    expect(store.managerEvaluationLabel([3, 'manager', '22', 'E2'])).toBeUndefined()
+    clearEmployeeSwitch()
+    expect(store.managerEvaluationLabel(key)).toBeUndefined()
+    remember()
+    store.setActiveProjectId(4)
+    expect(store.managerEvaluationLabel(key)).toBeUndefined()
+    remember()
+    store.setActiveCycleId(2)
+    expect(store.managerEvaluationLabel(key)).toBeUndefined()
+  })
+
   it('consumes copied audience once and isolates project, cycle and identity', () => {
     const store = usePerformanceProjectContextStore()
     const rules = { groups: [{ conditions: [{ field: 'employee' as const, operator: 'include' as const, values: ['E1'] }] }] }

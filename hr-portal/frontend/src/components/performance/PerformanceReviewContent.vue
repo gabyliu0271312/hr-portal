@@ -42,6 +42,8 @@
             v-if="evaluationTab === 'members' && props.projectId && node.node_id"
             :project-id="props.projectId"
             :key="isCalibrationNode && node.scope_key ? `${analysisScopeKey}:${node.status}` : analysisScopeKey"
+            ref="memberPanel"
+            :manager-return="managerReturn"
             v-model:filters="analysisFilters"
             :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
             :stable-loading="stableLoading"
@@ -170,6 +172,7 @@ const props = defineProps<{
   cycleId?: number | null
   memberPreferenceScope?: PerformanceColumnPreferenceScope
   memberProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['provider']
+  managerReturn?: InstanceType<typeof ProjectMemberListPanel>['$props']['managerReturn']
   memberFilterOptionsProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['filterOptionsProvider']
   stableLoading?: boolean
   contentTitle?: string
@@ -197,8 +200,12 @@ const analysisCycleId = computed(() => {
 const analysisScopeKey = computed(() => JSON.stringify([props.projectId, analysisCycleId.value, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, employeeSwitchEpoch.value]))
 function setAnalysisFilters(value: PerformanceMemberFilters) { analysisFilters.value = value }
 watch(() => props.node?.node_id, () => { evaluationTab.value = 'members' })
+const memberPanel = ref<InstanceType<typeof ProjectMemberListPanel> | null>(null)
+defineExpose({ captureManagerReturn: () => memberPanel.value?.captureManagerReturn() })
 const analysisFilters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
-watch(analysisScopeKey, () => { analysisFilters.value = { logic: 'and', conditions: [] } })
+watch(analysisScopeKey, () => {
+  analysisFilters.value = props.managerReturn?.filters || { logic: 'and', conditions: [] }
+}, { immediate: true })
 const reviewFilterOptionsProvider = computed(() => {
   if (props.memberFilterOptionsProvider) return props.memberFilterOptionsProvider
   const projectId = props.projectId, nodeId = props.node?.node_id, phaseId = props.node?.phase_id || null

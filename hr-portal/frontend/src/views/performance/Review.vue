@@ -33,7 +33,9 @@
       :loading="loading"
       :error="error"
       :template-name="overview?.template_name || ''"
+      ref="reviewContent"
       :node="selectedNode"
+      :manager-return="managerReturn"
       :stable-loading="teamNodeSelected"
       :feedback-sources="selectedNode && isReviewer360Node(selectedNode) ? reviewer360Sources : undefined"
       :feedback-state="reviewer360NotStarted ? 'not_started' : 'started'"
@@ -89,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { getToken } from '@/api/client'
@@ -123,9 +125,9 @@ const CalibrationAllPeople = defineAsyncComponent({ ...reviewPaneLoading, loader
 const CalibrationScopeAnalysis = defineAsyncComponent({ ...reviewPaneLoading, loader: () => import('@/components/performance/calibration/CalibrationScopeAnalysis.vue') })
 import PerformanceReviewContent from '@/components/performance/PerformanceReviewContent.vue'
 import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
-import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
+import { usePerformanceProjectContextStore, type ManagerEvaluationReturn } from '@/stores/performanceProjectContext'
 import { performanceTaskEntryRoute } from '@/components/performance/performanceTaskEntry'
-import { isReviewer360Node, isSelfEvaluationNode } from '@/components/performance/performanceExecutorOptions'
+import { ASSESSMENT_ROLE_CODES, isReviewer360Node, isSelfEvaluationNode } from '@/components/performance/performanceExecutorOptions'
 import { performanceReviewDisplay } from '@/components/performance/performanceReviewDisplay'
 import { supportsReminderSourceTask } from '@/components/performance/performanceReminder'
 
@@ -135,6 +137,8 @@ const projectContext = usePerformanceProjectContextStore()
 const routeProjectId = Number(route.query.project_id)
 if (Number.isFinite(routeProjectId) && routeProjectId > 0) projectContext.setActiveProjectId(routeProjectId)
 const activeProjectId = computed(() => projectContext.activeProjectId || undefined)
+const reviewContent = ref<InstanceType<typeof PerformanceReviewContent> | null>(null)
+const managerReturn = shallowRef<ManagerEvaluationReturn>()
 const overview = ref<PerformanceReviewOverview | null>(null)
 const navigationProjects = ref<PerformanceReviewOverview['projects'] | null>(null)
 const reviewNavigationError = ref('')
@@ -409,7 +413,7 @@ async function loadReviewNavigation(cycleId: number | null) {
     if (current()) reviewNavigationError.value = '部分项目评估导航加载失败'
   }
 }
-async function loadOverview(projectId?: number, silent = false, initial?: Promise<PerformanceReviewOverview>) {
+async function loadOverview(projectId?: number, silent = false, initial?: Promise<PerformanceReviewOverview>, restoredMembers = false) {
   if (disposed) return
   const request = ++overviewRequest
   const cycleId = projectContext.activeCycleId
@@ -426,8 +430,14 @@ async function loadOverview(projectId?: number, silent = false, initial?: Promis
     if (!projectContext.navigation || projectContext.navigation.can_review === (loaded.projects.length > 0 || Boolean(projectContext.navigation.can_view_team_results || projectContext.navigation.can_view_focus_results))) return
     const navigation = await projectContext.refreshNavigation(projectContext.activeCycleId || undefined, true)
     if (current() && !navigation.can_review) await router.replace('/performance/workbench')
-  } catch {
-    if (current() && !silent) error.value = '绩效评估加载失败，请稍后重试'
+  } catch (cause) {
+    if (!current()) return
+    const status = (cause as { response?: { status?: number } })?.response?.status
+    if (restoredMembers && projectId && (status === 401 || status === 403 || status === 404)) {
+      projectContext.invalidateReviewOverview(projectId)
+      overview.value = null
+      error.value = '当前项目不存在或无权查看'
+    } else if (!silent) error.value = '绩效评估加载失败，请稍后重试'
   } finally {
     if (current() && !silent) loading.value = false
   }
@@ -496,6 +506,19 @@ async function openNode(node: PerformanceReviewNode) {
   if (node.entry_mode === 'template_task') return
   await router.push(node.action_url)
 }
+function rememberManagerEntry(node: PerformanceReviewNode, taskId: number, employeeNo: string) {
+  const projectId = activeProjectId.value
+  if (!projectId || node.node_type !== 'evaluation' || node.executor_role_code !== ASSESSMENT_ROLE_CODES.LINE_MANAGER) return
+  const snapshot = selectedNode.value?.node_id === node.node_id ? reviewContent.value?.captureManagerReturn() : undefined
+  projectContext.rememberManagerEvaluationEntry([projectId, node.node_id, String(taskId), employeeNo], node.node_name, snapshot)
+}
+function restoreManagerReturn(projectId: number | undefined) {
+  const node = selectedNode.value
+  const { task_id, employee_no, rootReviewId } = route.query
+  if (!projectId || !node || node.node_type !== 'evaluation' || node.executor_role_code !== ASSESSMENT_ROLE_CODES.LINE_MANAGER || rootReviewId || typeof task_id !== 'string' || typeof employee_no !== 'string') return
+  const value = projectContext.takeManagerEvaluationReturn([projectId, node.node_id, task_id, employee_no])
+  if (value?.phaseId === (node.phase_id || '') && projectContext.navigation?.can_review && projectContext.navigation.review_projects.some(project => project.project_id === projectId)) return value
+}
 async function openMember(payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }) {
   const taskId = payload.member.task_id || payload.member.aggregate_task_id || payload.node.task_id
   if (!taskId) return
@@ -525,6 +548,7 @@ async function openMember(payload: { node: PerformanceReviewNode; member: Perfor
   let taskRoute = performanceTaskEntryRoute(taskNode, activeProjectId.value, payload.member.employee_no)
   if (!taskRoute) return
   if (payload.node.node_type === 'result_reconsideration' && projectContext.activeCycleId) taskRoute += `&cycle_id=${projectContext.activeCycleId}`
+  if (memberProjectId === activeProjectId.value) rememberManagerEntry(payload.node, taskId, payload.member.employee_no)
   await router.replace({ query: { ...clearDrawerQuery(), project_id: String(activeProjectId.value || ''), node: payload.node.node_id, task_id: String(taskId), employee_no: payload.member.employee_no } })
   await router.push(taskRoute)
 }
@@ -552,6 +576,7 @@ async function editDrawerTask(payload: { task_id: string | number; employee_no: 
   if (!taskRoute) return
   if ((payload.task_kind || node.task_kind) === 'result_reconsideration' && projectContext.activeCycleId) taskRoute += `&cycle_id=${projectContext.activeCycleId}`
   if (payload.phase_id) taskRoute += `&phase_id=${encodeURIComponent(payload.phase_id)}`
+  if (memberProjectId === activeProjectId.value) rememberManagerEntry(node, Number(payload.task_id), payload.employee_no)
   await router.replace({ query: { ...clearDrawerQuery(), project_id: String(activeProjectId.value || ''), node: node.node_id, task_id: String(payload.task_id), employee_no: payload.employee_no } })
   await router.push(taskRoute)
 }
@@ -594,8 +619,15 @@ onMounted(async () => {
   const cached = projectContext.reviewOverview(projectId)
   if (cached) {
     applyOverview(cached)
+    const restored = restoreManagerReturn(projectId)
+    managerReturn.value = restored
     loading.value = false
-    void loadOverview(projectId, true, prefetched)
+    if (restored) {
+      await nextTick()
+      managerReturn.value = undefined
+      if (!entryCurrent() || cycleId !== projectContext.activeCycleId || projectId !== activeProjectId.value || cacheVersion !== projectContext.cacheVersion) return
+    }
+    void loadOverview(projectId, true, prefetched, Boolean(restored))
   } else if (prefetched) await loadOverview(projectId, false, prefetched)
   else void loadOverview(projectId)
   if (prefetched && entryCurrent() && cycleId === projectContext.activeCycleId && cacheVersion === projectContext.cacheVersion) void loadReviewNavigation(cycleId)

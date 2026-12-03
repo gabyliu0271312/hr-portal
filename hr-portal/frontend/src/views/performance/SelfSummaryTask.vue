@@ -6,7 +6,7 @@
       </PerformanceSelfSummaryHeader>
     </template>
     <template #split>
-      <PerformanceSplitWorkspace :enabled="!embedded && mode === 'basicWriteMode' && !loading && !loadError" @available="splitAvailable = $event">
+      <PerformanceSplitWorkspace :enabled="!embedded && mode === 'basicWriteMode' && !loading && !loadError" :joined="!embedded && taskKind === 'evaluation'" @available="splitAvailable = $event">
         <template #tabs>
           <PerformanceLineTabs v-model="activeTab" class="summary-tabs" :tabs="tabs" evaluation label="绩效填写页签" />
           <p v-if="mode === 'basicWriteMode' && !splitAvailable && !loading && !loadError" class="narrow-mode-notice" role="status">窗口较窄，暂用全屏填写；扩大窗口后恢复双屏。</p>
@@ -99,6 +99,10 @@ const contextTaskId = computed(() => String(props.taskId ?? (props.embedded ? ''
 const contextEmployeeNo = computed(() => props.employeeNo ?? (!props.embedded && typeof route.query.employee_no === 'string' ? route.query.employee_no : undefined))
 const contextProjectId = computed(() => props.projectId ?? (props.embedded ? undefined : Number(route.query.project_id)))
 const contextCycleId = computed(() => props.cycleId ?? (props.embedded ? undefined : Number(route.query.cycle_id)))
+const projectContext = getActivePinia() ? usePerformanceProjectContextStore() : null
+const entryLabel = computed(() => props.embedded ? undefined : projectContext?.managerEvaluationLabel([
+  Number(contextProjectId.value), String(route.query.node || ''), contextTaskId.value, contextEmployeeNo.value || '',
+]))
 function closeTask() { if (props.embedded) { resetTaskContext(); emit('close') } else router.back() }
 const loading = ref(true)
 const loadError = ref('')
@@ -154,7 +158,7 @@ const formRef = ref<{ focusField: (id: string) => void } | null>(null)
 const referenceKey = ref('')
 const showReferenceInFullScreen = ref(false)
 const referenceTabs = computed(() => (task.value.reference_tabs || []).map(reference => ({ key: reference.key, label: reference.node_name })))
-const tabs = computed(() => [{ key: 'current', label: task.value.calibration_result?.node_name || task.value.node_name || (loadError.value ? '加载失败' : '加载中…') }, ...referenceTabs.value])
+const tabs = computed(() => [{ key: 'current', label: task.value.calibration_result?.node_name || task.value.node_name || entryLabel.value || (loadError.value ? '加载失败' : props.taskKind === 'work_summary' ? '工作总结' : '绩效评估') }, ...referenceTabs.value])
 const selectedReference = computed(() => task.value.reference_tabs?.find(reference => reference.key === referenceKey.value) || task.value.reference_tabs?.[0] || null)
 const activeTab = computed({
   get: () => showReferenceInFullScreen.value && selectedReference.value ? selectedReference.value.key : 'current',
@@ -390,7 +394,11 @@ async function load(choice?: 'use' | 'discard' | 'edit') {
     savedComparisonDraft = JSON.stringify(comparisonDraft())
     if (hasComparison.value && !loaded.final_result_locked && !viewing.value && !draftPending.value) scheduleComparison()
   } catch (error) {
-    if (current()) loadError.value = errorMessage(error, '自我总结加载失败，请稍后重试')
+    if (current()) {
+      const status = (error as { response?: { status?: number } })?.response?.status
+      if (entryLabel.value && (status === 401 || status === 403 || status === 404)) projectContext?.clearManagerEvaluationEntry()
+      loadError.value = errorMessage(error, '自我总结加载失败，请稍后重试')
+    }
   } finally {
     if (current()) loading.value = false
   }
