@@ -85,7 +85,6 @@ watch(selectedKeys, keys => {
 const keyword = ref('')
 const memberToolbar = ref<InstanceType<typeof PerformanceListToolbar> | null>(null)
 const filterOpen = ref(false)
-const filterMounted = ref(false)
 const filterAnchor = ref<HTMLElement | null>(null)
 const memberFilters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
 const effectiveFilters = computed(() => props.filters ?? memberFilters.value)
@@ -103,7 +102,6 @@ function onMemberPickerChange(value: string | null) {
 function openMemberFilter() {
   if (!supportsMemberFilters.value) { emit('filter'); return }
   filterAnchor.value = memberToolbar.value?.$el?.querySelector('.filter-button') || null
-  filterMounted.value = true
   filterOpen.value = true
 }
 function applyMemberFilters(filters: PerformanceMemberFilters) {
@@ -523,7 +521,6 @@ watch(memberScopeKey, () => {
   employeeNo.value = null
   memberFilters.value = { logic: 'and', conditions: [] }
   filterOpen.value = false
-  filterMounted.value = false
   selectedKeys.value = []
   selectedRows.value = {}
   members.value = []
@@ -567,7 +564,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || Boolean(error) || !total || awaitingTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
       </template>
     </PerformanceListToolbar>
-    <PerformanceMemberFilter v-if="supportsMemberFilters && filterMounted" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="preferenceScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
+    <PerformanceMemberFilter v-if="supportsMemberFilters" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
     <PerformanceTableSummary v-if="!awaitingTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
     <PerformanceLoadingIndicator v-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />

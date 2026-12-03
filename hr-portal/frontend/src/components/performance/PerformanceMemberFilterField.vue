@@ -3,10 +3,11 @@ import { computed, ref } from 'vue'
 import type { PerformanceMemberFilterField } from '@/api/performance'
 import PerformanceSelectShell from './PerformanceSelectShell.vue'
 import PerformanceSymbol from './PerformanceSymbol.vue'
+import UiButton from '@/components/ui/UiButton.vue'
 
 type FieldNode = { value: string; label: string; children?: FieldNode[] }
-const props = defineProps<{ modelValue: string; fields: PerformanceMemberFilterField[]; ariaLabel: string }>()
-const emit = defineEmits<{ 'update:modelValue': [key: string] }>()
+const props = defineProps<{ modelValue: string; fields: PerformanceMemberFilterField[]; ariaLabel: string; loading?: boolean; error?: string }>()
+const emit = defineEmits<{ 'update:modelValue': [key: string]; retry: [] }>()
 const shell = ref<InstanceType<typeof PerformanceSelectShell> | null>(null)
 const root = ref<HTMLElement | null>(null)
 const path = ref<string[]>([])
@@ -70,7 +71,9 @@ defineExpose({ open })
     <PerformanceSelectShell ref="shell" v-model:query="query" :model-value="modelValue ? [modelValue] : []" :selected-items="selected" :aria-label="ariaLabel" :popup-label="`${ariaLabel}选项`" selection-style="plain" placeholder="请选择" :popup-width="columnWidth + (columns.length - 1) * branchWidth" @open="path = []">
       <template #default>
         <div class="member-filter-field__columns" data-member-filter-layer>
-          <div v-for="(nodes, depth) in columns" :key="depth" class="member-filter-field__column" role="listbox" :aria-label="depth ? '下级筛选字段' : '筛选字段'">
+          <div v-if="loading" role="status" class="member-filter-field__empty">正在加载可用字段…</div>
+          <div v-else-if="error" role="alert" class="member-filter-field__empty">{{ error }} <UiButton variant="text" @click="emit('retry')">重试</UiButton></div>
+          <div v-for="(nodes, depth) in loading || error ? [] : columns" :key="depth" class="member-filter-field__column" role="listbox" :aria-label="depth ? '下级筛选字段' : '筛选字段'">
             <button v-for="node in nodes" :key="node.value" class="member-filter-field__option" type="button" role="option" :aria-selected="modelValue === node.value" :aria-expanded="node.children ? path[depth] === node.value : undefined" @mouseenter="node.children && choose(node, depth)" @click="choose(node, depth)">
               <span>{{ node.label }}</span><span v-if="node.children" aria-hidden="true">›</span><span v-else-if="node.value === modelValue" aria-hidden="true"><PerformanceSymbol name="ListCheckBoldOutlined" /></span>
             </button>

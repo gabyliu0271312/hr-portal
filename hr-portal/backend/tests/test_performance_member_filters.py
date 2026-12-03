@@ -368,6 +368,22 @@ async def test_api_options_use_full_authorized_cycle_and_reject_invalid_filters(
     assert all(response.status_code == 422 and response.json()["detail"] == "INVALID_MEMBER_FILTER" for response in [*invalid, unknown])
 
 
+@pytest.mark.asyncio
+async def test_filter_fields_only_preserves_scope_and_skips_member_rows(api, monkeypatch):
+    from app.performance.member_filters_service import member_filter_fields
+
+    load_rows = AsyncMock(side_effect=AssertionError("field definitions must not hydrate member rows"))
+    monkeypatch.setattr(routes, "_authorized_member_rows", load_rows)
+    url = "/api/v1/performance/project-management/cycles/{cycle_id}/members/filter-options"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
+        response = await client.get(url.format(cycle_id=1), params={"fields_only": "true"})
+        denied = await client.get(url.format(cycle_id=999), params={"fields_only": "true"})
+    assert response.status_code == 200, response.text
+    assert response.json()["fields"] == member_filter_fields(schema())
+    assert denied.status_code == 404
+    load_rows.assert_not_awaited()
+
+
 def test_rating_candidates_use_full_local_configuration_even_when_no_member_has_option():
     rating = {"key": "rating:grade", "label": "绩效评级", "options": [
         {"id": "grade-b", "code": "B", "label": "良好", "description": "达到要求", "color": "#b"},

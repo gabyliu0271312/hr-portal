@@ -1552,7 +1552,7 @@ export const performanceFilterPresetApi = {
 
 export const resultViewApi = {
   async filterOptions(kind: 'team' | 'focus', cycleId: number, overview = false, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get(`/performance/result-views/${kind}/filter-options`, { params: { cycle_id: cycleId, overview, key, keyword } })
+    const { data } = await api.get(`/performance/result-views/${kind}/filter-options`, { params: { cycle_id: cycleId, overview, key, keyword, fields_only: key === undefined ? true : undefined } })
     return data
   },
   async departmentCompletion(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters): Promise<ProjectManagementDepartmentCompletion> {
@@ -1590,7 +1590,7 @@ export const resultViewApi = {
 
 export const projectManagementApi = {
   async filterOptions(cycleId: number, scope?: PerformanceManagementScope, overview = false, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, overview, key, keyword } })
+    const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, overview, key, keyword, fields_only: key === undefined ? true : undefined } })
     return data
   },
   async overview(cycleId?: number, scope?: PerformanceManagementScope, includeStatistics = true, filters?: PerformanceMemberFilters): Promise<ProjectManagementOverview> {
@@ -1682,7 +1682,7 @@ export const projectManagementApi = {
     return data
   },
   async cycleMemberFilterOptions(cycleId: number, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get(`/performance/project-management/cycles/${cycleId}/members/filter-options`, { params: { key, keyword } })
+    const { data } = await api.get(`/performance/project-management/cycles/${cycleId}/members/filter-options`, { params: { key, keyword, fields_only: key === undefined ? true : undefined } })
     return data
   },
   async searchCyclePeople(cycleId: number, keyword: string): Promise<Array<PersonAvatarFields & { value: string; label: string; sub_label?: string; department?: string | null; display_name?: string | null }>> {
@@ -2084,7 +2084,7 @@ export type SelfSummarySaveResult = { reviewer_360?: PerformanceReview360InviteL
 
 export const performanceWorkbenchApi = {
   async taskAnalysisFilterOptions(projectId: number, nodeId: string, phaseId?: string | null, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/filter-options`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), key, keyword } })
+    const { data } = await api.get(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/filter-options`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), key, keyword, fields_only: key === undefined ? true : undefined } })
     return data
   },
   async taskAnalysisMatrix(projectId: number, nodeId: string, phaseId?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {

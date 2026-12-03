@@ -471,12 +471,21 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
     monkeypatch.setattr(router, "_project_final_ratings", final)
     member_page = AsyncMock(return_value=router.ProjectMemberPage(items=[], total=0, page=1, page_size=50, rating_columns=[]))
     monkeypatch.setattr(router, "_report_member_page", member_page)
-    options_item = {"employee_no": "VISIBLE1", "display_name": "VISIBLE1", "column_values": {"name": "VISIBLE1"}}
-    async def filtered(authorized, *_args, **kwargs):
-        assert authorized[2] == {1: {"VISIBLE1"}}
-        assert kwargs == {"readonly": True, "options": True}
-        return authorized, [options_item], {"columns": [{"key": "name", "label": "姓名"}]}
-    monkeypatch.setattr(router, "_filtered_authorized_scope", filtered)
+    options_item = SimpleNamespace(employee_no="VISIBLE1", display_name="VISIBLE1", column_values={"name": "VISIBLE1"}, filter_values={})
+    options_schema = {"columns": [{"key": "name", "label": "姓名"}]}
+    async def filter_schema(_context, _db, *, authorized, readonly=False):
+        if not authorized:
+            assert not readonly
+            return {"columns": []}
+        assert [(project.id, employees) for project, employees in authorized] == [(1, {"VISIBLE1"})]
+        assert readonly is True
+        return options_schema
+    monkeypatch.setattr(router, "_management_member_schema", filter_schema)
+    history_scope = AsyncMock(return_value=[])
+    monkeypatch.setattr(router, "_cycle_member_scope", history_scope)
+    options_rows = AsyncMock(side_effect=lambda authorized, *_args, **_kwargs: ([options_item], [], 1) if authorized else ([], [], 0))
+    monkeypatch.setattr(router, "_authorized_member_rows", options_rows)
+    monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
     app = FastAPI()
     app.include_router(router.router, prefix="/api/v1")
     app.dependency_overrides[get_performance_access_context] = lambda: context(None)
@@ -484,9 +493,14 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
     url = "/api/v1/performance/workbench/tasks/N11/analysis/"
     query = "?project_id=1&phase_id=P1"
     with TestClient(app) as client:
+        definitions = client.get(url + "filter-options" + query + "&fields_only=true")
+        assert definitions.status_code == 200
+        assert definitions.json()["fields"][0]["key"] == "name"
+        options_rows.assert_not_awaited()
+        assert history_scope.await_args.args[0] == 2
         options = client.get(url + "filter-options" + query)
         assert options.status_code == 200
-        assert options.json()["fields"][0]["options"] == []
+        assert options.json() == definitions.json()
         candidate = client.get(url + "filter-options" + query + "&key=name&keyword=VISIBLE")
         assert candidate.status_code == 200
         assert candidate.json()["fields"][0]["options"][0]["value"] == "VISIBLE1"

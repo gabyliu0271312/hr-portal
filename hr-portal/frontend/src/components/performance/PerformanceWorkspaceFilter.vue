@@ -16,24 +16,21 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [filters: PerformanceMemberFilters] }>()
 const root = ref<HTMLElement | null>(null)
 const visible = ref(false)
-const opened = ref(false)
 const anchor = ref<HTMLElement | null>(null)
 const filters = computed(() => props.modelValue || { logic: 'and' as const, conditions: [] })
 function open() {
   anchor.value = root.value?.querySelector<HTMLElement>('.filter-button') || null
-  opened.value = true
   visible.value = true
 }
 watch(() => [props.cycleId, props.contextKey, props.optionsProvider], () => {
   visible.value = false
-  opened.value = false
 })
 </script>
 
 <template>
   <span ref="root" class="workspace-filter">
     <PerformanceFilterButton :disabled="!cycleId || !optionsProvider" :active="filters.conditions.length > 0" :count="filters.conditions.length" @click="open" />
-    <PerformanceMemberFilter v-if="opened && cycleId && optionsProvider" :visible="visible" :anchor="anchor" :cycle-id="cycleId" :context-key="contextKey || ''" :model-value="filters" :options-provider="optionsProvider" :preset-provider="presetProvider" :default-conditions="defaultConditions" @close="visible = false" @apply="emit('update:modelValue', $event)" />
+    <PerformanceMemberFilter v-if="cycleId && optionsProvider" :visible="visible" :anchor="anchor" :cycle-id="cycleId" :context-key="contextKey || ''" :model-value="filters" :options-provider="optionsProvider" :preset-provider="presetProvider" :default-conditions="defaultConditions" @close="visible = false" @apply="emit('update:modelValue', $event)" />
   </span>
 </template>
 

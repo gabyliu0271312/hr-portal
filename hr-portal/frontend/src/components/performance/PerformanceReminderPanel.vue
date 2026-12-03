@@ -28,7 +28,7 @@
             <PerformanceExportButton :load-rows="exportPreviewRows" :filename="context.title" :disabled="loading || Boolean(error) || !total || !capabilities.canExport" @success="notice = '导出成功'" @error="notice = '导出失败，请稍后重试'" />
           </template>
         </PerformanceListToolbar>
-        <PerformanceMemberFilter v-if="filterOptionsProvider" :visible="filterVisible" :anchor="filterAnchor" :cycle-id="context.cycleId" :context-key="`${context.cycleId}:${context.nodeId}`" :model-value="filters || emptyFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterVisible = false" @apply="applyFilters" />
+        <PerformanceMemberFilter v-if="filterOptionsProvider" :visible="filterVisible" :anchor="filterAnchor" :cycle-id="context.cycleId" :context-key="reminderScopeKey" :model-value="filters || emptyFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterVisible = false" @apply="applyFilters" />
       </div>
       <PerformanceTableSummary :total="total" :hidden-column-count="hiddenColumnCount" @columns="columnDrawerOpen = true" />
       <PerformanceManagementTable
@@ -607,6 +607,7 @@ async function confirmResults() {
 }
 
 watch(reminderScopeKey, () => {
+  filterVisible.value = false
   if (memberPickerEnabled.value || employeeNo.value) {
     employeeNo.value = null
     loadedEmployeeNo.value = null

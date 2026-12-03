@@ -233,7 +233,7 @@ async def history_analysis_scope(db, cycle_id, context):
     return authorized
 
 
-async def filtered_analysis_scope(db, authorized, context, filters, *, options=False):
+async def filtered_analysis_scope(db, authorized, context, filters, *, options=False, fields_only=False, field_key=None):
     from app.performance import projects_router as routes
     from app.performance.member_filters_service import parse_member_filters, filter_member_rows
     parsed = parse_member_filters(filters)
@@ -241,9 +241,13 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
         return authorized, [], {}
     cycle, projects, scopes = authorized
     schema = await routes._management_member_schema(context, db, authorized=[(project, scopes[project.id]) for project in projects], readonly=True)
-    page = await routes._report_member_page(projects, scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
-    items = page.items
-    if parsed and any(condition["key"].startswith("history_rating:") for condition in parsed["conditions"]) or options:
+    items = []
+    if not fields_only:
+        page = await routes._report_member_page(projects, scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
+        items = page.items
+    if (parsed and any(condition["key"].startswith("history_rating:") for condition in parsed["conditions"])) or (
+        options and (field_key is None or field_key.startswith("history_rating:"))
+    ):
         from app.performance.member_filters_service import member_filter_values
         candidates = list((await db.execute(select(routes.PerformanceCycle).where(
             routes.PerformanceCycle.start_at < cycle.start_at,
@@ -256,18 +260,22 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
                     continue
                 raise
             historical_schema = await routes._management_member_schema(context, db, authorized=[(project, previous_scopes[project.id]) for project in previous_projects], readonly=True)
+            for field in historical_schema.get("_filter_fields", []):
+                if field["key"].startswith("rating:"):
+                    schema.setdefault("_filter_fields", []).append({**field, "key": f"history_rating:{previous.id}:{field['key'].removeprefix('rating:')}", "group": ["历史周期绩效结果", previous.name]})
+            if fields_only:
+                continue
             historical = await routes._report_member_page(previous_projects, previous_scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
             by_employee, ambiguous = {}, set()
             for item in historical.items:
                 if item.employee_no in by_employee:
                     ambiguous.add(item.employee_no)
                 by_employee[item.employee_no] = {f"history_rating:{previous.id}:{key.removeprefix('rating:')}": value for key, value in member_filter_values(item).items() if key.startswith("rating:")}
-            for field in historical_schema.get("_filter_fields", []):
-                if field["key"].startswith("rating:"):
-                    schema.setdefault("_filter_fields", []).append({**field, "key": f"history_rating:{previous.id}:{field['key'].removeprefix('rating:')}", "group": ["历史周期绩效结果", previous.name]})
             for item in items:
                 if item.employee_no not in ambiguous:
                     item.filter_values.update(by_employee.get(item.employee_no, {}))
+    if fields_only:
+        return authorized, [], schema
     items = filter_member_rows(items, parsed, schema)
     selected = {(item.project_id, item.employee_no) for item in items}
     return (cycle, projects, {project.id: {employee for employee in scopes[project.id] if (project.id, employee) in selected} for project in projects}), items, schema

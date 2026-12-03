@@ -458,7 +458,7 @@ describe('cycle reminder selection', () => {
     const wrapper = mount(PerformanceReminderPanel, { attachTo: document.body, props: { context: { ...context, departmentPath: '公司/事业部' }, mode: 'cycle-remind', filterOptionsProvider, filterPresetProvider } })
     await flushPromises()
     expect(filterOptionsProvider).toHaveBeenCalledTimes(1)
-    expect(filterPresetProvider.list).toHaveBeenCalledTimes(1)
+    expect(filterPresetProvider.list).not.toHaveBeenCalled()
     expect(document.body.querySelector<HTMLElement>('[aria-label="成员筛选"]')?.style.display).toBe('none')
     const search = wrapper.get('input[aria-label="搜索成员"]')
     await search.setValue('张三')
@@ -468,7 +468,8 @@ describe('cycle reminder selection', () => {
     await flushPromises()
     const filter = wrapper.getComponent({ name: 'PerformanceMemberFilter' })
     expect(document.body.querySelector('[aria-label="成员筛选"]')).not.toBeNull()
-    expect(filterOptionsProvider).toHaveBeenCalled()
+    expect(filterOptionsProvider).toHaveBeenCalledTimes(1)
+    expect(filterPresetProvider.list).toHaveBeenCalledTimes(1)
     const conditions = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['产品中心'] }] }
     const callsBefore = people.mock.calls.length
     filter.vm.$emit('close')

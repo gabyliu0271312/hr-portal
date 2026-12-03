@@ -7,6 +7,7 @@ import PerformanceMemberFilterValue from './PerformanceMemberFilterValue.vue'
 import PerformanceMemberFilterField from './PerformanceMemberFilterField.vue'
 import PerformanceMemberFilterPresets from './PerformanceMemberFilterPresets.vue'
 import ProjectMemberListPanel from './ProjectMemberListPanel.vue'
+import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
 import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
 import PerformanceDateRangeField from './PerformanceDateRangeField.vue'
@@ -165,12 +166,21 @@ describe('cycle member advanced filters', () => {
     await wrapper.find('form').trigger('submit')
     expect(wrapper.emitted('apply')?.[0]).toEqual([{ logic: 'and', conditions: [] }])
   })
-  it('shows loading failure and does not silently apply it', async () => {
+  it('keeps the form editable on a field-definition failure, retries in the picker and does not apply unverified conditions', async () => {
     vi.mocked(projectManagementApi.cycleMemberFilterOptions).mockRejectedValueOnce(new Error('offline'))
     const wrapper = mountFilter()
     await flushPromises()
-    expect(wrapper.find('[role="alert"]').text()).toContain('加载失败')
-    expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('apply')).toBeUndefined()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button').find(button => button.text().includes('添加条件'))!.trigger('click')
+    await flushPromises()
+    const picker = document.body.querySelector<HTMLElement>('[aria-label="条件2字段选项"]')!
+    expect(picker.querySelector('[role="alert"]')?.textContent).toContain('筛选字段加载失败')
+    picker.querySelector<HTMLButtonElement>('button')!.click()
+    await flushPromises()
+    expect(picker.querySelector('[role="alert"]')).toBeNull()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
   })
   it('omits incomplete date ranges without blocking confirmation, matching captured behavior', async () => {
     const dateField: MemberFilterField = { ...field, key: 'hire_date', label: '入职日期', kind: 'date' }
@@ -191,7 +201,29 @@ describe('cycle member advanced filters', () => {
     await flushPromises()
     expect(wrapper.findComponent(PerformanceMemberFilterField).props('fields')).toEqual([field])
   })
-  it('prepares fields, default rows and saved presets before opening the real popover', async () => {
+  it('opens on a cold click without waiting for field permissions', async () => {
+    let resolve!: (value: { fields: MemberFilterField[] }) => void
+    const provider = vi.fn(() => new Promise<{ fields: MemberFilterField[] }>(done => { resolve = done }))
+    const wrapper = mount(PerformanceWorkspaceFilter, { attachTo: document.body, props: { cycleId: 1, optionsProvider: provider } })
+    await wrapper.get('.filter-button').trigger('click')
+    const dialog = document.body.querySelector<HTMLElement>('[aria-label="成员筛选"]')!
+    expect(dialog.style.display).not.toBe('none')
+    expect(dialog.querySelectorAll('.member-filter__row')).toHaveLength(1)
+    ;[...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('添加条件'))!.click()
+    await flushPromises()
+    const picker = document.body.querySelector('[aria-label="条件2字段选项"]')!
+    expect(picker.querySelector('[role="status"]')?.textContent).toContain('正在加载可用字段')
+    expect(picker.querySelector('[role="option"]')).toBeNull()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    resolve({ fields: [field] })
+    await flushPromises()
+    expect(dialog.querySelectorAll('.member-filter__row')).toHaveLength(2)
+    expect(picker.querySelector('[role="status"]')).toBeNull()
+    expect(picker.querySelectorAll('[role="option"]').length).toBeGreaterThan(0)
+    expect(provider).toHaveBeenCalledTimes(1)
+  })
+
+  it('prepares fields before opening the real popover and loads presets independently', async () => {
     vi.mocked(projectManagementApi.cycleMemberFilterPresets).mockResolvedValue({ items: [{ id: 1, name: '已准备方案', filters: applied }] })
     const wrapper = mount(PerformanceMemberFilter, { attachTo: document.body, props: { visible: false, anchor: null, cycleId: 1, modelValue: applied, contextKey: 'role-a' } })
     await flushPromises()
@@ -199,9 +231,11 @@ describe('cycle member advanced filters', () => {
     expect(dialog.style.display).toBe('none')
     expect(projectManagementApi.cycleMemberFilterOptions).toHaveBeenCalledTimes(1)
     expect(getPerformanceFilterConditions).toHaveBeenCalledTimes(1)
-    expect(projectManagementApi.cycleMemberFilterPresets).toHaveBeenCalledTimes(1)
+    expect(projectManagementApi.cycleMemberFilterPresets).not.toHaveBeenCalled()
     await wrapper.setProps({ visible: true, anchor: document.body })
     expect(dialog.style.display).not.toBe('none')
+    expect(dialog.querySelector('button[type="submit"]:enabled')).not.toBeNull()
+    await flushPromises()
     expect(dialog.textContent).toContain('已存条件 (1)')
     expect(dialog.querySelector('[role="status"]')).toBeNull()
     expect(wrapper.getComponent(PerformanceMemberFilterField).props('modelValue')).toBe(field.key)
@@ -211,6 +245,61 @@ describe('cycle member advanced filters', () => {
     expect(getPerformanceFilterConditions).toHaveBeenCalledTimes(1)
     expect(projectManagementApi.cycleMemberFilterPresets).toHaveBeenCalledTimes(1)
   })
+  it.each(['members', 'workspace'])('opens the %s filter and edits fields while settings and candidates are pending', async entry => {
+    const level = { ...field, key: 'position_level', label: '职级', options: [] }
+    const department = { ...field, key: 'department', label: '所属部门', kind: 'organization' as const, options: [] }
+    const name = { ...field, key: 'name', label: '人员', kind: 'person' as const, options: [] }
+    let reject!: (error: Error) => void
+    const pending = new Promise<{ fields: MemberFilterField[] }>((_, fail) => { reject = fail })
+    const provider = vi.fn((key?: string) => key ? pending : Promise.resolve({ fields: [level, department, name] }))
+    vi.mocked(getPerformanceFilterConditions).mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = entry === 'members'
+      ? mount(ProjectMemberListPanel, { attachTo: document.body, props: { projectId: 7, cycleId: 1, filterOptionsProvider: provider }, global: { stubs: { PerformanceManagementTable: true } } })
+      : mount(PerformanceWorkspaceFilter, { attachTo: document.body, props: { cycleId: 1, optionsProvider: provider } })
+    await flushPromises()
+    expect(provider.mock.calls).toEqual([[]])
+    await wrapper.get('.filter-button').trigger('click')
+    const dialog = document.querySelector<HTMLElement>('[aria-label="成员筛选"]')!
+    expect(dialog.style.display).not.toBe('none')
+    expect(dialog.querySelector('button[type="submit"]:enabled')).not.toBeNull()
+    expect(provider.mock.calls).toEqual([[]])
+    const filter = wrapper.getComponent(PerformanceMemberFilter)
+    const levelInput = dialog.querySelector<HTMLInputElement>('input[aria-label="职级"]')!
+    levelInput.click()
+    await flushPromises()
+    expect(provider.mock.calls).toEqual([[], ['position_level', undefined]])
+    reject(new Error('offline'))
+    await flushPromises()
+    expect(document.querySelector('[aria-label="职级选项"] [role="alert"]')?.textContent).toContain('选项加载失败')
+    expect(dialog.querySelector('button[type="submit"]:enabled')).not.toBeNull()
+    ;[...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('添加条件'))!.click()
+    await flushPromises()
+    const row = filter.findAllComponents(PerformanceMemberFilterField).at(-1)!
+    row.vm.$emit('update:modelValue', 'name')
+    await flushPromises()
+    expect(row.props('modelValue')).toBe('name')
+  })
+
+  it('caches loaded candidates per scope and reuses them when reopened', async () => {
+    const level = { ...field, key: 'position_level', label: '职级', options: [] }
+    const provider = vi.fn((key?: string) => Promise.resolve({ fields: [key ? { ...level, options: [{ value: 'P5', label: 'P5' }] } : level] }))
+    const wrapper = mount(PerformanceWorkspaceFilter, { attachTo: document.body, props: { cycleId: 1, contextKey: 'scope-a', optionsProvider: provider } })
+    await flushPromises()
+    for (let i = 0; i < 2; i++) {
+      await wrapper.get('.filter-button').trigger('click')
+      const select = wrapper.getComponent(PerformanceMemberFilterValue).getComponent(PerformanceSelectShell)
+      select.vm.openMenu(); await flushPromises()
+      expect(document.querySelector('.member-filter-value__option')?.textContent?.trim()).toBe('P5')
+      wrapper.getComponent(PerformanceMemberFilter).vm.$emit('close'); await flushPromises()
+    }
+    expect(provider.mock.calls).toEqual([[], ['position_level', undefined]])
+    await wrapper.setProps({ contextKey: 'scope-b' }); await flushPromises()
+    await wrapper.get('.filter-button').trigger('click')
+    wrapper.getComponent(PerformanceMemberFilterValue).getComponent(PerformanceSelectShell).vm.openMenu()
+    await flushPromises()
+    expect(provider.mock.calls).toEqual([[], ['position_level', undefined], [], ['position_level', undefined]])
+  })
+
   it('uses newly saved defaults on reopen without loading the default settings at click time', async () => {
     const person = { ...field, key: 'name', label: '人员', kind: 'person' as const, options: [] }
     vi.mocked(projectManagementApi.cycleMemberFilterOptions).mockResolvedValue({ fields: [person] })
@@ -397,7 +486,7 @@ describe('cycle member advanced filters', () => {
   it('applies the same filters to list and export and clears them on identity changes', async () => {
     const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 1, showExport: true }, global: { stubs: { PerformanceMemberFilter: true, PerformanceManagementTable: true } } })
     await flushPromises()
-    expect(wrapper.findComponent(PerformanceMemberFilter).exists()).toBe(false)
+    expect(wrapper.getComponent(PerformanceMemberFilter).props('visible')).toBe(false)
     await wrapper.get('.filter-button').trigger('click')
     wrapper.getComponent(PerformanceMemberFilter).vm.$emit('apply', applied)
     await flushPromises()
