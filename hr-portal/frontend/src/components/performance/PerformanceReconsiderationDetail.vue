@@ -5,7 +5,7 @@
       <strong class="reconsideration-detail__heading">复议处理中</strong>
       <div v-for="handler in detail.handlers" :key="`${handler.task_id}:${handler.role_key}:${handler.employee_no}`" class="reconsideration-detail__handler">
         <span>处理人：{{ handler.role_label }} {{ handler.display_name }}</span>
-        <PerformanceReminderButton v-if="handler.can_remind && !editable" variant="text" @click="emit('remind', handler.task_id)" />
+        <PerformanceReminderButton v-if="!readonly && handler.can_remind && !editable" variant="text" @click="emit('remind', handler.task_id)" />
       </div>
       <div v-if="detail.deadline_at">复议处理截止时间：{{ formatDate(detail.deadline_at) }}</div>
     </PerformanceReviewCompletionNotice>
@@ -28,13 +28,13 @@ import PerformanceReviewCompletionNotice from './PerformanceReviewCompletionNoti
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import PerformanceAssessmentPreviewHeader from './PerformanceAssessmentPreviewHeader.vue'
 import PerformanceReconsiderationAdjustments from './PerformanceReconsiderationAdjustments.vue'
-const props = defineProps<{ detail: PerformanceReconsiderationDetail; employeeNo: string; nodeName: string }>()
+const props = defineProps<{ detail: PerformanceReconsiderationDetail; employeeNo: string; nodeName: string; readonly?: boolean }>()
 const emit = defineEmits<{ edit: [choice?: 'use' | 'discard']; remind: [taskId: number] }>()
 const clock = ref(Date.now())
 const timer = window.setInterval(() => { clock.value = Date.now() }, 1000)
 onBeforeUnmount(() => window.clearInterval(timer))
 const expired = computed(() => Boolean(props.detail.deadline_at && Date.parse(props.detail.deadline_at) < clock.value))
-const editable = computed(() => props.detail.can_edit && !expired.value && props.detail.edit_task_id != null)
+const editable = computed(() => !props.readonly && props.detail.can_edit && !expired.value && props.detail.edit_task_id != null)
 const completionMessage = computed(() => {
   const detail = props.detail
   const prefix = `以下内容由 ${detail.submitted_by || '处理人'} 在 ${formatDate(detail.submitted_at)} 提交`

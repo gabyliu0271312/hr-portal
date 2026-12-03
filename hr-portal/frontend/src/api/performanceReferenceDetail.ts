@@ -44,6 +44,10 @@ export async function getPerformanceReferenceCycles(source: PerformanceReference
   return data.records
 }
 
+export function performanceReferenceReadLocation(taskId: string) {
+  return { name: 'PerformanceReferenceDetail', query: { read_task_id: taskId } }
+}
+
 export function performanceReferenceDetailLocation(source: PerformanceReferenceSource, openingId: string | number) {
   const query = typeof source === 'object'
     ? { source_project_id: source.project_id, source_member_id: source.member_id, source_management_role: source.management_role }

@@ -2,6 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { performanceReviewApi, type PerformanceReferenceTab } from '@/api/performance'
 import { getPerformanceReferenceCycles, getPerformanceReferenceDetail, type PerformanceReferenceDetail } from '@/api/performanceReferenceDetail'
 import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
@@ -30,15 +31,81 @@ function data(active_tab: string): PerformanceReferenceDetail {
   }
 }
 
-async function open(tab = historyKey, openingId = '21', source = { task_id: '10' } as Record<string, string>) {
+afterEach(() => vi.restoreAllMocks())
+
+async function openQuery(query: Record<string, string>) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{
     path: '/performance/review/reference-detail', name: 'PerformanceReferenceDetail', component: PerformanceReferenceDetailPage,
   }] })
-  await router.push({ name: 'PerformanceReferenceDetail', query: { ...source, opening_id: openingId, tab } })
+  await router.push({ name: 'PerformanceReferenceDetail', query })
   const wrapper = mount(PerformanceReferenceDetailPage, { global: { plugins: [router] } })
   await flushPromises()
   return { router, wrapper }
 }
+
+function open(tab = historyKey, openingId = '21', source: Record<string, string> = { task_id: '10' }) {
+  return openQuery({ ...source, opening_id: openingId, tab })
+}
+
+it.each([
+  ['not_started', '未开始', '/performance-not-started.svg'],
+  ['pending', '暂未提交', '/performance-no-submit.svg'],
+  ['completed', '现有只读答案', null],
+] as const)('reuses the original Read stage for %s without loading history or displaying draft answers', async (status, text, image) => {
+  const stage: PerformanceReferenceTab = {
+    key: 'management-manager', kind: 'node', node_id: 'manager', node_name: '上级评估',
+    status, employee_no: 'E1', can_remind: true, can_fill: true, task_id: 81, task_kind: 'evaluation',
+    form_schema: image ? [] : [{ id: 'review', name: '评估', fields: [{ id: 'comment', type: 'rich_text', label: '评语' }] }],
+    answers: image ? {} : { comment: '现有只读答案' },
+  }
+  const request = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({
+    task_id: 81, task_kind: 'evaluation', node_id: 'manager', node_name: '上级评估', entry_mode: 'template_task',
+    person: { employee_no: 'E1', display_name: '被评估人' }, editable: true, submit_allowed: true,
+    form_schema: [], answers: {}, draft_answers: { comment: '未提交草稿' }, management_tabs: [stage], default_active_tab: stage.key,
+  })
+  const { wrapper } = await openQuery({ read_task_id: '81' })
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(request).toHaveBeenCalledWith('81', undefined, { view: 'drawer' })
+  expect(getPerformanceReferenceDetail).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('被评估人')
+  expect(wrapper.text()).toContain(text)
+  if (image) expect(wrapper.find(`img[src="${image}"]`).exists()).toBe(true)
+  else expect(wrapper.get('.performance-template-renderer--readonly').text()).toContain(text)
+  expect(wrapper.text()).not.toMatch(/未提交草稿|填写评估|去完成|催办/)
+  expect(wrapper.find('[contenteditable="true"]').exists()).toBe(false)
+})
+
+it('keeps the calibration member’s own Read task as the configured reference source', async () => {
+  vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({
+    task_id: 81, node_id: 'cal', task_kind: 'calibration', node_name: '校准', phase_id: 'p2', entry_mode: 'template_task',
+    person: { employee_no: 'E1', display_name: '被校准人' }, editable: true, submit_allowed: true, form_schema: [], answers: {},
+    calibration_result: { node_id: 'final', node_name: '终评', content_page_name: '填写评估', submitted: false, status: 'not_started', can_remind: true },
+    reference_tabs: [{ key: historyKey, kind: 'more_reference', node_id: '', node_name: '更多参考', employee_no: 'E1',
+      status: 'completed', task_id: 81, form_schema: [], answers: {}, can_remind: false }],
+  })
+  const summary = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [], ongoing_records: [
+    { key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中', read_task_id: '81' },
+  ] })
+  const { wrapper } = await openQuery({ read_task_id: '81' })
+  expect(wrapper.get('.performance-stage-empty').text()).toBe('未开始')
+  expect(summary).not.toHaveBeenCalled()
+  await wrapper.findAll('[role="tab"]')[1].trigger('click')
+  await flushPromises()
+  expect(summary).toHaveBeenCalledWith(81)
+  expect(wrapper.get('.history-record__body').text()).toBe('绩效：--')
+  expect(wrapper.get('.history-record__detail').attributes('href')).toContain('read_task_id=81')
+})
+
+it('does not bypass the task Read denial or accept mixed read and published targets', async () => {
+  const request = vi.spyOn(performanceReviewApi, 'templateTask').mockRejectedValue({ response: { status: 404 } })
+  const { wrapper, router } = await openQuery({ read_task_id: '81' })
+  expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
+  await router.replace({ query: { read_task_id: '81', task_id: '10', opening_id: '21' } })
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(getPerformanceReferenceDetail).not.toHaveBeenCalled()
+})
 
 it('opens the linked history tab on refresh and keeps historical record links independent of the source page', async () => {
   vi.mocked(getPerformanceReferenceDetail).mockResolvedValue(data(historyKey))

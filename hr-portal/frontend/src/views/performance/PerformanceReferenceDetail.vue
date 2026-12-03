@@ -1,6 +1,15 @@
 <template>
   <div class="reference-detail">
-    <template v-if="detail && source">
+    <PerformanceReviewEvaluationDrawer
+      v-if="readTaskId"
+      :key="`${readTaskId}:${pageEpoch}`"
+      :model-value="true"
+      :task-id="readTaskId"
+      :active-tab="tab"
+      reference-page
+      @update:active-tab="selectTab"
+    />
+    <template v-else-if="detail && source">
       <PerformanceReferenceCyclePicker
         :model-value="openingId"
         :title="detail.cycle_name"
@@ -45,13 +54,21 @@ import PerformanceReviewPersonHeader from '@/components/performance/PerformanceR
 import PerformanceReferenceContent from '@/components/performance/PerformanceReferenceContent.vue'
 import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
 import PerformanceReferenceDetailHistory from '@/components/performance/PerformanceReferenceDetailHistory.vue'
+import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
 const routeString = (value: unknown) => typeof value === 'string' ? value : ''
 const validId = (value: string) => /^[1-9]\d{0,18}$/.test(value)
+const readTaskId = computed(() => {
+  const query = route.query
+  if (['opening_id', 'task_id', 'source_project_id', 'source_member_id', 'source_management_role'].some(key => key in query)) return ''
+  const id = routeString(query.read_task_id)
+  return validId(id) ? id : ''
+})
 const source = computed<PerformanceReferenceSource | null>(() => {
   const query = route.query
+  if ('read_task_id' in query) return null
   if ('source_project_id' in query || 'source_member_id' in query || 'source_management_role' in query) {
     const projectId = routeString(query.source_project_id)
     const memberId = routeString(query.source_member_id)
@@ -65,6 +82,7 @@ const source = computed<PerformanceReferenceSource | null>(() => {
 const sourceKey = computed(() => JSON.stringify(source.value))
 const openingId = computed(() => routeString(route.query.opening_id))
 const tab = computed(() => routeString(route.query.tab))
+const pageEpoch = ref(0)
 const detail = ref<PerformanceReferenceDetail | null>(null)
 const loading = ref(true)
 const error = ref('')
@@ -99,6 +117,10 @@ async function load() {
   previousOpening = openingId.value
   error.value = ''
   retry.value = false
+  if (readTaskId.value) {
+    loading.value = false
+    return
+  }
   if (!source.value || !validId(openingId.value)) {
     clearCycles()
     loading.value = false
@@ -152,17 +174,18 @@ function selectCycle(id: string) {
 }
 
 function selectTab(key: string) {
-  void router.replace({ query: { ...route.query, tab: key } })
+  if (key !== tab.value) void router.replace({ query: { ...route.query, tab: key } })
 }
 
 function onPageShow(event: PageTransitionEvent) {
   if (event.persisted) {
+    if (readTaskId.value) ++pageEpoch.value
     detail.value = null
     clearCycles()
     void load()
   }
 }
-watch([sourceKey, openingId, tab, employeeSwitchEpoch], load, { immediate: true, flush: 'sync' })
+watch([sourceKey, openingId, readTaskId, tab, employeeSwitchEpoch], load, { immediate: true, flush: 'sync' })
 onMounted(() => window.addEventListener('pageshow', onPageShow))
 onBeforeUnmount(() => {
   ++request

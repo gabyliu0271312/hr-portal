@@ -10341,7 +10341,7 @@ async def test_calibration_http_detail_submit_and_reopen(calibration_content_dat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["open", "expired", "final_submitted_empty", "calibration_submitted"])
+@pytest.mark.parametrize("state", ["not_started", "open", "expired", "final_submitted_empty", "calibration_submitted"])
 async def test_calibration_drawer_projects_shared_submission_and_own_window(calibration_content_data, monkeypatch, state):
     from datetime import timedelta
     from unittest.mock import AsyncMock
@@ -10362,7 +10362,8 @@ async def test_calibration_drawer_projects_shared_submission_and_own_window(cali
     deadline = now + timedelta(days=-1 if state == "expired" else 1)
     project = SimpleNamespace(settings={"flow_settings": {"node_times": {
         "cal": {"phase_times": {"first": {"end_at": deadline.isoformat()}}},
-        "final": {"end_at": (now + timedelta(days=3)).isoformat()},
+        "final": {"start_at": (now + timedelta(days=1)).isoformat() if state == "not_started" else None,
+                  "end_at": (now + timedelta(days=3)).isoformat()},
     }}})
     monkeypatch.setattr(data.db, "get", AsyncMock(return_value=project))
     monkeypatch.setattr(data.db, "scalar", AsyncMock(return_value=None), raising=False)
@@ -10374,7 +10375,9 @@ async def test_calibration_drawer_projects_shared_submission_and_own_window(cali
     access = context()
     detail = await data.routes._template_task_detail(data.task, data.node, access, data.db, view="drawer")
     submitted = state in {"final_submitted_empty", "calibration_submitted"}
-    assert detail["calibration_result"] == {"node_id": "final", "node_name": "年度终评", "content_page_name": "年度评估填写", "submitted": submitted, "can_remind": state == "open"}
+    assert detail["calibration_result"] == {"node_id": "final", "node_name": "年度终评", "content_page_name": "年度评估填写",
+        "submitted": submitted, "status": "completed" if submitted else "not_started" if state == "not_started" else "pending",
+        "can_remind": state == "open"}
     assert (detail["task_id"], detail["node_id"], detail["phase_id"], detail["deadline_at"]) == (data.task.id, "cal", "first", deadline)
     assert detail["editable"] is detail["submit_allowed"] is (state != "expired")
     assert "不共享的草稿" not in str(detail["answers"])
@@ -16582,6 +16585,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
     from app.main import app
     from app.performance import models as pm, projects_router as routes, reference_detail_router, result_view_scope
     from app.performance.auth_context import management_request_context
+    from app.performance.calibration_service import CALIBRATOR_ROLE_CODE
 
     metadata = MetaData()
     for model in (pm.PerformanceCycle, pm.PerformanceProject, pm.PerformanceProjectNodeSnapshot,
@@ -16685,7 +16689,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         assert working["records"] == result["records"]
         assert working["ongoing_records"] == [{
             "key": "cycle:3", "cycle_name": "2026年绩效", "start_at": datetime(2026, 1, 1),
-            "end_at": datetime(2026, 12, 31), "status_label": "进行中",
+            "end_at": datetime(2026, 12, 31), "status_label": "进行中", "read_task_id": "3",
         }]
         assert "不应返回" not in str(working)
         other_task.handler_ref = "M-new"
@@ -16706,6 +16710,44 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == []
         session.delete(completed_calibration)
         source_task.status, source_task.submitted_at = "completed", datetime(2025, 1, 1)
+
+        calibration_node = pm.PerformanceProjectNodeSnapshot(id=32, project_id=3, node_type="calibration", node_id="cal", node_order=3,
+            config={"template": {"content": [reference]}, "calibration": {"role_code": CALIBRATOR_ROLE_CODE, "phases": [
+                {"phase_id": "first", "assignments": [{"handler_ref": "C-new", "employee_no": "E1"}]},
+            ]}})
+        calibration_task = pm.PerformanceNodeTask(id=101, node_snapshot_id=32, project_id=3, cycle_ref="C3", member_snapshot_id=3,
+            handler_ref="C-new", target_employee_no="E1", task_kind="calibration", phase_id="first", status="pending",
+            draft_answers={"note": "不应返回的校准草稿"})
+        opening = session.get(pm.PerformanceResultOpening, 3)
+        opened_at = opening.opened_at
+        opening.opened_at = datetime(2099, 1, 1)
+        session.add_all([calibration_node, calibration_task])
+        actor.actor_ref = "C-new"
+        authorization = []
+
+        async def authorize(_service, request):
+            authorization.append(request)
+
+        monkeypatch.setattr(routes.PerformanceObjectAuthorizationService, "authorize", authorize)
+        calibration = await routes.get_task_performance_reference(101, context(), db)
+        assert calibration["records"] == []
+        assert calibration["ongoing_records"] == [{**working["ongoing_records"][0], "read_task_id": "101"}]
+        assert "不应返回" not in str(calibration)
+        assert [(item.action, item.project_id, item.node_id, item.phase_id, item.employee_no) for item in authorization] == [
+            ("CALIBRATE", 3, "cal", "first", "E1"),
+        ]
+        with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+            await reference_detail_router.get_performance_reference_detail(101, 2, context(), db)
+        calibration_task.phase_id = "other"
+        with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
+            await routes.get_task_performance_reference(101, context(), db)
+        with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
+            await routes.get_template_task(101, context(), db, employee_no=None, view="drawer")
+        calibration_task.phase_id = "first"
+        opening.opened_at = opened_at
+        assert (await routes.get_task_performance_reference(101, context(), db))["ongoing_records"] == []
+        session.delete(calibration_task)
+        session.delete(calibration_node)
 
         def request_context(request: Request):
             return management_request_context(request, replace(context(), effective_employee_no=actor.actor_ref))

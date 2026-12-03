@@ -1921,6 +1921,7 @@ export type PerformanceReferenceRecord = {
 export type PerformanceOngoingReferenceRecord = Pick<PerformanceReferenceRecord, 'cycle_name' | 'start_at' | 'end_at'> & {
   key: string
   status_label: '进行中'
+  read_task_id: string
 }
 export type PerformanceManagementReferenceSource = {
   project_id: string
@@ -2015,7 +2016,7 @@ export type PerformanceTemplateTask = {
   node_name: string
   content_page_name?: string
   phase_id?: string | null
-  calibration_result?: { node_id: string; node_name: string; content_page_name: string; submitted: boolean; can_remind: boolean }
+  calibration_result?: { node_id: string; node_name: string; content_page_name: string; submitted: boolean; status?: PerformanceReferenceTab['status']; can_remind: boolean }
   deadline_at?: string | null
   editable: boolean
   submit_allowed: boolean

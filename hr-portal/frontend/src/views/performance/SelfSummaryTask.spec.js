@@ -1747,7 +1747,8 @@ describe('SelfSummaryTask', () => {
     expect(canvas.get('.reference-content-title').text()).toBe('配置参考')
     if (status !== 'completed') expect(canvas.get('.performance-reference-empty > img').attributes('src')).toBe(status === 'not_started' ? '/performance-not-started.svg' : '/performance-no-submit.svg')
     expect(canvas.find('[contenteditable="true"]').exists()).toBe(false)
-    expect(canvas.text()).toContain(status === 'completed' ? '参考答案' : status === 'filtered' ? '暂无可查看内容' : '暂未提交')
+    if (status === 'completed') expect(canvas.text()).toContain('参考答案')
+    else expect(canvas.get('.performance-reference-empty p').text()).toBe(status === 'filtered' ? '暂无可查看内容' : status === 'not_started' ? '未开始' : '暂未提交')
     expect(performanceReviewApi.selfSummary).toHaveBeenCalledTimes(1)
     expect(performanceReviewApi.saveSelfSummaryDraft).not.toHaveBeenCalled()
     expect(performanceReviewApi.submitSelfSummary).not.toHaveBeenCalled()
@@ -1918,6 +1919,12 @@ describe('SelfSummaryTask', () => {
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
+  const referenceLinkStub = {
+    props: ['to'],
+    template: '<a :href="`/performance/review/reference-detail?${new URLSearchParams(to.query)}`"><slot /></a>',
+    setup: () => ({ URLSearchParams }),
+  }
+
   it.each([true, false])('moves the selected reference without recreating it or the editor, history access=%s', async canReadHistory => {
     let width = 1280
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ x: 0, y: 0, width, height: 700, left: 0, top: 0, right: width, bottom: 700 }))
@@ -1927,13 +1934,11 @@ describe('SelfSummaryTask', () => {
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [stage, reference] })
     const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({
       records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }],
-      ongoing_records: [{ key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中' }],
+      ongoing_records: [{ key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中', read_task_id: '145' }],
     })
     const save = vi.spyOn(performanceReviewApi, 'saveTemplateTaskDraft')
     const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask')
-    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { stubs: {
-      RouterLink: { props: ['to'], template: '<a :href="`/performance/review/reference-detail?task_id=${to.query.task_id}&opening_id=${to.query.opening_id}`"><slot /></a>' },
-    } } })
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { stubs: { RouterLink: referenceLinkStub } } })
     await flushPromises()
     const editor = wrapper.get('[data-field-id="text"] .rich-input').element
     expect(history).not.toHaveBeenCalled()
@@ -1961,7 +1966,7 @@ describe('SelfSummaryTask', () => {
     expect(wrapper.get('[aria-label="参考内容页签"] [aria-selected="true"]').text()).toBe('补充资料')
     if (canReadHistory) {
       expect(wrapper.get('.reference-scroll .history-reference dd .performance-rating-tag--compact').text()).toBe('A')
-      const link = wrapper.get('.reference-scroll .history-reference a')
+      const link = wrapper.get('.reference-scroll .history-record:not(.history-record--ongoing) a')
       expect(link.attributes()).toMatchObject({ href: '/performance/review/reference-detail?task_id=145&opening_id=3', target: '_blank', rel: 'noopener' })
       await link.trigger('click')
     } else {
@@ -1996,15 +2001,16 @@ describe('SelfSummaryTask', () => {
     const reference = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [reference] })
     const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [], ongoing_records: [
-      { key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中' },
+      { key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中', read_task_id: '145' },
     ] })
-    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { stubs: { RouterLink: referenceLinkStub } } })
     await flushPromises()
     const panel = wrapper.get('.reference-scroll .performance-reference-content').element
     const ongoing = wrapper.get('.reference-scroll .history-record--ongoing')
     expect(ongoing.text()).toContain('本次周期')
     expect(ongoing.text()).toContain('进行中')
-    expect(ongoing.find('a').exists()).toBe(false)
+    expect(ongoing.get('.history-record__body').text()).toBe('绩效：--')
+    expect(ongoing.get('a').attributes()).toMatchObject({ href: '/performance/review/reference-detail?read_task_id=145', target: '_blank', rel: 'noopener' })
     expect(wrapper.find('.history-reference__empty').exists()).toBe(false)
     const modeSwitch = wrapper.getComponent(PerformanceWriteModeSwitch)
     modeSwitch.vm.$emit('update:modelValue', 'fullScreenMode')

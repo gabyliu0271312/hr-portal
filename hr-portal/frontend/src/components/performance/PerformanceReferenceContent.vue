@@ -8,11 +8,11 @@
   </section>
   <section v-else class="performance-reference-content" :class="{ 'performance-reference-content--360': reference.kind === 'reviewer_360' }" :aria-label="reference.node_name">
     <h2 v-if="showTitle" class="reference-content-title">{{ reference.node_name }}</h2>
-    <PerformanceComparisonNotice v-if="reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
+    <PerformanceComparisonNotice v-if="hasContent || reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
     <p v-if="reference.kind === 'okr' && okrError" role="alert">OKR 加载失败 <button type="button" @click="loadOkr">重试</button></p>
     <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" />
-    <div v-else-if="reference.kind === 'reviewer_360'">
+    <div v-else-if="reference.kind === 'reviewer_360' && (reference.status !== 'not_started' || reference.reviewers?.length)">
       <PerformanceReviewer360Preview
         :key="reference.key"
         :reviewers="reference.reviewers || []"
@@ -21,13 +21,13 @@
         :detail-mode="reference.detail_mode"
         :evaluate-ratio="reference.evaluate_ratio"
         :deadline-at="reference.deadline_at"
-        :manager-roster-task-id="reference.manager_roster_task_id"
-        :can-remind="reference.can_remind && !reference.final_result_locked"
+        :manager-roster-task-id="readonly ? undefined : reference.manager_roster_task_id"
+        :can-remind="!readonly && reference.can_remind && !reference.final_result_locked"
         @remind="emit('remind', reference)"
       />
     </div>
     <PerformanceTemplateRenderer
-      v-else-if="(reference.status === 'completed' || reference.final_result_locked) && reference.form_schema.length"
+      v-else-if="hasContent"
       mode="readonly"
       :sections="reference.form_schema"
       :answers="reference.answers"
@@ -35,7 +35,7 @@
     <div v-else-if="reference.kind !== 'okr'" class="performance-reference-empty">
       <img v-if="reference.status === 'not_started'" src="/performance-not-started.svg" alt="" width="120" height="121">
       <img v-else src="/performance-no-submit.svg" alt="" width="120" height="120">
-      <p>{{ reference.status === 'completed' ? '暂无可查看内容' : '暂未提交' }}</p>
+      <p>{{ reference.status === 'completed' ? '暂无可查看内容' : reference.status === 'not_started' ? '未开始' : '暂未提交' }}</p>
       <UiButton v-if="canFill" variant="primary" @click="emit('fill', reference)">去完成</UiButton>
       <PerformanceReminderButton v-else-if="canRemind" @click="emit('remind', reference)" />
     </div>
@@ -55,7 +55,10 @@ import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
 import UiButton from '../ui/UiButton.vue'
 
-const props = defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean }>()
+const props = defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean; readonly?: boolean }>()
+const hasContent = computed(() => props.reference.form_schema.length > 0 && (
+  props.reference.status === 'completed' || props.reference.final_result_locked || Object.keys(props.reference.answers).length > 0
+))
 const historySource = computed(() => props.reference.management_reference_source ?? props.reference.task_id)
 const moreReferenceUnits = computed(() => props.reference.more_reference_units ?? (historySource.value ? {
   performance: { name: props.reference.performance_title },
@@ -63,8 +66,8 @@ const moreReferenceUnits = computed(() => props.reference.more_reference_units ?
   import: { viewable: false },
 } : undefined))
 const emit = defineEmits<{ remind: [reference: PerformanceReferenceTab]; fill: [reference: PerformanceReferenceTab] }>()
-const canFill = computed(() => props.reference.can_fill === true && Boolean(props.reference.task_id && props.reference.task_kind) && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
-const canRemind = computed(() => !canFill.value && props.reference.can_remind && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
+const canFill = computed(() => !props.readonly && props.reference.can_fill === true && Boolean(props.reference.task_id && props.reference.task_kind) && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
+const canRemind = computed(() => !props.readonly && !canFill.value && props.reference.can_remind && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
 const okr = ref(props.reference.okr || null)
 const okrs = ref(props.reference.okrs || [])
 const okrLoading = ref(false)

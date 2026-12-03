@@ -1,30 +1,35 @@
 <template>
-  <UiDrawerShell v-model="open" :title="title" aria-label="绩效评估详情" width="720px" :initial-width="1000" variant="evaluation" body-class="performance-drawer__body--flush" :resizable="true" :min-width="720" :mask="false" cache-key="perf-drawer" :keyboard="false" @close="emit('close')" @closed="emit('closed')">
-    <template #header>
+  <component :is="referencePage ? UiSurface : UiDrawerShell" v-bind="shellProps" @update:model-value="open = $event" @close="emit('close')" @closed="emit('closed')">
+    <template v-if="!referencePage" #header>
       <div class="performance-review-evaluation-drawer__person">
         <PerformanceReviewPersonHeader :person="displayPerson" @translate="notifyTranslationUnavailable" @translate-menu="notifyTranslationUnavailable" @copy-link="emit('copy-link')"><template #actions-end><PerformanceMemberMoreMenu v-if="managementMember" :member="managementMember" @authorize="onMoreAuthorize" @transfer="onMoreTransfer" @delete="deleteOpen = true" /></template></PerformanceReviewPersonHeader>
         <PerformancePromptNotice v-if="showResultOpeningNotice && task?.opened_at" type="info" multiline class="performance-review-evaluation-drawer__opening">本次绩效结果已于 {{ formatDate(task.opened_at) }} 开通</PerformancePromptNotice>
       </div>
     </template>
+    <header v-if="referencePage && task && !error" class="performance-review-evaluation-drawer__reference-header">
+      <h1>{{ task.cycle?.name || '绩效详情' }}</h1>
+      <PerformanceReviewPersonHeader :person="displayPerson" reference />
+    </header>
     <div class="performance-review-evaluation-drawer__scroll">
-      <PerformanceLineTabs v-model="selectedTab" :tabs="tabs" evaluation label="评估详情页签" sticky>
+      <PerformanceLineTabs v-model="selectedTab" :tabs="referencePage && (!task || error) ? [] : tabs" evaluation label="评估详情页签" sticky>
         <section v-if="!loading && !error && historyReference" class="performance-review-evaluation-drawer__tab-content performance-review-evaluation-drawer__tab-content--history">
           <PerformanceReferenceContent :reference="historyReference" />
         </section>
         <section v-else-if="task?.management_tabs && !loading && !error && managementTab" class="performance-review-evaluation-drawer__tab-content">
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ managementTab.node_name }}</span><PerformanceChangeHistory v-if="managementTab.reconsideration?.history.length || managementTab.result_history?.length" :key="managementTab.key" :history="managementTab.reconsideration?.history || managementTab.result_history || []" :sections="managementTab.reconsideration?.form_schema || managementTab.form_schema" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" /></div>
-            <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" @edit="editReconsideration" @remind="remindReconsideration" />
+            <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" :readonly="referencePage" @edit="editReconsideration" @remind="remindReconsideration" />
             <PerformanceLockedEvaluationContent v-else-if="managementTabLocked" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === managementTab?.node_id && view.anonymous)" />
             <template v-else>
             <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" :message="message" @edit="edit" />
-            <PerformanceReferenceContent v-if="!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" @fill="fillReference" @remind="forwardReminder" />
-            <div v-else-if="stageView" class="performance-stage-empty">
-              <img src="/performance-no-submit.svg" alt="" width="120" height="120">
-              <p>暂未提交</p>
-              <div class="performance-stage-empty__actions">
-                <button v-if="stageView.can_fill" type="button" class="performance-stage-empty__fill" @click="fillStage">填写评估</button>
-                <PerformanceReminderButton v-else-if="stageView.can_remind" @click="openRemind" />
+            <PerformanceReferenceContent v-if="!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
+            <div v-else class="performance-stage-empty">
+              <img v-if="managementTab.status === 'not_started'" src="/performance-not-started.svg" alt="" width="120" height="121">
+              <img v-else src="/performance-no-submit.svg" alt="" width="120" height="120">
+              <p>{{ managementTab.status === 'not_started' ? '未开始' : '暂未提交' }}</p>
+              <div v-if="!referencePage && managementTab.status !== 'not_started'" class="performance-stage-empty__actions">
+                <button v-if="stageView?.can_fill" type="button" class="performance-stage-empty__fill" @click="fillStage">填写评估</button>
+                <PerformanceReminderButton v-else-if="stageView?.can_remind" @click="openRemind" />
               </div>
             </div>
             </template>
@@ -32,22 +37,23 @@
         </section>
         <section v-else-if="loading || error || activeTab === 'evaluation'" class="performance-review-evaluation-drawer__tab-content">
           <PerformanceLoadingIndicator v-if="loading" class="performance-review-evaluation-drawer__loading" label="正在加载评估内容" />
-          <div v-else-if="error" class="performance-review-evaluation-drawer__state performance-review-evaluation-drawer__state--error">
+          <div v-else-if="error" class="performance-review-evaluation-drawer__state performance-review-evaluation-drawer__state--error" role="alert">
             <p>{{ error }}</p>
-            <button type="button" @click="load">重新加载</button>
+            <button v-if="!readDenied" type="button" @click="load">重新加载</button>
           </div>
           <div v-else class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ title }}</span><PerformanceChangeHistory v-if="task?.reconsideration?.history.length" :history="task.reconsideration.history" :sections="task.reconsideration.form_schema" :employee-no="displayPerson.employee_no" :node-name="title" /></div>
-            <PerformanceReconsiderationDetail v-if="task?.reconsideration" :detail="task.reconsideration" :employee-no="displayPerson.employee_no" :node-name="title" @edit="editReconsideration" @remind="remindReconsideration" />
+            <PerformanceReconsiderationDetail v-if="task?.reconsideration" :detail="task.reconsideration" :employee-no="displayPerson.employee_no" :node-name="title" :readonly="referencePage" @edit="editReconsideration" @remind="remindReconsideration" />
             <template v-else-if="unsubmittedCalibrationResult">
               <PerformancePromptNotice v-if="calibrationDeadlinePassed" type="warning" multiline role="status">
                 <template #icon><PerformanceWarningFilledIcon inline /></template>
                 该环节已于 {{ formatDate(task?.deadline_at) }} 截止；如有疑问，请联系你的 HRBP。
               </PerformancePromptNotice>
               <div class="performance-stage-empty">
-                <img src="/performance-no-submit.svg" alt="" width="120" height="120">
-                <p>暂未提交</p>
-                <div class="performance-stage-empty__actions">
+                <img v-if="unsubmittedCalibrationResult.status === 'not_started'" src="/performance-not-started.svg" alt="" width="120" height="121">
+                <img v-else src="/performance-no-submit.svg" alt="" width="120" height="120">
+                <p>{{ unsubmittedCalibrationResult.status === 'not_started' ? '未开始' : '暂未提交' }}</p>
+                <div v-if="!referencePage && unsubmittedCalibrationResult.status !== 'not_started'" class="performance-stage-empty__actions">
                   <UiButton v-if="taskEditable" variant="primary" @click="fillCalibrationResult">填写评估</UiButton>
                   <PerformanceReminderButton v-else-if="!calibrationDeadlinePassed && unsubmittedCalibrationResult.can_remind" @click="remindCalibrationResult" />
                 </div>
@@ -65,14 +71,14 @@
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title">{{ activeReference.node_name }}</div>
             <PerformanceLockedEvaluationContent v-if="activeReference.final_result_locked" :sections="activeReference.form_schema" :answers="activeReference.answers" :comparison="activeReference.comparison" :task-id="activeReference.task_id" :submissions="activeReference.answer_submissions" :anonymous="task?.stage_views?.some(view => view.node_id === activeReference?.node_id && view.anonymous)" />
-            <PerformanceReferenceContent v-else :reference="activeReference" @fill="fillReference" @remind="forwardReminder" />
+            <PerformanceReferenceContent v-else :reference="activeReference" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
           </div>
         </section>
         <section v-else class="performance-review-evaluation-drawer__tab-content performance-review-evaluation-drawer__tab-placeholder">该页签内容将在后续迭代中开发</section>
       </PerformanceLineTabs>
     </div>
-  </UiDrawerShell>
-  <PerformanceConfirmDialog v-model="deleteOpen" :message="'确定删除该人员吗？'" description="删除后，系统将清除本周期被评估人数据，且无法恢复。" cancel-text="保留" confirm-text="删除" @confirm="confirmDelete" />
+  </component>
+  <PerformanceConfirmDialog v-if="!referencePage" v-model="deleteOpen" :message="'确定删除该人员吗？'" description="删除后，系统将清除本周期被评估人数据，且无法恢复。" cancel-text="保留" confirm-text="删除" @confirm="confirmDelete" />
 </template>
 
 <script setup lang="ts">
@@ -81,6 +87,7 @@ import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { ElMessage } from 'element-plus'
 import { performanceReviewApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
+import UiSurface from '../ui/UiSurface.vue'
 import PerformanceLineTabs, { type PerformanceLineTab } from './PerformanceLineTabs.vue'
 import PerformanceLockedEvaluationContent from './PerformanceLockedEvaluationContent.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
@@ -103,6 +110,7 @@ type DrawerPerson = SelfSummaryPerson & PerformanceReviewMemberContext
 const props = withDefaults(defineProps<{
   modelValue: boolean
   readonly?: boolean
+  referencePage?: boolean
   memberManagement?: boolean
   showResultOpeningNotice?: boolean
   taskId?: number | string | null
@@ -130,6 +138,7 @@ function notifyTranslationUnavailable() { ElMessage.info('当前尚未接入翻�
 const task = ref<PerformanceManagementDetail | null>(null)
 const loading = ref(false)
 const error = ref('')
+const readDenied = computed(() => props.referencePage && error.value === '该绩效详情不可查看')
 const managementMember = computed(() => props.memberManagement && props.member && !loading.value && !error.value && task.value?.member_actions
   ? { ...props.member, ...task.value.member_actions }
   : null)
@@ -141,6 +150,11 @@ let contextSequence = 0
 const pendingDetails = new Map<string, Promise<PerformanceManagementDetail>>()
 const open = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
 const title = computed(() => task.value?.calibration_result?.node_name || task.value?.node_name || props.nodeName || '上级评估')
+const shellProps = computed(() => props.referencePage ? { radius: 'all' as const, padding: '0', minWidth: '0' } : {
+  modelValue: open.value, title: title.value, ariaLabel: '绩效评估详情', width: '720px', initialWidth: 1000,
+  variant: 'evaluation' as const, bodyClass: 'performance-drawer__body--flush', resizable: true, minWidth: 720,
+  mask: false, cacheKey: 'perf-drawer', keyboard: false,
+})
 const referenceTabs = computed(() => task.value?.reference_tabs || [])
 const activeReference = computed<PerformanceReferenceTab | null>(() => referenceTabs.value.find(reference => reference.key === activeTab.value) || referenceTabs.value.find(reference => Boolean(reference.node_id) && reference.node_id === activeTab.value) || null)
 const managementTab = computed(() => task.value?.management_tabs?.find(tab => tab.key === activeTab.value || tab.node_id === activeTab.value))
@@ -197,7 +211,7 @@ watch(calibrationDeadline, (deadline, _, onCleanup) => {
   }, 1000)
   onCleanup(() => window.clearInterval(timer))
 })
-const taskEditable = computed(() => Boolean(!props.readonly && !task.value?.final_result_locked && task.value?.editable && task.value?.submit_allowed && !calibrationDeadlinePassed.value))
+const taskEditable = computed(() => Boolean(!props.readonly && !props.referencePage && !task.value?.final_result_locked && task.value?.editable && task.value?.submit_allowed && !calibrationDeadlinePassed.value))
 const completionMessages = computed(() => {
   const current = task.value
   if (current?.final_result_locked) return []
@@ -279,8 +293,11 @@ async function load() {
       selectedTab.value = selected?.key || 'evaluation'
     }
   } catch (errorResponse) {
-    const detail = (errorResponse as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    if (sequence === loadSequence) error.value = detail === 'CALIBRATION_SOURCE_NOT_READY'
+    const response = (errorResponse as { response?: { status?: number; data?: { detail?: string } } })?.response
+    const detail = response?.data?.detail
+    if (sequence === loadSequence) error.value = props.referencePage && [403, 404, 422].includes(response?.status ?? 0)
+      ? '该绩效详情不可查看'
+      : detail === 'CALIBRATION_SOURCE_NOT_READY'
       ? '终评或前一校准阶段尚未全部提交，请完成后重试'
       : detail === 'CALIBRATION_SOURCE_CONFLICT' ? '终评或前一校准阶段存在不一致的结果，请先核对后重试' : '评估内容加载失败，请稍后重试'
   } finally {
@@ -366,6 +383,8 @@ onBeforeUnmount(() => { ++contextSequence; ++loadSequence; pendingDetails.clear(
 </script>
 
 <style scoped>
+.performance-review-evaluation-drawer__reference-header { padding: var(--spacing-5) var(--spacing-5) var(--spacing-3); }
+.performance-review-evaluation-drawer__reference-header h1 { margin: 0 0 var(--spacing-4); font: var(--font-weight-semibold) var(--font-size-xl)/var(--page-title-line-height) var(--font-sans); }
 .performance-review-evaluation-drawer__loading{min-block-size:var(--performance-evaluation-loading-min-height);border-radius:var(--ui-surface-radius-all)}
 .performance-review-evaluation-drawer__person{width:100%;min-width:0;flex:1}.performance-review-evaluation-drawer__opening{margin-top:12px}
 .performance-review-evaluation-drawer__scroll{display:flex;min-width:0;min-height:0;flex:1;flex-direction:column;overflow:auto;background:var(--performance-page-surface)}.performance-review-evaluation-drawer__scroll :deep(.line-tabs){min-height:100%;flex:1 0 auto}.performance-review-evaluation-drawer__scroll :deep(.template-section-header--readonly .performance-assessment-preview-header){margin-bottom:16px;padding-left:0}.performance-review-evaluation-drawer__scroll :deep(.template-section-header--readonly .performance-assessment-preview-header::before){display:none}.performance-review-evaluation-drawer__scroll :deep(.line-tabs-content),.performance-review-evaluation-drawer__scroll :deep(.line-tabs-pane){display:flex;min-height:0;flex:1 0 auto;flex-direction:column}.performance-review-evaluation-drawer__tab-content{display:flex;min-height:0;flex:1 0 auto;flex-direction:column;padding:12px 4px 12px 12px;box-sizing:border-box;background:var(--performance-page-surface)}.performance-review-evaluation-drawer__card{flex:1 0 auto;padding:12px 20px;box-sizing:border-box;border-radius:8px;background:var(--color-bg-card);box-shadow:rgba(31,35,41,.03) 0 4px 16px 4px,rgba(31,35,41,.02) 0 4px 8px,rgba(31,35,41,.02) 0 2px 4px -4px}.performance-review-evaluation-drawer__card :deep(.performance-reference-content){min-height:0}.performance-review-evaluation-drawer__card-title{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;color:var(--color-text-primary);font-size:16px;font-weight:600;line-height:24px}.performance-review-evaluation-drawer__card-title>span{min-width:0;overflow-wrap:anywhere}.performance-review-evaluation-drawer__card-title :deep(.reconsideration-detail__history-link){flex:none;margin:0 0 0 auto;font-size:14px;font-weight:400}.performance-review-evaluation-drawer__state{display:flex;min-height:320px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:14px}.performance-review-evaluation-drawer__state p{margin:0 0 12px}.performance-review-evaluation-drawer__state button{height:32px;padding:4px 16px;border:0;border-radius:6px;background:var(--color-primary);color:var(--color-bg-card);cursor:pointer;font:400 14px/22px var(--font-sans)}.performance-review-evaluation-drawer__state--error{color:var(--performance-completion-error-color)}.performance-review-evaluation-drawer__tab-placeholder{display:grid;min-height:360px;place-items:center;color:var(--color-text-placeholder);font-size:14px}
