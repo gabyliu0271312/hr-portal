@@ -252,7 +252,7 @@ const displayRows = computed(() => props.reviewContext && !remoteReviewPaging.va
 const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
 const memberSearchKey = computed(() => JSON.stringify([memberScopeKey.value, effectiveFilters.value]))
 const loadedMemberScope = ref('')
-const awaitingTable = computed(() => props.stableLoading && (loadedMemberScope.value !== memberScopeKey.value || preferenceLoading.value || Boolean(preferenceError.value)))
+const awaitingTable = computed(() => props.stableLoading && (loadedMemberScope.value !== memberScopeKey.value || preferenceLoading.value))
 
 function memberCriteria() {
   return {
@@ -570,8 +570,8 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
     <PerformanceMemberFilter v-if="supportsMemberFilters && filterMounted" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="preferenceScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
     <PerformanceTableSummary v-if="!awaitingTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
-    <PerformanceLoadingIndicator v-if="awaitingTable && !preferenceError && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />
-    <div v-else-if="awaitingTable && !preferenceError && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
+    <PerformanceLoadingIndicator v-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />
+    <div v-else-if="awaitingTable && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
     <PerformanceManagementTable
       v-else-if="!awaitingTable"
       v-model:selected-keys="selectedKeys"

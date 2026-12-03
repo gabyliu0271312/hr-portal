@@ -8,6 +8,7 @@ import UiButton from '@/components/ui/UiButton.vue'
 import ProjectMemberListPanel from '../ProjectMemberListPanel.vue'
 import PerformanceDistributionTipsPanel from '../PerformanceDistributionTips.vue'
 import PerformanceLineTabs from '../PerformanceLineTabs.vue'
+import PerformanceLoadingIndicator from '../PerformanceLoadingIndicator.vue'
 import CalibrationScopeLink from './CalibrationScopeLink.vue'
 import CalibrationTaskCompletion from './CalibrationTaskCompletion.vue'
 import CalibrationContentSurface from './CalibrationContentSurface.vue'
@@ -57,11 +58,11 @@ onBeforeUnmount(() => { ++sequence })
       <CalibrationTaskCompletion :scope="scope" :distribution-tips="tips" @completed="completed" @busy="emit('busy', $event)" @refresh-distribution="loadTips" />
     </header></template>
     <p v-if="scope.read_only" class="calibration-scope-content__notice">当前任务只读，不能完成校准。</p>
-    <p v-if="tipsLoading" role="status">正在加载分布提示…</p>
+    <PerformanceLoadingIndicator v-if="tipsLoading" label="正在加载分布提示" />
     <p v-else-if="tipsError" role="alert">{{ tipsError }} <UiButton variant="text" @click="loadTips">重试</UiButton></p>
     <PerformanceDistributionTipsPanel v-else :tips="tips" />
     <PerformanceLineTabs :model-value="tab" :tabs="tabs" flush sticky embedded @update:model-value="emit('update:tab', $event)">
-      <ProjectMemberListPanel v-if="tab === 'members'" :key="`${scope.scope_key}:${memberVersion}`" variant="embedded" member-picker v-model:filters="filters" :project-id="scope.project_id" :show-export="false" :readonly="scope.read_only" :review-context="{ nodeId: scope.node_id, state: 'all', phaseId: scope.phase_id }" :provider="provider" :cycle-id="cycleId" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" :preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id, role_key: 'assessment.calibrator' }" @select-member="emit('open-member', { node, member: $event })" @remind-evaluate="emit('remind-evaluate', { node, ...$event })">
+      <ProjectMemberListPanel v-if="tab === 'members'" :key="`${scope.scope_key}:${memberVersion}`" stable-loading variant="embedded" member-picker v-model:filters="filters" :project-id="scope.project_id" :show-export="false" :readonly="scope.read_only" :review-context="{ nodeId: scope.node_id, state: 'all', phaseId: scope.phase_id }" :provider="provider" :cycle-id="cycleId" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" :preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id, role_key: 'assessment.calibrator' }" @select-member="emit('open-member', { node, member: $event })" @remind-evaluate="emit('remind-evaluate', { node, ...$event })">
         <template #empty><CalibrationState /></template>
       </ProjectMemberListPanel>
       <template v-else-if="tab === 'matrix'"><slot v-if="$slots.matrix" name="matrix" :scope="scope" :filters="filters" :set-filters="setFilters" /><p v-else role="status">矩阵分析尚未接入当前校准任务。</p></template>

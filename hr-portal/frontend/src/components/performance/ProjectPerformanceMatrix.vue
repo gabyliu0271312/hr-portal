@@ -149,7 +149,7 @@ const matrix = computed(() => {
   const completed_count = completed_rows.reduce((total, row) => total + row.total, 0)
   return { ...sourceMatrix.value, pending_rows, completed_rows, pending_count, completed_count, total: pending_count + completed_count }
 })
-const loading = ref(false)
+const loading = ref(Boolean(props.stableLoading && (props.provider || props.projectId)))
 const error = ref('')
 const displayMode = ref<'name' | 'count'>('name')
 const expanded = ref(new Set<string>())
@@ -307,8 +307,7 @@ watch(selectedBu, async () => {
   syncColumnWidths()
 })
 onMounted(load)
-watch(() => [props.projectId, props.cycleId, props.scopeKey, props.provider], load)
-watch(() => [JSON.stringify(filters.value), props.filterContextKey], load)
+watch([() => props.projectId, () => props.cycleId, () => props.scopeKey, () => props.provider, () => JSON.stringify(filters.value), () => props.filterContextKey], load)
 onBeforeUnmount(() => { requestId++ })
 watch(displayMode, () => nextTick(syncColumnWidths))
 </script>

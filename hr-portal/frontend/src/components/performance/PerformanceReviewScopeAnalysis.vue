@@ -1,18 +1,22 @@
 <template>
-  <ProjectPerformanceMatrix v-if="tab === 'matrix'" v-model:filters="filters" :key="scopeKey" embedded readonly :project-id="projectId" :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="matrixProvider" @open-member="openMember" />
-  <ProjectStatisticsReportPanel v-else v-model:filters="filters" :key="scopeKey" embedded :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
+  <ProjectPerformanceMatrix v-if="tab === 'matrix'" v-model:filters="filters" :key="scopeKey" :stable-loading="stableLoading" embedded readonly :project-id="projectId" :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="matrixProvider" @open-member="openMember" />
+  <ProjectStatisticsReportPanel v-else v-model:filters="filters" :key="scopeKey" :stable-loading="stableLoading" :cache-scope="stableLoading ? `evaluation:${scopeKey}` : undefined" embedded :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { performanceFilterPresetApi, performanceWorkbenchApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReviewMemberContext, type PerformanceReviewNode, type ReportPeopleQuery } from '@/api/performance'
+import { getActivePinia } from 'pinia'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import ProjectPerformanceMatrix from './ProjectPerformanceMatrix.vue'
 import ProjectStatisticsReportPanel from './ProjectStatisticsReportPanel.vue'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from './projectStatisticsReport'
 
-const props = defineProps<{ projectId: number; cycleId: number; node: PerformanceReviewNode; tab: 'matrix' | 'reports'; filterOptionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof performanceWorkbenchApi.taskAnalysisFilterOptions> }>()
+const props = defineProps<{ projectId: number; cycleId: number; node: PerformanceReviewNode; tab: 'matrix' | 'reports'; stableLoading?: boolean; filterOptionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof performanceWorkbenchApi.taskAnalysisFilterOptions> }>()
+const pinia = getActivePinia()
+const projectContext = pinia && usePerformanceProjectContextStore(pinia)
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const emit = defineEmits<{ 'open-member': [member: PerformanceReviewMemberContext] }>()
 const scopeKey = computed(() => JSON.stringify([props.projectId, props.cycleId, props.node.node_id, props.node.phase_id, employeeSwitchEpoch.value]))
@@ -36,10 +40,14 @@ const filterPresetProvider = computed(() => {
   }
 })
 const matrixProvider = computed(() => {
-  const { projectId, nodeId, phaseId } = scope.value
-  return () => filters.value.conditions.length
-    ? performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId, filters.value)
-    : performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId)
+  const { key, projectId, nodeId, phaseId } = scope.value
+  return () => {
+    const activeFilters = filters.value.conditions.length ? filters.value : undefined
+    const load = () => activeFilters
+      ? performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId, activeFilters)
+      : performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId)
+    return props.stableLoading && projectContext ? projectContext.loadTeamReview(['evaluation', key, 'matrix', activeFilters], load) : load()
+  }
 })
 const statisticsProvider = computed<ProjectReportProvider>(() => {
   const { projectId, nodeId, phaseId } = scope.value

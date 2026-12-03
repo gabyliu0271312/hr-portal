@@ -1,4 +1,5 @@
 import { api } from './client'
+import { readPerformanceOnce } from './performance'
 import type { PerformanceCalibrationCompletion, PerformanceDistributionTips, PerformanceProjectFlowRule, PerformanceWorkbenchTaskPeoplePage, PerformanceWorkbenchTaskPerson, ProjectMember, PerformanceReviewNode, PerformanceMemberFilters, PerformanceMemberFilterField, ProjectMemberPage, ProjectMatrix, ProjectReportComparisonQuery, ProjectReportComparisonData, ProjectStatisticsReport, ReportPeopleQuery, PeoplePageQuery } from './performance'
 
 export interface PerformanceCalibrationTaskScope {
@@ -47,8 +48,7 @@ const analysisParams = (scopes: CalibrationAnalysisScope[], cycleId: number, fil
 const pageParams = (query: PeoplePageQuery) => ({ keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder })
 export const performanceCalibrationApi = {
   async scopeMembers(scopes: CalibrationAnalysisScope[], cycleId: number, query: CalibrationPeopleQuery): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>('/performance/review/calibration-analysis/members', { params: { ...analysisParams(scopes, cycleId, query.filters), ...pageParams(query), ...(query.employeeNo ? { employee_no: query.employeeNo } : {}) } })
-    return data
+    return readPerformanceOnce('/performance/review/calibration-analysis/members', { ...analysisParams(scopes, cycleId, query.filters), ...pageParams(query), ...(query.employeeNo ? { employee_no: query.employeeNo } : {}) })
   },
   async scopeFilterOptions(scopes: CalibrationAnalysisScope[], cycleId: number, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
     const { data } = await api.get<{ fields: PerformanceMemberFilterField[] }>('/performance/review/calibration-analysis/filter-options', { params: { ...analysisParams(scopes, cycleId), key, keyword } })

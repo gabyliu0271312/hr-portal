@@ -23,6 +23,10 @@ function mergeInFlight<T>(key: string, loader: () => Promise<T>): Promise<T> {
 
 export function clearPerformanceInFlightRequests() { inFlightRequests.clear() }
 
+export function readPerformanceOnce<T>(path: string, params: Record<string, unknown>): Promise<T> {
+  return mergeInFlight(requestKey(path, params), async () => (await api.get<T>(path, { params })).data)
+}
+
 export interface PerformanceReconsiderationStatus {
   id: number | null
   version: number | null
@@ -1291,8 +1295,7 @@ export interface PerformanceColumnPreferenceScope {
 }
 
 export async function fetchPerformanceColumnPreference(query: PerformanceColumnPreferenceScope): Promise<PerformanceMemberColumnSchema & { column_keys: string[] | null }> {
-  const { data } = await api.get('/performance/column-preferences', { params: query })
-  return data
+  return readPerformanceOnce('/performance/column-preferences', { ...query })
 }
 
 export async function savePerformanceColumnPreference(query: PerformanceColumnPreferenceScope, keys: string[]): Promise<PerformanceMemberColumnSchema & { column_keys: string[] }> {
@@ -1561,8 +1564,7 @@ export const resultViewApi = {
     return data
   },
   async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/result-views/${kind}/members`, { params: { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) } })
-    return data
+    return readPerformanceOnce(`/performance/result-views/${kind}/members`, { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) })
   },
   async matrix(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {
     const { data } = await api.get<ProjectMatrix>(`/performance/result-views/${kind}/matrix`, { params: { cycle_id: cycleId, ...memberFilterParams(filters) } })

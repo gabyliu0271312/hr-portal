@@ -14,6 +14,7 @@ import {
 } from '@/api/performance'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
 import PerformanceListToolbar from './PerformanceListToolbar.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import PerformancePersonSelect from './PerformancePersonSelect.vue'
@@ -41,6 +42,7 @@ const props = withDefaults(defineProps<{
   embedded?: boolean
   cycleId?: number
   sources?: PerformanceReview360Source[]
+  stableLoading?: boolean
 }>(), { mode: 'feedback' })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const emit = defineEmits<{
@@ -51,7 +53,7 @@ const aggregateMode = computed(() => !taskPeopleMode.value && (props.sources?.le
 const voluntarySources = ref<PerformanceReview360Source[]>([])
 
 const projectContext = usePerformanceProjectContextStore()
-const loading = ref(false)
+const loading = ref(Boolean(props.stableLoading))
 const error = ref('')
 const invitationTips = ref<string[]>([])
 const keyword = ref('')
@@ -66,7 +68,7 @@ const taskPeopleMode = computed(() => props.mode !== 'feedback')
 const communicationMode = computed(() => props.mode === 'communication')
 const filterCycleId = computed(() => props.cycleId || projectContext.activeCycleId || undefined)
 const filterContextKey = computed(() => JSON.stringify(['communication', props.projectId, props.nodeId]))
-const taskScopeKey = computed(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources, ...(communicationMode.value ? [filterCycleId.value, employeeSwitchEpoch.value] : [])]))
+const taskScopeKey = computed(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources, ...(communicationMode.value || props.stableLoading ? [filterCycleId.value, employeeSwitchEpoch.value] : [])]))
 const memberSearchKey = computed(() => JSON.stringify([taskScopeKey.value, filters.value]))
 const filterOptionsProvider = computed(() => {
   const projectId = Number(props.projectId), nodeId = props.nodeId
@@ -439,7 +441,8 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
         <span v-else>{{ cellValue(row, column.key) }}</span>
       </template>
       <template #empty="{ loading: emptyLoading, text }">
-        <div v-if="emptyLoading" role="status">{{ text }}</div>
+        <PerformanceLoadingIndicator v-if="emptyLoading && stableLoading" :label="`正在加载${tableTitle}`" />
+        <div v-else-if="emptyLoading" role="status">{{ text }}</div>
         <div v-else-if="error" class="feedback-empty feedback-empty--text" role="alert">{{ error }}<UiButton variant="secondary" @click="load">重新加载</UiButton></div>
         <div v-else class="feedback-empty" role="status">
           <MetricTemplateEmptyIllustration />

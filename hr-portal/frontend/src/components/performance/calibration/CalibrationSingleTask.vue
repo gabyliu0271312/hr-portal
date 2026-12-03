@@ -19,7 +19,7 @@ const memberProvider = computed(() => { const scopes = [props.scope], cycleId = 
 const memberFilterOptionsProvider = computed(() => { const scopes = [props.scope], cycleId = props.cycleId; return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(scopes, cycleId, key, keyword) })
 </script>
 <template>
-  <PerformanceReviewContent :loading="false" error="" template-name="" :node="node" :project-id="scope.project_id" :member-provider="memberProvider" :cycle-id="cycleId" :member-filter-options-provider="memberFilterOptionsProvider" :member-preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id }" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
+  <PerformanceReviewContent :loading="false" stable-loading error="" template-name="" :node="node" :project-id="scope.project_id" :member-provider="memberProvider" :cycle-id="cycleId" :member-filter-options-provider="memberFilterOptionsProvider" :member-preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id }" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
     <template v-if="isCompleted" #heading-status><UiTag class="calibration-heading-status">已校准</UiTag></template>
     <template #heading-meta>
       <div class="calibration-heading-meta">

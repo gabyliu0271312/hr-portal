@@ -91,24 +91,41 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
   }
   const resources = new Map<string, { value: unknown; expiresAt: number }>()
   const resourceRequests = new Map<string, Promise<unknown>>()
+  const teamReviewVersion = ref(0)
+  const teamReviewPrefix = 'team-review:'
   function resourceScope(key: string) {
-    return JSON.stringify([getToken(), employeeSwitchEpoch.value, activeCycleId.value, cacheVersion.value, key])
+    return `${JSON.stringify([getToken(), employeeSwitchEpoch.value, activeCycleId.value, cacheVersion.value])}:${key}`
   }
   async function loadResource<T>(key: string, loader: () => Promise<T>, ttlMs = 15_000): Promise<T> {
     const scopedKey = resourceScope(key)
+    const now = Date.now()
     const cached = resources.get(scopedKey)
-    if (cached && cached.expiresAt > Date.now()) return cached.value as T
-    resources.delete(scopedKey)
+    if (cached && cached.expiresAt > now) return cached.value as T
+    for (const [resourceKey, resource] of resources) {
+      if (resource.expiresAt <= now) resources.delete(resourceKey)
+    }
     const pending = resourceRequests.get(scopedKey)
     if (pending) return pending as Promise<T>
     const request = loader().then(value => {
-      if (scopedKey === resourceScope(key)) resources.set(scopedKey, { value, expiresAt: Date.now() + ttlMs })
+      if (ttlMs > 0 && resourceRequests.get(scopedKey) === request && scopedKey === resourceScope(key)) {
+        resources.set(scopedKey, { value, expiresAt: Date.now() + ttlMs })
+      }
       return value
     }).finally(() => {
       if (resourceRequests.get(scopedKey) === request) resourceRequests.delete(scopedKey)
     })
     resourceRequests.set(scopedKey, request)
     return request
+  }
+  function loadTeamReview<T>(key: unknown[], loader: () => Promise<T>) {
+    return loadResource(`${teamReviewPrefix}${JSON.stringify(key)}`, loader)
+  }
+  function invalidateTeamReview() {
+    clearPerformanceInFlightRequests()
+    const prefix = resourceScope(teamReviewPrefix)
+    for (const key of resources.keys()) if (key.startsWith(prefix)) resources.delete(key)
+    for (const key of resourceRequests.keys()) if (key.startsWith(prefix)) resourceRequests.delete(key)
+    teamReviewVersion.value++
   }
   let drawerVersion = 0
   function invalidateDrawerDetails() {
@@ -243,6 +260,9 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
   }
   return {
     loadResource,
+    loadTeamReview,
+    teamReviewVersion,
+    invalidateTeamReview,
     saveProjectCopyAudience,
     takeProjectCopyAudience,
     saveManagementReturn,

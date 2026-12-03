@@ -6,9 +6,9 @@
         <div v-if="error" class="result-view-state result-view-state--error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新加载</button></div>
         <CompletionRatePanel v-else :embedded="true" :loading="loading || !overview" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
       </template>
-      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" :stable-loading="kind === 'team'" member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
-      <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" :stable-loading="kind === 'team'" v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" @open-member="openMember" />
-      <ProjectStatisticsReportPanel v-else :stable-loading="kind === 'team'" v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
+      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" stable-loading member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
+      <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" @open-member="openMember" />
+      <ProjectStatisticsReportPanel v-else :cache-scope="filterContextKey" stable-loading v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
     </PerformanceTabbedSurface>
     <PerformanceReviewEvaluationDrawer
       v-if="drawerMember"
@@ -32,7 +32,10 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { getActivePinia } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
 import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import PerformanceMemberReminderDialog from './PerformanceMemberReminderDialog.vue'
@@ -50,9 +53,11 @@ import PerformanceReviewEvaluationDrawer from '@/components/performance/Performa
 const props = defineProps<{ kind: 'team' | 'focus'; cycleId: number; cycleName?: string }>()
 const router = useRouter()
 const route = useRoute()
-const filterScope = computed(() => JSON.stringify([props.kind, props.cycleId]))
+const pinia = getActivePinia()
+const projectContext = pinia && usePerformanceProjectContextStore(pinia)
+const filterScope = computed(() => JSON.stringify([props.kind, props.cycleId, employeeSwitchEpoch.value]))
 const { analysisFilters, overviewFilters, analysisFiltersKey, overviewFiltersKey } = usePerformanceWorkspaceFilters(filterScope)
-const filterContextKey = computed(() => `result:${props.kind}:${props.cycleId}`)
+const filterContextKey = computed(() => `result:${filterScope.value}`)
 const analysisOptionsProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId
   return (key?: string, keyword?: string) => resultViewApi.filterOptions(kind, cycleId, false, key, keyword)
@@ -77,9 +82,11 @@ const error = ref('')
 const completionViewMode = ref('by-person')
 const departmentProvider = computed(() => {
   const kind = props.kind
-  return (cycleId: number) => overviewFilters.value.conditions.length
-    ? resultViewApi.departmentCompletion(kind, cycleId, overviewFilters.value)
-    : resultViewApi.departmentCompletion(kind, cycleId)
+  return (cycleId: number) => {
+    const filters = overviewFilters.value.conditions.length ? overviewFilters.value : undefined
+    const load = () => filters ? resultViewApi.departmentCompletion(kind, cycleId, filters) : resultViewApi.departmentCompletion(kind, cycleId)
+    return projectContext ? projectContext.loadTeamReview(['result', kind, cycleId, 'department-completion', filters], load) : load()
+  }
 })
 const activeTab = computed(() => tabs.value.some(tab => tab.key === route.query.tab) ? String(route.query.tab) : props.kind === 'team' ? 'overview' : 'members')
 function selectTab(tab: string) {
@@ -115,9 +122,10 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const value = overviewFilters.value.conditions.length
-      ? await resultViewApi.overview(props.kind, props.cycleId, overviewFilters.value)
-      : await resultViewApi.overview(props.kind, props.cycleId)
+    const { kind, cycleId } = props
+    const filters = overviewFilters.value.conditions.length ? overviewFilters.value : undefined
+    const fetchOverview = () => filters ? resultViewApi.overview(kind, cycleId, filters) : resultViewApi.overview(kind, cycleId)
+    const value = await (projectContext ? projectContext.loadTeamReview(['result', kind, cycleId, 'overview', filters], fetchOverview) : fetchOverview())
     if (id === request) overview.value = value
   } catch {
     if (id === request) { overview.value = null; error.value = '绩效结果加载失败，请稍后重试' }
@@ -133,9 +141,11 @@ const memberProvider = computed(() => {
 })
 const matrixProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId
-  return () => analysisFilters.value.conditions.length
-    ? resultViewApi.matrix(kind, cycleId, analysisFilters.value)
-    : resultViewApi.matrix(kind, cycleId)
+  return () => {
+    const filters = analysisFilters.value.conditions.length ? analysisFilters.value : undefined
+    const load = () => filters ? resultViewApi.matrix(kind, cycleId, filters) : resultViewApi.matrix(kind, cycleId)
+    return projectContext ? projectContext.loadTeamReview(['result', kind, cycleId, 'matrix', filters], load) : load()
+  }
 })
 const statisticsProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId
@@ -236,7 +246,7 @@ function handleCompletionAction(payload: { action: 'remind' | 'enable-result'; n
   void router.push({ name: 'PerformanceProjectReminder', query: { cycle_id: String(props.cycleId), node_key: payload.nodeKey, department: payload.departmentPath || '', source: 'team-results' } })
 }
 watch(analysisFiltersKey, () => { drawerOpen.value = false; drawerMember.value = null })
-const overviewKey = computed(() => JSON.stringify([props.kind, props.cycleId, overviewFiltersKey.value]))
+const overviewKey = computed(() => JSON.stringify([filterScope.value, overviewFiltersKey.value]))
 watch([overviewKey, activeTab], ([key, tab], previous) => {
   if (key !== previous[0]) {
     ++request

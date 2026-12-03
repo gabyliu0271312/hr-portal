@@ -86,7 +86,7 @@ import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type ProjectReportComparisonKind, type ProjectReportComparisonProvider, type ProjectReportComparisonQuery, type ProjectReportDimension, type ProjectReportProvider, type ProjectStatisticsReport } from './projectStatisticsReport'
 import { useProjectReportNavigation } from './useProjectReportNavigation'
 
-const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; stableLoading?: boolean; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; stableLoading?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
 const reportStore = usePerformanceProjectContextStore()
@@ -156,10 +156,18 @@ async function loadDimension(dimension: ProjectReportDimension, preserve = false
   errors.value = { ...errors.value, [dimension]: '' }
   try {
     const query = { cycleId: props.cycleId, dimension, ...(indicatorKey ? { indicatorKey } : {}) }
-    const value = props.provider ? await props.provider(query)
-      : await reportStore.loadReport(`statistics:${props.cycleId}:${dimension}:${indicatorKey || ''}:${activeFilters.value ? JSON.stringify(activeFilters.value) : ''}`, () => activeFilters.value ? projectManagementApi.levelStatistics(props.cycleId, dimension, undefined, indicatorKey, activeFilters.value) : projectManagementApi.levelStatistics(props.cycleId, dimension, undefined, indicatorKey))
+    const provider = props.provider, filters = activeFilters.value
+    const load = async () => {
+      const report = provider ? await provider(query) : filters
+        ? await projectManagementApi.levelStatistics(query.cycleId, dimension, undefined, indicatorKey, filters)
+        : await projectManagementApi.levelStatistics(query.cycleId, dimension, undefined, indicatorKey)
+      if (report.source !== 'api' || report.dimension !== dimension || !report.showSummary) throw new Error('INVALID_REPORT')
+      return report
+    }
+    const value = props.cacheScope ? await reportStore.loadTeamReview([props.cacheScope, 'statistics', query, filters], load)
+      : provider ? await load()
+      : await reportStore.loadReport(`statistics:${query.cycleId}:${dimension}:${indicatorKey || ''}:${filters ? JSON.stringify(filters) : ''}`, load)
     const report = { ...value, ratings: value.ratings.map(rating => ({ ...rating, color: rating.color ?? undefined })) }
-    if (report.source !== 'api' || report.dimension !== dimension || !report.showSummary) throw new Error('INVALID_REPORT')
     if (id === requestIds[dimension]) reports.value = { ...reports.value, [dimension]: report }
   } catch (cause) {
     if (id === requestIds[dimension]) errors.value = { ...errors.value, [dimension]: failureMessage(cause, '统计报表') }
@@ -178,9 +186,14 @@ async function loadComparison(kind: ProjectReportComparisonKind) {
   comparisonLoading.value = { ...comparisonLoading.value, [kind]: true }
   comparisonErrors.value = { ...comparisonErrors.value, [kind]: '' }
   try {
-    const value = props.comparisonProvider ? await props.comparisonProvider(query)
-      : kind === 'self-final' && props.selfFinalProvider ? await props.selfFinalProvider()
-      : await reportStore.loadReport(`comparison:${props.cycleId}:${JSON.stringify(query)}:${activeFilters.value ? JSON.stringify(activeFilters.value) : ''}`, () => activeFilters.value ? projectManagementApi.comparison(props.cycleId, query, undefined, activeFilters.value) : projectManagementApi.comparison(props.cycleId, query))
+    const { cycleId, comparisonProvider, selfFinalProvider } = props
+    const filters = activeFilters.value
+    const load = () => comparisonProvider ? comparisonProvider(query)
+      : kind === 'self-final' && selfFinalProvider ? selfFinalProvider()
+      : filters ? projectManagementApi.comparison(cycleId, query, undefined, filters) : projectManagementApi.comparison(cycleId, query)
+    const value = props.cacheScope ? await reportStore.loadTeamReview([props.cacheScope, 'comparison', cycleId, query, filters], load)
+      : comparisonProvider || (kind === 'self-final' && selfFinalProvider) ? await load()
+      : await reportStore.loadReport(`comparison:${cycleId}:${JSON.stringify(query)}:${filters ? JSON.stringify(filters) : ''}`, load)
     const normalize = (ratings: typeof value.ratings) => ratings.map(rating => ({ ...rating, color: rating.color ?? undefined }))
     const report = { ...value, ratings: normalize(value.ratings), xRatings: value.xRatings ? normalize(value.xRatings) : undefined, yRatings: value.yRatings ? normalize(value.yRatings) : undefined }
     if (id === comparisonIds[kind]) comparisons.value = { ...comparisons.value, [kind]: report }
@@ -239,7 +252,7 @@ function requestFilter(event: MouseEvent) {
   if (!props.filterEnabled) feedback.value = '筛选入口已预留，筛选条件尚未接入。'
   emit('filter', event)
 }
-watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, peopleScopeKey, () => reportStore.cacheVersion, () => JSON.stringify(filters.value)], () => {
+watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, () => props.cacheScope, peopleScopeKey, () => reportStore.cacheVersion, () => JSON.stringify(filters.value)], () => {
   generation++
   peopleOpen.value = false
   peopleSelection.value = null
@@ -263,11 +276,17 @@ watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider,
   void loadDimension('department')
 }, { immediate: true })
 function ensureSection(key: string) {
+  if (props.cacheScope && !firstReportSettled.value && key !== 'department') return
   if (isDimension(key) && !reports.value[key] && !loadingDimensions.value[key] && !errors.value[key]) void loadDimension(key)
   if (isComparison(key) && !comparisons.value[key] && !comparisonLoading.value[key] && !comparisonErrors.value[key]) void loadComparison(key)
 }
 watch(activeKey, ensureSection)
 watch(visibleKeys, keys => keys.forEach(ensureSection))
+watch(firstReportSettled, settled => {
+  if (!settled || !props.cacheScope) return
+  ensureSection(activeKey.value)
+  visibleKeys.value.forEach(ensureSection)
+})
 watch(collapsed, () => void refresh())
 onBeforeUnmount(() => {
   generation++

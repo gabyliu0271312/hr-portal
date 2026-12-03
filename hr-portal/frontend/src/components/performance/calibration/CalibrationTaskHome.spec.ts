@@ -81,7 +81,8 @@ describe('calibration task home', () => {
   it('does not expose stale rows on error, or empty image while loading', async () => {
     const wrapper = mount(CalibrationTaskHome, { props: { tasks: [task(2, 'pending')], pendingMemberCount: null, filter: 'all', loading: true, error: '' } })
     expect(wrapper.find('img').exists()).toBe(false)
-    expect(wrapper.text()).toContain('正在加载校准任务')
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载校准任务')
+    expect(wrapper.text()).not.toContain('正在加载校准任务')
     await wrapper.setProps({ loading: false, error: '没有访问权限' })
     expect(wrapper.find('[role="alert"]').text()).toContain('没有访问权限')
     expect(wrapper.find('[data-scope]').exists()).toBe(false)

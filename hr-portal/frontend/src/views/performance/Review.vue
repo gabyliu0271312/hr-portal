@@ -34,6 +34,7 @@
       :error="error"
       :template-name="overview?.template_name || ''"
       :node="selectedNode"
+      :stable-loading="teamNodeSelected"
       :feedback-sources="selectedNode && isReviewer360Node(selectedNode) ? reviewer360Sources : undefined"
       :feedback-state="reviewer360NotStarted ? 'not_started' : 'started'"
       :project-id="activeProjectId"
@@ -88,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -110,10 +111,14 @@ import PerformanceResultReviewer360Block, { hasVisibleReviewer360Content } from 
 import PerformanceOkrPanel from '@/components/performance/PerformanceOkrPanel.vue'
 import PerformanceMoreReference from '@/components/performance/PerformanceMoreReference.vue'
 import PerformanceReviewCategorySidebar, { type ReviewNavigationNode } from '@/components/performance/PerformanceReviewCategorySidebar.vue'
-const PerformanceResultScopeView = defineAsyncComponent(() => import('@/components/performance/PerformanceResultScopeView.vue'))
-const PerformanceCalibrationWorkspace = defineAsyncComponent(() => import('@/components/performance/calibration/PerformanceCalibrationWorkspace.vue'))
-const CalibrationAllPeople = defineAsyncComponent(() => import('@/components/performance/calibration/CalibrationAllPeople.vue'))
-const CalibrationScopeAnalysis = defineAsyncComponent(() => import('@/components/performance/calibration/CalibrationScopeAnalysis.vue'))
+const reviewPaneLoading = {
+  delay: 0,
+  loadingComponent: () => h(PerformanceLoadingIndicator, { class: 'review-pane-loading', label: '正在加载绩效评估' }),
+}
+const PerformanceResultScopeView = defineAsyncComponent({ ...reviewPaneLoading, loader: () => import('@/components/performance/PerformanceResultScopeView.vue') })
+const PerformanceCalibrationWorkspace = defineAsyncComponent({ ...reviewPaneLoading, loader: () => import('@/components/performance/calibration/PerformanceCalibrationWorkspace.vue') })
+const CalibrationAllPeople = defineAsyncComponent({ ...reviewPaneLoading, loader: () => import('@/components/performance/calibration/CalibrationAllPeople.vue') })
+const CalibrationScopeAnalysis = defineAsyncComponent({ ...reviewPaneLoading, loader: () => import('@/components/performance/calibration/CalibrationScopeAnalysis.vue') })
 import PerformanceReviewContent from '@/components/performance/PerformanceReviewContent.vue'
 import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
@@ -268,6 +273,7 @@ const sidebarCategories = computed(() => navigationProjects.value || overview.va
   ? visibleCategories.value : [])
 const allNodes = computed(() => projectCategories.value.flatMap(category => category.nodes).filter(node => !node.project_id || node.project_id === activeProjectId.value))
 const selectedNode = computed(() => resultScopeKind.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : overview.value?.active_project?.project_id === activeProjectId.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : null)
+const teamNodeSelected = computed(() => projectCategories.value.some(category => category.key === 'team' && category.nodes.some(node => node.project_id === activeProjectId.value && node.node_id === selectedNodeId.value)))
 const calibrationSelected = computed(() => selectedNode.value?.node_type === 'calibration' && selectedNode.value.status !== 'not_started' || route.query.calibration_open === '1')
 const entryLoading = computed(() => loading.value && !projectContext.navigationReady && !(calibrationSelected.value && projectContext.activeCycleId))
 watch([activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
@@ -580,6 +586,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.review-pane-loading { flex: 1; min-block-size: var(--performance-tab-loading-content-height); }
 .review-results{min-width:0;width:100%;color:var(--color-text-primary)}
 .result-region{min-width:0}.result-region + .result-region{margin-top:var(--spacing-4)}
 .result-region > h3{margin:0 0 16px;font-size:16px;line-height:24px;font-weight:600}

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { PerformanceReviewMemberContext, PerformanceReviewNode } from '@/api/performance'
 import { performanceCalibrationApi, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import UiDialogShell from '@/components/ui/UiDialogShell.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import SpaceLeftOutlinedIcon from '../SpaceLeftOutlinedIcon.vue'
@@ -20,6 +21,7 @@ const emit = defineEmits<{
   'remind-evaluate': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; pendingCount: number }]
 }>()
 const route = useRoute(), router = useRouter()
+const projectContext = usePerformanceProjectContextStore()
 const tasks = ref<PerformanceCalibrationTaskScope[]>([]), pendingMemberCount = ref<number | null>(null), loading = ref(true), error = ref('')
 const home = ref<HTMLElement>(), fullScreenLoading = ref(false)
 let sequence = 0, returnFocus: HTMLElement | null = null, scrollContainer: HTMLElement | null = null, scrollTop = 0, openedHere = false
@@ -41,12 +43,17 @@ async function load(reset = false, background = false) {
   const request = ++sequence; loading.value = !background; error.value = ''
   if (reset) { tasks.value = []; pendingMemberCount.value = null }
   try {
-    const result = await performanceCalibrationApi.tasks(props.cycleId)
+    const cycleId = props.cycleId
+    const result = await projectContext.loadTeamReview(['calibration', cycleId, 'tasks'], () => performanceCalibrationApi.tasks(cycleId))
     if (request !== sequence) return
     tasks.value = result.tasks; pendingMemberCount.value = result.pending_member_count
   } catch (cause: any) {
     if (request === sequence) error.value = cause?.response?.status === 403 ? '你没有校准任务的访问权限。' : '校准任务加载失败，请重试。'
   } finally { if (request === sequence) loading.value = false }
+}
+function refreshAfterCompletion() {
+  projectContext.invalidateTeamReview()
+  void load(false, true)
 }
 function selectScope(key: string) {
   if (!fullScreen.value) {
@@ -68,7 +75,7 @@ onBeforeUnmount(() => { ++sequence })
 defineExpose({ selected, refresh: load })
 </script>
 <template>
-  <CalibrationSingleTask v-if="singleTask" :scope="singleTask" :cycle-id="cycleId" :pending-member-count="pendingMemberCount" @completed="load(false, true)" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)" />
+  <CalibrationSingleTask v-if="singleTask" :scope="singleTask" :cycle-id="cycleId" :pending-member-count="pendingMemberCount" @completed="refreshAfterCompletion" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)" />
   <div v-else-if="loading && !tasks.length && !fullScreen" class="calibration-workspace"><CalibrationState loading /></div>
   <div v-else ref="home" v-show="!fullScreen" class="calibration-workspace">
     <CalibrationTaskHome :tasks="tasks" :pending-member-count="pendingMemberCount" :filter="filter" :loading="loading" :error="error" @update:filter="query({ calibration_filter: $event })" @select="selectScope($event.scope_key)" @retry="load()" />
@@ -79,7 +86,7 @@ defineExpose({ selected, refresh: load })
       <CalibrationTaskSidebar :tasks="tasks" :selected="selectedKey" :cycle-id="cycleId" @select="selectScope" />
       <CalibrationState v-if="loading || error" :loading="loading" :error="error" @retry="load()" />
       <CalibrationContentSurface v-else-if="selectedKey === '__all__'" class="calibration-all-people" aria-label="全部被校准人"><PerformanceLineTabs :model-value="tab" :tabs="tabs" flush sticky embedded @update:model-value="query({ calibration_tab: $event })"><slot name="all-people" :tasks="tasks" :cycleId="cycleId" :tab="tab"><p role="status">全部被校准人聚合视图尚未接入。</p></slot></PerformanceLineTabs></CalibrationContentSurface>
-      <CalibrationScopeContent v-else-if="selected" :key="`${employeeSwitchEpoch}:${cycleId}:${selected.scope_key}`" :scope="selected" :cycle-id="cycleId" :tab="tab" @update:tab="query({ calibration_tab: $event })" @completed="load(false, true)" @busy="fullScreenLoading = $event" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
+      <CalibrationScopeContent v-else-if="selected" :key="`${employeeSwitchEpoch}:${cycleId}:${selected.scope_key}`" :scope="selected" :cycle-id="cycleId" :tab="tab" @update:tab="query({ calibration_tab: $event })" @completed="refreshAfterCompletion" @busy="fullScreenLoading = $event" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
         <template v-if="$slots.matrix" #matrix="slotProps"><slot name="matrix" v-bind="slotProps" /></template>
         <template v-if="$slots.report" #report="slotProps"><slot name="report" v-bind="slotProps" /></template>
       </CalibrationScopeContent>

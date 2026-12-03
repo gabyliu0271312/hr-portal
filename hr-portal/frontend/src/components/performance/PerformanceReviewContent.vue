@@ -33,7 +33,8 @@
       <div class="review-body" :class="{ 'review-body--completed': !resultUnavailable && (node.node_type === 'result_view' || node.status === 'completed' && !showsEvaluationWorkspace), 'review-body--workspace': showsEvaluationWorkspace || showsFeedbackTable }">
         <PerformanceTabbedSurface v-if="showsTabbedWorkspace" v-model="evaluationTab" :tabs="performanceAnalysisTabs" :contained="isCalibrationNode">
           <template v-if="isCalibrationNode && props.projectId && node.node_id" #before-tabs>
-            <p v-if="distributionLoading" role="status">正在加载分布提示…</p>
+            <PerformanceLoadingIndicator v-if="distributionLoading && stableLoading" label="正在加载分布提示" />
+            <p v-else-if="distributionLoading" role="status">正在加载分布提示…</p>
             <p v-else-if="distributionError" role="alert">{{ distributionError }} <UiButton variant="text" @click="loadDistributionTips">重试</UiButton></p>
             <PerformanceDistributionTipsPanel v-else :tips="distributionTips" />
           </template>
@@ -43,6 +44,7 @@
             :key="isCalibrationNode && node.scope_key ? `${analysisScopeKey}:${node.status}` : analysisScopeKey"
             v-model:filters="analysisFilters"
             :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
+            :stable-loading="stableLoading"
             :preference-scope="props.memberPreferenceScope"
             :provider="props.memberProvider"
             :cycle-id="analysisCycleId || undefined"
@@ -64,6 +66,7 @@
               :cycle-id="analysisCycleId"
               :node="node"
               :tab="evaluationTab"
+              :stable-loading="stableLoading"
               :filter-options-provider="reviewFilterOptionsProvider"
               @open-member="emit('open-member', { node, member: $event })"
             />
@@ -86,6 +89,7 @@
           :project-id="props.projectId"
           :node-id="node.node_id"
           :sources="shows360Feedback ? feedbackSources : undefined"
+          :stable-loading="stableLoading"
           @open-task="openFeedbackTask"
           @remind-evaluate="emit('remind-evaluate', { node, ...$event })"
         />
@@ -97,11 +101,12 @@
               :key="`${props.projectId}-${node.node_id}`"
               v-model:filters="analysisFilters"
               :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
+              :stable-loading="stableLoading"
               :preference-scope="props.memberPreferenceScope"
               :provider="props.memberProvider"
-            :cycle-id="analysisCycleId || undefined"
-            :filter-options-provider="reviewFilterOptionsProvider"
-            :filter-preset-provider="analysisPresetProvider"
+              :cycle-id="analysisCycleId || undefined"
+              :filter-options-provider="reviewFilterOptionsProvider"
+              :filter-preset-provider="analysisPresetProvider"
               variant="review"
               :show-export="false"
               @select-member="emit('open-member', { node, member: $event })"
@@ -163,6 +168,7 @@ const props = defineProps<{
   memberPreferenceScope?: PerformanceColumnPreferenceScope
   memberProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['provider']
   memberFilterOptionsProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['filterOptionsProvider']
+  stableLoading?: boolean
   contentTitle?: string
   resultUnavailable?: boolean
 }>()
