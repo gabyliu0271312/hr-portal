@@ -14,7 +14,7 @@
         <div v-for="line in content" :key="line" class="performance-info-popover__line invite-info-line"><span class="performance-info-popover__dot invite-info-dot" aria-hidden="true" /><span>{{ line }}</span></div>
       </template>
       <span v-else-if="preserveNewlines" class="performance-info-popover__multiline">{{ content }}</span>
-      <div v-else-if="imageList.length && content" class="performance-info-popover__image-text">{{ content }}</div>
+      <div v-else-if="imageList.length && content" :class="imageTitle ? 'performance-info-popover__image-title' : 'performance-info-popover__image-text'">{{ content }}</div>
       <template v-else-if="content">{{ content }}</template>
       <img v-for="src in imageList" :key="src" class="performance-info-popover__image" :src="src" :style="imageStyle" alt="" />
     </PerformancePopover>
@@ -25,7 +25,7 @@
 import { computed, getCurrentInstance, onBeforeUnmount, ref, type CSSProperties } from 'vue'
 import PerformancePopover from './PerformancePopover.vue'
 
-const props = withDefaults(defineProps<{ content?: string | string[]; image?: string | string[]; imageFlush?: boolean; imagePaddingX?: number | string; groups?: Array<{ title: string; lines: string[] }>; delay?: number; width?: number | string; maxWidth?: number | string; variant?: 'info' | 'disabled-action' | 'text'; overflowOnly?: boolean; side?: 'auto' | 'bottom' | 'right'; gap?: number | string; viewportMargin?: number; iconColor?: string; ariaLabel?: string; preserveNewlines?: boolean }>(), { content: '', delay: 124, width: 420, variant: 'info', overflowOnly: false, side: 'auto', gap: 10, viewportMargin: 16, ariaLabel: '查看说明', preserveNewlines: false, imageFlush: false, imagePaddingX: 0 })
+const props = withDefaults(defineProps<{ content?: string | string[]; image?: string | string[]; imageTitle?: boolean; imageFlush?: boolean; imagePaddingX?: number | string; groups?: Array<{ title: string; lines: string[] }>; delay?: number; width?: number | string; maxWidth?: number | string; variant?: 'info' | 'disabled-action' | 'text'; overflowOnly?: boolean; side?: 'auto' | 'bottom' | 'right'; gap?: number | string; viewportMargin?: number; iconColor?: string; ariaLabel?: string; preserveNewlines?: boolean }>(), { content: '', delay: 124, width: 420, variant: 'info', overflowOnly: false, side: 'auto', gap: 10, viewportMargin: 16, ariaLabel: '查看说明', preserveNewlines: false, imageFlush: false, imagePaddingX: 0 })
 const emit = defineEmits<{ 'popover-enter': []; 'popover-leave': [] }>()
 const tooltipId = `performance-info-popover-${getCurrentInstance()!.uid}`
 const isAction = computed(() => props.variant === 'disabled-action')
@@ -41,7 +41,7 @@ const hasContent = computed(() => props.groups?.some(group => group.lines.length
 const popoverStyle = computed(() => {
   if (isText.value) return { fontFamily: 'var(--performance-popover-text-font-family)' }
   if (props.groups?.length) return { fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif' }
-  if (imageList.value.length) return { '--performance-popover-padding-y': props.imageFlush ? '0' : 'var(--spacing-5)', '--performance-popover-padding-x': '0' }
+  if (imageList.value.length && !props.imageTitle) return { '--performance-popover-padding-y': props.imageFlush ? '0' : 'var(--spacing-5)', '--performance-popover-padding-x': '0' }
   return undefined
 })
 const anchor = ref<HTMLElement | null>(null)
@@ -76,6 +76,7 @@ onBeforeUnmount(close)
 <style scoped>
 .performance-info-popover-root{display:inline-flex;flex:0 0 var(--performance-info-icon-size);width:var(--performance-info-icon-size);height:var(--performance-info-icon-size);vertical-align:middle}.performance-info-popover-root--empty{flex:none;width:auto;height:auto}.performance-info-popover__anchor{display:block;flex:0 0 var(--performance-info-icon-size);width:var(--performance-info-icon-size);height:var(--performance-info-icon-size);color:var(--performance-info-icon-color);line-height:var(--performance-info-icon-size);cursor:default}.performance-info-popover__anchor svg{display:block;width:var(--performance-info-icon-size);height:var(--performance-info-icon-size)}.performance-info-popover__anchor:focus-visible{outline:2px solid var(--color-primary-hover);outline-offset:2px;border-radius:999px}.performance-info-popover__anchor--empty{cursor:inherit}.performance-info-popover-root:not(.performance-info-popover-root--text):not(.performance-info-popover-root--action) .performance-info-popover__anchor:hover{color:var(--color-primary)}.performance-info-popover__line{display:flex;align-items:flex-start}.performance-info-popover__dot{display:block;flex:0 0 4px;width:4px;height:4px;margin:9px 8px 0 0;border-radius:999px;background:var(--color-text-placeholder)}.performance-info-popover__multiline{display:block;white-space:pre-line}
 .performance-info-popover__image-text{padding:0 var(--spacing-6) var(--spacing-5);color:var(--performance-text-secondary)}
+.performance-info-popover__image-title{margin-bottom:var(--spacing-1);font-weight:var(--font-weight-semibold)}
 .performance-info-popover__image{display:block;flex:none;width:100%}.performance-info-popover-root--action{display:inline-flex;flex:none;width:auto;height:auto}.performance-info-popover__anchor--action{display:inline-flex;flex:none;width:auto;height:auto;line-height:var(--performance-popover-line-height);cursor:not-allowed}.performance-info-popover__anchor--action:focus-visible{outline:0;border-radius:var(--performance-button-radius);box-shadow:var(--performance-button-focus-ring)}.performance-info-popover__anchor--action :deep(button:disabled){pointer-events:none}.performance-info-popover--action{max-width:calc(100vw - 32px)}
 .performance-info-popover.performance-info-popover--text{font-family:var(--performance-popover-text-font-family)}
 .performance-info-popover-root--text{display:flex;align-items:center;flex:0 1 auto;min-width:0;width:auto;height:auto;overflow:hidden;font-family:var(--performance-ellipsis-font-family);font-feature-settings:var(--performance-ellipsis-font-feature-settings);font-variant-numeric:var(--performance-ellipsis-font-variant-numeric);text-rendering:var(--performance-ellipsis-text-rendering);text-size-adjust:100%}

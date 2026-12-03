@@ -112,7 +112,7 @@ const project = {
   evaluated_count: 3,
 }
 
-async function mountView(path = '/performance/settings/cycles') {
+async function mountView(path = '/performance/settings/cycles', attachTo?: HTMLElement) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -128,6 +128,7 @@ async function mountView(path = '/performance/settings/cycles') {
   setActivePinia(pinia)
   useUserStore().menus = [{ code: 'performance.admin', can_create: true, can_update: true, can_delete: true } as any]
   const wrapper = mount({ template: '<router-view />' }, {
+    attachTo,
     global: {
       plugins: [router, pinia],
       stubs: {
@@ -1225,7 +1226,7 @@ describe('CycleManagement', () => {
     const wrapper = await mountView('/performance/settings/cycles/1/edit')
     const shell = wrapper.getComponent(PerformanceSelectShell)
     expect(wrapper.findComponent(PerformanceCycle360Settings).exists()).toBe(true)
-    expect(wrapper.text()).toContain('不影响已启动项目')
+    expect(wrapper.get('.cycle-360-anonymous > p').text()).toContain('仅可见匿名结果')
     shell.vm.$emit('update:modelValue', ['101'])
     await flushPromises()
     expect(wrapper.findComponent(PerformanceCycle360Settings).exists()).toBe(false)
@@ -1267,6 +1268,62 @@ describe('CycleManagement', () => {
     await flushPromises()
     expect(mocks.update).toHaveBeenCalledWith(1, expect.objectContaining({ anonymous_360_config: expect.objectContaining({ enable: true, anonymous_object: 'reviewee', anonymous_low_limit: 7 }), invitation_out_of_range_tips_config: { enable: true, range_count: 0, tips: { 'zh-CN': '合理安排评估时间', 'en-US': '' } } }))
     wrapper.unmount()
+  })
+
+  it('opens and dismisses both 360 examples without submitting the cycle form', async () => {
+    mocks.get.mockResolvedValue({ ...cycle, template_ids: [101] })
+    const wrapper = await mountView('/performance/settings/cycles/1/edit')
+    try {
+      expect(wrapper.findAll('.cycle-360-anonymous > p')).toHaveLength(1)
+      expect(wrapper.get('.cycle-360-delete').text()).toContain('确认环节指定的上级')
+      await wrapper.get('[aria-label="查看匿名评估示例"]').trigger('click')
+      const dialog = () => Array.from(document.body.querySelectorAll('[role="dialog"]')).find(node => node.querySelector('.cycle-360-example-image'))
+      expect(dialog()?.textContent).toContain('功能示例：360º 匿名评估')
+      expect(dialog()?.querySelector('img')?.getAttribute('src')).toContain('360-anonymous-example.svg')
+      dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(dialog()).toBeUndefined()
+      await wrapper.get('[aria-label="查看邀请提示示例"]').trigger('click')
+      expect(dialog()?.textContent).toContain('“提示说明”将显示在图中蓝色提示区域')
+      expect(dialog()?.querySelector('img')?.getAttribute('src')).toContain('360-invitation-example.svg')
+      Array.from(dialog()!.querySelectorAll('button')).find(button => button.textContent === '知道了')!.click()
+      await flushPromises()
+      expect(dialog()).toBeUndefined()
+      expect(mocks.update).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('opens the three independent 360 tips without changing the selected option', async () => {
+    mocks.get.mockResolvedValue({ ...cycle, template_ids: [101] })
+    const wrapper = await mountView('/performance/settings/cycles/1/edit', document.body)
+    try {
+      await wrapper.get('.cycle-360-anonymous input[type="checkbox"]').setValue(true)
+      const settings = wrapper.getComponent(PerformanceCycle360Settings)
+      const tooltip = () => document.body.querySelector('.performance-info-popover[role="tooltip"]')
+      const limit = settings.get('[aria-label="匿名下限说明"]')
+      await limit.trigger('mouseenter')
+      await vi.waitFor(() => expect(tooltip()?.textContent).toContain('例如匿名下限为 3 时'))
+      await limit.trigger('mouseleave')
+      for (const [title, image] of [
+        ['显示匿名 360 评估人的描述信息（示例）', '360-description-shown.svg'],
+        ['隐藏匿名 360 评估人的描述信息（示例）', '360-description-hidden.svg'],
+      ]) {
+        const anchor = settings.get(`[aria-label="${title}"]`)
+        await anchor.trigger('focusin')
+        await vi.waitFor(() => expect(tooltip()?.querySelector('img')?.getAttribute('src')).toContain(image))
+        expect(tooltip()?.textContent).toContain(title)
+        await anchor.trigger('click')
+        expect(settings.props('anonymous').reviewer_tag_visibility_mode).toBe('visibleOverLowLimit')
+        await anchor.trigger('focusout')
+        expect(tooltip()).toBeNull()
+      }
+      await settings.get('input[value="notVisible"]').setValue(true)
+      expect(settings.props('anonymous').reviewer_tag_visibility_mode).toBe('notVisible')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('blocks saving on workflow failure and retries without discarding the stored configuration', async () => {

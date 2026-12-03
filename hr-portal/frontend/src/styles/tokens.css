@@ -587,6 +587,11 @@
   --performance-popover-min-width: 30px;
   --performance-popover-width: 420px;
   --performance-popover-max-height: 480px;
+  --performance-cycle-360-limit-popover-width: 294px;
+  --performance-cycle-360-shown-popover-width: calc(347px + 2 * var(--performance-popover-padding-x));
+  --performance-cycle-360-hidden-popover-width: calc(301px + 2 * var(--performance-popover-padding-x));
+  --performance-cycle-360-limit-input-width: 150px;
+  --performance-cycle-360-invitation-input-width: 100px;
   --performance-reviewer-360-empty-spacing: 120px;
   --performance-reviewer-360-control-selected: #e8f1ff;
   --performance-reviewer-360-menu-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
