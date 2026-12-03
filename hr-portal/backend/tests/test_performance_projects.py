@@ -16670,6 +16670,38 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         assert "detail" not in newer and "detail" not in older
         assert (result["page_name"], result["performance_title"]) == ("往期资料", "往期绩效")
 
+        assert result["ongoing_records"] == []
+        source_task = session.get(pm.PerformanceNodeTask, 3)
+        other_task = session.get(pm.PerformanceNodeTask, 4)
+        source_task.status = other_task.status = "pending"
+        source_task.submitted_at = other_task.submitted_at = None
+        source_task.draft_answers = {"note": "不应返回的本次草稿"}
+        working = await routes.get_task_performance_reference(3, context(), db)
+        assert working["records"] == result["records"]
+        assert working["ongoing_records"] == [{
+            "key": "cycle:3", "cycle_name": "2026年绩效", "start_at": datetime(2026, 1, 1),
+            "end_at": datetime(2026, 12, 31), "status_label": "进行中",
+        }]
+        assert "不应返回" not in str(working)
+        other_task.handler_ref = "M-new"
+        other_node = session.get(pm.PerformanceProjectNodeSnapshot, 40)
+        original_other_config = other_node.config
+        other_node.config = {**original_other_config, "time": {"start_at": "2099-01-01T00:00:00Z"}}
+        assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == working["ongoing_records"]
+        other_node.config = original_other_config
+        both = await routes.get_task_performance_reference(3, context(), db)
+        assert [row["key"] for row in both["ongoing_records"]] == ["cycle:3", "cycle:4"]
+        with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+            await reference_detail_router.get_performance_reference_detail(3, 4, context(), db)
+        other_task.revoked_at = datetime(2025, 1, 1)
+        assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == working["ongoing_records"]
+        completed_calibration = pm.PerformanceNodeTask(id=100, node_snapshot_id=30, project_id=3, cycle_ref="C3",
+            member_snapshot_id=3, target_employee_no="E1", task_kind="calibration", calibration_completed_at=datetime(2026, 1, 1))
+        session.add(completed_calibration)
+        assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == []
+        session.delete(completed_calibration)
+        source_task.status, source_task.submitted_at = "completed", datetime(2025, 1, 1)
+
         def request_context(request: Request):
             return management_request_context(request, replace(context(), effective_employee_no=actor.actor_ref))
 

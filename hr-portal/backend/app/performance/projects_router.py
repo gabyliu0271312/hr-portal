@@ -17,6 +17,7 @@ from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.core.db import get_session
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
@@ -3395,10 +3396,10 @@ async def get_task_performance_reference(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    return await _task_performance_reference(task_id, context, db)
+    return await _task_performance_reference(task_id, context, db, include_ongoing=True)
 
 
-async def _task_performance_reference(task_id, context, db, *, opening_id=None):
+async def _task_performance_reference(task_id, context, db, *, opening_id=None, include_ongoing=False):
     task, node = await _self_summary_task(task_id, context, db, "evaluation")
     project = await db.get(PerformanceProject, task.project_id)
     try:
@@ -3418,7 +3419,72 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None):
     ))
     if member_id is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
-    return await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, opening_id=opening_id)
+    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, opening_id=opening_id)
+    if include_ongoing:
+        summary["ongoing_records"] = await _ongoing_performance_references(task, actor, context, reference[1], db)
+    return summary
+
+
+async def _ongoing_performance_references(source, actor, context, units, db):
+    latest_snapshot = select(func.max(PerformanceProjectMemberSnapshot.id)).where(
+        PerformanceProjectMemberSnapshot.project_id == PerformanceProject.id,
+    ).correlate(PerformanceProject).scalar_subquery()
+    statement = select(PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProject, PerformanceCycle).select_from(PerformanceNodeTask).options(load_only(
+        PerformanceNodeTask.id, PerformanceNodeTask.node_snapshot_id, PerformanceNodeTask.project_id,
+        PerformanceNodeTask.cycle_ref, PerformanceNodeTask.handler_ref, PerformanceNodeTask.target_employee_no,
+        PerformanceNodeTask.member_snapshot_id, PerformanceNodeTask.task_kind, PerformanceNodeTask.status, PerformanceNodeTask.submitted_at,
+        PerformanceNodeTask.revoked_at, PerformanceNodeTask.available_at, PerformanceNodeTask.due_at,
+    )).join(
+        PerformanceProject, PerformanceProject.id == PerformanceNodeTask.project_id,
+    ).join(
+        PerformanceCycle, PerformanceCycle.cycle_ref == PerformanceProject.cycle_ref,
+    ).join(
+        PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id,
+    ).join(
+        PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceNodeTask.member_snapshot_id,
+    ).join(
+        PerformanceProjectMember, and_(PerformanceProjectMember.snapshot_id == PerformanceProjectMemberSnapshot.id,
+                                        PerformanceProjectMember.employee_no == PerformanceNodeTask.target_employee_no),
+    ).where(
+        PerformanceProject.status == PROJECT_STATUS_STARTED,
+        PerformanceProject.cycle_ref == PerformanceNodeTask.cycle_ref,
+        PerformanceProjectMemberSnapshot.project_id == PerformanceProject.id,
+        PerformanceProjectMemberSnapshot.cycle_ref == PerformanceProject.cycle_ref,
+        or_(PerformanceNodeTask.id == source.id, PerformanceProjectMemberSnapshot.id == latest_snapshot),
+        PerformanceProjectNodeSnapshot.node_type == "evaluation",
+        PerformanceNodeTask.target_employee_no == source.target_employee_no,
+        PerformanceNodeTask.task_kind == "evaluation",
+        PerformanceNodeTask.status == "pending",
+        PerformanceNodeTask.submitted_at.is_(None),
+        PerformanceNodeTask.handler_ref == str(actor.actor_ref),
+        task_handler_condition(str(actor.actor_ref)),
+    ).order_by((PerformanceNodeTask.id == source.id).desc(), PerformanceCycle.start_at.desc(),
+               PerformanceCycle.id.desc(), PerformanceNodeTask.id.desc())
+    records = []
+    actors = {source.cycle_ref: actor}
+    seen = set()
+    now = datetime.now(UTC)
+    for task, node, project, cycle in (await db.execute(statement)).all():
+        if cycle.id in seen:
+            continue
+        if cycle.cycle_ref not in actors:
+            try:
+                actors[cycle.cycle_ref] = await resolve_trusted_performance_actor(
+                    db, context, cycle_ref=cycle.cycle_ref, require_employee_identity=True,
+                )
+            except PerformanceIdentityMappingNotFound:
+                actors[cycle.cycle_ref] = None
+        if not _can_read_performance_reference(task, node, project, actors[cycle.cycle_ref], context, units):
+            continue
+        _, due_at = _task_window(task, node, project)
+        if due_at is not None and now > due_at and not _overdue_submission_policy(cycle, node, await db.get(PerformanceOtherSetting, 1)):
+            continue
+        if await _final_result_locked(task, node, db):
+            continue
+        seen.add(cycle.id)
+        records.append({"key": f"cycle:{cycle.id}", "cycle_name": cycle.name,
+                        "start_at": cycle.start_at, "end_at": cycle.end_at, "status_label": "进行中"})
+    return records
 
 
 async def _performance_reference_summary(reference, cycle_ref, employee_no, db, *, opening_id=None):

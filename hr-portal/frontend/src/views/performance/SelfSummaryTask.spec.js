@@ -1908,7 +1908,10 @@ describe('SelfSummaryTask', () => {
     const reference = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '补充资料', more_reference_units: { performance: { name: '绩效信息' }, transaction: { viewable: false }, import: { name: '项目资料' } }, task_id: canReadHistory ? 145 : null, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
     const stage = { ...reference, key: 'reference-summary', kind: 'node', node_id: 'summary', node_name: '工作总结' }
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [stage, reference] })
-    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }] })
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({
+      records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }],
+      ongoing_records: [{ key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中' }],
+    })
     const save = vi.spyOn(performanceReviewApi, 'saveTemplateTaskDraft')
     const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask')
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { stubs: {
@@ -1926,6 +1929,7 @@ describe('SelfSummaryTask', () => {
     expect(wrapper.find('[data-more-reference-unit="transaction"]').exists()).toBe(false)
     if (canReadHistory) {
       expect(wrapper.get('.history-reference h2').text()).toBe('绩效信息')
+      expect(wrapper.get('.summary-scroll .history-record--ongoing').text()).toContain('本次周期')
       expect(wrapper.get('.summary-scroll .history-reference dd .performance-rating-tag--compact').text()).toBe('A')
     } else {
       expect(wrapper.get('.summary-scroll [data-more-reference-unit="performance"]').text()).toContain('暂无可查看内容')
@@ -1974,10 +1978,17 @@ describe('SelfSummaryTask', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 1280, height: 700, left: 0, top: 0, right: 1280, bottom: 700 })
     const reference = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [reference] })
-    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [] })
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [], ongoing_records: [
+      { key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中' },
+    ] })
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
     await flushPromises()
     const panel = wrapper.get('.reference-scroll .performance-reference-content').element
+    const ongoing = wrapper.get('.reference-scroll .history-record--ongoing')
+    expect(ongoing.text()).toContain('本次周期')
+    expect(ongoing.text()).toContain('进行中')
+    expect(ongoing.find('a').exists()).toBe(false)
+    expect(wrapper.find('.history-reference__empty').exists()).toBe(false)
     const modeSwitch = wrapper.getComponent(PerformanceWriteModeSwitch)
     modeSwitch.vm.$emit('update:modelValue', 'fullScreenMode')
     await flushPromises()

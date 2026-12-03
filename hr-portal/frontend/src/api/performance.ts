@@ -644,7 +644,7 @@ export const performanceReviewApi = {
     const { data } = await api.get<PerformanceTemplateTask>(`/performance/tasks/${encodeURIComponent(String(taskId))}/template-task`, { params: Object.keys(params).length ? params : undefined })
     return data
   },
-  async performanceReference(taskId: number): Promise<{ records: PerformanceReferenceRecord[] }> {
+  async performanceReference(taskId: number): Promise<{ records: PerformanceReferenceRecord[]; ongoing_records?: PerformanceOngoingReferenceRecord[] }> {
     const path = `/performance/tasks/${taskId}/performance-reference`
     return mergeInFlight(requestKey(path), async () => (await api.get(path)).data)
   },
@@ -1915,6 +1915,10 @@ export type PerformanceReferenceRecord = {
   end_at: string
   ratings: Array<{ name: string; value: string; code?: string; color?: string }>
   status_label?: string
+}
+export type PerformanceOngoingReferenceRecord = Pick<PerformanceReferenceRecord, 'cycle_name' | 'start_at' | 'end_at'> & {
+  key: string
+  status_label: '进行中'
 }
 export type PerformanceManagementReferenceSource = {
   project_id: string
