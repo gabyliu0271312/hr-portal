@@ -92,6 +92,8 @@
 import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
+import { getToken } from '@/api/client'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import {
   performanceReviewApi,
   projectManagementApi,
@@ -407,7 +409,7 @@ async function loadReviewNavigation(cycleId: number | null) {
     if (current()) reviewNavigationError.value = '部分项目评估导航加载失败'
   }
 }
-async function loadOverview(projectId?: number, silent = false) {
+async function loadOverview(projectId?: number, silent = false, initial?: Promise<PerformanceReviewOverview>) {
   if (disposed) return
   const request = ++overviewRequest
   const cycleId = projectContext.activeCycleId
@@ -416,7 +418,7 @@ async function loadOverview(projectId?: number, silent = false) {
   if (!silent) loading.value = true
   if (!silent) error.value = ''
   try {
-    const loaded = await performanceReviewApi.overview(projectId, routeTaskId(), cycleId || undefined)
+    const loaded = await (initial ?? performanceReviewApi.overview(projectId, routeTaskId(), cycleId || undefined))
     if (!current()) return
     error.value = ''
     applyOverview(loaded)
@@ -554,15 +556,24 @@ async function editDrawerTask(payload: { task_id: string | number; employee_no: 
   await router.push(taskRoute)
 }
 onMounted(async () => {
+  const token = getToken()
+  const identityEpoch = employeeSwitchEpoch.value
+  const entryCurrent = () => !disposed && token === getToken() && identityEpoch === employeeSwitchEpoch.value
   const routeCycleId = Number(route.query.cycle_id)
+  const initialTaskId = routeTaskId()
+  const needsNavigation = !projectContext.navigationReady || (routeCycleId > 0 && routeCycleId !== projectContext.activeCycleId)
+  const initialOverview = needsNavigation && !scopeRoute() && Number.isSafeInteger(routeCycleId) && routeCycleId > 0 && Number.isSafeInteger(routeProjectId) && routeProjectId > 0
+    ? performanceReviewApi.overview(routeProjectId, initialTaskId, routeCycleId)
+    : undefined
+  void initialOverview?.catch(() => {})
   try {
-    if (!projectContext.navigationReady || (routeCycleId > 0 && routeCycleId !== projectContext.activeCycleId)) {
+    if (needsNavigation) {
       await projectContext.ensureNavigation(Number.isFinite(routeCycleId) && routeCycleId > 0 ? routeCycleId : undefined)
     }
-    if (disposed) return
+    if (!entryCurrent()) return
     if (Number.isFinite(routeProjectId) && routeProjectId > 0) projectContext.setActiveProjectId(routeProjectId)
-  } catch { if (!disposed) { error.value = projectContext.navigationError || '绩效评估加载失败，请稍后重试'; loading.value = false }; return }
-  if (disposed) return
+  } catch { if (entryCurrent()) { error.value = projectContext.navigationError || '绩效评估加载失败，请稍后重试'; loading.value = false }; return }
+  if (!entryCurrent()) return
   if (projectContext.navigation && !projectContext.navigation.can_review && !scopeRoute()) { await router.replace('/performance/workbench'); return }
   if (scopeRoute()) {
     selectedNodeId.value = resultScopeNodes.value.find(node => node.node_id === route.query.node)?.node_id || ''
@@ -571,17 +582,23 @@ onMounted(async () => {
       ...(route.query.member_project_id ? { member_project_id: route.query.member_project_id, employee_no: route.query.employee_no, rootReviewId: route.query.rootReviewId, activeTab: route.query.activeTab } : {}),
     } })
   }
-  void loadReviewNavigation(projectContext.activeCycleId)
   if (projectContext.navigation && !projectContext.navigation.review_projects.some(project => project.project_id === activeProjectId.value)) {
     if (routeProjectId > 0 && !scopeRoute()) { error.value = '当前项目不存在或无权查看'; loading.value = false; return }
     projectContext.setActiveProjectId(projectContext.navigation.review_projects[0]?.project_id ?? null)
   }
-  const cached = projectContext.reviewOverview(activeProjectId.value)
+  const cycleId = projectContext.activeCycleId
+  const cacheVersion = projectContext.cacheVersion
+  const projectId = activeProjectId.value
+  const prefetched = cycleId === routeCycleId && projectId === routeProjectId && Number(route.query.project_id) === routeProjectId && routeTaskId() === initialTaskId ? initialOverview : undefined
+  if (!prefetched) void loadReviewNavigation(cycleId)
+  const cached = projectContext.reviewOverview(projectId)
   if (cached) {
     applyOverview(cached)
     loading.value = false
-    void loadOverview(activeProjectId.value, true)
-  } else void loadOverview(activeProjectId.value)
+    void loadOverview(projectId, true, prefetched)
+  } else if (prefetched) await loadOverview(projectId, false, prefetched)
+  else void loadOverview(projectId)
+  if (prefetched && entryCurrent() && cycleId === projectContext.activeCycleId && cacheVersion === projectContext.cacheVersion) void loadReviewNavigation(cycleId)
 })
 </script>
 

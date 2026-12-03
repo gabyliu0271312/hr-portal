@@ -432,7 +432,9 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     monkeypatch.setattr(scope_service, "load_hrbp_roster_people", roster)
     from unittest.mock import AsyncMock
     from app.performance import result_view_scope
-    monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", AsyncMock(return_value=result_view_scope.ResultViewScope(cycle=cycle, actor_ref="HR1")))
+    monkeypatch.setattr(result_view_scope, "resolve_result_view_scopes", AsyncMock(return_value={
+        kind: result_view_scope.ResultViewScope(cycle=cycle, actor_ref="HR1") for kind in result_view_scope.RESULT_VIEW_KINDS
+    }))
     context = replace(_settings_context(), subject_type="PORTAL_USER", effective_employee_no="HR1")
     access = await navigation.resolve_frontend_access(Db(), context)
     assert access.manage_projects == []

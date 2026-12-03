@@ -18,7 +18,7 @@
             <section v-if="!selectedReference" class="state">暂无参考内容</section>
           </div>
         </template>
-        <section v-if="loading" class="state">正在加载…</section>
+        <PerformanceLoadingIndicator v-if="loading" class="state evaluation-loading" label="正在加载填写内容" />
         <section v-else-if="loadError" class="state error"><p>{{ loadError }}</p><button type="button" @click="load()">重新加载</button></section>
         <template v-else>
           <div v-show="isSplit || activeTab === 'current'" class="task-content">
@@ -72,6 +72,7 @@ import PerformanceConfirmDialog from '@/components/performance/PerformanceConfir
 import PerformanceDraftChoice from '@/components/performance/PerformanceDraftChoice.vue'
 import PerformanceReviewCompletionNotice from '@/components/performance/PerformanceReviewCompletionNotice.vue'
 import PerformanceLockedEvaluationContent from '@/components/performance/PerformanceLockedEvaluationContent.vue'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import { performanceReview360FeedbackApi, performanceReviewApi, FINAL_RESULT_LOCKED_MESSAGE, type PerformanceReview360InviteList, type PerformanceComparisonReason, type PerformanceComparisonSubmission, type PerformanceReferenceTab, type SelfSummaryTask } from '@/api/performance'
 import PerformanceMemberReminderDialog from '@/components/performance/PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
@@ -700,6 +701,7 @@ onBeforeUnmount(() => { disposed = true; ++taskEpoch; ++loadRequest; pendingSave
 .performance-split-workspace.is-split .task-reconsideration{padding:16px 20px}
 .summary-tabs{flex:none;margin:var(--spacing-3) var(--spacing-3) 0;border-radius:var(--radius-lg);overflow:hidden}
 .state{display:flex;min-height:0;align-items:center;justify-content:center;border-radius:8px;background:var(--color-bg-card);color:var(--color-text-secondary)}
+.state.evaluation-loading{min-block-size:var(--performance-evaluation-loading-min-height);border-radius:var(--ui-surface-radius-all)}
 .state.error{flex-direction:column;gap:12px}
 .state.error p{margin:0}
 .state.error button{min-height:32px;padding:0 16px;border:0;border-radius:6px;background:var(--color-primary);color:var(--color-bg-card);cursor:pointer}

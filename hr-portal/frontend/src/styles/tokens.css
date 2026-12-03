@@ -8,6 +8,7 @@
 :root {
   --performance-loading-size: var(--spacing-6);
   --performance-loading-color: #1456f0;
+  --performance-evaluation-loading-min-height: 320px;
   --performance-tab-loading-content-height: 440px;
   --performance-report-entry-loading-height: 370px;
   --performance-completion-header-height: 68px;

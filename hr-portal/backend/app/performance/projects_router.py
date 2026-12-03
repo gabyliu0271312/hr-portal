@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, date, timedelta
 import json
 import math
+from time import perf_counter
 from typing import Annotated, Callable, Literal
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -1397,13 +1398,22 @@ async def get_self_summary(task_id: int, context: PerformanceAccessContext = Dep
     return await _template_task_detail(task, node, context, db)
 
 
+def _set_review_server_timing(response, **durations):
+    if response is not None:
+        response.headers["Server-Timing"] = ", ".join(f"{name};dur={elapsed * 1000:.1f}" for name, elapsed in durations.items())
+
+
 @router.get("/tasks/{task_id}/template-task")
-async def get_template_task(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["drawer", "edit"] | None = None, tab: str | None = Query(default=None, max_length=128)):
+async def get_template_task(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["drawer", "edit"] | None = None, tab: str | None = Query(default=None, max_length=128), response: Response = None):
+    started = perf_counter()
     task_args = (task_id, context, db, "evaluation")
     if employee_no:
         task_args = (*task_args, employee_no)
     task, node = await _self_summary_task(*task_args)
-    return await _template_task_detail(task, node, context, db, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view in {"drawer", "edit"} else {}))
+    authorized = perf_counter()
+    detail = await _template_task_detail(task, node, context, db, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view in {"drawer", "edit"} else {}))
+    _set_review_server_timing(response, review_task_access=authorized - started, review_task_detail=perf_counter() - authorized)
+    return detail
 
 
 async def _lock_task_context(db, task, node, *, validate: bool = True):
@@ -6853,8 +6863,11 @@ async def frontend_navigation(
     cycle_id: int | None = Query(default=None, ge=1),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    response: Response = None,
 ):
+    started = perf_counter()
     access = await resolve_frontend_access(db, context)
+    resolved = perf_counter()
     cycles = [cycle_payload(cycle) for cycle in access.cycles]
     active_cycle = None
     if cycle_id is not None:
@@ -6864,6 +6877,9 @@ async def frontend_navigation(
     elif cycles:
         active_cycle = cycles[0]
     active_cycle_id = active_cycle["cycle_id"] if active_cycle else None
+    roles_started = perf_counter()
+    management_roles = await _frontend_management_roles(context, access, active_cycle_id, db)
+    _set_review_server_timing(response, review_access=resolved - started, review_roles=perf_counter() - roles_started)
     return {
         "cycles": cycles,
         "active_cycle": active_cycle,
@@ -6873,7 +6889,7 @@ async def frontend_navigation(
             or next((cycle.cycle_ref for cycle in access.cycles if cycle.id == active_cycle_id), None) in access.focus_result_cycle_refs
         )),
         "can_manage": bool(active_cycle and next((cycle.cycle_ref for cycle in access.cycles if cycle.id == active_cycle_id), None) in access.manageable_cycle_refs),
-        "management_roles": await _frontend_management_roles(context, access, active_cycle_id, db),
+        "management_roles": management_roles,
         "can_view_team_results": bool(active_cycle and next((cycle.cycle_ref for cycle in access.cycles if cycle.id == active_cycle_id), None) in access.team_result_cycle_refs),
         "can_view_focus_results": bool(active_cycle and next((cycle.cycle_ref for cycle in access.cycles if cycle.id == active_cycle_id), None) in access.focus_result_cycle_refs),
         "review_projects": [
@@ -9426,8 +9442,11 @@ async def review_navigation(
     cycle_id: int = Query(..., ge=1),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    response: Response = None,
 ):
+    started = perf_counter()
     access = await resolve_frontend_access(db, context)
+    resolved = perf_counter()
     rows = _frontend_cycle_rows(access, cycle_id, access.review_projects)
     projects = [project_payload(project, cycle) for project, cycle in rows]
     nodes, tasks, workflows, templates = await _frontend_project_data(rows, db, include_templates=True, access=access)
@@ -9440,6 +9459,7 @@ async def review_navigation(
             templates.get(template_id), workflows.get(template_id), context, db,
             include_content=False, overdue_policy=(cycle, setting),
         ))
+    _set_review_server_timing(response, review_access=resolved - started, review_navigation=perf_counter() - resolved)
     return {"projects": projects, "overviews": overviews}
 
 
@@ -9451,8 +9471,11 @@ async def review_overview(
     task_id: int | None = Query(default=None, ge=1),
     cycle_id: int | None = Query(default=None, ge=1),
     include_content: bool = True,
+    response: Response = None,
 ):
+    started = perf_counter()
     access = await resolve_frontend_access(db, context)
+    resolved = perf_counter()
     project_id = project_id if isinstance(project_id, int) else None
     cycle_id = cycle_id if isinstance(cycle_id, int) else None
     task_id = task_id if isinstance(task_id, int) else None
@@ -9461,14 +9484,10 @@ async def review_overview(
     project_rows = [(project, cycle) for project, cycle in access.review_projects if cycle_id is None or cycle.id == cycle_id]
     projects = [project_payload(project, cycle) for project, cycle in project_rows]
     selected = next((row for row in project_rows if row[0].id == project_id), None) if project_id is not None else (project_rows[0] if project_rows else None)
-    if project_id is not None and cycle_id is not None:
-        requested = await db.get(PerformanceProject, project_id)
-        selected_cycle = next(cycle for cycle in access.cycles if cycle.id == cycle_id)
-        if requested is None or requested.cycle_ref != selected_cycle.cycle_ref:
-            raise HTTPException(status_code=404, detail="PROJECT_NOT_FOUND")
     if selected is None:
         if project_id is not None:
             raise HTTPException(status_code=404, detail="PROJECT_NOT_FOUND")
+        _set_review_server_timing(response, review_access=resolved - started)
         return {"projects": projects, "active_project": None, "template_name": "", "categories": []}
     project, cycle = selected
     template_id = (project.settings or {}).get("template_id")
@@ -9487,10 +9506,14 @@ async def review_overview(
         PerformanceNodeTask.id.in_(task_ids),
         PerformanceNodeTask.revoked_at.is_(None),
     )
-    tasks = (await db.execute(task_query.order_by(PerformanceNodeTask.id))).scalars().all()
+    tasks = (await db.execute(task_query.order_by(PerformanceNodeTask.id))).scalars().all() if task_ids else []
     tasks = [task for task in tasks if task.id in task_ids]
-    return await _build_review_overview(project, cycle, projects, access, snapshots, tasks, template, workflow, context, db,
-        task_id=task_id, include_content=include_content)
+    setting = await db.get(PerformanceOtherSetting, 1) if tasks else None
+    loaded = perf_counter()
+    overview = await _build_review_overview(project, cycle, projects, access, snapshots, tasks, template, workflow, context, db,
+        task_id=task_id, include_content=include_content, overdue_policy=(cycle, setting))
+    _set_review_server_timing(response, review_access=resolved - started, review_load=loaded - resolved, review_build=perf_counter() - loaded)
+    return overview
 
 
 async def _build_review_overview(project, cycle, projects, access, snapshots, tasks, template, workflow, context, db,

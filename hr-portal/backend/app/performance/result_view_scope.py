@@ -86,56 +86,67 @@ async def resolve_result_view_scope(
     cycle_id: int,
     kind: str,
 ) -> ResultViewScope:
-    if kind not in RESULT_VIEW_KINDS:
+    return (await resolve_result_view_scopes(db, context, cycle_id=cycle_id, kinds=(kind,)))[kind]
+
+
+async def resolve_result_view_scopes(
+    db: AsyncSession,
+    context: PerformanceAccessContext,
+    *,
+    cycle_id: int,
+    kinds: tuple[str, ...],
+) -> dict[str, ResultViewScope]:
+    if not set(kinds) <= RESULT_VIEW_KINDS:
         raise ValueError("未知绩效结果视图")
     cycle = await db.get(PerformanceCycle, cycle_id)
     if cycle is None:
-        return ResultViewScope(cycle=None, actor_ref="")
+        return {kind: ResultViewScope(cycle=None, actor_ref="") for kind in kinds}
     actor = await resolve_trusted_performance_actor(
         db, context, cycle_ref=cycle.cycle_ref, require_employee_identity=True,
     )
-    if actor.actor_type != "EMPLOYEE":
-        return ResultViewScope(cycle=cycle, actor_ref=str(actor.actor_ref))
     actor_ref = str(actor.actor_ref)
+    result = {kind: ResultViewScope(cycle=cycle, actor_ref=actor_ref) for kind in kinds}
+    if actor.actor_type != "EMPLOYEE":
+        return result
     snapshot = await db.scalar(select(PerformanceAuthorizationSnapshot).where(
         PerformanceAuthorizationSnapshot.cycle_ref == cycle.cycle_ref,
     ))
     if snapshot is None:
-        return ResultViewScope(cycle=cycle, actor_ref=actor_ref)
+        return result
 
-    snapshot_service = PerformanceAuthorizationSnapshotService(db)
-    identities = (DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER, DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER) if kind == TEAM_RESULT_KIND else _RESULT_READ_IDENTITIES
-    scopes_by_identity = await snapshot_service.resolve_scopes_batch(
-        cycle.cycle_ref, actor_type=actor.actor_type,
-        actor_ref=actor_ref, identity_types=identities,
+    team_identities = (DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER, DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER)
+    scopes_by_identity = await PerformanceAuthorizationSnapshotService(db).resolve_scopes_batch(
+        cycle.cycle_ref, actor_type=actor.actor_type, actor_ref=actor_ref,
+        identity_types=_RESULT_READ_IDENTITIES if FOCUS_RESULT_KIND in kinds else team_identities,
     )
     readable = {
-        scope.target_ref
-        for scopes in scopes_by_identity.values()
-        for scope in scopes
-        if scope.target_type == DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE
+        kind: {
+            scope.target_ref
+            for identity in (team_identities if kind == TEAM_RESULT_KIND else _RESULT_READ_IDENTITIES)
+            for scope in scopes_by_identity.get(identity, ())
+            if scope.target_type == DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE
+        }
+        for kind in kinds
     }
-    if not readable:
-        return ResultViewScope(cycle=cycle, actor_ref=actor_ref)
-
     groups: list[PerformanceFocusGroup] = []
-    if kind == FOCUS_RESULT_KIND:
-        groups = list((await db.execute(select(PerformanceFocusGroup).where(
+    if readable.get(FOCUS_RESULT_KIND):
+        groups = visible_focus_groups((await db.execute(select(PerformanceFocusGroup).where(
             PerformanceFocusGroup.cycle_ref == cycle.cycle_ref,
             PerformanceFocusGroup.view_permission.in_([0, 1, 2]),
-        ))).scalars().all())
-        visible_groups = visible_focus_groups(groups, actor_ref)
-        readable.intersection_update(set().union(*(set(group.employee_nos or []) for group in visible_groups)) if visible_groups else set())
-        groups = visible_groups
-    if not readable:
-        return ResultViewScope(cycle=cycle, actor_ref=actor_ref)
+        ))).scalars().all(), actor_ref)
+        readable[FOCUS_RESULT_KIND].intersection_update(
+            employee_no for group in groups for employee_no in (group.employee_nos or [])
+        )
+    employee_nos = set().union(*readable.values())
+    if not employee_nos:
+        return result
 
     projects = list((await db.execute(select(PerformanceProject).where(
         PerformanceProject.cycle_ref == cycle.cycle_ref,
         PerformanceProject.status == PROJECT_STATUS_STARTED,
     ).order_by(PerformanceProject.id))).scalars().all())
     if not projects:
-        return ResultViewScope(cycle=cycle, actor_ref=actor_ref)
+        return result
     latest = select(
         PerformanceProjectMemberSnapshot.project_id,
         func.max(PerformanceProjectMemberSnapshot.id).label("snapshot_id"),
@@ -150,16 +161,13 @@ async def resolve_result_view_scope(
     for project_id, employee_no in rows:
         project_members.setdefault(project_id, set()).add(employee_no)
 
-    scopes = {}
     for project in projects:
-        allowed = readable & project_members.get(project.id, set())
-        if kind == FOCUS_RESULT_KIND:
-            allowed.intersection_update(focus_group_members_for_project(groups, project))
-        if allowed:
-            scopes[project.id] = allowed
-    return ResultViewScope(
-        cycle=cycle,
-        actor_ref=actor_ref,
-        projects=[project for project in projects if project.id in scopes],
-        scopes=scopes,
-    )
+        members = project_members.get(project.id, set())
+        for kind, allowed_members in readable.items():
+            allowed = allowed_members & members
+            if allowed and kind == FOCUS_RESULT_KIND:
+                allowed.intersection_update(focus_group_members_for_project(groups, project))
+            if allowed:
+                result[kind].projects.append(project)
+                result[kind].scopes[project.id] = allowed
+    return result

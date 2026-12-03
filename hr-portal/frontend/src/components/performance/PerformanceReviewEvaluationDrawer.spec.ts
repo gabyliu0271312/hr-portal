@@ -42,6 +42,18 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(structuredClone(task))
   })
 
+  it('shows an accessible spinner in the open drawer, then replaces it with readonly content', async () => {
+    let finish!: (value: typeof task) => void
+    const detailLoader = vi.fn(() => new Promise<typeof task>(resolve => { finish = resolve }))
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, detailLoader } })
+    expect(document.body.querySelector('[role="progressbar"][aria-label="正在加载评估内容"]')?.textContent).toBe('')
+    expect(document.body.querySelector('button[aria-label="关闭"]')).not.toBeNull()
+    finish(structuredClone(task))
+    await flushPromises()
+    expect(document.body.querySelector('[role="progressbar"]')).toBeNull()
+    expect(document.body.querySelector('.performance-template-renderer--readonly')?.textContent).toContain('做得好的')
+  })
+
   it.each([false, true])('uses the 360° tab deadline rather than the main task deadline (read-only result scope: %s)', async readonly => {
     const reference: PerformanceReferenceTab = {
       key: 'management-feedback', kind: 'reviewer_360', node_id: 'feedback', node_name: '360°评估',

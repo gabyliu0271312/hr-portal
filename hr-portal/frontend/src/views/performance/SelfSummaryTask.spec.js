@@ -49,6 +49,23 @@ const task = {
   answers: {},
 }
 
+it('keeps a spinner in the write shell until an unlocked evaluation is editable', async () => {
+  let finish
+  const detail = vi.spyOn(performanceReviewApi, 'templateTask').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  try {
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    expect(wrapper.get('[role="progressbar"][aria-label="正在加载填写内容"]').text()).toBe('')
+    expect(wrapper.get('button[aria-label="返回"]').exists()).toBe(true)
+    finish({ ...structuredClone(task), task_kind: 'evaluation', final_result_locked: false })
+    await flushPromises()
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.getComponent(PerformanceTemplateRenderer).props('editable')).toBe(true)
+    expect(wrapper.get('.self-summary-footer .performance-button--primary').element.disabled).toBe(false)
+  } finally {
+    detail.mockRestore()
+  }
+})
+
 describe('reviewer 360 business tasks', () => {
   const roster = (version = 'roster-1') => ({ project_id: 3, task_id: 8, employee_no: 'E001', node_id: 'feedback', version, count: 0, manual_count: 0, editable: true, can_invite: true, items: [], total: 0, minimum_invited_count: 0, maximum_invited_count: null, maximum_invite_mode: 'LIMIT', second_prompt_enabled: false, second_prompt_count: null, second_prompt_mode: 'SUGGESTED', exclude_default_invite_from_limit: false })
   const loaded = kind => ({ ...structuredClone(task), task_id: 8, project_id: 3, node_id: 'invite', task_kind: kind, reviewer_360: roster(), answers: {}, form_schema: [{ id: 'reviewers', name: '', fields: [], elements: [{ kind: 'reviewer_360', id: 'roster', data: roster() }] }] })

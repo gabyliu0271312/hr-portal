@@ -312,14 +312,15 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
                 result.management_scopes[project.id] = scope
                 result.management_features[project.id] = hrbp_features
     if hasattr(db, "get"):
-        from app.performance.result_view_scope import FOCUS_RESULT_KIND, TEAM_RESULT_KIND, resolve_result_view_scope
+        from app.performance.result_view_scope import FOCUS_RESULT_KIND, TEAM_RESULT_KIND, resolve_result_view_scopes
         for cycle in cycles:
-            team_scope = await resolve_result_view_scope(db, context, cycle_id=cycle.id, kind=TEAM_RESULT_KIND)
-            if team_scope.employee_nos:
+            scopes = await resolve_result_view_scopes(
+                db, context, cycle_id=cycle.id, kinds=(TEAM_RESULT_KIND, FOCUS_RESULT_KIND),
+            )
+            if scopes[TEAM_RESULT_KIND].scopes:
                 result.team_result_cycle_refs.add(cycle.cycle_ref)
                 related_refs.add(cycle.cycle_ref)
-            focus_scope = await resolve_result_view_scope(db, context, cycle_id=cycle.id, kind=FOCUS_RESULT_KIND)
-            if focus_scope.employee_nos:
+            if scopes[FOCUS_RESULT_KIND].scopes:
                 result.focus_result_cycle_refs.add(cycle.cycle_ref)
                 related_refs.add(cycle.cycle_ref)
     result.cycles = [cycle for cycle in cycles if cycle.cycle_ref in related_refs]

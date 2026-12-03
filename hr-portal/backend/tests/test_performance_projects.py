@@ -5209,13 +5209,18 @@ async def test_review_overview_lightweight_reuses_status_and_editability_without
     access = _frontend_access(cycles=[cycle], review_projects=[(project, cycle)], visible={1: {11, 12}}, tasks={1: {21, 22}})
     visible_content = AsyncMock(side_effect=AssertionError("轻量模式不得加载答案/表单"))
     comparison = AsyncMock(side_effect=AssertionError("轻量模式不得计算比较详情"))
+    monkeypatch.setattr(routes, "resolve_frontend_access", AsyncMock(return_value=access))
     monkeypatch.setattr(routes, "_task_visible_content", visible_content)
     monkeypatch.setattr(routes.comparison_service, "evaluate_task", comparison)
-    response = await routes._build_review_overview(
-        project, cycle, [routes.project_payload(project, cycle)], access, [completed_node, future_node],
-        [completed, future], None, None, context(), SimpleNamespace(), include_content=False,
-        overdue_policy=(cycle, SimpleNamespace(overdue_single_submission_enabled=True, cycle_overdue_submission_override_enabled=False)),
+    rows = ([completed_node, future_node], [completed, future])
+    db = SimpleNamespace(
+        execute=AsyncMock(side_effect=[SimpleNamespace(scalars=lambda items=items: SimpleNamespace(all=lambda: items)) for items in rows]),
+        get=AsyncMock(return_value=SimpleNamespace(overdue_single_submission_enabled=True, cycle_overdue_submission_override_enabled=False)),
     )
+    timing = routes.Response()
+    response = await routes.review_overview(1, context(), db, cycle_id=1, include_content=False, response=timing)
+    db.get.assert_awaited_once_with(routes.PerformanceOtherSetting, 1)
+    assert [metric.split(";")[0] for metric in timing.headers["Server-Timing"].split(", ")] == ["review_access", "review_load", "review_build"]
     menu_nodes = [node for category in response["categories"] for node in category["nodes"]]
     assert [(node["node_id"], node["status"]) for node in menu_nodes] == [("done", "completed"), ("future", "not_started")]
     assert all("form_schema" not in node and "answers" not in node and "comparison" not in node and "reviewer_360" not in node for node in menu_nodes)

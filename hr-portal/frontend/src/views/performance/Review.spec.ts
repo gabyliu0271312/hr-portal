@@ -631,6 +631,48 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it.each([true, false])('loads the requested overview in parallel but reveals it only for an authorized project: %s', async allowed => {
+    usePerformanceProjectContextStore().resetIdentity()
+    Object.assign(routeQuery, { cycle_id: '1', project_id: '1', node: 'summary' })
+    let finishEntry!: (value: PerformanceNavigationContext) => void
+    vi.mocked(performanceNavigationApi.get).mockImplementationOnce(() => new Promise(resolve => { finishEntry = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(performanceReviewApi.overview).toHaveBeenCalledTimes(1)
+    expect(performanceReviewApi.overview).toHaveBeenCalledWith(1, undefined, 1)
+    expect(performanceReviewApi.navigation).not.toHaveBeenCalled()
+    expect(wrapper.find('.performance-loading--page').exists()).toBe(true)
+    expect(usePerformanceProjectContextStore().reviewOverview(1)).toBeNull()
+    finishEntry(navigationOf(1, allowed ? {} : { review_projects: [] }))
+    await flushPromises()
+    expect(usePerformanceProjectContextStore().reviewOverview(1) !== null).toBe(allowed)
+    if (allowed) expect(performanceReviewApi.navigation).toHaveBeenCalledWith(1)
+    else {
+      expect(wrapper.text()).toContain('当前项目不存在或无权查看')
+      expect(performanceReviewApi.navigation).not.toHaveBeenCalled()
+    }
+    wrapper.unmount()
+  })
+
+  it('discards the prefetched overview if identity switches while entry navigation is pending', async () => {
+    const store = usePerformanceProjectContextStore()
+    store.resetIdentity()
+    Object.assign(routeQuery, { cycle_id: '1', project_id: '1', node: 'summary' })
+    let finishEntry!: (value: PerformanceNavigationContext) => void
+    vi.mocked(performanceNavigationApi.get).mockImplementationOnce(() => new Promise(resolve => { finishEntry = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(performanceReviewApi.overview).toHaveBeenCalledTimes(1)
+    employeeSwitchEpoch.value++
+    store.setNavigation(navigationOf(1))
+    store.setActiveProjectId(1)
+    finishEntry(navigationOf(1))
+    await flushPromises()
+    expect(store.reviewOverview(1)).toBeNull()
+    expect(performanceReviewApi.navigation).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('drops late aggregated project menus after switching cycles', async () => {
     const projects = [overview.projects[0], { ...overview.projects[0], project_id: 2, project_name: '旧周期第二项目' }]
     let resolveOld!: (value: Awaited<ReturnType<typeof performanceReviewApi.navigation>>) => void
@@ -1798,13 +1840,13 @@ describe('PerformanceReview', () => {
 
   it('passes the reviewee into the evaluation task route', async () => {
     const evaluation = structuredClone(overview)
-    Object.assign(evaluation.categories[2].nodes[0], { node_id: 'manager-review', node_type: 'evaluation', task_kind: 'evaluation', entry_mode: 'template_task', task_id: 22, status: 'pending' })
+    Object.assign(evaluation.categories[2].nodes[0], { node_id: 'manager-review', node_name: '上级评估', node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: 'assessment.line_manager', entry_mode: 'template_task', task_id: 22, status: 'pending' })
     vi.mocked(performanceReviewApi.overview).mockResolvedValueOnce(evaluation)
     const wrapper = mountView()
     await flushPromises()
-    await wrapper.findAll('.review-node')[2].trigger('click')
+    await wrapper.findAll('.review-node').find(node => node.text().includes('上级评估'))!.trigger('click')
     await flushPromises()
-    wrapper.findComponent({ name: 'PerformanceManagementTable' }).vm.$emit('row-click', { task_id: 22, employee_no: 'E 002', status: 'pending' })
+    wrapper.getComponent(ProjectMemberListPanel).vm.$emit('select-member', { task_id: 22, employee_no: 'E 002', status: 'pending' })
     await flushPromises()
     expect(push).toHaveBeenLastCalledWith(expect.stringContaining('employee_no=E%20002'))
     wrapper.unmount()
