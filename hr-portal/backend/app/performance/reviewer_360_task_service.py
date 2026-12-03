@@ -167,7 +167,7 @@ def effective_limit(settings, task):
     return min(limits) if limits else None
 
 
-async def candidate_people(db, task, target, snapshot):
+async def candidate_people(db, task, target, snapshot, *, keyword=None):
     from app.performance import review_360_invites_router as invites
     from app.performance.assessment_roles import ROLE_BY_CODE, ROLE_BY_LABEL, node_role_code
 
@@ -194,7 +194,8 @@ async def candidate_people(db, task, target, snapshot):
                 for value in template.get("invite_executor_types") or [] if value in ROLE_BY_CODE or value in ROLE_BY_LABEL}
     allow = template.get("allow_invite_other_executors", False)
     partial = template.get("invite_executor_scope") == "PARTIAL"
-    return [person for person in await invites._snapshot_people(db, snapshot.source_snapshot_id)
+    people = await invites._snapshot_people(db, snapshot.source_snapshot_id, keyword=keyword) if keyword else await invites._snapshot_people(db, snapshot.source_snapshot_id)
+    return [person for person in people
             if person.employee_no != task.target_employee_no and invites._employment_status(person) != "离职"
             and (not roles_by_person.get(person.employee_no)
                  or allow and (not partial or roles_by_person[person.employee_no] <= selected))]

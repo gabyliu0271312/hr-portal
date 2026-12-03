@@ -1,15 +1,50 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { performanceReview360InviteApi, type PerformanceManager360InvitePreview } from '@/api/performance'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import PerformanceReviewer360InviteBody from './PerformanceReviewer360InviteBody.vue'
-import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
+import PerformanceSearchSelect, { type PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 
 const props = defineProps<{ taskId: number }>()
 const emit = defineEmits<{ close: [] }>()
 const roster = ref<PerformanceManager360InvitePreview>()
 const error = ref('')
+const options = ref<PerformanceSearchSelectOption[]>([])
+const searching = ref(false)
+const searchError = ref('')
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+let searchRequest: AbortController | undefined
+
+function resetSearch() {
+  clearTimeout(searchTimer)
+  searchRequest?.abort()
+  searchRequest = undefined
+  options.value = []
+  searching.value = false
+  searchError.value = ''
+}
+
+function search(value: string) {
+  resetSearch()
+  searching.value = true
+  const request = new AbortController()
+  searchRequest = request
+  searchTimer = setTimeout(async () => {
+    try {
+      const people = await performanceReview360InviteApi.searchManagerCandidates(props.taskId, value.trim(), request.signal)
+      if (!request.signal.aborted) options.value = people.map(person => ({
+        ...person, value: person.employee_no, label: person.display_name, searchText: `${person.display_name} ${person.employee_no}`,
+        subLabel: person.department || undefined, showAvatar: true, disabled: true, disabledText: '仅供查看',
+      }))
+    } catch {
+      if (!request.signal.aborted) searchError.value = '搜索失败，请重新输入后重试'
+    } finally {
+      if (!request.signal.aborted) searching.value = false
+    }
+  }, 250)
+}
+
 const hint = computed(() => {
   const data = roster.value
   const prefix = data?.exclude_default_invite_from_limit ? '除系统默认邀请外，' : ''
@@ -27,13 +62,16 @@ async function load() {
   }
 }
 onMounted(load)
+onBeforeUnmount(resetSearch)
 </script>
 
 <template>
   <PerformanceDialogShell :model-value="true" title="邀请 360° 评估人" width="var(--performance-manage-reviewers-dialog-width)" @update:model-value="emit('close')">
     <PerformanceReviewer360InviteBody v-if="roster" :items="roster.items" :voluntary-items="roster.voluntary_items" :total="roster.total" :minimum-hint="hint" manager-layout interactive>
       <template #search>
-        <PerformanceSearchSelect :model-value="null" placeholder="搜索成员" aria-label="搜索成员（当前仅可查看名单）" hide-arrow disabled disabled-surface="white" />
+        <PerformanceSearchSelect :model-value="null" :options="options" remote-search hide-arrow option-style="none" option-layout="detailed"
+          placeholder="搜索成员" aria-label="按姓名或工号搜索成员" :loading="searching" loading-text="正在搜索成员…"
+          :empty-text="searchError || '未找到可邀请的成员'" @search="search" @close="resetSearch" />
       </template>
     </PerformanceReviewer360InviteBody>
     <div v-else-if="error" class="manage-reviewers-state" role="alert">

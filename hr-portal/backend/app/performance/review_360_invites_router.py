@@ -104,10 +104,13 @@ class ManagerInvitePreviewOut(BaseModel):
     exclude_default_invite_from_limit: bool
 
 
-class InviteCandidateOut(PersonAvatarFields):
+class ManagerInviteCandidateOut(PersonAvatarFields):
     employee_no: str
     display_name: str
     department: str | None = None
+
+
+class InviteCandidateOut(ManagerInviteCandidateOut):
     job_family: str | None = None
     job_category: str | None = None
     job_sequence: str | None = None
@@ -196,16 +199,13 @@ def _latest_member_snapshot_scalar(project_id: int):
 
 
 async def _snapshot_people(
-    db: AsyncSession, snapshot_id: int
+    db: AsyncSession, snapshot_id: int, *, keyword: str | None = None
 ) -> list[PerformanceAuthorizationSnapshotPerson]:
-    rows = (
-        await db.execute(
-            select(PerformanceAuthorizationSnapshotPerson)
-            .where(PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot_id)
-            .order_by(PerformanceAuthorizationSnapshotPerson.display_name)
-        )
-    ).scalars().all()
-    return list(rows)
+    person = PerformanceAuthorizationSnapshotPerson
+    query = select(person).where(person.snapshot_id == snapshot_id).order_by(person.display_name)
+    if keyword:
+        query = query.where(person.display_name.icontains(keyword, autoescape=True) | person.employee_no.icontains(keyword, autoescape=True))
+    return list((await db.execute(query)).scalars().all())
 
 
 def _is_360_evaluation_node(node) -> bool:
@@ -386,6 +386,34 @@ async def manager_invite_preview(
     await hydrate_member_identities(db, [(item, project.id, task.member_snapshot_id) for item in people], include_delegations=False)
     await hydrate_avatar_rows(db, people)
     return ManagerInvitePreviewOut(**data)
+
+
+@router.get("/manager-preview/{task_id}/candidates", response_model=list[ManagerInviteCandidateOut])
+async def search_manager_invite_candidates(
+    task_id: int,
+    keyword: str = Query(min_length=1, max_length=128),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance import projects_router as shared, reviewer_360_task_service as service
+
+    task, node = await shared._self_summary_task(task_id, context, db, "evaluation")
+    project = await _get_project(db, task.project_id)
+    await authorize_manager_roster(db, context, task, node, project)
+    keyword = keyword.strip()
+    if not keyword:
+        return []
+    snapshot = await db.get(PerformanceProjectMemberSnapshot, task.member_snapshot_id)
+    if snapshot is None or snapshot.project_id != project.id or snapshot.cycle_ref != task.cycle_ref:
+        raise HTTPException(404, "PROJECT_MEMBER_NOT_FOUND")
+    target = await service.evaluation_node(db, project, node)
+    assigned = {str(item.handler_ref) for item in await _invite_tasks(db, project.id, target.id, task.target_employee_no)
+                if item.revoked_at is None and item.member_snapshot_id == snapshot.id and item.cycle_ref == task.cycle_ref}
+    candidates = await service.candidate_people(db, task, target, snapshot, keyword=keyword)
+    items = [ManagerInviteCandidateOut(employee_no=person.employee_no, display_name=person.display_name, department=organization_leaf(person))
+             for person in candidates if person.employee_no not in assigned and _employment_status(person) != "已离职"][:20]
+    await hydrate_avatar_rows(db, items)
+    return items
 
 
 @router.get("/projects/{project_id}", response_model=InviteListOut)

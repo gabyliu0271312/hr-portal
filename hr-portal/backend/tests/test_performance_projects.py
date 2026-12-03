@@ -130,8 +130,25 @@ async def test_reviewer_360_manager_preview_excludes_drafts_and_counts_invites_o
 
 
 @pytest.mark.asyncio
+async def test_reviewer_360_manager_search_returns_only_unassigned_eligible_people(manager_360_backend):
+    from app.performance.models import PerformanceNodeTask
+
+    data = manager_360_backend
+    data.evaluations.append(PerformanceNodeTask(id=801, project_id=1, cycle_ref="C1", member_snapshot_id=data.snapshot.id,
+        node_snapshot_id=12, task_kind="evaluation", target_employee_no="E1", handler_ref="N1", status="pending", source_type="VOLUNTARY"))
+    data.invites._snapshot_people.return_value = [person for person in data.people if person.employee_no in {"D1", "R1", "N1", "N2"}]
+    assert await data.invites.search_manager_invite_candidates(data.task.id, "  ", context(), data.db) == []
+    data.invites._snapshot_people.assert_not_awaited()
+    items = await data.invites.search_manager_invite_candidates(data.task.id, "  测试  ", context(), data.db)
+    data.invites._snapshot_people.assert_awaited_once_with(data.db, data.snapshot.source_snapshot_id, keyword="测试")
+    assert [item.employee_no for item in items] == ["N2"]
+    data.db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search", [False, True])
 @pytest.mark.parametrize("reason, status", [("other_handler", 404), ("reviewee", 404), ("wrong_role", 404), ("revoked", 404), ("future", 404), ("snapshot", 404), ("anonymous", 403), ("ambiguous", 409)])
-async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rosters(manager_360_backend, reason, status):
+async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rosters(manager_360_backend, reason, status, search):
     from fastapi import HTTPException
 
     data = manager_360_backend
@@ -144,7 +161,10 @@ async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rost
     if reason == "anonymous": data.project.settings = {"anonymous_360_snapshot": {"config": {"enable": True, "anonymous_object": "all"}}}
     if reason == "ambiguous": data.invites._project_nodes.return_value.append(SimpleNamespace(id=13, node_id="other", node_type="evaluation", config=data.target.config))
     with pytest.raises(HTTPException) as error:
-        await data.invites.manager_invite_preview(data.task.id, context(), data.db)
+        if search:
+            await data.invites.search_manager_invite_candidates(data.task.id, "测试", context(), data.db)
+        else:
+            await data.invites.manager_invite_preview(data.task.id, context(), data.db)
     assert error.value.status_code == status
     data.invites._invite_tasks.assert_not_awaited()
     data.db.commit.assert_not_awaited()

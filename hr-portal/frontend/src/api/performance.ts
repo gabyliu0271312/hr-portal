@@ -504,7 +504,13 @@ export type PerformanceManager360InvitePreview = Pick<PerformanceReview360Invite
   voluntary_items: PerformanceReview360InvitedReviewer[]
 }
 
+type PerformanceManager360InviteCandidate = Pick<PerformanceReview360InviteCandidate, keyof PersonAvatarFields | 'employee_no' | 'display_name' | 'department'>
+
 export const performanceReview360InviteApi = {
+  async searchManagerCandidates(taskId: number, keyword: string, signal: AbortSignal): Promise<PerformanceManager360InviteCandidate[]> {
+    const { data } = await api.get<PerformanceManager360InviteCandidate[]>(`/performance/review-360/invites/manager-preview/${taskId}/candidates`, { params: { keyword }, signal })
+    return data
+  },
   async managerPreview(taskId: number): Promise<PerformanceManager360InvitePreview> {
     const { data } = await api.get<PerformanceManager360InvitePreview>(`/performance/review-360/invites/manager-preview/${taskId}`)
     return data

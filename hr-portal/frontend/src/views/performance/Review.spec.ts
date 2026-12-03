@@ -2335,6 +2335,7 @@ describe('PerformanceReview', () => {
     const row = { task_id: 1, employee_no: 'E1', display_name: '员工', status: 'completed', due_at: null, completion: '1/2', evaluate_ratio: evaluateRatio, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([row, { ...row, task_id: 42, employee_no: 'E2' }])
     const preview = vi.spyOn(performanceReview360InviteApi, 'managerPreview')
+    const search = vi.spyOn(performanceReview360InviteApi, 'searchManagerCandidates').mockResolvedValue([{ employee_no: 'C10', display_name: '测试候选人', department: '测试部门' }])
     const candidates = vi.spyOn(performanceReview360InviteApi, 'candidates')
     const submit = vi.spyOn(performanceReview360InviteApi, 'submit')
     const revoke = vi.spyOn(performanceReview360InviteApi, 'revoke')
@@ -2365,10 +2366,34 @@ describe('PerformanceReview', () => {
       if (state === 'forbidden') {
         expect(dialog.querySelector('[role="alert"]')?.textContent?.trim()).toBe('当前名单不可查看')
         expect(roster()).toBeNull()
+        expect(dialog.querySelector('input[placeholder="搜索成员"]')).toBeNull()
       } else {
         expect(dialog.textContent).toContain('已邀请列表：当前共 0 人')
         expect(dialog.textContent).not.toContain('已评人')
-        expect(dialog.querySelector<HTMLInputElement>('input[placeholder="搜索成员"]')?.disabled).toBe(true)
+        const input = dialog.querySelector<HTMLInputElement>('input[placeholder="搜索成员"]')!
+        expect(input.disabled || input.readOnly).toBe(false)
+        if (state === 'empty') {
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+          try {
+            input.focus()
+            expect(search).not.toHaveBeenCalled()
+            input.value = '测试候选'
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            await flushPromises()
+            await vi.advanceTimersByTimeAsync(250)
+            expect(search).toHaveBeenCalledWith(42, '测试候选', expect.any(AbortSignal))
+            const result = document.body.querySelector<HTMLButtonElement>('.performance-select-shell__popup [role="option"]')
+            expect(result?.textContent).toContain('测试候选人')
+            expect(result?.disabled).toBe(true)
+            input.value = ''
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            await flushPromises()
+            expect(document.body.querySelector('.performance-select-shell__popup')).toBeNull()
+            expect(search).toHaveBeenCalledTimes(1)
+          } finally {
+            vi.useRealTimers()
+          }
+        }
         expect([...roster()!.querySelectorAll('td')].map(cell => cell.textContent?.trim())).toEqual(['不同上级同事', '暂无人员', '相同上级同事', '暂无人员'])
         const voluntary = dialog.querySelector('table[aria-label="360° 自愿评估列表"]')
         if (state === 'voluntary') {
