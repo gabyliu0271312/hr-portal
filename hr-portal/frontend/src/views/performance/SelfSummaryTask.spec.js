@@ -5,6 +5,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PerformanceComparisonReasonDialog from '@/components/performance/PerformanceComparisonReasonDialog.vue'
 import PerformanceComparisonNotice from '@/components/performance/PerformanceComparisonNotice.vue'
+import PerformanceLockedEvaluationContent from '@/components/performance/PerformanceLockedEvaluationContent.vue'
+import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
 import PerformanceReferenceContent from '@/components/performance/PerformanceReferenceContent.vue'
 import PerformanceReviewContent from '@/components/performance/PerformanceReviewContent.vue'
 import PerformancePromptNotice, { promptDefinitions } from '@/components/performance/PerformancePromptNotice.vue'
@@ -289,6 +291,40 @@ describe('comparison runtime', () => {
     submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask').mockResolvedValue({ answers: { rating: 'one' }, version: 3, submitted_at: '2026-11-17T00:00:00Z' })
   })
   afterEach(() => { vi.useRealTimers(); vi.mocked(useRoute).mockReturnValue({ query: { task_id: 'task-1' } }) })
+
+  it('keeps the write layout switch while using the same locked content as the read drawer', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 1280, height: 700, left: 0, top: 0, right: 1280, bottom: 700 })
+    const response = loaded({ node_id: 'final', node_name: '上级评估', final_result_locked: true, submitted_at: null,
+      comparison: result({ reason: '正式对比理由' }), has_draft: true, draft_answers: { rating: 'five' }, draft_diff_reason: '私有草稿理由',
+      answers: {}, reference_tabs: [{ key: 'ref', node_id: 'ref', node_name: '工作总结', status: 'pending', form_schema: [], answers: {} }] })
+    const load = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(response)
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    const drawer = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 91 }, global: { stubs: { Teleport: true } } })
+    await flushPromises()
+    const locked = wrapper.getComponent(PerformanceLockedEvaluationContent)
+    const read = drawer.getComponent(PerformanceLockedEvaluationContent)
+    const comparison = locked.getComponent(PerformanceComparisonNotice)
+    expect(locked.get('.readonly-rating').text()).toBe(read.get('.readonly-rating').text())
+    expect(comparison.text()).toBe(read.getComponent(PerformanceComparisonNotice).text())
+    expect(comparison.text()).toContain('正式对比理由')
+    expect(wrapper.text()).not.toContain('私有草稿理由')
+    expect(wrapper.find('.locked-evaluation-submission').exists()).toBe(false)
+    const control = wrapper.getComponent(PerformanceWriteModeSwitch)
+    expect(control.get('.write-mode-trigger').text()).toBe('全屏填写')
+    await control.get('.write-mode-trigger').trigger('click')
+    await control.get('[role="radio"][aria-label="双屏填写"]').trigger('click')
+    expect(wrapper.find('.performance-split-workspace.is-split').exists()).toBe(true)
+    expect(wrapper.get('.reference-tabs').text()).toContain('工作总结')
+    expect(wrapper.getComponent(PerformanceLockedEvaluationContent).element).toBe(locked.element)
+    expect(localStorage.getItem('userMode')).toBe('basicWriteMode')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(preview).not.toHaveBeenCalled()
+    expect(performanceReviewApi.saveTemplateTaskDraft).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+    expect(wrapper.find('.self-summary-footer').exists()).toBe(false)
+    expect(wrapper.find('form.performance-template-renderer').exists()).toBe(false)
+  })
 
   it('renders one warning under the title, debounces rating only and keeps the no-hit configuration active', async () => {
     preview.mockResolvedValueOnce({ comparison: result({ matches: [] }) })
@@ -838,11 +874,10 @@ describe('SelfSummaryTask', () => {
     expect(wrapper.find('.performance-draft-choice').exists()).toBe(false)
     expect(wrapper.find('[contenteditable="true"]').exists()).toBe(false)
     expect(wrapper.find('.self-summary-footer').exists()).toBe(false)
-    if (!submittedAt) {
-      expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('edit')
-      wrapper.getComponent(PerformanceTemplateRenderer).vm.$emit('submit')
-      await flushPromises()
-    }
+    expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('readonly')
+    expect(wrapper.find('form.performance-template-renderer').exists()).toBe(false)
+    expect(wrapper.findComponent(PerformanceRichTextEditor).exists()).toBe(false)
+    expect(wrapper.find('.locked-evaluation-submission').exists()).toBe(false)
     expect(save).not.toHaveBeenCalled()
     expect(submit).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -865,7 +900,12 @@ describe('SelfSummaryTask', () => {
     expect(performanceReviewApi.selfSummary).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('当前结果已完成校准，你无法再次修改')
     expect(wrapper.text()).toContain('校准后答案')
-    expect(wrapper.find('[contenteditable="true"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('待保存')
+    expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('readonly')
+    expect(wrapper.findComponent(PerformanceRichTextEditor).exists()).toBe(false)
+    expect(wrapper.find('.self-summary-footer').exists()).toBe(false)
+    expect(wrapper.find('.write-mode-trigger').exists()).toBe(true)
+    expect(push).not.toHaveBeenCalled()
     wrapper.unmount()
     vi.useRealTimers()
   })

@@ -13941,7 +13941,13 @@ async def test_explicit_calibration_completion_locks_final_without_rewriting_tas
     calibration.answers = {"text": "首次校准结果"}
     final_task.available_at = datetime(2020, 1, 1, tzinfo=UTC)
     final_task.due_at = datetime(2099, 1, 1, tzinfo=UTC)
+    final_task.comparison_state = {"actor_drafts": {"ADMIN": {"reason": "私有对比草稿", "context": "draft"}}}
     original = deepcopy(vars(final_task))
+    formal_comparison = {"rule_id": "rule-1", "active": True, "reason": "正式对比理由", "matches": []}
+    async def evaluate_comparison(db, task, node, project, answers=None, **options):
+        assert answers is None
+        return None, formal_comparison if options.get("viewer_schemas") is not None else None
+    monkeypatch.setattr(data.routes.comparison_service, "evaluate_task", evaluate_comparison)
     monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(final_task, data.nodes[1])))
     monkeypatch.setattr(data.routes, "_overdue_submission_allowed", AsyncMock(return_value=True))
     monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="activity_manager"))
@@ -13967,6 +13973,9 @@ async def test_explicit_calibration_completion_locks_final_without_rewriting_tas
             assert detail["editable"] is False and detail["submit_allowed"] is False
             assert detail["answers"] == {"text": "首次校准结果"}
             assert detail["has_draft"] is False and detail["draft_answers"] == {}
+            assert detail["comparison"] == formal_comparison
+            assert detail["draft_diff_reason"] is None and detail["draft_comparison_reasons"] == []
+            assert bool(detail["submitted_at"]) is submitted
             management = await client.get("/api/v1/performance/projects/1/members/E1/detail?root_review_id=1")
             assert management.status_code == 200, management.text
             body = management.json()
@@ -13977,12 +13986,15 @@ async def test_explicit_calibration_completion_locks_final_without_rewriting_tas
             assert final_tab["final_result_locked"] is True and final_tab["answers"] == detail["answers"]
             stage = next(view for view in body["stage_views"] if view["node_id"] == "node-20")
             assert stage["can_fill"] is False and stage["final_result_locked"] is True
+        locked_write = (await client.get(path)).json()
         drawer = await client.get(path + "?view=drawer")
         assert drawer.status_code == 200, drawer.text
         detail = drawer.json()
         assert detail["final_result_locked"] and not detail["editable"] and not detail["submit_allowed"]
         assert [tab["node_id"] for tab in detail["management_tabs"]] == ["node-20"]
-        assert detail["management_tabs"][0]["answers"] == {"text": "首次校准结果"}
+        read_tab = detail["management_tabs"][0]
+        for field in ("form_schema", "answers", "comparison", "answer_submissions"):
+            assert locked_write[field] == read_tab[field]
         for suffix, method in [("/draft", client.patch), ("/submit", client.post)]:
             refused = await method(path + suffix, json={"answers": {"text": "试图覆盖"}, "version": 1})
             assert refused.status_code == 409 and refused.json()["detail"] == "FINAL_RESULT_CALIBRATED"

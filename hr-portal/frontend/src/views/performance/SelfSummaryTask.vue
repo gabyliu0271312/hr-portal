@@ -22,11 +22,13 @@
         <section v-else-if="loadError" class="state error"><p>{{ loadError }}</p><button type="button" @click="load()">重新加载</button></section>
         <template v-else>
           <div v-show="isSplit || activeTab === 'current'" class="task-content">
-            <section v-if="!isReconsiderationTask && !task.form_schema.length && !hasReviewer360Element" class="state">暂无填写内容</section>
+            <div v-if="task.final_result_locked" class="task-form-shell">
+              <PerformanceLockedEvaluationContent class="task-locked-content" :title="task.node_name" :sections="task.form_schema" :answers="task.answers" :comparison="task.comparison" :task-id="task.task_id" :submissions="task.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === task.node_id && view.anonymous)" />
+            </div>
+            <section v-else-if="!isReconsiderationTask && !task.form_schema.length && !hasReviewer360Element" class="state">暂无填写内容</section>
             <div v-else ref="draftAnchor" class="task-form-shell">
               <div v-if="task.calibration_notice" class="task-notices task-notices--calibration"><PerformancePromptNotice type="info" multiline>{{ task.calibration_notice }}</PerformancePromptNotice></div>
               <div class="task-notices task-notices--submission">
-                <PerformanceReviewCompletionNotice v-if="task.final_result_locked" :editable="false" :message="FINAL_RESULT_LOCKED_MESSAGE" />
                 <PerformanceReviewCompletionNotice v-if="!isReconsiderationTask && (viewing || latestSubmission)" :editable="viewing && task.editable && task.submit_allowed && !task.final_result_locked" :task-id="task.task_id" :task-kind="task.task_kind || props.taskKind" :employee-no="task.person.employee_no" :message="submissionMessage" @edit="choice => load(choice || 'edit')" />
               </div>
               <PerformanceDraftChoice :visible="draftOpen" :anchor="draftAnchor" :task="task" :employee-no="task.person.employee_no" @close="draftOpen = false; viewing = true; draftPending = false" @choose="choice => load(choice)" />
@@ -69,6 +71,7 @@ import { usePerformanceComparison, performanceComparisonContext, performanceComp
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import PerformanceDraftChoice from '@/components/performance/PerformanceDraftChoice.vue'
 import PerformanceReviewCompletionNotice from '@/components/performance/PerformanceReviewCompletionNotice.vue'
+import PerformanceLockedEvaluationContent from '@/components/performance/PerformanceLockedEvaluationContent.vue'
 import { performanceReview360FeedbackApi, performanceReviewApi, FINAL_RESULT_LOCKED_MESSAGE, type PerformanceReview360InviteList, type PerformanceComparisonReason, type PerformanceComparisonSubmission, type PerformanceReferenceTab, type SelfSummaryTask } from '@/api/performance'
 import PerformanceMemberReminderDialog from '@/components/performance/PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
@@ -302,17 +305,23 @@ function closeReconsiderationOnConflict(error: unknown) {
   task.value.submit_allowed = false
   loadError.value = errorMessage(error, '')
 }
-async function lockFinalResultOnConflict(error: unknown) {
-  if ((error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail !== 'FINAL_RESULT_CALIBRATED') return
+function enterFinalResultLock() {
   task.value.final_result_locked = true
   task.value.editable = false
   task.value.submit_allowed = false
   pendingSave = false
   window.clearTimeout(saveTimer)
+  invalidateComparison()
+  comparisonDialogOpen.value = false
   draftOpen.value = false
   draftPending.value = false
   overdueConfirmOpen.value = false
+  giveupConfirmOpen.value = false
   saveMessage.value = FINAL_RESULT_LOCKED_MESSAGE
+}
+async function lockFinalResultOnConflict(error: unknown) {
+  if ((error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail !== 'FINAL_RESULT_CALIBRATED') return
+  enterFinalResultLock()
   await load()
 }
 async function load(choice?: 'use' | 'discard' | 'edit') {
@@ -350,12 +359,7 @@ async function load(choice?: 'use' | 'discard' | 'edit') {
     activeTab.value = 'current'
     Object.keys(answers).forEach(key => delete answers[key])
     if (loaded.final_result_locked) {
-      loaded.editable = false
-      loaded.submit_allowed = false
-      viewing.value = Boolean(loaded.submitted_at)
-      draftOpen.value = false
-      draftPending.value = false
-      saveMessage.value = FINAL_RESULT_LOCKED_MESSAGE
+      enterFinalResultLock()
     } else if (reconsiderationClosed.value) {
       viewing.value = true
       draftOpen.value = false
@@ -383,7 +387,7 @@ async function load(choice?: 'use' | 'discard' | 'edit') {
     resetComparison(loaded.comparison || null, restoreReasonDraft ? loaded.draft_diff_reason : undefined, restoreReasonDraft ? loaded.draft_comparison_reasons : undefined)
     comparisonReasonContext.value = restoreReasonDraft ? loaded.draft_comparison_context || loaded.comparison?.context || '' : loaded.comparison?.context || ''
     savedComparisonDraft = JSON.stringify(comparisonDraft())
-    if (hasComparison.value && !viewing.value && !draftPending.value) scheduleComparison()
+    if (hasComparison.value && !loaded.final_result_locked && !viewing.value && !draftPending.value) scheduleComparison()
   } catch (error) {
     if (current()) loadError.value = errorMessage(error, '自我总结加载失败，请稍后重试')
   } finally {
@@ -683,6 +687,8 @@ onBeforeUnmount(() => { disposed = true; ++taskEpoch; ++loadRequest; pendingSave
 .performance-split-workspace.is-split .task-notices--calibration,.performance-split-workspace.is-split .task-notices--submission{padding:16px 20px 0}
 .task-template-renderer,.task-content > .state{flex:1 0 auto;min-height:0}
 .task-template-renderer{padding:12px 30px;border-radius:8px;background:var(--color-bg-card)}
+.task-locked-content{padding:var(--spacing-3) var(--performance-content-surface-padding)}
+.performance-split-workspace.is-split .task-locked-content{padding-block-start:var(--spacing-4)}
 .task-reference-content{display:flex;flex-direction:column;min-height:0;padding:var(--spacing-5);border-radius:var(--radius-lg);background:var(--color-bg-card)}
 .task-reference-content.performance-reference-content--360{padding-block:var(--spacing-3)}
 .task-reference-content.performance-reference-content--history{padding:0;background:transparent}
@@ -704,5 +710,5 @@ onBeforeUnmount(() => { disposed = true; ++taskEpoch; ++loadRequest; pendingSave
 .reference-scroll > .state{padding:20px}
 .reference-scroll > *{flex:1 0 auto;min-width:0}
 .narrow-mode-notice{padding:8px 16px 0;color:var(--color-text-secondary);font-size:12px;margin:0}
-@media(max-width:640px){.task-template-renderer,.task-notices--calibration,.task-notices--submission,.task-reconsideration{padding-inline:16px}}
+@media(max-width:640px){.task-template-renderer,.task-notices--calibration,.task-notices--submission,.task-reconsideration{padding-inline:16px}.task-locked-content{padding-inline:var(--spacing-4)}}
 </style>

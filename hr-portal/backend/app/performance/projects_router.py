@@ -1164,9 +1164,10 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     submission_sources = []
     content_options = {"submission_sources": submission_sources} if task.task_kind == "calibration" else {}
     current_template = (node.config or {}).get("template") or {}
-    manager_drawer = view == "drawer" and task.task_kind == "evaluation" and node_role_code({
-        "node_type": getattr(node, "node_type", task.task_kind), **current_template,
-    }) in MANAGER_ROLE_CODES
+    current_role_code = node_role_code({"node_type": getattr(node, "node_type", task.task_kind), **current_template})
+    manager_evaluation = task.task_kind == "evaluation" and current_role_code in MANAGER_ROLE_CODES
+    locked_manager_evaluation = final_result_locked and manager_evaluation
+    manager_read_body = manager_evaluation and (view == "drawer" or locked_manager_evaluation)
     if reviewer_task:
         from app.performance.reviewer_360_task_service import previous_ready
         if not await previous_ready(db, task, node):
@@ -1175,7 +1176,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         schema = build_self_summary_schema(await _self_summary_template(task, node, db), include_prompts=True, filling=editable and submit_allowed and (task.submitted_at is None or view == "edit"))
         answers = project_self_summary_answers(schema, task.answers or {})
     else:
-        schema, answers = ([], {}) if manager_drawer else await _task_visible_content(task, node, db, filling=editable and submit_allowed, **content_options)
+        schema, answers = ([], {}) if manager_read_body else await _task_visible_content(task, node, db, filling=editable and submit_allowed, **content_options)
     effective = None
     calibration_final = None
     if task.task_kind == "calibration":
@@ -1225,11 +1226,6 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         show_result_and_modify = bool(template.get("show_result_and_modify", True))
         keep_result = ((getattr(task, "draft_answers", None) or {}).get("keep_result") or (task.answers or {}).get("keep_result") or "change") if show_result_and_modify else "keep"
     management_detail = None
-    current_role_code = node_role_code({
-        "node_type": getattr(node, "node_type", task.task_kind),
-        **current_template,
-    })
-    manager_evaluation = task.task_kind == "evaluation" and current_role_code in MANAGER_ROLE_CODES
     if manager_evaluation and task.submitted_at is not None:
         answer_submissions = await _calibration_answer_submissions(task, [task], db)
     if (manager_evaluation or task.task_kind in {"result_communication", "result_reconsideration"} and view == "drawer") and member is not None:
@@ -1242,10 +1238,12 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
             reference_node_id=node.node_id, source_task_id=task.id,
             **({"task_drawer_source": task} if (
                 view == "drawer" and task.task_kind == "result_communication"
-                or manager_drawer and current_template.get("include_final_result")
+                or manager_read_body and current_template.get("include_final_result")
             ) else {}),
-            **({"view": view, "tab": tab, "keep_configured_360": manager_evaluation} if view == "drawer" else {}),
+            **({"view": "drawer", "tab": tab if view == "drawer" else None, "keep_configured_360": manager_evaluation}
+               if view == "drawer" or locked_manager_evaluation else {}),
         )
+    locked_tab = next((item for item in (management_detail or {}).get("management_tabs", []) if item["node_id"] == node.node_id), None) if locked_manager_evaluation else None
     reconsideration_detail = None
     if task.task_kind == "result_reconsideration":
         if management_detail is not None:
@@ -1256,7 +1254,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
             reconsideration_detail, _ = await _reconsideration_detail(project, member, node, related, context, actor, db, source_task_id=task.id)
         if reconsideration_detail is not None:
             answer_submissions = [{"display_name": reconsideration_detail["submitted_by"], "submitted_at": reconsideration_detail["submitted_at"]}] if reconsideration_detail["submitted_by"] and reconsideration_detail["submitted_at"] else []
-    if manager_drawer:
+    if manager_read_body:
         if management_detail is None:
             schema, answers = await _task_visible_content(task, node, db, filling=editable and submit_allowed)
         else:
@@ -1290,10 +1288,15 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
             "submitted": submitted,
             "can_remind": can_remind,
         }
-    if isinstance(task, PerformanceNodeTask):
-        _, comparison = await comparison_service.evaluate_task(db, task, node, project, visible_draft if visible_draft is not None else answers, include_history=True)
+    if locked_tab is not None:
+        comparison = locked_tab.get("comparison")
+        answer_submissions = locked_tab.get("answer_submissions", [])
+    elif isinstance(task, PerformanceNodeTask):
+        comparison_answers = None if final_result_locked else visible_draft if visible_draft is not None else answers
+        _, comparison = await comparison_service.evaluate_task(db, task, node, project, comparison_answers, include_history=True)
     else:
         comparison = None
+    draft_comparison = comparison_service.actor_draft_projection(task, actor_ref, None if final_result_locked else comparison)
     reference_tabs = [] if management_detail is not None and view == "drawer" else await _reference_tabs(
         task, node, project, actor_ref, db, context=context,
         **({"history_actor": actor} if member is not None else {}),
@@ -1319,9 +1322,9 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     payload = {
         "comparison": comparison,
         **({"reviewer_360": reviewer_360} if reviewer_task else {}),
-        **comparison_service.actor_draft_projection(task, actor_ref, comparison),
+        **draft_comparison,
         "result_version": (shared_state or {}).get("revision", 0) if shared else None,
-        "draft_base_result_version": (draft_entry or {}).get("base_result_version") if shared else None,
+        "draft_base_result_version": (draft_entry or {}).get("base_result_version") if shared and not final_result_locked else None,
         "reconsideration_reason": reconsideration_reason,
         "reconsideration_closed": reconsideration_closed,
         **({"reconsideration": reconsideration_detail} if task.task_kind == "result_reconsideration" else {}),
@@ -1361,7 +1364,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         "form_schema": schema,
         "answers": answers,
         **({"answer_submissions": answer_submissions} if shared or reviewer_task or task.task_kind in {"calibration", "result_reconsideration"} or manager_evaluation else {}),
-        "has_draft": not final_result_locked and (visible_draft is not None or bool(comparison_service.actor_draft_projection(task, actor_ref, comparison)["draft_comparison_reasons"]) or comparison_service.actor_draft_projection(task, actor_ref, comparison)["draft_diff_reason"] is not None),
+        "has_draft": not final_result_locked and (visible_draft is not None or bool(draft_comparison["draft_comparison_reasons"]) or draft_comparison["draft_diff_reason"] is not None),
         "draft_answers": {} if final_result_locked else ({key: deepcopy(value) for key, value in (visible_draft or {}).items() if key == "keep_result" or any(field["id"] == key for section in schema for field in section.get("fields") or [])} if task.task_kind == "result_reconsideration" else project_self_summary_answers(schema, visible_draft or {})),
         "prompts": comparison_service.comparison_prompts(comparison),
         "calibration_notice": "绩效校准人修改评估内容后会产生修改记录" if task.task_kind == "calibration" else None,

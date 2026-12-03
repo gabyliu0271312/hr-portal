@@ -409,6 +409,9 @@
   - 允许修改：Review、SelfSummaryTask、EvaluationDrawer、ConfirmDialog、api/performance及现有对应测试，tokens.css仅添加必要共享尺寸token；不全局重设计。
   - 复用UiButton、PerformanceConfirmDialog、WarningFilled、原完成提示和TemplateRenderer；完成按钮80×32、r6、14/22；确认外宽534有视口上限，24内边距、24图标、16/24/600标题、14/22正文/40缩进、12按钮间距。状态颜色/字体来自全局token。
   - 验收：N=0/N>0、loading/error/cancel/retry/permission、已完成仍可编辑校准；锁定记录同时展示，单屏/双屏/侧栏/390px白卡内边距与无横向溢出。独立实际PNG需后续获取，不拿旧截图冒充。
+  - 终评锁定补修（2026-12-03）：上级评估 write 入口保留双屏/全屏，锁定正文与 read 抽屉共用只读组件；两个现有 GET 入口显示同一受权正式答案、对比理由和真实提交记录，未提交不伪造记录；迟到保存/提交仍返回 `409 FINAL_RESULT_CALIBRATED` 并重读正式结果。无权限口径调整或数据库迁移。
+  - 本地测试：终评前端 4 文件 468 通过，相邻组件与项目管理 3 文件 156 通过；隔离 ASGI 锁定专项 2 通过（原终评已提交/未提交），此前后端扩展回归 1371 通过、5 跳过。`npm run build` 的 `vue-tsc --noEmit` 和 Vite 通过（Vite 1m22s）；3 个改动组件 UI 规则检查零违规，`git diff --check` 通过。
+  - 浏览器：隔离 Chromium 合成数据下，鼠标双屏→全屏→双屏，390px 自动回退全屏、白卡左右各 16px 且无横向溢出，放宽后恢复双屏；read 抽屉与 write 正式正文、空值及对比理由一致，无编辑器、提交栏或写请求。已核对[全屏实际 PNG](../ui-blueprints/CR-010-F18-T02-locked-evaluation.png)（`ev_fb2193e1195f…`）。未验真实 PostgreSQL 或生产，不据此勾选整卡；未部署，本地夹具已关闭。
 - [ ] CR-010-F19-T01 全任务公共催办闭环
   - 类型：后端/前端/API/权限；独立文件并行，projects_router与共享API类型由单一所有者串行整合。
   - GET /projects/{id}/members/{employee}/reminder-tasks：source_task_id可选及可选真实node/task筛选，返回该员工冻结范围内合法候选、独立can_remind。POST同成员/remind-batch提交task_ids及skip_recently_reminded，服务端重新验权，不接受任意receiver。

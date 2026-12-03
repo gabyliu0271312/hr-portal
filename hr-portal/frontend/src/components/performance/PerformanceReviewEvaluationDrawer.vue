@@ -15,12 +15,10 @@
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ managementTab.node_name }}</span><PerformanceChangeHistory v-if="managementTab.reconsideration?.history.length || managementTab.result_history?.length" :key="managementTab.key" :history="managementTab.reconsideration?.history || managementTab.result_history || []" :sections="managementTab.reconsideration?.form_schema || managementTab.form_schema" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" /></div>
             <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" @edit="editReconsideration" @remind="remindReconsideration" />
-            <PerformanceReviewCompletionNotice v-else-if="managementTabLocked" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
-            <template v-if="!managementTab.reconsideration">
+            <PerformanceLockedEvaluationContent v-else-if="managementTabLocked" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === managementTab?.node_id && view.anonymous)" />
+            <template v-else>
             <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" :message="message" @edit="edit" />
-            <PerformanceComparisonNotice v-if="managementTabLocked" :comparison="managementTab.comparison" :task-id="managementTab.task_id" readonly />
-            <PerformanceTemplateRenderer v-if="managementTabLocked" mode="readonly" :sections="managementTab.form_schema" :answers="managementTab.answers" />
-            <PerformanceReferenceContent v-else-if="!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" @fill="fillReference" @remind="forwardReminder" />
+            <PerformanceReferenceContent v-if="!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" @fill="fillReference" @remind="forwardReminder" />
             <div v-else-if="stageView" class="performance-stage-empty">
               <img src="/performance-no-submit.svg" alt="" width="120" height="120">
               <p>暂未提交</p>
@@ -55,8 +53,8 @@
                 </div>
               </div>
             </template>
+            <PerformanceLockedEvaluationContent v-else-if="task?.final_result_locked" :sections="task.form_schema" :answers="task.answers" :comparison="task.comparison" :task-id="task.task_id" :submissions="task.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === task?.node_id && view.anonymous)" />
             <template v-else>
-            <PerformanceReviewCompletionNotice v-if="task?.final_result_locked" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
             <PerformanceReviewCompletionNotice v-for="(message, index) in completionMessages" :key="index" :task-id="task?.task_id ?? undefined" :task-kind="task?.task_kind" :employee-no="displayPerson.employee_no" variant="evaluation-drawer" :editable="taskEditable && index === completionMessages.length - 1" :message="message" @edit="edit" />
             <PerformanceComparisonNotice :comparison="task?.comparison" :task-id="task?.task_id" readonly />
             <PerformanceTemplateRenderer mode="readonly" :sections="task?.form_schema || []" :answers="task?.answers || {}" />
@@ -66,9 +64,7 @@
         <section v-else-if="activeReference" class="performance-review-evaluation-drawer__tab-content">
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title">{{ activeReference.node_name }}</div>
-            <PerformanceReviewCompletionNotice v-if="activeReference.final_result_locked" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
-            <PerformanceComparisonNotice v-if="activeReference.final_result_locked" :comparison="activeReference.comparison" :task-id="activeReference.task_id" readonly />
-            <PerformanceTemplateRenderer v-if="activeReference.final_result_locked" mode="readonly" :sections="activeReference.form_schema" :answers="activeReference.answers" />
+            <PerformanceLockedEvaluationContent v-if="activeReference.final_result_locked" :sections="activeReference.form_schema" :answers="activeReference.answers" :comparison="activeReference.comparison" :task-id="activeReference.task_id" :submissions="activeReference.answer_submissions" :anonymous="task?.stage_views?.some(view => view.node_id === activeReference?.node_id && view.anonymous)" />
             <PerformanceReferenceContent v-else :reference="activeReference" @fill="fillReference" @remind="forwardReminder" />
           </div>
         </section>
@@ -83,9 +79,10 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { ElMessage } from 'element-plus'
-import { performanceReviewApi, FINAL_RESULT_LOCKED_MESSAGE, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
+import { performanceReviewApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
 import PerformanceLineTabs, { type PerformanceLineTab } from './PerformanceLineTabs.vue'
+import PerformanceLockedEvaluationContent from './PerformanceLockedEvaluationContent.vue'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
 import PerformanceReviewCompletionNotice from './PerformanceReviewCompletionNotice.vue'
