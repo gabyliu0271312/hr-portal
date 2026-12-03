@@ -113,3 +113,13 @@
 - 本地 Chrome + 合成 HTTP 夹具：Read、Write 全屏、Write 双屏和本人结果区块均显示启用项、隐藏关闭项、无页面横向溢出；授权历史 1 次 GET，无权 0 次，写请求和页面异常均为 0。补齐筛选预设夹具响应后复验通过；截图见交互 §8。UI 规则检查 0 违规，`npm --prefix frontend run build`（hr-portal 目录）通过。真实登录、PostgreSQL 业务数据与生产未验收。
 - 项目管理修复（AC2–AC3）：以 SQLite 合成数据和注册后的 ASGI GET 验证 HRBP／项目管理员可读同一成员已开通摘要及独立详情、按角色裁剪人员字段。无当前绩效任务、跨成员、未开通、发布绑定不符、错误管理角色/周期、权限撤销及配置关闭均拒绝。后端 `test_performance_projects.py` 与 `test_performance_reference_detail.py` 共 1241 通过、5 跳过。
 - 管理端前端证据：抽屉、独立详情、项目管理、管理上下文四套共 196 项通过，覆盖按需取数、新标签链接、换签换周期及拒绝后清除旧数据；构建通过，UI 检查 0 违规。扩大至 `Review.spec.ts` 时出现 10 项失败，以未修改 HEAD `75ae265a` 对照确认失败用例相同。未做本次管理入口的真实浏览器账号联调、PostgreSQL 或生产验收；未部署。
+
+### AC3 成员列表 Read／Write 参考区收敛（2026-12-03）
+
+- 范围：Spec 002 / T07 AC3，保留已确认的 [CR-009 填写工作区](../../ui-blueprints/CR-009-T01-write-modes-v1.md)。仅调整 `PerformanceLineTabs`、`PerformanceReviewEvaluationDrawer`、`SelfSummaryTask` 及既有组件测试；复用参考正文、历史卡、权限和 API 契约。仅撤销本节局部增量即可停止；不回滚其他工作区改动。
+- 成功/拒绝：从上级评估成员列表按既有状态进 Read 或 Write。全屏、双屏、窄屏复用参考正文实例；选择的参考项、原编辑器和底栏行为保留，纯切换不额外读历史或发写请求。关闭的子项不渲染；无历史来源不请求；切换任务后的读取以新响应为准。
+- 原开发工作树定向前端：`npm --prefix hr-portal/frontend test -- src/views/performance/SelfSummaryTask.spec.js src/components/performance/PerformanceReviewEvaluationDrawer.spec.ts src/components/performance/PerformanceSplitWorkspace.spec.ts src/views/performance/PerformanceReferenceDetail.spec.ts src/router/performanceTaskRoutes.spec.ts --no-cache --silent` → 5 文件、293 项通过。UI 规则检查 0 违规。
+- 原开发工作树的本地 Chromium 从实际成员列表进入，用合成 HTTP 数据分别核验 Read、Write 全屏／双屏及 390px 窄屏回退：页签均 48px，卡片内边距 16×20px、圆角 8px、卡间距 12px，无页面横向溢出。长内容可滚到末项；Write 切屏与缩放保留正文和编辑器实例，Read/Write 各仅 1 次授权历史 GET，0 写请求、0 页面异常。合成截图在本机 `%TEMP%/CR-011-T07-reference-{read,full,split,narrow}.png`（非真实业务数据）。
+- 原开发工作树构建：`npm --prefix hr-portal/frontend run build` 通过（`vue-tsc` + Vite，退出码 0），仍有既有 `#__PURE__` 提示。
+- 主分支基线 `03daf19d` 隔离复验：上述五套加 `PerformanceReviewer360Preview.spec.ts`，共 6 文件、314 项通过；UI 规则检查 0 违规，`git diff --check`、`vue-tsc` 和 Vite 构建通过。浏览器夹具没有在该基线上重跑。
+- 本轮不修改 API、权限、数据库、迁移或外部系统。真实账号/API、PostgreSQL 及生产未验收，不勾选整卡；未部署。

@@ -1861,11 +1861,13 @@ describe('SelfSummaryTask', () => {
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
-  it.each([true, false])('uses the same configured reference in both write modes with history access=%s', async canReadHistory => {
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 1280, height: 700, left: 0, top: 0, right: 1280, bottom: 700 })
+  it.each([true, false])('moves the selected reference without recreating it or the editor, history access=%s', async canReadHistory => {
+    let width = 1280
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ x: 0, y: 0, width, height: 700, left: 0, top: 0, right: width, bottom: 700 }))
     localStorage.setItem('userMode', 'fullScreenMode')
     const reference = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '补充资料', more_reference_units: { performance: { name: '绩效信息' }, transaction: { viewable: false }, import: { name: '项目资料' } }, task_id: canReadHistory ? 145 : null, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
-    vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [reference] })
+    const stage = { ...reference, key: 'reference-summary', kind: 'node', node_id: 'summary', node_name: '工作总结' }
+    vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [stage, reference] })
     const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }] })
     const save = vi.spyOn(performanceReviewApi, 'saveTemplateTaskDraft')
     const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask')
@@ -1878,7 +1880,9 @@ describe('SelfSummaryTask', () => {
     const tab = wrapper.get('[aria-label="绩效填写页签"]').findAll('button').find(item => item.text() === '补充资料')
     await tab.trigger('click')
     await flushPromises()
+    const panel = wrapper.get('.summary-scroll .more-reference-runtime').element
     expect(wrapper.get('.summary-scroll [data-more-reference-unit="import"]').text()).toContain('项目资料')
+    expect(tab.attributes('aria-selected')).toBe('true')
     expect(wrapper.find('[data-more-reference-unit="transaction"]').exists()).toBe(false)
     if (canReadHistory) {
       expect(wrapper.get('.history-reference h2').text()).toBe('绩效信息')
@@ -1891,7 +1895,9 @@ describe('SelfSummaryTask', () => {
     wrapper.getComponent(PerformanceWriteModeSwitch).vm.$emit('update:modelValue', 'basicWriteMode')
     await flushPromises()
     expect(wrapper.get('.performance-split-workspace').classes()).toContain('is-split')
-    expect(wrapper.get('.reference-scroll [data-more-reference-unit="import"]').text()).toContain('项目资料')
+    expect(wrapper.get('.reference-scroll').classes()).toContain('reference-scroll--history')
+    expect(wrapper.get('.reference-scroll .more-reference-runtime').element).toBe(panel)
+    expect(wrapper.get('[aria-label="参考内容页签"] [aria-selected="true"]').text()).toBe('补充资料')
     if (canReadHistory) {
       expect(wrapper.get('.reference-scroll .history-reference dd .performance-rating-tag--compact').text()).toBe('A')
       const link = wrapper.get('.reference-scroll .history-reference a')
@@ -1902,11 +1908,45 @@ describe('SelfSummaryTask', () => {
     }
     expect(wrapper.get('.task-content').element.style.display).not.toBe('none')
     expect(wrapper.get('.self-summary-footer').element.style.display).not.toBe('none')
+    width = 390
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(wrapper.get('.narrow-mode-notice').text()).toContain('暂用全屏填写')
+    expect(wrapper.get('.summary-scroll .more-reference-runtime').element).toBe(panel)
+    expect(wrapper.get('.self-summary-footer').element.style.display).toBe('none')
+    width = 1280
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(wrapper.get('.reference-scroll .more-reference-runtime').element).toBe(panel)
+    wrapper.getComponent(PerformanceWriteModeSwitch).vm.$emit('update:modelValue', 'fullScreenMode')
+    await flushPromises()
+    expect(tab.attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('.summary-scroll .more-reference-runtime').element).toBe(panel)
     expect(wrapper.get('[data-field-id="text"] .rich-input').element).toBe(editor)
-    expect(history.mock.calls).toEqual(canReadHistory ? [[145], [145]] : [])
+    expect(history.mock.calls).toEqual(canReadHistory ? [[145]] : [])
     expect(performanceReviewApi.templateTask).toHaveBeenCalledTimes(1)
     expect(save).not.toHaveBeenCalled()
     expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('keeps the default split reference loaded when full screen opens on the editor', async () => {
+    localStorage.setItem('userMode', 'basicWriteMode')
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 1280, height: 700, left: 0, top: 0, right: 1280, bottom: 700 })
+    const reference = { key: 'reference-more_reference', kind: 'more_reference', node_id: '', node_name: '更多参考', task_id: 145, employee_no: 'E001', status: 'completed', form_schema: [], answers: {}, can_remind: false }
+    vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [reference] })
+    const history = vi.spyOn(performanceReviewApi, 'performanceReference').mockResolvedValue({ records: [] })
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    await flushPromises()
+    const panel = wrapper.get('.reference-scroll .performance-reference-content').element
+    const modeSwitch = wrapper.getComponent(PerformanceWriteModeSwitch)
+    modeSwitch.vm.$emit('update:modelValue', 'fullScreenMode')
+    await flushPromises()
+    expect(wrapper.get('.task-content').isVisible()).toBe(true)
+    expect(wrapper.get('.summary-scroll .performance-reference-content').isVisible()).toBe(false)
+    modeSwitch.vm.$emit('update:modelValue', 'basicWriteMode')
+    await flushPromises()
+    expect(wrapper.get('.reference-scroll .performance-reference-content').element).toBe(panel)
+    expect(history.mock.calls).toEqual([[145]])
   })
 
   it('renders a dual empty state with a single readonly current form when references are absent', async () => {

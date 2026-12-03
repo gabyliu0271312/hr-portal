@@ -8,19 +8,14 @@
     <template #split>
       <PerformanceSplitWorkspace :enabled="!embedded && mode === 'basicWriteMode' && !loading && !loadError" @available="splitAvailable = $event">
         <template #tabs>
-          <nav class="summary-tabs" aria-label="绩效填写页签">
-            <button v-for="tab in tabs" :key="tab.key" :class="{ active: activeTab === tab.key }" type="button" @click="activeTab = tab.key">{{ tab.label }}</button>
-          </nav>
+          <PerformanceLineTabs v-model="activeTab" class="summary-tabs" :tabs="tabs" evaluation label="绩效填写页签" />
           <p v-if="mode === 'basicWriteMode' && !splitAvailable && !loading && !loadError" class="narrow-mode-notice" role="status">窗口较窄，暂用全屏填写；扩大窗口后恢复双屏。</p>
         </template>
         <template #left>
-          <nav class="summary-tabs reference-tabs" aria-label="参考内容页签">
-            <button v-for="reference in task.reference_tabs || []" :key="reference.key" :class="{ active: selectedReference?.key === reference.key }" type="button" @click="referenceKey = reference.key">{{ reference.node_name }}</button>
-            <span v-if="!task.reference_tabs?.length">参考内容</span>
-          </nav>
-          <div class="reference-scroll">
-            <PerformanceReferenceContent v-if="isSplit && selectedReference" class="task-reference-content" show-title :reference="selectedReference" @fill="fillReference" @remind="openReminder" />
-            <section v-else class="state">暂无参考内容</section>
+          <PerformanceLineTabs v-if="selectedReference" class="summary-tabs reference-tabs" :tabs="referenceTabs" :model-value="selectedReference.key" evaluation label="参考内容页签" @update:model-value="activeTab = $event" />
+          <div v-else class="summary-tabs reference-tabs reference-tabs--empty">参考内容</div>
+          <div ref="splitReferenceTarget" class="reference-scroll" :class="{ 'reference-scroll--history': selectedReference?.kind === 'more_reference' }">
+            <section v-if="!selectedReference" class="state">暂无参考内容</section>
           </div>
         </template>
         <section v-if="loading" class="state">正在加载…</section>
@@ -48,7 +43,9 @@
               </PerformanceTemplateRenderer>
             </div>
           </div>
-          <PerformanceReferenceContent v-if="!isSplit && activeReference" class="task-reference-content" show-title :reference="activeReference" @fill="fillReference" @remind="openReminder" />
+          <Teleport v-if="splitReferenceTarget && selectedReference && referenceOpened" :to="splitReferenceTarget" :disabled="!isSplit">
+            <PerformanceReferenceContent v-show="showReference" class="task-reference-content" show-title :reference="selectedReference" @fill="fillReference" @remind="openReminder" />
+          </Teleport>
         </template>
         <template #footer><PerformanceSelfSummaryFooter v-if="!loading && !loadError && !viewing && !draftPending && !reconsiderationClosed && !calibrationClosed && !task.final_result_locked" v-show="isSplit || activeTab === 'current'" :submitting="submitting" :submit-allowed="task.submit_allowed && !task.final_result_locked && !loading && !reviewer360Busy && !reviewer360Conflict" :editable="canEdit" :can-giveup="canGiveup && !submitting" :message="saveMessage" @submit="submit()" @cancel="closeTask" @giveup="giveupConfirmOpen = true" /></template>
       </PerformanceSplitWorkspace>
@@ -80,6 +77,7 @@ import PerformanceWriteModeSwitch from '@/components/performance/PerformanceWrit
 import PerformanceSplitWorkspace from '@/components/performance/PerformanceSplitWorkspace.vue'
 import { usePerformanceWriteMode, type PerformanceWriteMode } from '@/composables/usePerformanceWriteMode'
 import PerformanceReferenceContent from '@/components/performance/PerformanceReferenceContent.vue'
+import PerformanceLineTabs from '@/components/performance/PerformanceLineTabs.vue'
 import PerformanceSelfSummaryFooter from '@/components/performance/PerformanceSelfSummaryFooter.vue'
 import PerformanceSelfSummaryHeader from '@/components/performance/PerformanceSelfSummaryHeader.vue'
 import PerformanceTemplateRenderer from '@/components/performance/PerformanceTemplateRenderer.vue'
@@ -149,16 +147,30 @@ const hasComparison = computed(() => task.value.task_kind === 'evaluation' && pe
 const ratingAnswersKey = computed(() => JSON.stringify(task.value.form_schema.flatMap(section => section.fields.filter(field => field.type === 'rating').map(field => [field.id, answers[field.id]]))))
 watch(ratingAnswersKey, () => { if (hasComparison.value && canEdit.value && !submitting.value && !comparisonDialogOpen.value) scheduleComparison() })
 const formRef = ref<{ focusField: (id: string) => void } | null>(null)
-const activeTab = ref('current')
-const tabs = computed(() => [{ key: 'current', label: task.value.calibration_result?.node_name || task.value.node_name || (loadError.value ? '加载失败' : '加载中…') }, ...(task.value.reference_tabs || []).map(reference => ({ key: reference.key, label: reference.node_name }))])
-const activeReference = computed<PerformanceReferenceTab | null>(() => task.value.reference_tabs?.find(reference => reference.key === activeTab.value) || null)
+const referenceKey = ref('')
+const showReferenceInFullScreen = ref(false)
+const referenceTabs = computed(() => (task.value.reference_tabs || []).map(reference => ({ key: reference.key, label: reference.node_name })))
+const tabs = computed(() => [{ key: 'current', label: task.value.calibration_result?.node_name || task.value.node_name || (loadError.value ? '加载失败' : '加载中…') }, ...referenceTabs.value])
+const selectedReference = computed(() => task.value.reference_tabs?.find(reference => reference.key === referenceKey.value) || task.value.reference_tabs?.[0] || null)
+const activeTab = computed({
+  get: () => showReferenceInFullScreen.value && selectedReference.value ? selectedReference.value.key : 'current',
+  set: key => {
+    showReferenceInFullScreen.value = key !== 'current'
+    if (showReferenceInFullScreen.value) referenceKey.value = key
+  },
+})
 const { mode } = usePerformanceWriteMode()
 const splitAvailable = ref(false)
-const referenceKey = ref('')
-const selectedReference = computed(() => task.value.reference_tabs?.find(reference => reference.key === referenceKey.value) || task.value.reference_tabs?.[0] || null)
+const splitReferenceTarget = ref<HTMLElement | null>(null)
 const displayMode = computed<PerformanceWriteMode>(() => mode.value === 'basicWriteMode' && splitAvailable.value ? 'basicWriteMode' : 'fullScreenMode')
 const isSplit = computed(() => !props.embedded && displayMode.value === 'basicWriteMode')
-function changeMode(value: PerformanceWriteMode) { mode.value = value; activeTab.value = 'current' }
+const showReference = computed(() => isSplit.value || showReferenceInFullScreen.value)
+const referenceOpened = ref(false)
+watch([selectedReference, showReference, loading, loadError], ([reference, visible, pending, error]) => {
+  if (pending || error || !reference) referenceOpened.value = false
+  else if (visible) referenceOpened.value = true
+})
+function changeMode(value: PerformanceWriteMode) { mode.value = value }
 const isReconsiderationTask = computed(() => task.value.task_kind === 'result_reconsideration')
 const isReviewer360Task = computed(() => ['reviewer_360_invite', 'reviewer_360_confirm'].includes(task.value.task_kind))
 const reviewer360Element = computed(() => task.value.form_schema.flatMap(section => section.elements || []).find(element => element.kind === 'reviewer_360'))
@@ -257,6 +269,8 @@ function resetTaskContext() {
   overdueConfirmOpen.value = false
   giveupConfirmOpen.value = false
   reminderOpen.value = false
+  referenceKey.value = ''
+  activeTab.value = 'current'
   saveMessage.value = '草稿将实时保存到云端'
   Object.keys(errors).forEach(key => delete errors[key])
 }
@@ -678,19 +692,17 @@ onBeforeUnmount(() => { disposed = true; ++taskEpoch; ++loadRequest; pendingSave
 .task-reconsideration{padding:12px 30px}
 .task-reconsideration .task-template-renderer{min-height:0;padding:0}
 .performance-split-workspace.is-split .task-reconsideration{padding:16px 20px}
-.summary-tabs{display:flex;flex:none;min-width:0;min-height:48px;align-items:center;gap:28px;margin:12px 12px 0;padding:0 20px;box-sizing:border-box;border-radius:8px;background:var(--color-bg-card);overflow-x:auto}
-.summary-tabs button{position:relative;flex:none;min-height:48px;padding:0;border:0;background:transparent;color:var(--color-text-primary);font-size:16px;line-height:24px;white-space:nowrap;cursor:pointer}
-.summary-tabs button.active{color:var(--color-primary);font-weight:600}
-.summary-tabs button.active::after{position:absolute;right:0;bottom:0;left:0;height:3px;border-radius:3px 3px 0 0;background:var(--color-primary);content:''}
-.summary-tabs button:focus-visible{outline:2px solid var(--color-primary);outline-offset:-2px}
+.summary-tabs{flex:none;margin:var(--spacing-3) var(--spacing-3) 0;border-radius:var(--radius-lg);overflow:hidden}
 .state{display:flex;min-height:0;align-items:center;justify-content:center;border-radius:8px;background:var(--color-bg-card);color:var(--color-text-secondary)}
 .state.error{flex-direction:column;gap:12px}
 .state.error p{margin:0}
 .state.error button{min-height:32px;padding:0 16px;border:0;border-radius:6px;background:var(--color-primary);color:var(--color-bg-card);cursor:pointer}
-.reference-tabs{margin:0 0 12px;flex:none}
-.reference-scroll{display:flex;flex:1;min-height:0;flex-direction:column;overflow:auto;background:var(--color-bg-card);border-radius:8px}
+.reference-tabs{margin:0 0 var(--spacing-3)}
+.reference-tabs--empty{padding:var(--spacing-3) var(--spacing-5);background:var(--color-bg-card);line-height:var(--ui-tabs-line-height)}
+.reference-scroll{display:flex;flex:1;min-height:0;flex-direction:column;overflow:auto;background:var(--color-bg-card);border-radius:var(--radius-lg)}
+.reference-scroll--history{background:var(--performance-page-surface);border-radius:0}
 .reference-scroll > .state{padding:20px}
 .reference-scroll > *{flex:1 0 auto;min-width:0}
 .narrow-mode-notice{padding:8px 16px 0;color:var(--color-text-secondary);font-size:12px;margin:0}
-@media(max-width:640px){.summary-tabs{margin-inline:16px;padding-inline:16px;gap:20px}.task-template-renderer,.task-notices--calibration,.task-notices--submission,.task-reconsideration{padding-inline:16px}}
+@media(max-width:640px){.task-template-renderer,.task-notices--calibration,.task-notices--submission,.task-reconsideration{padding-inline:16px}}
 </style>

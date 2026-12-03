@@ -1,8 +1,8 @@
 <template>
-  <div class="line-tabs" :class="{ sticky, flush, fill, 'line-tabs--embedded': embedded }">
+  <div class="line-tabs" :class="{ sticky, flush, fill, 'line-tabs--embedded': embedded, 'line-tabs--evaluation': evaluation }">
     <div class="line-tabs-holder">
       <div ref="wrapRef" class="line-tabs-wrap">
-        <div class="line-tabs-overflow">
+        <div class="line-tabs-overflow" :role="evaluation ? 'tablist' : undefined" :aria-label="label">
           <div v-for="tab in tabs" :key="tab.key" class="line-tabs-item">
             <button
               type="button"
@@ -19,7 +19,7 @@
         <div class="line-tabs-divider" aria-hidden="true"></div>
       </div>
     </div>
-    <div class="line-tabs-content">
+    <div v-if="!evaluation || $slots.default" class="line-tabs-content">
       <div class="line-tabs-pane">
         <slot />
       </div>
@@ -43,6 +43,8 @@ const props = withDefaults(defineProps<{
   flush?: boolean
   fill?: boolean
   embedded?: boolean
+  evaluation?: boolean
+  label?: string
 }>(), {
   sticky: false,
   flush: false,
@@ -118,6 +120,11 @@ watch(() => [props.modelValue, props.tabs], async () => {
 .line-tabs--embedded.sticky .line-tabs-holder { top: 0; background: var(--color-bg-card); padding-top: var(--performance-calibration-content-inset); }
 .line-tabs--embedded .line-tabs-overflow { margin-bottom: 0; }
 .line-tabs--embedded .line-tabs-content { background: transparent; }
+.line-tabs.line-tabs--evaluation .line-tabs-holder { flex: none; margin-inline: 0; padding: var(--ui-tabs-holder-padding-top) var(--spacing-5) 0; background: var(--color-bg-card); }
+.line-tabs.line-tabs--evaluation.sticky .line-tabs-holder { top: 0; z-index: 20; }
+.line-tabs.line-tabs--evaluation .line-tabs-overflow { flex-wrap: nowrap; width: max-content; min-width: 100%; margin-bottom: 0; overflow: visible; }
+.line-tabs--evaluation .line-tabs-wrap { overflow-x: auto; scrollbar-width: none; }
+.line-tabs--evaluation .line-tabs-wrap::-webkit-scrollbar { display: none; }
 .line-tabs.fill { flex: 1 1 auto; overflow: hidden; }
 .line-tabs.fill .line-tabs-holder { flex-shrink: 0; }
 .line-tabs.fill .line-tabs-content { display: flex; flex: 1 1 auto; padding-top: var(--performance-table-tabs-gap); overflow: hidden; }
