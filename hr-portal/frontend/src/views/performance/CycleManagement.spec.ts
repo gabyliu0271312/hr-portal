@@ -1301,6 +1301,8 @@ describe('CycleManagement', () => {
     try {
       await wrapper.get('.cycle-360-anonymous input[type="checkbox"]').setValue(true)
       const settings = wrapper.getComponent(PerformanceCycle360Settings)
+      const optionRows = settings.get('[aria-label="是否显示匿名评估人的描述信息"]').findAll('.performance-radio-entry')
+      expect(optionRows.map(row => row.findAll('.performance-info-popover__anchor').length)).toEqual([1, 1])
       const tooltip = () => document.body.querySelector('.performance-info-popover[role="tooltip"]')
       const limit = settings.get('[aria-label="匿名下限说明"]')
       await limit.trigger('mouseenter')

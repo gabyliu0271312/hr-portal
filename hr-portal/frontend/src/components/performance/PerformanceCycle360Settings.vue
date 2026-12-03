@@ -30,6 +30,7 @@ const descriptionOptions = [
   { value: 'visibleOverLowLimit', label: '显示。如开启了匿名下限，则仅显示人数达到匿名下限的信息。', title: '显示匿名 360 评估人的描述信息（示例）', image: descriptionShown, width: 'var(--performance-cycle-360-shown-popover-width)' },
   { value: 'notVisible', label: '隐藏', title: '隐藏匿名 360 评估人的描述信息（示例）', image: descriptionHidden, width: 'var(--performance-cycle-360-hidden-popover-width)' },
 ]
+const descriptionRadioOptions = descriptionOptions.map(({ value, label }) => ({ value, label }))
 const limitInfo = [
   '当 360º 评估人数小于匿名下限时，部分评估信息将隐藏。',
   '例如匿名下限为 3 时：',
@@ -89,7 +90,7 @@ defineExpose({ validate })
         <fieldset :disabled="disabled">
           <legend><PerformanceRequiredLabel label="查看时，是否显示匿名 360° 评估人的描述信息" /></legend>
           <p class="cycle-360-description">360°评估人的描述信息包含：部门、序列、与被评估人的汇报关系、360°评估人标签、由谁邀请</p>
-          <PerformanceRadioGroup class="cycle-360-radio-group" name="cycle-anonymous-description" aria-label="是否显示匿名评估人的描述信息" direction="vertical" gap="var(--spacing-2)" :model-value="anonymous.reviewer_tag_visibility_mode" :options="descriptionOptions" :disabled="disabled" @update:model-value="anonymous.reviewer_tag_visibility_mode = $event as typeof anonymous.reviewer_tag_visibility_mode">
+          <PerformanceRadioGroup class="cycle-360-radio-group" name="cycle-anonymous-description" aria-label="是否显示匿名评估人的描述信息" direction="vertical" gap="var(--spacing-2)" :model-value="anonymous.reviewer_tag_visibility_mode" :options="descriptionRadioOptions" :disabled="disabled" @update:model-value="anonymous.reviewer_tag_visibility_mode = $event as typeof anonymous.reviewer_tag_visibility_mode">
             <template #after-option="{ option }">
               <PerformanceInfoPopover v-for="tip in descriptionOptions.filter(entry => entry.value === option.value)" :key="tip.value" class="cycle-360-info" :content="tip.title" :image="tip.image" :width="tip.width" image-title :aria-label="tip.title" />
             </template>
