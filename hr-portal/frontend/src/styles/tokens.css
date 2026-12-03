@@ -135,6 +135,9 @@
   --ui-tag-color-preview-width: 40px;
   /* 中性标签（REA 实测飞书 ud__tag-md + neutral-option：24 高 / 左右 6 / 圆角 4 / 10% 中性底） */
   --ui-tag-height: 24px;
+  --ui-tag-small-height: 20px;
+  --ui-tag-yellow-background: rgba(250, 211, 85, 0.2);
+  --ui-tag-yellow-text: #382201;
   --ui-tag-padding-x: 6px;
   --ui-tag-radius: var(--radius-sm);
   --ui-tag-background: rgba(31, 35, 41, 0.1);

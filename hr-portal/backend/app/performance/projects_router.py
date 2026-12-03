@@ -688,6 +688,7 @@ async def _reviewer_360_reference(project, snapshot_id, employee_no, node, tasks
             metadata = {
                 "relationship": _reviewer_360_relationship(employee_no, reviewer_no, people),
                 "department": organization_leaf(person) if person is not None else None,
+                "job_sequence": format_job_sequence(getattr(person, "job_family", None), getattr(person, "job_category", None)),
                 "source_label": _reviewer_360_source(task, sources.get(reviewer_no), employee_no, people),
             }
             reviewer.update({key: value for key, value in metadata.items() if value})

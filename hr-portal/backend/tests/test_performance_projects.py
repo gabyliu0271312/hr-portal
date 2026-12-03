@@ -14104,6 +14104,7 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
     data.project.settings["flow_settings"] = {"node_times": {feedback_node.node_id: {"end_at": "2026-12-02T15:59:00Z"}}}
     feedback_node.config["template"].update(executor_role_code="assessment.reviewer_360", include_final_result=False)
     feedback, task = data.tasks[1], data.tasks[-1]
+    data.db.people.append(SimpleNamespace(employee_no=feedback.handler_ref, display_name="评估人", job_family="专业族", job_category="研发类"))
     data.tasks[:] = [data.tasks[0], task] + ([feedback] if scenario != "no_tasks" else [])
     if scenario != "unconfigured":
         settings = {"page_name": "360°评估参考"}
@@ -14147,6 +14148,10 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
                 reviewer, = tab["reviewers"]
                 assert reviewer["reviewer"] == {"display_name": "匿名评估人"} and "task_id" not in reviewer
                 assert reviewer["answers"] == {"text": "已提交2"}
+            elif scenario == "named":
+                reviewer, = tab["reviewers"]
+                assert reviewer["reviewer"]["job_sequence"] == "专业族-研发类"
+                assert write_tab["reviewers"] == tab["reviewers"]
             else:
                 assert tab["reviewers"] == [] and tab["expected_count"] == 0
         for member_path in (
