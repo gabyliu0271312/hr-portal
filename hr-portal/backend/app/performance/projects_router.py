@@ -9473,8 +9473,7 @@ async def _report_comparison_data(
         return finish(_report_choose_axis(x_options, x_axes, x_key), y, x_options, y_options)
     historical_context = context if history_scope_loader is not None else replace(context, management_project_id=None, management_cycle_id=None)
     candidates = list((await db.execute(select(PerformanceCycle).where(
-        PerformanceCycle.start_at < cycle.start_at,
-        PerformanceCycle.start_at <= datetime.now(UTC),
+        PerformanceCycle.id != cycle.id,
     ).order_by(PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc()))).scalars().all())
     history = []
     permitted = {}

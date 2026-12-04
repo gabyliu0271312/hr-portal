@@ -6037,7 +6037,7 @@ def statistics_db(monkeypatch):
             params = statement.compile().params
             model = statement.column_descriptions[0]["entity"]
             if model is PerformanceCycle:
-                rows = sorted([cycle for cycle in self.history_cycles if cycle.start_at < params["start_at_1"] and cycle.start_at <= params["start_at_2"]], key=lambda cycle: (cycle.start_at, cycle.id), reverse=True)
+                rows = sorted([cycle for cycle in [self.cycle, *self.history_cycles] if cycle and cycle.id != params["id_1"]], key=lambda cycle: (cycle.start_at, cycle.id), reverse=True)
             elif model is PerformanceRole:
                 rows = [item for item in self.roles if item.is_active and item.code in params["code_1"] and item.role_type == params["role_type_1"]]
             elif model is PerformanceHrbpPermission:
@@ -6516,14 +6516,17 @@ async def test_history_comparison_scopes_both_cycles_and_pairs_employee_intersec
             raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
         return {"E001", "HISTORY_HIDDEN", "CURRENT_ONLY"} if project.cycle_ref == "cycle:1" else {"E001", "CURRENT_HIDDEN", "HISTORY_ONLY"}
     monkeypatch.setattr(projects_router, "_project_data_scope", scope)
-    result = await projects_router.project_management_comparison(1, "history", context("performance.cycles.manage"), db)
-    assert result.historyCycles == [{"id": 2, "name": "历史2"}]
-    assert result.historyCycleId == 2 and result.total == 1
-    assert result.counts == [[0, 0], [1, 0]]
+    account = context("performance.cycles.manage")
+    result = await projects_router.project_management_comparison(1, "history", account, db)
+    assert result.historyCycles == [{"id": 4, "name": "历史4"}, {"id": 2, "name": "历史2"}]
+    assert result.historyCycleId == 4
+    selected = await projects_router.project_management_comparison(1, "history", account, db, history_cycle_id=2)
+    assert selected.historyCycleId == 2 and selected.total == 1
+    assert selected.counts == [[0, 0], [1, 0]]
     assert ("cycle:1", "performance.frontend.data-view") in seen and ("cycle:2", "performance.frontend.data-view") in seen
-    for invalid in [1, 3, 4, 5, 999]:
+    for invalid in [1, 3, 5, 999]:
         with pytest.raises(HTTPException) as error:
-            await projects_router.project_management_comparison(1, "history", context("performance.cycles.manage"), db, history_cycle_id=invalid)
+            await projects_router.project_management_comparison(1, "history", account, db, history_cycle_id=invalid)
         assert (error.value.status_code, error.value.detail) == (422, "INVALID_HISTORY_CYCLE")
 
 

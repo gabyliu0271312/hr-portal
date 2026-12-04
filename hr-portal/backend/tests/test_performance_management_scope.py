@@ -659,10 +659,11 @@ def test_communication_sidebar_filter_options_people_and_presets_share_task_scop
 
 
 @pytest.mark.asyncio
-async def test_review_comparison_history_resolves_each_cycle_separately(scope_db, monkeypatch):
+@pytest.mark.parametrize("comparison_start", [datetime(2025, 1, 1), datetime(2026, 1, 1), datetime(2026, 10, 1), datetime(2099, 1, 1)])
+async def test_review_comparison_history_resolves_each_cycle_separately(scope_db, monkeypatch, comparison_start):
     seed_review_analysis(scope_db, monkeypatch)
     db = scope_db
-    db.session.get(PerformanceCycle, 2).start_at = datetime(2025, 1, 1)
+    db.session.get(PerformanceCycle, 2).start_at = comparison_start
     db.session.commit()
     authorized = await router._review_analysis_scope(1, context(None), db, project_id=1, node_id="N11", phase_id="P1")
     monkeypatch.setattr(router, "_project_report_indicators", AsyncMock(return_value=[{"key": "rating:R", "label": "绩效评级"}]))

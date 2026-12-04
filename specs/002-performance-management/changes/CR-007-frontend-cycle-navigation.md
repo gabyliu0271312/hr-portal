@@ -725,6 +725,12 @@
 - 验收：后端验证跨时区日界、历史与未来周期均取结束日、分档边界、人数下钻与统计一致；前端验证默认顺序、手动排序恢复及提示文案。仅修改既有统计链路与回归测试，停止时仅撤回本卡增量。
 - 本地证据：`test_performance_projects.py -k 'tenure or level_statistics or report_drilldown or matrix_level_sort'` 与 Vitest 的 ProjectReportMatrix、ProjectStatisticsReportPanel、projectStatisticsReport、ProjectManagement 四文件，在开发工作区分别 54／146 项通过；在 `origin/main` 基线仅应用本卡补丁后，分别 53／145 项通过，`npm --prefix hr-portal/frontend run build -- --outDir <临时目录>` 通过。报表面板 UI 检查 0 违规；矩阵 UI 检查仍报 15 处存量问题（原 `el-table` 和硬编码色值），未在本卡重构。功能修复与定向验收完成；未做真实浏览器和生产验收，UI 合规检查未清零，不标为完整验收。
 
+### CR-007-F20-B05 绩效对比周期不按开始日期筛选（2026-12-04）
+
+- [ ] 用户确认：「历史」是其他对比周期，不代表时间早于本期。`kind=history` 仅排除当前周期，不按开始日期与本期或当前时间的关系过滤；可比较同日、较晚及未来日期的周期。日期只保留原倒序排序、周期 ID 倒序打破并列，默认取首个已授权候选。
+- 项目管理统计报表及复用同一对比计算的入口仍独立授权目标周期，各入口既有项目状态、人员范围、冻结评级、本期与目标周期人员交集、无候选空态及无效周期 422 契约不变。只改 `projects_router.py` 候选条件及既有测试，不改筛选器、前端、快照、数据库或外部系统；停止仅撤回本卡增量。
+- 本地证据：项目／管理范围／校准工作区三个后端测试文件以 `-k 'comparison or analysis_history_scopes or report_drilldown'` 定向运行，开发工作区 121 passed，`origin/main` 隔离基线仅应用本卡补丁后 120 passed。SQLite 回归覆盖较早／同日／较晚／未来日期及逐周期授权；项目管理回归覆盖默认顺序、显式选择、无权／未启动／本期拒绝和人员交集。隔离基线加补丁后三文件全量 1355 passed／5 skipped／3 failed；360° 可编辑策略两例及成员侧栏夹具缺少 `status` 一例，与开发工作区撤回本卡路由改动后的三项失败一致。未验证真实登录、PostgreSQL 或生产；不部署。
+
 ### 矩阵待评人员详情点击补接（2026-11-25）
 
 - 用户要求待评人员点击与已完成人员按姓名展示时完全复用同一弹窗。ProjectPerformanceMatrix 的 pending PeopleCell 补接既有 select-person→onPersonSelect→open-member，沿父级原详情弹窗及 can_view_detail 权限，不新建组件、API、token或迁移，不改变评估状态。
