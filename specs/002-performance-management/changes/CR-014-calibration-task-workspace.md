@@ -172,6 +172,14 @@
 
 - 后续用户确认：单任务及多任务校准首页标题下方，已到期（含恰好到期）或剩余超过 36 小时时显示完整北京时间 `YYYY-MM-DD HH:mm（GMT+8）`；未到期且剩余不超过 36 小时时显示 `X 小时 Y 分钟后`。校准表格与任务侧栏保留原格式，页头状态标签和待校准人数不变。与其他评估环节共用规则，验收见 [CR-007「评估页头到期时间格式统一」](CR-007-frontend-cycle-navigation.md#评估页头到期时间格式统一2026-12-02)。
 
+### T04/T05 分布规则来源与展示分组修复（2026-12-04）
+
+- 用户确认修复：当节点选择「统一配置规则」时，来源校准规则里保存的分布不得覆盖节点统一规则。生产只读核对为统一规则有 1 条强制与 3 条建议条件，实际任务接口仅返回来源规则里的强制条件；该来源数据最初如何写入未证实，不做历史数据清理。共享 `distribution_summary` 按模式选取；缺省按 `UNIFIED`，`BY_CALIBRATION_SCOPE` 保留原来源匹配及缺省回退。同一服务供提示、完成与授权分布摘要复用，响应合同、人数门槛、取整、权限、HARD 阻断与 SOFT 只提示均不变。
+- 条件分组：单任务和多任务工作区顶部的强制／建议分区分别按响应中的规则条目显示一次标题，各等级条件逐行保留自身公式、当前／目标人数及状态；分别配置的规则不因同名合并。完成弹窗继续只展示不符合的条件。沿既有蓝图 v1，不新开页面、不新增数据表或迁移、不改生产。回撤仅限本次代码增量，不撤销历史任务、证据或设置。
+- 后端：`pytest test_performance_calibration_workspace.py test_performance_projects.py test_performance_shared_results.py -q --tb=short -k 'calibration or distribution'` → **333 passed，2 skipped**（不计通过），覆盖统一模式忽略已保存的专属规则、1 HARD＋3 SOFT 同一响应、建议不阻断及范围模式原行为。项目＋工作区两文件扩大回归 **1333 passed，5 skipped，3 failed**；用改前的分布函数在同一工作区复跑仍出现相同 3 项（360 编辑权限 2 项、管理抽屉夹具缺 `status` 1 项），未改动这些业务。
+- 前端：`npm --prefix hr-portal/frontend test -- src/components/performance/PerformanceDistributionTips.spec.ts src/components/performance/calibration src/views/performance/Review.spec.ts --cache=false --silent` → **10 文件 282 passed**；`npm --prefix hr-portal/frontend run build` 通过，UI 规则检查 0 违规。隔离 Chrome 用真实 Vue 组件和合成数据核对一个标题三行、状态独立、弹窗仅违规、展开收起及 400px 无水平溢出；[实现截图](../ui-blueprints/CR-014-T04-implemented-distribution-grouping.png)。适用 Spec012 通用 N000/N00 检查，无数仓或 UCP 专属改动。
+- 生产复验、真实 PostgreSQL 及部署未执行；不提升 T05/T06 历史整体验收状态。
+
 ## 验收记录
 
 2026-11-22，本地代码开发与前端验收完成，真实PostgreSQL迁移／并发尚未验收，未发布。

@@ -1029,7 +1029,7 @@ async def test_calibration_same_handler_rules_stay_separate_with_overlap(monkeyp
     ]}
     distributions = [{"assessment_item_id": "grade", "conditions": [{"control_mode": "HARD", "grade_codes": [grade], "operator": "LTE", "value": 25, "unit": "PERCENT"}]} for grade in ["A", "B"]]
     for rule, distribution in zip([a, b], distributions): rule["distribution_rules"] = [distribution]
-    project = SimpleNamespace(id=3, cycle_ref="C1", project_ref="P3", settings={"flow_settings": {"node_settings": {"cal": {"calibration": {"force_distribution_enabled": True, "phases": [{"phase_id": "p1", "rules": [a, b]}]}}}}})
+    project = SimpleNamespace(id=3, cycle_ref="C1", project_ref="P3", settings={"flow_settings": {"node_settings": {"cal": {"calibration": {"force_distribution_enabled": True, "distribution": {"mode": "BY_CALIBRATION_SCOPE"}, "phases": [{"phase_id": "p1", "rules": [a, b]}]}}}}})
     node = SimpleNamespace(id=4, project_id=3, node_id="cal", node_type="calibration", config={"calibration": {"role_code": "assessment.calibrator", "phases": [phase]}})
     tasks = [SimpleNamespace(id=i, project_id=3, phase_id="p1", handler_ref="H", target_employee_no=key, task_kind="calibration", status="pending") for i, key in enumerate(["E1", "E2"], 7)]
     record = SimpleNamespace(id=20, task_id=7, recipient_employee_no="R", grantor_employee_no="H", status="ACTIVE", authorization_type="AUTHORIZE", read_only=False, created_at=None, authorization_settings={"source_rule_id": "a", "allow_reauthorize": False})
@@ -2165,30 +2165,28 @@ def test_calibration_phase_window_falls_back_only_for_legacy_shape(configured, e
     assert calibration_phase_window(flow, node, "unrelated") is None
 
 
-def test_distribution_summary_prefers_phase_level_rules_over_node_level():
+@pytest.mark.parametrize("mode", [None, "UNIFIED", "BY_CALIBRATION_SCOPE"])
+def test_distribution_summary_selects_rules_by_mode(mode):
     from app.performance.calibration_service import distribution_summary
     node_level_rule = {"assessment_item_id": "node-item", "min_people_operator": "GTE", "min_people_count": 3, "conditions": [{"control_mode": "HARD", "grade_codes": ["S"], "operator": "LTE", "value": 20, "unit": "PERCENT"}], "rounding_method": "ROUND"}
     phase_level_rule = {"assessment_item_id": "phase-item", "min_people_operator": "GTE", "min_people_count": 2, "conditions": [{"control_mode": "SOFT", "grade_codes": ["D"], "operator": "GTE", "value": 10, "unit": "PERCENT"}], "rounding_method": "FLOOR"}
     node = SimpleNamespace(node_id="cal", config={})
     flow = {"node_settings": {"cal": {"calibration": {
         "force_distribution_enabled": True,
-        "distribution": {"mode": "UNIFIED", "rules": [node_level_rule], "scope_configured": False},
+        "distribution": {"rules": [node_level_rule], **({"mode": mode} if mode else {})},
         "phases": [
-            {"phase_id": "p1", "rules": [{"scope": "PROJECT_ALL", "allow_authorize": False, "distribution_rules": [phase_level_rule]}]},
-            {"phase_id": "p2", "rules": [{"scope": "PROJECT_ALL", "allow_authorize": False}]},
+            {"phase_id": "p1", "rules": [{"rule_id": "a", "distribution_rules": [phase_level_rule]}]},
+            {"phase_id": "p2", "rules": [{"rule_id": "b"}]},
         ],
     }}}}
-    summary = distribution_summary(flow, node, "p1")
-    assert summary["force_distribution_enabled"] is True
-    assert summary["mode"] == "UNIFIED"
-    assert summary["rules"] == [phase_level_rule]
-    assert any("phase-item" in line and "适用人数大于等于2人时生效" in line for line in summary["lines"])
-    assert any("建议：D 大于等于 10%" in line for line in summary["lines"])
-    assert any("取整方式：向下取整" in line for line in summary["lines"])
-    # 未配置 phase 级 distribution_rules 时回退节点级
-    fallback = distribution_summary(flow, node, "p2")
-    assert fallback["rules"] == [node_level_rule]
-    # 未开启强制分布
+    expected = phase_level_rule if mode == "BY_CALIBRATION_SCOPE" else node_level_rule
+    for sources in (None, ["a"]):
+        summary = distribution_summary(flow, node, "p1", source_rule_ids=sources)
+        assert summary["force_distribution_enabled"] is True
+        assert summary["mode"] == (mode or "UNIFIED")
+        assert summary["rules"] == [expected]
+        assert [group["title"] for group in summary["groups"]] == ["建议分布" if expected is phase_level_rule else "强制分布"]
+    assert distribution_summary(flow, node, "p2", source_rule_ids=["b"])["rules"] == [node_level_rule]
     flow["node_settings"]["cal"]["calibration"]["force_distribution_enabled"] = False
     assert distribution_summary(flow, node, "p2")["force_distribution_enabled"] is False
 
@@ -2345,7 +2343,7 @@ async def test_workbench_distribution_tips_phase_rules_override_node_and_people_
     phase_rule = {"assessment_item_id": "grade", "min_people_operator": "GTE", "min_people_count": 2, "conditions": [{"control_mode": "HARD", "grade_codes": ["S"], "operator": "LTE", "value": 1, "unit": "PEOPLE"}], "rounding_method": "FLOOR"}
     flow = {"node_settings": {"calibration": {"calibration": {
         "force_distribution_enabled": True,
-        "distribution": {"mode": "UNIFIED", "rules": [node_rule], "scope_configured": False},
+        "distribution": {"mode": "BY_CALIBRATION_SCOPE", "rules": [node_rule], "scope_configured": True},
         "phases": [{"phase_id": "phase-1", "rules": [{"scope": "PROJECT_ALL", "allow_authorize": False, "distribution_rules": [phase_rule]}]}],
     }}}}
     project = SimpleNamespace(id=1, cycle_ref="C1", settings={"flow_settings": flow, "template_id": ""})
@@ -12788,7 +12786,7 @@ def test_calibration_f04_source_rules_preserve_boolean_scope_and_distribution():
     assert selected == [rules[1]]
     assert routes._calibration_scope_label(selected) == "（直属下级 且 部门包含研发） 或 （间接下级）"
     assert routes._calibration_scope_label([{"scope": "PROJECT_ALL"}]) == "项目全员"
-    flow = {"node_settings": {"cal": {"calibration": {"force_distribution_enabled": True, "distribution": {"rules": [other]}, "phases": [{"phase_id": "p1", "rules": rules}]}}}}
+    flow = {"node_settings": {"cal": {"calibration": {"force_distribution_enabled": True, "distribution": {"mode": "BY_CALIBRATION_SCOPE", "rules": [other]}, "phases": [{"phase_id": "p1", "rules": rules}]}}}}
     node = SimpleNamespace(node_id="cal")
     summary = distribution_summary(flow, node, "p1", {"grade": "综合评估"}, source_rule_ids=["own"])
     assert summary["rules"] == [own]

@@ -44,6 +44,24 @@ describe('PerformanceDistributionTips', () => {
     expect(wrapper.find('.distribution-tips__note').text()).toContain('四舍五入')
   })
 
+  it('renders the three suggested grades under one heading and keeps a separate rule with the same label', () => {
+    const data = tips()
+    const soft = data.rules[0].conditions[1]
+    soft.grades = ['3星+']
+    data.rules[0].conditions.push({ ...soft, grades: ['3星'] }, { ...soft, grades: ['3星-'], violated: false, diff: 0 })
+    data.rules.push({ ...data.rules[0], assessment_item_id: 'project-grade', conditions: [{ ...soft, grades: ['D'] }] })
+    const wrapper = mount(PerformanceDistributionTips, { props: { tips: data } })
+    const suggested = wrapper.findAll('.distribution-tips__group')[1]
+    const rules = suggested.findAll('.distribution-tips__rule')
+    expect(rules).toHaveLength(2)
+    expect(rules[0].findAll('.distribution-tips__rule-heading')).toHaveLength(1)
+    expect(rules[0].findAll('.distribution-tips__rule-formula').map(el => el.text())).toEqual([
+      '3星+ 小于等于 20%', '3星 小于等于 20%', '3星- 小于等于 20%',
+    ])
+    expect(rules[0].findAll('.distribution-tips__status-tag').map(el => el.text())).toEqual(['不符合', '不符合', '已符合'])
+    expect(rules[1].find('.distribution-tips__rule-formula').text()).toBe('D 小于等于 20%')
+  })
+
   it('keeps satisfied rules in both groups and supports collapse and expand', async () => {
     const data = tips()
     data.rules[0].conditions = data.rules[0].conditions.map(condition => ({ ...condition, current_people: condition.target_people, diff: 0, violated: false }))
@@ -79,8 +97,11 @@ describe('PerformanceDistributionTips', () => {
     ]
     const wrapper = mount(PerformanceDistributionTips, { props: { tips: data } })
     expect(wrapper.findAll('.distribution-tips__status-tag').map(el => el.text())).toEqual(['已符合', '不符合'])
-    expect(wrapper.findAll('.distribution-tips__rule')[0].find('.distribution-tips__diff').exists()).toBe(false)
-    expect(wrapper.findAll('.distribution-tips__rule')[1].text()).toContain('需减少 5人')
+    const rule = wrapper.get('.distribution-tips__rule')
+    const conditions = rule.findAll('.distribution-tips__condition')
+    expect(rule.findAll('.distribution-tips__rule-heading')).toHaveLength(1)
+    expect(conditions[0].find('.distribution-tips__diff').exists()).toBe(false)
+    expect(conditions[1].text()).toContain('需减少 5人')
     const updated = { ...data, rules: [{ ...data.rules[0], conditions: data.rules[0].conditions.map(condition => ({ ...condition, current_people: 35, diff: 5, violated: true })) }] }
     await wrapper.setProps({ tips: updated })
     expect(wrapper.findAll('.distribution-tips__status-tag').map(el => el.text())).toEqual(['不符合', '不符合'])

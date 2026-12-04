@@ -180,12 +180,34 @@ async def test_readonly_scope_can_read_distribution_but_cannot_complete(data):
 
 
 @pytest.mark.asyncio
+async def test_unified_distribution_tips_and_completion_ignore_saved_scope_rules(data):
+    hard = {"control_mode": "HARD", "grade_codes": ["A"], "operator": "LTE", "value": 2, "unit": "PEOPLE"}
+    soft = {**hard, "control_mode": "SOFT", "operator": "EQ", "value": 1}
+    unified = {"assessment_item_id": "grade", "conditions": [hard, soft, *({**soft, "grade_codes": [grade]} for grade in ("B", "C"))]}
+    saved_scope_rule = {**unified, "conditions": [{**hard, "value": 0}]}
+    data.projects[0].settings = {"flow_settings": {"node_settings": {"cal": {"calibration": {
+        "force_distribution_enabled": True, "distribution": {"mode": "UNIFIED", "rules": [unified]},
+        "phases": [{"phase_id": "p1", "rules": [{"rule_id": "a", "distribution_rules": [saved_scope_rule]}]}],
+    }}}}}
+    data.session.commit()
+    key = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]["scope_key"]
+    tips = await routes.workbench_task_distribution_tips("cal", 1, None, data.db, phase_id="p1", scope_key=key)
+    preview = await completion.preview_completion(data.db, 1, routes.CalibrationCompletionPayload(node_id="cal", phase_id="p1", scope_key=key), None)
+    assert tips == preview["distribution_tips"] and tips["total_people"] == 2
+    assert len(tips["rules"]) == 1
+    conditions = tips["rules"][0]["conditions"]
+    assert [condition["control_mode"] for condition in conditions] == ["HARD", "SOFT", "SOFT", "SOFT"]
+    assert [condition["violated"] for condition in conditions] == [False, True, True, True]
+    assert preview["can_complete"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("overdue", [False, True])
 async def test_selected_rule_confirmation_uses_latest_distribution_and_result(data, monkeypatch, overdue, formal_results):
     if overdue:
         monkeypatch.setattr(routes, "_task_window", lambda *_args: (None, datetime(2000, 1, 1, tzinfo=UTC)))
     hard = {"assessment_item_id": "grade", "min_people_count": 1, "conditions": [{"control_mode": "HARD", "grade_codes": ["A"], "operator": "LTE", "value": 0, "unit": "PEOPLE"}]}
-    data.projects[0].settings = {"flow_settings": {"node_settings": {"cal": {"calibration": {"force_distribution_enabled": True, "phases": [{"phase_id": "p1", "rules": [{"rule_id": "a", "distribution_rules": []}, {"rule_id": "b", "distribution_rules": [hard]}]}]}}}}}
+    data.projects[0].settings = {"flow_settings": {"node_settings": {"cal": {"calibration": {"force_distribution_enabled": True, "distribution": {"mode": "BY_CALIBRATION_SCOPE"}, "phases": [{"phase_id": "p1", "rules": [{"rule_id": "a", "distribution_rules": []}, {"rule_id": "b", "distribution_rules": [hard]}]}]}}}}}
     data.session.commit()
     rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
     a, b = [routes.CalibrationCompletionPayload(node_id="cal", scope_key=item["scope_key"]) for item in rows[:2]]

@@ -14,15 +14,17 @@
         <h3 v-if="completion" class="distribution-tips__rule-heading">{{ group.label }}：校准范围内全部人员需满足</h3>
         <h3 v-else class="distribution-tips__group-title">{{ group.label }}</h3>
         <div v-for="(rule, ruleIndex) in group.rules" :key="ruleIndex" class="distribution-tips__rule">
-          <span v-if="!completion" class="distribution-tips__status-tag" :class="!rule.violated ? 'distribution-tips__status-tag--success' : group.control_mode === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ rule.violated ? '不符合' : '已符合' }}</span>
-          <div class="distribution-tips__rule-body">
-            <p v-if="!completion" class="distribution-tips__rule-heading">{{ rule.assessment_label }}：校准范围内全部人员需满足</p>
-            <span v-else-if="rule.warning" class="distribution-tips__status-tag distribution-tips__completion-label" :class="rule.warning === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ rule.warning === 'HARD' ? '不符合强制分布' : '不符合建议分布' }}</span>
-            <p class="distribution-tips__rule-line">
-              <span class="distribution-tips__rule-formula">{{ rule.formula }}</span>：
-              <span class="distribution-tips__rule-state">{{ rule.needLabel }}，当前 {{ rule.current_people }} 人</span>
-              <span v-if="rule.diffAction">，{{ rule.diffAction }}<span class="distribution-tips__diff" :class="rule.diffClass">{{ rule.diffCount }}</span>{{ completion ? ' 人' : '人' }}</span>
-            </p>
+          <p v-if="!completion" class="distribution-tips__rule-heading">{{ rule.assessment_label }}：校准范围内全部人员需满足</p>
+          <div v-for="(condition, conditionIndex) in rule.conditions" :key="conditionIndex" class="distribution-tips__condition">
+            <span v-if="!completion" class="distribution-tips__status-tag" :class="!condition.violated ? 'distribution-tips__status-tag--success' : group.control_mode === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ condition.violated ? '不符合' : '已符合' }}</span>
+            <div class="distribution-tips__rule-body">
+              <span v-if="completion && condition.warning" class="distribution-tips__status-tag distribution-tips__completion-label" :class="condition.warning === 'HARD' ? 'distribution-tips__status-tag--error' : 'distribution-tips__status-tag--warning'">{{ condition.warning === 'HARD' ? '不符合强制分布' : '不符合建议分布' }}</span>
+              <p class="distribution-tips__rule-line">
+                <span class="distribution-tips__rule-formula">{{ condition.formula }}</span>：
+                <span class="distribution-tips__rule-state">{{ condition.needLabel }}，当前 {{ condition.current_people }} 人</span>
+                <span v-if="condition.diffAction">，{{ condition.diffAction }}<span class="distribution-tips__diff" :class="condition.diffClass">{{ condition.diffCount }}</span>{{ completion ? ' 人' : '人' }}</span>
+              </p>
+            </div>
           </div>
         </div>
       </section>
@@ -50,21 +52,27 @@ const roundingLabel = computed(() => {
   return roundingLabels[rounding] || rounding
 })
 
+interface TipCondition {
+  warning?: 'HARD' | 'SOFT'
+  violated: boolean
+  formula: string
+  needLabel: string
+  current_people: number
+  diffAction: string
+  diffCount: string
+  diffClass: 'distribution-tips__diff--error' | 'distribution-tips__diff--warning' | ''
+}
+
+interface TipRule {
+  assessment_label: string
+  conditions: TipCondition[]
+}
+
 interface TipGroup {
   key: string
   control_mode?: 'HARD' | 'SOFT'
   label: string
-  rules: Array<{
-    warning?: 'HARD' | 'SOFT'
-    violated: boolean
-    assessment_label: string
-    formula: string
-    needLabel: string
-    current_people: number
-    diffAction: string
-    diffCount: string
-    diffClass: 'distribution-tips__diff--error' | 'distribution-tips__diff--warning' | ''
-  }>
+  rules: TipRule[]
 }
 
 const groups = computed<TipGroup[]>(() => {
@@ -75,6 +83,7 @@ const groups = computed<TipGroup[]>(() => {
     ['SOFT', { key: 'SOFT', control_mode: 'SOFT', label: '建议分布', rules: [] }],
   ])
   for (const rule of tips.rules) {
+    const rulesByMode = new Map<string, TipRule>()
     for (const condition of rule.conditions) {
       const mode = condition.control_mode
       if ((mode !== 'HARD' && mode !== 'SOFT') || (props.completion && !condition.violated)) continue
@@ -84,6 +93,12 @@ const groups = computed<TipGroup[]>(() => {
         group = { key, label: rule.assessment_label, rules: [] }
         groups.set(key, group)
       }
+      let displayRule = props.completion ? group.rules[0] : rulesByMode.get(mode)
+      if (!displayRule) {
+        displayRule = { assessment_label: rule.assessment_label, conditions: [] }
+        group.rules.push(displayRule)
+        if (!props.completion) rulesByMode.set(mode, displayRule)
+      }
       const unitLabel = condition.unit === 'PERCENT' ? '%' : '人'
       const operator = condition.operator
       const formula = `${condition.grades.join(' + ')} ${(props.completion ? formulaSymbols[operator] : operatorLabels[operator]) || operator} ${condition.value}${unitLabel}`
@@ -91,7 +106,7 @@ const groups = computed<TipGroup[]>(() => {
       const needLabel = props.completion ? `${thresholdLabels[operator] || '需'} ${limit} 人` : `需${operatorLabels[operator] || operator} ${condition.target_people} 人`
       let diffAction = ''
       let diffCount = ''
-      let diffClass: TipGroup['rules'][number]['diffClass'] = ''
+      let diffClass: TipCondition['diffClass'] = ''
       const diff = condition.diff + (condition.operator === 'LT' ? 1 : condition.operator === 'GT' ? -1 : 0)
       if (condition.violated && diff > 0) {
         diffAction = '需减少 '
@@ -102,10 +117,9 @@ const groups = computed<TipGroup[]>(() => {
         diffCount = String(-diff)
         diffClass = 'distribution-tips__diff--warning'
       }
-      group.rules.push({
+      displayRule.conditions.push({
         warning: props.completion ? mode : undefined,
         violated: condition.violated,
-        assessment_label: rule.assessment_label,
         formula,
         needLabel,
         current_people: condition.current_people,
@@ -117,12 +131,13 @@ const groups = computed<TipGroup[]>(() => {
   }
   return [...groups.values()].filter(group => group.rules.length > 0).map(group => {
     if (!props.completion) return group
-    const hard = group.rules.filter(rule => rule.warning === 'HARD')
-    const soft = group.rules.filter(rule => rule.warning === 'SOFT')
-    for (const rules of [hard, soft]) {
-      for (const rule of rules.slice(1)) rule.warning = undefined
+    const [rule] = group.rules
+    const hard = rule.conditions.filter(condition => condition.warning === 'HARD')
+    const soft = rule.conditions.filter(condition => condition.warning === 'SOFT')
+    for (const conditions of [hard, soft]) {
+      for (const condition of conditions.slice(1)) condition.warning = undefined
     }
-    group.rules = [...hard, ...soft]
+    rule.conditions = [...hard, ...soft]
     return group
   })
 })
@@ -150,7 +165,8 @@ const groups = computed<TipGroup[]>(() => {
 .distribution-tips__toggle-icon--down { transform: rotate(180deg); }
 .distribution-tips__group { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .distribution-tips__group-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 22px; }
-.distribution-tips__rule { display: flex; align-items: flex-start; gap: 16px; }
+.distribution-tips__rule { display: flex; flex-direction: column; }
+.distribution-tips__condition { display: flex; align-items: flex-start; gap: var(--spacing-4); }
 .distribution-tips__status-tag { display: inline-flex; align-items: center; flex: none; height: 20px; padding: 0 6px; box-sizing: border-box; border-radius: 4px; font-size: 12px; line-height: 20px; }
 .distribution-tips__status-tag--success { background: var(--color-success-light); color: var(--color-success); }
 .distribution-tips__status-tag--error { background: color-mix(in srgb, var(--color-danger) 10%, transparent); color: var(--color-danger); }
@@ -166,5 +182,6 @@ const groups = computed<TipGroup[]>(() => {
 .distribution-tips__note { margin: 12px 0 0; color: var(--color-text-secondary); font-size: 12px; line-height: 22px; }
 .performance-distribution-tips--completion { gap: var(--spacing-3); padding: 0; margin: 0; background: transparent; }
 .performance-distribution-tips--completion .distribution-tips__group { gap: var(--spacing-1); margin: 0; }
+.performance-distribution-tips--completion .distribution-tips__rule { gap: var(--spacing-1); }
 .distribution-tips__completion-label { margin-bottom: var(--spacing-1); }
 </style>
