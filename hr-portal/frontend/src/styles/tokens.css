@@ -780,7 +780,6 @@
   --performance-prompt-text-padding-right: 32px;
   --performance-prompt-action-inset: var(--spacing-4);
   --performance-prompt-action-gap: var(--spacing-4);
-  --performance-prompt-action-text-min-width: 12em;
   --performance-prompt-icon-size: 16px;
   --performance-prompt-icon-margin-top: 3px;
   --performance-prompt-icon-gap: 8px;

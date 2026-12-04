@@ -14,7 +14,7 @@
     <div class="performance-review-completion-notice__main">
       <div class="performance-review-completion-notice__description"><slot><template v-if="typeof message === 'string'">{{ message }}</template><template v-else>{{ message.before }}<PerformanceMemberIdentity v-if="message.displayName" notice :display-name="message.displayName" />{{ message.after }}</template></slot></div>
       <div v-if="editable" class="performance-review-completion-notice__action">
-        <span ref="editAnchor">
+        <span ref="editAnchor" class="performance-review-completion-notice__anchor">
           <UiButton :variant="compactAction ? 'notice-action' : 'secondary'" :size="compactAction ? 'default' : 'small'" class="performance-review-completion-notice__edit" aria-label="编辑已提交内容" :loading="checking" @click="edit">
             <template #icon><svg width="12" height="12" viewBox="0 0 24 24" fill="none" data-icon="EditOutlined" aria-hidden="true"><path d="m17.57 7.244-.006-.006.37-.37a1 1 0 0 0 .001-1.412l-3.434-3.453-.002-.002a1 1 0 0 0-1.414 0l-.705.706.01.01L2 13.186V17a1 1 0 0 0 1 1h3.814L17.57 7.244Zm-3.273.389-2.015-2.015 1.487-1.515 2.023 2.034-1.495 1.496Zm-3.415-.587 2.002 2.002-6.913 6.92h-.004l-1.934-1.935v-.003l6.849-6.984ZM3 20a1 1 0 1 0 0 2h18a1 1 0 0 0 0-2H3Z" fill="currentColor"/></svg></template>
             编辑
@@ -70,14 +70,17 @@ async function edit() {
 .performance-review-completion-notice--evaluation-drawer .performance-review-completion-notice__description{padding-right:var(--spacing-4)}
 .performance-review-completion-notice--evaluation-drawer .performance-review-completion-notice__action{padding-right:0}
 .has-compact-action .performance-review-completion-notice__main {
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--spacing-2) var(--performance-prompt-action-gap);
+  column-gap: var(--performance-prompt-action-gap);
 }
 .has-compact-action .performance-review-completion-notice__description {
-  flex: 1 1 min(100%, var(--performance-prompt-action-text-min-width));
   padding-right: 0;
   overflow-wrap: anywhere;
+}
+.has-compact-action .performance-review-completion-notice__description:has(+ .performance-review-completion-notice__action) {
+  padding-block-start: calc((var(--performance-button-notice-action-height) - var(--performance-input-line-height)) / 2);
+}
+.has-compact-action .performance-review-completion-notice__anchor {
+  display: flex;
 }
 .has-compact-action .performance-review-completion-notice__action {
   display: flex;
