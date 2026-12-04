@@ -20,7 +20,7 @@ const store = reactive<{
   hasOp: (menu: string, op: string) => Boolean(hasOpMap[menu]?.[op]),
 })
 vi.mock('@/stores/user', () => ({ useUserStore: () => store }))
-const route = { query: {} }
+const route = reactive<{ name?: string; query: { entity_id?: string } }>({ query: {} })
 vi.mock('vue-router', () => ({ useRoute: () => route }))
 
 const stubs = {
@@ -34,11 +34,11 @@ const stubs = {
   UiPagination: defineComponent({ template: '<div class="pagination-stub" />' }),
   UiDialogShell: defineComponent({ props: ['modelValue', 'title'], emits: ['update:modelValue'], template: '<div v-if="modelValue" class="dialog-shell"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>' }),
   UiButton: defineComponent({ props: ['variant'], emits: ['click'], template: '<button @click="$emit(\'click\')"><slot /></button>' }),
-  StandardFieldDrawer: defineComponent({ template: '<div class="drawer-stub" />' }),
+  StandardFieldDrawer: defineComponent({ props: ['modelValue', 'groupId'], template: '<div v-if="modelValue" class="drawer-stub">{{ groupId }}</div>' }),
   ElAlert: defineComponent({ props: ['title', 'type'], template: '<p class="alert">{{ title }}</p>' }),
   ElSelect: defineComponent({ props: ['modelValue'], emits: ['update:modelValue'], template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>' }),
   ElOption: defineComponent({ props: ['label', 'value'], template: '<option :value="value">{{ label }}</option>' }),
-  PermissionButton: defineComponent({ props: ['menu', 'op', 'type'], template: '<button><slot /></button>' }),
+  PermissionButton: defineComponent({ props: ['menu', 'op', 'type'], template: '<button v-if="allowed"><slot /></button>', setup(props) { return { allowed: store.hasOp(props.menu, props.op) } } }),
 }
 const options = { global: { stubs, directives: { loading: () => {} } } }
 
@@ -50,6 +50,7 @@ const sampleGroups = [{ id: 1, name: '工作信息', display_order: 1, is_active
 
 beforeEach(() => {
   vi.resetAllMocks()
+  route.name = 'WarehouseStandardFields'; route.query = {}
   menus.length = 0; menus.push({ code: 'warehouse.standard_fields.catalog' })
   hasOpMap['warehouse.standard_fields.catalog'] = { C: true, U: true }
   fieldsApi.list.mockResolvedValue({ items: sampleFields, total: 2 })
@@ -116,6 +117,64 @@ describe('warehouse standard fields page', () => {
     menus.length = 0
     const wrapper = mount(WarehouseStandardFields, options); await flushPromises()
     expect(fieldsApi.list).not.toHaveBeenCalled()
+    expect(fieldsApi.groups).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+describe('people admin field settings', () => {
+  const employee = ['工作信息', '个人信息', '银行卡信息', '证件信息', '教育经历', '工作经历', '紧急联系人', '家庭成员', '合同信息', '资料附件']
+  beforeEach(() => {
+    route.name = 'PeopleAdminFieldSettings'
+    const groups = [...employee, '组织信息', '成本中心', '薪酬信息', '分摊结果', '自定义分组', '已停用分组']
+      .map((name, index) => ({ id: index + 41, name, is_active: name !== '已停用分组', display_order: index, field_count: 0 }))
+    fieldsApi.groups.mockResolvedValue({ items: groups, total: groups.length })
+  })
+
+  it('nests all ten employee groups as sections and switches peer domains without changing group IDs', async () => {
+    const wrapper = mount(WarehouseStandardFields, options); await flushPromises()
+    const headings = () => wrapper.findAll('.field-catalog-table h3').map(item => item.text())
+    const clickTab = (text: string) => wrapper.findAll('.line-tabs-stub button').find(item => item.text() === text)!.trigger('click')
+    expect(wrapper.text()).toContain('字段设置')
+    expect(headings()).toEqual(employee.map(name => `${name} (2)`))
+    expect(fieldsApi.list.mock.calls.map(([args]) => args.group_id)).toEqual([41, 42, 43, 44, 45, 46, 47, 48, 49, 50])
+    await clickTab('组织'); await flushPromises()
+    expect(headings()).toEqual(['组织信息 (2)', '成本中心 (2)'])
+    await clickTab('薪酬'); await flushPromises()
+    expect(headings()).toEqual(['薪酬信息 (2)', '分摊结果 (2)'])
+    await clickTab('其他分组'); await flushPromises()
+    expect(headings()).toEqual(['自定义分组 (2)'])
+    await clickTab('全部字段'); await flushPromises()
+    expect(headings()).toEqual([])
+    expect(fieldsApi.list).toHaveBeenLastCalledWith(expect.objectContaining({ group_id: undefined }))
+    wrapper.unmount()
+  })
+
+  it('opens the existing create drawer with the selected section ID and blocks global reorder from a section', async () => {
+    const wrapper = mount(WarehouseStandardFields, options); await flushPromises()
+    const personal = wrapper.findAll('.field-catalog-table')[1]
+    await personal.find('.field-catalog-table__header button').trigger('click')
+    expect(wrapper.find('.drawer-stub').text()).toBe('42')
+    await personal.find('.sortable-reorder').trigger('click')
+    expect(fieldsApi.reorder).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps scoped entity deep links in the full catalog', async () => {
+    route.query = { entity_id: '9' }
+    const wrapper = mount(WarehouseStandardFields, options); await flushPromises()
+    expect(fieldsApi.list).toHaveBeenCalledTimes(1)
+    expect(fieldsApi.list).toHaveBeenCalledWith(expect.objectContaining({ entity_id: 9, group_id: undefined }))
+    expect(wrapper.find('.field-catalog-table h3').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not show Add fields for read-only users', async () => {
+    hasOpMap['warehouse.standard_fields.catalog'] = { C: false, U: false }
+    const wrapper = mount(WarehouseStandardFields, options); await flushPromises()
+    expect(wrapper.findAll('.field-catalog-table h3')).toHaveLength(10)
+    expect(wrapper.text()).not.toContain('添加字段')
+    expect(wrapper.find('.drawer-stub').exists()).toBe(false)
     wrapper.unmount()
   })
 })
