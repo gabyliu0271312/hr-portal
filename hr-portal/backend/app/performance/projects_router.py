@@ -10,6 +10,7 @@ from time import perf_counter
 from typing import Annotated, Callable, Literal
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
@@ -25,7 +26,7 @@ from app.performance.auth_context import PerformanceAccessContext, PerformanceId
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.calibration_service import calibration_task_scope, calibration_phase_window, distribution_summary, CalibrationConflict, extend_calibration_member
-from app.performance.cycle_service import PerformanceCycleService
+from app.performance.cycle_service import PerformanceCycleService, normalize_cycle_datetime
 from app.performance.models import PerformanceReportNote, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle, PerformanceCycleProjectManager, PerformanceHrbpPermission, PerformanceIdentityLink, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherPermissionSetting, PerformanceOtherSetting, PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceResultOpening, PerformanceResultReconsideration, PerformanceRole, PerformanceRoleAssignment, PerformanceTemplate, PerformanceTemplateWorkflow, AUTHORIZATION_SNAPSHOT_STATUS_LOCKED, PROJECT_STATUS_STARTED
 from app.integrations.feishu.models import FeishuNotificationLog
 from app.integrations.feishu.notification_service import send_notification
@@ -2245,7 +2246,7 @@ def _task_rating_values(task: PerformanceNodeTask, metadata: list[dict]) -> dict
     return _rating_values_from_answers(getattr(task, "answers", None) or {}, metadata)
 
 
-def _tenure_bucket(value: object, today: date | None = None) -> str:
+def _tenure_bucket(value: object, as_of: date) -> str:
     if value is None or str(value).strip() == "":
         return "入职日期缺失"
     if isinstance(value, datetime):
@@ -2257,9 +2258,8 @@ def _tenure_bucket(value: object, today: date | None = None) -> str:
             hire_date = date.fromisoformat(str(value)[:10])
         except (TypeError, ValueError):
             return "入职日期缺失"
-    current = today or date.today()
-    months = (current.year - hire_date.year) * 12 + current.month - hire_date.month
-    if current.day < hire_date.day:
+    months = (as_of.year - hire_date.year) * 12 + as_of.month - hire_date.month
+    if as_of.day < hire_date.day:
         months -= 1
     if months >= 36:
         return "3年以上"
@@ -2272,38 +2272,15 @@ def _tenure_bucket(value: object, today: date | None = None) -> str:
     return "入职未满3个月"
 
 
-    if isinstance(value, datetime):
-        hire_date = value.date()
-    elif isinstance(value, date):
-        hire_date = value
-    else:
-        try:
-            hire_date = date.fromisoformat(str(value)[:10])
-        except (TypeError, ValueError):
-            return "入职日期缺失"
-    current = today or date.today()
-    months = (current.year - hire_date.year) * 12 + current.month - hire_date.month
-    if current.day < hire_date.day:
-        months -= 1
-    if months >= 36:
-        return "3年以上"
-    if months >= 12:
-        return "1-3年内（不含3年）"
-    if months >= 6:
-        return "6个月-1年（不含1年）"
-    if months >= 3:
-        return "3-6个月（不含6个月）"
-    return "入职未满3个月"
-
-
-_TENURE_BUCKET_ORDER = {
-    "入职未满3个月": 0,
-    "3-6个月（不含6个月）": 1,
-    "6个月-1年（不含1年）": 2,
-    "1-3年内（不含3年）": 3,
-    "3年以上": 4,
-    "入职日期缺失": 5,
+_TENURE_BUCKET_LABELS = {
+    "入职未满3个月": "入职未满3个月",
+    "3-6个月（不含6个月）": "3~6个月",
+    "6个月-1年（不含1年）": "6个月~1年",
+    "1-3年内（不含3年）": "1~3年内",
+    "3年以上": "3年以上",
+    "入职日期缺失": "--",
 }
+_TENURE_BUCKET_ORDER = {bucket: index for index, bucket in enumerate(_TENURE_BUCKET_LABELS)}
 
 
 def _tenure_sort_key(value: str) -> tuple[int, str]:
@@ -9262,7 +9239,8 @@ async def _report_statistics_data(
     rated_members = {}
     rows: dict[tuple[str, ...], dict[str, int]] = {}
     if dimension == "tenure":
-        rows = {(bucket,): {} for bucket in _TENURE_BUCKET_ORDER}
+        tenure_as_of = normalize_cycle_datetime(cycle.end_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
+        rows = {(bucket,): {} for bucket in _TENURE_BUCKET_LABELS}
     ratings: list[dict] = []
     rating_scale = None
     employee_nos = set()
@@ -9296,7 +9274,12 @@ async def _report_statistics_data(
             team_people = await _snapshot_team_people(db, members)
         for employee_no in project_employee_nos:
             member = members_by_employee[employee_no]
-            paths = _team_chain_paths(member, team_people) if dimension == "team" else _statistics_paths(member, dimension)
+            if dimension == "team":
+                paths = _team_chain_paths(member, team_people)
+            elif dimension == "tenure":
+                paths = [(_tenure_bucket(member.hire_date, tenure_as_of),)]
+            else:
+                paths = _statistics_paths(member, dimension)
             selected = final_values.get(employee_no)
             if selected is not None:
                 rated_members[employee_no] = selected[3]["key"]
@@ -9339,7 +9322,7 @@ async def _report_statistics_data(
     else:
         report_rows = [{
             "id": f"{dimension}:{bucket[0]}",
-            "name": bucket[0],
+            "name": _TENURE_BUCKET_LABELS[bucket[0]] if dimension == "tenure" else bucket[0],
             "counts": {key: rows[bucket].get(key, 0) for key in keys},
             "heatLevels": row_heat_levels(rows[bucket]),
         } for bucket in sorted(rows, key=lambda p: row_sort(p[0]))]
@@ -9644,7 +9627,7 @@ async def project_management_self_final_comparison(
 
 
 def _statistics_paths(member: PerformanceProjectMember, dimension: str) -> list[tuple[str, ...]]:
-    """返回该成员归属的逐级路径（从根到叶子）。department/sequence 为组织/序列路径树，level/tenure 为单级。team 走 _team_chain_paths。"""
+    """返回成员的组织或序列路径，或单级职级。团队和司龄在报表聚合时分组。"""
     if dimension == "department":
         parts = [str(getattr(member, key, None) or "").strip() for key in ("company_org", "department", "department_2", "department_3", "department_4", "department_5")]
         path = tuple(part for part in parts if part)
@@ -9653,8 +9636,6 @@ def _statistics_paths(member: PerformanceProjectMember, dimension: str) -> list[
         parts = [str(getattr(member, key, None) or "").strip() for key in ("bu", "job_family", "standard_position")]
         path = tuple(part for part in parts if part)
         return [path[:depth] for depth in range(1, len(path) + 1)] if path else [("--",)]
-    if dimension == "tenure":
-        return [(_tenure_bucket(member.hire_date),)]
     return [(_matrix_level(member.position_level),)]
 
 
@@ -9662,7 +9643,7 @@ def _statistics_sort_key(dimension: str):
     if dimension == "tenure":
         return _tenure_sort_key
     if dimension == "level":
-        return _matrix_level_sort_key
+        return lambda name: (0, int(name[1:]), name) if name.startswith("J") and name[1:].isdigit() else (1, *_matrix_level_sort_key(name))
     return lambda name: (name == "--", name)
 
 

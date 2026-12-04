@@ -2,7 +2,7 @@
   <div ref="root" class="report-matrix">
     <div class="matrix-toolbar"><PerformanceSegmentedControl class="report-indicators" :model-value="report.indicatorKey || report.indicators?.[0]?.key || 'rating'" :options="report.indicators?.length ? report.indicators.map(item => ({ value: item.key, label: item.label })) : [{ value: 'rating', label: report.indicatorLabel || '绩效评级' }]" aria-label="统计评估项" @update:model-value="emit('indicator-change', $event)" /></div>
     <div class="matrix-scroll">
-      <el-table ref="table" :data="rows" row-key="id" :fit="false" :max-height="496" style="width: 100%" :default-sort="{ prop: 'total', order: 'descending' }" :row-class-name="rowClassName" :empty-text="`暂无${report.rowLabel}统计数据`" @sort-change="sort = { prop: $event.prop ?? 'total', order: $event.order }" :expand-row-keys="expandedKeys" @expand-change="(row, expanded) => updateExpanded(row.id, expanded)">
+      <el-table ref="table" :data="rows" row-key="id" :fit="false" :max-height="496" style="width: 100%" :default-sort="defaultSort" :row-class-name="rowClassName" :empty-text="`暂无${report.rowLabel}统计数据`" @sort-change="sort = { prop: $event.prop ?? 'total', order: $event.order }" :expand-row-keys="expandedKeys" @expand-change="(row, expanded) => updateExpanded(row.id, expanded)">
         <el-table-column prop="name" :label="report.rowLabel" min-width="240" fixed="left" class-name="matrix-department-column">
           <template #default="{ row }">
             <div class="matrix-department" :style="{ paddingLeft: `${row.depth * 16}px` }">
@@ -60,7 +60,8 @@ function updateExpanded(id: string, expanded: unknown) {
   if (!allowTree.value || typeof expanded !== 'boolean') return
   expandedKeys.value = expanded ? [...new Set([...expandedKeys.value, id])] : expandedKeys.value.filter(key => key !== id)
 }
-const sort = ref<{ prop: string; order: 'ascending' | 'descending' | null }>({ prop: 'total', order: 'descending' })
+const defaultSort = computed(() => props.report.dimension === 'level' || props.report.dimension === 'tenure' ? undefined : { prop: 'total', order: 'descending' as const })
+const sort = ref<{ prop: string; order: 'ascending' | 'descending' | null }>(defaultSort.value ?? { prop: 'total', order: null })
 function sorted(departments: ReportDepartment[], depth = 0): MatrixRow[] {
   const rows = departments.map(department => ({ ...department, depth, total: reportTotal(department.counts), children: allowTree.value && department.children ? sorted(department.children, depth + 1) : undefined }))
   if (!sort.value.order) return rows

@@ -33,7 +33,6 @@
                   <p v-else-if="!stableLoading && loadingDimensions[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
                   <div v-else-if="errors[section.key]" class="report-state" role="alert"><p>{{ errors[section.key] }}</p><button type="button" @click="loadDimension(section.key)">重新加载</button></div>
                   <template v-else-if="reports[section.key]">
-                    <p v-if="section.key === 'tenure'" class="report-source-notice">数据来源：统计 API（入职日期，按当前日期计算）</p>
                     <ProjectReportMatrix :report="reports[section.key]!" @people="openStatisticsPeople(section.key, $event)" @indicator-change="changeIndicator(section.key, $event)" />
                     <PerformanceLoadingIndicator v-if="stableLoading && loadingDimensions[section.key]" class="report-comparison-loading" :label="`正在加载${section.label}`" />
                   </template>
@@ -323,7 +322,6 @@ onBeforeUnmount(() => {
 .directory-collapsed .report-filter-overlay { right: var(--spacing-5); }
 .report-sticky-filter { position: sticky; top: var(--report-sticky-top); display: flex; justify-content: flex-end; height: var(--spacing-7); pointer-events: none; }
 .report-filter-control { pointer-events: auto; }
-.report-source-notice { margin: 0 0 var(--spacing-5); color: var(--color-text-tertiary); font-size: var(--font-size-xs); }
 .report-state { padding: var(--spacing-6) 0; color: var(--color-text-tertiary); text-align: center; }
 .report-state button { padding: var(--radius-md) var(--spacing-3); border: var(--ui-control-border-width) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-primary); cursor: pointer; }
 .report-placeholder { display: flex; flex-direction: column; justify-content: center; gap: var(--spacing-2); margin: 0; padding: var(--spacing-7) var(--spacing-5); background: var(--color-bg-subtle); border-radius: var(--radius-md); color: var(--color-text-tertiary); font-size: var(--font-size-md); }

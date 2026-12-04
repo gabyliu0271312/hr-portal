@@ -103,22 +103,33 @@ describe('ProjectReportMatrix', () => {
     sequenceWrapper.unmount()
   })
 
-  it('renders flat tenure buckets with a summary and no expansion control', async () => {
+  it.each([
+    { dimension: 'level' as const, rowLabel: '岗位职级', names: ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', '--'] },
+    { dimension: 'tenure' as const, rowLabel: '司龄', names: ['入职未满3个月', '3~6个月', '6个月~1年', '1~3年内', '3年以上', '--'] },
+  ])('defaults to API order for $dimension and restores it after clearing manual sort', async ({ dimension, rowLabel, names }) => {
     const report = await mockProjectReportProvider({ cycleId: 1 })
     report.source = 'api'
-    report.dimension = 'tenure'
-    report.rowLabel = '司龄'
-    report.departments = [
-      { id: 'tenure:under-3', name: '入职未满3个月', counts: {} },
-      { id: 'tenure:missing', name: '入职日期缺失', counts: {} },
-    ]
+    report.dimension = dimension
+    report.rowLabel = rowLabel
+    report.departments = names.map((name, index) => ({ id: `${dimension}:${index}`, name, counts: { 'rating-0': index + 1 } }))
     const wrapper = mount(ProjectReportMatrix, { props: { report } })
     await flushPromises()
-    expect(wrapper.get('.el-table__header').text()).toContain('司龄')
-    expect((wrapper.findComponent({ name: 'ElTable' }).props('data') as any[])[0].name).toBe('汇总')
+    const table = wrapper.findComponent({ name: 'ElTable' })
+    const rowNames = () => (table.props('data') as { name: string }[]).map(row => row.name)
+    const total = wrapper.findAllComponents({ name: 'PerformanceSortHeader' }).find(control => control.props('label') === '总人数')!
+    expect(wrapper.get('.el-table__header').text()).toContain(rowLabel)
     expect(wrapper.findAll('.matrix-tree-toggle')).toHaveLength(0)
-    expect(wrapper.text()).toContain('入职未满3个月')
-    expect(wrapper.text()).toContain('入职日期缺失')
+    expect(total.props('order')).toBeNull()
+    expect(rowNames()).toEqual(['汇总', ...names])
+    await total.trigger('click')
+    await flushPromises()
+    expect(total.props('order')).toBe('ascending')
+    await total.trigger('click')
+    await flushPromises()
+    expect(rowNames()).toEqual(['汇总', ...names.slice().reverse()])
+    await total.trigger('click')
+    await flushPromises()
+    expect(rowNames()).toEqual(['汇总', ...names])
     wrapper.unmount()
   })
 

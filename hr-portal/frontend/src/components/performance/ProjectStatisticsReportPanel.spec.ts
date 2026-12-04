@@ -38,7 +38,7 @@ describe('ProjectStatisticsReportPanel', () => {
       team: '逐层查看下级团队绩效结果的分布情况',
       sequence: ['查看不同序列的人员在绩效分布上的差异，', '观察是否某个序列的高（或低）绩效人员明显偏多'],
       level: ['查看不同级别的人员在绩效分布上的差异，', '观察是否某个级别的高（或低）绩效人员明显偏多'],
-      tenure: ['查看不同司龄人员在绩效分布上的差异（司龄按当前日期计算），', '重点关注司龄 1 年内或 3 年以上的高（或低）绩效人员'],
+      tenure: '查看（截止至评估周期结束时）不同司龄人员在绩效分布上的差异，重点关注司龄 1 年内或 3 年以上的高（或低）绩效人员',
       'self-final': '查看「重点关注区域」内绩效自评和终评差异较大的情况',
       dimension: '查看「重点关注区域」内不同评估项差异较大的情况',
       history: '关注两次绩效均较低的情况，以及「重点关注区域」内两次绩效差异较大的情况',
@@ -306,9 +306,11 @@ describe('ProjectStatisticsReportPanel', () => {
     wrapper.unmount()
   })
 
-  it('loads team and sequence reports with their explicit dimensions', async () => {
+  it('loads team, sequence and tenure reports without a tenure source notice', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValueOnce({ data: mockProjectReportComparison() })
-    const provider = vi.fn(async ({ cycleId, dimension }: { cycleId: number; dimension?: ProjectReportDimension }) => apiReport(await mockProjectReportProvider({ cycleId, dimension })))
+    const provider = vi.fn(async ({ cycleId, dimension }: { cycleId: number; dimension?: ProjectReportDimension }) => dimension === 'tenure'
+      ? { ...levelReport(), dimension, rowLabel: '司龄', departments: [] }
+      : apiReport(await mockProjectReportProvider({ cycleId, dimension })))
     const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, provider }, global })
     await flushPromises()
     expect(provider).toHaveBeenCalledWith({ cycleId: 7, dimension: 'department' })
@@ -323,6 +325,9 @@ describe('ProjectStatisticsReportPanel', () => {
     await wrapper.get('[data-key="tenure"]').trigger('click')
     await flushPromises()
     expect(provider).toHaveBeenCalledWith({ cycleId: 7, dimension: 'tenure' })
+    const tenure = wrapper.get('[data-report-section="tenure"]')
+    expect(tenure.findComponent(ProjectReportMatrix).exists()).toBe(true)
+    expect(tenure.text()).not.toContain('数据来源')
     wrapper.unmount()
   })
 

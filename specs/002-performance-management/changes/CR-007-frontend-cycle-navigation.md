@@ -718,6 +718,13 @@
 - 边界与验收：只改报表文案、既有标题组件及既有测试；不动数据请求、权限、快照、数据库、UCP 或部署。打开各章节提示符应显示对应说明，键盘聚焦可打开、离开可关闭，三项长文案保留换行；不引入新加载、空态或失败状态，原报表状态由既有测试回归。可独立撤回本任务增量。
 - 本地证据：`npm --prefix hr-portal/frontend test -- src/components/performance/ProjectStatisticsReportPanel.spec.ts src/components/performance/PerformanceInfoPopover.spec.ts src/components/performance/projectStatisticsReport.spec.ts src/views/performance/ProjectManagement.spec.ts --no-cache --silent --maxWorkers=2 --minWorkers=1` → 4 文件 134 项通过。组件测试验证九项提示实际打开和关闭、三处换行、键盘聚焦及打开提示不额外请求；`npm --prefix hr-portal/frontend run build -- --outDir <临时目录>` 重跑通过（首轮为新增断言的可空属性类型错误，已修正）；标题组件 UI 规则 0 违规。未做真实登录或浏览器截图，未提交、推送或部署。
 
+### CR-007-F20-B04 统计报表职级排序与周期司龄口径（2026-12-04）
+
+- [ ] 用户确认：进行中和历史周期统一以评估周期结束日（北京时间）及项目成员快照的入职日期计算司龄，替代 F23 / F20-T04 的查询当天口径。沿用统计与人员下钻接口及原授权范围，分档 ID 不变、不回写快照；缺失档显示 `--`。
+- 在现有报表组件中，级别默认 J 系列数字升序，其他职级保留，`--` 末尾；司龄默认按五档由短到长，`--` 末尾；保留表头手动排序和汇总置顶。移除司龄来源说明，更新标题提示。沿用现有布局与组件，按 Spec 012 N000/N0005 检查；不改绩效矩阵、其他维度默认排序、权限、数据库或 UCP。
+- 验收：后端验证跨时区日界、历史与未来周期均取结束日、分档边界、人数下钻与统计一致；前端验证默认顺序、手动排序恢复及提示文案。仅修改既有统计链路与回归测试，停止时仅撤回本卡增量。
+- 本地证据：`test_performance_projects.py -k 'tenure or level_statistics or report_drilldown or matrix_level_sort'` 与 Vitest 的 ProjectReportMatrix、ProjectStatisticsReportPanel、projectStatisticsReport、ProjectManagement 四文件，在开发工作区分别 54／146 项通过；在 `origin/main` 基线仅应用本卡补丁后，分别 53／145 项通过，`npm --prefix hr-portal/frontend run build -- --outDir <临时目录>` 通过。报表面板 UI 检查 0 违规；矩阵 UI 检查仍报 15 处存量问题（原 `el-table` 和硬编码色值），未在本卡重构。功能修复与定向验收完成；未做真实浏览器和生产验收，UI 合规检查未清零，不标为完整验收。
+
 ### 矩阵待评人员详情点击补接（2026-11-25）
 
 - 用户要求待评人员点击与已完成人员按姓名展示时完全复用同一弹窗。ProjectPerformanceMatrix 的 pending PeopleCell 补接既有 select-person→onPersonSelect→open-member，沿父级原详情弹窗及 can_view_detail 权限，不新建组件、API、token或迁移，不改变评估状态。

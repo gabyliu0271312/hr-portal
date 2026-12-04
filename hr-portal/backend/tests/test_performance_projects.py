@@ -6660,8 +6660,8 @@ async def test_level_statistics_uses_real_final_answers_and_flat_zero_rows(stati
         "distribution": {"one": 1, "five": 1},
         "heatLevels": {"one": 3, "five": 3},
         "departments": [
-            {"id": "level:J6", "name": "J6", "counts": {"one": 0, "five": 1}, "heatLevels": {"one": 0, "five": 3}, "children": []},
             {"id": "level:J3", "name": "J3", "counts": {"one": 0, "five": 0}, "heatLevels": {"one": 0, "five": 0}, "children": []},
+            {"id": "level:J6", "name": "J6", "counts": {"one": 0, "five": 1}, "heatLevels": {"one": 0, "five": 3}, "children": []},
             {"id": "level:专家", "name": "专家", "counts": {"one": 0, "five": 0}, "heatLevels": {"one": 0, "five": 0}, "children": []},
             {"id": "level:--", "name": "--", "counts": {"one": 1, "five": 0}, "heatLevels": {"one": 3, "five": 0}, "children": []},
         ],
@@ -7126,24 +7126,33 @@ def test_tenure_bucket_uses_completed_calendar_month_boundaries():
 
 
 @pytest.mark.asyncio
-async def test_tenure_statistics_returns_six_flat_rows_and_shared_rating_headers(statistics_db):
-    from datetime import date
-    from app.performance.projects_router import project_management_statistics
+@pytest.mark.parametrize("year", [2020, 2099])
+async def test_tenure_statistics_and_drilldown_use_cycle_end_date(report_drilldown, year):
+    data = report_drilldown
+    db = data.db
+    db.cycle.start_at = datetime(year, 1, 1, tzinfo=UTC)
+    db.cycle.end_at = datetime(year, 9, 20, 16, tzinfo=UTC)
+    db.members[0].hire_date = date(year, 6, 21)
+    db.members.append(_statistics_member("E002", hire_date=None))
+    db.tasks.append(_statistics_task("E002", task_id=102))
 
-    db = statistics_db
-    db.members[0].hire_date = date(2026, 6, 21)
-    result = await project_management_statistics(1, "tenure", context("performance.cycles.manage"), db)
+    result = await data.routes.project_management_statistics(1, "tenure", context("performance.cycles.manage"), db)
     assert result.source == "api"
     assert result.dimension == "tenure"
     assert result.rowLabel == "司龄"
     assert result.showSummary is True
     assert [row.name for row in result.departments] == [
-        "入职未满3个月", "3-6个月（不含6个月）", "6个月-1年（不含1年）", "1-3年内（不含3年）", "3年以上", "入职日期缺失",
+        "入职未满3个月", "3~6个月", "6个月~1年", "1~3年内", "3年以上", "--",
     ]
     assert all(row.children == [] for row in result.departments)
-    assert result.departments[1].counts["five"] == 1
+    assert [row.counts["five"] for row in result.departments] == [0, 1, 0, 0, 0, 1]
+    for index, row_key, employee_no in [(1, "tenure:3-6个月（不含6个月）", "E001"), (5, "tenure:入职日期缺失", "E002")]:
+        assert result.departments[index].id == row_key
+        drilldown = await data.statistics(dimension="tenure", row_key=row_key, rating_key="five")
+        assert [item.employee_no for item in drilldown.items] == [employee_no]
 
 
+def test_matrix_level_sort_remains_descending():
     from app.performance.projects_router import _matrix_level_sort_key
 
     assert sorted(["--", "专家", "J3", "M10", "A", "P3", "J12"], key=_matrix_level_sort_key) == ["J12", "M10", "J3", "P3", "A", "专家", "--"]
