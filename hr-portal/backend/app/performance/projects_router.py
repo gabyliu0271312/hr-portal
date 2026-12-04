@@ -4331,14 +4331,14 @@ async def _filter_member_pairs(matches, pairs):
             if project.id in matches and member.employee_no in matches[project.id]]
 
 
-async def _cycle_member_scope(cycle_id, context, db, *, export=False):
+async def _cycle_member_scope(cycle_id, context, db, *, export=False, frontend_access=None):
     _enable_member_read_reuse(db)
     if context.management_role:
         from app.performance.management_scope import management_projects
         permitted = await management_projects(cycle_id, context, db, ("performance.frontend.data-view",))
         managed = {project.id: project for project, _scope in permitted}
     else:
-        access = await resolve_frontend_access(db, context)
+        access = frontend_access if frontend_access is not None else await resolve_frontend_access(db, context)
         if not any(cycle.id == cycle_id for cycle in access.cycles):
             raise HTTPException(status_code=404, detail="CYCLE_NOT_FOUND")
         managed = {project.id: project for project, cycle in access.manage_projects if cycle.id == cycle_id}
@@ -4750,14 +4750,23 @@ async def _cycle_member_history_filters(cycle_id, items, schema, context, db, *,
         PerformanceCycle.id != cycle_id,
     ).order_by(PerformanceCycle.id))).scalars().all())
     metadata = schema.setdefault("_filter_fields", [])
+    frontend_access = None
+    manageable_cycle_ids = None
     for history in cycles:
+        if manageable_cycle_ids is not None and history.id not in manageable_cycle_ids:
+            continue
         history_context = replace(context, management_cycle_id=history.id, management_project_id=None)
         try:
             history_actor = await resolve_trusted_performance_actor(db, history_context, cycle_ref=history.cycle_ref)
             if history_actor != actor:
                 continue
             if fields_only:
-                authorized = await _cycle_member_scope(history.id, history_context, db, export=export)
+                if not context.management_role and frontend_access is None:
+                    frontend_access = await resolve_frontend_access(db, context)
+                    manageable_cycle_ids = {candidate.id for _, candidate in frontend_access.manage_projects}
+                if manageable_cycle_ids is not None and history.id not in manageable_cycle_ids:
+                    continue
+                authorized = await _cycle_member_scope(history.id, history_context, db, export=export, frontend_access=frontend_access)
                 historical_schema = await _management_member_schema(history_context, db, authorized=authorized)
                 historical = []
             else:
@@ -10387,13 +10396,13 @@ async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node
             PerformanceNodeTask.project_id == project.id,
             PerformanceProjectNodeSnapshot.project_id == project.id,
         )
-        rows = (await db.execute(select(PerformanceNodeTask, PerformanceProjectNodeSnapshot)
+        rows = (await db.execute(select(PerformanceNodeTask.target_employee_no, PerformanceProjectNodeSnapshot)
             .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
             .where(*conditions, task_handler_condition(str(actor.actor_ref)),
                    PerformanceNodeTask.member_snapshot_id == snapshot_id,
                    PerformanceNodeTask.cycle_ref == cycle.cycle_ref,
                    PerformanceNodeTask.revoked_at.is_(None)))).all() if snapshot_id is not None else []
-        employees = {task.target_employee_no for task, node in rows
+        employees = {employee_no for employee_no, node in rows
                      if node.node_type in {"evaluation", "manager_review", "project_review"}
                      and not _report_self_node(node)
                      and ((node.config or {}).get("template") or {}).get("executor_role_code") != "assessment.reviewer_360"}

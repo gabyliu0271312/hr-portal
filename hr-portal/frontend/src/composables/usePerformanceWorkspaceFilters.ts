@@ -8,7 +8,7 @@ import { usePerformanceProjectContextStore } from '@/stores/performanceProjectCo
 
 type Prepared<T> = { status: 'idle' | 'loading' | 'denied' | 'error' } | { status: 'ready'; value: T }
 
-function prepareFilterResource<T>(source: WatchSource<unknown>, load: () => Promise<T>) {
+function prepareFilterResource<T>(source: WatchSource<string | null>, load: (key: string) => Promise<T>) {
   const state = shallowRef<Prepared<T>>({ status: 'idle' })
   const retry = ref(0)
   watch([source, retry], async ([key], _, onCleanup) => {
@@ -17,7 +17,7 @@ function prepareFilterResource<T>(source: WatchSource<unknown>, load: () => Prom
     let current = true
     onCleanup(() => { current = false })
     try {
-      const value = await load()
+      const value = await load(key)
       if (current) state.value = { status: 'ready', value }
     } catch (error: any) {
       if (current) state.value = { status: [401, 403].includes(error?.response?.status) ? 'denied' : 'error' }
@@ -29,15 +29,21 @@ function prepareFilterResource<T>(source: WatchSource<unknown>, load: () => Prom
 const filterPreparationKey: InjectionKey<ReturnType<typeof createFilterPreparation>> = Symbol('performanceFilterPreparation')
 const overviewPreparationKey: InjectionKey<ReturnType<typeof createFilterPreparation>> = Symbol('performanceOverviewPreparation')
 
-function createFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings: boolean) {
+function createFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings: boolean, cacheFields: boolean) {
   const pinia = getActivePinia()
   const context = pinia && usePerformanceProjectContextStore(pinia)
   const enabled = () => Boolean(scope() && provider())
   const settings = prepareFilterResource(() => withSettings && enabled() ? `${employeeSwitchEpoch.value}:${performanceFilterConditionsRevision.value}` : null, getPerformanceFilterConditions)
-  const fields = prepareFilterResource(() => enabled() ? JSON.stringify([scope(), employeeSwitchEpoch.value, context?.teamReviewVersion]) : null, async () => {
-    const result = await provider()!()
-    if (!Array.isArray(result?.fields)) throw new Error('Invalid filter fields')
-    return result.fields
+  const fieldScope = () => enabled()
+    ? JSON.stringify([scope(), employeeSwitchEpoch.value, context?.teamReviewVersion, cacheFields ? context?.cacheVersion : null])
+    : null
+  const fields = prepareFilterResource(fieldScope, key => {
+    const load = async () => {
+      const result = await provider()!()
+      if (!Array.isArray(result?.fields)) throw new Error('Invalid filter fields')
+      return result.fields
+    }
+    return cacheFields && context ? context.loadTeamReview(['filter-fields', key], load) : load()
   })
   const defaults = computed(() => {
     if (!withSettings) return []
@@ -47,8 +53,8 @@ function createFilterPreparation(scope: () => string | null, provider: () => Per
   return { provider, fields: fields.state, defaults, retryFields: fields.retry }
 }
 
-export function providePerformanceFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings = true) {
-  const preparation = createFilterPreparation(scope, provider, withSettings)
+export function providePerformanceFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings = true, { cacheFields = false } = {}) {
+  const preparation = createFilterPreparation(scope, provider, withSettings, cacheFields)
   provide(withSettings ? filterPreparationKey : overviewPreparationKey, preparation)
   return preparation
 }

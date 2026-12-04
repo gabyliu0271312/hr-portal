@@ -481,6 +481,11 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
         assert readonly is True
         return options_schema
     monkeypatch.setattr(router, "_management_member_schema", filter_schema)
+    history_cycle = scope_db.session.get(PerformanceCycle, 2)
+    history_project = scope_db.session.get(PerformanceProject, 3)
+    access = SimpleNamespace(cycles=[history_cycle], manage_projects=[(history_project, history_cycle)])
+    frontend_access = AsyncMock(return_value=access)
+    monkeypatch.setattr(router, "resolve_frontend_access", frontend_access)
     history_scope = AsyncMock(return_value=[])
     monkeypatch.setattr(router, "_cycle_member_scope", history_scope)
     options_rows = AsyncMock(side_effect=lambda authorized, *_args, **_kwargs: ([options_item], [], 1) if authorized else ([], [], 0))
@@ -497,7 +502,9 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
         assert definitions.status_code == 200
         assert definitions.json()["fields"][0]["key"] == "name"
         options_rows.assert_not_awaited()
-        assert history_scope.await_args.args[0] == 2
+        frontend_access.assert_awaited_once()
+        assert [call.args[0] for call in history_scope.await_args_list] == [2]
+        assert history_scope.await_args.kwargs["frontend_access"] is access
         options = client.get(url + "filter-options" + query)
         assert options.status_code == 200
         assert options.json() == definitions.json()
@@ -529,6 +536,49 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
         scope_db.session.get(PerformanceNodeTask, 1).revoked_at = datetime(2026, 1, 1)
         scope_db.session.commit()
         assert client.get(url + "matrix" + query).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_history_field_discovery_reuses_navigation_without_bypassing_cycle_actor_or_data_scope(scope_db, monkeypatch):
+    db = scope_db
+    for cycle_id in range(3, 13):
+        db.insert(PerformanceCycle, id=cycle_id, cycle_ref=f"C{cycle_id}", name=f"历史{cycle_id}")
+    for cycle_id in (3, 4, 5):
+        db.insert(PerformanceProject, id=cycle_id + 1, cycle_ref=f"C{cycle_id}", project_ref=f"P{cycle_id + 1}",
+                  name=f"历史项目{cycle_id}", status="STARTED", settings={})
+    db.session.commit()
+    cycles = [db.session.get(PerformanceCycle, cycle_id) for cycle_id in (2, 3, 4, 5)]
+    access = SimpleNamespace(cycles=cycles, manage_projects=[(db.session.get(PerformanceProject, cycle.id + 1), cycle) for cycle in cycles])
+    navigation = AsyncMock(return_value=access)
+    monkeypatch.setattr(router, "resolve_frontend_access", navigation)
+    actor = AsyncMock(side_effect=lambda _db, _context, *, cycle_ref: SimpleNamespace(actor_ref="OTHER" if cycle_ref == "C3" else "ADMIN"))
+    monkeypatch.setattr(router, "resolve_trusted_performance_actor", actor)
+
+    async def data_scope(_context, project, _db, _feature):
+        if project.id == 5:
+            raise HTTPException(403)
+        return {"VISIBLE"}
+
+    scope = AsyncMock(side_effect=data_scope)
+    monkeypatch.setattr(router, "_project_data_scope", scope)
+    rating = {"key": "rating:grade", "options": [{"value": "a", "label": "优秀"}]}
+    columns = AsyncMock(return_value={"columns": [rating], "_filter_fields": [rating]})
+    monkeypatch.setattr(router, "_management_member_schema", columns)
+    rows = AsyncMock()
+    monkeypatch.setattr(router, "_cycle_member_rows", rows)
+
+    schema = {}
+    await router._cycle_member_history_filters(1, [], schema, context(None), db, fields_only=True)
+
+    navigation.assert_awaited_once()
+    assert [call.kwargs["cycle_ref"] for call in actor.await_args_list] == ["C1", "C2", "C3", "C4", "C5"]
+    assert [call.args[1].id for call in scope.await_args_list] == [3, 5, 6]
+    assert [[(project.id, members) for project, members in call.kwargs["authorized"]] for call in columns.await_args_list] == [[(3, {"VISIBLE"})], [(6, {"VISIBLE"})]]
+    assert schema["_filter_fields"] == [
+        {**rating, "key": "history_rating:2:grade", "group": ["历史周期绩效结果", "其他周期"]},
+        {**rating, "key": "history_rating:5:grade", "group": ["历史周期绩效结果", "历史5"]},
+    ]
+    rows.assert_not_awaited()
 
 
 def test_communication_sidebar_filter_options_people_and_presets_share_task_scope(scope_db, monkeypatch):

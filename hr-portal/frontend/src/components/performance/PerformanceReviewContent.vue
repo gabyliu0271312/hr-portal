@@ -215,6 +215,8 @@ const reviewFilterOptionsProvider = computed(() => {
 providePerformanceFilterPreparation(
   () => analysisCycleId.value && (showsTabbedWorkspace.value || (showsEvaluationWorkspace.value && !showsFeedbackTable.value && displayConfig.value?.table === 'members')) ? analysisScopeKey.value : null,
   () => reviewFilterOptionsProvider.value,
+  true,
+  { cacheFields: !props.memberFilterOptionsProvider },
 )
 const analysisPresetProvider = computed(() => {
   const cycleId = analysisCycleId.value

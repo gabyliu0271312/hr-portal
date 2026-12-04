@@ -1668,9 +1668,9 @@ describe('PerformanceReview', () => {
     expect(wrapper.find('.performance-review-completion-notice__edit').exists()).toBe(false)
   })
 
-  it('接入真实上级评估矩阵和报表，仅请求当前任务分析并通过原Review打开成员抽屉', async () => {
+  it.each(['line_manager', 'dotted_manager', 'project_manager'])('上级评估（%s）接入真实矩阵和报表，仅请求当前任务分析并通过原 Review 打开成员抽屉', async role => {
     const loaded = structuredClone(overview)
-    const node = { ...loaded.categories[0].nodes[0], node_id: 'manager-review', node_name: '上级评估', node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: 'assessment.line_manager', phase_id: 'phase-a', status: 'pending' as const }
+    const node = { ...loaded.categories[0].nodes[0], node_id: 'manager-review', node_name: '上级评估', node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: `assessment.${role}`, phase_id: 'phase-a', status: 'pending' as const }
     loaded.categories[2].nodes = [node]
     vi.mocked(performanceReviewApi.overview).mockResolvedValue(loaded)
     vi.mocked(performanceReviewApi.navigation).mockResolvedValue({ projects: loaded.projects, overviews: [loaded] })
@@ -1747,6 +1747,35 @@ describe('PerformanceReview', () => {
       expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/manager-review/analysis/statistics', { params: { project_id: 1, phase_id: 'phase-a', dimension: 'department', indicator_key: 'contribution' } })
       expect(get.mock.calls.some(([url]) => String(url).includes('/project-management/'))).toBe(false)
       expect(wrapper.text()).not.toContain('查看示例')
+    } finally { wrapper.unmount() }
+  })
+
+  it('合并上级评估在途字段请求，短期复用同一范围且不复用失败或已失效结果', async () => {
+    type Fields = Awaited<ReturnType<typeof performanceWorkbenchApi.taskAnalysisFilterOptions>>
+    let resolveFields!: (fields: Fields) => void
+    const pending = new Promise<Fields>(resolve => { resolveFields = resolve })
+    const options = vi.spyOn(performanceWorkbenchApi, 'taskAnalysisFilterOptions').mockReturnValueOnce(pending).mockResolvedValue({ fields: [] })
+    const node = { ...overview.categories[0].nodes[0], node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: 'assessment.line_manager', node_id: 'manager-review', phase_id: 'phase-a' }
+    const wrapper = mount(PerformanceReviewContent, { props: { loading: false, error: '', templateName: '', projectId: 9, cycleId: 2, node }, global: { plugins: [pinia], stubs: { ProjectMemberListPanel: true } } })
+    const select = async (phase_id: string) => { await wrapper.setProps({ node: { ...node, phase_id } }); await flushPromises() }
+    const phases = () => options.mock.calls.map(call => call[2])
+    try {
+      await select('phase-b')
+      await select('phase-a')
+      expect(phases()).toEqual(['phase-a', 'phase-b'])
+      resolveFields({ fields: [] }); await flushPromises()
+      await select('phase-b')
+      await select('phase-a')
+      expect(phases()).toEqual(['phase-a', 'phase-b'])
+      options.mockRejectedValueOnce({ response: { status: 403 } })
+      usePerformanceProjectContextStore(pinia).invalidateTeamReview()
+      await flushPromises()
+      expect(phases()).toEqual(['phase-a', 'phase-b', 'phase-a'])
+      await select('phase-b')
+      await select('phase-a')
+      expect(phases()).toEqual(['phase-a', 'phase-b', 'phase-a', 'phase-b', 'phase-a'])
+      employeeSwitchEpoch.value++; await flushPromises()
+      expect(phases()).toEqual(['phase-a', 'phase-b', 'phase-a', 'phase-b', 'phase-a', 'phase-a'])
     } finally { wrapper.unmount() }
   })
 
