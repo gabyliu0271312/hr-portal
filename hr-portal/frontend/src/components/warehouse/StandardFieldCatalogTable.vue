@@ -134,7 +134,7 @@ async function reorder(from: number, to: number) {
           {{ title }}<span v-if="!loading && !error"> ({{ total }})</span>
         </UiButton>
       </h3>
-      <PermissionButton v-if="!entityId || (canEntityView && userStore.hasOp('system.master_entities', 'C'))" :menu="menu" op="C" type="primary" link @click="emit('create')">
+      <PermissionButton v-if="!entityId || (canEntityView && userStore.hasOp('system.master_entities', 'C'))" class="field-catalog-table__add" :menu="menu" op="C" type="primary" link @click="emit('create')">
         <el-icon><Plus /></el-icon>添加字段
       </PermissionButton>
     </header>
@@ -168,6 +168,9 @@ async function reorder(from: number, to: number) {
 .field-catalog-table__toggle span { color: var(--color-text-secondary); font-weight: var(--font-weight-normal); white-space: pre; }
 .field-catalog-table__caret { inline-size: 1em; block-size: 1em; margin-inline-end: var(--spacing-1); }
 .field-catalog-table__toggle[aria-expanded='true'] .field-catalog-table__caret { transform: rotate(90deg); }
+.field-catalog-table__header .field-catalog-table__add {
+  font: var(--performance-button-font-weight) var(--performance-button-font-size)/var(--performance-button-line-height) var(--ui-field-settings-action-font-family);
+}
 .field-catalog-table__header :deep(.el-icon) { margin-right: var(--spacing-1); }
 .field-catalog-table__header + .field-catalog-table__body { margin-top: var(--page-gap-toolbar-table); }
 .field-catalog-table__scroll { overflow-x: auto; }
