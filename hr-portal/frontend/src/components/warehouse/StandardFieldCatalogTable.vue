@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
-import { Plus } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { CaretRight, Plus } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { standardFieldsApi, type StandardFieldSummary } from '@/api/standardFields'
 import PermissionButton from '@/components/PermissionButton.vue'
@@ -28,7 +28,19 @@ const pageSize = ref(20)
 const loading = ref(false)
 const error = ref('')
 const reordering = ref(false)
+const expanded = ref(false)
+const filteredExpanded = ref<boolean>()
+const filtering = computed(() => Boolean(props.keyword || props.entityId || props.status !== undefined))
+const contentVisible = computed(() => !props.title || (filtering.value
+  ? filteredExpanded.value ?? (expanded.value || total.value > 0 || Boolean(error.value))
+  : expanded.value))
+const bodyId = computed(() => props.title ? `standard-field-group-${props.groupId}` : undefined)
 let requestId = 0
+
+function toggleSection() {
+  if (filtering.value) filteredExpanded.value = !contentVisible.value
+  else expanded.value = !expanded.value
+}
 
 async function load() {
   const current = ++requestId
@@ -61,6 +73,7 @@ async function load() {
 }
 
 watch(() => [props.entityId, props.groupId, props.keyword, props.status], () => {
+  filteredExpanded.value = undefined
   rows.value = []
   total.value = 0
   if (page.value !== 1) page.value = 1
@@ -114,35 +127,48 @@ async function reorder(from: number, to: number) {
 <template>
   <div class="field-catalog-table">
     <header v-if="title" class="field-catalog-table__header">
-      <h3>{{ title }}<span v-if="!loading && !error"> ({{ total }})</span></h3>
+      <h3>
+        <UiButton class="field-catalog-table__toggle" variant="text" :aria-expanded="contentVisible" :aria-controls="bodyId" @click="toggleSection">
+          <CaretRight class="field-catalog-table__caret" aria-hidden="true" />
+          {{ title }}<span v-if="!loading && !error"> ({{ total }})</span>
+        </UiButton>
+      </h3>
       <PermissionButton v-if="!entityId || (canEntityView && userStore.hasOp('system.master_entities', 'C'))" :menu="menu" op="C" @click="emit('create')">
         <el-icon><Plus /></el-icon>添加字段
       </PermissionButton>
     </header>
-    <div v-if="error" class="field-catalog-table__error">
-      <el-alert :title="error" type="error" :closable="false" show-icon />
-      <UiButton variant="secondary" @click="load">重试</UiButton>
+    <div :hidden="!contentVisible" :id="bodyId" class="field-catalog-table__body">
+      <template v-if="contentVisible">
+        <div v-if="error" class="field-catalog-table__error">
+          <el-alert :title="error" type="error" :closable="false" show-icon />
+          <UiButton variant="secondary" @click="load">重试</UiButton>
+        </div>
+        <div class="field-catalog-table__scroll">
+          <UiSortableTable :columns="columns" :rows="rows" :loading="loading" :disabled="!allowReorder || !userStore.hasOp(menu, 'U') || reordering" :aria-label="title ? `${title}字段` : '标准字段表格'" :empty-text="error ? '暂无法展示字段。' : '暂无字段。'" @reorder="reorder">
+            <template #cell="{ row, column, value }">
+              <template v-if="column.key === 'action'">
+                <PermissionButton v-if="!row.entity_id || (canEntityView && userStore.hasOp('system.master_entities', 'U'))" :menu="menu" op="U" type="primary" link @click="emit('detail', row.id)">编辑</PermissionButton>
+              </template>
+              <template v-else>{{ cellValue(row, column.key, value) }}</template>
+            </template>
+          </UiSortableTable>
+        </div>
+        <UiPagination v-if="total > pageSize || pageSize !== 20" class="field-catalog-table__pagination" :page="page" :page-size="pageSize" :total="total" @page-change="page = $event" @page-size-change="pageSize = $event; page = 1" />
+      </template>
     </div>
-    <div class="field-catalog-table__scroll">
-      <UiSortableTable :columns="columns" :rows="rows" :loading="loading" :disabled="!allowReorder || !userStore.hasOp(menu, 'U') || reordering" :aria-label="title ? `${title}字段` : '标准字段表格'" :empty-text="error ? '暂无法展示字段。' : '暂无字段。'" @reorder="reorder">
-        <template #cell="{ row, column, value }">
-          <template v-if="column.key === 'action'">
-            <PermissionButton v-if="!row.entity_id || (canEntityView && userStore.hasOp('system.master_entities', 'U'))" :menu="menu" op="U" type="primary" link @click="emit('detail', row.id)">编辑</PermissionButton>
-          </template>
-          <template v-else>{{ cellValue(row, column.key, value) }}</template>
-        </template>
-      </UiSortableTable>
-    </div>
-    <UiPagination v-if="total > pageSize || pageSize !== 20" class="field-catalog-table__pagination" :page="page" :page-size="pageSize" :total="total" @page-change="page = $event" @page-size-change="pageSize = $event; page = 1" />
   </div>
 </template>
 
 <style scoped>
 .field-catalog-table { min-width: 0; }
-.field-catalog-table__header { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-4); margin-bottom: var(--page-gap-toolbar-table); }
+.field-catalog-table__header { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-4); }
 .field-catalog-table__header h3 { margin: 0; font-size: var(--font-size-lg); color: var(--color-text-primary); }
-.field-catalog-table__header h3 span { color: var(--color-text-secondary); font-weight: var(--font-weight-normal); }
+.field-catalog-table__toggle { font: inherit; color: inherit; }
+.field-catalog-table__toggle span { color: var(--color-text-secondary); font-weight: var(--font-weight-normal); white-space: pre; }
+.field-catalog-table__caret { inline-size: 1em; block-size: 1em; margin-inline-end: var(--spacing-1); }
+.field-catalog-table__toggle[aria-expanded='true'] .field-catalog-table__caret { transform: rotate(90deg); }
 .field-catalog-table__header :deep(.el-icon) { margin-right: var(--spacing-1); }
+.field-catalog-table__header + .field-catalog-table__body { margin-top: var(--page-gap-toolbar-table); }
 .field-catalog-table__scroll { overflow-x: auto; }
 .field-catalog-table__error { display: flex; align-items: center; gap: var(--spacing-3); margin-bottom: var(--page-gap-toolbar-table); }
 .field-catalog-table__pagination { margin-top: var(--page-gap-toolbar-table); }
