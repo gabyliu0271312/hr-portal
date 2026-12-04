@@ -1554,7 +1554,7 @@ export const performanceFilterPresetApi = {
 
 export const resultViewApi = {
   async filterOptions(kind: 'team' | 'focus', cycleId: number, overview = false, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get(`/performance/result-views/${kind}/filter-options`, { params: { cycle_id: cycleId, overview, key, keyword, fields_only: key === undefined ? true : undefined } })
+    const { data } = await api.get(`/performance/result-views/${kind}/filter-options`, { params: { cycle_id: cycleId, overview, key, keyword, fields_only: key === undefined ? true : undefined }, suppressErrorToast: key === undefined })
     return data
   },
   async departmentCompletion(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters): Promise<ProjectManagementDepartmentCompletion> {
@@ -2087,7 +2087,7 @@ export type SelfSummarySaveResult = { reviewer_360?: PerformanceReview360InviteL
 
 export const performanceWorkbenchApi = {
   async taskAnalysisFilterOptions(projectId: number, nodeId: string, phaseId?: string | null, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/filter-options`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), key, keyword, fields_only: key === undefined ? true : undefined } })
+    const { data } = await api.get(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/filter-options`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), key, keyword, fields_only: key === undefined ? true : undefined }, suppressErrorToast: key === undefined })
     return data
   },
   async taskAnalysisMatrix(projectId: number, nodeId: string, phaseId?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {

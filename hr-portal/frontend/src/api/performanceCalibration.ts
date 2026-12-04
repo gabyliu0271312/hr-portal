@@ -51,7 +51,7 @@ export const performanceCalibrationApi = {
     return readPerformanceOnce('/performance/review/calibration-analysis/members', { ...analysisParams(scopes, cycleId, query.filters), ...pageParams(query), ...(query.employeeNo ? { employee_no: query.employeeNo } : {}) })
   },
   async scopeFilterOptions(scopes: CalibrationAnalysisScope[], cycleId: number, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get<{ fields: PerformanceMemberFilterField[] }>('/performance/review/calibration-analysis/filter-options', { params: { ...analysisParams(scopes, cycleId), key, keyword, fields_only: key === undefined ? true : undefined } })
+    const { data } = await api.get<{ fields: PerformanceMemberFilterField[] }>('/performance/review/calibration-analysis/filter-options', { params: { ...analysisParams(scopes, cycleId), key, keyword, fields_only: key === undefined ? true : undefined }, suppressErrorToast: key === undefined })
     return data
   },
   async scopeMatrix(scopes: CalibrationAnalysisScope[], cycleId: number, indicatorKey?: string, filters?: PerformanceMemberFilters): Promise<CalibrationMatrix> {

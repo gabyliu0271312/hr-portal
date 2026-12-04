@@ -208,7 +208,6 @@ async function loadPreference() {
   const sequence = ++preferenceRequest
   const scopeKey = preferenceScopeKey.value
   const scope = props.preferenceScope && { ...props.preferenceScope }
-  preferenceError.value = ''
   preferenceLoading.value = Boolean(scope)
   if (!scope) return
   try {
@@ -217,6 +216,7 @@ async function loadPreference() {
     if (Array.isArray(result.columns)) preferenceSchema.value = result
     usesDefaultColumns = result.column_keys === null
     selectedColumnKeys.value = normalizeColumnKeys(result.column_keys ?? defaultColumnKeys.value)
+    preferenceError.value = ''
   } catch {
     if (sequence === preferenceRequest && scopeKey === preferenceScopeKey.value) preferenceError.value = '列设置加载失败，请重试'
   } finally {
@@ -248,7 +248,8 @@ const displayRows = computed(() => props.reviewContext && !remoteReviewPaging.va
 const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.managementRole, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
 const memberSearchKey = computed(() => JSON.stringify([memberScopeKey.value, effectiveFilters.value]))
 const loadedMemberScope = ref('')
-const awaitingTable = computed(() => props.stableLoading && (loadedMemberScope.value !== memberScopeKey.value || preferenceLoading.value))
+const awaitingTable = computed(() => (props.stableLoading && loadedMemberScope.value !== memberScopeKey.value) || (preferenceLoading.value && Boolean(props.stableLoading || preferenceError.value)))
+const showMemberTable = computed(() => !preferenceError.value && !awaitingTable.value)
 
 function memberCriteria() {
   return {
@@ -537,6 +538,7 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
   columnDrawerOpen.value = false
   columnSaving.value = false
   columnSaveError.value = ''
+  preferenceError.value = ''
   preferenceSchema.value = null
   responseSchema.value = null
   ratingColumns.value = null
@@ -601,16 +603,16 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <PerformanceWorkspaceFilter :cycle-id="cycleId" :context-key="memberScopeKey" :model-value="effectiveFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @update:model-value="applyMemberFilters" />
       </template>
       <template v-if="showExport" #actions>
-        <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || Boolean(error) || !total || awaitingTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
+        <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
       </template>
     </PerformanceListToolbar>
     <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
-    <PerformanceTableSummary v-if="!awaitingTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
-    <p v-if="preferenceError" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
-    <PerformanceLoadingIndicator v-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />
+    <PerformanceTableSummary v-if="showMemberTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
+    <p v-if="preferenceError && !preferenceLoading" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
+    <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />
     <div v-else-if="awaitingTable && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
     <PerformanceManagementTable
-      v-else-if="!awaitingTable"
+      v-else-if="showMemberTable"
       v-model:selected-keys="selectedKeys"
       :rows="stableLoading && error ? [] : displayRows"
       :loading="loading || preferenceLoading"

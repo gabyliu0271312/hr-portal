@@ -4,6 +4,12 @@ import { employeeSwitchSession, employeeSwitchEpoch, employeeSwitchRequests, cle
 type SwitchRequestConfig = InternalAxiosRequestConfig & { switchEpoch?: number; switchAbort?: AbortController; managementContextKey?: string; suppressServerErrorToast?: boolean }
 import { ElMessage } from 'element-plus'
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    suppressErrorToast?: boolean
+  }
+}
+
 const TOKEN_KEY = 'hr_portal.token'
 
 export function getToken(): string | null {
@@ -120,14 +126,16 @@ api.interceptors.response.use(
     if (status === 401) {
       setToken(null)
       if (onUnauthorized) onUnauthorized()
-    } else if (status === 403) {
-      ElMessage.error(`无权限：${detail}`)
-    } else if (status === 422) {
-      ElMessage.error(`参数校验失败：${detail}`)
-    } else if (status === 423) {
-      ElMessage.error(detail)
-    } else if (status && status >= 500 && !config?.suppressServerErrorToast) {
-      ElMessage.error(`服务器错误：${detail}`)
+    } else if (!config?.suppressErrorToast) {
+      if (status === 403) {
+        ElMessage.error(`无权限：${detail}`)
+      } else if (status === 422) {
+        ElMessage.error(`参数校验失败：${detail}`)
+      } else if (status === 423) {
+        ElMessage.error(detail)
+      } else if (status && status >= 500 && !config?.suppressServerErrorToast) {
+        ElMessage.error(`服务器错误：${detail}`)
+      }
     }
     return Promise.reject(error)
   }

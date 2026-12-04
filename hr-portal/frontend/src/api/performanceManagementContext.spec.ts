@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
 import { api } from './client'
-import { performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi } from './performance'
+import { performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi, resultViewApi } from './performance'
+import { performanceCalibrationApi } from './performanceCalibration'
+import { getPerformanceFilterConditions } from './performanceFieldSettings'
 
 vi.mock('element-plus', () => ({ ElMessage: { error: vi.fn() } }))
 
@@ -62,6 +64,24 @@ describe('management request scope', () => {
     status = 403
     await expect(read(true)).rejects.toMatchObject({ response: { status: 403 } })
     expect(toast).toHaveBeenLastCalledWith('无权限：unavailable')
+  })
+  it.each([403, 422, 503])('returns filter preload failures (%s) to the dialog without showing global toasts', async status => {
+    const { ElMessage } = await import('element-plus')
+    const toast = vi.mocked(ElMessage.error)
+    toast.mockClear()
+    api.defaults.adapter = async config => {
+      throw new AxiosError('failed', 'ERR_BAD_RESPONSE', config, undefined, { ...response(config), status, data: { detail: 'failed' } })
+    }
+    for (const request of [
+      () => performanceWorkbenchApi.taskAnalysisFilterOptions(29, 'manager-review'),
+      () => performanceCalibrationApi.scopeFilterOptions([{ project_id: 29, scope_key: 'scope', node_id: 'calibration', phase_id: null }], 9),
+      () => resultViewApi.filterOptions('team', 9, true),
+      () => resultViewApi.filterOptions('focus', 9),
+      getPerformanceFilterConditions,
+    ]) await expect(request()).rejects.toMatchObject({ response: { status } })
+    expect(toast).not.toHaveBeenCalled()
+    await expect(performanceWorkbenchApi.taskAnalysisFilterOptions(29, 'manager-review', undefined, 'department')).rejects.toMatchObject({ response: { status } })
+    expect(toast).toHaveBeenCalledTimes(1)
   })
   it('sends reviewer invitation source task in the query and only roster fields in the body', async () => {
     window.history.replaceState({}, '', '/performance/review?project_id=29&node=confirm')

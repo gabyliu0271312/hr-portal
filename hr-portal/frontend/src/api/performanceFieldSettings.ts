@@ -28,7 +28,7 @@ export async function getPerformanceFilterConditions(): Promise<PerformanceFilte
   const scope = filterConditionsScope()
   if (filterConditionsCache?.scope === scope && filterConditionsCache.expiresAt > Date.now()) return filterConditionsCache.items
   if (filterConditionsRequest?.scope === scope) return filterConditionsRequest.promise
-  const promise = api.get(`${path}/filter-conditions`).then(({ data }) => {
+  const promise = api.get(`${path}/filter-conditions`, { suppressErrorToast: true }).then(({ data }) => {
     if (filterConditionsRequest?.promise === promise && scope === filterConditionsScope()) {
       filterConditionsCache = { scope, expiresAt: Date.now() + 30_000, items: data.filter_conditions }
     }

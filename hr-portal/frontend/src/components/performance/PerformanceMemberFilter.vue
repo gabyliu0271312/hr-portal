@@ -29,15 +29,12 @@ const emit = defineEmits<{ close: []; apply: [filters: PerformanceMemberFilters]
 const form = ref<HTMLElement | null>(null)
 const fieldControls = ref<InstanceType<typeof PerformanceMemberFilterField>[]>([])
 const preparation = usePerformanceFilterPreparation(() => props.optionsProvider)
-const prepared = computed(() => {
-  const state = preparation.value?.state.value
-  return state?.status === 'ready' ? state.value : null
-})
+const preparedFields = computed(() => preparation.value?.fields.value)
 const localFields = ref<MemberFilterField[] | null>(null)
 const candidateCache = shallowReactive(new Map<string, PerformanceMemberFilterOption[]>())
 const localSettings = ref<PerformanceFilterCondition[] | null>(null)
-const authorizedFields = computed(() => preparation.value ? prepared.value?.fields ?? null : localFields.value)
-const filterSettings = computed(() => preparation.value ? prepared.value?.settings ?? null : localSettings.value)
+const authorizedFields = computed(() => preparedFields.value ? (preparedFields.value.status === 'ready' ? preparedFields.value.value : null) : localFields.value)
+const filterSettings = computed(() => preparation.value ? preparation.value.defaults.value : localSettings.value)
 const fields = computed(() => orderMemberFilterFields(authorizedFields.value || [], memberFilterSettingKeys(filterSettings.value).ordered))
 const draft = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
 const presetsMounted = ref(false)
@@ -45,6 +42,9 @@ const loading = ref(false)
 const denied = ref(false)
 const error = ref('')
 const validationError = ref('')
+const preparedStatus = computed(() => preparedFields.value?.status)
+const editBlocked = computed(() => denied.value || Boolean(preparedStatus.value && preparedStatus.value !== 'ready'))
+const applyBlocked = computed(() => editBlocked.value || (completeFilters.value.conditions.length > 0 && authorizedFields.value === null))
 let sequence = 0
 let settingsSequence = 0
 let draftEdited = false
@@ -122,10 +122,13 @@ watch([() => props.cycleId, () => props.contextKey, () => props.optionsProvider,
   resetDraft()
   void load()
 }, { immediate: true })
-watch(authorizedFields, (current, previous) => {
-  if (!preparation.value || current === previous) return
-  ++sequence
-  candidateCache.clear()
+watch([authorizedFields, filterSettings], ([current], [previous]) => {
+  if (!preparation.value) return
+  if (current !== previous) {
+    ++sequence
+    candidateCache.clear()
+  }
+  if (props.visible) fillDefaults()
 })
 watch(() => props.visible, (visible, _, onCleanup) => {
   if (!visible) return
@@ -150,7 +153,7 @@ function changeField(index: number, key: string) {
   draft.value.conditions[index] = { key: field.key, op: field.operators[0].value, values: preserve ? [...draft.value.conditions[index].values] : [] }
 }
 async function add() {
-  if (denied.value || draft.value.conditions.length >= 30) return
+  if (editBlocked.value || draft.value.conditions.length >= 30) return
   draftEdited = true
   draft.value.conditions.push({ key: '', op: 'in', values: [] })
   await nextTick()
@@ -162,7 +165,7 @@ function clearSelectedValues() {
   for (const condition of draft.value.conditions) condition.values = []
 }
 function apply() {
-  if ((preparation.value && !prepared.value) || denied.value || (completeFilters.value.conditions.length > 0 && authorizedFields.value === null)) return
+  if (applyBlocked.value) return
   validationError.value = ''
   for (const condition of completeFilters.value.conditions) {
     const field = fieldFor(condition)
@@ -178,10 +181,14 @@ function apply() {
   <PerformancePopover :visible="visible" :anchor="anchor" keep-mounted width="var(--performance-member-filter-width)" align="end" side="bottom" role="dialog" name="member-advanced-filter" aria-label="成员筛选" content-class="member-filter-popover-content" @close="emit('close')">
     <form ref="form" class="member-filter" novalidate @submit.prevent="apply">
       <div class="member-filter__header">
-        <div class="member-filter__relation"><span>符合以下</span><PerformanceSearchSelect :model-value="draft.logic" :options="relationOptions" :disabled="denied" selection-style="plain" aria-label="条件关系" @update:model-value="draft.logic = $event === 'or' ? 'or' : 'and'" /><span>条件</span></div>
-        <PerformanceMemberFilterPresets v-if="presetsMounted && (presetProvider || !optionsProvider)" :cycle-id="cycleId" :context-key="contextKey" :visible="visible" :filters="completeFilters" :disabled="authorizedFields === null || denied" :provider="presetProvider" @select="draftEdited = true; draft = $event" />
+        <div class="member-filter__relation"><span>符合以下</span><PerformanceSearchSelect :model-value="draft.logic" :options="relationOptions" :disabled="editBlocked" selection-style="plain" aria-label="条件关系" @update:model-value="draftEdited = true; draft.logic = $event === 'or' ? 'or' : 'and'" /><span>条件</span></div>
+        <PerformanceMemberFilterPresets v-if="presetsMounted && (!preparation || preparedStatus === 'ready') && (presetProvider || !optionsProvider)" :cycle-id="cycleId" :context-key="contextKey" :visible="visible" :filters="completeFilters" :disabled="authorizedFields === null || editBlocked" :provider="presetProvider" @select="draftEdited = true; draft = $event" />
       </div>
-      <p v-if="denied" role="alert">{{ error }}</p>
+      <p v-if="preparedStatus === 'loading'" role="status">正在加载可用字段…</p>
+      <p v-else-if="preparedStatus === 'idle'" role="status">当前范围暂无可用筛选</p>
+      <p v-else-if="preparedStatus === 'error'" role="alert" class="member-filter__error">筛选字段加载失败 <UiButton variant="text" aria-label="重试加载筛选字段" @click="preparation?.retryFields()">重试</UiButton></p>
+      <p v-else-if="preparedStatus === 'denied'" role="alert">你没有当前成员范围的筛选权限</p>
+      <p v-else-if="denied" role="alert">{{ error }}</p>
       <div v-else-if="visible" class="member-filter__rows">
         <div v-for="(condition, index) in draft.conditions" :key="index" class="member-filter__row">
           <PerformanceMemberFilterField ref="fieldControls" :model-value="condition.key" :fields="fields" :loading="loading" :error="error" :ariaLabel="`条件${index + 1}字段`" @retry="load" @update:model-value="changeField(index, $event)" />
@@ -193,11 +200,11 @@ function apply() {
       </div>
       <p v-if="validationError" role="alert" class="member-filter__error">{{ validationError }}</p>
       <div class="member-filter__footer">
-        <UiButton variant="text" :disabled="denied || draft.conditions.length >= 30" @click="add">＋ 添加条件</UiButton>
+        <UiButton variant="text" :disabled="editBlocked || draft.conditions.length >= 30" @click="add">＋ 添加条件</UiButton>
         <div class="member-filter__actions">
-          <UiButton size="small" variant="text" :disabled="denied || !draft.conditions.some(condition => condition.values.some(Boolean))" @click="clearSelectedValues">清除已选内容</UiButton>
+          <UiButton size="small" variant="text" :disabled="editBlocked || !draft.conditions.some(condition => condition.values.some(Boolean))" @click="clearSelectedValues">清除已选内容</UiButton>
           <UiButton size="small" @click="emit('close')">取消</UiButton>
-          <UiButton size="small" variant="primary" type="submit" :disabled="denied || (completeFilters.conditions.length > 0 && authorizedFields === null)">确定</UiButton>
+          <UiButton size="small" variant="primary" type="submit" :disabled="applyBlocked">确定</UiButton>
         </div>
       </div>
     </form>

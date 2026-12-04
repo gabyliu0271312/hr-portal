@@ -30,7 +30,7 @@ describe('筛选条件 API 键契约', () => {
     const loaded = [{ filter_key: 'directLeader', label: '直属上级', default: true, disable_set_default: false }]
     api.get.mockResolvedValueOnce({ data: { filter_conditions: loaded } })
     expect(await getPerformanceFilterConditions()).toEqual(loaded)
-    expect(api.get).toHaveBeenCalledWith('/performance/system-settings/fields/filter-conditions')
+    expect(api.get).toHaveBeenCalledWith('/performance/system-settings/fields/filter-conditions', { suppressErrorToast: true })
     const payload = [{ filter_key: 'directLeader', default: false }]
     const saved = [{ filter_key: 'directLeader', label: '直属上级', default: false, disable_set_default: false }]
     api.put.mockResolvedValueOnce({ data: { filter_conditions: saved } })

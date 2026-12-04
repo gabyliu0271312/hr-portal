@@ -9,6 +9,7 @@ import { api } from '@/api/client'
 import * as filterSettingsApi from '@/api/performanceFieldSettings'
 import { createFieldSettingsPreview } from '@/components/performance/performanceFieldSettings'
 import PerformanceMemberFilterField from '@/components/performance/PerformanceMemberFilterField.vue'
+import PerformanceWorkspaceFilter from '@/components/performance/PerformanceWorkspaceFilter.vue'
 import PerformanceCalibrationWorkspace from '@/components/performance/calibration/PerformanceCalibrationWorkspace.vue'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 
@@ -108,6 +109,12 @@ function mountView(attachTo?: HTMLElement) {
       },
     },
   })
+}
+
+function visibleMemberFilter() {
+  const dialog = [...document.body.querySelectorAll<HTMLElement>('[aria-label="成员筛选"]')].reverse().find(item => item.style.display !== 'none')
+  expect(dialog).toBeDefined()
+  return dialog!
 }
 
 describe('PerformanceReview', () => {
@@ -223,25 +230,32 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
-  it.each(['team', 'focus'] as const)('prepares %s result filters once across members, matrix and report', async kind => {
+  it.each(['team', 'focus'] as const)('opens %s filters during preload on every real result tab and shares analysis fields', async kind => {
     routeQuery = reactive({ tab: 'members' })
     const fields = [{ key: 'position_level', label: '职级', kind: 'select' as const, operators: [{ value: 'in' as const, label: '包含' }], options: [] }]
-    const options = vi.spyOn(resultViewApi, 'filterOptions').mockResolvedValue({ fields })
-    vi.spyOn(filterSettingsApi, 'getPerformanceFilterConditions').mockResolvedValue(createFieldSettingsPreview().default_filter_condition.filter_conditions.map(item => ({ ...item, default: false })))
+    let resolveFields!: (value: { fields: typeof fields }) => void
+    const pending = new Promise<{ fields: typeof fields }>(done => { resolveFields = done })
+    const options = vi.spyOn(resultViewApi, 'filterOptions').mockReturnValue(pending)
+    vi.spyOn(filterSettingsApi, 'getPerformanceFilterConditions').mockResolvedValue([])
     vi.spyOn(resultViewApi, 'members').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 })
-    const wrapper = mount(PerformanceResultScopeView, { attachTo: document.body, props: { kind, cycleId: 1 }, global: { plugins: [pinia], stubs: { ProjectPerformanceMatrix: true, ProjectStatisticsReportPanel: true } } })
+    vi.spyOn(resultViewApi, 'matrix').mockResolvedValue({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] })
+    vi.spyOn(resultViewApi, 'statistics').mockResolvedValue({ source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 0, ratings: [], distribution: {}, departments: [] })
+    vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ kind, cycle: navigationOf(1).active_cycle!, projects: [], member_count: 0, completion_nodes: [] })
+    vi.spyOn(api, 'get').mockResolvedValue({ data: { items: [] } })
+    const wrapper = mount(PerformanceResultScopeView, { attachTo: document.body, props: { kind, cycleId: 1 }, global: { plugins: [pinia] } })
     try {
-      await flushPromises()
-      const provider = wrapper.getComponent(ProjectMemberListPanel).props('filterOptionsProvider')
-      await wrapper.get('button[aria-label="筛选"]').trigger('click')
-      expect(wrapper.getComponent({ name: 'PerformanceMemberFilter' }).props('visible')).toBe(true)
+      for (const tab of kind === 'team' ? ['members', 'matrix', 'reports', 'overview'] : ['members', 'matrix', 'reports']) {
+        routeQuery.tab = tab; await flushPromises()
+        await wrapper.get('button[aria-label="筛选"]').trigger('click')
+        expect(wrapper.getComponent({ name: 'PerformanceMemberFilter' }).props('visible')).toBe(true)
+        const dialog = visibleMemberFilter()
+        expect(dialog.querySelector('[role="status"]')?.textContent).toContain('正在加载可用字段')
+        expect(dialog.querySelector('button[type="submit"]:disabled')).not.toBeNull()
+      }
+      expect(options.mock.calls).toEqual(kind === 'team' ? [[kind, 1, false, undefined, undefined], [kind, 1, true, undefined, undefined]] : [[kind, 1, false, undefined, undefined]])
+      resolveFields({ fields }); await flushPromises()
+      expect(visibleMemberFilter().querySelector('button[type="submit"]:enabled')).not.toBeNull()
       expect(wrapper.findAllComponents(PerformanceMemberFilterField)).toHaveLength(0)
-      expect(options).toHaveBeenCalledWith(kind, 1, false, undefined, undefined)
-      routeQuery.tab = 'matrix'; await flushPromises()
-      expect(wrapper.getComponent(ProjectPerformanceMatrix).props('filterOptionsProvider')).toBe(provider)
-      routeQuery.tab = 'reports'; await flushPromises()
-      expect(wrapper.getComponent(ProjectStatisticsReportPanel).props('filterOptionsProvider')).toBe(provider)
-      expect(options.mock.calls).toEqual([[kind, 1, false, undefined, undefined]])
     } finally { wrapper.unmount() }
   })
 
@@ -1687,7 +1701,7 @@ describe('PerformanceReview', () => {
     }
     try {
       await flushPromises()
-      expect(get).toHaveBeenCalledWith(fieldsEndpoint, { params: { project_id: 1, phase_id: 'phase-a', fields_only: true } })
+      expect(get).toHaveBeenCalledWith(fieldsEndpoint, { params: { project_id: 1, phase_id: 'phase-a', fields_only: true }, suppressErrorToast: true })
       await expectReadyFilter()
       const tab = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!
       await tab('矩阵分析').trigger('click'); await flushPromises()
@@ -1956,6 +1970,7 @@ describe('PerformanceReview', () => {
   })
 
   it('opens a completed evaluation member in the readonly drawer and keeps pending members on task entry', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async url => ({ data: url === '/performance/column-preferences' ? { column_keys: null } : { fields: [] } }))
     const evaluationOverview = structuredClone(overview)
     Object.assign(evaluationOverview.categories[1].nodes[0], {
       task_id: 22,
@@ -2238,7 +2253,7 @@ describe('PerformanceReview', () => {
     vi.mocked(performanceReviewApi.overview).mockResolvedValue({ ...overview, categories: [{ key: 'team', label: '我团队的绩效', nodes: [node] }] })
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([{ task_id: 22, employee_no: 'E2', display_name: '沟通员工', status: 'completed', due_at: null, completion: '3/5', previous_position_level: 'P5', job_family: null, job_category: null, job_sequence: null, position_level: 'P6', hire_date: null, department: null, employee_type: null, employment_status: null, rating_columns: [{ key: 'rating:grade', label: '绩效评级' }], ratings: { 'rating:grade': { label: 'A', color: '#d9f5d6' } } }])
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ task_id: 22, task_kind: 'result_communication', entry_mode: 'template_task', node_name: '绩效结果沟通', editable: true, submit_allowed: true, submitted_at: '2026-10-20T00:00:00Z', person: { employee_no: 'E2', display_name: '沟通员工' }, form_schema: [], answers: {} })
-    const filterOptions = vi.spyOn(performanceWorkbenchApi, 'taskAnalysisFilterOptions').mockResolvedValue({ fields: [{ key: 'position_level', label: '职级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] })
+    const filterOptions = vi.spyOn(performanceWorkbenchApi, 'taskAnalysisFilterOptions').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ fields: [{ key: 'position_level', label: '职级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] })
     const wrapper = mountView(document.body)
     await flushPromises()
     expect(filterOptions).toHaveBeenCalledTimes(1)
@@ -2247,8 +2262,13 @@ describe('PerformanceReview', () => {
     const filter = toolbar.get('button[aria-label="筛选"]')
     expect(filter.attributes('disabled')).toBeUndefined()
     await filter.trigger('click')
+    const dialog = visibleMemberFilter()
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('筛选字段加载失败')
+    expect(wrapper.text()).toContain('沟通员工')
+    dialog.querySelector<HTMLButtonElement>('[aria-label="重试加载筛选字段"]')!.click()
+    await flushPromises()
     expect(wrapper.getComponent(PerformanceMemberFilterField).props('modelValue')).toBe('position_level')
-    expect(filterOptions).toHaveBeenCalledTimes(1)
+    expect(filterOptions).toHaveBeenCalledTimes(2)
     expect(search.element.compareDocumentPosition(filter.element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(wrapper.text()).not.toContain('去完成')
     const table = wrapper.findComponent({ name: 'PerformanceManagementTable' })
@@ -2370,6 +2390,38 @@ describe('PerformanceReview', () => {
     expect(wrapper.find('.calibration-home').exists()).toBe(false)
     expect(wrapper.findAll('button').some(item => item.text() === '完成校准')).toBe(true)
     wrapper.unmount()
+  })
+
+  it.each(['single', 'scope-rule-2', '__all__'])('opens calibration filters without waiting across all %s tabs', async entry => {
+    const scope = calibrationScope()
+    const tasks = entry === 'single' ? [scope] : [scope, calibrationScope({ scope_key: 'other-scope', project_id: 2, task_number: 3 })]
+    const node = { ...overview.categories[2].nodes[0], status: 'pending' as const, phase_id: 'phase-2' }
+    vi.mocked(performanceReviewApi.overview).mockResolvedValue({ ...overview, categories: [{ key: 'team', label: '我团队的绩效', nodes: [node] }] })
+    vi.mocked(performanceCalibrationApi.tasks).mockResolvedValue({ tasks, pending_member_count: 2 })
+    const fields = vi.mocked(performanceCalibrationApi.scopeFilterOptions).mockReturnValue(new Promise(() => {}))
+    vi.spyOn(performanceCalibrationApi, 'scopeMatrix').mockResolvedValue({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] })
+    vi.spyOn(performanceCalibrationApi, 'scopeStatistics').mockResolvedValue({ source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 0, ratings: [], distribution: {}, departments: [] })
+    routeQuery = reactive({ project_id: '1', node: 'calibration', ...(entry === 'single' ? {} : { calibration_open: '1', calibration_scope: entry }) })
+    const wrapper = mountView(document.body)
+    try {
+      for (const [tab, label] of [['members', '成员列表'], ['matrix', '矩阵分析'], ['report', '统计报表']]) {
+        if (entry !== 'single') routeQuery.calibration_tab = tab
+        await flushPromises()
+        if (entry === 'single' && tab !== 'members') {
+          await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click'); await flushPromises()
+        }
+        await vi.waitFor(() => expect(wrapper.findComponent(PerformanceWorkspaceFilter).exists()).toBe(true))
+        const filter = wrapper.getComponent(PerformanceWorkspaceFilter)
+        const button = filter.get('button[aria-label="筛选"]')
+        expect(button.attributes('disabled')).toBeUndefined()
+        await button.trigger('click')
+        expect(filter.getComponent({ name: 'PerformanceMemberFilter' }).props('visible')).toBe(true)
+        const dialog = visibleMemberFilter()
+        expect(dialog.querySelector('[role="status"]')?.textContent).toContain('正在加载可用字段')
+        expect(dialog.querySelector('button[type="submit"]:disabled')).not.toBeNull()
+      }
+      expect(fields.mock.calls).toEqual([[entry === '__all__' ? tasks : [scope], 1, undefined, undefined]])
+    } finally { wrapper.unmount() }
   })
 
   it('restores a task-specific full screen and forwards the selected scope to preflight', async () => {

@@ -1,19 +1,18 @@
 import { computed, inject, provide, ref, shallowRef, watch, type InjectionKey, type WatchSource } from 'vue'
 import { getActivePinia } from 'pinia'
-import type { PerformanceMemberFilterField, PerformanceMemberFilters } from '@/api/performance'
+import type { PerformanceMemberFilters } from '@/api/performance'
 import { getPerformanceFilterConditions, performanceFilterConditionsRevision } from '@/api/performanceFieldSettings'
 import type { PerformanceFilterOptionsProvider } from '@/components/performance/performanceFilterTypes'
-import type { PerformanceFilterCondition } from '@/components/performance/performanceFieldSettings'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 
-type Prepared<T> = { status: 'loading' | 'denied' | 'error' } | { status: 'ready'; value: T }
+type Prepared<T> = { status: 'idle' | 'loading' | 'denied' | 'error' } | { status: 'ready'; value: T }
 
 function prepareFilterResource<T>(source: WatchSource<unknown>, load: () => Promise<T>) {
-  const state = shallowRef<Prepared<T>>({ status: 'loading' })
+  const state = shallowRef<Prepared<T>>({ status: 'idle' })
   const retry = ref(0)
   watch([source, retry], async ([key], _, onCleanup) => {
-    state.value = { status: 'loading' }
+    state.value = { status: key == null ? 'idle' : 'loading' }
     if (key == null) return
     let current = true
     onCleanup(() => { current = false })
@@ -27,12 +26,6 @@ function prepareFilterResource<T>(source: WatchSource<unknown>, load: () => Prom
   return { state, retry: () => { if (state.value.status === 'error') retry.value++ } }
 }
 
-export type PerformanceFilterPreparation = {
-  fields: PerformanceMemberFilterField[]
-  settings: PerformanceFilterCondition[]
-}
-
-export type PerformanceFilterPreparationState = Prepared<PerformanceFilterPreparation>
 const filterPreparationKey: InjectionKey<ReturnType<typeof createFilterPreparation>> = Symbol('performanceFilterPreparation')
 const overviewPreparationKey: InjectionKey<ReturnType<typeof createFilterPreparation>> = Symbol('performanceOverviewPreparation')
 
@@ -40,24 +33,18 @@ function createFilterPreparation(scope: () => string | null, provider: () => Per
   const pinia = getActivePinia()
   const context = pinia && usePerformanceProjectContextStore(pinia)
   const enabled = () => Boolean(scope() && provider())
-  const settings = prepareFilterResource(() => withSettings && enabled() ? `${employeeSwitchEpoch.value}:${performanceFilterConditionsRevision.value}` : null, async () => {
-    const items = await getPerformanceFilterConditions()
-    if (!Array.isArray(items)) throw new Error('Invalid filter settings')
-    return items
-  })
+  const settings = prepareFilterResource(() => withSettings && enabled() ? `${employeeSwitchEpoch.value}:${performanceFilterConditionsRevision.value}` : null, getPerformanceFilterConditions)
   const fields = prepareFilterResource(() => enabled() ? JSON.stringify([scope(), employeeSwitchEpoch.value, context?.teamReviewVersion]) : null, async () => {
     const result = await provider()!()
     if (!Array.isArray(result?.fields)) throw new Error('Invalid filter fields')
     return result.fields
   })
-  const state = computed<PerformanceFilterPreparationState>(() => {
-    const schema = fields.state.value, defaults = settings.state.value
-    if (!withSettings) return schema.status === 'ready' ? { status: 'ready', value: { fields: schema.value, settings: [] } } : schema
-    if (schema.status === 'ready' && defaults.status === 'ready') return { status: 'ready', value: { fields: schema.value, settings: defaults.value } }
-    if (schema.status === 'denied' || defaults.status === 'denied') return { status: 'denied' }
-    return { status: schema.status === 'error' || defaults.status === 'error' ? 'error' : 'loading' }
+  const defaults = computed(() => {
+    if (!withSettings) return []
+    const state = settings.state.value
+    return state.status === 'ready' && Array.isArray(state.value) ? state.value : null
   })
-  return { provider, state, retry: () => { fields.retry(); settings.retry() } }
+  return { provider, fields: fields.state, defaults, retryFields: fields.retry }
 }
 
 export function providePerformanceFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings = true) {
