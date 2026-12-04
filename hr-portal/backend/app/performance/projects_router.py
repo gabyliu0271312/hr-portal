@@ -39,7 +39,7 @@ from app.performance.project_service import PerformanceProjectService, ProjectVa
 from app.performance.navigation_service import cycle_payload, project_payload, resolve_frontend_access, review_node_category
 from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 from app.performance.member_identity_service import (
-    PersonAvatarFields, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
+    PersonAvatarFields, creator_avatar_key, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
     hydrate_project_member_avatars, hydrate_project_member_rows, hydrate_task_people_rows,
 )
 from app.performance import shared_result_service as shared_results
@@ -8651,7 +8651,9 @@ async def project_management_authorization_records(
                 "status": "已撤销" if record_id in revoked or (persisted and persisted.status != "ACTIVE") else "已转交" if transfer else "已授权",
                 "authorized_person": state.get("recipient_name") or state.get("recipient_ref"),
                 "initiator_employee_no": event.actor_ref or "",
+                "initiator_avatar_key": creator_avatar_key(getattr(event, "actor_type", None), event.actor_ref),
                 "authorized_person_employee_no": state.get("recipient_employee_no") or state.get("recipient_ref") or "",
+                "authorized_person_avatar_key": state.get("recipient_employee_no") or getattr(persisted, "recipient_employee_no", None),
                 "reviewee_employee_nos": [event.employee_no] if event.employee_no else [],
                 "stages": state.get("stage_names") or [],
                 "reviewees": reviewees,
@@ -8681,11 +8683,19 @@ async def project_management_authorization_records(
             return not status_label or record["status"] == status_label
         result["authorization_records"] = [record for record in result["authorization_records"] if matches(record)]
         result["transfer_records"] = [record for record in result["transfer_records"] if matches(record)]
+    avatar_bindings = []
     for collection in (result["authorization_records"], result["transfer_records"]):
         for record in collection:
             record.pop("initiator_employee_no", None)
             record.pop("authorized_person_employee_no", None)
-            record.pop("reviewee_employee_nos", None)
+            avatar_bindings.append((record, record.pop("initiator_avatar_key"), "initiator_"))
+            avatar_bindings.append((record, record.pop("authorized_person_avatar_key"), "authorized_person_"))
+            employee_nos = record.pop("reviewee_employee_nos")
+            if employee_nos and len(employee_nos) == len(record["reviewees"]):
+                avatars = [{} for _ in employee_nos]
+                record["reviewee_avatars"] = avatars
+                avatar_bindings.extend((avatar, employee_no, "") for avatar, employee_no in zip(avatars, employee_nos))
+    await hydrate_avatar_bindings(db, avatar_bindings)
     return result
 
 

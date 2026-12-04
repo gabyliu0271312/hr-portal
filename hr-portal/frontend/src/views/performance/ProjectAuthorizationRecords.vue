@@ -29,7 +29,9 @@
           <template #cell="{ row, column }">
             <span v-if="column.key === 'status'"><span class="status-dot" />{{ row.status }}</span>
             <span v-else-if="column.key === 'stages'"><span v-for="stage in row.stages" :key="stage" class="stage-tag">{{ stage }}</span></span>
-            <PerformanceAuthorizationReviewees v-else-if="column.key === 'reviewees'" :reviewees="row.reviewees" />
+            <PerformanceMemberIdentity v-else-if="column.key === 'initiator' && row.initiator" :display-name="row.initiator" :avatar-url="row.initiator_avatar_url" :fallback-text="row.initiator_avatar_fallback_text" record />
+            <PerformanceMemberIdentity v-else-if="column.key === 'authorized_person' && row.authorized_person" :display-name="row.authorized_person" :avatar-url="row.authorized_person_avatar_url" :fallback-text="row.authorized_person_avatar_fallback_text" record tag />
+            <PerformanceAuthorizationReviewees v-else-if="column.key === 'reviewees'" :reviewees="row.reviewees" :avatars="row.reviewee_avatars" />
             <button v-else-if="column.key === 'action' && row.can_revoke" class="text-action" type="button" :disabled="loading" @click="revoke(row)">撤销授权</button>
             <span v-else-if="column.key === 'action'">--</span>
             <span v-else-if="column.key === 'submitted_at'">{{ formatDate(row.submitted_at) }}</span>
@@ -75,6 +77,7 @@ import PerformanceFormItem from '@/components/performance/PerformanceFormItem.vu
 import PerformancePersonFilterSelect, { type PerformancePersonFilterOption } from '@/components/performance/PerformancePersonFilterSelect.vue'
 import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformanceAuthorizationReviewees from '@/components/performance/PerformanceAuthorizationReviewees.vue'
+import PerformanceMemberIdentity from '@/components/performance/PerformanceMemberIdentity.vue'
 
 interface AuthorizationFilterDraft {
   from: PerformancePersonFilterOption[]
@@ -252,6 +255,10 @@ onMounted(() => void load())
 
 .authorization-records { position:relative; display:flex; width:100vw; min-width:0; height:100vh; min-height:0; flex-direction:column; overflow:hidden; background:var(--ui-page-background); color:var(--color-text-primary); }
 .record-tabs { flex:1; min-height:0; padding:calc(var(--layout-topbar-height) + var(--spacing-3)) var(--spacing-5) var(--spacing-5); }
+.record-tabs :deep(.line-tab) { padding:var(--spacing-3) 0; }
+.record-tabs :deep(.line-tab.active), .record-tabs :deep(.line-tab:hover) { color:var(--color-primary-hover); }
+.record-tabs :deep(.line-tabs-ink) { top:auto; background:var(--color-primary-hover); }
+.record-tabs :deep(.line-tabs-divider) { top:auto; bottom:var(--ui-tabs-overflow-bottom-gap); }
 .record-tabs :deep(.line-tabs-content) { padding-top:0; }
 .records-surface { display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; margin-top:0; padding:0 var(--spacing-5) var(--spacing-5); border-radius:var(--radius-lg); background:var(--color-bg-card); }
 .records-toolbar { display:flex; height:var(--performance-authorization-toolbar-height); flex-shrink:0; align-items:center; justify-content:space-between; border-bottom:1px solid var(--performance-popover-border); font-size:var(--font-size-md); }

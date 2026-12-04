@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
+import PerformanceAuthorizationReviewees from './PerformanceAuthorizationReviewees.vue'
 import type { PerformanceMemberDelegation } from '@/api/performance'
 
 const record = (overrides: Partial<PerformanceMemberDelegation> = {}): PerformanceMemberDelegation => ({
@@ -9,6 +10,26 @@ const record = (overrides: Partial<PerformanceMemberDelegation> = {}): Performan
 afterEach(() => { document.body.innerHTML = '' })
 
 describe('PerformanceMemberIdentity', () => {
+  it('记录里的发起人和接收人复用头像，但只有接收人显示胶囊', async () => {
+    const wrapper = mount(PerformanceMemberIdentity, { props: { displayName: '人员示例', avatarUrl: 'https://example.test/avatar.png', record: true } })
+    expect(wrapper.classes()).toContain('is-record')
+    expect(wrapper.classes()).not.toContain('is-tag')
+    expect(wrapper.get('img').attributes('src')).toBe('https://example.test/avatar.png')
+    await wrapper.setProps({ tag: true })
+    expect(wrapper.classes()).toContain('is-tag')
+    wrapper.unmount()
+  })
+
+  it('被评估人复用头像胶囊，同时保留多人溢出与空值', async () => {
+    const wrapper = mount(PerformanceAuthorizationReviewees, { props: { reviewees: ['人员甲', '人员乙'], avatars: [{ avatar_fallback_text: '甲' }] } })
+    expect(wrapper.get('.is-record.is-tag').text()).toContain('人员甲')
+    expect(wrapper.get('.member-avatar').text()).toBe('甲')
+    expect(wrapper.get('button').text()).toBe('+1')
+    await wrapper.setProps({ reviewees: [] })
+    expect(wrapper.text()).toBe('--')
+    expect(wrapper.find('.member-avatar').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('保持旧姓名与紧凑离职胶囊兼容', () => {
     const wrapper = mount(PerformanceMemberIdentity, { props: { displayName: '员工示例', size: 'sm', dimission: true, tag: true } })
     expect(wrapper.text()).toContain('员工示例（已离职）')

@@ -13014,10 +13014,18 @@ async def test_authorization_records_apply_project_employee_scope_and_revoke_eve
     ("PERFORMANCE_TASK_TRANSFERRED", "已转交", "transfer_records"),
 ])
 async def test_authorization_records_batch_filters_after_visibility_and_keeps_history(monkeypatch, event_type, label, collection):
+    from app import people_avatar
     from app.performance import projects_router as router
     from datetime import UTC, datetime, timedelta
     from unittest.mock import AsyncMock
 
+    avatar_requests = []
+
+    async def load_avatars(_db, *, employee_nos, portal_user_ids):
+        avatar_requests.append(employee_nos)
+        return {employee_no: {"avatar_url": f"https://example.test/{employee_no}.png"} for employee_no in employee_nos}
+
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", load_avatars)
     batch_id = "ba429bba-177b-5db9-a2c3-e3bf955e34df"
     visible = {"E1", "E2"}
     management = {"E1", "E2"}
@@ -13028,7 +13036,7 @@ async def test_authorization_records_batch_filters_after_visibility_and_keeps_hi
     events, records = [], {}
     for index, employee, stage in [(1, "E1", "上级评估"), (2, "E2", "上级评估"), (3, "E2", "复评"), (4, "E1", "上级评估")]:
         submitted = datetime(2026, 12, 1, tzinfo=UTC) + timedelta(seconds=index)
-        events.append(SimpleNamespace(id=index, subject_ref=str(index), employee_no=employee, actor_ref="M1", event_type=event_type, event_at=submitted,
+        events.append(SimpleNamespace(id=index, subject_ref=str(index), employee_no=employee, actor_type="EMPLOYEE", actor_ref="M1", event_type=event_type, event_at=submitted,
                                       after_state={"project_id": 3, "authorization_id": index, "stage_names": [stage], "recipient_employee_no": "R1", "recipient_name": "接收人"}))
         records[index] = SimpleNamespace(id=index, task_id=index, status="ACTIVE", authorization_settings={"batch_id": batch_id} if index != 4 else {})
 
@@ -13054,13 +13062,18 @@ async def test_authorization_records_batch_filters_after_visibility_and_keeps_hi
     legacy, grouped = await rows()
     assert legacy["id"] == "4" and "batch_id" not in legacy
     assert grouped == {"id": batch_id, "batch_id": batch_id, "status": label, "initiator": "M1", "authorized_person": "接收人",
-                       "stages": ["上级评估", "复评"], "reviewees": ["员工一", "员工二"], "submitted_at": events[0].event_at, "can_revoke": True}
+                       "stages": ["上级评估", "复评"], "reviewees": ["员工一", "员工二"], "submitted_at": events[0].event_at, "can_revoke": True,
+                       "initiator_avatar_url": "https://example.test/M1.png", "authorized_person_avatar_url": "https://example.test/R1.png",
+                       "reviewee_avatars": [{"avatar_url": "https://example.test/E1.png"}, {"avatar_url": "https://example.test/E2.png"}]}
+    assert avatar_requests == [{"M1", "R1", "E1", "E2"}]
     assert await rows(reviewee_user_ids=["E2"]) == [grouped]
     management.remove("E2")
     assert (await rows())[-1]["can_revoke"] is False
     visible.remove("E2")
     restricted = (await rows())[-1]
     assert restricted["reviewees"] == ["员工一"] and restricted["stages"] == ["上级评估"] and restricted["can_revoke"] is False
+    assert restricted["reviewee_avatars"] == [{"avatar_url": "https://example.test/E1.png"}]
+    assert avatar_requests[-1] == {"M1", "R1", "E1"}
     assert await rows(reviewee_user_ids=["E2"]) == []
     for index in (1, 2, 3):
         records[index].status = "REVOKED"
@@ -13094,7 +13107,9 @@ async def test_authorization_records_filter_by_people_and_status(monkeypatch):
     )
     assert len(matched["authorization_records"]) == 1
     assert "initiator_employee_no" not in matched["authorization_records"][0]
+    assert "initiator_avatar_key" not in matched["authorization_records"][0]
     assert "authorized_person_employee_no" not in matched["authorization_records"][0]
+    assert "authorized_person_avatar_key" not in matched["authorization_records"][0]
     assert "reviewee_employee_nos" not in matched["authorization_records"][0]
     assert (await router.project_management_authorization_records(1, context("performance.projects.manage"), Db(), from_ids=["A2"]))["authorization_records"] == []
     assert (await router.project_management_authorization_records(1, context("performance.projects.manage"), Db(), to_ids=["M2"]))["authorization_records"] == []

@@ -261,10 +261,15 @@ export interface ProjectAuthorizationRecord {
   authorization_id?: number
   id: string
   initiator: string
+  initiator_avatar_url?: string
+  initiator_avatar_fallback_text?: string
   status: string
   authorized_person: string
+  authorized_person_avatar_url?: string
+  authorized_person_avatar_fallback_text?: string
   stages: string[]
   reviewees: string[]
+  reviewee_avatars?: PersonAvatarFields[]
   submitted_at: string
   can_revoke: boolean
 }

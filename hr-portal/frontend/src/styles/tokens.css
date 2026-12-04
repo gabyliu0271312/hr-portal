@@ -568,6 +568,7 @@
   --performance-filter-action-gap: var(--spacing-3);
   --performance-filter-icon-size: 14px;
   --performance-authorization-toolbar-height: 68px;
+  --performance-authorization-person-name-max-width: 200px;
   --performance-authorization-status-dot-size: var(--spacing-2);
   --performance-authorization-count-radius: var(--radius-pill);
   --performance-authorization-count-height: var(--spacing-6);

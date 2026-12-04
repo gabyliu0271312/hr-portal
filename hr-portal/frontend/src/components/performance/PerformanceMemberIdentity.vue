@@ -1,5 +1,5 @@
 <template>
-  <div class="member-identity" :class="[{ 'is-dimission': dimission && !identityStatus, 'is-tag': tag, 'has-identity-status': identityStatus, 'has-group-tags': identityStatus?.group_tags?.length, 'without-avatar': !showAvatar }, `member-identity--${size}`]">
+  <div class="member-identity" :class="[{ 'is-dimission': dimission && !identityStatus, 'is-tag': tag, 'is-record': record, 'has-identity-status': identityStatus, 'has-group-tags': identityStatus?.group_tags?.length, 'without-avatar': !showAvatar }, `member-identity--${size}`]">
     <UiPersonAvatar v-if="showAvatar" class="member-avatar" :class="`member-avatar--${size}`" :avatar-url="avatarUrl" :fallback-text="fallbackText" />
     <span class="member-name" :class="`member-name--${size}`" :title="displayName">{{ displayName }}<span v-if="dimission && !identityStatus" class="member-dimission-mark">（已离职）</span></span>
     <span v-if="identityStatus" class="member-status-tags">
@@ -24,6 +24,7 @@ const props = withDefaults(defineProps<{
   size?: 'md' | 'sm'
   dimission?: boolean
   tag?: boolean
+  record?: boolean
   showAvatar?: boolean
   identityStatus?: PerformanceMemberIdentityStatus | null
 }>(), { size: 'md', dimission: false, tag: false, identityStatus: null, showAvatar: true })
@@ -48,6 +49,11 @@ function groupColors(group: PerformanceMemberGroupTag) {
 .is-tag{padding:0 var(--performance-member-pill-padding-right) 0 var(--performance-member-pill-padding-left);border-radius:var(--radius-pill);background:var(--performance-member-pill-background);color:var(--performance-member-pill-color)}
 .is-tag .member-avatar{flex-basis:var(--performance-member-avatar-size-sm);width:var(--performance-member-avatar-size-sm);height:var(--performance-member-avatar-size-sm);font-size:var(--performance-member-avatar-font-size-sm)}
 .is-tag .member-name{color:var(--performance-member-pill-color);font-size:var(--font-size-md);line-height:var(--input-line-height)}
+.member-identity.is-record{display:inline-flex;max-width:100%;vertical-align:middle;color:var(--color-text-primary);font-size:var(--font-size-md);line-height:var(--input-line-height)}
+.is-record:not(.is-tag) .member-avatar{flex-basis:var(--performance-member-avatar-size-list);width:var(--performance-member-avatar-size-list);height:var(--performance-member-avatar-size-list)}
+.is-record .member-name{max-width:var(--performance-authorization-person-name-max-width);margin-left:var(--spacing-2)}
+.is-record.is-tag{height:var(--ui-tag-height)}
+.is-record.is-tag .member-name{margin-left:var(--spacing-1);color:inherit}
 .is-dimission .member-avatar{background:var(--performance-member-avatar-dimission-background);color:var(--performance-member-avatar-dimission-color)}
 .is-dimission .member-name{color:var(--color-text-disabled)}
 .member-dimission-mark{color:inherit;font-size:inherit}
