@@ -12,7 +12,7 @@ import { getPerformanceFilterConditions, performanceFilterConditionsRevision } f
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PerformanceFilterCondition } from './performanceFieldSettings'
 import { defaultMemberFilterRows, memberFilterSettingKeys, orderMemberFilterFields } from './performanceMemberFilterSettings'
-import type { PerformanceFilterPresetProvider } from './performanceFilterTypes'
+import { memberListWarmFields, type PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import { usePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 
 const props = withDefaults(defineProps<{
@@ -193,7 +193,7 @@ function apply() {
         <div v-for="(condition, index) in draft.conditions" :key="index" class="member-filter__row">
           <PerformanceMemberFilterField ref="fieldControls" :model-value="condition.key" :fields="fields" :loading="loading" :error="error" :ariaLabel="`条件${index + 1}字段`" @retry="load" @update:model-value="changeField(index, $event)" />
           <PerformanceSearchSelect :model-value="condition.key ? condition.op : null" :options="fieldFor(condition)?.operators || []" :disabled="!fieldFor(condition)" :aria-label="`条件${index + 1}操作符`" selection-style="plain" @update:model-value="draftEdited = true; condition.op = $event as PerformanceMemberFilterCondition['op']" />
-          <PerformanceMemberFilterValue v-if="fieldFor(condition)" :key="`${sequence}:${condition.key}:${index}`" :model-value="condition.values" :field="fieldFor(condition)!" :cycle-id="cycleId" :options-provider="optionsProvider" :loaded-options="candidateCache.get(condition.key)" @update:model-value="draftEdited = true; condition.values = $event" @options-loaded="candidateCache.set(condition.key, $event)" />
+          <PerformanceMemberFilterValue v-if="fieldFor(condition)" :key="`${sequence}:${condition.key}:${index}`" :model-value="condition.values" :field="fieldFor(condition)!" :cycle-id="cycleId" :options-provider="optionsProvider" :loaded-options="candidateCache.get(condition.key)" :quiet-loading="preparation?.quietCandidates" :refresh-options="preparation?.quietCandidates && memberListWarmFields.has(condition.key)" @update:model-value="draftEdited = true; condition.values = $event" @options-loaded="candidateCache.set(condition.key, $event)" />
           <PerformanceSearchSelect v-else :model-value="null" disabled :aria-label="`条件${index + 1}取值`" />
           <PerformanceIconButton icon="DeleteTrashOutlined" :label="`删除条件${index + 1}`" @click="draftEdited = true; draft.conditions.splice(index, 1)" />
         </div>

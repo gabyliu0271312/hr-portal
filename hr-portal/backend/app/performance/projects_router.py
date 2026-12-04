@@ -4947,7 +4947,30 @@ async def delete_member_filter_preset(
     return {"id": preset_id}
 
 
-async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None, fields_only=False, overview=False, member_list=False, options_key=None):
+async def _member_list_candidate_rows(pairs, context, db):
+    member = PerformanceProjectMember
+    rules = await load_subject_visibility_rules(db)
+    for project, scope in pairs:
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
+        statement = select(member.employee_no, member.direct_supervisor_employee_no, member.organization_ref,
+                           member.position_level, member.job_family, member.job_category).where(
+            member.snapshot_id == _latest_member_snapshot_statement(project.id))
+        if scope is not None:
+            statement = statement.where(member.employee_no.in_(scope))
+        for row in (await db.execute(statement)).all():
+            visible = rules[await _member_visibility_role(context, project, row, scope, str(actor.actor_ref), db)]
+            values = {}
+            if "department" in visible:
+                values.update(department=row.organization_ref, department_path=row.organization_ref)
+            if "position_level" in visible:
+                values["position_level"] = row.position_level
+            if "job_sequence" in visible:
+                values.update(job_family=row.job_family, job_category=row.job_category,
+                              job_sequence=format_job_sequence(row.job_family, row.job_category))
+            yield {"column_values": values}
+
+
+async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None, fields_only=False, overview=False, member_list=False, options_key=None, warm_candidates=False):
     """按入口来源返回已授权成员行与筛选 schema；越权沿原入口错误，不新建权限链。"""
     if source == "management":
         from app.performance.management_scope import management_projects
@@ -4967,10 +4990,14 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
             raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
         _enable_member_read_reuse(db)
         schema = await _management_member_schema(content, db, authorized=pairs, readonly=overview)
+        from app.performance.member_filters_service import MEMBER_LIST_WARM_FIELDS
         mode = "overview" if overview else "members" if member_list else None
-        schema = await _management_filter_schema(schema, pairs, content, db, mode=mode, keys={options_key} if options_key else None)
+        keys = MEMBER_LIST_WARM_FIELDS if warm_candidates else {options_key} if options_key else None
+        schema = await _management_filter_schema(schema, pairs, content, db, mode=mode, keys=keys)
         if fields_only:
             return [], schema
+        if mode == "members" and (warm_candidates or options_key in MEMBER_LIST_WARM_FIELDS):
+            return [row async for row in _member_list_candidate_rows(pairs, content, db)], schema
         items, _, _ = await _authorized_member_rows(pairs, None, None, None, content, db, schema, readonly=overview)
         if mode and options_key in {"hrbp", "supervisors"}:
             await _inject_management_filter_values(db, items, schema, {options_key})
@@ -5036,13 +5063,18 @@ async def project_management_filter_options(
     db: AsyncSession = Depends(get_session),
     selected_values: Annotated[list[str] | None, Query()] = None,
     member_list: bool = False,
+    warm_candidates: bool = False,
 ):
-    from app.performance.member_filters_service import invalid_filter
+    from app.performance.member_filters_service import MEMBER_LIST_WARM_FIELDS, invalid_filter, member_filter_options
     if key is not None and (not key.strip() or len(key) > 256):
+        invalid_filter()
+    if warm_candidates and (not member_list or overview or fields_only or key is not None or keyword is not None or selected_values is not None):
         invalid_filter()
     selected = _supervisor_filter_selection(key, keyword, fields_only or (overview and key != "hrbp"), selected_values)
     items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=project_id,
-        fields_only=fields_only, overview=overview, member_list=member_list, options_key=key)
+        fields_only=fields_only, overview=overview, member_list=member_list, options_key=key, warm_candidates=warm_candidates)
+    if warm_candidates:
+        return member_filter_options(items, schema, keys=MEMBER_LIST_WARM_FIELDS)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
     return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only, selected_values=selected)

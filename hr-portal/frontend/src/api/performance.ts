@@ -1592,6 +1592,10 @@ export const resultViewApi = {
 }
 
 export const projectManagementApi = {
+  async warmMemberFilterCandidates(cycleId: number, scope: PerformanceManagementScope): Promise<{ fields: PerformanceMemberFilterField[] }> {
+    const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, member_list: true, warm_candidates: true }, suppressErrorToast: true })
+    return data
+  },
   async filterOptions(cycleId: number, scope?: PerformanceManagementScope, overview = false, key?: string, keyword?: string, selectedValues?: string[], memberList = false): Promise<{ fields: PerformanceMemberFilterField[] }> {
     const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, overview, ...(memberList && !overview ? { member_list: true } : {}), key, keyword, selected_values: selectedValues, fields_only: key === undefined ? true : undefined }, paramsSerializer: { indexes: null } })
     return data

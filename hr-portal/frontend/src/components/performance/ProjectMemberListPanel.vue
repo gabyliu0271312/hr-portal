@@ -568,7 +568,8 @@ function refreshAfterDelegation() {
   selectedRows.value = {}
   return loadMembers()
 }
-defineExpose({ refreshAfterDelegation, captureManagerReturn })
+const filterCandidatesReady = computed(() => loadedMemberScope.value === memberScopeKey.value && showMemberTable.value && !error.value)
+defineExpose({ refreshAfterDelegation, captureManagerReturn, filterCandidatesReady })
 
 onMounted(() => {
   if (!returned) { void loadMembers(); return }

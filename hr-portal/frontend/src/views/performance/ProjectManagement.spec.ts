@@ -21,7 +21,7 @@ vi.mock('@/api/performanceFieldSettings', async () => ({ getPerformanceFilterCon
 
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
-  return { ...actual, fetchPerformanceColumnPreference: vi.fn().mockResolvedValue({ column_keys: null }), savePerformanceColumnPreference: vi.fn().mockImplementation(async (_scope, column_keys) => ({ column_keys })), projectManagementApi: { ...actual.projectManagementApi, overview: vi.fn(), timeline: vi.fn(), managementMatrix: vi.fn(), members: vi.fn(), exportMembers: vi.fn(), matrix: vi.fn(), memberDetail: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn(), cycleMemberFilterOptions: vi.fn().mockResolvedValue({ fields: [] }), cycleMemberFilterPresets: vi.fn().mockResolvedValue({ items: [] }) } }
+  return { ...actual, fetchPerformanceColumnPreference: vi.fn().mockResolvedValue({ column_keys: null }), savePerformanceColumnPreference: vi.fn().mockImplementation(async (_scope, column_keys) => ({ column_keys })), projectManagementApi: { ...actual.projectManagementApi, warmMemberFilterCandidates: vi.fn(), overview: vi.fn(), timeline: vi.fn(), managementMatrix: vi.fn(), members: vi.fn(), exportMembers: vi.fn(), matrix: vi.fn(), memberDetail: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn(), cycleMemberFilterOptions: vi.fn().mockResolvedValue({ fields: [] }), cycleMemberFilterPresets: vi.fn().mockResolvedValue({ items: [] }) } }
 })
 
 import ProjectManagement from './ProjectManagement.vue'
@@ -106,6 +106,7 @@ describe('ProjectManagement', () => {
     vi.spyOn(performanceApi, 'getAccessContext').mockResolvedValue({ subject_type: 'PORTAL_USER', subject_id: 1, display_name: '测试用户', account_type: null, portal_entry_permissions: ['performance.app'], permission_codes: [] })
     vi.spyOn(performanceNavigationApi, 'get').mockImplementation(async cycleId => navigationOf(cycleId || 1))
     vi.mocked(mockedApi.overview).mockReset()
+    vi.mocked(mockedApi.warmMemberFilterCandidates).mockReset().mockResolvedValue({ fields: [] })
     vi.mocked(mockedApi.timeline).mockReset().mockResolvedValue([])
     vi.mocked(mockedApi.managementMatrix).mockReset().mockResolvedValue({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], completed_rows: [], pending_rows: [] })
     vi.mocked(mockedApi.members).mockReset()
@@ -663,6 +664,45 @@ describe('ProjectManagement', () => {
     await wrapper.findAll('.line-tab')[1].trigger('click')
     await flushPromises()
     expect(wrapper.findComponent(ProjectMemberListPanel).exists()).toBe(true)
+  })
+
+  it('warms candidates after the first member page, shares pending work, and resets with the scope', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    let resolveMembers!: (page: Awaited<ReturnType<typeof mockedApi.cycleMembers>>) => void
+    let resolveCandidates!: (result: Awaited<ReturnType<typeof mockedApi.warmMemberFilterCandidates>>) => void
+    vi.mocked(mockedApi.cycleMembers).mockImplementationOnce(() => new Promise(resolve => { resolveMembers = resolve }))
+    const warm = vi.mocked(mockedApi.warmMemberFilterCandidates)
+    warm.mockImplementationOnce(() => new Promise(resolve => { resolveCandidates = resolve }))
+    const options = vi.spyOn(mockedApi, 'filterOptions').mockResolvedValue({ fields: [] })
+    const wrapper = mountView()
+    const provider = () => wrapper.getComponent(ProjectMemberListPanel).props('filterOptionsProvider')!
+    try {
+      await flushPromises()
+      expect(warm).not.toHaveBeenCalled()
+      resolveMembers({ items: [], total: 0, page: 1, page_size: 50 })
+      await flushPromises()
+      expect(warm).toHaveBeenCalledTimes(1)
+      expect(warm).toHaveBeenLastCalledWith(1, { management_role: 'project_admin' })
+      const first = provider()('position_level')
+      const second = provider()('department')
+      const field = { key: 'position_level', kind: 'select' as const, label: '职级', options: [{ value: 'P5', label: 'P5' }], operators: [] }
+      resolveCandidates({ fields: [field] })
+      expect(await first).toEqual({ fields: [field] })
+      expect(await second).toEqual({ fields: [] })
+      expect(await provider()('position_level')).toEqual({ fields: [field] })
+      expect(warm).toHaveBeenCalledTimes(1)
+      await provider()('name', '测试')
+      expect(options).toHaveBeenLastCalledWith(1, { management_role: 'project_admin' }, false, 'name', '测试', undefined, true)
+      route.query.project_id = '4'
+      await vi.waitFor(() => expect(warm).toHaveBeenLastCalledWith(1, { management_role: 'project_admin', project_id: 4 }))
+      expect(await provider()('position_level')).toEqual({ fields: [] })
+      clearEmployeeSwitch()
+      await flushPromises()
+      warm.mockResolvedValue({ fields: [field] })
+      expect(await provider()('position_level')).toEqual({ fields: [field] })
+      expect(warm).toHaveBeenCalledTimes(3)
+    } finally { options.mockRestore() }
   })
 
   it('combines the cycle overview member picker with advanced filters', async () => {

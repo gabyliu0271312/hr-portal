@@ -29,7 +29,7 @@ function prepareFilterResource<T>(source: WatchSource<string | null>, load: (key
 const filterPreparationKey: InjectionKey<ReturnType<typeof createFilterPreparation>> = Symbol('performanceFilterPreparation')
 const overviewPreparationKey: InjectionKey<ReturnType<typeof createFilterPreparation>> = Symbol('performanceOverviewPreparation')
 
-function createFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings: boolean, cacheFields: boolean) {
+function createFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings: boolean, cacheFields: boolean, quietCandidates: boolean) {
   const pinia = getActivePinia()
   const context = pinia && usePerformanceProjectContextStore(pinia)
   const enabled = () => Boolean(scope() && provider())
@@ -50,11 +50,11 @@ function createFilterPreparation(scope: () => string | null, provider: () => Per
     const state = settings.state.value
     return state.status === 'ready' && Array.isArray(state.value) ? state.value : null
   })
-  return { provider, fields: fields.state, defaults, retryFields: fields.retry }
+  return { provider, fields: fields.state, defaults, retryFields: fields.retry, quietCandidates }
 }
 
-export function providePerformanceFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings = true, { cacheFields = false } = {}) {
-  const preparation = createFilterPreparation(scope, provider, withSettings, cacheFields)
+export function providePerformanceFilterPreparation(scope: () => string | null, provider: () => PerformanceFilterOptionsProvider | undefined, withSettings = true, { cacheFields = false, quietCandidates = false } = {}) {
+  const preparation = createFilterPreparation(scope, provider, withSettings, cacheFields, quietCandidates)
   provide(withSettings ? filterPreparationKey : overviewPreparationKey, preparation)
   return preparation
 }

@@ -103,6 +103,36 @@ describe('cycle member advanced filters', () => {
     expect(projectManagementApi.cycleMembers).toHaveBeenCalledTimes(1)
   })
 
+  it('delays the quiet candidate spinner and keeps failure recovery visible', async () => {
+    vi.useFakeTimers()
+    try {
+      const level = { ...field, key: 'position_level', label: '职级', options: [] }
+      let fail!: (error: Error) => void
+      const provider = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+        .mockResolvedValue({ fields: [{ ...level, options: [{ value: 'P5', label: 'P5' }] }] })
+      const value = mount(PerformanceMemberFilterValue, { props: { modelValue: [], field: level, cycleId: 1, optionsProvider: provider, quietLoading: true }, attachTo: document.body })
+      value.getComponent(PerformanceSelectShell).vm.openMenu()
+      await vi.advanceTimersByTimeAsync(149)
+      const dropdown = () => document.querySelector('[role="listbox"][aria-label="职级选项"]')!
+      expect(dropdown().textContent).toBe('')
+      expect(dropdown().querySelector('[role="progressbar"]')).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(dropdown().querySelector('[role="progressbar"]')?.getAttribute('aria-label')).toBe('正在加载选项')
+      expect(dropdown().textContent).toBe('')
+      fail(new Error('offline'))
+      await flushPromises()
+      expect(dropdown().querySelector('[role="alert"]')?.textContent).toContain('选项加载失败')
+      dropdown().querySelector('button')!.click()
+      await flushPromises()
+      expect(provider).toHaveBeenCalledTimes(2)
+      const options = value.emitted('options-loaded')?.[0]?.[0] as MemberFilterField['options']
+      await value.setProps({ loadedOptions: options })
+      expect(dropdown().textContent).toContain('P5')
+      expect(dropdown().querySelector('[role="progressbar"]')).toBeNull()
+      value.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
   it('uses scoped field/person candidates and never mounts management presets or falls back on rejection', async () => {
     vi.useFakeTimers()
     try {

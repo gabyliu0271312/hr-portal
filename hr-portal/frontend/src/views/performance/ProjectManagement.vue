@@ -95,6 +95,7 @@
 import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { providePerformanceFilterPreparation, usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
+import { memberListWarmFields } from '@/components/performance/performanceFilterTypes'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PeoplePageQuery, ReportPeopleQuery } from '@/api/performance'
 import PerformanceManagementMemberScope from '@/components/performance/PerformanceManagementMemberScope.vue'
@@ -479,8 +480,11 @@ type FilterScene = 'members' | 'analysis' | 'overview'
 function filterOptionsProvider(scene: FilterScene) {
   const cycleId = activeCycle.value?.cycle_id || 0
   const scope = { ...managementScope.value }
+  const loadCandidates = scene === 'members' ? memberCandidateLoader.value : undefined
   return (key?: string, keyword?: string, selectedValues?: string[]) => {
-    if (scene === 'members') return projectManagementApi.filterOptions(cycleId, scope, false, key, keyword, selectedValues, true)
+    if (scene === 'members') return selectedValues || keyword !== undefined || !key || !memberListWarmFields.has(key)
+      ? projectManagementApi.filterOptions(cycleId, scope, false, key, keyword, selectedValues, true)
+      : loadCandidates!().then(result => ({ fields: result.fields.filter(field => field.key === key) }))
     return selectedValues
       ? projectManagementApi.filterOptions(cycleId, scope, scene === 'overview', key, keyword, selectedValues)
       : projectManagementApi.filterOptions(cycleId, scope, scene === 'overview', key, keyword)
@@ -564,9 +568,20 @@ const comparisonProvider = computed<ProjectReportComparisonProvider>(() => {
 const revieweeAddOpen = ref(false)
 const viewRefreshKey = ref(0)
 const contentKey = computed(() => `${scopeKey.value}:${viewRefreshKey.value}`)
+const memberCandidateLoader = computed(() => {
+  const cycleId = activeCycle.value?.cycle_id || 0
+  const scope = { ...managementScope.value }
+  const cacheKey = ['member-filter-candidates', contentKey.value, employeeSwitchEpoch.value, projectContext.cacheVersion, projectContext.teamReviewVersion]
+  return () => projectContext.loadTeamReview(cacheKey, () => projectManagementApi.warmMemberFilterCandidates(cycleId, scope))
+})
+watch([() => memberList.value?.filterCandidatesReady, memberCandidateLoader], ([ready, load]) => {
+  if (ready && activeTab.value === 'members' && activeCycle.value?.cycle_id === activeCycleId.value) void load().catch(() => {})
+}, { flush: 'post' })
 providePerformanceFilterPreparation(
   () => activeTab.value === 'members' && activeCycle.value?.cycle_id === activeCycleId.value && !loading.value && !error.value ? contentKey.value : null,
   () => memberFilterOptionsProvider.value,
+  true,
+  { quietCandidates: true },
 )
 const revieweeAddProjects = computed(() => overview.value?.projects?.filter(project => project.status === 'STARTED') ?? [])
 const revieweeAddProjectId = computed(() => {

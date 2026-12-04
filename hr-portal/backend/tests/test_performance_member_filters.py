@@ -1039,6 +1039,37 @@ async def test_management_department_candidates_share_tree_but_match_distinct_pa
 
 
 @pytest.mark.asyncio
+async def test_warm_member_candidates_match_existing_options_without_building_member_rows(management_department_api, monkeypatch):
+    api = management_department_api
+    visibility = api.db.session.get(PerformanceSubjectVisibilitySetting, 1)
+    visibility.rules = {**visibility.rules, "hrbp": [*visibility.rules["hrbp"], "job_sequence"]}
+    for member_id, label in ((10, "公开"), (20, "另一项目"), (11, "范围外"), (12, "隐藏"), (100, "旧快照")):
+        member = api.db.session.get(PerformanceProjectMember, member_id)
+        member.position_level, member.job_family, member.job_category = label, "技术", label
+    api.db.session.commit()
+    params = {"cycle_id": 1, "project_id": 1}
+    url = "project-management/filter-options"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        existing = {}
+        for key in ("department", "department_path", "position_level", "job_sequence", "job_sequence_descendants"):
+            response = await client.get(url, params={**params, "key": key})
+            assert response.status_code == 200, response.text
+            existing[key] = response.json()["fields"][0]
+        assert existing["position_level"]["options"] == [{"value": "公开", "label": "公开"}]
+        assert existing["job_sequence"]["options"][0]["children"] == [{"value": '["技术","公开"]', "label": "公开"}]
+        monkeypatch.setattr(routes, "_authorized_member_rows", AsyncMock(side_effect=AssertionError("候选不应读取完整成员行")))
+        warm = {**params, "member_list": True, "warm_candidates": True}
+        response = await client.get(url, params=warm)
+        assert response.status_code == 200, response.text
+        assert {field["key"]: field for field in response.json()["fields"]} == existing
+        single = await client.get(url, params={**params, "member_list": True, "key": "position_level"})
+        assert single.json()["fields"] == [existing["position_level"]]
+        for invalid in ({"member_list": False}, {"overview": True}, {"fields_only": True}, {"keyword": "a"}, {"key": "name"}):
+            assert (await client.get(url, params={**warm, **invalid})).status_code == 422
+        assert (await client.get(url, params={**warm, "project_id": 999})).status_code in {403, 404}
+
+
+@pytest.mark.asyncio
 async def test_management_legacy_department_presets_convert_only_unique_visible_paths(management_department_api):
     api = management_department_api
     db = api.db

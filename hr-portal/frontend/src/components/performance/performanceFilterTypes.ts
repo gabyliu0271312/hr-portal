@@ -27,7 +27,9 @@ export type PerformanceFilterField =
       autoHeight?: boolean
     }
 
-export type PerformanceFilterOptionsProvider = (key?: string, keyword?: string) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>
+export const memberListWarmFields = new Set(['department', 'department_path', 'position_level', 'job_sequence', 'job_sequence_descendants'])
+
+export type PerformanceFilterOptionsProvider = (key?: string, keyword?: string, selectedValues?: string[]) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>
 
 export interface PerformanceFilterPresetProvider {
   list: () => Promise<{ items: PerformanceMemberFilterPreset[] }>

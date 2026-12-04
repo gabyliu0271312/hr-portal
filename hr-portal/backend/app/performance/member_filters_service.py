@@ -36,6 +36,7 @@ MANAGEMENT_MEMBER_FIELDS = (
 MANAGEMENT_FILTER_ONLY_KEYS = frozenset({"hrbp", "supervisors", "people_group", "calibration_result_changed"})
 MULTI_VALUE_FIELDS = frozenset({"supervisors", "people_group"})
 FIXED_OPTION_FIELDS = frozenset({"is_manager", "current_employment_status", "people_group", "calibration_result_changed"})
+MEMBER_LIST_WARM_FIELDS = frozenset({"department", "department_path", "position_level", "job_sequence", "job_sequence_descendants"})
 DEPARTMENT_PATH_PREFIX = "org:"
 IS_MANAGER_FIELD = {
     "key": "is_manager",
@@ -303,8 +304,10 @@ def filter_member_rows(items, filters, schema):
     return [item for item in items if combine(matches(member_filter_values(item, management=management), condition) for condition in filters["conditions"])]
 
 
-def member_filter_options(items, schema, *, key=None, keyword=None, selected_values=()):
+def member_filter_options(items, schema, *, key=None, keyword=None, selected_values=(), keys=None):
     fields = member_filter_fields(schema, items)
+    if keys is not None:
+        fields = [field for field in fields if field["key"] in keys]
     if key is not None:
         fields = [field for field in fields if field["key"] == key]
         if not fields:

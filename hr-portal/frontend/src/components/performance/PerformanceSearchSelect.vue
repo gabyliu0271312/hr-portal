@@ -59,7 +59,8 @@
           <span v-if="optionStyle === 'checkmark'" class="performance-flat-option-list__check" aria-hidden="true"><svg v-if="selectedValues.includes(option.value)" class="performance-flat-option-list__checkmark" width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor" /></svg></span>
           <span v-if="option.disabled && option.disabledText" class="performance-flat-option-list__disabled-reason">{{ option.disabledText }}</span>
         </button>
-        <div v-if="!visibleOptions.length" class="performance-flat-option-list__empty">{{ loading ? loadingText : emptyText }}</div>
+        <slot v-if="loading && $slots.loading" name="loading" />
+        <div v-else-if="!visibleOptions.length" class="performance-flat-option-list__empty">{{ loading ? loadingText : emptyText }}</div>
       </div>
       <div v-if="$slots.footer" class="performance-flat-option-list__footer"><slot name="footer" :close="close" /></div>
     </template>
@@ -69,7 +70,7 @@
 <script setup lang="ts">
 import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 import { personAvatarProps } from '@/components/ui/personAvatar'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useSlots, watch } from 'vue'
 import PerformanceSelectShell, { type PerformanceSelectItem } from './PerformanceSelectShell.vue'
 
 export type PerformanceSearchSelectOption = PerformanceSelectItem & {
@@ -172,7 +173,8 @@ function highlightParts(label: string) {
   if (index + query.length < label.length) parts.push({ text: label.slice(index + query.length), match: false })
   return parts
 }
-const visibleOptions = computed(() => filteredOptions(searchQuery.value))
+const slots = useSlots()
+const visibleOptions = computed(() => props.loading && slots.loading ? [] : filteredOptions(searchQuery.value))
 watch(visibleOptions, options => {
   if (!options.some(option => option.value === activeValue.value && !option.disabled)) {
     activeValue.value = options.find(option => !option.disabled)?.value || null

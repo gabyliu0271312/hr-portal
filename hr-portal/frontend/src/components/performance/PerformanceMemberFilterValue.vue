@@ -8,9 +8,10 @@ import PerformanceSelectShell from './PerformanceSelectShell.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
 import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformanceSymbol from './PerformanceSymbol.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 
-const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number; optionsProvider?: (key?: string, keyword?: string, selectedValues?: string[]) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>; loadedOptions?: PerformanceMemberFilterOption[] }>()
+const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number; optionsProvider?: (key?: string, keyword?: string, selectedValues?: string[]) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>; loadedOptions?: PerformanceMemberFilterOption[]; quietLoading?: boolean; refreshOptions?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [values: string[]]; 'options-loaded': [options: PerformanceMemberFilterOption[]] }>()
 const options = computed(() => props.loadedOptions ?? props.field.options)
 const peopleOptions = ref<PerformanceMemberFilterOption[]>([])
@@ -22,11 +23,19 @@ const personDisplayOptions = computed(() => {
   return [...items.values()].map(option => ({ ...option, searchText: `${option.label} ${option.value} ${option.subLabel || ''}` }))
 })
 const loading = ref(false)
+const pending = ref(false)
+const showSpinner = ref(false)
 const error = ref('')
+watch([pending, () => props.quietLoading], ([active, quiet], _, onCleanup) => {
+  showSpinner.value = false
+  if (!active || !quiet) return
+  const delay = setTimeout(() => { showSpinner.value = true }, 150)
+  onCleanup(() => clearTimeout(delay))
+}, { flush: 'sync' })
 let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastQuery = ''
-watch(() => [props.field.key, props.cycleId, props.optionsProvider], () => { ++sequence; clearTimeout(timer); peopleOptions.value = [...options.value]; resolvedPeople.value = []; error.value = ''; loading.value = false }, { immediate: true })
+watch(() => [props.field.key, props.cycleId, props.optionsProvider], () => { ++sequence; clearTimeout(timer); peopleOptions.value = [...options.value]; resolvedPeople.value = []; error.value = ''; loading.value = false; pending.value = false }, { immediate: true })
 onBeforeUnmount(() => { ++sequence; clearTimeout(timer) })
 function fetchOptions(query?: string, selectedValues?: string[]) {
   if (props.optionsProvider) return selectedValues ? props.optionsProvider(props.field.key, query, selectedValues) : props.optionsProvider(props.field.key, query)
@@ -50,23 +59,25 @@ watch([() => props.field, () => props.cycleId, () => props.optionsProvider, () =
   } catch { /* 未获授权或请求失败时保持不可用占位，不展示工号。 */ }
 }, { immediate: true })
 async function loadOptions() {
-  if (loading.value || props.loadedOptions !== undefined || props.field.options.length) return
+  if (loading.value || (!props.refreshOptions && props.loadedOptions !== undefined) || props.field.options.length) return
   const request = ++sequence
-  loading.value = true
+  loading.value = pending.value = true
   error.value = ''
   try {
     const result = await fetchOptions()
     if (request === sequence) emit('options-loaded', result.fields.find(field => field.key === props.field.key)?.options || [])
   } catch { if (request === sequence) error.value = '选项加载失败' }
-  finally { if (request === sequence) loading.value = false }
+  finally { if (request === sequence) loading.value = pending.value = false }
 }
 function search(query: string) {
   clearTimeout(timer)
   lastQuery = query
   const request = ++sequence
+  pending.value = false
   loading.value = true
   error.value = ''
   timer = setTimeout(async () => {
+    pending.value = true
     try {
       const result = await fetchOptions(query)
       if (request !== sequence) return
@@ -75,7 +86,7 @@ function search(query: string) {
       peopleOptions.value = [...retained, ...incoming.filter(option => !retained.some(item => item.value === option.value))]
       emit('options-loaded', peopleOptions.value)
     } catch { if (request === sequence) error.value = '人员搜索失败' }
-    finally { if (request === sequence) loading.value = false }
+    finally { if (request === sequence) loading.value = pending.value = false }
   }, 250)
 }
 const selected = computed(() => props.modelValue.map(value => options.value.find(option => option.value === value) || { value, label: value }))
@@ -99,6 +110,7 @@ const nodes = computed(() => {
 })
 const organizationFallbackLabel = (value: string) => value.startsWith('org:') ? value.slice(4).split('/').at(-1) || value : value
 const singleChoice = computed(() => props.field.operators.every(({ value }) => value === 'eq' || value === 'ne'))
+const selectableOptions = computed(() => props.quietLoading && (loading.value || error.value) ? [] : options.value)
 const allSelected = computed(() => options.value.length > 0 && options.value.every(option => props.modelValue.includes(option.value)))
 function toggle(value: string) {
   emit('update:modelValue', props.modelValue.includes(value) ? props.modelValue.filter(item => item !== value) : singleChoice.value ? [value] : [...props.modelValue, value])
@@ -108,28 +120,34 @@ function toggle(value: string) {
 <template>
   <div class="member-filter-value">
     <PerformanceDateRangeField v-if="field.kind === 'date'" :model-value="modelValue" :aria-label="field.label" @update:model-value="emit('update:modelValue', $event)" />
-    <PerformanceOrganizationSelect v-else-if="field.kind === 'organization' || field.kind === 'sequence'" :model-value="modelValue" :nodes="nodes" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="" selection-indicator="checkmark" :fallback-label="field.value_format === 'department_path' ? organizationFallbackLabel : undefined" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
+    <PerformanceOrganizationSelect v-else-if="field.kind === 'organization' || field.kind === 'sequence'" :model-value="modelValue" :nodes="quietLoading && (loading || error) ? [] : nodes" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="" selection-indicator="checkmark" :fallback-label="field.value_format === 'department_path' ? organizationFallbackLabel : undefined" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
       <template #empty>
-        <p v-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
+        <div v-if="loading && quietLoading" class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在加载选项" /></div>
+        <p v-else-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
         <p v-else-if="error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="loadOptions">重试</UiButton></p>
         <p v-else class="member-filter-value__empty">暂无内容</p>
       </template>
     </PerformanceOrganizationSelect>
-    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personDisplayOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])" />
+    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personDisplayOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
+      <template v-if="quietLoading" #loading>
+        <div class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在搜索人员" /></div>
+      </template>
+    </PerformanceSearchSelect>
     <PerformanceSelectShell v-else :model-value="modelValue" :selected-items="selected" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="请选择" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
       <template #default="{ query }">
         <div role="listbox" :aria-multiselectable="!singleChoice" :aria-label="`${field.label}选项`" class="member-filter-value__options">
-          <UiButton v-for="option in options.filter(item => `${item.label} ${item.subLabel || ''}`.toLowerCase().includes(query.trim().toLowerCase()))" :key="option.value" variant="text" role="option" :aria-selected="modelValue.includes(option.value)" class="member-filter-value__option" @click="toggle(option.value)">
+          <UiButton v-for="option in selectableOptions.filter(item => `${item.label} ${item.subLabel || ''}`.toLowerCase().includes(query.trim().toLowerCase()))" :key="option.value" variant="text" role="option" :aria-selected="modelValue.includes(option.value)" class="member-filter-value__option" @click="toggle(option.value)">
             <PerformanceRatingTag v-if="field.key.startsWith('rating:') || field.key.startsWith('history_rating:')" :label="option.label" :color="option.color || undefined" />
             <span v-else>{{ option.label }}</span>
             <span v-if="option.subLabel" class="member-filter-value__description">{{ option.subLabel }}</span>
             <span v-if="modelValue.includes(option.value)" class="member-filter-value__check" aria-hidden="true"><PerformanceSymbol name="ListCheckBoldOutlined" /></span>
           </UiButton>
-          <p v-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
+          <div v-if="loading && quietLoading" class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在加载选项" /></div>
+          <p v-else-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
           <p v-else-if="error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="loadOptions">重试</UiButton></p>
           <p v-else-if="!options.length" class="member-filter-value__empty">暂无可选项</p>
         </div>
-        <div v-if="!singleChoice && options.length" class="member-filter-value__footer">
+        <div v-if="!singleChoice && selectableOptions.length" class="member-filter-value__footer">
           <PerformanceCheckbox :model-value="allSelected" :indeterminate="modelValue.length > 0 && !allSelected" :label="`全选 (${options.length})`" @update:model-value="emit('update:modelValue', $event ? options.map(option => option.value) : [])" />
         </div>
       </template>
@@ -149,6 +167,8 @@ function toggle(value: string) {
 .member-filter-value__description{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text-secondary)}
 .member-filter-value__check{margin-left:auto;color:var(--color-primary)}
 .member-filter-value__footer{padding:var(--performance-select-footer-padding);border-top:var(--performance-popover-border-width) solid var(--performance-popover-border)}
+.member-filter-value__pending { display: grid; place-items: center; min-block-size: var(--performance-select-option-height); --performance-loading-size: var(--spacing-4); }
+.member-filter-value__pending :deep(circle) { animation: none; stroke-dasharray: 150 220; }
 .member-filter-value__empty{margin:0;padding:var(--spacing-2);color:var(--color-text-placeholder)}
 .member-filter-value__error{margin:0;color:var(--color-danger);font-size:var(--font-size-sm)}
 </style>
