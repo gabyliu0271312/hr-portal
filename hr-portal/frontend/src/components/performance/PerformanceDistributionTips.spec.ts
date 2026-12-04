@@ -33,9 +33,9 @@ describe('PerformanceDistributionTips', () => {
     expect(tags.map(el => el.text())).toEqual(['不符合', '不符合'])
     expect(tags[0].classes()).toContain('distribution-tips__status-tag--error')
     expect(tags[1].classes()).toContain('distribution-tips__status-tag--warning')
-    // HARD：S 小于等于 20%，目标 1 人、当前 2 人 → 当前多于目标，需减少 1 人（diff 高亮）
+    // HARD：S ≤ 20%，目标 1 人、当前 2 人 → 当前多于目标，需减少 1 人（diff 高亮）
     expect(wrapper.find('.distribution-tips__rule-heading').text()).toContain('绩效评级')
-    expect(wrapper.findAll('.distribution-tips__rule-formula').map(el => el.text())).toEqual(['S 小于等于 20%', 'D 小于等于 20%'])
+    expect(wrapper.findAll('.distribution-tips__rule-formula').map(el => el.text())).toEqual(['S ≤ 20%', 'D ≤ 20%'])
     expect(wrapper.find('.distribution-tips__rule-state').text()).toContain('当前 2 人')
     const diff = wrapper.find('.distribution-tips__diff--error')
     expect(diff.text()).toBe('1')
@@ -56,10 +56,10 @@ describe('PerformanceDistributionTips', () => {
     expect(rules).toHaveLength(2)
     expect(rules[0].findAll('.distribution-tips__rule-heading')).toHaveLength(1)
     expect(rules[0].findAll('.distribution-tips__rule-formula').map(el => el.text())).toEqual([
-      '3星+ 小于等于 20%', '3星 小于等于 20%', '3星- 小于等于 20%',
+      '3星+ ≤ 20%', '3星 ≤ 20%', '3星- ≤ 20%',
     ])
     expect(rules[0].findAll('.distribution-tips__status-tag').map(el => el.text())).toEqual(['不符合', '不符合', '已符合'])
-    expect(rules[1].find('.distribution-tips__rule-formula').text()).toBe('D 小于等于 20%')
+    expect(rules[1].find('.distribution-tips__rule-formula').text()).toBe('D ≤ 20%')
   })
 
   it('keeps satisfied rules in both groups and supports collapse and expand', async () => {
@@ -82,7 +82,7 @@ describe('PerformanceDistributionTips', () => {
     const wrapper = mount(PerformanceDistributionTips, { props: { tips: data } })
     expect(wrapper.find('.distribution-tips__status-tag').text()).toBe('已符合')
     expect(wrapper.find('.distribution-tips__status-tag').classes()).toContain('distribution-tips__status-tag--success')
-    expect(wrapper.find('.distribution-tips__rule-formula').text()).toBe('4星 + 5星 小于等于 25%')
+    expect(wrapper.find('.distribution-tips__rule-formula').text()).toBe('4星 + 5星 ≤ 25%')
     expect(wrapper.find('.distribution-tips__rule-state').text()).toBe('需小于等于 30 人，当前 5 人')
     expect(wrapper.text()).not.toContain('需减少')
     expect(wrapper.text()).not.toContain('需增加')
@@ -124,6 +124,9 @@ describe('PerformanceDistributionTips', () => {
       { ...data.rules[0].conditions[0], operator: 'GT', target_people: 35, current_people: 30, diff: -5 },
     ].map(condition => ({ ...condition, control_mode: controlMode }))
     const wrapper = mount(PerformanceDistributionTips, { props: { tips: data } })
+    expect(wrapper.findAll('.distribution-tips__rule-formula').map(el => el.text())).toEqual([
+      'S = 30%', 'S = 20%', 'S ≤ 20%', 'S ≥ 20%', 'S < 20%', 'S < 20%', 'S > 20%', 'S > 20%',
+    ])
     expect(wrapper.findAll('.distribution-tips__rule-line').map(el => el.text())).toEqual([
       expect.stringContaining('需等于 35 人，当前 0 人，需增加 35人'),
       expect.stringContaining('需等于 35 人，当前 40 人，需减少 5人'),

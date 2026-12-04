@@ -101,7 +101,7 @@ const groups = computed<TipGroup[]>(() => {
       }
       const unitLabel = condition.unit === 'PERCENT' ? '%' : '人'
       const operator = condition.operator
-      const formula = `${condition.grades.join(' + ')} ${(props.completion ? formulaSymbols[operator] : operatorLabels[operator]) || operator} ${condition.value}${unitLabel}`
+      const formula = `${condition.grades.join(' + ')} ${formulaSymbols[operator] || operator} ${condition.value}${unitLabel}`
       const limit = condition.target_people + (operator === 'LT' ? -1 : operator === 'GT' ? 1 : 0)
       const needLabel = props.completion ? `${thresholdLabels[operator] || '需'} ${limit} 人` : `需${operatorLabels[operator] || operator} ${condition.target_people} 人`
       let diffAction = ''
