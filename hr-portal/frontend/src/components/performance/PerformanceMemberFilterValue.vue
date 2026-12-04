@@ -10,20 +10,45 @@ import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformanceSymbol from './PerformanceSymbol.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 
-const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number; optionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>; loadedOptions?: PerformanceMemberFilterOption[] }>()
+const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number; optionsProvider?: (key?: string, keyword?: string, selectedValues?: string[]) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>; loadedOptions?: PerformanceMemberFilterOption[] }>()
 const emit = defineEmits<{ 'update:modelValue': [values: string[]]; 'options-loaded': [options: PerformanceMemberFilterOption[]] }>()
 const options = computed(() => props.loadedOptions ?? props.field.options)
 const peopleOptions = ref<PerformanceMemberFilterOption[]>([])
+const resolvedPeople = ref<PerformanceMemberFilterOption[]>([])
+const personDisplayOptions = computed(() => {
+  if (!props.field.resolve_selected) return peopleOptions.value
+  const items = new Map([...resolvedPeople.value, ...peopleOptions.value].map(option => [option.value, option]))
+  for (const value of props.modelValue) if (!items.has(value)) items.set(value, { value, label: '人员信息不可用' })
+  return [...items.values()].map(option => ({ ...option, searchText: `${option.label} ${option.value} ${option.subLabel || ''}` }))
+})
 const loading = ref(false)
 const error = ref('')
 let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastQuery = ''
-watch(() => [props.field.key, props.cycleId, props.optionsProvider], () => { ++sequence; clearTimeout(timer); peopleOptions.value = [...options.value]; error.value = ''; loading.value = false }, { immediate: true })
+watch(() => [props.field.key, props.cycleId, props.optionsProvider], () => { ++sequence; clearTimeout(timer); peopleOptions.value = [...options.value]; resolvedPeople.value = []; error.value = ''; loading.value = false }, { immediate: true })
 onBeforeUnmount(() => { ++sequence; clearTimeout(timer) })
-function fetchOptions(query?: string) {
-  return props.optionsProvider ? props.optionsProvider(props.field.key, query) : projectManagementApi.cycleMemberFilterOptions(props.cycleId, props.field.key, query)
+function fetchOptions(query?: string, selectedValues?: string[]) {
+  if (props.optionsProvider) return selectedValues ? props.optionsProvider(props.field.key, query, selectedValues) : props.optionsProvider(props.field.key, query)
+  return selectedValues ? projectManagementApi.cycleMemberFilterOptions(props.cycleId, props.field.key, query, selectedValues) : projectManagementApi.cycleMemberFilterOptions(props.cycleId, props.field.key, query)
 }
+watch([() => props.field, () => props.cycleId, () => props.optionsProvider, () => [...props.modelValue]], async (_, __, onCleanup) => {
+  if (!props.field.resolve_selected) return
+  const known = new Set([...peopleOptions.value, ...resolvedPeople.value].map(option => option.value))
+  const values = [...new Set(props.modelValue)].filter(value => !known.has(value))
+  if (!values.length) return
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const requests = []
+    for (let i = 0; i < values.length; i += 50) requests.push(fetchOptions(undefined, values.slice(i, i + 50)))
+    const results = await Promise.all(requests)
+    if (!active) return
+    const loaded = results.flatMap(result => result.fields.find(field => field.key === props.field.key)?.options || [])
+    const requested = new Set(values)
+    resolvedPeople.value = [...resolvedPeople.value.filter(option => !requested.has(option.value)), ...loaded.filter(option => requested.has(option.value))]
+  } catch { /* 未获授权或请求失败时保持不可用占位，不展示工号。 */ }
+}, { immediate: true })
 async function loadOptions() {
   if (loading.value || props.loadedOptions !== undefined || props.field.options.length) return
   const request = ++sequence
@@ -58,7 +83,7 @@ const nodes = computed(() => {
   function convert(items: PerformanceMemberFilterOption[], level = 0): PerformanceHrbpOrganizationNode[] {
     return items.map(item => ({ value: item.value, label: item.label, level, children: convert(item.children || [], level + 1) }))
   }
-  if (options.value.some(option => option.children?.length)) return convert(options.value)
+  if (options.value.some(option => option.children !== undefined)) return convert(options.value)
   const roots: PerformanceHrbpOrganizationNode[] = []
   for (const option of options.value) {
     const parts = option.value.split('/').filter(Boolean)
@@ -72,6 +97,7 @@ const nodes = computed(() => {
   }
   return roots
 })
+const organizationFallbackLabel = (value: string) => value.startsWith('org:') ? value.slice(4).split('/').at(-1) || value : value
 const allSelected = computed(() => options.value.length > 0 && options.value.every(option => props.modelValue.includes(option.value)))
 function toggle(value: string) { emit('update:modelValue', props.modelValue.includes(value) ? props.modelValue.filter(item => item !== value) : [...props.modelValue, value]) }
 </script>
@@ -79,14 +105,14 @@ function toggle(value: string) { emit('update:modelValue', props.modelValue.incl
 <template>
   <div class="member-filter-value">
     <PerformanceDateRangeField v-if="field.kind === 'date'" :model-value="modelValue" :aria-label="field.label" @update:model-value="emit('update:modelValue', $event)" />
-    <PerformanceOrganizationSelect v-else-if="field.kind === 'organization' || field.kind === 'sequence'" :model-value="modelValue" :nodes="nodes" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="" selection-indicator="checkmark" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
+    <PerformanceOrganizationSelect v-else-if="field.kind === 'organization' || field.kind === 'sequence'" :model-value="modelValue" :nodes="nodes" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="" selection-indicator="checkmark" :fallback-label="field.value_format === 'department_path' ? organizationFallbackLabel : undefined" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
       <template #empty>
         <p v-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
         <p v-else-if="error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="loadOptions">重试</UiButton></p>
         <p v-else class="member-filter-value__empty">暂无内容</p>
       </template>
     </PerformanceOrganizationSelect>
-    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="peopleOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])" />
+    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personDisplayOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])" />
     <PerformanceSelectShell v-else :model-value="modelValue" :selected-items="selected" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="请选择" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
       <template #default="{ query }">
         <div role="listbox" aria-multiselectable="true" :aria-label="`${field.label}选项`" class="member-filter-value__options">

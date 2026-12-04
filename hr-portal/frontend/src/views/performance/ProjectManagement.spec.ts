@@ -670,7 +670,7 @@ describe('ProjectManagement', () => {
     ])
     const filterOptions = vi.spyOn(mockedApi, 'filterOptions').mockResolvedValue({ fields: [] })
     const presets = vi.spyOn(performanceFilterPresetApi, 'list').mockResolvedValue({ items: [] })
-    const filters = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['研发部'] }] }
+    const filters = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['org:集团/研发部'] }] }
     const wrapper = mountView()
     try {
       await flushPromises()
@@ -678,13 +678,13 @@ describe('ProjectManagement', () => {
       const input = panel.get('input[role="combobox"][aria-label="搜索成员"]')
       expect(input.attributes('aria-expanded')).toBe('false')
       await input.setValue('E001')
-      await vi.waitFor(() => expect(people).toHaveBeenCalledWith(1, 'E001'))
+      await vi.waitFor(() => expect(people).toHaveBeenCalledWith(1, 'E001', 'project_admin'))
       await flushPromises()
       const option = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="搜索成员选项"] [role="option"]')!
       expect(option.textContent).toContain('测试成员')
       option.click()
       await flushPromises()
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, undefined, 'E001')
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, undefined, 'E001', 'project_admin')
 
       await panel.get('.filter-button').trigger('click')
       await flushPromises()
@@ -693,12 +693,12 @@ describe('ProjectManagement', () => {
       expect(filterOptions).toHaveBeenCalled()
       filter.vm.$emit('apply', filters)
       await flushPromises()
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, filters, 'E001')
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, filters, 'E001', 'project_admin')
       expect(panel.get('.search-input--fill').text()).toContain('测试成员')
 
       await panel.get('button[aria-label="搜索成员清空已选"]').trigger('click')
       await flushPromises()
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, filters)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, filters, undefined, 'project_admin')
     } finally {
       people.mockRestore()
       filterOptions.mockRestore()
@@ -713,7 +713,7 @@ describe('ProjectManagement', () => {
     const presets = vi.spyOn(performanceFilterPresetApi, 'list').mockResolvedValue({ items: [] })
     const statistics = vi.spyOn(mockedApi, 'levelStatistics').mockResolvedValue({ source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 0, ratings: [], distribution: {}, departments: [] })
     const scope = { management_role: 'project_admin' }
-    const department = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['研发部'] }] }
+    const department = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['org:集团/研发部'] }] }
     const updated = { ...department, conditions: [...department.conditions, { key: 'is_manager', op: 'eq', values: ['true'] }] }
     const wrapper = mountView()
     const switchTo = async (index: number) => {
@@ -731,7 +731,7 @@ describe('ProjectManagement', () => {
     try {
       await vi.waitFor(() => expect(wrapper.get('.filter-button').isVisible()).toBe(true))
       await apply(department)
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, department)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, department, undefined, 'project_admin')
       await switchTo(2)
       expect(mockedApi.managementMatrix).toHaveBeenLastCalledWith(1, scope, department)
       expect(wrapper.get('.filter-button').text()).toContain('筛选 (1)')
@@ -741,7 +741,7 @@ describe('ProjectManagement', () => {
       await apply(updated)
       expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined, updated)
       await switchTo(1)
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, updated)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, updated, undefined, 'project_admin')
       expect(wrapper.get('.filter-button').text()).toContain('筛选 (2)')
       route.query.project_id = '4'
       await vi.waitFor(() => expect(wrapper.getComponent(ProjectMemberListPanel).props('projectId')).toBe(4))
@@ -765,7 +765,7 @@ describe('ProjectManagement', () => {
     const input = panel.get('input[role="combobox"][aria-label="搜索成员"]')
     expect(mockedApi.members).toHaveBeenCalled()
     await input.setValue('E002')
-    await vi.waitFor(() => expect(mockedApi.members).toHaveBeenLastCalledWith(4, 'E002', 1, 50, undefined, undefined, undefined, undefined, undefined, undefined))
+    await vi.waitFor(() => expect(mockedApi.members).toHaveBeenLastCalledWith(4, 'E002', 1, 50, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'hrbp'))
     expect(mockedApi.cycleMembers).not.toHaveBeenCalled()
     expect(mockedApi.overview).toHaveBeenCalledWith(1, { management_role: 'hrbp', project_id: 4 }, false)
     await wrapper.findAll('.line-tab')[0].trigger('click')
@@ -1112,7 +1112,7 @@ describe('ProjectManagement', () => {
     const button = panel.getComponent({ name: 'PerformanceExportButton' })
     const loadRows = button.props('loadRows') as () => Promise<string[][]>
     expect(await loadRows()).toEqual([['姓名'], ...all.map(member => [member.display_name])])
-    expect(mockedApi.cycleExportMembers).toHaveBeenLastCalledWith(1, undefined, undefined, undefined)
+    expect(mockedApi.cycleExportMembers).toHaveBeenLastCalledWith(1, undefined, undefined, undefined, undefined, undefined, 'project_admin')
     button.vm.$emit('error', new Error('network'))
     await flushPromises()
     expect(panel.text()).toContain('导出失败，请稍后重试')
@@ -1393,7 +1393,7 @@ describe('authorization workspaces', () => {
       expect(wrapper.findComponent(Dialog).exists()).toBe(false)
       expect(wrapper.getComponent(ProjectMemberListPanel).element).toBe(panel.element)
       expect(mockedApi.cycleMembers).toHaveBeenCalledTimes(1)
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 2, 50, undefined, undefined)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 2, 50, undefined, undefined, undefined, undefined, 'project_admin')
       expect(push).not.toHaveBeenCalled()
       const toast = document.querySelector('.performance-submit-toast')!
       expect(toast.textContent).toContain('操作成功')

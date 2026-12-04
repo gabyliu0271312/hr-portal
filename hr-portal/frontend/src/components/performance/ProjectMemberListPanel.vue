@@ -38,6 +38,7 @@ const props = withDefaults(defineProps<{
   variant?: 'default' | 'calibration' | 'embedded' | 'review'
   projectId: number | string
   cycleId?: number
+  managementRole?: import('@/api/performance').PerformanceManagementRole
   reviewContext?: { nodeId: string; state: 'pending' | 'completed' | 'all'; phaseId?: string | null }
   showExport?: boolean
   readonly?: boolean
@@ -244,7 +245,7 @@ const displayRows = computed(() => props.reviewContext && !remoteReviewPaging.va
   ? sortedMembers.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value)
   : members.value)
 
-const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
+const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.managementRole, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
 const memberSearchKey = computed(() => JSON.stringify([memberScopeKey.value, effectiveFilters.value]))
 const loadedMemberScope = ref('')
 const awaitingTable = computed(() => props.stableLoading && (loadedMemberScope.value !== memberScopeKey.value || preferenceLoading.value))
@@ -269,9 +270,11 @@ function taskPeople<TPage extends number | undefined>(query: Omit<MemberQuery, '
 function managementMembers(query: MemberQuery) {
   if (hasProject.value || !props.cycleId) {
     const args = [props.projectId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, undefined, undefined, undefined, query.filters] as const
+    if (props.managementRole) return projectManagementApi.members(...args, query.employeeNo, props.managementRole)
     return query.employeeNo ? projectManagementApi.members(...args, query.employeeNo) : projectManagementApi.members(...args)
   }
   const args = [props.cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder] as const
+  if (props.managementRole) return projectManagementApi.cycleMembers(...args, query.filters, query.employeeNo, props.managementRole)
   if (query.employeeNo) return projectManagementApi.cycleMembers(...args, query.filters, query.employeeNo)
   return query.filters ? projectManagementApi.cycleMembers(...args, query.filters) : projectManagementApi.cycleMembers(...args)
 }
@@ -285,7 +288,7 @@ async function findMemberCandidates(keyword: string): Promise<MemberSearchPerson
     return Array.isArray(result) ? result : result.items
   }
   if (props.cycleId && !hasProject.value && !filters) {
-    const people = await projectManagementApi.searchCyclePeople(props.cycleId, keyword)
+    const people = props.managementRole ? await projectManagementApi.searchCyclePeople(props.cycleId, keyword, props.managementRole) : await projectManagementApi.searchCyclePeople(props.cycleId, keyword)
     return people.map(person => ({ ...person, employee_no: person.value, display_name: person.display_name || person.label, department: person.sub_label || person.department }))
   }
   return (await managementMembers(query)).items
@@ -443,9 +446,11 @@ async function exportManagementRows(query: Omit<MemberQuery, 'page' | 'pageSize'
   const { keyword, sortBy, sortOrder, filters, employeeNo } = query
   if (hasProject.value || !props.cycleId) {
     const args = [props.projectId, keyword, sortBy, sortOrder, filters] as const
+    if (props.managementRole) return projectManagementApi.exportMembers(...args, employeeNo, props.managementRole)
     return employeeNo ? projectManagementApi.exportMembers(...args, employeeNo) : projectManagementApi.exportMembers(...args)
   }
   const args = [props.cycleId, keyword, sortBy, sortOrder] as const
+  if (props.managementRole) return projectManagementApi.cycleExportMembers(...args, filters, employeeNo, props.managementRole)
   if (employeeNo) return projectManagementApi.cycleExportMembers(...args, filters, employeeNo)
   return filters ? projectManagementApi.cycleExportMembers(...args, filters) : projectManagementApi.cycleExportMembers(...args)
 }

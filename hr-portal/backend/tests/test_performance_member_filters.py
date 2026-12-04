@@ -1,17 +1,24 @@
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
+from sqlalchemy import Column, JSON, MetaData, Table
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.performance import projects_router as routes
 from app.performance.member_columns_service import column_schema
+from app.performance.member_filter_presets_model import PerformanceMemberFilterPreset
 from app.performance.member_filters_service import (
     filter_member_rows, member_filter_options, parse_member_filters, sequence_identity, stage_filter_field, rating_filter_field, OPERATORS,
 )
-from app.performance.models import PerformanceProjectMember
+from app.performance.models import (
+    PerformanceAuthorizationSnapshotPerson, PerformanceCycle, PerformanceProjectMember,
+    PerformanceProjectMemberSnapshot, PerformanceResultOpening, PerformanceSubjectVisibilitySetting,
+)
 from tests.test_performance_management_scope import context, scope_db
 from tests.test_performance_projects import management_member_data, context as legacy_context
 
@@ -886,3 +893,216 @@ async def test_generic_filter_options_whitelist_and_presets_are_scoped(preset_ap
         deleted = await client.delete(f"/api/v1/performance/filter-presets/{created.json()['id']}",
                                       params={"cycle_id": 1, "source": "management"})
         assert deleted.status_code == 200
+
+
+@pytest.fixture
+def management_filter_api(scope_db, monkeypatch):
+    from app.performance import member_reminders
+
+    db = scope_db
+    metadata = MetaData()
+    for model in (PerformanceSubjectVisibilitySetting, PerformanceResultOpening):
+        Table(model.__tablename__, metadata, *[
+            Column(column.name, JSON() if isinstance(column.type, JSONB) else column.type,
+                   primary_key=column.primary_key, nullable=True) for column in model.__table__.columns
+        ])
+    metadata.create_all(db.session.get_bind())
+    PerformanceMemberFilterPreset.__table__.create(db.session.get_bind())
+    table = metadata.tables[PerformanceSubjectVisibilitySetting.__tablename__]
+    db.session.execute(table.insert().values(id=1, rules={
+        "hrbp": ["department", "direct_supervisor", "position_level"],
+        "activity_manager": [],
+        "leader": ["hire_date"],
+    }))
+    db.session.commit()
+    db.get_bind = db.session.get_bind
+    db.commit = AsyncMock(side_effect=db.session.commit)
+    db.session.connection().connection.driver_connection.create_collation("C", lambda a, b: (a > b) - (a < b))
+    monkeypatch.setattr(routes, "hydrate_avatar_rows", AsyncMock())
+    monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
+    monkeypatch.setattr(member_reminders, "preload_member_reminders", AsyncMock())
+    monkeypatch.setattr(member_reminders, "can_remind_member", AsyncMock(return_value=False))
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: context()
+    return SimpleNamespace(app=app, db=db)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["project-management/filter-options", "project-management/cycles/1/members/filter-options"])
+async def test_management_supervisor_options_use_role_and_exact_selected_ids(management_filter_api, path):
+    api = management_filter_api
+    db = api.db
+    for member_id, supervisor_id in ((10, "M1"), (20, "M10"), (11, "M11")):
+        db.session.get(PerformanceProjectMember, member_id).direct_supervisor_employee_no = supervisor_id
+    for snapshot_id in (10, 20):
+        db.session.get(PerformanceProjectMemberSnapshot, snapshot_id).source_snapshot_id = 1
+    for idx, supervisor_id in enumerate(("M1", "M10", "M11"), 2):
+        db.insert(PerformanceAuthorizationSnapshotPerson, id=idx, snapshot_id=1,
+                  employee_no=supervisor_id, display_name="同名上级" if idx < 4 else "范围外上级")
+    db.session.commit()
+    params = {"cycle_id": 1} if path == "project-management/filter-options" else {}
+    select = {"key": "direct_supervisor", "selected_values": ["M1", "M10", "M11", "MISSING", "M1"]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        metadata = await client.get(path, params={**params, "fields_only": True})
+        assert metadata.status_code == 200, metadata.text
+        by_key = {field["key"]: field for field in metadata.json()["fields"]}
+        assert by_key["direct_supervisor"]["resolve_selected"] is True
+        assert "hire_date" not in by_key
+        no_search = await client.get(path, params={**params, "key": "direct_supervisor"})
+        assert no_search.status_code == 200 and no_search.json()["fields"][0]["options"] == []
+        search = await client.get(path, params={**params, "key": "direct_supervisor", "keyword": "同名"})
+        assert search.status_code == 200
+        assert {option["value"] for option in search.json()["fields"][0]["options"]} == {"M1", "M10"}
+        exact = await client.get(path, params={**params, **select})
+        assert exact.status_code == 200, exact.text
+        assert [(option["value"], option["label"]) for option in exact.json()["fields"][0]["options"]] == [
+            ("M1", "同名上级"), ("M10", "同名上级"),
+        ]
+        single = await client.get(path, params={**params, **select, "selected_values": ["M1"]})
+        assert single.status_code == 200
+        assert [option["value"] for option in single.json()["fields"][0]["options"]] == ["M1"]
+        for invalid in ({"key": "name"}, {"keyword": ""}, {"fields_only": True},
+                        {"selected_values": [" "]}, {"selected_values": ["M" * 129]},
+                        {"selected_values": ["M1"] * 51}):
+            rejected = await client.get(path, params={**params, **select, **invalid})
+            assert rejected.status_code == 422 and rejected.json()["detail"] == "INVALID_MEMBER_FILTER"
+        if params:
+            overview = await client.get(path, params={**params, **select, "overview": True})
+            assert overview.status_code == 422 and overview.json()["detail"] == "INVALID_MEMBER_FILTER"
+        api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context("project_admin")
+        denied = await client.get(path, params={**params, **select})
+        assert denied.status_code == 422 and denied.json()["detail"] == "INVALID_MEMBER_FILTER"
+
+
+@pytest.fixture
+def management_department_api(management_filter_api):
+    api = management_filter_api
+    db = api.db
+    for member_id, leaf in ((10, "研发"), (20, "研发二部"), (11, "范围外"), (12, "隐藏部门")):
+        member = db.session.get(PerformanceProjectMember, member_id)
+        parent = "B" if member_id == 11 else "A"
+        member.organization_ref = f"集团/{parent}/{leaf}"
+        member.company_org, member.department_2, member.department_3 = "集团", parent, leaf
+    for idx, (employee, branch, leaf) in enumerate([
+        ("SUB", "研发", "一组"), ("OTHER", "市场", "研发"), ("UNIQUE", None, "财务"),
+    ], 50):
+        path = "/".join(part for part in ("集团", "A", branch, leaf) if part)
+        db.insert(PerformanceProjectMember, id=idx, snapshot_id=10, employee_no=employee,
+                  display_name=employee, organization_ref=path, company_org="集团", department_2="A",
+                  department_3=branch or leaf, department_4=leaf if branch else None)
+    db.session.commit()
+    return api
+
+
+@pytest.mark.asyncio
+async def test_management_department_candidates_share_tree_but_match_distinct_path_semantics(management_department_api):
+    api = management_department_api
+    path = "集团/A/研发"
+
+    def tree(nodes):
+        return {node["value"]: tree(node.get("children", [])) for node in nodes}
+
+    expected = {"集团": {"集团/A": {
+        "集团/A/市场": {"集团/A/市场/研发": {}}, "集团/A/研发": {"集团/A/研发/一组": {}},
+        "集团/A/研发二部": {}, "集团/A/财务": {},
+    }}}
+
+    def prefixed(nodes):
+        return {f"org:{value}": prefixed(children) for value, children in nodes.items()}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        for key, expected_tree in (("department", prefixed(expected)), ("department_path", expected)):
+            response = await client.get("project-management/filter-options", params={"cycle_id": 1, "key": key})
+            assert response.status_code == 200, response.text
+            field = response.json()["fields"][0]
+            assert field["kind"] == "organization"
+            assert field.get("value_format") == ("department_path" if key == "department" else None)
+            assert tree(field["options"]) == expected_tree
+        for raw, employees in (
+            (payload(("department_path", "in", [path])), {"VISIBLE1", "SUB"}),
+            (payload(("department", "in", [f"org:{path}"])), {"VISIBLE1"}),
+            (payload(("department_path", "in", [path]), ("department", "in", [f"org:{path}"])), {"VISIBLE1"}),
+            (payload(("department", "in", ["org:集团/A/市场/研发"])), {"OTHER"}),
+            (payload(("department", "in", ["org:集团/A/隐藏部门", "org:集团/B/范围外"])), set()),
+        ):
+            for endpoint in ("project-management/cycles/1/members", "project-management/cycles/1/members/export"):
+                matching = await client.get(endpoint, params={"filters": raw})
+                assert matching.status_code == 200, matching.text
+                assert matching.json()["total"] == len(employees)
+                assert {item["employee_no"] for item in matching.json()["items"]} == employees
+        raw = payload(("department", "not_in", [f"org:{path}"]))
+        api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context("project_admin")
+        hidden = await client.get("project-management/cycles/1/members", params={"filters": raw})
+        assert hidden.status_code == 422 and hidden.json()["detail"] == "INVALID_MEMBER_FILTER"
+
+
+@pytest.mark.asyncio
+async def test_management_legacy_department_presets_convert_only_unique_visible_paths(management_department_api):
+    api = management_department_api
+    db = api.db
+    originals = {1: "财务", 2: "研发", 3: "隐藏部门"}
+    for preset_id, leaf in originals.items():
+        db.session.add(PerformanceMemberFilterPreset(id=preset_id, owner_type="EMPLOYEE", owner_ref="ADMIN",
+                       cycle_id=1, management_role="hrbp", name=leaf,
+                       filters=json.loads(payload(("department", "in", [leaf])))))
+    db.session.commit()
+    params = {"cycle_id": 1, "source": "management"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        listed = await client.get("filter-presets", params=params)
+        assert listed.status_code == 200, listed.text
+        by_id = {item["id"]: item["filters"] for item in listed.json()["items"]}
+        assert by_id == {idx: json.loads(payload(("department", "in", [name]))) for idx, name in
+                         {1: "org:集团/A/财务", 2: "研发", 3: "隐藏部门"}.items()}
+        for idx in originals:
+            applied = await client.get("project-management/cycles/1/members", params={"filters": json.dumps(by_id[idx])})
+            if idx == 1:
+                assert applied.status_code == 200
+                assert [item["employee_no"] for item in applied.json()["items"]] == ["UNIQUE"]
+            else:
+                assert applied.status_code == 422 and applied.json()["detail"] == "INVALID_MEMBER_FILTER"
+    db.session.expire_all()
+    assert {idx: db.session.get(PerformanceMemberFilterPreset, idx).filters["conditions"][0]["values"][0]
+            for idx in originals} == originals
+
+
+@pytest.mark.asyncio
+async def test_management_members_share_one_strictly_previous_cycle_opening_snapshot(management_filter_api):
+    api = management_filter_api
+    db = api.db
+    project_ids = {"C2": 3, "OLD": 4, "SAME": 5, "FUTURE": 6}
+    for cycle_id, cycle_ref, started_at in ((2, "C2", datetime(2025, 10, 1, tzinfo=UTC)),
+                                           (3, "OLD", datetime(2025, 1, 1, tzinfo=UTC)),
+                                           (4, "SAME", datetime(2026, 1, 1, tzinfo=UTC)),
+                                           (5, "FUTURE", datetime(2027, 1, 1, tzinfo=UTC))):
+        if cycle_id == 2:
+            db.session.get(PerformanceCycle, cycle_id).start_at = started_at
+        else:
+            db.insert(PerformanceCycle, id=cycle_id, cycle_ref=cycle_ref, name=cycle_ref, start_at=started_at)
+            db.insert(routes.PerformanceProject, id=project_ids[cycle_ref], cycle_ref=cycle_ref,
+                      project_ref=f"P-{cycle_ref}", name=cycle_ref, status="STARTED")
+    table = PerformanceResultOpening.__table__
+    for idx, (cycle_ref, employee, level) in enumerate([
+        ("OLD", "VISIBLE1", "P0"), ("OLD", "VISIBLE2", "P9"), ("C2", "VISIBLE1", "P6"),
+        ("SAME", "VISIBLE1", "P8"), ("FUTURE", "VISIBLE2", "P10"),
+    ], 1):
+        db.session.execute(table.insert().values(id=idx, project_id=project_ids[cycle_ref], cycle_ref=cycle_ref,
+                           employee_no=employee, published_position_level=level, result_version={},
+                           opened_at=datetime(2027, 12, 1, tzinfo=UTC), opened_by_type="EMPLOYEE", opened_by_ref="ADMIN"))
+    db.session.commit()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        members = await client.get("project-management/cycles/1/members")
+        assert members.status_code == 200, members.text
+        assert {item["employee_no"]: item["column_values"]["previous_position_level"] for item in members.json()["items"]} == {
+            "VISIBLE1": "P6", "VISIBLE2": None,
+        }
+        options = await client.get("project-management/filter-options", params={"cycle_id": 1, "key": "previous_position_level"})
+        assert options.status_code == 200, options.text
+        assert options.json()["fields"][0]["options"] == [{"value": "P6", "label": "P6"}]
+        for endpoint, present in (("project-management/cycles/1/members", ["VISIBLE1"]), ("projects/2/members", [])):
+            positive = await client.get(endpoint, params={"filters": payload(("previous_position_level", "in", ["P9"]))})
+            assert positive.status_code == 200 and positive.json()["total"] == 0
+            negative = await client.get(endpoint, params={"filters": payload(("previous_position_level", "not_in", ["P9"]))})
+            assert negative.status_code == 200
+            assert [item["employee_no"] for item in negative.json()["items"]] == present

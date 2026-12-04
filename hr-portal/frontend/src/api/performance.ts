@@ -1315,6 +1315,8 @@ export interface PerformanceMemberFilterField {
   key: string
   label: string
   kind: 'person' | 'organization' | 'sequence' | 'select' | 'date'
+  value_format?: 'department_path'
+  resolve_selected?: boolean
   group?: string[]
   operators: Array<{ value: 'in' | 'not_in' | 'eq' | 'ne'; label: string }>
   options: PerformanceMemberFilterOption[]
@@ -1589,8 +1591,8 @@ export const resultViewApi = {
 }
 
 export const projectManagementApi = {
-  async filterOptions(cycleId: number, scope?: PerformanceManagementScope, overview = false, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, overview, key, keyword, fields_only: key === undefined ? true : undefined } })
+  async filterOptions(cycleId: number, scope?: PerformanceManagementScope, overview = false, key?: string, keyword?: string, selectedValues?: string[]): Promise<{ fields: PerformanceMemberFilterField[] }> {
+    const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, overview, key, keyword, selected_values: selectedValues, fields_only: key === undefined ? true : undefined }, paramsSerializer: { indexes: null } })
     return data
   },
   async overview(cycleId?: number, scope?: PerformanceManagementScope, includeStatistics = true, filters?: PerformanceMemberFilters): Promise<ProjectManagementOverview> {
@@ -1681,12 +1683,12 @@ export const projectManagementApi = {
     const { data } = await api.get('/performance/project-management/calibration-authorization', { params: { cycle_id: cycleId } })
     return data
   },
-  async cycleMemberFilterOptions(cycleId: number, key?: string, keyword?: string): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get(`/performance/project-management/cycles/${cycleId}/members/filter-options`, { params: { key, keyword, fields_only: key === undefined ? true : undefined } })
+  async cycleMemberFilterOptions(cycleId: number, key?: string, keyword?: string, selectedValues?: string[]): Promise<{ fields: PerformanceMemberFilterField[] }> {
+    const { data } = await api.get(`/performance/project-management/cycles/${cycleId}/members/filter-options`, { params: { key, keyword, selected_values: selectedValues, fields_only: key === undefined ? true : undefined }, paramsSerializer: { indexes: null } })
     return data
   },
-  async searchCyclePeople(cycleId: number, keyword: string): Promise<Array<PersonAvatarFields & { value: string; label: string; sub_label?: string; department?: string | null; display_name?: string | null }>> {
-    const { data } = await api.post(`/performance/project-management/cycles/${cycleId}/members/search-people`, { keyword })
+  async searchCyclePeople(cycleId: number, keyword: string, managementRole?: PerformanceManagementRole): Promise<Array<PersonAvatarFields & { value: string; label: string; sub_label?: string; department?: string | null; display_name?: string | null }>> {
+    const { data } = await api.post(`/performance/project-management/cycles/${cycleId}/members/search-people`, { keyword }, managementRole ? { params: { management_role: managementRole } } : undefined)
     return data
   },
   async cycleMemberFilterPresets(cycleId: number): Promise<{ items: PerformanceMemberFilterPreset[] }> {
@@ -1700,23 +1702,23 @@ export const projectManagementApi = {
   async deleteCycleMemberFilterPreset(cycleId: number, id: number): Promise<void> {
     await api.delete(`/performance/project-management/cycles/${cycleId}/members/filter-presets/${id}`)
   },
-  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) } })
+  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}) } })
     return data
   },
-  async cycleExportMembers(cycleId: number, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members/export`, { params: { keyword, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) } })
+  async cycleExportMembers(cycleId: number, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members/export`, { params: { keyword, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}) } })
     return data
   },
-  async members(projectId: number | string, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', matrixLevel?: string, matrixRating?: string, matrixBu?: string | null, filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
+  async members(projectId: number | string, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', matrixLevel?: string, matrixRating?: string, matrixBu?: string | null, filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/projects/${encodeURIComponent(String(projectId))}/members`, {
-      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}), ...(matrixLevel && matrixRating ? { matrix_level: matrixLevel, matrix_rating: matrixRating } : {}), ...(matrixBu != null ? { matrix_bu: matrixBu } : {}), page, page_size: pageSize },
+      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}), ...(matrixLevel && matrixRating ? { matrix_level: matrixLevel, matrix_rating: matrixRating } : {}), ...(matrixBu != null ? { matrix_bu: matrixBu } : {}), ...(managementRole ? { management_role: managementRole } : {}), page, page_size: pageSize },
     })
     return data
   },
-  async exportMembers(projectId: number | string, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
+  async exportMembers(projectId: number | string, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/export`, {
-      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}) },
+      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}), ...(managementRole ? { management_role: managementRole } : {}) },
     })
     return data
   },

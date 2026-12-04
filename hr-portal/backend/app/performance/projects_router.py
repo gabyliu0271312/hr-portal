@@ -3860,7 +3860,7 @@ async def list_project_members(
     except HTTPException as exc:
         if exc.status_code != 403:
             raise
-        if matrix_level and matrix_rating:
+        if matrix_level and matrix_rating or filters is not None and context.management_role:
             raise
         scope = await _task_management_scope(context, project, db, TASK_EVALUATION_AUTHORIZATION_KEY)
         return await _task_authorization_members(project, scope, context, db, keyword, page, page_size, sort_by, sort_order, **({"employee_no": employee_no} if employee_no is not None else {}))
@@ -3956,6 +3956,9 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
             role = await _member_visibility_role(context, project, None, scope, actor_ref, db)
             fields.update(rules[role])
     schema = column_schema(rating_columns, fields, nodes, "management", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"})
+    if not readonly:
+        schema["_exact_department_path"] = True
+        schema["_resolve_filter_supervisors"] = True
     from app.performance.member_filters_service import stage_filter_field, rating_filter_field, CURRENT_EMPLOYMENT_FIELD
     if "employment_status" in fields:
         schema["_filter_fields"] = [deepcopy(CURRENT_EMPLOYMENT_FIELD)]
@@ -3994,6 +3997,8 @@ async def _management_member_schema(context, db, *, project=None, scope=None, cy
                     raise
                 authorized.append((candidate, candidate_scope))
     merged = {key: [] for key in (*SCHEMA_KEYS, "_filter_fields")}
+    if not readonly:
+        merged.update(_exact_department_path=True, _resolve_filter_supervisors=True)
     for candidate, candidate_scope in authorized:
         schema = await _project_member_column_schema(candidate, candidate_scope, context, db, readonly=readonly)
         for key in (*SCHEMA_KEYS, "_filter_fields"):
@@ -4615,12 +4620,12 @@ async def _cycle_member_history_filters(cycle_id, items, schema, context, db, *,
                 item.filter_values.update(by_employee.get(item.employee_no, {}))
 
 
-async def _member_filter_options_with_avatars(db, items, schema, *, key, keyword, fields_only=False):
+async def _member_filter_options_with_avatars(db, items, schema, *, key, keyword, fields_only=False, selected_values=()):
     from app.performance.member_filters_service import member_filter_fields, member_filter_options, member_filter_values
 
     if fields_only:
         return {"fields": member_filter_fields(schema)}
-    payload = member_filter_options(items, schema, key=key, keyword=keyword)
+    payload = member_filter_options(items, schema, key=key, keyword=keyword, selected_values=selected_values)
     fields = {field["key"]: field["options"] for field in payload["fields"]
               if field["key"] in {"name", "direct_supervisor", "hrbp"} and field["kind"] == "person" and field["options"]}
     allowed = {key: set() for key in fields}
@@ -4635,6 +4640,17 @@ async def _member_filter_options_with_avatars(db, items, schema, *, key, keyword
     return payload
 
 
+def _supervisor_filter_selection(key, keyword, fields_only, selected_values):
+    from app.performance.member_filters_service import invalid_filter
+
+    if selected_values is not None and (
+        key != "direct_supervisor" or keyword is not None or fields_only or len(selected_values) > 50
+        or any(not value.strip() or len(value) > 128 for value in selected_values)
+    ):
+        invalid_filter()
+    return frozenset(selected_values or ())
+
+
 @router.get("/project-management/cycles/{cycle_id}/members/filter-options")
 async def cycle_member_filter_options(
     cycle_id: int,
@@ -4643,11 +4659,13 @@ async def cycle_member_filter_options(
     fields_only: bool = False,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    selected_values: Annotated[list[str] | None, Query()] = None,
 ):
     from app.performance.member_filters_service import invalid_filter
 
     if key is not None and (not key.strip() or len(key) > 256):
         invalid_filter()
+    selected = _supervisor_filter_selection(key, keyword, fields_only, selected_values)
     authorized = await _cycle_member_scope(cycle_id, context, db)
     schema = await _management_member_schema(context, db, authorized=authorized)
     if fields_only:
@@ -4656,7 +4674,7 @@ async def cycle_member_filter_options(
     items, _, _ = await _authorized_member_rows(authorized, None, None, None, context, db, schema)
     if key is None or key.startswith("history_rating:"):
         await _cycle_member_history_filters(cycle_id, items, schema, context, db)
-    return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword)
+    return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, selected_values=selected)
 
 
 async def _member_filter_preset_scope(cycle_id, context, db):
@@ -4674,11 +4692,17 @@ async def list_member_filter_presets(
     cycle_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
+    from app.performance.member_filters_service import resolve_legacy_department_values
+
     model, scope = await _member_filter_preset_scope(cycle_id, context, db)
     rows = list((await db.execute(select(model).where(
         *[getattr(model, key) == value for key, value in scope.items()],
     ).order_by(model.id))).scalars().all())
-    return {"items": [{"id": row.id, "name": row.name, "filters": row.filters} for row in rows]}
+    items = []
+    if any(condition.get("key") == "department" and any(not value.startswith("org:") for value in condition.get("values", []))
+           for row in rows for condition in row.filters.get("conditions", [])):
+        items, _, _ = await _cycle_member_rows(cycle_id, None, None, None, context, db)
+    return {"items": [{"id": row.id, "name": row.name, "filters": resolve_legacy_department_values(deepcopy(row.filters), items)} for row in rows]}
 
 
 @router.post("/project-management/cycles/{cycle_id}/members/filter-presets")
@@ -4727,7 +4751,7 @@ async def delete_member_filter_preset(
     return {"id": preset_id}
 
 
-async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None, fields_only=False):
+async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None, fields_only=False, overview=False):
     """按入口来源返回已授权成员行与筛选 schema；越权沿原入口错误，不新建权限链。"""
     if source == "management":
         from app.performance.management_scope import management_projects
@@ -4745,10 +4769,11 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
         pairs = [(project, scope) for project, scope in permitted if project_id is None or project.id == project_id]
         if not pairs:
             raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
-        schema = await _management_member_schema(content, db, authorized=pairs, readonly=True)
+        _enable_member_read_reuse(db)
+        schema = await _management_member_schema(content, db, authorized=pairs, readonly=overview)
         if fields_only:
             return [], schema
-        items, _, _ = await _authorized_member_rows(pairs, None, None, None, content, db, schema, readonly=True)
+        items, _, _ = await _authorized_member_rows(pairs, None, None, None, content, db, schema, readonly=overview)
         return items, schema
     if source == "result":
         if result_kind not in {"team", "focus"}:
@@ -4809,14 +4834,16 @@ async def project_management_filter_options(
     fields_only: bool = False,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    selected_values: Annotated[list[str] | None, Query()] = None,
 ):
     from app.performance.member_filters_service import invalid_filter
     if key is not None and (not key.strip() or len(key) > 256):
         invalid_filter()
-    items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=project_id, fields_only=fields_only)
+    selected = _supervisor_filter_selection(key, keyword, fields_only or overview, selected_values)
+    items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=project_id, fields_only=fields_only, overview=overview)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
-    return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only)
+    return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only, selected_values=selected)
 
 
 @router.get("/result-views/{kind}/filter-options")
@@ -4852,22 +4879,25 @@ async def list_generic_filter_presets(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    from app.performance.member_filters_service import parse_member_filters
+    from app.performance.member_filters_service import parse_member_filters, resolve_legacy_department_values
     model, scope = await _preset_owner_scope(cycle_id, context, db, source)
-    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys)
+    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys, overview=overview)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
     rows = list((await db.execute(select(model).where(
         *[getattr(model, key) == value for key, value in scope.items()],
     ).order_by(model.id))).scalars().all())
     result = []
+    validation_schema = {**schema, "_exact_department_path": False}
     for row in rows:
         try:
             parsed = parse_member_filters(json.dumps(row.filters, ensure_ascii=False))
-            _validate_preset_filters(parsed, schema)
+            _validate_preset_filters(parsed, validation_schema)
+            if schema.get("_exact_department_path"):
+                parsed = resolve_legacy_department_values(parsed, items)
         except HTTPException:
             continue
-        result.append({"id": row.id, "name": row.name, "filters": row.filters})
+        result.append({"id": row.id, "name": row.name, "filters": parsed})
     return {"items": result}
 
 
@@ -4899,7 +4929,7 @@ async def create_generic_filter_preset(
     filters = parse_member_filters(raw)
     if not filters["conditions"]:
         invalid_filter()
-    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys)
+    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys, overview=overview)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
     _validate_preset_filters(filters, schema)
@@ -4929,7 +4959,7 @@ async def delete_generic_filter_preset(
     db: AsyncSession = Depends(get_session),
 ):
     model, scope = await _preset_owner_scope(cycle_id, context, db, source)
-    await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys)
+    await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys, fields_only=True)
     statement = delete(model).where(model.id == preset_id,
         *[getattr(model, key) == value for key, value in scope.items()]).returning(model.id)
     if (await db.execute(statement)).scalar_one_or_none() is None:
@@ -5009,7 +5039,9 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
     column_schema = await _project_member_column_schema(project, scope, context, db, nodes=nodes, rating_columns=rating_columns, rating_metadata=metadata, actor_ref=actor_ref, rules=visibility_rules, readonly=readonly)
     if sort_by is not None and sort_by not in column_schema["sort_keys"]:
         raise HTTPException(status_code=422, detail="INVALID_MEMBER_SORT_KEY")
-    previous_levels = await _previous_published_position_levels(db, project, {member.employee_no for member in members}) if members and "previous_position_level" in column_schema["allowed_column_keys"] else {}
+    previous_levels = await _previous_published_position_levels(
+        db, project, {member.employee_no for member in members}, shared_cycle=not readonly,
+    ) if members and "previous_position_level" in column_schema["allowed_column_keys"] else {}
     stages = await _delegatable_stages(db, project, nodes)
     tasks = list((await db.execute(select(PerformanceNodeTask).where(
         PerformanceNodeTask.project_id == project.id,
@@ -5110,7 +5142,7 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
         if "hrbp" in item["column_values"] and getattr(member, "hrbp_employee_no", None):
             filter_values["hrbp"] = {"value": member.hrbp_employee_no, "label": item["hrbp"]}
         if "direct_supervisor" in item["column_values"] and member.direct_supervisor_employee_no:
-            filter_values["direct_supervisor"] = {"value": member.direct_supervisor_employee_no, "label": item["direct_supervisor"] or member.direct_supervisor_employee_no}
+            filter_values["direct_supervisor"] = {"value": member.direct_supervisor_employee_no, "label": item["direct_supervisor"] or (member.direct_supervisor_employee_no if readonly else "人员信息不可用")}
         answers = effective["answers"] if effective is not None else (latest_final.answers or {}) if latest_final is not None else {}
         for rating in metadata:
             if rating["key"] not in item["column_values"]:
@@ -9977,7 +10009,19 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
     return payload
 
 
-async def _previous_published_position_levels(db, project, employee_nos):
+async def _previous_published_position_levels(db, project, employee_nos, *, shared_cycle=False):
+    if shared_cycle:
+        current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == project.cycle_ref).scalar_subquery()
+        previous_ref = select(PerformanceCycle.cycle_ref).where(PerformanceCycle.start_at < current_start).order_by(
+            PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(),
+        ).limit(1).scalar_subquery()
+        rows = (await db.execute(select(PerformanceResultOpening.employee_no, PerformanceResultOpening.published_position_level).where(
+            PerformanceResultOpening.cycle_ref == previous_ref, PerformanceResultOpening.employee_no.in_(employee_nos),
+        ))).all()
+        levels = {}
+        for employee_no, level in rows:
+            levels.setdefault(employee_no, set()).add(level)
+        return {employee: next(iter(values)) if len(values) == 1 else None for employee, values in levels.items()}
     current = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     if current is None:
         return {}

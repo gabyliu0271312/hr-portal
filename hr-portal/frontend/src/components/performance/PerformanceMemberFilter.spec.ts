@@ -29,7 +29,7 @@ vi.mock('@/api/performance', async () => {
 const field: MemberFilterField = { key: 'rating:configured', label: '当前周期绩效结果/动态评级', kind: 'select', operators: [{ value: 'in', label: '包含' }, { value: 'not_in', label: '不包含' }], options: [{ value: 'option-id', label: '3星', subLabel: '符合预期' }] }
 const applied = { logic: 'and' as const, conditions: [{ key: field.key, op: 'in' as const, values: ['option-id'] }] }
 const Popover = defineComponent({ props: ['visible'], template: '<div v-if="visible"><slot /></div>' })
-function mountFilter(modelValue = applied) {
+function mountFilter(modelValue: import('@/api/performance').PerformanceMemberFilters = applied) {
   return mount(PerformanceMemberFilter, { props: { visible: true, anchor: document.body, cycleId: 1, modelValue, contextKey: 'role-a' }, global: { stubs: { PerformancePopover: Popover } } })
 }
 beforeEach(() => {
@@ -160,12 +160,58 @@ describe('cycle member advanced filters', () => {
     await wrapper.find('form').trigger('submit')
     expect(wrapper.emitted('apply')?.[0]).toEqual([{ logic: 'or', conditions: [{ key: field.key, op: 'not_in', values: ['option-id'] }] }])
   })
-  it('clears all values and confirms an unfiltered request', async () => {
-    const wrapper = mountFilter()
+  it('clears only selected values, keeps relation, fields and operators, and applies no filters', async () => {
+    const wrapper = mountFilter({ logic: 'or', conditions: [{ key: field.key, op: 'not_in', values: ['option-id'] }] })
     await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '清除已选内容')!.trigger('click')
+    expect(wrapper.getComponent(PerformanceMemberFilterField).props('modelValue')).toBe(field.key)
+    expect(wrapper.findAllComponents(PerformanceSearchSelect).map(item => item.props('modelValue'))).toEqual(['or', 'not_in'])
+    expect(wrapper.getComponent(PerformanceMemberFilterValue).props('modelValue')).toEqual([])
+    expect(wrapper.emitted('apply')).toBeUndefined()
     await wrapper.find('form').trigger('submit')
-    expect(wrapper.emitted('apply')?.[0]).toEqual([{ logic: 'and', conditions: [] }])
+    expect(wrapper.emitted('apply')?.[0]).toEqual([{ logic: 'or', conditions: [] }])
+  })
+  it('can clear a partial date even though it is not an applied condition', async () => {
+    const dateField: MemberFilterField = { ...field, key: 'hire_date', label: '入职日期', kind: 'date' }
+    vi.mocked(projectManagementApi.cycleMemberFilterOptions).mockResolvedValue({ fields: [dateField] })
+    const wrapper = mountFilter({ logic: 'and', conditions: [{ key: 'hire_date', op: 'in', values: ['2026-01-01'] }] })
+    await flushPromises()
+    const clear = wrapper.findAll('button').find(button => button.text() === '清除已选内容')!
+    expect(clear.attributes('disabled')).toBeUndefined()
+    await clear.trigger('click')
+    expect(wrapper.getComponent(PerformanceDateRangeField).props('modelValue')).toEqual([])
+  })
+  it('rehydrates saved supervisor display names by exact IDs without replacing the filter value', async () => {
+    const supervisor: MemberFilterField = { ...field, key: 'direct_supervisor', label: '直属上级', kind: 'person', resolve_selected: true, options: [] }
+    const provider = vi.fn().mockResolvedValue({ fields: [{ ...supervisor, options: [{ value: 'E10', label: '周期快照上级' }] }] })
+    const wrapper = mount(PerformanceMemberFilterValue, { props: { modelValue: ['E10', 'E99'], field: supervisor, cycleId: 1, optionsProvider: provider } })
+    await flushPromises()
+    expect(provider).toHaveBeenCalledWith('direct_supervisor', undefined, ['E10', 'E99'])
+    expect(wrapper.text()).toContain('周期快照上级')
+    expect(wrapper.text()).toContain('人员信息不可用')
+    expect(wrapper.text()).not.toMatch(/E10|E99/)
+    expect(wrapper.getComponent(PerformanceSearchSelect).props('modelValue')).toEqual(['E10', 'E99'])
+  })
+  it('shows department names before the organization tree has loaded', () => {
+    const department: MemberFilterField = { ...field, key: 'department', label: '所属部门', kind: 'organization', value_format: 'department_path', options: [] }
+    const wrapper = mount(PerformanceMemberFilterValue, { props: { field: department, cycleId: 1, modelValue: ['org:集团/研发/平台'] } })
+    expect(wrapper.text()).toContain('平台')
+    expect(wrapper.text()).not.toContain('org:')
+  })
+  it('renders exact department candidates as a tree and asks to reselect unresolved legacy names', async () => {
+    const department: MemberFilterField = { ...field, key: 'department', label: '所属部门', kind: 'organization', value_format: 'department_path', options: [
+      { value: 'org:集团', label: '集团', children: [{ value: 'org:集团/平台', label: '平台', children: [] }] },
+    ] }
+    vi.mocked(projectManagementApi.cycleMemberFilterOptions).mockResolvedValue({ fields: [department] })
+    const wrapper = mountFilter({ logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['平台'] }] })
+    await flushPromises()
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('[role="alert"]').text()).toContain('重新选择所属部门')
+    const tree = wrapper.getComponent(PerformanceOrganizationSelect)
+    expect(tree.props('nodes')[0].children[0]).toMatchObject({ value: 'org:集团/平台', label: '平台' })
+    tree.vm.$emit('update:modelValue', ['org:集团/平台'])
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('apply')?.[0]).toEqual([{ logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['org:集团/平台'] }] }])
   })
   it('keeps the form editable on a field-definition failure, retries in the picker and does not apply unverified conditions', async () => {
     vi.mocked(projectManagementApi.cycleMemberFilterOptions).mockRejectedValueOnce(new Error('offline'))

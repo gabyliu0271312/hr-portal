@@ -21,7 +21,7 @@ const props = withDefaults(defineProps<{
   cycleId: number
   modelValue: PerformanceMemberFilters
   contextKey: string
-  optionsProvider?: (key?: string, keyword?: string) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>
+  optionsProvider?: (key?: string, keyword?: string, selectedValues?: string[]) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>
   presetProvider?: PerformanceFilterPresetProvider
   defaultConditions?: boolean
 }>(), { defaultConditions: true })
@@ -156,12 +156,18 @@ async function add() {
   await nextTick()
   fieldControls.value[fieldControls.value.length - 1]?.open()
 }
+function clearSelectedValues() {
+  draftEdited = true
+  validationError.value = ''
+  for (const condition of draft.value.conditions) condition.values = []
+}
 function apply() {
   if ((preparation.value && !prepared.value) || denied.value || (completeFilters.value.conditions.length > 0 && authorizedFields.value === null)) return
   validationError.value = ''
   for (const condition of completeFilters.value.conditions) {
     const field = fieldFor(condition)
     if (!field || !field.operators.some(operator => operator.value === condition.op)) { validationError.value = '筛选配置已变化，请重新选择条件'; return }
+    if (field.value_format === 'department_path' && condition.values.some(value => !value.startsWith('org:') || value.length === 4)) { validationError.value = '请在组织树中重新选择所属部门'; return }
   }
   emit('apply', completeFilters.value)
   emit('close')
@@ -189,7 +195,7 @@ function apply() {
       <div class="member-filter__footer">
         <UiButton variant="text" :disabled="denied || draft.conditions.length >= 30" @click="add">＋ 添加条件</UiButton>
         <div class="member-filter__actions">
-          <UiButton size="small" variant="text" :disabled="denied || !completeFilters.conditions.length" @click="draftEdited = true; draft.conditions = []">清除已选内容</UiButton>
+          <UiButton size="small" variant="text" :disabled="denied || !draft.conditions.some(condition => condition.values.some(Boolean))" @click="clearSelectedValues">清除已选内容</UiButton>
           <UiButton size="small" @click="emit('close')">取消</UiButton>
           <UiButton size="small" variant="primary" type="submit" :disabled="denied || (completeFilters.conditions.length > 0 && authorizedFields === null)">确定</UiButton>
         </div>

@@ -31,7 +31,7 @@ import type { PerformanceHrbpOrganizationNode } from '@/api/performance'
 import PerformanceOrganizationTreeNodes from './PerformanceOrganizationTreeNodes.vue'
 import PerformanceSelectShell, { type PerformanceSelectItem } from './PerformanceSelectShell.vue'
 
-const props = withDefaults(defineProps<{ modelValue: string[]; nodes: PerformanceHrbpOrganizationNode[]; disabled?: boolean; placeholder?: string; ariaLabel?: string; popupLabel?: string; description?: string; selectionIndicator?: 'checkmark' | 'checkbox'; selectedSurface?: 'plain' | 'filled'; defaultExpanded?: boolean; maxVisibleTags?: number }>(), { disabled: false, placeholder: '输入关键词选择部门', ariaLabel: '权限范围', popupLabel: '权限范围组织架构', description: '', selectionIndicator: 'checkmark', selectedSurface: 'plain', defaultExpanded: true, maxVisibleTags: 0 })
+const props = withDefaults(defineProps<{ modelValue: string[]; nodes: PerformanceHrbpOrganizationNode[]; disabled?: boolean; placeholder?: string; ariaLabel?: string; popupLabel?: string; description?: string; selectionIndicator?: 'checkmark' | 'checkbox'; selectedSurface?: 'plain' | 'filled'; defaultExpanded?: boolean; maxVisibleTags?: number; fallbackLabel?: (value: string) => string }>(), { disabled: false, placeholder: '输入关键词选择部门', ariaLabel: '权限范围', popupLabel: '权限范围组织架构', description: '', selectionIndicator: 'checkmark', selectedSurface: 'plain', defaultExpanded: true, maxVisibleTags: 0 })
 const emit = defineEmits<{ 'update:modelValue': [value: string[]]; open: [] }>()
 const query = defineModel<string>('query', { default: '' })
 const modelValueProxy = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
@@ -43,7 +43,7 @@ const selectedItems = computed<PerformanceSelectItem[]>(() => {
     visit(node.children)
   })
   visit(props.nodes)
-  return props.modelValue.map(value => items.find(item => item.value === value) || { value, label: value })
+  return props.modelValue.map(value => items.find(item => item.value === value) || { value, label: props.fallbackLabel?.(value) ?? value })
 })
 const filteredNodes = computed(() => {
   const keyword = query.value.trim().toLowerCase()

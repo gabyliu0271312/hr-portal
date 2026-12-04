@@ -20,6 +20,7 @@ CURRENT_EMPLOYMENT_FIELD = {
     "options": [{"value": "在职", "label": "在职"}, {"value": "离职", "label": "离职"}],
 }
 OPERATORS = [{"value": "in", "label": "包含"}, {"value": "not_in", "label": "不包含"}]
+DEPARTMENT_PATH_PREFIX = "org:"
 IS_MANAGER_FIELD = {
     "key": "is_manager",
     "label": "是否为管理者",
@@ -114,6 +115,10 @@ def member_filter_fields(schema, items=()):
             field.setdefault("group", [])
         if field["key"] == "job_sequence":
             field["label"] = "序列（筛选结果不含子序列）"
+        if field["key"] == "department" and schema.get("_exact_department_path"):
+            field["value_format"] = "department_path"
+        if field["key"] == "direct_supervisor" and schema.get("_resolve_filter_supervisors"):
+            field["resolve_selected"] = True
     if any(field["key"] == "job_sequence" for field in fields):
         fields.append({"key": "job_sequence_descendants", "label": "序列（筛选结果含子序列）", "kind": "sequence",
                        "group": [], "operators": OPERATORS, "options": []})
@@ -175,6 +180,43 @@ def _option(value):
     return {"value": str(value), "label": str(value)}
 
 
+def _department_path_tree(values, field_key, needle):
+    roots = {}
+    prefix = DEPARTMENT_PATH_PREFIX if field_key == "department" else ""
+    for row in values:
+        path = row.get("department_path") if field_key in row else None
+        if not path:
+            continue
+        parts = str(path).split("/")
+        if needle and not any(needle in part.casefold() for part in parts) and needle not in str(path).casefold():
+            continue
+        siblings = roots
+        for index, label in enumerate(parts, 1):
+            identity = prefix + "/".join(parts[:index])
+            node = siblings.setdefault(identity, {"value": identity, "label": label, "children": {}})
+            siblings = node["children"]
+
+    def tree(nodes):
+        return [{**node, "children": tree(node["children"])}
+                for node in sorted(nodes.values(), key=lambda node: (node["label"], node["value"]))]
+
+    return tree(roots)
+
+
+def resolve_legacy_department_values(filters, items):
+    paths = {}
+    for item in items:
+        values = member_filter_values(item)
+        department, path = values.get("department"), values.get("department_path")
+        if department and path:
+            paths.setdefault(department, set()).add(DEPARTMENT_PATH_PREFIX + path)
+    for condition in filters["conditions"]:
+        if condition["key"] == "department":
+            condition["values"] = [next(iter(paths[value])) if not value.startswith(DEPARTMENT_PATH_PREFIX)
+                                   and len(paths.get(value, ())) == 1 else value for value in condition["values"]]
+    return filters
+
+
 def filter_member_rows(items, filters, schema):
     if filters is None or not filters["conditions"]:
         return items
@@ -183,6 +225,10 @@ def filter_member_rows(items, filters, schema):
         if condition["key"] not in fields:
             invalid_filter()
         field = fields[condition["key"]]
+        if field.get("value_format") == "department_path" and any(
+            not value.startswith(DEPARTMENT_PATH_PREFIX) or value == DEPARTMENT_PATH_PREFIX for value in condition["values"]
+        ):
+            invalid_filter()
         if field["key"] == "current_employment_status" and (
             condition["op"] not in {"eq", "ne"} or not set(condition["values"]) <= {"在职", "离职"}
         ):
@@ -206,8 +252,12 @@ def filter_member_rows(items, filters, schema):
         key = condition["key"]
         if key not in values:
             return False
-        option = _option(values[key])
-        actual = option["value"] if option else None
+        if fields[key].get("value_format") == "department_path":
+            path = values.get("department_path")
+            actual = DEPARTMENT_PATH_PREFIX + path if path else None
+        else:
+            option = _option(values[key])
+            actual = option["value"] if option else None
         if actual is None or key == "current_employment_status" and actual not in {"在职", "离职"}:
             return False
         selected = condition["values"]
@@ -229,7 +279,7 @@ def filter_member_rows(items, filters, schema):
     return [item for item in items if combine(matches(member_filter_values(item), condition) for condition in filters["conditions"])]
 
 
-def member_filter_options(items, schema, *, key=None, keyword=None):
+def member_filter_options(items, schema, *, key=None, keyword=None, selected_values=()):
     fields = member_filter_fields(schema, items)
     if key is not None:
         fields = [field for field in fields if field["key"] == key]
@@ -266,12 +316,15 @@ def member_filter_options(items, schema, *, key=None, keyword=None):
                 return result
             field["options"] = tree(roots)
             continue
-        if field["kind"] == "person" and not needle:
+        if schema.get("_exact_department_path") and field["key"] in {"department", "department_path"}:
+            field["options"] = _department_path_tree(values, field["key"], needle)
+            continue
+        if field["kind"] == "person" and not needle and not selected_values:
             continue
         options = {}
         for row in values:
             option = _option(row.get(field["key"]))
-            if not option:
+            if not option or selected_values and option["value"] not in selected_values:
                 continue
             if field["kind"] == "person":
                 option.setdefault("subLabel", option["value"])
@@ -281,7 +334,9 @@ def member_filter_options(items, schema, *, key=None, keyword=None):
                 candidates = [{"value": "/".join(parts[:index]), "label": "/".join(parts[:index])} for index in range(1, len(parts) + 1)]
             for candidate in candidates:
                 if not needle or needle in candidate["label"].casefold() or needle in candidate["value"].casefold():
-                    options.setdefault(candidate["value"], candidate)
+                    identity = candidate["value"]
+                    if identity not in options or options[identity]["label"] == "人员信息不可用":
+                        options[identity] = candidate
         field["options"] = sorted(options.values(), key=lambda option: (option["label"], option["value"]))
         if field["kind"] == "person":
             field["options"] = field["options"][:100]
