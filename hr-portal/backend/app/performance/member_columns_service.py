@@ -72,6 +72,30 @@ def column_schema(rating_columns, allowed_profile_fields, nodes=(), scene="manag
     }
 
 
+def report_drilldown_column_schema(schema):
+    allowed_keys = set(schema["allowed_column_keys"])
+    authorized = {column["key"]: column for column in schema["columns"] if column["key"] in allowed_keys}
+    ratings = [key for key in authorized if key.startswith("rating:")]
+    defaults = {"name", "completion", "direct_supervisor", "hire_date", "position_level", *ratings}
+    ordered = ("name", *ratings, "completion", "direct_supervisor", "hire_date", "position_level",
+               "job_sequence", "previous_position_level", "department", "department_path", "project_name", "employee_type")
+    authorized.setdefault("name", {"key": "name", "label": "姓名", "width": 224})
+    labels = {"department": "所属部门", "project_name": "所属项目"}
+    columns = [{**authorized[key], "label": labels.get(key, authorized[key]["label"]),
+                "locked": key == "name", "visible_by_default": key in defaults,
+                "sortable": key in schema["sort_keys"] or key == "name"} for key in ordered if key in authorized]
+    if ratings:
+        columns.append({"key": "final_review_modified_at", "label": "绩效结果最近变更时间", "width": 200,
+                        "locked": False, "visible_by_default": False, "sortable": True})
+    return {
+        "columns": columns,
+        "allowed_column_keys": [column["key"] for column in columns],
+        "default_column_keys": [column["key"] for column in columns if column["visible_by_default"]],
+        "locked_column_keys": ["name"],
+        "sort_keys": [column["key"] for column in columns if column["sortable"]],
+    }
+
+
 def normalize_column_keys(column_keys, schema):
     allowed = set(schema["allowed_column_keys"])
     locked = [key for key in schema["locked_column_keys"] if key in allowed]

@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { api } from '@/api/client'
@@ -132,9 +132,26 @@ describe('ProjectStatisticsReportPanel', () => {
   })
   it('shares the matrix people list, preserves scope and opens only permitted people', async () => {
     const provider = vi.fn(async query => ({ ...apiReport(await mockProjectReportProvider(query)), indicatorKey: 'chosen', indicatorLabel: '价值贡献' }))
-    const member = { id: 1, employee_no: 'E1', display_name: '钻取人员', project_id: 9, root_review_id: 91, can_view_detail: true }
-    const people = vi.spyOn(projectManagementApi, 'reportPeople').mockResolvedValue({ items: [member], total: 1, page: 1, page_size: 50 } as ProjectMemberPage)
+    const member = {
+      id: 1, employee_no: 'E1', display_name: '钻取人员', project_id: 9, root_review_id: 91, can_view_detail: true,
+      department: '不应回退的部门', department_path: '集团/研发', hire_date: '不应显示的日期',
+      ratings: { 'rating:contribution': { label: '优秀' }, 'rating:values': { label: '符合预期' } },
+      column_values: { department: null, department_path: '集团/研发', final_review_modified_at: '2026-06-30T03:23:00Z' },
+    }
+    const columns = [
+      { key: 'name', label: '姓名' }, { key: 'rating:contribution', label: '价值贡献' }, { key: 'rating:values', label: '价值观' },
+      { key: 'job_sequence', label: '序列' }, { key: 'previous_position_level', label: '上期职级' }, { key: 'department', label: '所属部门' },
+      { key: 'department_path', label: '部门全路径' }, { key: 'project_name', label: '所属项目' }, { key: 'employee_type', label: '人员类型' },
+      { key: 'final_review_modified_at', label: '绩效结果最近变更时间' }, { key: 'hire_date', label: '入职日期' },
+    ]
+    const defaults = ['name', 'rating:contribution', 'rating:values']
+    const people = vi.spyOn(projectManagementApi, 'reportPeople').mockResolvedValue({
+      items: [member], total: 1, page: 1, page_size: 50, columns,
+      allowed_column_keys: columns.filter(column => column.key !== 'hire_date').map(column => column.key),
+      default_column_keys: defaults, locked_column_keys: ['name'], sort_keys: ['name'],
+    } as unknown as ProjectMemberPage)
     const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, provider, noteScope: { management_role: 'hrbp', project_id: 9 } }, global })
+    const getDrawer = () => new DOMWrapper(document.body).get('[role="dialog"][aria-label="自定义列"]')
     try {
       await flushPromises()
       wrapper.getComponent(ProjectReportDistribution).vm.$emit('people', { dimension: 'department', rowLabel: '汇总', ratingKey: 'good', ratingLabel: '优秀' })
@@ -142,6 +159,27 @@ describe('ProjectStatisticsReportPanel', () => {
       expect(people).toHaveBeenCalledWith(7, { type: 'statistics', dimension: 'department', indicatorKey: 'chosen', rowKey: undefined, ratingKey: 'good' }, { keyword: undefined, page: 1, pageSize: 50, sortBy: 'name', sortOrder: 'asc' }, { management_role: 'hrbp', project_id: 9 })
       const dialog = wrapper.getComponent(MatrixPeopleDialog)
       expect(dialog.text()).toContain('钻取人员')
+      expect(dialog.findAll('thead th').map(cell => cell.text())).toEqual(['姓名', '价值贡献', '价值观'])
+      expect(dialog.findAll('tbody td').map(cell => cell.text())).toEqual(['钻取人员', '优秀', '符合预期'])
+      const hidden = dialog.get('.performance-table-summary__columns')
+      expect(hidden.text()).toBe('7 列被隐藏')
+      await hidden.trigger('click')
+      const options = getDrawer().findAll('.column-option')
+      expect(options.map(option => option.text())).toEqual(columns.slice(0, -1).map(column => column.label))
+      expect(options[0].get('input').element.disabled).toBe(true)
+      await options[5].get('input').setValue(true)
+      await getDrawer().findAll('button').find(button => button.text() === '取消')!.trigger('click')
+      expect(hidden.text()).toBe('7 列被隐藏')
+      await hidden.trigger('click')
+      for (const label of ['所属部门', '部门全路径', '绩效结果最近变更时间']) {
+        await getDrawer().findAll('.column-option').find(option => option.text() === label)!.get('input').setValue(true)
+      }
+      await getDrawer().findAll('button').find(button => button.text() === '确定')!.trigger('click')
+      expect(hidden.text()).toBe('4 列被隐藏')
+      expect(wrapper.emitted('update:peopleColumnKeys')).toEqual([[['name', 'rating:contribution', 'rating:values', 'department', 'department_path', 'final_review_modified_at']]])
+      expect(dialog.findAll('tbody td').map(cell => cell.text())).toEqual(['钻取人员', '优秀', '符合预期', '--', '集团/研发', '2026-06-30 11:23'])
+      expect((dialog.get('.matrix-people-table .ui-table.is-sticky-header').element as HTMLElement).style.getPropertyValue('--ui-table-sticky-top')).toBe('0px')
+      expect(dialog.find('.matrix-people-table .ui-table.is-inner-scroll').exists()).toBe(false)
       dialog.vm.$emit('select-member', { ...member, can_view_detail: false })
       expect(wrapper.emitted('open-member')).toBeUndefined()
       dialog.vm.$emit('select-member', member)

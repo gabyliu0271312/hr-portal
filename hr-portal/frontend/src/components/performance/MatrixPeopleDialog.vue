@@ -3,6 +3,9 @@ import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { projectManagementApi, type ProjectMatrixPerson, type ProjectMember, type PerformancePeopleProvider, type ProjectMemberPage } from '@/api/performance'
 import type { PerformanceTableColumn } from './performanceTableColumns'
+import { formatDisplayDateTime } from '@/utils/datetime'
+import ProjectMemberColumnDrawer, { type MemberColumnOption } from './ProjectMemberColumnDrawer.vue'
+import PerformanceTableSummary from './PerformanceTableSummary.vue'
 import UiFullScreenModal from '@/components/ui/UiFullScreenModal.vue'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import UiSurface from '@/components/ui/UiSurface.vue'
@@ -23,8 +26,11 @@ const props = defineProps<{
   provider?: PerformancePeopleProvider
   people?: ProjectMatrixPerson[]
   bu?: string | null
+  legacyColumns?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; 'select-member': [member: ProjectMember] }>()
+const columnKeys = defineModel<string[] | null>('columnKeys', { default: null })
+const columnDrawerOpen = ref(false)
 
 const rows = ref<ProjectMember[]>([])
 const total = ref(0)
@@ -37,20 +43,53 @@ const sortKey = ref('name')
 const sortOrder = ref<'asc' | 'desc' | ''>('asc')
 
 const columnSchema = ref<ProjectMemberPage | null>(null)
-const columns = computed<PerformanceTableColumn[]>(() => baseColumns.filter(column => !columnSchema.value?.allowed_column_keys || columnSchema.value.allowed_column_keys.includes(column.key)).map(column => ({ ...column, sortable: column.sortable && (!columnSchema.value?.sort_keys || columnSchema.value.sort_keys.includes(column.key)) })))
-const baseColumns: PerformanceTableColumn[] = [
-  { key: 'name', label: '姓名', width: 422, fixed: 'left', sortable: true },
+const baseColumns: MemberColumnOption[] = [
+  { key: 'name', label: '姓名', width: 422, locked: true, sortable: true },
   { key: 'department_path', label: '部门全路径', width: 422 },
   { key: 'rating', label: '绩效评级', width: 271, sortable: true },
   { key: 'completion', label: '360° 评估率', width: 271, sortable: true },
   { key: 'job_sequence', label: '序列', width: 196, sortable: true },
   { key: 'position_level', label: '职级', width: 234, sortable: true },
 ]
+const availableColumns = computed(() => {
+  const schema = columnSchema.value
+  const allowed = schema?.allowed_column_keys
+  if (props.legacyColumns) return baseColumns.filter(column => !allowed || allowed.includes(column.key)).map(column => ({
+    ...column, sortable: column.sortable && (!schema?.sort_keys || schema.sort_keys.includes(column.key)),
+  }))
+  const ratings = schema?.rating_columns
+  const legacy = ratings?.length
+    ? baseColumns.flatMap(column => column.key === 'rating' ? ratings.map(rating => ({ ...column, ...rating })) : [column])
+    : baseColumns
+  const source = schema?.columns ?? (schema || props.people ? legacy : baseColumns.slice(0, 1))
+  return source.filter(column => !allowed || allowed.includes(column.key)).map(column => ({
+    ...column,
+    locked: column.key === 'name' || column.locked || schema?.locked_column_keys?.includes(column.key),
+    sortable: schema?.sort_keys ? schema.sort_keys.includes(column.key) : column.sortable === true,
+  }))
+})
+const selectedKeys = computed(() => {
+  const available = availableColumns.value
+  const allowed = new Set(available.map(column => column.key))
+  const defaults = (!props.legacyColumns && columnSchema.value?.default_column_keys) || available.filter(column => column.visible_by_default !== false).map(column => column.key)
+  return [...new Set([...available.filter(column => column.locked).map(column => column.key), ...(columnKeys.value ?? defaults).filter(key => allowed.has(key))])]
+})
+const columns = computed<PerformanceTableColumn[]>(() => selectedKeys.value.flatMap(key => {
+  const column = availableColumns.value.find(item => item.key === key)
+  return column ? [{ key, label: column.label, fixed: key === 'name', width: column.width == null ? undefined : Number(column.width), sortable: column.sortable }] : []
+}))
+const hiddenColumnCount = computed(() => availableColumns.value.length - selectedKeys.value.length)
 
 const subtitle = computed(() => props.description || `符合「${props.cycleName}-终评状态：已完成，${props.cycleName}-职级：${props.level}，${props.cycleName}-绩效评级（终评）：${props.ratingLabel}」的员工`)
 
-function departmentPath(row: ProjectMember) {
-  return row.department_path || '--'
+function cellValue(row: ProjectMember, key: string) {
+  const value = row.column_values && Object.prototype.hasOwnProperty.call(row.column_values, key) ? row.column_values[key] : row[key as keyof ProjectMember]
+  if (key === 'final_review_modified_at') return formatDisplayDateTime(typeof value === 'string' ? value : null, '--')
+  return value == null || value === '' ? '--' : value
+}
+function applyColumnKeys(keys: string[]) {
+  columnKeys.value = keys
+  columnDrawerOpen.value = false
 }
 
 function matrixPersonRow(person: ProjectMatrixPerson, index: number): ProjectMember {
@@ -144,6 +183,7 @@ function onRowClick(row: ProjectMember) {
 
 watch(() => [props.modelValue, props.provider], () => {
   requestId++
+  columnDrawerOpen.value = false
   if (!props.modelValue) return
   rows.value = []
   total.value = 0
@@ -161,10 +201,11 @@ onBeforeUnmount(() => { requestId++ })
   <UiFullScreenModal v-if="modelValue" class="matrix-people-dialog" title="人员列表" :show-footer="false" content-scroll="inner" @back="close">
     <template #subtitle><span class="matrix-people-subtitle">{{ subtitle }}</span></template>
     <div class="matrix-people-page">
-      <UiSurface class="matrix-people-surface" radius="all" min-width="0" shadow>
+      <UiSurface class="matrix-people-surface" radius="all" min-width="0" padding="0 var(--ui-surface-padding) var(--ui-surface-padding)" shadow>
       <p v-if="error" class="matrix-people-error" role="alert">{{ error }} <button type="button" @click="load">重新加载</button></p>
       <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :filter-disabled="loading" @search="search" @clear="clearSearch" @filter="search" />
-      <div class="matrix-people-result" aria-live="polite">{{ total }}个结果</div>
+      <PerformanceTableSummary v-if="!legacyColumns && (columnSchema || people)" :total="total" :hidden-column-count="hiddenColumnCount" aria-live="polite" @columns="columnDrawerOpen = true" />
+      <div v-else-if="legacyColumns" class="matrix-people-result" aria-live="polite">{{ total }}个结果</div>
       <PerformanceManagementTable
         class="matrix-people-table"
         :rows="rows"
@@ -174,8 +215,8 @@ onBeforeUnmount(() => { requestId++ })
         :empty-text="error || '暂无人员'"
         table-aria-label="人员列表"
         pagination-aria-label="人员列表分页"
-        scroll-mode="inner"
-        max-height="max-content"
+        scroll-mode="page"
+        :sticky-header-top="0"
         row-key="employee_no"
         :page="page"
         :page-size="pageSize"
@@ -191,10 +232,13 @@ onBeforeUnmount(() => { requestId++ })
       >
         <template #cell="{ row, column }">
           <PerformanceMemberIdentity v-if="column.key === 'name'" v-bind="personAvatarProps(row as ProjectMember)" :display-name="(row as ProjectMember).display_name" :identity-status="(row as ProjectMember).identity_status" :class="{ 'is-detail-link': (row as ProjectMember).can_view_detail }" />
-          <span v-else-if="column.key === 'department_path'">{{ departmentPath(row as ProjectMember) }}</span>
+          <template v-else-if="column.key.startsWith('rating:')">
+            <PerformanceRatingTag v-if="row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
+            <span v-else>--</span>
+          </template>
           <PerformanceRatingTag v-else-if="column.key === 'rating' && (row as ProjectMember).rating" :label="(row as ProjectMember).rating!" :color="(row as ProjectMember).rating_tone || undefined" />
           <PerformanceEvaluateRatioPopover v-else-if="column.key === 'completion' && (row as ProjectMember).evaluate_ratio" :completion="(row as ProjectMember).completion || '0/0'" :ratio="(row as ProjectMember).evaluate_ratio" />
-          <span v-else>{{ (row as ProjectMember)[column.key as keyof ProjectMember] || '--' }}</span>
+          <span v-else>{{ cellValue(row as ProjectMember, column.key) }}</span>
         </template>
         <template #empty="{ loading: isLoading, text }">
           <div v-if="!isLoading" class="matrix-people-empty">
@@ -205,6 +249,7 @@ onBeforeUnmount(() => { requestId++ })
       </PerformanceManagementTable>
       </UiSurface>
     </div>
+    <ProjectMemberColumnDrawer v-if="!legacyColumns" v-model="columnDrawerOpen" :columns="availableColumns" :selected-keys="selectedKeys" @confirm="applyColumnKeys" />
   </UiFullScreenModal>
 </template>
 
@@ -213,6 +258,7 @@ onBeforeUnmount(() => { requestId++ })
 .matrix-people-subtitle { color: var(--color-text-secondary); font-size: var(--font-size-md); font-weight: 400; line-height: var(--performance-header-title-line-height); white-space: nowrap; }
 .matrix-people-page { width: 100%; min-width: 0; min-height: 0; display: flex; flex: 1 1 0; padding: var(--ui-surface-padding); box-sizing: border-box; }
 .matrix-people-surface { width: 100%; min-height: 0; overflow: auto; }
+.matrix-people-surface::before { content: ''; display: block; height: var(--ui-surface-padding); }
 .matrix-people-error { margin: 0 0 var(--spacing-3); color: var(--performance-field-error-color); font-size: var(--font-size-md); line-height: var(--ui-table-line-height); }
 .matrix-people-result { margin-bottom: var(--spacing-2); color: var(--ui-table-text-color); font-size: var(--ui-table-font-size); line-height: var(--ui-table-line-height); }
 .matrix-people-table :deep(.is-detail-link) { cursor: pointer; }

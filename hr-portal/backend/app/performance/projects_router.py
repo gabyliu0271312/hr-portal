@@ -912,7 +912,7 @@ async def _effective_member_result(project_id, cycle_ref, snapshot_id, employee_
     return result
 
 
-async def _effective_project_results(project, nodes, tasks, db, *, members=None, require_final=False):
+async def _effective_project_results(project, nodes, tasks, db, *, members=None, require_final=False, include_appeal=False):
     from app.performance.result_service import resolve_effective_result
     if not require_final and not any(((node.config or {}).get("template") or {}).get("include_final_result") for node in nodes):
         return {}
@@ -935,7 +935,11 @@ async def _effective_project_results(project, nodes, tasks, db, *, members=None,
             PerformanceProjectMember.employee_no.in_({key[1] for key in grouped}),
         ))).scalars().all()) if grouped and any(isinstance(task, PerformanceNodeTask) for task in tasks) else []
     states = {(member.snapshot_id, member.employee_no): getattr(member, "shared_result_state", None) for member in members}
-    return {key: resolve_effective_result(nodes, values, appeals.get(key), shared_state=states.get(key)) for key, values in grouped.items()}
+    result = {key: resolve_effective_result(nodes, values, appeals.get(key), shared_state=states.get(key)) for key, values in grouped.items()}
+    if include_appeal:
+        for key, appeal in appeals.items():
+            result[key]["appeal"] = appeal
+    return result
 
 
 async def _final_result_locked(task, node, db):
@@ -4542,7 +4546,7 @@ async def result_view_matrix(
     return await _aggregate_project_matrix(projects, scopes, context, db)
 
 
-async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_conflicts=False, indicator_key=None):
+async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_conflicts=False, indicator_key=None, hydrate_people=True):
     ratings, pending_groups, completed_groups, people_rows = [], {}, {}, []
     employees, rating_scale = set(), None
     for project in projects:
@@ -4556,11 +4560,12 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
             raise HTTPException(409, "CYCLE_MEMBER_OVERLAP_UNRESOLVED")
         employees.update(project_employees)
         people = {member.employee_no: _matrix_person(member, project.id, member.id) for member in members}
-        await hydrate_member_identities(
-            db, [(people[member.employee_no], project.id, member.snapshot_id) for member in members],
-            context=context,
-            verified_view_keys={(project.id, member.snapshot_id, member.employee_no) for member in members},
-        )
+        if hydrate_people:
+            await hydrate_member_identities(
+                db, [(people[member.employee_no], project.id, member.snapshot_id) for member in members],
+                context=context,
+                verified_view_keys={(project.id, member.snapshot_id, member.employee_no) for member in members},
+            )
         rating_kwargs = {"member_snapshot_id": snapshot_id}
         if indicator_key is not None:
             rating_kwargs["indicator_key"] = indicator_key
@@ -4581,7 +4586,8 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
                 pending_groups.setdefault(level, []).append(person)
             else:
                 completed_groups.setdefault(level, {}).setdefault(selected[3]["key"], []).append(person)
-    await hydrate_avatar_rows(db, people_rows)
+    if hydrate_people:
+        await hydrate_avatar_rows(db, people_rows)
     pending_rows = [
         {"level": level, "total": len(items), "cells": {"pending": {"count": len(items), "people": sorted(items, key=lambda item: item["display_name"])}}}
         for level, items in sorted(pending_groups.items(), key=lambda item: _matrix_level_sort_key(item[0]))
@@ -4596,14 +4602,7 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
     )
 
 
-@router.get("/project-management/matrix", response_model=ProjectMatrixResponse)
-async def project_management_matrix(
-    cycle_id: int = Query(..., ge=1),
-    project_id: int | None = None,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
-    db: AsyncSession = Depends(get_session),
-    filters: str | None = None,
-):
+async def _management_matrix_scope(cycle_id, project_id, context, db, filters):
     if context.management_role:
         from app.performance.management_scope import management_projects
         scoped = replace(context, management_project_id=project_id if isinstance(project_id, int) else context.management_project_id)
@@ -4634,7 +4633,50 @@ async def project_management_matrix(
     if filters is not None:
         cycle = await _get_cycle(db, cycle_id)
         (_, projects, scopes), _, _ = await _filtered_authorized_scope((cycle, projects, scopes), context, db, filters)
+    return projects, scopes
+
+
+@router.get("/project-management/matrix", response_model=ProjectMatrixResponse)
+async def project_management_matrix(
+    cycle_id: int = Query(..., ge=1),
+    project_id: int | None = None,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
+):
+    projects, scopes = await _management_matrix_scope(cycle_id, project_id, context, db, filters)
     return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True)
+
+
+@router.get("/project-management/matrix/members", response_model=ProjectMemberPage)
+async def project_management_matrix_members(
+    cycle_id: Annotated[int, Query(ge=1)],
+    matrix_level: Annotated[str, Query(min_length=1, max_length=128)],
+    matrix_rating: Annotated[str, Query(min_length=1, max_length=256)],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+    project_id: Annotated[int | None, Query(ge=1)] = None,
+    filters: str | None = None,
+    matrix_bu: Annotated[str | None, Query(max_length=256)] = None,
+    keyword: Annotated[str | None, Query(max_length=128)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort_by: Annotated[str | None, Query(max_length=256)] = None,
+    sort_order: Literal["asc", "desc"] | None = None,
+):
+    projects, scopes = await _management_matrix_scope(cycle_id, project_id, context, db, filters)
+    matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, hydrate_people=False)
+    if matrix_level not in {row.level for row in matrix.completed_rows + matrix.pending_rows}:
+        raise HTTPException(422, "INVALID_MATRIX_LEVEL")
+    if matrix_rating not in {rating.key for rating in matrix.ratings}:
+        raise HTTPException(422, "INVALID_RATING_KEY")
+    selected = {}
+    for row in matrix.completed_rows:
+        if row.level == matrix_level:
+            for person in row.cells[matrix_rating].people:
+                if matrix_bu is None or (person.bu or "") == matrix_bu.strip():
+                    selected.setdefault(person.project_id, set()).add(person.employee_no)
+    return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db)
 
 
 @router.get("/result-views/{kind}/projects/{project_id}/members/{employee_no}/detail")
@@ -5219,7 +5261,50 @@ async def _member_visibility_role(context, project, member, scope, actor_ref, db
     return "hrbp" if scope is not None else "activity_manager"
 
 
-async def _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, employee_nos=None, readonly=False):
+async def _report_rating_modified_times(project, nodes, members, tasks, effective_results, metadata, db):
+    from app.performance.result_service import final_rating_modified_at
+
+    sources = {}
+    final_node = _final_result_snapshot(nodes)
+    if final_node is None or not metadata:
+        return {}
+    members_by_key = {(member.snapshot_id, member.employee_no): member for member in members}
+    tasks_by_key = {}
+    for task in tasks:
+        key = (task.member_snapshot_id, task.target_employee_no)
+        if (key in members_by_key and key in effective_results and task.project_id == project.id and task.cycle_ref == project.cycle_ref
+                and task.status == "completed" and task.submitted_at is not None and task.revoked_at is None
+                and (task.node_snapshot_id == final_node.id or task.task_kind == "calibration")):
+            event_type = "CALIBRATION_ADJUSTED" if task.task_kind == "calibration" else "PERFORMANCE_TASK_SUBMITTED"
+            sources[("PERFORMANCE_NODE_TASK", str(task.id), event_type)] = key
+            tasks_by_key.setdefault(key, []).append(task)
+    for key in members_by_key.keys() & effective_results.keys():
+        appeal = effective_results[key].get("appeal")
+        if appeal is not None and appeal.closed_at is not None:
+            sources[("PERFORMANCE_RECONSIDERATION", str(appeal.id), "PERFORMANCE_RECONSIDERATION_CLOSED")] = key
+    if not sources:
+        return {}
+    events = (await db.execute(select(PerformanceAuditEvent).where(
+        PerformanceAuditEvent.cycle_ref == project.cycle_ref,
+        tuple_(PerformanceAuditEvent.subject_type, PerformanceAuditEvent.subject_ref, PerformanceAuditEvent.event_type).in_(list(sources)),
+    ))).scalars().all()
+    grouped = {}
+    for event in events:
+        key = sources.get((event.subject_type, event.subject_ref, event.event_type))
+        if key is not None and event.employee_no == key[1] and (event.after_state or {}).get("project_id") == project.id:
+            grouped.setdefault(key, []).append(event)
+
+    def rating_signature(answers):
+        return tuple((option or {}).get("id") for rating in metadata
+                     for option in [_matrix_rating_value(answers.get(rating["answer_key"]), rating["options"])])
+
+    return {key: final_rating_modified_at(
+        nodes, tasks_by_key.get(key, ()), effective_results[key], grouped.get(key, ()), rating_signature,
+        shared_state=members_by_key[key].shared_result_state, appeal=effective_results[key].get("appeal"),
+    ) for key in members_by_key.keys() & effective_results.keys()}
+
+
+async def _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, employee_nos=None, readonly=False, report_drilldown=False):
     project_id = project.id
     snapshot_id = _latest_member_snapshot_statement(project_id)
     statement = select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == snapshot_id)
@@ -5303,7 +5388,14 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
     for task in tasks:
         by_employee.setdefault(task.target_employee_no, []).append(task)
 
-    effective_results = await _effective_project_results(project, nodes, tasks, db, members=members) if tasks else {}
+    effective_results = await _effective_project_results(project, nodes, tasks, db, members=members,
+        **({"include_appeal": True} if report_drilldown else {})) if tasks else {}
+    modified_times = {}
+    if report_drilldown and effective_results:
+        allowed = set(column_schema["allowed_column_keys"])
+        modified_times = await _report_rating_modified_times(
+            project, nodes, members, tasks, effective_results, [rating for rating in metadata if rating["key"] in allowed], db,
+        )
     items = []
     people_cache = {}
     from app.performance.member_reminders import preload_member_reminders
@@ -5362,9 +5454,12 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
             item["task_id"] = options[0].task_id if options and options[0].can_authorize else None
             item["can_authorize"] = bool(options) and any(option.can_authorize for option in options)
             item["task_map"] = [option.model_dump() for option in options]
-        from app.performance.member_columns_service import column_schema as build_column_schema, SNAPSHOT_PROFILE_FIELDS
+        from app.performance.member_columns_service import column_schema as build_column_schema, report_drilldown_column_schema, SNAPSHOT_PROFILE_FIELDS
         row_schema = build_column_schema(rating_columns, visible_fields, nodes, available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"})
-        _member_row_column_values(item, row_schema, stages=_member_stage_values(by_employee.get(member.employee_no, []), nodes, project))
+        if report_drilldown:
+            row_schema = report_drilldown_column_schema(row_schema)
+            item["final_review_modified_at"] = modified_times.get((member.snapshot_id, member.employee_no))
+        _member_row_column_values(item, row_schema, stages=None if report_drilldown else _member_stage_values(by_employee.get(member.employee_no, []), nodes, project))
         filter_values = {}
         if "hrbp" in item["column_values"] and getattr(member, "hrbp_employee_no", None):
             filter_values["hrbp"] = {"value": member.hrbp_employee_no, "label": item["hrbp"]}
@@ -9523,17 +9618,27 @@ async def _report_member_page(projects, scopes, employee_nos, keyword, page, pag
     _enable_member_read_reuse(db)
     authorized = [(project, scopes[project.id]) for project in projects]
     schema = await _management_member_schema(context, db, authorized=authorized, readonly=readonly)
+    if not readonly:
+        from app.performance.member_columns_service import report_drilldown_column_schema
+        schema = report_drilldown_column_schema(schema)
     _sort_member_rows([], sort_by, sort_order, [], schema)
     items = []
     columns = {column["key"]: {"key": column["key"], "label": column["label"]}
                for column in schema.get("columns", []) if column["key"].startswith("rating:")}
     for project, scope in authorized:
+        selected = employee_nos.get(project.id, set()) if isinstance(employee_nos, dict) else employee_nos
+        if isinstance(employee_nos, dict):
+            selected = selected if scope is None else selected & scope
+            if not selected:
+                continue
         project_items, project_columns = await _project_member_rows(
-            project, scope, keyword, None, None, context, db, employee_nos=employee_nos, readonly=readonly,
+            project, scope, keyword, None, None, context, db, employee_nos=selected, readonly=readonly,
+            **({"report_drilldown": True} if not readonly else {}),
         )
         items.extend(project_items)
         for column in project_columns:
-            columns.setdefault(column["key"], column)
+            if readonly or column["key"] in schema["allowed_column_keys"]:
+                columns.setdefault(column["key"], column)
     items.sort(key=lambda item: (item.display_name, item.employee_no, item.project_id, item.id))
     rating_columns = list(columns.values())
     _sort_member_rows(items, sort_by, sort_order, rating_columns, schema)

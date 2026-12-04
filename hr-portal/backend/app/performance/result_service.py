@@ -201,6 +201,119 @@ def _calibration_time(value):
     return (value if value.tzinfo else value.replace(tzinfo=UTC)) if isinstance(value, datetime) else None
 
 
+def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signature, *, shared_state=None, appeal=None):
+    """Latest provable formal rating change; keep decisions and non-rating edits do not advance it."""
+    final = next(node for node in nodes if ((_get(node, "config") or {}).get("template") or {}).get("include_final_result"))
+    phases = [(_get(node, "id"), phase.get("phase_id")) for node in sorted(nodes, key=lambda node: _get(node, "node_order", 0))
+              if _get(node, "node_type") == "calibration"
+              for phase in (((_get(node, "config") or {}).get("calibration") or {}).get("phases") or [])]
+    frozen = _calibration_time(_get(appeal, "submitted_at")) if _get(appeal, "closed_at") else None
+    changed = []
+    unknown = []
+
+    def record(at, before, after):
+        if at is None or not isinstance(before, dict) or not isinstance(after, dict):
+            unknown.append(at)
+        elif rating_signature(before) != rating_signature(after):
+            changed.append(at)
+
+    submissions = {}
+    decisions = []
+    for event in audit_events:
+        if _get(event, "subject_type") == "PERFORMANCE_RECONSIDERATION":
+            decisions.append(event)
+        else:
+            submissions.setdefault(str(_get(event, "subject_ref")), []).append(event)
+
+    legacy = {}
+    shared_revisions = set()
+    shared_noops = []
+    shared_times = set()
+    for task in tasks:
+        if not _submitted(task):
+            continue
+        key = (_get(task, "node_snapshot_id"), _get(task, "phase_id"))
+        is_final = key[0] == _get(final, "id") and _get(task, "task_kind") == _get(final, "node_type")
+        is_calibration = key in phases and _get(task, "task_kind") == "calibration"
+        if not (is_final or is_calibration):
+            continue
+        at = _calibration_time(_get(task, "submitted_at"))
+        events = submissions.get(str(_get(task, "id")), ())
+        formal = [event for event in events if isinstance((_get(event, "after_state") or {}).get("shared_result_state"), dict)]
+        if not formal:
+            legacy.setdefault(None if is_final else key, []).append((task, at, len(events)))
+            continue
+        task_times = set()
+        for event in formal:
+            state = _get(event, "after_state")["shared_result_state"]
+            submitted_at = _calibration_time(state.get("submitted_at"))
+            if submitted_at is not None and frozen is not None and submitted_at > frozen:
+                continue
+            task_times.add(submitted_at)
+            before = _get(event, "before_state") or {}
+            after = state.get("answers")
+            record(submitted_at, before.get("answers"), after)
+            shared_revisions.add(state.get("revision"))
+            if (before.get("revision") and isinstance(before.get("answers"), dict) and isinstance(after, dict)
+                    and rating_signature(before["answers"]) == rating_signature(after)):
+                shared_noops.append((before["revision"], submitted_at))
+        shared_times.update(task_times)
+        if at not in task_times and (frozen is None or at is None or at <= frozen):
+            unknown.append(at)
+    unknown.extend(at for revision, at in shared_noops if revision not in shared_revisions)
+    first_shared = min((at for at in shared_times if at is not None), default=None)
+    shared_at = _calibration_time(_get(shared_state, "submitted_at"))
+    if shared_at is not None and (frozen is None or shared_at <= frozen) and shared_at not in shared_times:
+        unknown.append(shared_at)
+
+    # A single legacy submission per phase can be compared using the same effective-result resolver.
+    prefix = []
+    baseline = {}
+    previous_at = None
+    incomplete = False
+    for phase in (None, *phases):
+        candidates = legacy.get(phase, ())
+        if not candidates:
+            continue
+        task, at, event_count = candidates[0]
+        if (incomplete or len(candidates) != 1 or event_count > 1 or at is None
+                or previous_at is not None and at <= previous_at or first_shared is not None and at >= first_shared
+                or frozen is not None and at > frozen):
+            unknown.extend(min(time, frozen) if time is not None and frozen is not None else time for _, time, _ in candidates)
+            incomplete = True
+            continue
+        prefix.append(task)
+        try:
+            after = resolve_effective_result(nodes, prefix)["answers"]
+        except HTTPException as exc:
+            if exc.detail != "CALIBRATION_SOURCE_CONFLICT":
+                raise
+            unknown.append(at)
+            incomplete = True
+            continue
+        record(at, baseline, after)
+        baseline, previous_at = after, at
+    if not shared_times and not frozen and rating_signature(baseline) != rating_signature(effective["answers"]):
+        unknown.append(None)
+
+    if _get(appeal, "closed_at"):
+        closed_at = _calibration_time(_get(appeal, "closed_at"))
+        audited_times = set()
+        for event in decisions:
+            after = _get(event, "after_state") or {}
+            at = _calibration_time(after.get("submitted_at"))
+            audited_times.add(at)
+            if after.get("decision") != "keep":
+                record(at, _get(_get(event, "before_state"), "answers"), after.get("answers"))
+        source = effective.get("source_task")
+        if closed_at not in audited_times and _get(_get(source, "answers"), "keep_result") != "keep":
+            unknown.append(closed_at)
+    last = max(changed, default=None)
+    if last is None or any(at is None or at >= last for at in unknown):
+        return None
+    return last.astimezone(UTC).isoformat()
+
+
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
     tasks = list(tasks)
     formal = {str(_get(task, "id")): task for task in tasks

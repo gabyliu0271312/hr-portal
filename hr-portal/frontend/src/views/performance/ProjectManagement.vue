@@ -47,8 +47,8 @@
               <AuthorizationManagementPanel title="其他" :authorizations="otherModules" @view="handleOtherView" />
             </template>
             <ProjectMemberListPanel v-else-if="activeTab === 'members'" ref="memberList" stable-loading :key="contentKey" v-model:filters="memberFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :management-role="managementScope.management_role" :filter-options-provider="memberFilterOptionsProvider" :filter-preset-provider="memberFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
-            <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading :key="contentKey" v-model:filters="analysisFilters" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
-            <ProjectStatisticsReportPanel v-else-if="activeTab === 'reports'" stable-loading :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :cycle-name="activeCycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" :note-scope="managementScope" @open-member="openMatrixMember" />
+            <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading :key="`${contentKey}:${employeeSwitchEpoch}`" v-model:filters="analysisFilters" v-model:people-column-keys="peopleColumnKeys" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
+            <ProjectStatisticsReportPanel v-else-if="activeTab === 'reports'" stable-loading :key="contentKey" v-model:filters="analysisFilters" v-model:people-column-keys="peopleColumnKeys" :cycle-id="activeCycle.cycle_id" :cycle-name="activeCycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" :note-scope="managementScope" @open-member="openMatrixMember" />
             <p v-else class="pane-hint">该页签内容将在后续迭代中开发</p>
           </PerformanceLineTabs>
         </div>
@@ -97,7 +97,7 @@ import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted
 import { providePerformanceFilterPreparation, usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import { memberListWarmFields } from '@/components/performance/performanceFilterTypes'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
-import type { PeoplePageQuery, ReportPeopleQuery } from '@/api/performance'
+import type { MatrixPeopleSelection, PeoplePageQuery, ReportPeopleQuery } from '@/api/performance'
 import PerformanceManagementMemberScope from '@/components/performance/PerformanceManagementMemberScope.vue'
 import PerformanceWorkbenchTimeline, { type WorkbenchTimelineNode } from '@/components/performance/PerformanceWorkbenchTimeline.vue'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from '@/components/performance/projectStatisticsReport'
@@ -185,7 +185,11 @@ const memberFilters = computed<PerformanceMemberFilters>({
     }
   },
 })
-watch([scopeKey, employeeSwitchEpoch], () => { localMemberFilters.value = null }, { flush: 'sync' })
+const peopleColumnKeys = ref<string[] | null>(null)
+watch([scopeKey, employeeSwitchEpoch], () => {
+  localMemberFilters.value = null
+  peopleColumnKeys.value = null
+}, { flush: 'sync' })
 const analysisRequestFilters = computed(() => analysisFilters.value.conditions.length ? analysisFilters.value : undefined)
 const overviewRequestFilters = computed(() => overviewFilters.value.conditions.length ? overviewFilters.value : undefined)
 const selectedKey = computed(() => `${managementRole.value}:${route.query.project_id ? `project-${route.query.project_id}` : OVERVIEW_NODE_ID}`)
@@ -516,6 +520,12 @@ const matrixProvider = computed(() => {
   const scope = { ...managementScope.value }
   const filters = analysisRequestFilters.value
   return () => filters ? projectManagementApi.managementMatrix(cycleId, scope, filters) : projectManagementApi.managementMatrix(cycleId, scope)
+})
+const matrixPeopleProvider = computed(() => {
+  const cycleId = activeCycle.value?.cycle_id || 0
+  const scope = { ...managementScope.value }
+  const filters = analysisRequestFilters.value
+  return (selection: MatrixPeopleSelection, query: PeoplePageQuery) => projectManagementApi.managementMatrixPeople(cycleId, selection, query, scope, filters)
 })
 const statisticsProvider = computed<ProjectReportProvider>(() => {
   const scope = { ...managementScope.value }

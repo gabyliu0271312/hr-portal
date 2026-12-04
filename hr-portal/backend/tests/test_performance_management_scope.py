@@ -221,6 +221,76 @@ async def test_cycle_matrix_reuses_aggregation_and_rejects_overlap_and_scale_con
     assert conflict.value.detail == "RATING_SCALE_CONFLICT"
 
 
+def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_counts(scope_db, monkeypatch):
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+    from app.core.db import get_session
+    from app.performance import member_reminders
+    from app.performance.auth_context import get_performance_access_context
+
+    db = scope_db
+    db.session.get(PerformanceProjectMember, 10).bu = " 工程 "
+    db.session.get(PerformanceProjectMember, 21).employee_no = "VISIBLE1"  # outside scope in project 2
+    db.session.commit()
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_project_member_rows", AsyncMock())
+    monkeypatch.setattr(router, "load_subject_visibility_rules", AsyncMock(return_value={"hrbp": []}))
+    monkeypatch.setattr(router, "_communication_progress_detail", AsyncMock(return_value={}))
+    monkeypatch.setattr(member_reminders, "preload_member_reminders", AsyncMock())
+    monkeypatch.setattr(member_reminders, "can_remind_member", AsyncMock(return_value=False))
+
+    async def final(project, employees, _db, **kwargs):
+        return ([{"key": "A", "label": "A"}, {"key": "B", "label": "B"}],
+                {employee: (1, 1, "", {"key": "A"}) for employee in employees}, ["scale"])
+
+    monkeypatch.setattr(router, "_project_final_ratings", final)
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+
+    async def selected_context(request: Request):
+        return management_request_context(request, context(None))
+
+    app.dependency_overrides[get_performance_access_context] = selected_context
+    app.dependency_overrides[get_session] = lambda: db
+    url = "/api/v1/performance/project-management/matrix"
+    scope = {"cycle_id": 1, "management_role": "hrbp"}
+    selected = {**scope, "matrix_level": "P5", "matrix_rating": "A"}
+    with TestClient(app) as client:
+        cell = client.get(url, params=scope).json()["completed_rows"][0]["cells"]["A"]
+        page = client.get(url + "/members", params={**selected, "page_size": 1, "sort_by": "name", "sort_order": "desc"})
+        assert page.status_code == 200
+        assert page.json()["total"] == cell["count"] == 2
+        assert [(item["project_id"], item["employee_no"], item["root_review_id"]) for item in page.json()["items"]] == [(2, "VISIBLE2", 20)]
+        for query, employees in [({"page": 2, "page_size": 1, "sort_by": "name", "sort_order": "desc"}, ["VISIBLE1"]),
+                                 ({"matrix_bu": ""}, ["VISIBLE2"]), ({"matrix_bu": "工程"}, ["VISIBLE1"]),
+                                 ({"matrix_bu": "missing"}, []), ({"keyword": "OUTSIDE"}, []),
+                                 ({"project_id": 2}, ["VISIBLE2"]), ({"matrix_rating": "B"}, [])]:
+            result = client.get(url + "/members", params={**selected, **query})
+            assert result.status_code == 200
+            assert [item["employee_no"] for item in result.json()["items"]] == employees
+        filters = json.dumps({"logic": "and", "conditions": [{"key": "name", "op": "eq", "values": ["VISIBLE2"]}]})
+        cell = client.get(url, params={**scope, "filters": filters}).json()["completed_rows"][0]["cells"]["A"]
+        assert client.get(url + "/members", params={**selected, "filters": filters}).json()["total"] == cell["count"] == 1
+        for query, status, detail in [({"project_id": 3}, 404, "PROJECT_NOT_FOUND"), ({"cycle_id": 9}, 404, "CYCLE_NOT_FOUND"),
+                                      ({"matrix_level": "invalid"}, 422, "INVALID_MATRIX_LEVEL"), ({"matrix_rating": "invalid"}, 422, "INVALID_RATING_KEY"),
+                                      ({"sort_by": "stage:private"}, 422, "INVALID_MEMBER_SORT_KEY"), ({"filters": "invalid"}, 422, "INVALID_MEMBER_FILTER")]:
+            rejected = client.get(url + "/members", params={**selected, **query})
+            assert (rejected.status_code, rejected.json()["detail"]) == (status, detail)
+        assert client.get(url + "/members", params=scope).status_code == 422
+        db.session.get(PerformanceProjectMember, 20).employee_no = "VISIBLE1"
+        db.session.commit()
+        overlap = client.get(url + "/members", params=selected)
+        assert (overlap.status_code, overlap.json()["detail"]) == (409, "CYCLE_MEMBER_OVERLAP_UNRESOLVED")
+        db.session.get(PerformanceProject, 2).settings = {"data_managers": ["PROJECT_ADMIN"]}
+        db.session.commit()
+        denied = client.get(url + "/members", params={**selected, "project_id": 2})
+        assert (denied.status_code, denied.json()["detail"]) == (403, "PROJECT_DATA_FORBIDDEN")
+        for section, args in [("statistics", {}), ("comparison", {"kind": "dimension", "x_rating_key": "A", "y_rating_key": "A"})]:
+            denied = client.get(f"/api/v1/performance/project-management/{section}/members", params={**scope, "project_id": 2, **args})
+            assert (denied.status_code, denied.json()["detail"]) == (403, "PROJECT_DATA_FORBIDDEN")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role,expected", [("hrbp", "hrbp"), ("project_admin", "activity_manager")])
 async def test_named_disclosure_role_does_not_borrow_self_or_project_admin(scope_db, role, expected):

@@ -137,6 +137,10 @@
 - 最终前端：`npm --prefix hr-portal/frontend test -- src/api/performanceManagementContext.spec.ts src/components/performance/ProjectPerformanceMatrix.spec.ts src/components/performance/ProjectReportDistribution.spec.ts src/components/performance/ProjectReportMatrix.spec.ts src/components/performance/ProjectStatisticsReportPanel.spec.ts src/views/performance/ProjectManagement.spec.ts --silent` → 6文件163 passed、exit0；随后 `npm --prefix hr-portal/frontend run build` → vue-tsc＋Vite exit0、3868模块、38.03s，仅既有VueUse PURE提示。初轮mock对比点击旧断言、重试按钮精确文本断言及测试columns可空类型错误已修正，最终复跑通过，早期失败不计通过。
 - 最终后端主线程复核：`DB_HOST=127.0.0.1 DB_PORT=1 PYTHONPATH=hr-portal/backend hr-portal/backend/.venv/Scripts/python.exe -m pytest hr-portal/backend/tests/test_performance_projects.py hr-portal/backend/tests/test_performance_management_scope.py -q --tb=short` → 1248 passed、5 skipped、1既有python_multipart弃用警告、26.81s、exit0，跳过不计通过。
 - 验收状态：本地开发、上述回归/构建及组件浏览器链路完成。真实JWT/API/PostgreSQL及生产部署未执行，整体任务保持未勾选。内存完整行排序后分页的大样本性能尚未专项验收。无新数据库迁移，未提交/推送/部署。
+- 2026-12-04 下钻补齐（回归 F22）：项目管理矩阵新增只读 GET `/performance/project-management/matrix/members`，沿聚合鉴权、业务筛选、职级、评级和 BU 决定人员，按项目隔离；未传 BU 与空 BU 区分。统计及对比仍用原图表选择条件，三者复用 `_report_member_page` 的明细投影和列权限。团队/关注及校准嵌入入口、原人员详情及成员列表列偏好不改。
+- 共用名单按服务端授权渲染逐人 `rating:*` 动态终评列，姓名锁定。同一身份、角色、周期、项目内，矩阵与统计切页签沿用显隐及顺序；退出当前范围后重置，不保存到数据库。七个可选列为序列、上期职级、所属部门、部门全路径、所属项目、人员类型、绩效结果最近变更时间。部门为快照叶级，路径另列；最近变更时间仅在正式评级变更可证实的情况下返回，保持结果、仅改文字或草稿不更新，历史证据不足显示 `--`。
+- 本地浏览器验收：用真实 Vue 组件及 36 行合成数据，分别点击矩阵非零人数和统计柱，验证三项终评列、七个可选字段、拒绝列不出现、姓名锁定、设置取消/确认与跨入口沿用。抽屉覆盖全屏名单；两入口纵滚 340/540px 时表头均贴白卡顶边 76px，横滚 260px 时表头与表身同步，姓名固定列对齐差 0。两张隔离数据截图已查看，不作为真实业务数据或线上验收。
+- 本轮定向前端 5 文件 160 项通过，含校准嵌入回归；vue-tsc＋Vite 构建通过，UI 检查 0 违规。后端定向下钻 38 项、有效结果/共享结果 72 项通过，覆盖允许/拒绝、精确计数、空 BU、字段权限及终评证据时间。主线程复跑 projects / management_scope / shared_results：1,357 通过、5 跳过、3 失败（下钻以外的 360 邀请/确认可编辑断言两项、人员详情引用夹具缺项目状态一项）。未执行真实 JWT、PostgreSQL、部署及生产验收，不勾选 F23 总任务；无迁移、提交或推送。
 
 ## 7. 风险与停止方式
 

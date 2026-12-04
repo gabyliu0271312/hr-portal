@@ -88,6 +88,8 @@
       <MatrixPeopleDialog
         v-if="drilldown && (!props.readonly || props.peopleProvider)"
         v-model="peopleOpen"
+        v-model:column-keys="peopleColumnKeys"
+        :legacy-columns="embedded"
         :project-id="props.projectId"
         :cycle-name="props.cycleName || '当前周期'"
         :level="drilldown.level"
@@ -107,7 +109,7 @@ import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
 import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import MatrixBuNavigation from './MatrixBuNavigation.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { projectManagementApi, type ProjectMatrix, type ProjectMatrixRating, type ProjectMatrixRow, type PeoplePageQuery, type PerformancePeopleProvider } from '@/api/performance'
+import { projectManagementApi, type MatrixPeopleSelection, type ProjectMatrix, type ProjectMatrixRating, type ProjectMatrixRow, type PeoplePageQuery, type PerformancePeopleProvider } from '@/api/performance'
 import PerformanceSurfaceCard from './PerformanceSurfaceCard.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
@@ -115,8 +117,9 @@ import type { PerformanceMemberFilters } from '@/api/performance'
 import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import { performanceLevelBackground } from './performanceColorOptions'
 
-const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: () => Promise<ProjectMatrix>; peopleProvider?: (selection: { level: string; ratingKey: string; bu: string | null }, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
+const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: () => Promise<ProjectMatrix>; peopleProvider?: (selection: MatrixPeopleSelection, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
+const peopleColumnKeys = defineModel<string[] | null>('peopleColumnKeys', { default: null })
 const emit = defineEmits<{ filter: [event: MouseEvent]; 'open-member': [member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }] }>()
 const sourceMatrix = ref<ProjectMatrix>({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] })
 const selectedBu = ref<string | null>(null)

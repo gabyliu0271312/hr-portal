@@ -1435,6 +1435,11 @@ export interface PeoplePageQuery {
   sortOrder?: 'asc' | 'desc'
 }
 export type PerformancePeopleProvider = (query: PeoplePageQuery) => Promise<ProjectMemberPage>
+export interface MatrixPeopleSelection {
+  level: string
+  ratingKey: string
+  bu: string | null
+}
 export interface ReportStatisticsRow {
   id: string
   name: string
@@ -1806,6 +1811,13 @@ export const projectManagementApi = {
   },
   async withdrawResultReconsideration(projectId: number | string, version: number): Promise<PerformanceReconsiderationStatus> {
     const { data } = await api.post(`/performance/projects/${encodeURIComponent(String(projectId))}/result-reconsiderations/withdraw`, { version })
+    return data
+  },
+  async managementMatrixPeople(cycleId: number, selection: MatrixPeopleSelection, query: PeoplePageQuery, scope?: PerformanceManagementScope, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>('/performance/project-management/matrix/members', { params: {
+      cycle_id: cycleId, ...scope, ...memberFilterParams(filters), matrix_level: selection.level, matrix_rating: selection.ratingKey,
+      matrix_bu: selection.bu ?? undefined, keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
+    } })
     return data
   },
   async reportPeople(cycleId: number, selection: ReportPeopleQuery, query: PeoplePageQuery, scope?: PerformanceManagementScope & { result_kind?: 'team' | 'focus' }, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {

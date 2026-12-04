@@ -20,6 +20,18 @@ afterEach(() => {
 })
 
 describe('management request scope', () => {
+  it('serializes the matrix cell, shared filters and an explicitly empty BU', async () => {
+    const requests: Parameters<AxiosAdapter>[0][] = []
+    api.defaults.adapter = async config => { requests.push(config); return response(config) }
+    const query = { page: 2, pageSize: 20, keyword: '甲', sortBy: 'name', sortOrder: 'desc' as const }
+    const scope = { management_role: 'hrbp' as const, project_id: 29 }
+    const filters = { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E001'] }] }
+    await projectManagementApi.managementMatrixPeople(9, { level: 'P5', ratingKey: 'A', bu: '' }, query, scope, filters)
+    expect(requests[0].url).toBe('/performance/project-management/matrix/members')
+    expect(requests[0].params).toMatchObject({ cycle_id: 9, ...scope, filters: JSON.stringify(filters), matrix_level: 'P5', matrix_rating: 'A', matrix_bu: '', page: 2, page_size: 20, keyword: '甲', sort_by: 'name', sort_order: 'desc' })
+    await projectManagementApi.managementMatrixPeople(9, { level: 'P5', ratingKey: 'A', bu: null }, query, scope)
+    expect(requests[1].params.matrix_bu).toBeUndefined()
+  })
   it('serializes statistics and historical drilldown keys without losing entry permissions', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []
     api.defaults.adapter = async config => { requests.push(config); return response(config) }

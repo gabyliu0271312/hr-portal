@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 enableAutoUnmount(afterEach)
 import { defineComponent, reactive } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
-import { performanceApi, performanceFilterPresetApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview } from '@/api/performance'
+import { performanceApi, performanceFilterPresetApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview, type ProjectMember, type ProjectMemberPage } from '@/api/performance'
 import { getPerformanceFilterConditions } from '@/api/performanceFieldSettings'
 import { clearEmployeeSwitch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
@@ -1380,6 +1380,51 @@ describe('ProjectManagement', () => {
       expect(wrapper.getComponent({ name: 'ProjectStatisticsReportPanel' }).props('provider')).toBe(provider)
       expect(wrapper.getComponent({ name: 'PerformanceReviewEvaluationDrawer' }).props('modelValue')).toBe(true)
     } finally { wrapper.unmount(); statistics.mockRestore() }
+  })
+
+  it('drills real matrix rows and carries the selected columns into statistics only within the same scope', async () => {
+    const member: ProjectMember = { id: 41, employee_no: 'E1', display_name: '实际明细', project_id: 3, root_review_id: 71, avatar_url: null, rating: null, rating_tone: null, completion: null, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: '平台部', employee_type: null, employment_status: '在职', ratings: { 'rating:final': { label: 'B' }, 'rating:values': { label: 'M' } }, column_values: { department: '平台部' } }
+    const columns = [{ key: 'name', label: '姓名' }, { key: 'rating:final', label: '价值贡献' }, { key: 'rating:values', label: '价值观' }, { key: 'department', label: '所属部门' }]
+    const page: ProjectMemberPage = { items: [member], total: 1, page: 1, page_size: 50, columns, allowed_column_keys: columns.map(column => column.key), default_column_keys: ['name', 'rating:final', 'rating:values'], locked_column_keys: ['name'], sort_keys: ['name'] }
+    const matrixPeople = vi.spyOn(projectManagementApi, 'managementMatrixPeople').mockResolvedValue(page)
+    const reportPeople = vi.spyOn(projectManagementApi, 'reportPeople').mockResolvedValue(page)
+    const statistics = vi.spyOn(projectManagementApi, 'levelStatistics').mockResolvedValue({ source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 1, ratings: [{ key: 'B', label: 'B', color: null }], distribution: { B: 1 }, departments: [] })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    vi.mocked(mockedApi.managementMatrix).mockResolvedValue({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 1, completed_count: 1, pending_count: 0, ratings: [{ key: 'B', label: 'B', color: null }], pending_rows: [], completed_rows: [{ level: 'P5', total: 1, cells: { B: { count: 1, people: [{ employee_no: 'E1', display_name: '格内简表', employment_status: '在职' }] } } }] })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      await wrapper.findAll('.line-tab')[2].trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const matrix = wrapper.getComponent({ name: 'ProjectPerformanceMatrix' })
+      matrix.findAllComponents({ name: 'PerformanceSearchSelect' }).find(select => select.element.closest('.matrix-display-select'))!.vm.$emit('update:modelValue', 'count')
+      await matrix.vm.$nextTick()
+      await matrix.get('button[aria-label="查看P5B1人"]').trigger('click')
+      await flushPromises()
+      expect(matrixPeople).toHaveBeenCalledWith(1, { level: 'P5', ratingKey: 'B', bu: null }, { keyword: undefined, page: 1, pageSize: 50, sortBy: 'name', sortOrder: 'asc' }, { management_role: 'project_admin' }, undefined)
+      expect(mockedApi.members).not.toHaveBeenCalled()
+      const dialog = matrix.getComponent({ name: 'MatrixPeopleDialog' })
+      expect(dialog.findAll('tbody td').map(cell => cell.text())).toEqual(['实际明细', 'B', 'M'])
+      await dialog.get('.performance-table-summary__columns').trigger('click')
+      dialog.getComponent({ name: 'ProjectMemberColumnDrawer' }).vm.$emit('confirm', [...page.default_column_keys!, 'department'])
+      await dialog.vm.$nextTick()
+      await dialog.get('.full-screen-modal-header-back').trigger('click')
+      await wrapper.findAll('.line-tab')[3].trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      const report = wrapper.getComponent({ name: 'ProjectStatisticsReportPanel' })
+      report.getComponent({ name: 'ProjectReportDistribution' }).vm.$emit('people', { dimension: 'department', rowLabel: '汇总', ratingKey: 'B', ratingLabel: 'B', count: 1 })
+      await flushPromises()
+      expect(reportPeople).toHaveBeenCalledOnce()
+      expect(report.getComponent({ name: 'MatrixPeopleDialog' }).findAll('tbody td').map(cell => cell.text())).toEqual(['实际明细', 'B', 'M', '平台部'])
+      await report.get('.full-screen-modal-header-back').trigger('click')
+      await wrapper.findAll('.review-node')[1].trigger('click')
+      await flushPromises()
+      await wrapper.findAll('.line-tab')[3].trigger('click')
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'ProjectStatisticsReportPanel' }).props('peopleColumnKeys')).toBeNull()
+    } finally { wrapper.unmount(); statistics.mockRestore(); matrixPeople.mockRestore(); reportPeople.mockRestore() }
   })
 
   it('opens the statistics report with the current cycle and the statistics API', async () => {

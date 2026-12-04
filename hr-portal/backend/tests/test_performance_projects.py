@@ -6251,7 +6251,7 @@ async def test_report_drilldown_comparison_history_independent_permissions_and_c
     monkeypatch.setattr(data.routes, "_project_data_scope", scope)
     result = await data.comparison(kind="history", x_rating_key="one", y_rating_key="five", history_cycle_id=2)
     assert result.total == 1 and result.items[0].employee_no == "E001" and result.items[0].project_id == 1
-    assert data.calls == [(1, {"E001", "HISTORY_HIDDEN"}, {"employee_nos": {"E001"}, "readonly": False})]
+    assert data.calls == [(1, {"E001", "HISTORY_HIDDEN"}, {"employee_nos": {"E001"}, "readonly": False, "report_drilldown": True})]
     assert set(seen) == {(1, "performance.frontend.data-view"), (2, "performance.frontend.data-view")}
     with pytest.raises(HTTPException) as raised:
         await data.comparison(kind="history", history_cycle_id=999)
@@ -14728,6 +14728,104 @@ async def test_management_list_dynamic_final_ratings_empty_page_and_sort_validat
     with pytest.raises(HTTPException) as error:
         await data.routes._project_member_rows(data.project, None, None, "rating:__dict__", "asc", context(), data.db)
     assert error.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_management_report_drilldown_projects_exact_columns_and_preserves_row_visibility(management_member_data, monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.performance import member_reminders
+
+    data = management_member_data
+    routes = data.routes
+    data.project.name = "本期项目"
+    data.tasks[:] = [data.task(2), data.task(3, employee_no="E2", submitted=False)]
+    data.tasks[0].answers = {"business": "five", "potential": "one"}
+    data.nodes[1].config["template"]["content"] = _statistics_node().config["template"]["content"]
+    data.nodes[1].config["template"]["content"][0]["items"] = [{"id": "business", "label": "业务"}, {"id": "potential", "label": "潜力"}]
+    for member in data.members:
+        member.company_org, member.department, member.department_2 = "集团", "研发部", "平台组"
+        member.organization_ref, member.hire_date, member.position_level = "集团/研发部/平台组", date(2021, 1, 1), "P5"
+        member.job_family, member.job_category, member.employee_type = "技术", "平台", "正式"
+        member.direct_supervisor_employee_no = "M1"
+    visible = ["direct_supervisor", "hire_date", "position_level", "department", "job_sequence", "employee_type", "hrbp"]
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"activity_manager": visible, "reviewee": [], "leader": []}))
+    monkeypatch.setattr(routes, "_member_visibility_role", AsyncMock(side_effect=lambda ctx, project, member, *args: "reviewee" if member.employee_no == "E2" else "activity_manager"))
+    monkeypatch.setattr(routes, "_previous_published_position_levels", AsyncMock(return_value={"E1": "P4", "E2": "秘密"}))
+    monkeypatch.setattr(routes, "_snapshot_supervisor_names", AsyncMock(return_value={(7, "M1"): "上级"}))
+    monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
+    monkeypatch.setattr(member_reminders, "preload_member_reminders", AsyncMock())
+    monkeypatch.setattr(member_reminders, "can_remind_member", AsyncMock(return_value=False))
+    execute = data.db.execute
+    audit_reads = []
+
+    async def audited(query):
+        if query.column_descriptions[0]["entity"] is routes.PerformanceAuditEvent:
+            audit_reads.append(query)
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+        return await execute(query)
+
+    monkeypatch.setattr(data.db, "execute", audited)
+    args = ([data.project], {1: None}, {"E1", "E2"}, None, 1, 50, "final_review_modified_at", "desc", context("performance.cycles.manage"), data.db)
+    page = await routes._report_member_page(*args)
+    assert page.total == 2
+    assert page.locked_column_keys == ["name"]
+    assert page.default_column_keys == ["name", "rating:business", "rating:potential", "completion", "direct_supervisor", "hire_date", "position_level"]
+    assert page.allowed_column_keys == page.default_column_keys + ["job_sequence", "previous_position_level", "department", "department_path", "project_name", "employee_type", "final_review_modified_at"]
+    assert {column["key"]: column["label"] for column in page.columns if column["key"] in {"department", "project_name", "final_review_modified_at"}} == {
+        "department": "所属部门", "project_name": "所属项目", "final_review_modified_at": "绩效结果最近变更时间"}
+    first, second = page.items
+    assert first.root_review_id == 1 and first.can_view_detail and first.column_values["department"] == "平台组"
+    assert first.column_values["previous_position_level"] == "P4" and first.column_values["project_name"] == "本期项目"
+    assert first.column_values["final_review_modified_at"] == data.tasks[0].submitted_at.isoformat()
+    assert set(second.column_values) == {"name", "rating:business", "rating:potential", "completion", "project_name", "final_review_modified_at"}
+    assert second.column_values["final_review_modified_at"] is None and second.department is None
+    assert len(audit_reads) == 1
+    with pytest.raises(HTTPException, match="INVALID_MEMBER_SORT_KEY"):
+        await routes._report_member_page(*args[:6], "stage:node-20", *args[7:])
+    readonly = await routes._report_member_page(*args[:6], None, *args[7:], readonly=True)
+    assert "stage:node-20" in readonly.allowed_column_keys and "final_review_modified_at" not in readonly.items[0].column_values
+    assert len(audit_reads) == 1
+
+
+@pytest.mark.parametrize("case,expected_day", [("calibration", 3), ("reconsidered", 7), ("keep", 3), ("missing-audit", None), ("shared-audit-gap", None), ("draft", 3)])
+def test_management_report_rating_timestamp_uses_formal_rating_changes_only(case, expected_day):
+    from app.performance.result_service import final_rating_modified_at
+
+    final = _statistics_node()
+    calibration = SimpleNamespace(id=32, node_type="calibration", node_order=2,
+                                  config={"calibration": {"phases": [{"phase_id": "p"}]}})
+    dates = {day: datetime(2026, 9, day, tzinfo=UTC) for day in range(1, 9)}
+    final_task = _statistics_task("E001", task_id=1)
+    final_task.submitted_at = dates[2]
+    calibration_task = _statistics_task("E001", task_id=2, node_id=32, task_kind="calibration")
+    calibration_task.phase_id, calibration_task.submitted_at = "p", dates[4]
+
+    def shared(task, day, before, after):
+        return {"subject_type": "PERFORMANCE_NODE_TASK", "subject_ref": str(task.id), "before_state": {"revision": day - 1, "answers": before},
+                "after_state": {"shared_result_state": {"revision": day, "submitted_at": dates[day].isoformat(), "answers": after}}}
+
+    first, calibrated = {"rating-field": "one", "potential": "one"}, {"rating-field": "one", "potential": "five"}
+    events = [shared(final_task, 1, {}, first), shared(final_task, 2, first, {**first, "text": "final text only"}),
+              shared(calibration_task, 3, first, calibrated), shared(calibration_task, 4, calibrated, {**calibrated, "text": "edited text"})]
+    effective, appeal = {"answers": calibrated}, None
+    if case in {"reconsidered", "keep", "missing-audit"}:
+        appeal = SimpleNamespace(submitted_at=dates[5], closed_at=dates[8])
+        decision = "keep" if case == "keep" else "change"
+        adjusted = {**calibrated, "rating-field": "five"} if decision == "change" else calibrated
+        effective = {"answers": adjusted, "source_task": {"answers": {"keep_result": decision}}}
+        for day, before, after in [(7, calibrated, adjusted), (8, adjusted, {**adjusted, "text": "review note"})]:
+            events.append({"subject_type": "PERFORMANCE_RECONSIDERATION", "before_state": {"answers": before},
+                           "after_state": {"submitted_at": dates[day].isoformat(), "decision": decision, "answers": after}})
+        if case == "missing-audit":
+            events.pop()
+    if case == "shared-audit-gap":
+        events.pop(2)
+    if case == "draft":
+        final_task.draft_answers, final_task.updated_at = {"rating-field": "draft"}, dates[8]
+    value = final_rating_modified_at([final, calibration], [final_task, calibration_task], effective, events,
+                                     lambda answers: (answers.get("rating-field"), answers.get("potential")), appeal=appeal)
+    assert value == (dates[expected_day].isoformat() if expected_day else None)
 
 
 @pytest.mark.asyncio

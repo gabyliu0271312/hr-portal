@@ -58,7 +58,7 @@
         </div>
       </div>
     </PerformanceSurfaceCard>
-    <MatrixPeopleDialog v-if="peopleSelection" v-model="peopleOpen" :project-id="0" :cycle-name="cycleName || '当前周期'" :description="peopleSelection.description" :provider="peopleProvider" @select-member="selectPerson" />
+    <MatrixPeopleDialog v-if="peopleSelection" v-model="peopleOpen" v-model:column-keys="peopleColumnKeys" :legacy-columns="embedded" :project-id="0" :cycle-name="cycleName || '当前周期'" :description="peopleSelection.description" :provider="peopleProvider" @select-member="selectPerson" />
   </section>
 </template>
 
@@ -85,6 +85,7 @@ import { useProjectReportNavigation } from './useProjectReportNavigation'
 
 const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; embedded?: boolean; stableLoading?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
+const peopleColumnKeys = defineModel<string[] | null>('peopleColumnKeys', { default: null })
 const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
 const reportStore = usePerformanceProjectContextStore()
 const emit = defineEmits<{ compare: []; 'open-member': [member: ProjectMember] }>()
