@@ -112,7 +112,7 @@ function resetFilter() { filterEntityId.value = undefined; filterStatus.value = 
 </script>
 
 <template>
-  <div class="standard-fields">
+  <div class="standard-fields" :class="{ 'standard-fields--people': peopleSettings }">
     <PageTitle :title="peopleSettings ? '字段设置' : '标准字段目录'" :description="peopleSettings ? '按业务域管理字段。员工信息下的分组与敏感字段分类独立。' : '统一标准字段定义和敏感分类；不创建物理列、不自动开放报表。'" />
     <UiSurface class="standard-fields__controls" radius="all" min-width="0">
       <el-alert v-if="!canView" title="需要标准字段目录查看权限。" type="info" :closable="false" />
@@ -126,13 +126,13 @@ function resetFilter() { filterEntityId.value = undefined; filterStatus.value = 
             </PermissionButton>
           </template>
         </UiListToolbar>
-        <StandardFieldCatalogTable v-if="!sectionsMode" :key="userStore.user?.id" :group-id="legacyGroupId" :entity-id="entityId" :keyword="searchKeyword" :status="status" :reload="reload" :can-entity-view="canEntityView" allow-reorder @detail="openDetail" />
+        <StandardFieldCatalogTable v-if="!sectionsMode" :key="userStore.user?.id" :group-id="legacyGroupId" :entity-id="entityId" :keyword="searchKeyword" :status="status" :reload="reload" :can-entity-view="canEntityView" :page-scroll="peopleSettings" allow-reorder @detail="openDetail" />
       </template>
     </UiSurface>
 
     <template v-if="canView && sectionsMode">
       <UiSurface v-for="group in visibleGroups" :key="`${userStore.user?.id}:${group.id}`" radius="all" min-width="0">
-        <StandardFieldCatalogTable :title="group.name" :group-id="group.id" :entity-id="entityId" :keyword="searchKeyword" :status="status" :reload="reload" :can-entity-view="canEntityView" @create="openCreate(group.id)" @detail="openDetail" />
+        <StandardFieldCatalogTable :title="group.name" :group-id="group.id" :entity-id="entityId" :keyword="searchKeyword" :status="status" :reload="reload" :can-entity-view="canEntityView" page-scroll @create="openCreate(group.id)" @detail="openDetail" />
       </UiSurface>
       <UiSurface v-if="groupError || !visibleGroups.length" radius="all" min-width="0">
         <template v-if="groupError">
@@ -172,6 +172,7 @@ function resetFilter() { filterEntityId.value = undefined; filterStatus.value = 
 
 <style scoped>
 .standard-fields { display: flex; flex-direction: column; gap: var(--spacing-4); box-sizing: border-box; min-height: 100%; width: 100%; min-width: 0; padding: var(--ui-page-padding); background: var(--ui-page-background); }
+.standard-fields--people { min-width: min-content; }
 .standard-fields__controls :deep(.list-toolbar:last-child) { margin-bottom: 0; }
 .standard-fields__controls :deep(.toolbar-actions .el-icon) { margin-right: var(--spacing-1); }
 .standard-fields__tabs { margin-bottom: var(--page-gap-toolbar-table); }

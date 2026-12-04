@@ -78,7 +78,7 @@ describe('warehouse standard fields page', () => {
 
   it('uses sortable table component with field columns', async () => {
     const wrapper = mount(WarehouseStandardFields, options); await flushPromises()
-    const table = wrapper.find('.sortable-table-stub')
+    const table = wrapper.find('.field-catalog-table__scroll .sortable-table-stub')
     expect(table.exists()).toBe(true)
     expect(table.text()).toContain('8 列')
     wrapper.unmount()
@@ -151,6 +151,7 @@ describe('people admin field settings', () => {
     await clickTab('全部字段'); await flushPromises()
     expect(headings()).toEqual([])
     expect(wrapper.findAll('.sortable-table-stub')).toHaveLength(1)
+    expect(wrapper.find('.field-catalog-table__scroll').exists()).toBe(false)
     expect(fieldsApi.list).toHaveBeenLastCalledWith(expect.objectContaining({ group_id: undefined }))
     wrapper.unmount()
   })
@@ -170,6 +171,7 @@ describe('people admin field settings', () => {
     expect(workBody.attributes('hidden')).toBeUndefined()
     expect(work.find('.sortable-table-stub').exists()).toBe(true)
     expect(personal.find('.sortable-table-stub').exists()).toBe(true)
+    expect(wrapper.find('.field-catalog-table__scroll').exists()).toBe(false)
     await workToggle.trigger('click')
     expect(workBody.attributes('hidden')).toBeDefined()
     expect(work.find('.sortable-table-stub').exists()).toBe(false)

@@ -17,6 +17,7 @@ const props = defineProps<{
   reload: number
   canEntityView: boolean
   allowReorder?: boolean
+  pageScroll?: boolean
 }>()
 const emit = defineEmits<{ create: []; detail: [id: number] }>()
 const userStore = useUserStore()
@@ -143,7 +144,7 @@ async function reorder(from: number, to: number) {
           <el-alert :title="error" type="error" :closable="false" show-icon />
           <UiButton variant="secondary" @click="load">重试</UiButton>
         </div>
-        <div class="field-catalog-table__scroll">
+        <div :class="{ 'field-catalog-table__scroll': !pageScroll }">
           <UiSortableTable :columns="columns" :rows="rows" :loading="loading" :disabled="!allowReorder || !userStore.hasOp(menu, 'U') || reordering" :aria-label="title ? `${title}字段` : '标准字段表格'" :empty-text="error ? '暂无法展示字段。' : '暂无字段。'" @reorder="reorder">
             <template #cell="{ row, column, value }">
               <template v-if="column.key === 'action'">
