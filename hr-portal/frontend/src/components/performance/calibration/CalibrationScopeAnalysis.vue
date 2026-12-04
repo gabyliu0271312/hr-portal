@@ -4,11 +4,10 @@
       <label v-if="indicators.length > 1" class="analysis-indicator">评估维度
         <PerformanceSearchSelect :model-value="activeIndicator ?? null" :options="indicators.map(indicator => ({ value: indicator.key, label: indicator.label }))" selection-style="plain" aria-label="校准矩阵评估维度" @update:model-value="selectIndicator" />
       </label>
-      <ProjectPerformanceMatrix :key="contextKey" stable-loading embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-active="filters.conditions.length > 0" :filter-enabled="true" @filter="openFilter" @open-member="openMember" />
+      <ProjectPerformanceMatrix :key="scopeKey" v-model:filters="filters" stable-loading embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" @open-member="openMember" />
     </template>
-    <ProjectStatisticsReportPanel v-else :key="contextKey" :cache-scope="`calibration:${contextKey}`" stable-loading embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-active="filters.conditions.length > 0" :filter-enabled="true" :allow-examples="false" :allow-comments="false" @filter="openFilter" @open-member="openMember" />
+    <ProjectStatisticsReportPanel v-else :key="scopeKey" v-model:filters="filters" :cache-scope="`calibration:${contextKey}`" stable-loading embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
     <p v-if="memberError" role="alert">{{ memberError }}</p>
-    <PerformanceMemberFilter :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId" :model-value="filters" :context-key="scopeKey" :options-provider="filterOptionsProvider" @close="filterOpen = false" @apply="applyFilters" />
   </section>
 </template>
 
@@ -22,10 +21,11 @@ import { usePerformanceProjectContextStore } from '@/stores/performanceProjectCo
 import ProjectPerformanceMatrix from '../ProjectPerformanceMatrix.vue'
 import ProjectStatisticsReportPanel from '../ProjectStatisticsReportPanel.vue'
 import PerformanceSearchSelect from '../PerformanceSearchSelect.vue'
-import PerformanceMemberFilter from '../PerformanceMemberFilter.vue'
+import type { PerformanceFilterOptionsProvider } from '../performanceFilterTypes'
+import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from '../projectStatisticsReport'
 
-const props = defineProps<{ scope?: CalibrationAnalysisScope; scopes?: CalibrationAnalysisScope[]; cycleId: number; tab: 'matrix' | 'report' }>()
+const props = defineProps<{ scope?: CalibrationAnalysisScope; scopes?: CalibrationAnalysisScope[]; cycleId: number; tab: 'matrix' | 'report'; filterOptionsProvider?: PerformanceFilterOptionsProvider }>()
 const emit = defineEmits<{ 'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }] }>()
 const scopes = computed(() => props.scopes ?? (props.scope ? [props.scope] : []))
 const projectId = computed(() => props.scopes ? 0 : props.scope?.project_id ?? 0)
@@ -33,8 +33,6 @@ const pinia = getActivePinia()
 const projectContext = pinia && usePerformanceProjectContextStore(pinia)
 const scopeKey = computed(() => JSON.stringify([props.cycleId, employeeSwitchEpoch.value, scopes.value.map(({ project_id, node_id, phase_id, scope_key }) => [project_id, node_id, phase_id, scope_key])]))
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
-const filterOpen = ref(false)
-const filterAnchor = ref<HTMLElement | null>(null)
 const indicators = ref<Array<{ key: string; label: string }>>([])
 const indicatorKey = ref<string>()
 const responseIndicatorKey = ref<string>()
@@ -78,14 +76,11 @@ const reportPeopleProvider = computed(() => {
   return (selection: Parameters<typeof performanceCalibrationApi.scopeReportPeople>[2], query: PeoplePageQuery) => performanceCalibrationApi.scopeReportPeople(context.scopes, context.cycleId, selection, query, context.filters)
 })
 const filterOptionsProvider = computed(() => {
-  const context = requestContext.value
-  return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(context.scopes, context.cycleId, key, keyword)
+  if (props.filterOptionsProvider) return props.filterOptionsProvider
+  const selectedScopes = scopes.value, cycleId = props.cycleId
+  return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(selectedScopes, cycleId, key, keyword)
 })
-function openFilter(event?: Event) {
-  filterAnchor.value = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  filterOpen.value = true
-}
-function applyFilters(value: PerformanceMemberFilters) { filters.value = value; memberError.value = '' }
+if (!props.filterOptionsProvider) providePerformanceFilterPreparation(() => props.cycleId && scopes.value.length ? scopeKey.value : null, () => filterOptionsProvider.value)
 function selectIndicator(value: string | string[] | null) {
   if (typeof value === 'string' && indicators.value.some(indicator => indicator.key === value)) indicatorKey.value = value
 }
@@ -111,7 +106,8 @@ async function openMember(selected: { project_id?: number; employee_no: string; 
     if (request === memberRequest && context.key === contextKey.value) memberError.value = '校准成员详情加载失败，请重试'
   }
 }
-watch(scopeKey, () => { filters.value = { logic: 'and', conditions: [] }; filterOpen.value = false; indicators.value = []; indicatorKey.value = undefined; responseIndicatorKey.value = undefined; memberError.value = ''; memberRequest++ }, { flush: 'sync' })
+watch(filters, () => { memberError.value = '' })
+watch(scopeKey, () => { if (!props.filterOptionsProvider) filters.value = { logic: 'and', conditions: [] }; indicators.value = []; indicatorKey.value = undefined; responseIndicatorKey.value = undefined; memberError.value = ''; memberRequest++ }, { flush: 'sync' })
 onBeforeUnmount(() => { memberRequest++ })
 </script>
 

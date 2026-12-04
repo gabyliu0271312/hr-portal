@@ -37,7 +37,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
-import { usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
+import { providePerformanceFilterPreparation, usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import PerformanceMemberReminderDialog from './PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
 import type { ProjectReportComparisonQuery, ProjectReportDimension } from '@/components/performance/projectStatisticsReport'
@@ -62,6 +62,7 @@ const analysisOptionsProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId
   return (key?: string, keyword?: string) => resultViewApi.filterOptions(kind, cycleId, false, key, keyword)
 })
+providePerformanceFilterPreparation(() => props.cycleId ? filterContextKey.value : null, () => analysisOptionsProvider.value)
 const overviewOptionsProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId
   return (key?: string, keyword?: string) => resultViewApi.filterOptions(kind, cycleId, true, key, keyword)
@@ -98,6 +99,7 @@ const tabs = computed(() => [
   ...(props.kind === 'team' ? [{ key: 'overview', label: '总览' }] : []),
   ...performanceAnalysisTabs,
 ])
+providePerformanceFilterPreparation(() => props.cycleId && activeTab.value === 'overview' ? `${filterContextKey.value}:overview` : null, () => overviewOptionsProvider.value, false)
 const completionNodes = computed<CompletionNode[]>(() => (overview.value?.completion_nodes || []).map(node => ({
   key: node.key,
   title: node.title,

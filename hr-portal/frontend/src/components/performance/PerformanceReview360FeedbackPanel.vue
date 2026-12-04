@@ -34,10 +34,12 @@ import { communicationColumns, reviewer360ConfirmColumns } from './performanceRe
 import { formatDisplayDateTime } from '@/utils/datetime'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 
 const props = withDefaults(defineProps<{
   projectId: number | string
   nodeId: string
+  phaseId?: string | null
   mode?: 'feedback' | 'communication' | 'taskPeople'
   embedded?: boolean
   cycleId?: number
@@ -67,15 +69,16 @@ const voluntaryDisabledReason = ref('')
 const taskPeopleMode = computed(() => props.mode !== 'feedback')
 const communicationMode = computed(() => props.mode === 'communication')
 const filterCycleId = computed(() => props.cycleId || projectContext.activeCycleId || undefined)
-const filterContextKey = computed(() => JSON.stringify(['communication', props.projectId, props.nodeId]))
-const taskScopeKey = computed(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources, ...(communicationMode.value || props.stableLoading ? [filterCycleId.value, employeeSwitchEpoch.value] : [])]))
+const filterContextKey = computed(() => JSON.stringify(['communication', props.projectId, props.nodeId, props.phaseId, filterCycleId.value, employeeSwitchEpoch.value]))
+const taskScopeKey = computed(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources, ...(communicationMode.value ? [filterContextKey.value] : props.stableLoading ? [filterCycleId.value, employeeSwitchEpoch.value] : [])]))
 const memberSearchKey = computed(() => JSON.stringify([taskScopeKey.value, filters.value]))
 const filterOptionsProvider = computed(() => {
-  const projectId = Number(props.projectId), nodeId = props.nodeId
-  return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(projectId, nodeId, undefined, key, keyword)
+  const projectId = Number(props.projectId), nodeId = props.nodeId, phaseId = props.phaseId ?? undefined
+  return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(projectId, nodeId, phaseId, key, keyword)
 })
+providePerformanceFilterPreparation(() => communicationMode.value && filterCycleId.value ? filterContextKey.value : null, () => filterOptionsProvider.value)
 const filterPresetProvider = computed(() => {
-  const scope = { cycle_id: Number(filterCycleId.value), source: 'review' as const, project_id: Number(props.projectId), node_id: props.nodeId }
+  const scope = { cycle_id: Number(filterCycleId.value), source: 'review' as const, project_id: Number(props.projectId), node_id: props.nodeId, ...(props.phaseId ? { phase_id: props.phaseId } : {}) }
   return {
     list: () => performanceFilterPresetApi.list(scope),
     save: (name: string, value: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, value),
@@ -137,7 +140,7 @@ const visibleColumns = computed(() => selectedColumnKeys.value.map(key => active
 const remotePaging = ref(true)
 let requestSequence = 0
 async function findMemberCandidates(keyword: string) {
-  const args = [Number(props.projectId), props.nodeId, 'all', keyword, undefined, 1, 50] as const
+  const args = [Number(props.projectId), props.nodeId, 'all', keyword, props.phaseId ?? undefined, 1, 50] as const
   const result = filters.value.conditions.length
     ? await performanceWorkbenchApi.taskPeople(...args, undefined, undefined, filters.value)
     : await performanceWorkbenchApi.taskPeople(...args)
@@ -160,7 +163,7 @@ async function load() {
   voluntaryDisabledReason.value = ''
   try {
     if (taskPeopleMode.value) {
-      const args = [Number(props.projectId), props.nodeId, 'all', communicationMode.value ? undefined : keyword.value.trim() || undefined, undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
+      const args = [Number(props.projectId), props.nodeId, 'all', communicationMode.value ? undefined : keyword.value.trim() || undefined, communicationMode.value ? props.phaseId ?? undefined : undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
       const activeFilters = communicationMode.value && filters.value.conditions.length ? filters.value : undefined
       const result = communicationMode.value && employeeNo.value
         ? await performanceWorkbenchApi.taskPeople(...args, activeFilters, employeeNo.value)
@@ -369,12 +372,14 @@ watch(filters, () => {
   void load()
 }, { deep: true })
 watch(taskScopeKey, () => {
+  const reset = communicationMode.value && filters.value.conditions.length > 0
+  if (reset) filters.value = { logic: 'and', conditions: [] }
   page.value = 1
   employeeNo.value = null
   dialogOpen.value = false
   candidates.value = []
   ++candidateSequence
-  void load()
+  if (!reset) void load()
 })
 onBeforeUnmount(() => { ++requestSequence; ++candidateSequence })
 onMounted(() => void load())

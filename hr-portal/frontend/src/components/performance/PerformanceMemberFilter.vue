@@ -13,6 +13,7 @@ import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PerformanceFilterCondition } from './performanceFieldSettings'
 import { defaultMemberFilterRows, memberFilterSettingKeys, orderMemberFilterFields } from './performanceMemberFilterSettings'
 import type { PerformanceFilterPresetProvider } from './performanceFilterTypes'
+import { usePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 
 const props = withDefaults(defineProps<{
   visible: boolean
@@ -27,9 +28,16 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ close: []; apply: [filters: PerformanceMemberFilters] }>()
 const form = ref<HTMLElement | null>(null)
 const fieldControls = ref<InstanceType<typeof PerformanceMemberFilterField>[]>([])
-const authorizedFields = ref<MemberFilterField[] | null>(null)
+const preparation = usePerformanceFilterPreparation(() => props.optionsProvider)
+const prepared = computed(() => {
+  const state = preparation.value?.state.value
+  return state?.status === 'ready' ? state.value : null
+})
+const localFields = ref<MemberFilterField[] | null>(null)
 const candidateCache = shallowReactive(new Map<string, PerformanceMemberFilterOption[]>())
-const filterSettings = ref<PerformanceFilterCondition[] | null>(null)
+const localSettings = ref<PerformanceFilterCondition[] | null>(null)
+const authorizedFields = computed(() => preparation.value ? prepared.value?.fields ?? null : localFields.value)
+const filterSettings = computed(() => preparation.value ? prepared.value?.settings ?? null : localSettings.value)
 const fields = computed(() => orderMemberFilterFields(authorizedFields.value || [], memberFilterSettingKeys(filterSettings.value).ordered))
 const draft = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
 const presetsMounted = ref(false)
@@ -72,20 +80,21 @@ async function loadFilterSettings() {
   try {
     const result = await getPerformanceFilterConditions()
     if (request !== settingsSequence) return
-    filterSettings.value = result
+    localSettings.value = result
     if (props.visible) fillDefaults()
   } catch {
-    if (request === settingsSequence) filterSettings.value = null
+    if (request === settingsSequence) localSettings.value = null
   }
 }
 async function load() {
+  if (preparation.value) return
   const request = ++sequence
   loading.value = true
   error.value = ''
   try {
     const result = await (props.optionsProvider ? props.optionsProvider() : projectManagementApi.cycleMemberFilterOptions(props.cycleId))
     if (request === sequence) {
-      authorizedFields.value = result.fields
+      localFields.value = result.fields
       denied.value = false
       if (props.visible) fillDefaults()
     }
@@ -96,19 +105,28 @@ async function load() {
     }
   } finally { if (request === sequence) loading.value = false }
 }
-watch(employeeSwitchEpoch, () => {
-  filterSettings.value = null
-  void loadFilterSettings()
+watch([preparation, employeeSwitchEpoch], () => {
+  ++settingsSequence
+  localSettings.value = null
+  if (!preparation.value) void loadFilterSettings()
 }, { immediate: true })
-watch(performanceFilterConditionsRevision, loadFilterSettings)
-watch([() => props.cycleId, () => props.contextKey, () => props.optionsProvider, employeeSwitchEpoch], () => {
-  authorizedFields.value = null
+watch(performanceFilterConditionsRevision, () => { if (!preparation.value) void loadFilterSettings() })
+watch([() => props.cycleId, () => props.contextKey, () => props.optionsProvider, preparation, employeeSwitchEpoch], () => {
+  ++sequence
+  localFields.value = null
+  loading.value = false
   denied.value = false
+  error.value = ''
   candidateCache.clear()
   presetsMounted.value = props.visible
   resetDraft()
   void load()
 }, { immediate: true })
+watch(authorizedFields, (current, previous) => {
+  if (!preparation.value || current === previous) return
+  ++sequence
+  candidateCache.clear()
+})
 watch(() => props.visible, (visible, _, onCleanup) => {
   if (!visible) return
   resetDraft()
@@ -139,7 +157,7 @@ async function add() {
   fieldControls.value[fieldControls.value.length - 1]?.open()
 }
 function apply() {
-  if (denied.value || (completeFilters.value.conditions.length > 0 && authorizedFields.value === null)) return
+  if ((preparation.value && !prepared.value) || denied.value || (completeFilters.value.conditions.length > 0 && authorizedFields.value === null)) return
   validationError.value = ''
   for (const condition of completeFilters.value.conditions) {
     const field = fieldFor(condition)

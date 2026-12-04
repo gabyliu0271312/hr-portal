@@ -6,6 +6,7 @@ import { performanceFilterPresetApi } from '@/api/performance'
 import { calibrationReviewNode, performanceCalibrationApi, type CalibrationMember, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 import ProjectMemberListPanel from '../ProjectMemberListPanel.vue'
 import CalibrationScopeAnalysis from './CalibrationScopeAnalysis.vue'
+import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 
 const props = withDefaults(defineProps<{ tasks: PerformanceCalibrationTaskScope[]; cycleId: number; tab?: 'members' | 'matrix' | 'report' }>(), { tab: 'members' })
 const emit = defineEmits<{ 'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }] }>()
@@ -28,6 +29,7 @@ const filterOptionsProvider = computed(() => {
   const scopes = [...props.tasks], cycleId = props.cycleId
   return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(scopes, cycleId, key, keyword)
 })
+providePerformanceFilterPreparation(() => props.cycleId && props.tasks.length ? taskKey.value : null, () => filterOptionsProvider.value)
 function openMember(member: CalibrationMember) {
   const scope = props.tasks.find(task => task.project_id === member.project_id && task.scope_key === member.scope_key && task.node_id === member.node_id && task.phase_id === member.phase_id)
   if (scope && member.can_view_detail) emit('open-member', { node: calibrationReviewNode(scope), member })
@@ -37,7 +39,7 @@ function openMember(member: CalibrationMember) {
 <template>
   <section class="calibration-all-people" aria-label="全部被校准人">
     <ProjectMemberListPanel v-if="tab === 'members'" stable-loading variant="embedded" member-picker :key="taskKey" v-model:filters="filters" :project-id="0" :cycle-id="cycleId" readonly :show-export="false" :provider="provider" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" @select-member="openMember($event as CalibrationMember)" />
-    <CalibrationScopeAnalysis v-else v-model:filters="filters" :scopes="tasks" :cycle-id="cycleId" :tab="tab" @open-member="emit('open-member', $event)" />
+    <CalibrationScopeAnalysis v-else v-model:filters="filters" :scopes="tasks" :cycle-id="cycleId" :tab="tab" :filter-options-provider="filterOptionsProvider" @open-member="emit('open-member', $event)" />
   </section>
 </template>
 

@@ -28,8 +28,8 @@ const memberFilterOptionsProvider = computed(() => { const scopes = [props.scope
         <span class="calibration-heading-meta__item"><span class="calibration-heading-meta__divider" aria-hidden="true" />待校准：{{ isCompleted ? 0 : pendingMemberCount ?? '--' }} 人</span>
       </div>
     </template>
-    <template #analysis="{ tab }">
-      <CalibrationScopeAnalysis :scope="scope" :cycle-id="cycleId" :tab="tab === 'matrix' ? 'matrix' : 'report'" @open-member="emit('open-member', $event)" />
+    <template #analysis="{ tab, filters, setFilters, filterOptionsProvider }">
+      <CalibrationScopeAnalysis :scope="scope" :cycle-id="cycleId" :tab="tab === 'matrix' ? 'matrix' : 'report'" :filters="filters" :filter-options-provider="filterOptionsProvider" @update:filters="setFilters" @open-member="emit('open-member', $event)" />
     </template>
     <template #heading-actions="{ distributionTips, refreshDistribution }">
       <CalibrationTaskCompletion :scope="scope" :distribution-tips="distributionTips" @completed="emit('completed')" @refresh-distribution="refreshDistribution" />

@@ -4,6 +4,7 @@ import type { PerformanceDistributionTips, PerformanceMemberFilters, Performance
 import { performanceFilterPresetApi } from '@/api/performance'
 import { performanceCalibrationApi, calibrationReviewNode, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 import UiButton from '@/components/ui/UiButton.vue'
 import ProjectMemberListPanel from '../ProjectMemberListPanel.vue'
 import PerformanceDistributionTipsPanel from '../PerformanceDistributionTips.vue'
@@ -26,9 +27,11 @@ let sequence = 0
 const node = computed(() => calibrationReviewNode(props.scope))
 const provider = computed(() => { const scopes = [props.scope], cycleId = props.cycleId; return (query: Parameters<typeof performanceCalibrationApi.scopeMembers>[2]) => performanceCalibrationApi.scopeMembers(scopes, cycleId, query) })
 const filterOptionsProvider = computed(() => { const scopes = [props.scope], cycleId = props.cycleId; return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(scopes, cycleId, key, keyword) })
+const filterScopeKey = computed(() => JSON.stringify([props.cycleId, props.scope.project_id, props.scope.node_id, props.scope.phase_id, props.scope.scope_key, employeeSwitchEpoch.value]))
+providePerformanceFilterPreparation(() => props.cycleId ? filterScopeKey.value : null, () => filterOptionsProvider.value)
 const filters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
 function setFilters(value: PerformanceMemberFilters) { filters.value = value }
-watch(() => props.scope.scope_key, () => { filters.value = { logic: 'and', conditions: [] } })
+watch(filterScopeKey, () => { filters.value = { logic: 'and', conditions: [] } })
 const presetProvider = computed(() => {
   const scope = { cycle_id: props.cycleId, source: 'calibration' as const, scope_keys: JSON.stringify([props.scope.scope_key]) }
   return {
@@ -65,8 +68,8 @@ onBeforeUnmount(() => { ++sequence })
       <ProjectMemberListPanel v-if="tab === 'members'" :key="`${scope.scope_key}:${memberVersion}`" stable-loading variant="embedded" member-picker v-model:filters="filters" :project-id="scope.project_id" :show-export="false" :readonly="scope.read_only" :review-context="{ nodeId: scope.node_id, state: 'all', phaseId: scope.phase_id }" :provider="provider" :cycle-id="cycleId" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" :preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id, role_key: 'assessment.calibrator' }" @select-member="emit('open-member', { node, member: $event })" @remind-evaluate="emit('remind-evaluate', { node, ...$event })">
         <template #empty><CalibrationState /></template>
       </ProjectMemberListPanel>
-      <template v-else-if="tab === 'matrix'"><slot v-if="$slots.matrix" name="matrix" :scope="scope" :filters="filters" :set-filters="setFilters" /><p v-else role="status">矩阵分析尚未接入当前校准任务。</p></template>
-      <template v-else-if="tab === 'report'"><slot v-if="$slots.report" name="report" :scope="scope" :filters="filters" :set-filters="setFilters" /><p v-else role="status">统计报表尚未接入当前校准任务。</p></template>
+      <template v-else-if="tab === 'matrix'"><slot v-if="$slots.matrix" name="matrix" :scope="scope" :filters="filters" :set-filters="setFilters" :filter-options-provider="filterOptionsProvider" /><p v-else role="status">矩阵分析尚未接入当前校准任务。</p></template>
+      <template v-else-if="tab === 'report'"><slot v-if="$slots.report" name="report" :scope="scope" :filters="filters" :set-filters="setFilters" :filter-options-provider="filterOptionsProvider" /><p v-else role="status">统计报表尚未接入当前校准任务。</p></template>
     </PerformanceLineTabs>
   </CalibrationContentSurface>
 </template>

@@ -57,7 +57,7 @@
             @select-member="emit('open-member', { node, member: $event })"
             @remind-evaluate="emit('remind-evaluate', { node, ...$event })"
           />
-          <slot v-else-if="evaluationTab === 'matrix' || evaluationTab === 'reports'" name="analysis" :key="analysisScopeKey" :tab="evaluationTab === 'matrix' ? 'matrix' : 'report'">
+          <slot v-else-if="evaluationTab === 'matrix' || evaluationTab === 'reports'" name="analysis" :key="analysisScopeKey" :tab="evaluationTab === 'matrix' ? 'matrix' : 'report'" :filters="analysisFilters" :set-filters="setAnalysisFilters" :filter-options-provider="reviewFilterOptionsProvider">
             <PerformanceReviewScopeAnalysis
               v-if="props.projectId && analysisCycleId"
               :key="analysisScopeKey"
@@ -90,6 +90,8 @@
           :node-id="node.node_id"
           :sources="shows360Feedback ? feedbackSources : undefined"
           :stable-loading="stableLoading"
+          :phase-id="node.phase_id"
+          :cycle-id="analysisCycleId || undefined"
           @open-task="openFeedbackTask"
           @remind-evaluate="emit('remind-evaluate', { node, ...$event })"
         />
@@ -156,6 +158,7 @@ import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import { ASSESSMENT_ROLE_CODES, isReviewer360Node, isSelfEvaluationNode } from './performanceExecutorOptions'
 import { performanceReviewDisplay } from './performanceReviewDisplay'
 
+import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 const props = defineProps<{
   loading: boolean
   error: string
@@ -192,16 +195,20 @@ const analysisCycleId = computed(() => {
   return Number.isSafeInteger(id) && id > 0 ? id : null
 })
 const analysisScopeKey = computed(() => JSON.stringify([props.projectId, analysisCycleId.value, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, employeeSwitchEpoch.value]))
+function setAnalysisFilters(value: PerformanceMemberFilters) { analysisFilters.value = value }
 watch(() => props.node?.node_id, () => { evaluationTab.value = 'members' })
 const analysisFilters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
 watch(analysisScopeKey, () => { analysisFilters.value = { logic: 'and', conditions: [] } })
 const reviewFilterOptionsProvider = computed(() => {
   if (props.memberFilterOptionsProvider) return props.memberFilterOptionsProvider
-  const projectId = props.projectId
-  const node = props.node
-  if (!projectId || !node?.node_id) return undefined
-  return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(Number(projectId), node.node_id, node.phase_id || null, key, keyword)
+  const projectId = props.projectId, nodeId = props.node?.node_id, phaseId = props.node?.phase_id || null
+  if (!projectId || !nodeId) return undefined
+  return (key?: string, keyword?: string) => performanceWorkbenchApi.taskAnalysisFilterOptions(Number(projectId), nodeId, phaseId, key, keyword)
 })
+providePerformanceFilterPreparation(
+  () => analysisCycleId.value && (showsTabbedWorkspace.value || (showsEvaluationWorkspace.value && !showsFeedbackTable.value && displayConfig.value?.table === 'members')) ? analysisScopeKey.value : null,
+  () => reviewFilterOptionsProvider.value,
+)
 const analysisPresetProvider = computed(() => {
   const cycleId = analysisCycleId.value
   const projectId = props.projectId

@@ -5,7 +5,9 @@ import { projectManagementApi, performanceWorkbenchApi, fetchPerformanceColumnPr
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import PerformanceListToolbar, { type MemberSearchPerson } from './PerformanceListToolbar.vue'
 import PerformanceMemberFilter from './PerformanceMemberFilter.vue'
+import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
 import type { PerformanceMemberFilters } from '@/api/performance'
+import { usePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceTableSummary from './PerformanceTableSummary.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
@@ -85,6 +87,7 @@ watch(selectedKeys, keys => {
 const keyword = ref('')
 const memberToolbar = ref<InstanceType<typeof PerformanceListToolbar> | null>(null)
 const filterOpen = ref(false)
+const filterPreparation = usePerformanceFilterPreparation(() => props.filterOptionsProvider)
 const filterAnchor = ref<HTMLElement | null>(null)
 const memberFilters = ref<PerformanceMemberFilters>({ logic: 'and', conditions: [] })
 const effectiveFilters = computed(() => props.filters ?? memberFilters.value)
@@ -560,11 +563,14 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       @update:employee-no="onMemberPickerChange"
       @filter="supportsMemberFilters ? openMemberFilter() : variant === 'calibration' || variant === 'embedded' ? (page = 1, loadMembers()) : openMemberFilter()"
     >
+      <template v-if="supportsMemberFilters && filterPreparation" #filters>
+        <PerformanceWorkspaceFilter :cycle-id="cycleId" :context-key="memberScopeKey" :model-value="effectiveFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @update:model-value="applyMemberFilters" />
+      </template>
       <template v-if="showExport" #actions>
         <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || Boolean(error) || !total || awaitingTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
       </template>
     </PerformanceListToolbar>
-    <PerformanceMemberFilter v-if="supportsMemberFilters" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
+    <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
     <PerformanceTableSummary v-if="!awaitingTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
     <PerformanceLoadingIndicator v-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />

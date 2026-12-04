@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import CalibrationSingleTask from './CalibrationSingleTask.vue'
+import CalibrationScopeAnalysis from './CalibrationScopeAnalysis.vue'
 import CalibrationTaskCompletion from './CalibrationTaskCompletion.vue'
 import PerformanceReviewContent from '../PerformanceReviewContent.vue'
 import ProjectMemberListPanel from '../ProjectMemberListPanel.vue'
@@ -34,6 +35,21 @@ describe('single calibration shares task completion and scoped distribution', ()
     expect(performanceCalibrationApi.scopeFilterOptions).toHaveBeenCalledWith([scope], 1, 'name', '成员')
     wrapper.unmount()
   })
+  it('shares prepared calibration fields and applied conditions between member and analysis tabs', async () => {
+    vi.mocked(performanceCalibrationApi.scopeFilterOptions).mockResolvedValue({ fields: [] })
+    const wrapper = mount(CalibrationSingleTask, { props: { scope, cycleId: 1, pendingMemberCount: 2 }, global: { stubs: { ProjectMemberListPanel: true, CalibrationScopeAnalysis: true } } })
+    const panel = wrapper.getComponent(ProjectMemberListPanel)
+    const provider = panel.props('filterOptionsProvider')
+    const filters = { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E1'] }] }
+    panel.vm.$emit('update:filters', filters)
+    for (const label of ['矩阵分析', '统计报表']) {
+      await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+      expect(wrapper.getComponent(CalibrationScopeAnalysis).props()).toMatchObject({ filterOptionsProvider: provider, filters })
+    }
+    expect(vi.mocked(performanceCalibrationApi.scopeFilterOptions).mock.calls).toEqual([[[scope], 1, undefined, undefined]])
+    wrapper.unmount()
+  })
+
   it('shows the task scope, absolute deadline and pending count below the title, without a pending badge', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T00:00:00Z'))
     const wrapper = mountSingle()

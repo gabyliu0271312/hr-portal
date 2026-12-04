@@ -14,9 +14,12 @@ afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = '' })
 describe('all authorized calibration people', () => {
   it('renders only the selected existing member or aggregate analysis panel', async () => {
     const load = vi.spyOn(performanceCalibrationApi, 'scopeMembers')
+    const fields = vi.spyOn(performanceCalibrationApi, 'scopeFilterOptions').mockResolvedValue({ fields: [] })
     const tasks = [scope('a'), scope('b', 2)]
     const wrapper = mount(CalibrationAllPeople, { props: { tasks, cycleId: 1 }, global: { stubs: { ProjectMemberListPanel: true, CalibrationScopeAnalysis: true } } })
     expect(wrapper.getComponent(ProjectMemberListPanel).props('variant')).toBe('embedded')
+    const provider = wrapper.getComponent(ProjectMemberListPanel).props('filterOptionsProvider')
+    expect(fields).toHaveBeenCalledTimes(1)
     expect(wrapper.findComponent(CalibrationScopeAnalysis).exists()).toBe(false)
     await wrapper.setProps({ tab: 'matrix' })
     expect(wrapper.findComponent(ProjectMemberListPanel).exists()).toBe(false)
@@ -26,7 +29,8 @@ describe('all authorized calibration people', () => {
     analysis.vm.$emit('open-member', payload)
     expect(wrapper.emitted('open-member')?.[0]?.[0]).toEqual(payload)
     await wrapper.setProps({ tab: 'report' })
-    expect(wrapper.getComponent(CalibrationScopeAnalysis).props('tab')).toBe('report')
+    expect(wrapper.getComponent(CalibrationScopeAnalysis).props()).toMatchObject({ tab: 'report', filterOptionsProvider: provider })
+    expect(fields).toHaveBeenCalledTimes(1)
     expect(load).not.toHaveBeenCalled()
     wrapper.unmount()
   })

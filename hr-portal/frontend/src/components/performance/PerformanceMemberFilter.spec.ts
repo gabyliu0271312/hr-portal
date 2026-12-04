@@ -17,6 +17,7 @@ import PerformanceSelectShell from './PerformanceSelectShell.vue'
 import { ElDatePicker } from 'element-plus'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { getPerformanceFilterConditions, performanceFilterConditionsRevision } from '@/api/performanceFieldSettings'
+import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 import { createFieldSettingsPreview } from './performanceFieldSettings'
 
 enableAutoUnmount(afterEach)
@@ -201,25 +202,37 @@ describe('cycle member advanced filters', () => {
     await flushPromises()
     expect(wrapper.findComponent(PerformanceMemberFilterField).props('fields')).toEqual([field])
   })
-  it('opens on a cold click without waiting for field permissions', async () => {
-    let resolve!: (value: { fields: MemberFilterField[] }) => void
-    const provider = vi.fn(() => new Promise<{ fields: MemberFilterField[] }>(done => { resolve = done }))
-    const wrapper = mount(PerformanceWorkspaceFilter, { attachTo: document.body, props: { cycleId: 1, optionsProvider: provider } })
-    await wrapper.get('.filter-button').trigger('click')
+  it('opens the prepared filter with saved defaults and selectable fields on the first click', async () => {
+    const level = { ...field, key: 'position_level', label: '职级' }
+    const department = { ...field, key: 'department', label: '直属部门' }
+    const rules = createFieldSettingsPreview().default_filter_condition.filter_conditions
+    const settings = ['directDepartment', 'level', 'directLeader'].map(key => ({ ...rules.find(rule => rule.filter_key === key)!, default: true }))
+    let resolveFields!: (value: { fields: MemberFilterField[] }) => void
+    let resolveSettings!: (value: typeof rules) => void
+    const provider = vi.fn(() => new Promise<{ fields: MemberFilterField[] }>(done => { resolveFields = done }))
+    vi.mocked(getPerformanceFilterConditions).mockReturnValueOnce(new Promise(done => { resolveSettings = done }))
+    const wrapper = mount(defineComponent({
+      components: { PerformanceWorkspaceFilter },
+      setup() { providePerformanceFilterPreparation(() => 'review-scope', () => provider); return { provider } },
+      template: '<PerformanceWorkspaceFilter :cycle-id="1" :options-provider="provider" />',
+    }), { attachTo: document.body })
+    const clickFilter = () => wrapper.get('.filter-button').trigger('click')
+    await clickFilter()
+    expect(wrapper.get('.filter-button').attributes('disabled')).toBeDefined()
+    expect(document.body.querySelector<HTMLElement>('[aria-label="成员筛选"]')?.style.display).toBe('none')
+    resolveFields({ fields: [level, department] }); await flushPromises()
+    expect(wrapper.get('.filter-button').attributes('disabled')).toBeDefined()
+    resolveSettings(settings); await flushPromises()
+    expect(wrapper.get('.filter-button').attributes('disabled')).toBeUndefined()
+    await clickFilter()
     const dialog = document.body.querySelector<HTMLElement>('[aria-label="成员筛选"]')!
     expect(dialog.style.display).not.toBe('none')
-    expect(dialog.querySelectorAll('.member-filter__row')).toHaveLength(1)
-    ;[...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('添加条件'))!.click()
-    await flushPromises()
-    const picker = document.body.querySelector('[aria-label="条件2字段选项"]')!
-    expect(picker.querySelector('[role="status"]')?.textContent).toContain('正在加载可用字段')
-    expect(picker.querySelector('[role="option"]')).toBeNull()
-    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-    resolve({ fields: [field] })
-    await flushPromises()
-    expect(dialog.querySelectorAll('.member-filter__row')).toHaveLength(2)
-    expect(picker.querySelector('[role="status"]')).toBeNull()
-    expect(picker.querySelectorAll('[role="option"]').length).toBeGreaterThan(0)
+    const fields = wrapper.findAllComponents(PerformanceMemberFilterField)
+    expect(fields.map(row => row.props('modelValue'))).toEqual(['department', 'position_level'])
+    fields[0].vm.open(); await flushPromises()
+    const picker = document.body.querySelector('[aria-label="条件1字段选项"]')!
+    expect(picker.textContent).not.toContain('正在加载可用字段')
+    expect(picker.querySelector('[role="option"]')?.textContent).toContain('直属部门')
     expect(provider).toHaveBeenCalledTimes(1)
   })
 
@@ -278,6 +291,30 @@ describe('cycle member advanced filters', () => {
     row.vm.$emit('update:modelValue', 'name')
     await flushPromises()
     expect(row.props('modelValue')).toBe('name')
+  })
+
+  it('retries a failed preparation at the entry and rejects late fields after changing scope', async () => {
+    let resolveOld!: (value: { fields: MemberFilterField[] }) => void
+    const provider = vi.fn()
+      .mockReturnValueOnce(new Promise(done => { resolveOld = done }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ fields: [] })
+      .mockRejectedValueOnce({ response: { status: 403 } })
+    const wrapper = mount(defineComponent({
+      components: { PerformanceWorkspaceFilter }, props: { scope: { type: String, required: true } },
+      setup(props) { providePerformanceFilterPreparation(() => props.scope, () => provider); return { provider } },
+      template: '<PerformanceWorkspaceFilter :cycle-id="1" :context-key="scope" :options-provider="provider" />',
+    }), { props: { scope: 'old' }, attachTo: document.body })
+    await wrapper.setProps({ scope: 'new' }); await flushPromises()
+    resolveOld({ fields: [field] }); await flushPromises()
+    await wrapper.get('[aria-label="重试加载筛选"]').trigger('click'); await flushPromises()
+    expect(wrapper.get('.filter-button').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.filter-button').trigger('click')
+    expect(wrapper.findAllComponents(PerformanceMemberFilterField)).toHaveLength(0)
+    await wrapper.setProps({ scope: 'denied' }); await flushPromises()
+    expect(wrapper.get('button[aria-label="无筛选权限"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[aria-label="重试加载筛选"]').exists()).toBe(false)
+    expect(document.body.querySelector<HTMLElement>('[aria-label="成员筛选"]')?.style.display).toBe('none')
   })
 
   it('caches loaded candidates per scope and reuses them when reopened', async () => {
