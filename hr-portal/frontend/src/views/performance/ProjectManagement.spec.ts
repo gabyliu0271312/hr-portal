@@ -1263,7 +1263,7 @@ describe('ProjectManagement', () => {
       { key: 'management-comm', kind: 'node' as const, node_id: 'comm', node_name: '绩效沟通', status: 'completed' as const, employee_no: 'E1', can_remind: false, form_schema: [{ id: 'advice', name: '发展建议', fields: [{ id: 'text', type: 'rich_text' as const, label: '发展建议' }] }], answers: { text: '沟通已提交内容' } },
       { key: 'management-final', kind: 'node' as const, node_id: 'final', node_name: '上级评估', status: 'completed' as const, employee_no: 'E1', can_remind: false, form_schema: [{ id: 'review', name: '绩效内容', fields: [{ id: 'text', type: 'rich_text' as const, label: '评估' }] }], answers: { text: '上级已提交内容' } },
     ]
-    vi.mocked(mockedApi.memberDetail).mockResolvedValue({ task_id: 41, task_kind: 'result_communication', entry_mode: 'template_task', node_name: '绩效沟通', editable: false, submit_allowed: false, opened_at: '2026-02-06T03:30:00Z', opened_by: '实际开通人', person: { employee_no: 'E1', display_name: '管理可见员工' }, form_schema: [], answers: {}, management_tabs: tabs, default_active_tab: 'management-comm' })
+    vi.mocked(mockedApi.memberDetail).mockResolvedValue({ task_id: 41, task_kind: 'result_communication', entry_mode: 'template_task', node_name: '绩效沟通', editable: false, submit_allowed: false, opened_at: '2026-02-06T03:30:00Z', opened_by: '实际开通人', opening_method: 'manual', person: { employee_no: 'E1', display_name: '管理可见员工' }, form_schema: [], answers: {}, management_tabs: tabs, default_active_tab: 'management-comm' })
     const wrapper = mountView()
     await flushPromises()
     await wrapper.findAll('.line-tab')[1].trigger('click')
@@ -1277,7 +1277,7 @@ describe('ProjectManagement', () => {
     await flushPromises()
     expect(mockedApi.memberDetail).toHaveBeenCalledWith(3, 'E1', 71, '')
     expect(document.body.textContent).toContain('沟通已提交内容')
-    expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')?.textContent).toBe('本次绩效结果已于 2026-02-06 11:30（GMT+8） 开通')
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')?.textContent).toBe('本次绩效结果已由 实际开通人 在 2026-02-06 11:30（GMT+8） 开通。')
     expect(document.body.querySelector('.performance-drawer__mask')).toBeNull()
     expect(document.body.querySelector('.performance-review-completion-notice__edit')).toBeNull()
     const drawerTabs = Array.from(document.body.querySelectorAll('.performance-drawer .line-tab'))

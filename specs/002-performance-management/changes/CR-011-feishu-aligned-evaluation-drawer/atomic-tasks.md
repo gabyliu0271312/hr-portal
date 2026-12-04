@@ -137,3 +137,13 @@
 - 校准沿用原任务授权及项目、环节、阶段、成员快照；在当前节点快照启用时只接本次未开通周期，不赋予往期查询能力。HRBP／项目管理员、本人结果沿用既有范围及配置。关闭快照子项停止展示；需要回退时只撤销本节增量，不改权限、填写工作区、草稿、提交、迁移和历史记录。
 - 原开发工作树：后端 11 项和前端 322 项定向用例通过，UI 规则、类型检查、构建通过；评估页扩大回归及单独复跑有两项团队／关注结果的报表筛选断言失败（多发一次筛选请求），不在本轮修改范围。未跑本轮 Chromium、真实业务账号/API、PostgreSQL 或生产验收，不勾选整卡；未部署。
 - 主分支基线 `a7cd14c5` 隔离复验：前端 5 套共 504 项、后端 11 项（含 SQLite）通过，报表筛选失败未复现；UI 规则 0 违规，`git diff --check` 通过。
+
+## CR-011-T08 成员详情的截止与开通提示（2026-12-04）
+
+- [ ] 本地实现与定向验收完成，真实账号/API 与 PostgreSQL 未验收。依据用户确认方案及本 CR 的 AC1–AC3、交互 §10；原抽屉、页签和 360° 提示为视觉基线，不另建页面或蓝图。
+- 边界：现有 `projects_router.py`、前端绩效 API 类型、共享评估详情抽屉及其项目管理／团队入口、相应既有测试、本 CR。只读 DTO 从开通记录及流程快照派生 `opening_method`（`manual`/`automatic`/`null`）与 `is_final_evaluation`；截止时间和提交状态沿用当前页签。无写入、权限、迁移、外部系统或发布改动；回退仅撤销本卡增量。
+- 验收：过期前后自动切换、切签用本环节时间、已提交／未配置／无任务不误报。人工开通与逾期未提交同时出现，正常开通原文不变；历史缺姓名降级，未开通不显示；团队超范围仍拒绝。
+- 前端：`npm --prefix hr-portal/frontend test -- src/components/performance/PerformanceReviewEvaluationDrawer.spec.ts src/views/performance/ProjectManagement.spec.ts src/components/performance/PerformanceReviewer360Preview.spec.ts --no-cache --silent` → 226 通过；`Review.spec.ts` 定向团队／关注入口 4 通过。`npm --prefix hr-portal/frontend run build` 通过；相关 Vue 文件 UI 规则 0 违规。
+- 后端：`hr-portal/backend/.venv/Scripts/python.exe -m pytest hr-portal/backend/tests/test_performance_projects.py -k 'member_opening_metadata or team_detail_shared_response or management_detail_defaults_latest' -q --tb=short` → 6 通过；整文件 1299 通过、5 跳过、3 失败。内存对照移除本轮生产代码增量后，仍复现原有两项 360° 策略断言及一项「更多参考」`project.status` 夹具错误，未修改这些用例的业务口径。
+- 主分支基线 `425928dd` 隔离复验：前端定向 230 项、后端定向 6 项通过，UI 检查 0 违规。后端整文件仍为 1299 通过、5 跳过、3 失败；三项失败均在未修改的同一主分支上复现。未操作部署。
+- Chromium 桌面合成数据：姓名 `rgb(51, 112, 255)`、警示底色 `rgb(255, 243, 229)`，GMT+8 时间和双提示共存、黄条位于空态上方，页面异常 0。已检查独立截图 `%TEMP%/cr-011-t08-lNoZnW/CR-011-T08-implemented-result-notices.png`；非真实业务账号或生产证据。

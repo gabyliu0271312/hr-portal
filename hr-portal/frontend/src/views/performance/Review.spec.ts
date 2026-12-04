@@ -376,7 +376,7 @@ describe('PerformanceReview', () => {
     vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ kind, cycle: navigationOf(1).active_cycle!, projects: [], member_count: 1, completion_nodes: [] })
     const wrapper = mount(PerformanceResultScopeView, { props: { kind, cycleId: 1 }, global: { stubs: { PerformanceLineTabs: true, PerformanceReviewEvaluationDrawer: true } } })
     await flushPromises()
-    expect(wrapper.getComponent(PerformanceReviewEvaluationDrawer).props()).toMatchObject({ modelValue: true, employeeNo: 'E001', projectId: 3, activeTab: 'management-appeal', showResultOpeningNotice: kind === 'team' })
+    expect(wrapper.getComponent(PerformanceReviewEvaluationDrawer).props()).toMatchObject({ modelValue: true, employeeNo: 'E001', projectId: 3, activeTab: 'management-appeal', showResultNotices: kind === 'team' })
     wrapper.unmount()
   })
 

@@ -1406,7 +1406,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         "reference_tabs": reference_tabs,
         **({
             key: management_detail[key]
-            for key in ("management_tabs", "default_active_tab", "stage_views", "root_review_id", "opened_at", "opened_by", "cycle")
+            for key in ("management_tabs", "default_active_tab", "stage_views", "root_review_id", "opened_at", "opened_by", "opening_method", "cycle")
             if management_detail is not None and key in management_detail
         }),
     }
@@ -5649,11 +5649,13 @@ async def _result_opening_detail(project, member, db):
         PerformanceResultOpening.employee_no == member.employee_no,
     ))
     if opening is None:
-        return {"opened_at": None, "opened_by": None}
+        return {"opened_at": None, "opened_by": None, "opening_method": None}
+    actor_type = opening.opened_by_type
+    method = "automatic" if actor_type == "SYSTEM" else "manual" if actor_type in {"EMPLOYEE", "PORTAL_USER"} else None
     name = None
-    if opening.opened_by_type == "SYSTEM":
+    if actor_type == "SYSTEM":
         name = "系统"
-    elif opening.opened_by_type == "EMPLOYEE":
+    elif actor_type == "EMPLOYEE":
         person = await db.scalar(select(PerformanceAuthorizationSnapshotPerson).join(
             PerformanceProjectMemberSnapshot,
             PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
@@ -5661,10 +5663,10 @@ async def _result_opening_detail(project, member, db):
                 PerformanceProjectMemberSnapshot.project_id == project.id,
                 PerformanceAuthorizationSnapshotPerson.employee_no == opening.opened_by_ref))
         name = person.display_name if person else None
-    elif opening.opened_by_type == "PORTAL_USER" and str(opening.opened_by_ref).isdigit():
+    elif actor_type == "PORTAL_USER" and str(opening.opened_by_ref).isdigit():
         user = await db.get(User, int(opening.opened_by_ref))
         name = user.display_name if user else None
-    return {"opened_at": opening.opened_at, "opened_by": name.strip() if name and name.strip() else None}
+    return {"opened_at": opening.opened_at, "opened_by": name.strip() if name and name.strip() else None, "opening_method": method}
 
 
 async def _project_member_detail(
@@ -5937,6 +5939,7 @@ async def _project_member_detail(
             "node_name": (relation.get("reference_settings") or {}).get("page_name") or node.name,
             "task_id": representative.id if representative is not None and not anonymous else None,
             "task_kind": node.node_type, "employee_no": employee_no, "status": status,
+            "is_final_evaluation": node is final_node and node.node_type == "evaluation",
             "deadline_at": deadline, "submitted_at": representative.submitted_at if representative and not anonymous else None,
             "submitted_by": next((item["display_name"] for item in submissions if representative is not None and item["submitted_at"] == representative.submitted_at), None),
             "answer_submissions": submissions, "result_history": history,

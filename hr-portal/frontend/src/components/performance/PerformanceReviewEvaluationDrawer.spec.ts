@@ -461,17 +461,62 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(document.body.querySelector('.reconsideration-history-dialog')).toBeNull()
   })
 
-  it.each([undefined, '实际开通人', '系统'])('shows only the opening time regardless of opener metadata: %s', async openedBy => {
-    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({ ...structuredClone(task), opened_at: '2026-02-06T03:30:00Z', opened_by: openedBy })
-    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, showResultOpeningNotice: true } })
+  it.each([
+    { opening_method: 'manual', opened_by: '实际开通人' },
+    { opening_method: 'manual', opened_by: null },
+    { opening_method: 'automatic', opened_by: '系统' },
+    { opening_method: undefined, opened_by: '实际开通人' },
+  ] as const)('renders opening metadata without guessing from the display name: %j', async metadata => {
+    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({ ...structuredClone(task), opened_at: '2026-09-02T02:48:00Z', ...metadata })
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, showResultNotices: true } })
     await flushPromises()
-    expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')?.textContent).toBe('本次绩效结果已于 2026-02-06 11:30（GMT+8） 开通')
+    const notice = document.body.querySelector('.performance-review-evaluation-drawer__opening')
+    const manualName = metadata.opening_method === 'manual' ? metadata.opened_by : null
+    expect(notice?.textContent).toBe(manualName
+      ? '本次绩效结果已由 实际开通人 在 2026-09-02 10:48（GMT+8） 开通。'
+      : '本次绩效结果已于 2026-09-02 10:48（GMT+8） 开通')
+    expect(notice?.querySelector('.performance-review-evaluation-drawer__opener')?.textContent ?? null).toBe(manualName)
   })
 
   it('does not show an opening notice for an unopened result', async () => {
-    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, showResultOpeningNotice: true } })
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, showResultNotices: true } })
     await flushPromises()
     expect(document.body.querySelector('.performance-review-evaluation-drawer__opening')).toBeNull()
+  })
+
+  it('shows the selected unsubmitted stage warning above the empty state, even when results were opened manually', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-08-21T15:58:59Z'))
+    const base: PerformanceReferenceTab = { key: 'communication', node_id: 'communication', node_name: '绩效沟通并开通结果', task_id: 12, task_kind: 'result_communication', employee_no: 'E001', status: 'pending', deadline_at: '2026-08-21T15:59:00Z', form_schema: [], answers: {}, can_remind: false }
+    const final = { ...base, key: 'final', node_id: 'final', node_name: '自定义终评名称', task_kind: 'evaluation', is_final_evaluation: true, deadline_at: '2026-08-20T15:59:00Z' }
+    const other = { ...final, key: 'other', node_id: 'other', node_name: '终评', is_final_evaluation: false }
+    const detailLoader = vi.fn().mockResolvedValue({
+      ...structuredClone(task), has_draft: true, opened_at: '2026-08-21T15:50:00Z', opening_method: 'manual', opened_by: '实际开通人', management_tabs: [base, final, other],
+    })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, activeTab: base.key, detailLoader, showResultNotices: true, readonly: true } })
+    await flushPromises()
+    const warning = () => document.body.querySelector('.performance-review-evaluation-drawer__stage-deadline')
+    expect(document.body.querySelector('.performance-reference-empty')?.textContent).toContain('暂未提交')
+    expect(warning()).toBeNull()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(warning()?.textContent?.trim()).toBe('该环节已于 2026-08-21 23:59（GMT+8） 截止；如有疑问，请联系你的 HRBP。')
+    expect(warning()?.nextElementSibling?.textContent).toContain('暂未提交')
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__opener')?.textContent).toBe('实际开通人')
+    await wrapper.setProps({ activeTab: final.key })
+    expect(warning()?.textContent).toContain('2026-08-20 23:59（GMT+8）')
+    await wrapper.setProps({ activeTab: other.key })
+    expect(warning()).toBeNull()
+  })
+
+  it.each([
+    { status: 'completed' }, { submitted_at: '2026-08-20T15:59:00Z' }, { task_id: null }, { deadline_at: null },
+  ] as const)('does not show the stage warning for completed/submitted tasks or missing data: %j', async fields => {
+    const tab: PerformanceReferenceTab = { key: 'communication', node_id: 'communication', node_name: '绩效沟通', task_id: 12, task_kind: 'result_communication', employee_no: 'E001', status: 'overdue', deadline_at: '2026-08-21T15:59:00Z', form_schema: [], answers: {}, can_remind: false, ...fields }
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), management_tabs: [tab] })
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, activeTab: tab.key, detailLoader, showResultNotices: true } })
+    await flushPromises()
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__stage-deadline')).toBeNull()
   })
 
   it('keeps reconsideration history and displayed results independent from final result changes', async () => {

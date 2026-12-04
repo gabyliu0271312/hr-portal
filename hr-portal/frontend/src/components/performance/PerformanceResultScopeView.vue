@@ -18,7 +18,7 @@
       :detail-loader="detailLoader"
       :active-tab="drawerTab"
       :member="drawerMember"
-      :show-result-opening-notice="kind === 'team'"
+      :show-result-notices="kind === 'team'"
       readonly
       @update:active-tab="updateDrawerTab"
       @close="closeDrawer"

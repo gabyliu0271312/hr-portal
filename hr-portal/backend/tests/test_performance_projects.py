@@ -13650,17 +13650,28 @@ def management_member_data(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_team_detail_shared_response_never_exposes_member_actions(management_member_data, monkeypatch):
+    from datetime import UTC, datetime
     from unittest.mock import AsyncMock
+    from fastapi import HTTPException
     from app.performance import result_view_scope
     data = management_member_data
+    when = datetime(2026, 9, 2, 2, 48, tzinfo=UTC)
+    data.db.opening = SimpleNamespace(opened_at=when, opened_by_type="EMPLOYEE", opened_by_ref="ACTUAL")
+    data.db.opening_person = SimpleNamespace(display_name="真实开通人")
     monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"activity_manager": [], "hrbp": [], "leader": []}))
     shared = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1)
     assert "member_actions" not in shared
     monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", AsyncMock(return_value=SimpleNamespace(
         scopes={1: {"E1"}}, projects=[data.project],
     )))
-    team = await data.routes.result_view_member_detail("team", 1, "E1", cycle_id=1, root_review_id=1, context=context(), db=data.db)
+    team = await data.routes.result_view_member_detail("team", 1, "E1", cycle_id=1, root_review_id=1, context=context(), db=data.db, view="drawer", tab="management-node-30")
     assert "member_actions" not in team
+    assert {key: team[key] for key in ("opened_at", "opened_by", "opening_method")} == {
+        "opened_at": when, "opened_by": "真实开通人", "opening_method": "manual",
+    }
+    with pytest.raises(HTTPException) as exc:
+        await data.routes.result_view_member_detail("team", 1, "E2", cycle_id=1, context=context(), db=data.db)
+    assert exc.value.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -13984,8 +13995,8 @@ async def test_management_detail_actions_reuse_member_tasks_nodes_and_actor(mana
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind,name", [("EMPLOYEE", "真实开通人"), ("SYSTEM", "系统"), ("PORTAL_USER", "平台开通人"), ("MISSING", None)])
-async def test_member_opening_metadata_uses_actual_actor(management_member_data, monkeypatch, kind, name):
+@pytest.mark.parametrize("kind,name,method", [("EMPLOYEE", "真实开通人", "manual"), ("SYSTEM", "系统", "automatic"), ("PORTAL_USER", "平台开通人", "manual"), ("MISSING", None, None)])
+async def test_member_opening_metadata_uses_actual_actor(management_member_data, monkeypatch, kind, name, method):
     from datetime import UTC, datetime
     from app.users.models import User
     data = management_member_data
@@ -13998,11 +14009,13 @@ async def test_member_opening_metadata_uses_actual_actor(management_member_data,
     monkeypatch.setattr(data.db, "get", get)
     detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1)
     assert detail["opened_at"] == when and detail["opened_by"] == name
+    assert detail["opening_method"] == method
     if kind == "EMPLOYEE":
         data.db.opening_person = None
-        assert (await data.routes._result_opening_detail(data.project, data.members[0], data.db))["opened_by"] is None
+        missing_name = await data.routes._result_opening_detail(data.project, data.members[0], data.db)
+        assert missing_name == {"opened_at": when, "opened_by": None, "opening_method": "manual"}
     data.db.opening = None
-    assert await data.routes._result_opening_detail(data.project, data.members[0], data.db) == {"opened_at": None, "opened_by": None}
+    assert await data.routes._result_opening_detail(data.project, data.members[0], data.db) == {"opened_at": None, "opened_by": None, "opening_method": None}
 
 
 @pytest.mark.asyncio
@@ -14014,6 +14027,7 @@ async def test_management_detail_defaults_latest_communication_merges_tasks_and_
     assert detail["task_id"] == 6
     assert [tab["node_id"] for tab in detail["management_tabs"]] == ["node-30", "node-20", "node-10"]
     final = detail["management_tabs"][1]
+    assert [tab["is_final_evaluation"] for tab in detail["management_tabs"]] == [False, True, False]
     assert len(final["form_schema"]) == 2
     assert len(final["answers"]) == 2
     assert set(final["answers"].values()) == {"已提交2"}

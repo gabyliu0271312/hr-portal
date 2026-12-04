@@ -1971,6 +1971,7 @@ export type PerformanceReferenceTab = {
   employee_no: string
   status: 'not_started' | 'pending' | 'overdue' | 'completed'
   task_kind?: string
+  is_final_evaluation?: boolean
   deadline_at?: string | null
   submitted_by?: string | null
   submitted_at?: string | null
@@ -2029,6 +2030,7 @@ export type PerformanceTemplateTask = {
   root_review_id?: number
   opened_at?: string | null
   opened_by?: string | null
+  opening_method?: 'manual' | 'automatic' | null
   project_id?: number
   node_id?: string
   return_view?: 'node' | 'drawer' | 'page'

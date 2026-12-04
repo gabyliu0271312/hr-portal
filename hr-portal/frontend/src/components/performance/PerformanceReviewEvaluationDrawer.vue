@@ -3,7 +3,10 @@
     <template v-if="!referencePage" #header>
       <div class="performance-review-evaluation-drawer__person">
         <PerformanceReviewPersonHeader :person="displayPerson" @translate="notifyTranslationUnavailable" @translate-menu="notifyTranslationUnavailable" @copy-link="emit('copy-link')"><template #actions-end><PerformanceMemberMoreMenu v-if="managementMember" :member="managementMember" @authorize="onMoreAuthorize" @transfer="onMoreTransfer" @delete="deleteOpen = true" /></template></PerformanceReviewPersonHeader>
-        <PerformancePromptNotice v-if="showResultOpeningNotice && task?.opened_at" type="info" multiline class="performance-review-evaluation-drawer__opening">本次绩效结果已于 {{ formatDate(task.opened_at) }} 开通</PerformancePromptNotice>
+        <PerformancePromptNotice v-if="showResultNotices && task?.opened_at" type="info" multiline class="performance-review-evaluation-drawer__opening">
+          <template v-if="task.opening_method === 'manual' && task.opened_by">本次绩效结果已由 <span class="performance-review-evaluation-drawer__opener">{{ task.opened_by }}</span> 在 {{ formatDate(task.opened_at) }} 开通。</template>
+          <template v-else>本次绩效结果已于 {{ formatDate(task.opened_at) }} 开通</template>
+        </PerformancePromptNotice>
       </div>
     </template>
     <header v-if="referencePage && task && !error" class="performance-review-evaluation-drawer__reference-header">
@@ -18,6 +21,10 @@
         <section v-else-if="task?.management_tabs && !loading && !error && managementTab" class="performance-review-evaluation-drawer__tab-content">
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ managementTab.node_name }}</span><PerformanceChangeHistory v-if="managementTab.reconsideration?.history.length || managementTab.result_history?.length" :key="managementTab.key" :history="managementTab.reconsideration?.history || managementTab.result_history || []" :sections="managementTab.reconsideration?.form_schema || managementTab.form_schema" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" /></div>
+            <PerformancePromptNotice v-if="clock > unsubmittedStageDeadline" type="warning" multiline role="status" class="performance-review-evaluation-drawer__stage-deadline">
+              <template #icon><PerformanceWarningFilledIcon inline /></template>
+              该环节已于 {{ formatDate(managementTab.deadline_at) }} 截止；如有疑问，请联系你的 HRBP。
+            </PerformancePromptNotice>
             <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" :readonly="referencePage" @edit="editReconsideration" @remind="remindReconsideration" />
             <PerformanceLockedEvaluationContent v-else-if="managementTabLocked" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === managementTab?.node_id && view.anonymous)" />
             <template v-else>
@@ -112,7 +119,7 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   referencePage?: boolean
   memberManagement?: boolean
-  showResultOpeningNotice?: boolean
+  showResultNotices?: boolean
   taskId?: number | string | null
   employeeNo?: string
   projectId?: number | string
@@ -200,14 +207,22 @@ const unsubmittedCalibrationResult = computed(() => {
   return result && !result.submitted ? result : null
 })
 const calibrationDeadline = computed(() => task.value?.task_kind === 'calibration' ? Date.parse(task.value.deadline_at || '') : NaN)
+const unsubmittedStageDeadline = computed(() => {
+  const tab = managementTab.value
+  if (!props.showResultNotices || !tab?.task_id || tab.kind === 'reviewer_360'
+    || !(tab.task_kind === 'result_communication' || tab.is_final_evaluation)
+    || tab.status === 'completed' || tab.submitted_at || tab.answer_submissions?.length) return NaN
+  return Date.parse(tab.deadline_at || '')
+})
 const clock = ref(Date.now())
 const calibrationDeadlinePassed = computed(() => clock.value > calibrationDeadline.value)
-watch(calibrationDeadline, (deadline, _, onCleanup) => {
+watch([calibrationDeadline, unsubmittedStageDeadline], (deadlines, _, onCleanup) => {
+  const hasUpcomingDeadline = () => deadlines.some(deadline => deadline >= clock.value)
   clock.value = Date.now()
-  if (!Number.isFinite(deadline) || clock.value > deadline) return
+  if (!hasUpcomingDeadline()) return
   const timer = window.setInterval(() => {
     clock.value = Date.now()
-    if (clock.value > deadline) window.clearInterval(timer)
+    if (!hasUpcomingDeadline()) window.clearInterval(timer)
   }, 1000)
   onCleanup(() => window.clearInterval(timer))
 })
@@ -386,7 +401,8 @@ onBeforeUnmount(() => { ++contextSequence; ++loadSequence; pendingDetails.clear(
 .performance-review-evaluation-drawer__reference-header { padding: var(--spacing-5) var(--spacing-5) var(--spacing-3); }
 .performance-review-evaluation-drawer__reference-header h1 { margin: 0 0 var(--spacing-4); font: var(--font-weight-semibold) var(--font-size-xl)/var(--page-title-line-height) var(--font-sans); }
 .performance-review-evaluation-drawer__loading{min-block-size:var(--performance-evaluation-loading-min-height);border-radius:var(--ui-surface-radius-all)}
-.performance-review-evaluation-drawer__person{width:100%;min-width:0;flex:1}.performance-review-evaluation-drawer__opening{margin-top:12px}
+.performance-review-evaluation-drawer__person{width:100%;min-width:0;flex:1}.performance-review-evaluation-drawer__opening{margin-top:var(--spacing-3)}
+.performance-review-evaluation-drawer__opener{color:var(--perf-b-500)}
 .performance-review-evaluation-drawer__scroll{display:flex;min-width:0;min-height:0;flex:1;flex-direction:column;overflow:auto;background:var(--performance-page-surface)}.performance-review-evaluation-drawer__scroll :deep(.line-tabs){min-height:100%;flex:1 0 auto}.performance-review-evaluation-drawer__scroll :deep(.template-section-header--readonly .performance-assessment-preview-header){margin-bottom:16px;padding-left:0}.performance-review-evaluation-drawer__scroll :deep(.template-section-header--readonly .performance-assessment-preview-header::before){display:none}.performance-review-evaluation-drawer__scroll :deep(.line-tabs-content),.performance-review-evaluation-drawer__scroll :deep(.line-tabs-pane){display:flex;min-height:0;flex:1 0 auto;flex-direction:column}.performance-review-evaluation-drawer__tab-content{display:flex;min-height:0;flex:1 0 auto;flex-direction:column;padding:12px 4px 12px 12px;box-sizing:border-box;background:var(--performance-page-surface)}.performance-review-evaluation-drawer__card{flex:1 0 auto;padding:12px 20px;box-sizing:border-box;border-radius:8px;background:var(--color-bg-card);box-shadow:rgba(31,35,41,.03) 0 4px 16px 4px,rgba(31,35,41,.02) 0 4px 8px,rgba(31,35,41,.02) 0 2px 4px -4px}.performance-review-evaluation-drawer__card :deep(.performance-reference-content){min-height:0}.performance-review-evaluation-drawer__card-title{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;color:var(--color-text-primary);font-size:16px;font-weight:600;line-height:24px}.performance-review-evaluation-drawer__card-title>span{min-width:0;overflow-wrap:anywhere}.performance-review-evaluation-drawer__card-title :deep(.reconsideration-detail__history-link){flex:none;margin:0 0 0 auto;font-size:14px;font-weight:400}.performance-review-evaluation-drawer__state{display:flex;min-height:320px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:14px}.performance-review-evaluation-drawer__state p{margin:0 0 12px}.performance-review-evaluation-drawer__state button{height:32px;padding:4px 16px;border:0;border-radius:6px;background:var(--color-primary);color:var(--color-bg-card);cursor:pointer;font:400 14px/22px var(--font-sans)}.performance-review-evaluation-drawer__state--error{color:var(--performance-completion-error-color)}.performance-review-evaluation-drawer__tab-placeholder{display:grid;min-height:360px;place-items:center;color:var(--color-text-placeholder);font-size:14px}
 .performance-stage-empty{display:flex;min-height:320px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:16px;line-height:24px}.performance-stage-empty p{margin:16px 0 24px}.performance-stage-empty__actions{display:flex;align-items:center;gap:12px}.performance-stage-empty__fill{display:inline-flex;align-items:center;justify-content:center;min-width:80px;height:32px;padding:4px 11px;box-sizing:border-box;border:1px solid var(--color-primary);border-radius:6px;background:var(--color-primary);color:var(--color-bg-card);cursor:pointer;font:400 14px/22px var(--font-sans)}.performance-stage-empty__fill:hover{background:var(--performance-evaluation-drawer-action-hover)}.performance-stage-empty__remind{display:inline-flex;align-items:center;justify-content:center;min-width:80px;height:32px;padding:4px 11px;box-sizing:border-box;border:1px solid var(--color-primary);border-radius:6px;background:var(--color-bg-card);color:var(--color-primary);cursor:pointer;font:400 14px/22px var(--font-sans)}.performance-stage-empty__remind:hover{background:var(--performance-page-surface)}.performance-stage-empty__remind svg{display:inline-block;width:14px;height:14px;margin-right:4px}.performance-remind-preview-link{color:var(--color-primary);cursor:pointer;font:400 14px/22px var(--font-sans);text-decoration:none}.performance-remind-preview-link:hover{color:var(--performance-evaluation-drawer-action-hover)}
 .performance-review-evaluation-drawer__tab-content.performance-review-evaluation-drawer__tab-content--history { padding-inline-end: var(--spacing-3); }
