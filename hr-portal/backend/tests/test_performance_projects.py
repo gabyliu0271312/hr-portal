@@ -13601,6 +13601,11 @@ def management_member_data(monkeypatch):
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [], first=lambda: None)
             values = nodes if entity is models.PerformanceProjectNodeSnapshot else tasks if entity is models.PerformanceNodeTask else members
             rows = list(values)
+            if entity is models.PerformanceNodeTask:
+                params = query.compile().params
+                rows = [row for row in rows if "member_snapshot_id_1" not in params or row.member_snapshot_id == params["member_snapshot_id_1"]]
+                if "revoked_at IS NULL" in str(query):
+                    rows = [row for row in rows if row.revoked_at is None]
             if entity is models.PerformanceProjectMember and query._limit_clause is not None:
                 start = query._offset_clause.value if query._offset_clause is not None else 0
                 rows = rows[start:start + query._limit_clause.value]
@@ -13700,7 +13705,7 @@ async def test_final_result_history_keeps_final_and_calibration_independent_from
     })
     monkeypatch.setattr(people_avatar, "load_avatar_fields", load_avatar)
     before = deepcopy([(item.before_state, item.after_state) for item in data.db.events])
-    history = await data.routes._final_result_history(data.project, data.members[0], data.nodes, data.tasks, schema, data.db)
+    history = await data.routes._final_result_history(data.project, 7, "E1", schema, data.db, nodes=data.nodes)
     assert [item["id"] for item in history] == [10, 9, 3, 2]
     assert [item["node_name"] for item in history] == ["环节20", "环节25", "环节20", "环节25"]
     fallback, unknown, *identified = history
@@ -13713,10 +13718,10 @@ async def test_final_result_history_keeps_final_and_calibration_independent_from
     assert identified[1]["adjustments"][0]["before"] == "首次"
     assert "secret" not in str(history) and "秘密" not in str(history)
     assert before == [(item.before_state, item.after_state) for item in data.db.events]
-    assert history == await data.routes._final_result_history(data.project, data.members[0], data.nodes, data.tasks, schema, data.db)
-    sql = str(data.db.queries[0].compile(compile_kwargs={"literal_binds": True}))
+    assert history == await data.routes._final_result_history(data.project, 7, "E1", schema, data.db, nodes=data.nodes)
+    sql = str(data.db.queries[1].compile(compile_kwargs={"literal_binds": True}))
     assert "performance_audit_events.cycle_ref = 'C1'" in sql and "performance_audit_events.employee_no = 'E1'" in sql
-    assert await data.routes._final_result_history(data.project, data.members[0], data.nodes, data.tasks, [], data.db) == []
+    assert await data.routes._final_result_history(data.project, 7, "E1", [], data.db, nodes=data.nodes) == []
 
 
 @pytest.mark.asyncio
@@ -13749,6 +13754,86 @@ async def test_final_history_detail_is_lazy_and_respects_reference_visibility(ma
     detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1, view="drawer", tab="management-node-20")
     assert all(not tab["result_history"] for tab in detail["management_tabs"])
     assert "原文" not in str(detail) and "新文" not in str(detail)
+
+
+@pytest.mark.asyncio
+async def test_final_history_is_shared_by_authorized_entries_after_calibration_task_revocation(management_member_data, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+    from app.performance import member_reminders, reference_detail_router, result_view_scope
+    from app.performance.models import PerformanceAuditEvent, PerformanceResultOpening
+
+    data = management_member_data
+    data.project.status = "STARTED"
+    monkeypatch.setattr(member_reminders, "preload_member_reminders", AsyncMock())
+    monkeypatch.setattr(data.routes, "_task_management_scope_or_empty", AsyncMock(return_value=set()))
+    final_node = data.nodes[1]
+    calibration = data.node(25, "calibration", "assessment.calibrator")
+    data.nodes.append(calibration)
+    final, retired, current, communication = data.task(2), data.task(7, 25), data.task(8, 25), data.task(5, 30)
+    retired.phase_id, current.phase_id = "old", "current"
+    retired.revoked_at = datetime(2026, 11, 18, tzinfo=UTC)
+    other_snapshot = data.task(9, 25)
+    other_snapshot.member_snapshot_id = 99
+    data.tasks[:] = [final, retired, current, communication, other_snapshot]
+    for number, before, after, source in ((1, "A", "B", retired), (2, "B", "A", retired), (3, "外部快照旧值", "外部快照新值", other_snapshot)):
+        data.db.events.append(PerformanceAuditEvent(id=number, event_at=datetime(2026, 11, number, tzinfo=UTC),
+            cycle_ref="C1", employee_no="E1", subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(source.id),
+            event_type="CALIBRATION_ADJUSTED", actor_type="EMPLOYEE", actor_ref=source.handler_ref,
+            before_state={"revision": number, "answers": {"text": before, "hidden": "旧秘密"}},
+            after_state={"project_id": 1, "node_id": calibration.node_id, "shared_result_state": {"answers": {"text": after, "hidden": "新秘密"}}}))
+    monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="leader"))
+    monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"activity_manager": [], "leader": []}))
+    monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", AsyncMock(return_value=SimpleNamespace(scopes={1: {"E1"}}, projects=[data.project])))
+    ctx, tab_key = context(), "management-node-20"
+    def terminal(payload):
+        return next(tab for tab in payload["management_tabs"] if tab["key"] == tab_key)
+
+    management = await data.routes.project_member_detail(1, "E1", context=ctx, db=data.db, root_review_id=1, view="drawer", tab=tab_key)
+    expected = terminal(management)["result_history"]
+    assert [(item["id"], item["adjustments"][0]["before"], item["adjustments"][0]["after"]) for item in expected] == [(2, "B", "A"), (1, "A", "B")]
+    assert all(item["display_name"] == "冻结处理人7" and item["node_name"] == calibration.name for item in expected)
+    assert "秘密" not in str(expected)
+    for kind in ("team", "focus"):
+        payload = await data.routes.result_view_member_detail(kind, 1, "E1", cycle_id=1, root_review_id=1, view="drawer", tab=tab_key, context=ctx, db=data.db)
+        assert terminal(payload)["result_history"] == expected
+
+    monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(final, final_node)))
+    leader = await data.routes.get_template_task(final.id, context=ctx, db=data.db, employee_no="E1", view="drawer", tab=tab_key)
+    assert terminal(leader)["result_history"] == expected
+    for view in (None, "edit"):
+        write = await data.routes.get_template_task(final.id, context=ctx, db=data.db, employee_no="E1", view=view)
+        assert write["result_history"] == expected
+    monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(current, calibration)))
+    for view in ("drawer", "edit"):
+        view_payload = await data.routes.get_template_task(current.id, context=ctx, db=data.db, employee_no="E1", view=view)
+        assert view_payload["calibration_result"]["node_id"] == final_node.node_id
+        assert view_payload["result_history"] == expected
+    opening = SimpleNamespace(project_id=1, employee_no="E1", cycle_ref="C1")
+    get = data.db.get
+
+    async def get_opening_or_project(model, key):
+        if model is PerformanceResultOpening and key == 21:
+            return opening
+        return await get(model, key)
+    monkeypatch.setattr(data.db, "get", get_opening_or_project)
+    monkeypatch.setattr(data.routes, "_task_performance_reference", AsyncMock(return_value={"records": [{"opening_id": 21, "cycle_name": "示例周期"}]}))
+    monkeypatch.setattr(data.routes, "_published_result_binding", AsyncMock(return_value=((None, None, None, data.members), [], 7)))
+    published = await reference_detail_router.get_performance_reference_detail(final.id, 21, ctx, data.db, tab_key)
+    assert published["section"]["tab"]["result_history"] == expected
+
+    relation = {"content_slot": "reference", "reference_kind": "node", "reference_value": final_node.node_id}
+    communication_node = data.nodes[2]
+    communication_node.config["template"]["content"].append(relation)
+    monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(communication, communication_node)))
+    reference = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="drawer", tab=tab_key)
+    assert terminal(reference)["result_history"] == expected
+    reference = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit")
+    assert reference["reference_tabs"][0]["result_history"] == expected
+    relation["reference_settings"] = {"content_settings": {"content": {"items": {"text": {"allowView": False}}}}}
+    restricted = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit")
+    assert not restricted["reference_tabs"][0].get("result_history")
+    assert "秘密" not in str(restricted["reference_tabs"][0])
 
 
 @pytest.mark.asyncio

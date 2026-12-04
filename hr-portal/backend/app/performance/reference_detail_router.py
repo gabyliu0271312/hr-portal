@@ -24,7 +24,7 @@ def _tab_content(tab):
         **{key: tab[key] for key in (
             "key", "kind", "node_id", "node_name", "status", "form_schema", "answers",
             "reviewers", "visibility", "detail_mode", "expected_count", "evaluate_ratio", "okr", "okrs",
-            "final_result_locked",
+            "final_result_locked", "result_history",
         ) if key in tab},
         "employee_no": "",
         "can_remind": False,

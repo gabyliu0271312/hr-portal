@@ -2,6 +2,7 @@
   <section class="performance-locked-evaluation-content">
     <PerformanceReviewCompletionNotice :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
     <h2 v-if="title" class="locked-evaluation-title">{{ title }}</h2>
+    <slot name="after-title" />
     <p v-if="submissionMessage" class="locked-evaluation-submission">{{ submissionMessage }}</p>
     <PerformanceComparisonNotice :comparison="comparison" :task-id="taskId" readonly />
     <PerformanceTemplateRenderer mode="readonly" :sections="sections" :answers="answers" />

@@ -804,6 +804,33 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it('reloads terminal history when reopening the same manager evaluation after calibration', async () => {
+    const node = { ...overview.categories[2].nodes[0], node_id: 'final', node_name: '上级评估', node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: 'assessment.line_manager', status: 'completed' as const }
+    vi.mocked(performanceReviewApi.overview).mockResolvedValue({ ...overview, categories: [{ key: 'team', label: '我团队的绩效', nodes: [node] }] })
+    const base = { task_id: 81, task_kind: 'evaluation', entry_mode: 'template_task' as const, node_name: node.node_name, person: { employee_no: 'E001', display_name: '成员' }, editable: false, submit_allowed: false, form_schema: [], answers: {} }
+    const final = { key: 'management-final', node_id: 'final', node_name: node.node_name, employee_no: 'E001', status: 'completed' as const, form_schema: [], answers: {}, can_remind: false }
+    const history = [{ id: 1, display_name: '校准人', submitted_at: '2026-11-11T10:00:00Z', adjustments: [] }]
+    const detail = vi.spyOn(performanceReviewApi, 'templateTask')
+      .mockResolvedValueOnce({ ...base, management_tabs: [final], default_active_tab: final.key })
+      .mockResolvedValue({ ...base, management_tabs: [{ ...final, result_history: history }], default_active_tab: final.key })
+    const wrapper = mountView()
+    await flushPromises()
+    const open = async () => {
+      wrapper.getComponent(PerformanceReviewContent).vm.$emit('open-member', { node, member: { task_id: 81, employee_no: 'E001', status: 'completed' } })
+      await flushPromises()
+      return wrapper.getComponent(PerformanceReviewEvaluationDrawer)
+    }
+    const drawer = await open()
+    expect(drawer.findComponent({ name: 'PerformanceChangeHistory' }).exists()).toBe(false)
+    drawer.vm.$emit('close')
+    await flushPromises()
+    drawer.vm.$emit('closed')
+    await flushPromises()
+    expect((await open()).getComponent({ name: 'PerformanceChangeHistory' }).props('history')).toEqual(history)
+    expect(detail).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it('reopens completed reconsideration through the full workspace with its draft choice', async () => {
     const node = { ...overview.categories[3].nodes[0], task_kind: 'result_reconsideration', entry_mode: 'template_task' as const }
     vi.mocked(performanceReviewApi.overview).mockResolvedValue({ ...structuredClone(overview), categories: [{ key: 'other', label: '其他事项', nodes: [node] }] })

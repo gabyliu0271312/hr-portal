@@ -287,14 +287,7 @@ const drawerMember = ref<{ node: PerformanceReviewNode; member: PerformanceRevie
 const drawerOpen = ref(false)
 const drawerDetailLoader = computed(() => {
   const member = drawerMember.value
-  const projectId = member?.member.project_id || member?.node.project_id || activeProjectId.value
-  if (!member) return undefined
-  const load = (tab?: string) => performanceReviewApi.templateTask(member.task_id, member.member.employee_no || undefined, { view: 'drawer', tab })
-  if (member.node.node_type === 'calibration') return load
-  return (tab?: string) => projectContext.loadDrawerDetail(
-    JSON.stringify(['review', projectId, member.member.employee_no, member.task_id, tab || '']),
-    () => load(tab),
-  )
+  return member ? (tab?: string) => performanceReviewApi.templateTask(member.task_id, member.member.employee_no || undefined, { view: 'drawer', tab }) : undefined
 })
 function finishClosingDrawer() { if (!drawerOpen.value) drawerMember.value = null }
 function clearDrawerQuery() {

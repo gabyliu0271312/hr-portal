@@ -8,6 +8,7 @@
   </section>
   <section v-else class="performance-reference-content" :class="{ 'performance-reference-content--360': reference.kind === 'reviewer_360' }" :aria-label="reference.node_name">
     <h2 v-if="showTitle" class="reference-content-title">{{ reference.node_name }}</h2>
+    <PerformanceChangeHistory v-if="showTitle && reference.result_history?.length" :key="reference.key" :history="reference.result_history" :sections="reference.form_schema" :employee-no="reference.employee_no" :node-name="reference.node_name" />
     <PerformanceComparisonNotice v-if="hasContent || reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
     <p v-if="reference.kind === 'okr' && okrError" role="alert">OKR 加载失败 <button type="button" @click="loadOkr">重试</button></p>
@@ -46,6 +47,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { performanceOkrApi, type EmployeeOkrResponse, type PerformanceReferenceTab } from '@/api/performance'
+import PerformanceChangeHistory from './PerformanceChangeHistory.vue'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
 import PerformanceHistoryReference from './PerformanceHistoryReference.vue'
 import PerformanceMoreReference from './PerformanceMoreReference.vue'

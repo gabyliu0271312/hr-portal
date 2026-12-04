@@ -846,8 +846,12 @@ async def _node_reference_tabs(
         else:
             comparison = None
         reference_page_name = str((relation.get("reference_settings") or {}).get("page_name") or "").strip()
+        history = await _final_result_history(
+            project, task.member_snapshot_id, task.target_employee_no, schema, db, final_node_id=reference_node.id,
+        ) if reference_template.get("include_final_result") else []
         result.append({
             "comparison": comparison,
+            **({"result_history": history} if history else {}),
             "key": f"reference-{reference_node.node_id}",
             "node_id": reference_node.node_id,
             "node_name": reference_page_name or reference_node.name,
@@ -1312,6 +1316,15 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         _, comparison = await comparison_service.evaluate_task(db, task, node, project, comparison_answers, include_history=True)
     else:
         comparison = None
+    result_history = []
+    result_node = calibration_final if task.task_kind == "calibration" else node if task.task_kind == "evaluation" and current_template.get("include_final_result") else None
+    if locked_tab is not None:
+        result_history = locked_tab.get("result_history", [])
+    elif (result_node is not None and member is not None and project is not None and project.cycle_ref == task.cycle_ref
+          and (management_detail is None or not manager_read_body) and current_role_code != ROLE_REVIEWER_360):
+        result_history = await _final_result_history(
+            project, task.member_snapshot_id, task.target_employee_no, schema, db, final_node_id=result_node.id,
+        )
     draft_comparison = comparison_service.actor_draft_projection(task, actor_ref, None if final_result_locked else comparison)
     reference_tabs = [] if management_detail is not None and view == "drawer" else await _reference_tabs(
         task, node, project, actor_ref, db, context=context,
@@ -1357,6 +1370,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         "node_name": node.name,
         "content_page_name": _task_content_page_name(node),
         **({"calibration_result": calibration_result} if calibration_result is not None else {}),
+        **({"result_history": result_history} if result_history else {}),
         "deadline_at": due_at,
         "submitted_at": task.submitted_at,
         "editable": editable,
@@ -5471,21 +5485,36 @@ async def _reconsideration_detail(project, member, node, tasks, context, actor, 
         "can_edit": editable_task is not None, "edit_task_id": editable_task.id if editable_task else None}, appeal
 
 
-async def _final_result_history(project, member, nodes, tasks, schema, db):
+async def _final_result_history(project, snapshot_id, employee_no, schema, db, *, nodes=None, final_node_id=None):
     from app.performance.reconsideration_result_service import result_adjustments
 
-    by_node = {node.id: node for node in nodes}
+    if not any(section.get("fields") for section in schema):
+        return []
+    if nodes is None:
+        nodes = (await db.execute(select(PerformanceProjectNodeSnapshot).where(
+            PerformanceProjectNodeSnapshot.project_id == project.id,
+        ))).scalars().all()
+    final_node = _final_result_snapshot(nodes)
+    if final_node is None or final_node_id is not None and final_node.id != final_node_id:
+        return []
+    by_node = {node.id: node for node in nodes if node is final_node or node.node_type == "calibration"}
+    tasks = (await db.execute(select(PerformanceNodeTask).where(
+        PerformanceNodeTask.project_id == project.id,
+        PerformanceNodeTask.cycle_ref == project.cycle_ref,
+        PerformanceNodeTask.member_snapshot_id == snapshot_id,
+        PerformanceNodeTask.target_employee_no == employee_no,
+        PerformanceNodeTask.node_snapshot_id.in_(by_node),
+    ))).scalars().all()
     sources = {str(task.id): task for task in tasks
-               if task.member_snapshot_id == member.snapshot_id
-               and task.target_employee_no == member.employee_no
+               if task.member_snapshot_id == snapshot_id and task.target_employee_no == employee_no
                and task.project_id == project.id and task.cycle_ref == project.cycle_ref
                and task.node_snapshot_id in by_node
                and shared_results.participates(task, by_node[task.node_snapshot_id])}
-    if not sources or not any(section.get("fields") for section in schema):
+    if not sources:
         return []
     events = list((await db.execute(select(PerformanceAuditEvent).where(
         PerformanceAuditEvent.cycle_ref == project.cycle_ref,
-        PerformanceAuditEvent.employee_no == member.employee_no,
+        PerformanceAuditEvent.employee_no == employee_no,
         PerformanceAuditEvent.subject_type == "PERFORMANCE_NODE_TASK",
         PerformanceAuditEvent.subject_ref.in_(list(sources)),
         PerformanceAuditEvent.event_type.in_(["PERFORMANCE_TASK_SUBMITTED", "CALIBRATION_ADJUSTED"]),
@@ -5527,7 +5556,7 @@ async def _final_result_history(project, member, nodes, tasks, schema, db):
         people = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson).join(
             PerformanceProjectMemberSnapshot,
             PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
-        ).where(PerformanceProjectMemberSnapshot.id == member.snapshot_id,
+        ).where(PerformanceProjectMemberSnapshot.id == snapshot_id,
                 PerformanceProjectMemberSnapshot.project_id == project.id,
                 PerformanceAuthorizationSnapshotPerson.employee_no.in_(actor_refs)))).scalars().all())
         names = {person.employee_no: person.display_name for person in people if person.display_name and person.display_name.strip()}
@@ -5812,9 +5841,9 @@ async def _project_member_detail(
             effective = await _effective_member_result(project.id, project.cycle_ref, snapshot_id, employee_no, db, nodes=all_nodes, tasks=all_tasks, member=member)
             submissions = await _shared_answer_submissions(representative, effective, db)
         history = []
-        if node is final_node and content_loaded:
+        if node is final_node and content_loaded and not anonymous:
             history_schema, _ = project_reference_content(templates[node.id], relations.get(node.node_id, {}), {})
-            history = await _final_result_history(project, member, all_nodes, all_tasks, history_schema, db)
+            history = await _final_result_history(project, snapshot_id, employee_no, history_schema, db, nodes=all_nodes)
         comparison = None
         if content_loaded and representative is not None and not anonymous:
             comparison_rules = ((project.settings or {}).get("comparison_rules_snapshot") or {}).get("rules", [])

@@ -390,7 +390,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(document.body.querySelector('.reconsideration-history-dialog')).toBeNull()
   })
 
-  it.each(['management', 'evaluation'] as const)('shows the same final and calibration history through the %s loader', async entry => {
+  it.each(['management', 'evaluation', 'calibration', 'reference'] as const)('shows the same final and calibration history through the %s loader', async entry => {
     const detail: PerformanceManagementDetail = {
       ...structuredClone(task),
       management_tabs: [{ key: 'final', node_id: 'final', node_name: '模板终评', employee_no: 'E001', status: 'completed', can_remind: false, form_schema: task.form_schema, answers: { good: '当前终评结果' }, result_history: [
@@ -398,9 +398,15 @@ describe('PerformanceReviewEvaluationDrawer', () => {
         { id: 1, submitted_at: task.submitted_at, display_name: '终评人', avatar_fallback_text: '终', node_name: '模板终评', adjustments: [] },
       ] }], default_active_tab: 'final',
     }
-    const loader = vi.fn().mockResolvedValue(detail)
-    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue(detail as Awaited<ReturnType<typeof performanceReviewApi.templateTask>>)
-    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, employeeNo: 'E001', ...(entry === 'management' ? { detailLoader: loader } : { taskId: 145 }) } })
+    const final = detail.management_tabs![0]
+    const payload = entry === 'calibration' ? {
+      ...detail, management_tabs: undefined, task_kind: 'calibration', node_name: '公司级校准',
+      calibration_result: { node_id: 'final', node_name: '模板终评', content_page_name: '填写', submitted: true, can_remind: false },
+      answers: final.answers, result_history: final.result_history,
+    } : entry === 'reference' ? { ...detail, management_tabs: undefined, reference_tabs: [final] } : detail
+    const loader = vi.fn().mockResolvedValue(payload)
+    vi.mocked(performanceReviewApi.templateTask).mockResolvedValue(payload as Awaited<ReturnType<typeof performanceReviewApi.templateTask>>)
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, employeeNo: 'E001', ...(entry === 'management' ? { detailLoader: loader } : { taskId: 145 }), ...(entry === 'reference' ? { activeTab: 'final' } : {}) } })
     await flushPromises()
     expect(document.body.querySelector('.performance-review-evaluation-drawer__card-title .reconsideration-detail__history-link')?.textContent).toContain('变更记录（2）')
     expect(wrapper.getComponent(PerformanceChangeHistory).props('sections')).toEqual(task.form_schema)
@@ -424,7 +430,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(dialog.querySelector('ins')?.textContent).toBe('校准')
     expect(document.body.querySelector('.performance-review-evaluation-drawer__card')?.textContent).toContain('当前终评结果')
     if (entry === 'management') expect(performanceReviewApi.templateTask).not.toHaveBeenCalled()
-    else expect(performanceReviewApi.templateTask).toHaveBeenCalledWith(145, 'E001', { view: 'drawer' })
+    else expect(performanceReviewApi.templateTask).toHaveBeenCalledWith(145, 'E001', entry === 'reference' ? { view: 'drawer', tab: 'final' } : { view: 'drawer' })
   })
 
   it.each([undefined, []])('hides the history entry when final result history is %s', async resultHistory => {

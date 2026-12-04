@@ -23,7 +23,9 @@
         <template v-else>
           <div v-show="isSplit || activeTab === 'current'" class="task-content">
             <div v-if="task.final_result_locked" class="task-form-shell">
-              <PerformanceLockedEvaluationContent class="task-locked-content" :title="task.node_name" :sections="task.form_schema" :answers="task.answers" :comparison="task.comparison" :task-id="task.task_id" :submissions="task.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === task.node_id && view.anonymous)" />
+              <PerformanceLockedEvaluationContent class="task-locked-content" :title="task.node_name" :sections="task.form_schema" :answers="task.answers" :comparison="task.comparison" :task-id="task.task_id" :submissions="task.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === task.node_id && view.anonymous)">
+                <template #after-title><PerformanceChangeHistory v-if="showCurrentHistory && task.result_history?.length" :history="task.result_history" :sections="task.form_schema" :employee-no="task.person.employee_no" :node-name="currentTabLabel" /></template>
+              </PerformanceLockedEvaluationContent>
             </div>
             <section v-else-if="!isReconsiderationTask && !task.form_schema.length && !hasReviewer360Element" class="state">暂无填写内容</section>
             <div v-else ref="draftAnchor" class="task-form-shell">
@@ -41,12 +43,15 @@
                 <PerformanceTemplateRenderer ref="formRef" class="task-template-renderer" :mode="viewing || draftPending || reconsiderationClosed ? 'readonly' : 'edit'" :sections="task.form_schema" :answers="answers" :errors="errors" :editable="canEdit" @update-answer="updateAnswer" @queue-save="queueSave" @reviewer-360-change="updateReviewer360" @reviewer-360-busy="reviewer360Busy = $event" @submit="submit()" />
               </PerformanceReconsiderationContent>
               <PerformanceTemplateRenderer v-else ref="formRef" class="task-template-renderer" :mode="viewing || draftPending || calibrationClosed ? 'readonly' : 'edit'" :title="task.calibration_result?.content_page_name || task.content_page_name || task.node_name" :sections="task.form_schema" :answers="answers" :errors="errors" :editable="task.editable && task.submit_allowed && !task.final_result_locked && !calibrationClosed && !submitting" @update-answer="updateAnswer" @queue-save="queueSave" @reviewer-360-change="updateReviewer360" @reviewer-360-busy="reviewer360Busy = $event" @submit="submit()">
-                <template #after-title><PerformanceComparisonNotice :comparison="viewing || draftPending ? task.comparison : comparison" :task-id="task.task_id" :references="task.reference_tabs" :readonly="viewing || draftPending" /></template>
+                <template #after-title>
+                  <PerformanceChangeHistory v-if="showCurrentHistory && task.result_history?.length" :history="task.result_history" :sections="task.form_schema" :employee-no="task.person.employee_no" :node-name="currentTabLabel" />
+                  <PerformanceComparisonNotice :comparison="viewing || draftPending ? task.comparison : comparison" :task-id="task.task_id" :references="task.reference_tabs" :readonly="viewing || draftPending" />
+                </template>
               </PerformanceTemplateRenderer>
             </div>
           </div>
           <Teleport v-if="splitReferenceTarget && selectedReference && referenceOpened" :to="splitReferenceTarget" :disabled="!isSplit">
-            <PerformanceReferenceContent v-show="showReference" class="task-reference-content" show-title :reference="selectedReference" @fill="fillReference" @remind="openReminder" />
+            <PerformanceReferenceContent v-show="showReference" class="task-reference-content" :show-title="showReference" :reference="selectedReference" @fill="fillReference" @remind="openReminder" />
           </Teleport>
         </template>
         <template #footer><PerformanceSelfSummaryFooter v-if="!loading && !loadError && !viewing && !draftPending && !reconsiderationClosed && !calibrationClosed && !task.final_result_locked" v-show="isSplit || activeTab === 'current'" :submitting="submitting" :submit-allowed="task.submit_allowed && !task.final_result_locked && !loading && !reviewer360Busy && !reviewer360Conflict" :editable="canEdit" :can-giveup="canGiveup && !submitting" :message="saveMessage" @submit="submit()" @cancel="closeTask" @giveup="giveupConfirmOpen = true" /></template>
@@ -65,6 +70,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getActivePinia } from 'pinia'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
+import PerformanceChangeHistory from '@/components/performance/PerformanceChangeHistory.vue'
 import PerformanceComparisonNotice from '@/components/performance/PerformanceComparisonNotice.vue'
 import PerformanceComparisonReasonDialog from '@/components/performance/PerformanceComparisonReasonDialog.vue'
 import { usePerformanceComparison, performanceComparisonContext, performanceComparisonGroups, performanceComparisonReasonGroups } from '@/composables/usePerformanceComparison'
@@ -158,7 +164,8 @@ const formRef = ref<{ focusField: (id: string) => void } | null>(null)
 const referenceKey = ref('')
 const showReferenceInFullScreen = ref(false)
 const referenceTabs = computed(() => (task.value.reference_tabs || []).map(reference => ({ key: reference.key, label: reference.node_name })))
-const tabs = computed(() => [{ key: 'current', label: task.value.calibration_result?.node_name || task.value.node_name || entryLabel.value || (loadError.value ? '加载失败' : props.taskKind === 'work_summary' ? '工作总结' : '绩效评估') }, ...referenceTabs.value])
+const currentTabLabel = computed(() => task.value.calibration_result?.node_name || task.value.node_name || entryLabel.value || (loadError.value ? '加载失败' : props.taskKind === 'work_summary' ? '工作总结' : '绩效评估'))
+const tabs = computed(() => [{ key: 'current', label: currentTabLabel.value }, ...referenceTabs.value])
 const selectedReference = computed(() => task.value.reference_tabs?.find(reference => reference.key === referenceKey.value) || task.value.reference_tabs?.[0] || null)
 const activeTab = computed({
   get: () => showReferenceInFullScreen.value && selectedReference.value ? selectedReference.value.key : 'current',
@@ -172,6 +179,7 @@ const splitAvailable = ref(false)
 const splitReferenceTarget = ref<HTMLElement | null>(null)
 const displayMode = computed<PerformanceWriteMode>(() => mode.value === 'basicWriteMode' && splitAvailable.value ? 'basicWriteMode' : 'fullScreenMode')
 const isSplit = computed(() => !props.embedded && displayMode.value === 'basicWriteMode')
+const showCurrentHistory = computed(() => isSplit.value || activeTab.value === 'current')
 const showReference = computed(() => isSplit.value || showReferenceInFullScreen.value)
 const referenceOpened = ref(false)
 watch([selectedReference, showReference, loading, loadError], ([reference, visible, pending, error]) => {

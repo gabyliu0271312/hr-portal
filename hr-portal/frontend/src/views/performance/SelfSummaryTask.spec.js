@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import PerformanceChangeHistory from '@/components/performance/PerformanceChangeHistory.vue'
 import PerformanceComparisonReasonDialog from '@/components/performance/PerformanceComparisonReasonDialog.vue'
 import PerformanceComparisonNotice from '@/components/performance/PerformanceComparisonNotice.vue'
 import PerformanceLockedEvaluationContent from '@/components/performance/PerformanceLockedEvaluationContent.vue'
@@ -312,7 +313,8 @@ describe('comparison runtime', () => {
 
   it('keeps the write layout switch while using the same locked content as the read drawer', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 1280, height: 700, left: 0, top: 0, right: 1280, bottom: 700 })
-    const response = loaded({ node_id: 'final', node_name: '上级评估', final_result_locked: true, submitted_at: null,
+    const history = [{ id: 2, display_name: '校准人', submitted_at: '2026-11-17T00:00:00Z', node_name: '校准', adjustments: [] }]
+    const response = loaded({ node_id: 'final', node_name: '上级评估', final_result_locked: true, submitted_at: null, result_history: history,
       comparison: result({ reason: '正式对比理由' }), has_draft: true, draft_answers: { rating: 'five' }, draft_diff_reason: '私有草稿理由',
       answers: {}, reference_tabs: [{ key: 'ref', node_id: 'ref', node_name: '工作总结', status: 'pending', form_schema: [], answers: {} }] })
     const load = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(response)
@@ -329,9 +331,12 @@ describe('comparison runtime', () => {
     expect(wrapper.find('.locked-evaluation-submission').exists()).toBe(false)
     const control = wrapper.getComponent(PerformanceWriteModeSwitch)
     expect(control.get('.write-mode-trigger').text()).toBe('全屏填写')
+    expect(wrapper.getComponent(PerformanceChangeHistory).props('history')).toEqual(history)
+    expect(drawer.getComponent(PerformanceChangeHistory).props('history')).toEqual(history)
     await control.get('.write-mode-trigger').trigger('click')
     await control.get('[role="radio"][aria-label="双屏填写"]').trigger('click')
     expect(wrapper.find('.performance-split-workspace.is-split').exists()).toBe(true)
+    expect(wrapper.getComponent(PerformanceChangeHistory).props('history')).toEqual(history)
     expect(wrapper.get('.reference-tabs').text()).toContain('工作总结')
     expect(wrapper.getComponent(PerformanceLockedEvaluationContent).element).toBe(locked.element)
     expect(localStorage.getItem('userMode')).toBe('basicWriteMode')

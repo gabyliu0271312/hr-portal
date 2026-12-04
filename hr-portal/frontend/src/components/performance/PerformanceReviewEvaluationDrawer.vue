@@ -42,7 +42,7 @@
             <button v-if="!readDenied" type="button" @click="load">重新加载</button>
           </div>
           <div v-else class="performance-review-evaluation-drawer__card">
-            <div class="performance-review-evaluation-drawer__card-title"><span>{{ title }}</span><PerformanceChangeHistory v-if="task?.reconsideration?.history.length" :history="task.reconsideration.history" :sections="task.reconsideration.form_schema" :employee-no="displayPerson.employee_no" :node-name="title" /></div>
+            <div class="performance-review-evaluation-drawer__card-title"><span>{{ title }}</span><PerformanceChangeHistory v-if="task?.reconsideration?.history.length || task?.result_history?.length" :history="task.reconsideration?.history || task.result_history || []" :sections="task.reconsideration?.form_schema || task.form_schema" :employee-no="displayPerson.employee_no" :node-name="title" /></div>
             <PerformanceReconsiderationDetail v-if="task?.reconsideration" :detail="task.reconsideration" :employee-no="displayPerson.employee_no" :node-name="title" :readonly="referencePage" @edit="editReconsideration" @remind="remindReconsideration" />
             <template v-else-if="unsubmittedCalibrationResult">
               <PerformancePromptNotice v-if="calibrationDeadlinePassed" type="warning" multiline role="status">
@@ -69,7 +69,7 @@
         </section>
         <section v-else-if="activeReference" class="performance-review-evaluation-drawer__tab-content">
           <div class="performance-review-evaluation-drawer__card">
-            <div class="performance-review-evaluation-drawer__card-title">{{ activeReference.node_name }}</div>
+            <div class="performance-review-evaluation-drawer__card-title"><span>{{ activeReference.node_name }}</span><PerformanceChangeHistory v-if="activeReference.result_history?.length" :key="activeReference.key" :history="activeReference.result_history" :sections="activeReference.form_schema" :employee-no="displayPerson.employee_no" :node-name="activeReference.node_name" /></div>
             <PerformanceLockedEvaluationContent v-if="activeReference.final_result_locked" :sections="activeReference.form_schema" :answers="activeReference.answers" :comparison="activeReference.comparison" :task-id="activeReference.task_id" :submissions="activeReference.answer_submissions" :anonymous="task?.stage_views?.some(view => view.node_id === activeReference?.node_id && view.anonymous)" />
             <PerformanceReferenceContent v-else :reference="activeReference" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
           </div>

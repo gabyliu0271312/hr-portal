@@ -2024,6 +2024,7 @@ export type PerformanceTemplateTask = {
   content_page_name?: string
   phase_id?: string | null
   calibration_result?: { node_id: string; node_name: string; content_page_name: string; submitted: boolean; status?: PerformanceReferenceTab['status']; can_remind: boolean }
+  result_history?: PerformanceReferenceTab['result_history']
   deadline_at?: string | null
   editable: boolean
   submit_allowed: boolean

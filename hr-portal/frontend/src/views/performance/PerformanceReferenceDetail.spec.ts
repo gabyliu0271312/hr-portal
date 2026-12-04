@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { performanceReviewApi, type PerformanceReferenceTab } from '@/api/performance'
 import { getPerformanceReferenceCycles, getPerformanceReferenceDetail, type PerformanceReferenceDetail } from '@/api/performanceReferenceDetail'
+import PerformanceChangeHistory from '@/components/performance/PerformanceChangeHistory.vue'
 import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import PerformanceReferenceDetailPage from './PerformanceReferenceDetail.vue'
@@ -126,6 +127,20 @@ it('opens the linked history tab on refresh and keeps historical record links in
   expect(target.attributes('href')).toContain('task_id=10&opening_id=7')
   expect(target.attributes('rel')).toBe('noopener')
   expect(wrapper.find('table').exists()).toBe(false)
+})
+
+it('shows only the selected published final stage’s calibration history', async () => {
+  const history = [{ id: 2, display_name: '校准人', submitted_at: '2026-11-17T00:00:00Z', node_name: '校准', adjustments: [] }]
+  vi.mocked(getPerformanceReferenceDetail).mockImplementation(async (_task, _opening, tab) => {
+    const response = data(tab || 'stage-a')
+    if (response.section.kind === 'stage' && tab === 'stage-a') response.section.tab.result_history = history
+    return response
+  })
+  const { wrapper } = await open('stage-a')
+  expect(wrapper.getComponent(PerformanceChangeHistory).props('history')).toEqual(history)
+  await wrapper.findAll('[role="tab"]')[1].trigger('click')
+  await flushPromises()
+  expect(wrapper.findComponent(PerformanceChangeHistory).exists()).toBe(false)
 })
 
 it('selects same-name stages by key and updates the address', async () => {
