@@ -28,7 +28,7 @@
             <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" :readonly="referencePage" @edit="editReconsideration" @remind="remindReconsideration" />
             <PerformanceLockedEvaluationContent v-else-if="managementTabLocked" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === managementTab?.node_id && view.anonymous)" />
             <template v-else>
-            <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" :message="message" @edit="edit" />
+            <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" compact-action :message="message" @edit="edit" />
             <PerformanceReferenceContent v-if="!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
             <div v-else class="performance-stage-empty">
               <img v-if="managementTab.status === 'not_started'" src="/performance-not-started.svg" alt="" width="120" height="121">
@@ -68,7 +68,7 @@
             </template>
             <PerformanceLockedEvaluationContent v-else-if="task?.final_result_locked" :sections="task.form_schema" :answers="task.answers" :comparison="task.comparison" :task-id="task.task_id" :submissions="task.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === task?.node_id && view.anonymous)" />
             <template v-else>
-            <PerformanceReviewCompletionNotice v-for="(message, index) in completionMessages" :key="index" :task-id="task?.task_id ?? undefined" :task-kind="task?.task_kind" :employee-no="displayPerson.employee_no" variant="evaluation-drawer" :editable="taskEditable && index === completionMessages.length - 1" :message="message" @edit="edit" />
+            <PerformanceReviewCompletionNotice v-for="(message, index) in completionMessages" :key="index" :task-id="task?.task_id ?? undefined" :task-kind="task?.task_kind" :employee-no="displayPerson.employee_no" variant="evaluation-drawer" compact-action :editable="taskEditable && index === completionMessages.length - 1" :message="message" @edit="edit" />
             <PerformanceComparisonNotice :comparison="task?.comparison" :task-id="task?.task_id" readonly />
             <PerformanceTemplateRenderer mode="readonly" :sections="task?.form_schema || []" :answers="task?.answers || {}" />
             </template>

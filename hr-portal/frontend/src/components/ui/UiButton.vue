@@ -1,6 +1,6 @@
 <script setup lang="ts">
 withDefaults(defineProps<{
-  variant?: 'primary' | 'secondary' | 'outline-primary' | 'text' | 'link' | 'danger' | 'continue'
+  variant?: 'primary' | 'secondary' | 'outline-primary' | 'text' | 'link' | 'danger' | 'continue' | 'notice-action'
   size?: 'default' | 'small'
   type?: 'button' | 'submit' | 'reset'
   disabled?: boolean
@@ -28,8 +28,14 @@ defineEmits<{ click: [event: MouseEvent] }>()
     :aria-busy="loading || undefined"
     @click="$emit('click', $event)"
   >
-    <span v-if="loading" class="performance-button__spinner" aria-hidden="true" />
-    <span class="performance-button__content"><slot /></span>
+    <span v-if="loading && (variant !== 'notice-action' || !$slots.icon)" class="performance-button__spinner" aria-hidden="true" />
+    <span class="performance-button__content">
+      <span v-if="$slots.icon" class="performance-button__icon" aria-hidden="true">
+        <span v-if="loading && variant === 'notice-action'" class="performance-button__spinner" />
+        <slot v-else name="icon" />
+      </span>
+      <slot />
+    </span>
   </button>
 </template>
 
@@ -65,6 +71,24 @@ defineEmits<{ click: [event: MouseEvent] }>()
 .performance-button--outline-primary:active:not(:disabled) { background: var(--performance-button-outline-primary-active-background); }
 .performance-button--continue { border-color: var(--performance-button-continue-border); background: var(--performance-button-continue-background); color: var(--performance-button-continue-text); }
 .performance-button--continue:hover:not(:disabled) { border-color: var(--performance-button-continue-hover-border); background: var(--performance-button-continue-hover-background); }
+.performance-button--notice-action {
+  height: var(--performance-button-notice-action-height);
+  padding: 0 var(--performance-button-notice-action-padding-x);
+  border: 0;
+  background: var(--performance-button-secondary-background);
+  color: var(--color-primary-active);
+  font-size: var(--font-size-xs);
+}
+.performance-button--notice-action .performance-button__content { gap: var(--spacing-1); }
+.performance-button--notice-action .performance-button__icon { display: inline-flex; }
+.performance-button--notice-action .performance-button__icon > .performance-button__spinner {
+  box-sizing: border-box;
+  width: var(--font-size-xs);
+  height: var(--font-size-xs);
+  margin: 0;
+}
+.performance-button--notice-action:hover:not(:disabled) { background: var(--performance-button-outline-primary-hover-background); }
+.performance-button--notice-action:active:not(:disabled) { background: var(--performance-button-outline-primary-active-background); }
 .performance-button--text { min-width: 0; padding-inline: var(--spacing-1); border-color: transparent; background: transparent; color: var(--performance-button-text-color); }
 .performance-button--text:hover:not(:disabled) { background: var(--performance-button-text-hover-background); }
 .performance-button--text:active:not(:disabled) { background: var(--performance-button-text-active-background); }

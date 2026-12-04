@@ -711,6 +711,8 @@
   /* Shared button tokens: every page-level action should use a button family or Element Plus alias. */
   --performance-button-height: 32px;
   --performance-button-height-small: 28px;
+  --performance-button-notice-action-height: 24px;
+  --performance-button-notice-action-padding-x: 18px;
   --performance-button-min-width: 80px;
   --performance-button-padding-x: 11px;
   --performance-button-icon-size: 24px;
@@ -776,6 +778,9 @@
   --performance-prompt-padding-y: 9px;
   --performance-prompt-padding-left: 16px;
   --performance-prompt-text-padding-right: 32px;
+  --performance-prompt-action-inset: var(--spacing-4);
+  --performance-prompt-action-gap: var(--spacing-4);
+  --performance-prompt-action-text-min-width: 12em;
   --performance-prompt-icon-size: 16px;
   --performance-prompt-icon-margin-top: 3px;
   --performance-prompt-icon-gap: 8px;

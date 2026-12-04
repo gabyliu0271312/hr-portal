@@ -1,5 +1,5 @@
 <template>
-  <div class="prompt-notice" :class="{ 'prompt-notice--multiline': multiline }" :style="{ backgroundColor: definition.noticeBackground }">
+  <div class="prompt-notice" :class="{ 'prompt-notice--multiline': multiline, 'prompt-notice--action': actionLayout }" :style="{ backgroundColor: definition.noticeBackground }">
     <span class="prompt-notice__icon" :style="{ color: definition.iconColor }" aria-hidden="true"><slot name="icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path :d="definition.iconPath" fill="currentColor" /><path :d="definition.iconInnerPath" fill="var(--performance-prompt-icon-inner)" /></svg></slot></span>
     <div class="prompt-notice__text"><slot>{{ definition.label }}</slot></div>
   </div>
@@ -18,9 +18,18 @@ export function promptTypeForColor(color: string): PromptColorKey {
 </script>
 <script setup lang="ts">
 import { computed } from 'vue'
-const props = withDefaults(defineProps<{ type: PromptColorKey; multiline?: boolean }>(), { multiline: false })
+const props = withDefaults(defineProps<{ type: PromptColorKey; multiline?: boolean; actionLayout?: boolean }>(), { multiline: false, actionLayout: false })
 const definition = computed(() => promptDefinitions[props.type])
 </script>
 <style scoped>
 .prompt-notice{display:flex;align-items:center;overflow:hidden;min-height:0;padding:var(--performance-prompt-padding-y) 0 var(--performance-prompt-padding-y) var(--performance-prompt-padding-left);box-sizing:border-box;border-radius:var(--radius-md);color:var(--color-text-primary);font:var(--font-weight-normal) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans)}.prompt-notice__icon{display:block;align-self:baseline;width:var(--performance-prompt-icon-size);height:var(--performance-prompt-icon-size);flex:none;margin:var(--performance-prompt-icon-margin-top) var(--performance-prompt-icon-gap) 0 0;line-height:0}.prompt-notice__icon svg{display:block;width:var(--performance-prompt-icon-size);height:var(--performance-prompt-icon-size)}.prompt-notice__text{display:-webkit-box;overflow:hidden;margin-bottom:var(--ui-notice-text-bottom-gap);padding-right:var(--performance-prompt-text-padding-right);word-break:break-word;white-space:nowrap}.prompt-notice--multiline{align-items:flex-start}.prompt-notice--multiline .prompt-notice__text{display:block;min-width:0;white-space:normal}
+.prompt-notice--action { padding-inline-end: var(--performance-prompt-action-inset); }
+.prompt-notice--action .prompt-notice__text {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+  padding-right: 0;
+  overflow: visible;
+}
 </style>

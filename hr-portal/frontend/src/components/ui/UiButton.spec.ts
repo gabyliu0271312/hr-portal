@@ -34,6 +34,21 @@ describe('UiButton', () => {
     wrapper.unmount()
   })
 
+  it('replaces the notice action icon with the loading spinner while keeping the label', async () => {
+    const wrapper = mount(UiButton, {
+      props: { variant: 'notice-action' },
+      slots: { icon: '<svg />', default: '编辑' },
+    })
+
+    expect(wrapper.find('.performance-button__icon svg').exists()).toBe(true)
+    await wrapper.setProps({ loading: true })
+    expect(wrapper.find('svg').exists()).toBe(false)
+    expect(wrapper.find('.performance-button__icon .performance-button__spinner').exists()).toBe(true)
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('aria-busy')).toBe('true')
+    expect(wrapper.text()).toBe('编辑')
+  })
+
   it('emits the native click event for enabled actions', async () => {
     const wrapper = mount(UiButton, { slots: { default: '取消' } })
 
