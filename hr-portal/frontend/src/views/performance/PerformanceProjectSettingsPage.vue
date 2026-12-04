@@ -62,12 +62,13 @@
       </section>
       <p v-if="currentStep === 0 && validationError" class="error" role="alert">{{ validationError }}</p>
 
-      <section v-if="currentStep === 1" class="settings-card flow-card" aria-labelledby="flow-title">
+      <section v-if="currentStep === 1" class="settings-card flow-card" aria-labelledby="flow-title" :inert="saving || flowSaving">
         <h1 id="flow-title">流程设置</h1>
-        <p class="hint">流程环节根据第一步选择的绩效模板加载，可在本项目内调整并保存。</p>
+        <p class="hint">流程环节根据第一步选择的绩效模板加载。校准阶段和规则的修改需通过向导校验后才会保存。</p>
         <PerformanceProjectFlowSettings
           v-if="form.template_id"
           v-model="form.flow_settings"
+          v-model:notify-on-save="notifyCalibrators"
           :nodes="workflowNodes"
           :project-id="projectId"
           :cycle-id="cycleId"
@@ -189,6 +190,7 @@ const rawBaseline = ref<PerformanceProjectPayload | null>(null)
 const displayBaseline = ref<PerformanceProjectPayload | null>(null)
 const editingPolicy = ref<ProjectSettingsResponse['editing_policy']>()
 const calibrationBaseDigest = ref<string>()
+const notifyCalibrators = ref(false)
 const flowPending = ref(false)
 const flowSaving = ref(false)
 const infoSubmitted = ref(false)
@@ -234,11 +236,21 @@ async function saveBasicInfo(value: PerformanceProjectPayload) {
   try {
     await performanceProjectApi.update(projectId.value, patch)
     const pendingAudience = !projectSettingsEqual(displayBaseline.value?.evaluator_rules, payload().evaluator_rules) ? JSON.parse(JSON.stringify(form.evaluator_rules)) : null
+    const previousFlow = { display: displayBaseline.value?.flow_settings, raw: rawBaseline.value?.flow_settings, digest: calibrationBaseDigest.value, policy: editingPolicy.value }
+    const pendingFlow = !projectSettingsEqual(previousFlow.display, payload().flow_settings) ? JSON.parse(JSON.stringify(form.flow_settings)) : null
+    const previousTemplate = form.template_id
     basicDialogOpen.value = false
     await loadProject()
     if (workflowNodes.value.length) initializeProjectFlow(workflowNodes.value, form.flow_settings)
     displayBaseline.value = JSON.parse(JSON.stringify(payload()))
     if (pendingAudience) form.evaluator_rules = pendingAudience
+    if (pendingFlow && previousTemplate === form.template_id) {
+      form.flow_settings = pendingFlow
+      if (rawBaseline.value) rawBaseline.value.flow_settings = previousFlow.raw
+      if (displayBaseline.value) displayBaseline.value.flow_settings = previousFlow.display
+      calibrationBaseDigest.value = previousFlow.digest
+      editingPolicy.value = previousFlow.policy
+    }
   } catch (error: any) { notice.value = error?.response?.data?.detail?.message || error?.response?.data?.detail || '基本信息保存失败' }
   finally { basicDialogSaving.value = false }
 }
@@ -367,7 +379,7 @@ async function loadManualOpeningSetting() {
   }
 }
 async function loadTemplates() { templateLoading.value = true; templateError.value = ''; try { templates.value = cycleId.value ? await performanceProjectApi.listTemplates(cycleId.value) : [] } catch { templateError.value = '绩效模板加载失败，请稍后重试' } finally { templateLoading.value = false } }
-function selectTemplate(templateId: number) { if (form.template_id === templateId) return; if (validationError.value === '请选择绩效模板') validationError.value = ''; form.template_id = templateId; form.flow_settings = { node_settings: {}, node_times: {} }; savedNodeTimeKeys.value = new Set(); void loadTemplateWorkflow() }
+function selectTemplate(templateId: number) { if (form.template_id === templateId) return; if (validationError.value === '请选择绩效模板') validationError.value = ''; form.template_id = templateId; form.flow_settings = { node_settings: {}, node_times: {} }; notifyCalibrators.value = false; savedNodeTimeKeys.value = new Set(); void loadTemplateWorkflow() }
 async function loadTemplateWorkflow() {
   const requestedTemplateId = form.template_id
   if (!form.template_id || !cycleId.value) { workflowNodes.value = []; distributionAssessmentOptions.value = []; flowError.value = ''; openingError.value = false; return }
@@ -397,7 +409,7 @@ async function loadProject() {
     configurationCompleted.value = project.configuration_completed === true
     const savedFlow = JSON.parse(JSON.stringify(project.flow_settings || { node_settings: {}, node_times: {} }))
     savedFlow.node_settings ||= {}; savedFlow.node_times ||= {}
-    form.flow_settings = { ...savedFlow, node_times: toLocalNodeTimes(savedFlow.node_times) }
+    form.flow_settings = { ...savedFlow, node_settings: JSON.parse(JSON.stringify(savedFlow.node_settings)), node_times: toLocalNodeTimes(savedFlow.node_times) }
     savedNodeTimeKeys.value = new Set(Object.keys(form.flow_settings.node_times))
     form.evaluator_rules = JSON.parse(JSON.stringify(project.evaluator_rules?.groups?.length ? project.evaluator_rules : { groups: [{ conditions: [{ field: '', operator: 'include', values: [] }] }] }))
     rawBaseline.value = { ...payload(), flow_settings: savedFlow }
@@ -429,17 +441,21 @@ function flowSaved(project: ProjectSettingsResponse, submitted?: ProjectFlowSett
 async function saveDraft(finalize = false) {
   if (!projectId.value || !rawBaseline.value || !displayBaseline.value) return true
   if (flowPending.value) { validationError.value = '请先确认或取消当前流程配置'; return false }
-  if (currentStep.value < 2 && calibrationHasNewPhases(displayBaseline.value.flow_settings!, form.flow_settings)) return true
   const current = payload()
   const patch = changedProjectSettings(rawBaseline.value, displayBaseline.value, current)
+  const previousFlow = displayBaseline.value.flow_settings!
+  const infoOnly = currentStep.value === 0 && patch.template_id === undefined
+  if (infoOnly) delete patch.flow_settings
+  if (!infoOnly && currentStep.value < 2 && calibrationHasNewPhases(previousFlow, form.flow_settings)) return true
   if (finalize && projectStatus.value !== 'STARTED' && projectStatus.value !== 'ARCHIVED') patch.configuration_completed = true
   if (!Object.keys(patch).length) return true
   if (patch.flow_settings) {
-    if (calibrationHasNewPhases(displayBaseline.value.flow_settings!, form.flow_settings) && projectNodeTimeError(workflowNodes.value.filter(node => node.node_type === 'calibration'), form.flow_settings, Date.now(), projectStatus.value, rawBaseline.value.flow_settings)) {
+    if (calibrationHasNewPhases(previousFlow, form.flow_settings) && projectNodeTimeError(workflowNodes.value.filter(node => node.node_type === 'calibration'), form.flow_settings, Date.now(), projectStatus.value, rawBaseline.value.flow_settings)) {
       validationError.value = '请先填写新增校准阶段的完整起止时间并保存'; return false
     }
-    const operations = calibrationOperations(displayBaseline.value.flow_settings!, form.flow_settings)
+    const operations = calibrationOperations(previousFlow, form.flow_settings)
     if (operations.length) patch.calibration_operations = operations
+    if (operations.some(operation => operation.operation === 'delete_phase' || operation.operation === 'delete_rule')) patch.notify_calibrators = notifyCalibrators.value
     if (calibrationBaseDigest.value) patch.calibration_base_digest = calibrationBaseDigest.value
   }
   saving.value = true
@@ -448,9 +464,14 @@ async function saveDraft(finalize = false) {
     if (project?.configuration_completed !== undefined) configurationCompleted.value = project.configuration_completed
     else if (patch.configuration_completed !== undefined) configurationCompleted.value = patch.configuration_completed
     rawBaseline.value = { ...rawBaseline.value, ...patch }
-    displayBaseline.value = JSON.parse(JSON.stringify(current))
-    if (patch.flow_settings) flowSaved(project || {} as ProjectSettingsResponse, patch.flow_settings)
-    else { if (project?.editing_policy) editingPolicy.value = project.editing_policy; if (project?.calibration_base_digest !== undefined) calibrationBaseDigest.value = project.calibration_base_digest }
+    displayBaseline.value = JSON.parse(JSON.stringify({ ...current, flow_settings: previousFlow }))
+    if (patch.flow_settings) {
+      flowSaved(project || {} as ProjectSettingsResponse, patch.flow_settings)
+      notifyCalibrators.value = false
+    } else if (projectSettingsEqual(current.flow_settings, previousFlow)) {
+      if (project?.editing_policy) editingPolicy.value = project.editing_policy
+      if (project?.calibration_base_digest !== undefined) calibrationBaseDigest.value = project.calibration_base_digest
+    }
     return true
   } catch (error: any) { notice.value = error?.response?.data?.detail?.message || error?.response?.data?.detail || '当前步骤保存失败'; return false }
   finally { saving.value = false }

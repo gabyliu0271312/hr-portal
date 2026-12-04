@@ -71,7 +71,11 @@
         <div class="settings-heading calibration-heading"><div><h3>校准规则设置 <span class="required-mark">*</span><PerformanceInfoPopover content="校准人可查看并调整其校准范围内的绩效结果" :width="320" /></h3></div></div>
         <div class="calibration-summary"><span class="info-circle">i</span><span v-if="assignmentStats[nodeKey(node)]">当前共 {{ assignmentStats[nodeKey(node)]!.evaluated_count }} 个被评估人，{{ assignmentStats[nodeKey(node)]!.assigned_count }} 人已分配校准，{{ assignmentStats[nodeKey(node)]!.unassigned_count }} 人未分配校准人。</span><span v-else>{{ assignmentError || (assignmentLoading ? '正在计算校准分配…' : '校准分配尚未计算') }}</span><PerformanceTextButton label="查看校准详情" :disabled="!projectId || !projectPayload" @click="calibrationDetailsNode = nodeKey(node)" /></div>
         <div v-for="(phase, phaseIndex) in calibrationSettings(node).phases" :key="phase.phase_id || phaseIndex" class="calibration-phase">
-          <div class="phase-heading"><div class="phase-title">第 {{ phaseIndex + 1 }} 阶段</div><PerformanceDisabledReason :disabled="Boolean(phaseDeleteReason(node, phaseIndex))" :reason="phaseDeleteReason(node, phaseIndex)" variant="popover"><PerformanceIconButton icon="DeleteTrashOutlined" :label="`删除第 ${phaseIndex + 1} 阶段`" :disabled="Boolean(phaseDeleteReason(node, phaseIndex))" @click="openDeletePhase(node, phaseIndex)" /></PerformanceDisabledReason></div>
+          <div class="phase-heading">
+            <div class="phase-title">第 {{ phaseIndex + 1 }} 阶段</div>
+            <PerformanceTextButton v-if="canExtendEmptyPhase(node, phaseIndex)" label="单独延期" @click="openExtension(node, phaseIndex)" />
+            <PerformanceDisabledReason :disabled="Boolean(phaseDeleteReason(node, phaseIndex))" :reason="phaseDeleteReason(node, phaseIndex)" variant="popover"><PerformanceIconButton icon="DeleteTrashOutlined" :label="`删除第 ${phaseIndex + 1} 阶段`" :disabled="Boolean(phaseDeleteReason(node, phaseIndex))" @click="openDeletePhase(node, phaseIndex)" /></PerformanceDisabledReason>
+          </div>
           <div class="rule-table">
             <div class="rule-table-scroll">
             <div class="rule-table-header"><span>校准人</span><span>校准范围</span><span>是否允许授权他人</span><span>操作</span></div>
@@ -88,7 +92,6 @@
         <PerformanceTextButton class="link-button add-phase" label="＋ 添加校准阶段" :disabled="flowSaving" @click="addPhase(node)" />
         <p v-if="showCalibrationError && calibrationInvalid(node)" class="calibration-range-error" role="alert">请配置校准范围</p>
         <p v-else-if="showCalibrationError && projectCalibrationRangeError([node], draft)" class="calibration-range-error" role="alert">{{ projectCalibrationRangeError([node], draft) }}</p>
-        <p v-if="phaseSaveError" class="phase-save-error" role="alert">{{ phaseSaveError }}</p>
       </section>
 
       <section v-else-if="node.node_type === 'result_view'" class="node-settings result-view-settings" aria-label="绩效结果查看设置">
@@ -163,9 +166,23 @@
       :organizations="organizationTree"
       @update:model-value="calibrationDetailsNode = null"
     />
-    <PerformanceConfirmDialog v-model="deleteOpen" :message="deletion?.ruleIndex == null ? '确定删除该校准阶段吗？' : '确定删除该校准规则吗？'" description="保存成功后，失去规则来源的校准任务及操作权限将被撤销，历史结果保留。" cancel-text="取消" confirm-text="删除" :loading="deleteSaving" :error-message="deleteError" @confirm="confirmDeletion">
-      <template #check><PerformanceCheckbox v-model="notifyCalibrators" label="通知校准人任务已删除" :disabled="deleteSaving" /></template>
+    <PerformanceConfirmDialog v-model="deleteOpen" :message="deletion?.ruleIndex == null ? '确定删除该校准阶段吗？' : '确定删除该校准规则吗？'" description="本次删除将在流程设置保存后生效。失去规则来源的校准任务及操作权限将被撤销，历史结果保留。" cancel-text="取消" confirm-text="删除" :error-message="deleteError" @confirm="confirmDeletion">
+      <template v-if="deletion && deletesSavedCalibration(deletion)" #check><PerformanceCheckbox v-model="notifyCalibrators" label="保存时通知本次删除涉及的校准人" /></template>
     </PerformanceConfirmDialog>
+    <PerformanceDialogShell v-if="extension" :model-value="true" :title="`单独延期 · 第 ${extension.phaseIndex + 1} 阶段`" :loading="extensionSaving" @close="extension = null">
+      <template #description>仅保存该阶段的时间，不保存其他流程修改。</template>
+      <PerformanceFormItem label="开始时间" required :invalid="Boolean(extensionErrors.start)" :error-message="extensionErrors.start" error-id="phase-extension-start-error">
+        <PerformanceDateTimeField v-model="extension.start_at" input-id="phase-extension-start" aria-label="延期开始时间" time-role="start" required :disabled="extensionStartLocked || extensionSaving" :invalid="Boolean(extensionErrors.start)" :described-by="extensionErrors.start ? 'phase-extension-start-error' : ''" />
+      </PerformanceFormItem>
+      <PerformanceFormItem label="截止时间" required :invalid="Boolean(extensionErrors.end)" :error-message="extensionErrors.end" error-id="phase-extension-end-error">
+        <PerformanceDateTimeField v-model="extension.end_at" input-id="phase-extension-end" aria-label="延期截止时间" time-role="end" required :disabled="extensionSaving" :invalid="Boolean(extensionErrors.end)" :described-by="extensionErrors.end ? 'phase-extension-end-error' : ''" />
+      </PerformanceFormItem>
+      <p v-if="extensionSaveError" class="phase-save-error" role="alert">{{ extensionSaveError }}</p>
+      <template #footer>
+        <UiButton variant="secondary" :disabled="extensionSaving" @click="extension = null">取消</UiButton>
+        <UiButton variant="primary" :loading="extensionSaving" @click="saveExtension">保存延期</UiButton>
+      </template>
+    </PerformanceDialogShell>
     <PerformanceDistributionRuleDrawer
       v-if="distributionEditor"
       v-model="distributionDrawerOpen"
@@ -201,8 +218,6 @@
       :position-level-options="positionLevelOptions"
       :distribution-mode="distributionReason(ruleEditor.node) ? 'UNIFIED' : distributionSettings(ruleEditor.node).mode"
       @open-options="emit('open-options')"
-      :saving="calibrationSaving"
-      :save-error="calibrationSaveError"
       @confirm="saveRuleEditor"
       @cancel="ruleEditor = null"
     />
@@ -214,8 +229,12 @@ import PerformanceCalibrationRuleSummary from './PerformanceCalibrationRuleSumma
 import PerformanceCalibrationDetailScreen from './PerformanceCalibrationDetailScreen.vue'
 import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import PerformancePersonSelect from './PerformancePersonSelect.vue'
-import { projectCalibrationRangeError, createCalibrationPhaseId, createCalibrationRuleId, calibrationPhaseKey, ensureCalibrationPhaseIds, syncCalibrationPhaseTimes, initializeProjectFlow, projectFlowWithLocalTimes, projectFlowWithUtcTimes, mergeProjectDisplayChanges, calibrationOperations, calibrationHasNewPhases, calibrationSavedTimestamp, type ProjectEditingPolicy, type ProjectSettingsResponse, type ProjectSettingsPatch } from './performanceProjectCalibration'
+import { projectCalibrationRangeError, createCalibrationPhaseId, createCalibrationRuleId, calibrationPhaseKey, ensureCalibrationPhaseIds, syncCalibrationPhaseTimes, initializeProjectFlow, projectFlowWithLocalTimes, projectFlowWithUtcTimes, mergeProjectDisplayChanges, calibrationSavedTimestamp, projectStartLocked, projectTimeFieldErrors, projectTimeTimestamp, type ProjectEditingPolicy, type ProjectSettingsResponse, type ProjectSettingsPatch } from './performanceProjectCalibration'
 import PerformanceConfirmDialog from './PerformanceConfirmDialog.vue'
+import PerformanceDialogShell from './PerformanceDialogShell.vue'
+import PerformanceDateTimeField from './PerformanceDateTimeField.vue'
+import PerformanceFormItem from './PerformanceFormItem.vue'
+import UiButton from '@/components/ui/UiButton.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PerformanceCalibrationAssignment, PerformanceDistributionAssessmentOption, PerformanceDistributionMode, PerformanceDistributionRule, PerformanceDistributionRounding, PerformanceHrbpOrganizationNode, PerformanceProjectFlowRule, PerformanceProjectFlowSettings, PerformanceProjectPayload, PerformanceWorkflowNode } from '@/api/performance'
 import { performanceProjectApi } from '@/api/performance'
@@ -266,8 +285,9 @@ const props = withDefaults(defineProps<{
   positionLevelOptions?: Array<{ value: string; label: string }>
   showOpeningError?: boolean
   showCalibrationError?: boolean
+  notifyOnSave?: boolean
 }>(), { modelValue: () => ({ node_settings: {}, node_times: {} }), peopleOptions: () => [], organizationTree: () => [], distributionAssessmentOptions: () => [], positionLevelOptions: () => [], evaluatedCount: 0, loading: false, error: '', showOpeningError: false, manualResultOpeningEnabled: true, manualOpeningSettingLoaded: true })
-const emit = defineEmits<{ 'update:modelValue': [value: PerformanceProjectFlowSettings]; 'open-options': []; saved: [project: ProjectSettingsResponse, submitted?: PerformanceProjectFlowSettings]; 'pending-change': [value: boolean]; 'saving-change': [value: boolean] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: PerformanceProjectFlowSettings]; 'update:notifyOnSave': [value: boolean]; 'open-options': []; saved: [project: ProjectSettingsResponse, submitted?: PerformanceProjectFlowSettings]; 'pending-change': [value: boolean]; 'saving-change': [value: boolean] }>()
 const savedFlow = ref(cloneSettings(props.savedFlowSettings || props.modelValue))
 const baselineFlow = ref(props.baselineFlowSettings ? projectFlowWithLocalTimes(props.baselineFlowSettings) : cloneSettings(props.modelValue))
 initializeProjectFlow(props.nodes, baselineFlow.value)
@@ -276,17 +296,21 @@ const baseDigest = ref(props.calibrationBaseDigest)
 const serverClockOffset = ref(props.editingPolicy ? Date.parse(props.editingPolicy.server_now) - Date.now() : 0)
 const clock = ref(Date.now())
 const clockTimer = setInterval(() => { clock.value = Date.now() }, 1000)
-const deletion = ref<{ node: PerformanceWorkflowNode; phaseIndex: number; ruleIndex?: number } | null>(null)
-const deleteSaving = ref(false)
+type CalibrationDeletion = { node: PerformanceWorkflowNode; phaseIndex: number; ruleIndex?: number }
+const deletion = ref<CalibrationDeletion | null>(null)
 const deleteError = ref('')
 const notifyCalibrators = ref(false)
-const deleteOpen = computed({ get: () => Boolean(deletion.value), set: value => { if (!value && !deleteSaving.value) deletion.value = null } })
+const deleteOpen = computed({ get: () => Boolean(deletion.value), set: value => { if (!value) deletion.value = null } })
+const extension = ref<{ node: PerformanceWorkflowNode; phaseId: string; phaseIndex: number; start_at: string; end_at: string } | null>(null)
+const extensionSaving = ref(false)
+const extensionSubmitted = ref(false)
+const extensionSaveError = ref('')
+const extensionErrors = computed(() => extensionSubmitted.value ? extensionTimeErrors() : { start: '', end: '' })
+const extensionStartLocked = computed(() => Boolean(extension.value && projectStartLocked(props.projectStatus || 'DRAFT', undefined, clock.value + serverClockOffset.value, savedFlow.value, nodeKey(extension.value.node), extension.value.phaseId)))
 const draft = ref<PerformanceProjectFlowSettings>(cloneSettings(props.modelValue))
 const lastEmitted = ref(JSON.stringify(draft.value))
 const ruleEditor = ref<RuleEditorState | null>(null)
-const calibrationSaving = ref(false)
-const calibrationSaveError = ref('')
-const drawerOpen = computed({ get: () => Boolean(ruleEditor.value), set: value => { if (!value && !calibrationSaving.value) ruleEditor.value = null } })
+const drawerOpen = computed({ get: () => Boolean(ruleEditor.value), set: value => { if (!value) ruleEditor.value = null } })
 const inviteDrawerNode = ref<PerformanceWorkflowNode | null>(null)
 const distributionEditor = ref<{ node: PerformanceWorkflowNode; ruleIndex: number | null; rule: PerformanceDistributionRule | null } | null>(null)
 const distributionDrawerOpen = computed({ get: () => Boolean(distributionEditor.value), set: value => { if (!value) distributionEditor.value = null } })
@@ -297,8 +321,7 @@ const distributionModeOptions = [
 const distributionAssessmentOptions = computed(() => props.distributionAssessmentOptions)
 const distributionUsedAssessmentIds = computed(() => distributionEditor.value ? distributionSettings(distributionEditor.value.node).rules.map(rule => rule.assessment_item_id) : [])
 const inviteSaving = ref(false)
-const flowSaving = computed(() => calibrationSaving.value || deleteSaving.value || inviteSaving.value)
-const phaseSaveError = ref('')
+const flowSaving = computed(() => inviteSaving.value || extensionSaving.value)
 const inviteSaveError = ref('')
 const inviteDrawerOpen = computed({ get: () => Boolean(inviteDrawerNode.value), set: value => { if (!value) inviteDrawerNode.value = null } })
 const REVIEWER_360_SETTINGS_HINT = '「360°评估人设置」在首个 360° 环节设置，对所有 360° 环节生效'
@@ -394,42 +417,82 @@ function phaseDeleteReason(node: PerformanceWorkflowNode, index: number) {
   return Number.isFinite(timestamp) && clock.value + serverClockOffset.value >= timestamp ? '阶段已截止，请先延期并保存后再删除' : ''
 }
 function setDistributionEnabled(node: PerformanceWorkflowNode, value: boolean) { if (!distributionReason(node)) calibrationSettings(node).force_distribution_enabled = value }
-const hasPendingPhases = computed(() => calibrationHasNewPhases(baselineFlow.value, draft.value))
 function settingsForSave(settings: PerformanceProjectFlowSettings) {
-  const submitted = cloneSettings(mergeProjectDisplayChanges(savedFlow.value, projectFlowWithUtcTimes(baselineFlow.value), projectFlowWithUtcTimes(settings)))
-  const inviteKey = first360NodeKey.value
-  const inviteNode = inviteKey ? submitted.node_settings[inviteKey] : undefined
-  if (inviteNode?.invite && inviteKey) {
-    if (!savedFlow.value.node_settings[inviteKey]?.invite) {
-      inviteNode.invite = { ...settings.node_settings[inviteKey]?.invite, ...inviteNode.invite }
-    }
-    inviteNode.invite.allow_voluntary_okr_access ??= false
-  }
-  return submitted
+  return cloneSettings(mergeProjectDisplayChanges(savedFlow.value, projectFlowWithUtcTimes(baselineFlow.value), projectFlowWithUtcTimes(settings)))
 }
-function acceptSaved(project: ProjectSettingsResponse, submitted: PerformanceProjectFlowSettings, settings: PerformanceProjectFlowSettings, remainingDraft?: PerformanceProjectFlowSettings) {
+function acceptSaved(project: ProjectSettingsResponse, submitted: PerformanceProjectFlowSettings, settings: PerformanceProjectFlowSettings, remainingDraft: PerformanceProjectFlowSettings) {
   savedFlow.value = cloneSettings(project.flow_settings || submitted)
   draft.value = projectFlowWithLocalTimes(savedFlow.value)
   ensureAllNodes()
   baselineFlow.value = cloneSettings(draft.value)
-  if (remainingDraft) draft.value = cloneSettings(mergeProjectDisplayChanges(baselineFlow.value, settings, remainingDraft))
+  draft.value = cloneSettings(mergeProjectDisplayChanges(baselineFlow.value, settings, remainingDraft))
+  ensureAllNodes()
   lastEmitted.value = JSON.stringify(draft.value)
   if (project.calibration_base_digest !== undefined) baseDigest.value = project.calibration_base_digest
   if (project.editing_policy) { savedPolicy.value = project.editing_policy; serverClockOffset.value = Date.parse(project.editing_policy.server_now) - Date.now() }
-  if (!remainingDraft) emit('update:modelValue', cloneSettings(draft.value))
   emit('saved', { ...project, flow_settings: cloneSettings(savedFlow.value) }, submitted)
-  if (remainingDraft) emit('update:modelValue', cloneSettings(draft.value))
+  emit('update:modelValue', cloneSettings(draft.value))
 }
-async function persistFlow(settings: PerformanceProjectFlowSettings, notify = false, remainingDraft?: PerformanceProjectFlowSettings) {
-  const submitted = settingsForSave(settings)
+async function persistScopedFlow(submitted: PerformanceProjectFlowSettings, settings: PerformanceProjectFlowSettings, remainingDraft: PerformanceProjectFlowSettings) {
   const patch: ProjectSettingsPatch = { flow_settings: submitted }
-  const operations = calibrationOperations(baselineFlow.value, settings)
-  if (operations.some(operation => operation.operation === 'add_phase')) throw new Error('请在下一步“起止时间”中填写新增阶段时间，点击“完成”统一保存')
-  if (operations.length) patch.calibration_operations = operations
   if (baseDigest.value) patch.calibration_base_digest = baseDigest.value
-  if (operations.some(operation => operation.operation.startsWith('delete_'))) patch.notify_calibrators = notify
   const project = await performanceProjectApi.update(props.projectId!, patch) as ProjectSettingsResponse
   acceptSaved(project, submitted, settings, remainingDraft)
+}
+function canExtendEmptyPhase(node: PerformanceWorkflowNode, phaseIndex: number) {
+  const current = calibrationSettings(node).phases
+  if (!props.projectId || props.projectStatus !== 'STARTED' || current.length < 2 || !phaseDeleteReason(node, phaseIndex)) return false
+  const phaseId = calibrationPhaseKey(current[phaseIndex], phaseIndex)
+  const phases = savedPhases(node)
+  return phases.length > 1 && phases.some((phase, index) => calibrationPhaseKey(phase, index) === phaseId && !phase.rules?.length)
+}
+function openExtension(node: PerformanceWorkflowNode, phaseIndex: number) {
+  if (flowSaving.value || !canExtendEmptyPhase(node, phaseIndex)) return
+  const phaseId = calibrationPhaseKey(calibrationSettings(node).phases[phaseIndex], phaseIndex)
+  const saved = baselineFlow.value.node_times[nodeKey(node)]?.phase_times?.[phaseId]
+  extensionSubmitted.value = false
+  extensionSaveError.value = ''
+  extension.value = { node, phaseId, phaseIndex, start_at: saved?.start_at || '', end_at: saved?.end_at || '' }
+}
+function applyExtension(settings: PerformanceProjectFlowSettings, target: NonNullable<typeof extension.value>) {
+  const time = settings.node_times[nodeKey(target.node)]
+  if (!time) return
+  const ranges = time.phase_times ||= {}
+  ranges[target.phaseId] = { start_at: target.start_at, end_at: target.end_at }
+  syncCalibrationPhaseTimes(settings.node_settings, settings.node_times)
+}
+function extensionTimeErrors(now = clock.value + serverClockOffset.value) {
+  const target = extension.value
+  if (!target) return { start: '', end: '' }
+  const settings = cloneSettings(baselineFlow.value)
+  applyExtension(settings, target)
+  const errors = projectTimeFieldErrors(props.nodes, settings, target.node, now, props.projectStatus, savedFlow.value, true, target.phaseId)
+  if (!errors.end && projectTimeTimestamp(target.end_at) <= now) errors.end = '延期后的截止时间必须晚于当前时间'
+  return errors
+}
+async function saveExtension() {
+  const target = extension.value
+  if (!target || flowSaving.value) return
+  extensionSubmitted.value = true
+  const errors = extensionTimeErrors(Date.now() + serverClockOffset.value)
+  if (errors.start || errors.end) return
+  const key = nodeKey(target.node)
+  const settings = cloneSettings(baselineFlow.value)
+  applyExtension(settings, target)
+  const submitted = settingsForSave(settings)
+  if (!savedFlow.value.node_times[key]?.phase_times) {
+    submitted.node_times[key] = { ...submitted.node_times[key], ...projectFlowWithUtcTimes(settings).node_times[key] }
+  }
+  const remainingDraft = cloneSettings(draft.value)
+  applyExtension(remainingDraft, target)
+  extensionSaving.value = true
+  extensionSaveError.value = ''
+  try {
+    await persistScopedFlow(submitted, settings, remainingDraft)
+    extension.value = null
+  } catch (error: any) {
+    extensionSaveError.value = error?.response?.data?.detail?.message || error?.response?.data?.detail || '延期保存失败，请重试'
+  } finally { extensionSaving.value = false }
 }
 function defaultFor(node: PerformanceWorkflowNode) {
   if (is360SettingsNode(node)) return { invite: { default_invite: 'DIRECT_SUBORDINATES' as const, minimum_invited_count: 5, exclude_default_invite_from_limit: true, recommended_invite: [], allow_voluntary_evaluation: false, allow_voluntary_okr_access: false } }
@@ -499,62 +562,47 @@ function reconsiderationSettings(node: PerformanceWorkflowNode) { ensureNode(nod
 function descriptionFor(node: PerformanceWorkflowNode) { return node.description || (is360SettingsNode(node) ? REVIEWER_360_SETTINGS_HINT : descriptions[node.node_type] || '') }
 function inviteLabel(value: string) { return value === 'DIRECT_SUBORDINATES' ? '直属下级' : '暂未配置' }
 function openInviteDrawer(node: PerformanceWorkflowNode) {
-  if (hasPendingPhases.value) { phaseSaveError.value = '请先在“起止时间”中填写新增阶段时间并点击“完成”，或移除未保存的新增阶段'; return }
+  if (flowSaving.value) return
   inviteSaveError.value = ''; inviteDrawerNode.value = node
 }
 async function saveInviteSettings(value: NonNullable<PerformanceProjectFlowSettings['node_settings'][string]['invite']>) {
-  if (!inviteDrawerNode.value || inviteSaving.value) return
-  if (hasPendingPhases.value) { inviteSaveError.value = '请先在“起止时间”中完成新增阶段，或移除未保存的新增阶段'; return }
+  if (!inviteDrawerNode.value || flowSaving.value) return
   const key = nodeKey(inviteDrawerNode.value)
-  const activeNode = inviteDrawerNode.value
   inviteSaveError.value = ''
+  const remainingDraft = cloneSettings(draft.value)
+  remainingDraft.node_settings[key] = { ...remainingDraft.node_settings[key], invite: value }
   if (props.projectId && props.projectPayload) {
+    const settings = cloneSettings(baselineFlow.value)
+    settings.node_settings[key] = { ...settings.node_settings[key], invite: value }
+    const submitted = settingsForSave(settings)
+    const inviteNode = submitted.node_settings[key]
+    if (inviteNode?.invite) {
+      if (!savedFlow.value.node_settings[key]?.invite) inviteNode.invite = { ...value, ...inviteNode.invite }
+      inviteNode.invite.allow_voluntary_okr_access ??= false
+    }
     inviteSaving.value = true
     try {
-      const settings = cloneSettings(draft.value)
-      settings.node_settings[key] = { ...settings.node_settings[key], invite: value }
-      await persistFlow(settings)
-      if (inviteDrawerNode.value !== activeNode) return
+      await persistScopedFlow(submitted, settings, remainingDraft)
     } catch (error: any) {
       inviteSaveError.value = error?.response?.data?.detail || '360°评估人设置保存失败'
       return
-    } finally {
-      inviteSaving.value = false
-    }
-  } else {
-    draft.value.node_settings[key] = { ...draft.value.node_settings[key], invite: value }
-  }
+    } finally { inviteSaving.value = false }
+  } else draft.value = remainingDraft
   inviteDrawerNode.value = null
 }
 function openRuleEditor(node: PerformanceWorkflowNode, phaseIndex: number, ruleIndex: number | null = null) {
-  if (ruleIndex !== null && ruleLocked(node, phaseIndex, ruleIndex)) return
-  calibrationSaveError.value = ''
+  if (flowSaving.value || ruleIndex !== null && ruleLocked(node, phaseIndex, ruleIndex)) return
   const rule = ruleIndex === null ? null : calibrationSettings(node).phases[phaseIndex].rules[ruleIndex]
   ruleEditor.value = { open: true, node, phaseIndex, ruleIndex, rule: rule ? JSON.parse(JSON.stringify(rule)) : null }
 }
-async function saveRuleEditor(rule: PerformanceProjectFlowRule) {
+function saveRuleEditor(rule: PerformanceProjectFlowRule) {
   const editor = ruleEditor.value
-  if (!editor || calibrationSaving.value || editor.ruleIndex !== null && ruleLocked(editor.node, editor.phaseIndex, editor.ruleIndex)) return
-  const settings = cloneSettings(draft.value)
-  const key = nodeKey(editor.node)
-  const rules = settings.node_settings[key]?.calibration?.phases[editor.phaseIndex]?.rules
+  if (!editor || flowSaving.value || editor.ruleIndex !== null && ruleLocked(editor.node, editor.phaseIndex, editor.ruleIndex)) return
+  const rules = calibrationSettings(editor.node).phases[editor.phaseIndex]?.rules
   if (!rules) return
   const next = { ...rule, ...(distributionReason(editor.node) ? { distribution_rules: editor.ruleIndex === null ? [] : rules[editor.ruleIndex].distribution_rules } : {}), rule_id: editor.ruleIndex === null ? createCalibrationRuleId() : rules[editor.ruleIndex].rule_id }
   if (editor.ruleIndex === null) rules.push(next)
   else rules.splice(editor.ruleIndex, 1, next)
-  calibrationSaveError.value = ''
-  if (hasPendingPhases.value) { draft.value = settings; ruleEditor.value = null; return }
-  if (props.projectId && props.projectPayload) {
-    calibrationSaving.value = true
-    try {
-      await persistFlow(settings)
-      if (ruleEditor.value !== editor) return
-      try { await performanceProjectApi.get(props.projectId!) } catch { /* PATCH response is already the saved baseline. */ }
-    } catch (error: any) {
-      calibrationSaveError.value = error?.response?.data?.detail?.message || error?.response?.data?.detail || '校准规则保存失败，请重试'
-      return
-    } finally { calibrationSaving.value = false }
-  } else draft.value = settings
   ruleEditor.value = null
 }
 function setInviteDefault(node: PerformanceWorkflowNode, event: Event) { inviteSettings(node).default_invite = (event.target as HTMLSelectElement).value as 'DIRECT_SUBORDINATES' | 'NONE' }
@@ -563,45 +611,32 @@ function calibrationInvalid(node: PerformanceWorkflowNode) {
   const phases = calibrationSettings(node).phases
   return !phases.length || phases.some(phase => !phase.rules.length)
 }
+function deletesSavedCalibration({ node, phaseIndex, ruleIndex }: CalibrationDeletion) {
+  return ruleIndex === undefined ? existingPhase(node, phaseIndex) : existingRule(node, phaseIndex, ruleIndex)
+}
 function openDeleteRule(node: PerformanceWorkflowNode, phaseIndex: number, ruleIndex: number) {
-  deleteError.value = ''; notifyCalibrators.value = false; deletion.value = { node, phaseIndex, ruleIndex }
+  if (flowSaving.value) return
+  deleteError.value = ''; notifyCalibrators.value = Boolean(props.notifyOnSave); deletion.value = { node, phaseIndex, ruleIndex }
 }
 function openDeletePhase(node: PerformanceWorkflowNode, phaseIndex: number) {
-  if (phaseDeleteReason(node, phaseIndex)) return
-  if (props.projectId && hasPendingPhases.value && existingPhase(node, phaseIndex)) { phaseSaveError.value = '请先在“起止时间”中填写新增阶段时间并点击“完成”，或移除未保存的新增阶段，再删除已有阶段'; return }
-  deleteError.value = ''; notifyCalibrators.value = false; deletion.value = { node, phaseIndex }
+  if (flowSaving.value || phaseDeleteReason(node, phaseIndex)) return
+  deleteError.value = ''; notifyCalibrators.value = Boolean(props.notifyOnSave); deletion.value = { node, phaseIndex }
 }
-async function confirmDeletion() {
+function confirmDeletion() {
   const target = deletion.value
   if (!target || flowSaving.value) return
   const { node, phaseIndex, ruleIndex } = target
   const reason = ruleIndex === undefined ? phaseDeleteReason(node, phaseIndex) : ''
   if (reason) { deleteError.value = reason; return }
-  const settings = cloneSettings(draft.value)
-  const key = nodeKey(node)
-  const phases = settings.node_settings[key].calibration!.phases
-  const pendingSavedRule = hasPendingPhases.value && ruleIndex !== undefined && existingRule(node, phaseIndex, ruleIndex)
-  let submitted = settings
+  if (deletesSavedCalibration(target)) emit('update:notifyOnSave', notifyCalibrators.value)
+  const phases = calibrationSettings(node).phases
   if (ruleIndex === undefined) phases.splice(phaseIndex, 1)
-  else {
-    const phase = phases[phaseIndex]
-    const [rule] = phase.rules.splice(ruleIndex, 1)
-    if (pendingSavedRule && props.projectId) {
-      submitted = cloneSettings(baselineFlow.value)
-      const savedPhase = submitted.node_settings[key].calibration!.phases.find((item, index) => calibrationPhaseKey(item, index) === calibrationPhaseKey(phase, phaseIndex))!
-      savedPhase.rules.splice(rule.rule_id ? savedPhase.rules.findIndex(item => item.rule_id === rule.rule_id) : ruleIndex, 1)
-    }
-  }
-  syncCalibrationPhaseTimes(settings.node_settings, settings.node_times)
-  if (!props.projectId || hasPendingPhases.value && !pendingSavedRule) { draft.value = settings; deletion.value = null; return }
-  deleteSaving.value = true
-  try { await persistFlow(submitted, notifyCalibrators.value, pendingSavedRule ? settings : undefined); deletion.value = null }
-  catch (error: any) { deleteError.value = error?.response?.data?.detail?.message || error?.response?.data?.detail || '删除保存失败，请重试' }
-  finally { deleteSaving.value = false }
+  else phases[phaseIndex].rules.splice(ruleIndex, 1)
+  syncCalibrationPhaseTimes(draft.value.node_settings, draft.value.node_times)
+  deletion.value = null
 }
 function addPhase(node: PerformanceWorkflowNode) {
   if (flowSaving.value) return
-  phaseSaveError.value = ''
   calibrationSettings(node).phases.push({ phase_id: createCalibrationPhaseId(), rules: [] })
 }
 function setReconsiderationHandlers(node: PerformanceWorkflowNode, value: string | string[] | null) {
@@ -666,7 +701,7 @@ watch(() => props.baselineFlowSettings, value => { if (value) { baselineFlow.val
 watch(() => props.editingPolicy, value => { savedPolicy.value = value; if (value) serverClockOffset.value = Date.parse(value.server_now) - Date.now() })
 watch(() => props.calibrationBaseDigest, value => { baseDigest.value = value })
 watch(flowSaving, value => emit('saving-change', value), { immediate: true })
-watch(() => Boolean(ruleEditor.value || deletion.value || inviteDrawerNode.value || distributionEditor.value || flowSaving.value), value => emit('pending-change', value), { immediate: true })
+watch(() => Boolean(ruleEditor.value || deletion.value || extension.value || inviteDrawerNode.value || distributionEditor.value || flowSaving.value), value => emit('pending-change', value), { immediate: true })
 watch(() => props.modelValue, value => { const next = JSON.stringify(value || { node_settings: {}, node_times: {} }); if (next !== lastEmitted.value) { draft.value = cloneSettings(value); ensureAllNodes(); lastEmitted.value = JSON.stringify(draft.value) } }, { deep: true })
 watch(() => props.nodes, ensureAllNodes, { deep: true, immediate: true })
 watch(draft, value => { ensureCalibrationPhaseIds(value.node_settings); syncCalibrationPhaseTimes(value.node_settings, value.node_times); const next = JSON.stringify(value); if (next === lastEmitted.value) return; lastEmitted.value = next; emit('update:modelValue', cloneSettings(value)) }, { deep: true })

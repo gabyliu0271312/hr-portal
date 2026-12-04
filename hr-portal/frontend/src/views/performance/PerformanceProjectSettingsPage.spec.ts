@@ -774,7 +774,7 @@ describe('CR-013 project partial saves', () => {
     expect(mocks.success).toHaveBeenLastCalledWith(expect.objectContaining({ message: '保存成功', customClass: 'performance-submit-toast' }))
     wrapper.unmount()
   })
-  it('preserves server canonical historical IDs in both baselines and explicit rule deletion', async () => {
+  it('uses canonical rule IDs, retries the same failed next-step save, and reopens the saved rule', async () => {
     const project = await started()
     const canonical = JSON.parse(JSON.stringify(project))
     canonical.flow_settings.node_settings.calibration.calibration.phases = [{ phase_id: 'phase-1', rules: [
@@ -782,6 +782,11 @@ describe('CR-013 project partial saves', () => {
       { ...project.flow_settings.node_settings.calibration.calibration.phases[0].rules[0], rule_id: 'rule-canonical-second' },
     ] }]
     mocks.get.mockResolvedValue(canonical)
+    mocks.update.mockRejectedValueOnce({ response: { data: { detail: '校准配置保存失败' } } }).mockImplementation(async (_id, patch) => {
+      const saved = { ...canonical, ...patch, calibration_base_digest: 'base-2' }
+      mocks.get.mockResolvedValue(saved)
+      return saved
+    })
     const wrapper = page(); await flushPromises()
     await button(wrapper, '下一步').trigger('click'); await flushPromises()
     const flow = wrapper.getComponent(PerformanceProjectFlowSettings)
@@ -793,12 +798,23 @@ describe('CR-013 project partial saves', () => {
     flow.vm.$emit('update:modelValue', changed)
     await flushPromises()
     await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('校准配置保存失败')
+    expect(flow.props('modelValue')?.node_settings.calibration.calibration?.phases[0].rules[0].rule_id).toBe('rule-canonical-second')
+    expect(flow.props('baselineFlowSettings')?.node_settings.calibration.calibration?.phases[0].rules).toHaveLength(2)
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    expect(mocks.update).toHaveBeenCalledTimes(2)
     expect(mocks.update).toHaveBeenCalledWith(2, expect.objectContaining({
       calibration_base_digest: 'base-1',
       calibration_operations: [{ operation: 'delete_rule', node_id: 'calibration', phase_id: 'phase-1', rule_id: 'rule-canonical-first' }],
     }))
-    expect(mocks.update.mock.calls[0][1].flow_settings.node_settings.calibration.calibration.phases[0].rules[0].rule_id).toBe('rule-canonical-second')
+    expect(mocks.update.mock.calls[1][1]).toEqual(mocks.update.mock.calls[0][1])
+    expect(wrapper.findComponent(PerformanceProjectTimeSettings).exists()).toBe(true)
     wrapper.unmount()
+    const reopened = page(); await flushPromises()
+    await button(reopened, '下一步').trigger('click'); await flushPromises()
+    const saved = reopened.getComponent(PerformanceProjectFlowSettings).props('savedFlowSettings')
+    expect(saved?.node_settings.calibration.calibration?.phases[0].rules.map(rule => rule.rule_id)).toEqual(['rule-canonical-second'])
+    reopened.unmount()
   })
   it('omits stale audience rules from flow payloads after people are added elsewhere', async () => {
     await started()
@@ -841,7 +857,7 @@ describe('CR-013 project partial saves', () => {
     expect(wrapper.findComponent(PerformanceProjectTimeSettings).exists()).toBe(true)
     wrapper.unmount()
   })
-  it('saves an existing rule deletion separately and keeps the new phase in the form', async () => {
+  it('commits an existing rule deletion and a new phase together only after the new phase dates are complete', async () => {
     const project = await started()
     const phase = project.flow_settings.node_settings.calibration.calibration.phases[0]
     Object.assign(phase, { phase_id: 'phase-1', rules: [{ ...phase.rules[0], rule_id: 'rule-1' }, { ...phase.rules[0], rule_id: 'rule-2' }] })
@@ -855,17 +871,107 @@ describe('CR-013 project partial saves', () => {
     await flushPromises()
     const newPhase = flow.props('modelValue')!.node_settings.calibration.calibration!.phases[1]
     await wrapper.get('.rule-actions button[aria-label="删除"]').trigger('click')
+    await wrapper.get('.performance-confirm-dialog__check-field input').setValue(true)
     await wrapper.get('.performance-confirm-dialog__button--danger').trigger('click'); await flushPromises()
-    expect(mocks.update).toHaveBeenCalledOnce()
-    const patch = mocks.update.mock.calls[0][1]
-    expect(patch.calibration_operations).toEqual([{ operation: 'delete_rule', node_id: 'calibration', phase_id: 'phase-1', rule_id: 'rule-1' }])
-    expect(patch.flow_settings.node_settings.calibration.calibration.phases).toEqual([{ phase_id: 'phase-1', rules: [phase.rules[1]] }])
-    expect(flow.props('modelValue')?.node_settings.calibration.calibration?.phases[1]).toEqual(newPhase)
-    expect(flow.props('baselineFlowSettings')?.node_settings.calibration.calibration?.phases).toHaveLength(1)
-    expect(flow.props('calibrationBaseDigest')).toBe('base-2')
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(flow.props('modelValue')?.node_settings.calibration.calibration?.phases).toEqual([{ phase_id: 'phase-1', rules: [phase.rules[1]] }, newPhase])
+    expect(flow.props('baselineFlowSettings')?.node_settings.calibration.calibration?.phases).toEqual([phase])
     await button(wrapper, '下一步').trigger('click'); await flushPromises()
-    expect(wrapper.findComponent(PerformanceProjectTimeSettings).exists()).toBe(true)
+    expect(mocks.update).not.toHaveBeenCalled()
+    const fields = wrapper.getComponent(PerformanceProjectTimeSettings).findAllComponents(PerformanceDateTimeField)
+    fields[2].vm.$emit('update:modelValue', '2027-01-05T09:00')
+    fields[3].vm.$emit('update:modelValue', '2027-01-06T18:00')
+    await flushPromises(); await button(wrapper, '完成').trigger('click'); await flushPromises()
     expect(mocks.update).toHaveBeenCalledOnce()
+    expect(mocks.update.mock.calls[0][1]).toMatchObject({
+      calibration_base_digest: 'base-1',
+      calibration_operations: [
+        { operation: 'delete_rule', node_id: 'calibration', phase_id: 'phase-1', rule_id: 'rule-1' },
+        { operation: 'add_phase', node_id: 'calibration', phase_id: newPhase.phase_id },
+      ],
+      notify_calibrators: true,
+    })
+    wrapper.unmount()
+  })
+
+  it('never saves a newly empty phase and reopens the original rule after leaving', async () => {
+    const project = await started()
+    const phase = project.flow_settings.node_settings.calibration.calibration.phases[0]
+    Object.assign(phase, { phase_id: 'phase-1', rules: [{ ...phase.rules[0], rule_id: 'rule-1' }] })
+    const wrapper = page(false, true); await flushPromises()
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    await wrapper.get('.rule-actions button[aria-label="删除"]').trigger('click')
+    await wrapper.get('.performance-confirm-dialog__button--danger').trigger('click'); await flushPromises()
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('请配置校准范围')
+    expect(button(wrapper, '单独延期')).toBeUndefined()
+    await button(wrapper, '上一步').trigger('click'); await flushPromises()
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    expect(wrapper.findAll('.rule-row')).toHaveLength(0)
+    await button(wrapper, '返回').trigger('click'); await flushPromises()
+    await button(wrapper, '离开').trigger('click'); await flushPromises()
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledWith({ name: 'PerformanceCycles' })
+    wrapper.unmount()
+    const reopened = page(false, true); await flushPromises()
+    await button(reopened, '下一步').trigger('click'); await flushPromises()
+    expect(reopened.findAll('.rule-row')).toHaveLength(1)
+    reopened.unmount()
+  })
+
+  it('saves only the extended window for a saved empty phase, then commits deletion on next', async () => {
+    const project = await started()
+    const calibration = project.flow_settings.node_settings.calibration.calibration
+    const first = { ...calibration.phases[0].rules[0], rule_id: 'r1' }
+    calibration.phases = [{ phase_id: 'p1', rules: [first, { ...first, rule_id: 'r2' }] }, { phase_id: 'p2', rules: [] }]
+    const p1 = { start_at: '2000-01-01T01:00:00Z', end_at: '2000-01-02T01:00:00Z' }
+    const p2 = { start_at: '2000-01-03T01:00:00Z', end_at: '2000-01-04T01:00:00Z' }
+    project.flow_settings.node_times.calibration = { start_at: p1.start_at, end_at: p2.end_at, phase_times: { p1, p2 } }
+    const policy = (extended: boolean) => ({ server_now: '2026-12-04T09:00:00Z', can_edit_result_opening: true, calibration_nodes: { calibration: {
+      can_edit_distribution: false, can_edit_rule_content: false, can_edit_phase_content: false, phases: {
+        p1: { can_delete: false, delete_disabled_reason: '校准阶段已截止，请先单独延期保存' },
+        p2: { can_delete: extended, delete_disabled_reason: extended ? null : '校准阶段已截止，请先单独延期保存' },
+      },
+    } } })
+    project.editing_policy = policy(false)
+    mocks.update.mockRejectedValueOnce({ response: { data: { detail: '延期未保存' } } }).mockImplementation(async (_id, patch) => ({ ...project, ...patch, editing_policy: policy(true), calibration_base_digest: 'base-2' }))
+    const wrapper = page(false, true); await flushPromises()
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    await wrapper.get('.rule-actions button[aria-label="删除"]').trigger('click')
+    await wrapper.get('.performance-confirm-dialog__button--danger').trigger('click'); await flushPromises()
+    const deletePhase = () => wrapper.get('[aria-label="删除第 2 阶段"]')
+    expect(deletePhase().attributes('disabled')).toBeDefined()
+    await button(wrapper, '单独延期').trigger('click')
+    expect(wrapper.get('#phase-extension-start').attributes('disabled')).toBeDefined()
+    await button(wrapper, '保存延期').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('延期后的截止时间必须晚于当前时间')
+    expect(mocks.update).not.toHaveBeenCalled()
+    await wrapper.get('#phase-extension-end').setValue('2099-01-10 09:00')
+    await button(wrapper, '保存延期').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('延期未保存')
+    expect(deletePhase().attributes('disabled')).toBeDefined()
+    expect((wrapper.get('#phase-extension-end').element as HTMLInputElement).value).toBe('2099-01-10 09:00')
+    await button(wrapper, '保存延期').trigger('click'); await flushPromises()
+    const patch = mocks.update.mock.calls[1][1]
+    expect(patch).toEqual(mocks.update.mock.calls[0][1])
+    expect(Object.keys(patch).sort()).toEqual(['calibration_base_digest', 'flow_settings'])
+    expect(patch.calibration_base_digest).toBe('base-1')
+    expect(patch.flow_settings.node_settings).toEqual(project.flow_settings.node_settings)
+    expect(patch.flow_settings.node_times.calibration.phase_times).toEqual({ p1, p2: { ...p2, end_at: '2099-01-10T01:00:00.000Z' } })
+    expect(deletePhase().attributes('disabled')).toBeUndefined()
+    expect(wrapper.findAll('.rule-row')).toHaveLength(1)
+    await deletePhase().trigger('click')
+    await wrapper.get('.performance-confirm-dialog__button--danger').trigger('click'); await flushPromises()
+    expect(mocks.update).toHaveBeenCalledTimes(2)
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    expect(mocks.update.mock.calls[2][1]).toMatchObject({
+      calibration_base_digest: 'base-2',
+      calibration_operations: [
+        { operation: 'delete_phase', node_id: 'calibration', phase_id: 'p2' },
+        { operation: 'delete_rule', node_id: 'calibration', phase_id: 'p1', rule_id: 'r1' },
+      ],
+    })
+    expect(wrapper.findComponent(PerformanceProjectTimeSettings).exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -976,6 +1082,8 @@ describe('project save and leave feedback', () => {
     await configured()
     mocks.update.mockRejectedValue({ response: { data: { detail: '保存失败，请重试' } } })
     const wrapper = page(); await flushPromises()
+    await button(wrapper, '下一步').trigger('click'); await flushPromises()
+    mocks.success.mockClear()
     const vm = wrapper.vm as any
     vm.form.flow_settings.node_settings.result.result_view.manual_enabled = true
     await button(wrapper, '下一步').trigger('click'); await flushPromises()

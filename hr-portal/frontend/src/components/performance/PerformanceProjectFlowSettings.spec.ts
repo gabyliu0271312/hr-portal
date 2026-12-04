@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
 import { performanceProjectApi } from '@/api/performance'
-import type { PerformanceWorkflowNode } from '@/api/performance'
+import type { PerformanceProjectFlowSettings as ProjectFlow, PerformanceWorkflowNode } from '@/api/performance'
 import PerformanceCalibrationDetailScreen from './PerformanceCalibrationDetailScreen.vue'
 import PerformanceCalibrationDetailTable from './PerformanceCalibrationDetailTable.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
@@ -421,15 +421,11 @@ describe('PerformanceProjectFlowSettings', () => {
     wrapper.unmount()
   })
 
-  it('saves calibration groups through PATCH, reads GET, and reopens the returned rule', async () => {
+  it('confirms calibration conditions into the local rule draft without PATCH or GET', async () => {
     const nodeSettings = { 'calibration-1': { calibration: { force_distribution_enabled: false, phases: [{ rules: [{ subject_type: 'PERSON' as const, operator: 'INCLUDE' as const, scope: 'PROJECT_ALL' as const, allow_authorize: false }] }] } } }
     const initial = { node_settings: nodeSettings, node_times: {} }
-    let persisted = structuredClone(initial) as typeof initial | { node_settings: Record<string, any>; node_times: Record<string, any> }
-    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, payload) => {
-      persisted = structuredClone(payload.flow_settings!)
-      return { flow_settings: persisted } as Awaited<ReturnType<typeof performanceProjectApi.update>>
-    })
-    const get = vi.spyOn(performanceProjectApi, 'get').mockImplementation(async () => ({ flow_settings: structuredClone(persisted) }) as Awaited<ReturnType<typeof performanceProjectApi.get>>)
+    const update = vi.spyOn(performanceProjectApi, 'update')
+    const get = vi.spyOn(performanceProjectApi, 'get')
     const projectPayload = { name: '项目一', description: null, administrators: [], flow_settings: initial }
     const wrapper = mount(PerformanceProjectFlowSettings, { props: { nodes: [node('calibration', 1)], modelValue: initial, projectId: 12, projectPayload } })
     await wrapper.get('.add-rule').trigger('click')
@@ -438,56 +434,17 @@ describe('PerformanceProjectFlowSettings', () => {
     groups[1].vm.$emit('update:modelValue', { conditions: [{ field: 'calibrator_relation', operator: 'INCLUDE', values: ['INDIRECT_SUBORDINATES'] }] })
     await wrapper.vm.$nextTick()
     ;(document.body.querySelector('.performance-drawer-footer__confirm') as HTMLButtonElement).click()
-    await vi.waitFor(() => expect(get).toHaveBeenCalledWith(12))
-    expect(update).toHaveBeenCalledWith(12, { flow_settings: expect.any(Object), calibration_operations: [expect.objectContaining({ operation: 'add_rule', node_id: 'calibration-1', phase_id: 'phase-1', rule_id: expect.any(String) })] })
-    const rules = update.mock.calls[0][1].flow_settings!.node_settings['calibration-1'].calibration!.phases[0].rules
+    await flushPromises()
+    expect(update).not.toHaveBeenCalled()
+    expect(get).not.toHaveBeenCalled()
+    const draft = wrapper.emitted('update:modelValue')!.at(-1)![0] as ProjectFlow
+    const rules = draft.node_settings['calibration-1'].calibration!.phases[0].rules
     expect(rules).toHaveLength(2)
     expect(rules[1].scope_groups?.[0].conditions[0].values).toEqual(['INDIRECT_SUBORDINATES'])
     expect(document.body.querySelector('[aria-label="校准规则编辑"]')).toBeNull()
     await wrapper.findAll('.rule-actions button')[2].trigger('click')
     const scope = document.body.querySelector('.calibration-rule-section:nth-child(2) .calibration-value-select')!
     expect(scope.textContent).toContain('校准人的隔级下级')
-    wrapper.unmount()
-    update.mockRestore()
-    get.mockRestore()
-  })
-
-  it('retains the calibration draft and existing rules when PATCH fails', async () => {
-    const update = vi.spyOn(performanceProjectApi, 'update').mockRejectedValue(new Error('network'))
-    const wrapper = mount(PerformanceProjectFlowSettings, { props: { nodes: [node('calibration', 1)], projectId: 12, projectPayload: { name: '项目一', description: null, administrators: [] } } })
-    await wrapper.get('.add-rule').trigger('click')
-    const groups = wrapper.findAllComponents(PerformanceCalibrationConditionGroup)
-    groups[0].vm.$emit('update:modelValue', { conditions: [{ field: 'employee', operator: 'INCLUDE', values: ['E001'] }] })
-    groups[1].vm.$emit('update:modelValue', { conditions: [{ field: 'calibrator_relation', operator: 'INCLUDE', values: ['DIRECT_SUBORDINATES'] }] })
-    await wrapper.vm.$nextTick()
-    ;(document.body.querySelector('.performance-drawer-footer__confirm') as HTMLButtonElement).click()
-    await vi.waitFor(() => expect(document.body.querySelector('.calibration-rule-error')?.textContent).toContain('保存失败'))
-    expect(document.body.querySelector('[aria-label="校准规则编辑"]')).not.toBeNull()
-    expect(wrapper.findAll('.rule-row')).toHaveLength(0)
-    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
-    wrapper.unmount()
-    update.mockRestore()
-  })
-
-  it('keeps the saved PATCH response when GET refresh fails without submitting twice', async () => {
-    const savedFlow = { node_settings: { 'calibration-1': { calibration: { force_distribution_enabled: false, phases: [{ rules: [
-      { subject_type: 'PERSON' as const, operator: 'INCLUDE' as const, scope: 'PROJECT_ALL' as const, allow_authorize: false },
-      { subject_type: 'PERSON' as const, operator: 'INCLUDE' as const, scope: 'RULE' as const, allow_authorize: false, subject_groups: [{ conditions: [{ field: 'employee' as const, operator: 'INCLUDE' as const, values: ['E001'] }] }], scope_groups: [{ conditions: [{ field: 'calibrator_relation' as const, operator: 'INCLUDE' as const, values: ['DIRECT_SUBORDINATES'] }] }] },
-    ] }] } } }, node_times: {} }
-    const update = vi.spyOn(performanceProjectApi, 'update').mockResolvedValue({ flow_settings: savedFlow } as unknown as Awaited<ReturnType<typeof performanceProjectApi.update>>)
-    const get = vi.spyOn(performanceProjectApi, 'get').mockRejectedValue(new Error('read failed'))
-    const wrapper = mount(PerformanceProjectFlowSettings, { props: { nodes: [node('calibration', 1)], projectId: 12, projectPayload: { name: '项目一', description: null, administrators: [] } } })
-    await wrapper.get('.add-rule').trigger('click')
-    const groups = wrapper.findAllComponents(PerformanceCalibrationConditionGroup)
-    groups[0].vm.$emit('update:modelValue', { conditions: [{ field: 'employee', operator: 'INCLUDE', values: ['E001'] }] })
-    groups[1].vm.$emit('update:modelValue', { conditions: [{ field: 'calibrator_relation', operator: 'INCLUDE', values: ['DIRECT_SUBORDINATES'] }] })
-    await wrapper.vm.$nextTick()
-    ;(document.body.querySelector('.performance-drawer-footer__confirm') as HTMLButtonElement).click()
-    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce())
-    expect(update).toHaveBeenCalledOnce()
-    expect(wrapper.findAll('.rule-row')).toHaveLength(2)
-    await vi.waitFor(() => expect(document.body.querySelector('[aria-label="校准规则编辑"]')).toBeNull())
-    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toMatchObject({ node_settings: savedFlow.node_settings })
     wrapper.unmount()
     update.mockRestore()
     get.mockRestore()
@@ -1259,23 +1216,21 @@ describe('CR-013 calibration editing policy', () => {
     expect(wrapper.findComponent(PerformanceCalibrationRuleDrawer).exists()).toBe(true)
     wrapper.unmount()
   })
-  it('keeps deletion cancelled/failed unchanged and sends notification only in the saved operation', async () => {
-    const update = vi.spyOn(performanceProjectApi, 'update').mockRejectedValueOnce(new Error('failed')).mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings, calibration_base_digest: 'digest-2', editing_policy: policy() } as any))
+  it('cancels deletion without changes and confirms deletion only into the draft', async () => {
+    const update = vi.spyOn(performanceProjectApi, 'update')
     const wrapper = started()
     await wrapper.findAll('.rule-actions button')[1].trigger('click')
     ;(document.body.querySelector('.performance-confirm-dialog__button--cancel') as HTMLButtonElement).click(); await flushPromises()
-    expect(update).not.toHaveBeenCalled(); expect(wrapper.findAll('.rule-row')).toHaveLength(3)
+    expect(wrapper.findAll('.rule-row')).toHaveLength(3)
+    expect(wrapper.emitted('update:notifyOnSave')).toBeUndefined()
     await wrapper.findAll('.rule-actions button')[1].trigger('click')
     const checkbox = document.body.querySelector('.performance-confirm-dialog__check-field input') as HTMLInputElement
     checkbox.click(); await flushPromises()
     ;(document.body.querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click(); await flushPromises()
-    expect(wrapper.findAll('.rule-row')).toHaveLength(3)
-    expect(document.body.querySelector('[role="alertdialog"]')).not.toBeNull()
-    expect(document.body.textContent).toContain('删除保存失败')
-    ;(document.body.querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click(); await flushPromises()
-    expect(update).toHaveBeenLastCalledWith(12, { flow_settings: expect.any(Object), calibration_operations: [{ operation: 'delete_rule', node_id: 'calibration-1', phase_id: 'p1', rule_id: 'r1' }], calibration_base_digest: 'digest-1', notify_calibrators: true })
     expect(wrapper.findAll('.rule-row')).toHaveLength(2)
-    expect(wrapper.emitted('saved')?.at(-1)?.[0]).toMatchObject({ calibration_base_digest: 'digest-2' })
+    expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(wrapper.emitted('update:notifyOnSave')).toEqual([[true]])
+    expect(update).not.toHaveBeenCalled()
     wrapper.unmount()
   })
   it('keeps new phase rules local and leaves all date editing to the time step', async () => {
@@ -1303,29 +1258,35 @@ describe('CR-013 calibration editing policy', () => {
     expect(wrapper.findAll('button').some(button => button.text() === '取消新增阶段')).toBe(false)
     wrapper.unmount()
   })
-  it('rechecks a pending phase before confirming an already open invitation drawer', async () => {
-    const update = vi.spyOn(performanceProjectApi, 'update')
+  it('saves invitations independently without sending or clearing new phases or an empty calibration draft', async () => {
+    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings } as any))
     const wrapper = started()
     await wrapper.setProps({ nodes: [reviewer360Node(2), node('calibration', 1)] })
-    await wrapper.get('.outline-button').trigger('click'); await flushPromises()
-    expect(wrapper.emitted('pending-change')?.at(-1)).toEqual([true])
-    const drawer = wrapper.getComponent(PerformanceProject360InviteSettingsDrawer)
+    await wrapper.findAll('.rule-actions button[aria-label="删除"]').at(-1)!.trigger('click')
+    ;(document.body.querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click(); await flushPromises()
     await wrapper.get('.add-phase').trigger('click'); await flushPromises()
+    await wrapper.get('.outline-button').trigger('click'); await flushPromises()
+    const drawer = wrapper.getComponent(PerformanceProject360InviteSettingsDrawer)
     drawer.vm.$emit('confirm', { ...drawer.props('settings'), minimum_invited_count: 7 })
     await flushPromises()
-    expect(update).not.toHaveBeenCalled()
-    expect(drawer.props('saveError')).toContain('起止时间')
+    const patch = update.mock.calls[0][1]
+    expect(patch).not.toHaveProperty('calibration_operations')
+    expect(patch.flow_settings?.node_settings['evaluation-2'].invite?.minimum_invited_count).toBe(7)
+    expect(patch.flow_settings?.node_settings['calibration-1']).toEqual(initial().node_settings['calibration-1'])
+    expect(patch.flow_settings?.node_times).toEqual(initial().node_times)
     expect(wrapper.findAll('.calibration-phase')).toHaveLength(3)
+    expect(wrapper.findAll('.calibration-phase')[1].findAll('.rule-row')).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it('does not add or cancel phases while an immediate flow save is in progress', async () => {
-    vi.spyOn(performanceProjectApi, 'get').mockResolvedValue({} as any)
+  it('does not add or cancel phases while an independent invitation save is in progress', async () => {
     let finish!: (value: any) => void
     const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(() => new Promise(resolve => { finish = resolve }))
     const wrapper = started()
-    await wrapper.findAll('.add-rule')[0].trigger('click')
-    wrapper.getComponent(PerformanceCalibrationRuleDrawer).vm.$emit('confirm', rule('r-new'))
+    await wrapper.setProps({ nodes: [reviewer360Node(2), node('calibration', 1)] })
+    await wrapper.get('.outline-button').trigger('click')
+    const drawer = wrapper.getComponent(PerformanceProject360InviteSettingsDrawer)
+    drawer.vm.$emit('confirm', { ...drawer.props('settings'), minimum_invited_count: 7 })
     await flushPromises()
     expect(wrapper.get('.add-phase').attributes('disabled')).toBeDefined()
     await wrapper.get('.add-phase').trigger('click')
@@ -1335,18 +1296,19 @@ describe('CR-013 calibration editing policy', () => {
     wrapper.unmount()
   })
 
-  it('deletes an allowed existing phase with an explicit operation and unchanged surviving dates', async () => {
-    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings, editing_policy: policy() } as any))
+  it('removes an allowed phase only from the draft and preserves surviving dates', async () => {
+    const update = vi.spyOn(performanceProjectApi, 'update')
     const wrapper = started()
     await wrapper.findAll('.phase-heading button')[0].trigger('click')
-    expect(update).not.toHaveBeenCalled()
     ;(document.body.querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click(); await flushPromises()
-    expect(update.mock.calls[0][1]).toMatchObject({ calibration_operations: [{ operation: 'delete_phase', node_id: 'calibration-1', phase_id: 'p1' }], notify_calibrators: false })
-    expect(update.mock.calls[0][1].flow_settings?.node_times['calibration-1'].phase_times).toEqual({ p2: initial().node_times['calibration-1'].phase_times.p2 })
+    expect(update).not.toHaveBeenCalled()
+    const draft = wrapper.emitted('update:modelValue')!.at(-1)![0] as ProjectFlow
+    expect(draft.node_settings['calibration-1'].calibration!.phases.map(phase => phase.phase_id)).toEqual(['p2'])
+    expect(draft.node_times['calibration-1'].phase_times).toEqual({ p2: initial().node_times['calibration-1'].phase_times.p2 })
     wrapper.unmount()
   })
-  it('persists deleting the last rule without restoring defaults and validates beneath the add-phase action', async () => {
-    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings, editing_policy: policy() } as any))
+  it('keeps the last-rule deletion local and validates beneath the add-phase action', async () => {
+    const update = vi.spyOn(performanceProjectApi, 'update')
     const wrapper = started()
     await wrapper.setProps({ showCalibrationError: true })
     const deletion = wrapper.findAll('.rule-actions button').filter(button => button.text() === '删除').at(-1)!
@@ -1354,16 +1316,16 @@ describe('CR-013 calibration editing policy', () => {
     await deletion.trigger('click')
     ;(document.body.querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click()
     await flushPromises()
-    expect(update.mock.calls[0][1]).toMatchObject({ calibration_operations: [{ operation: 'delete_rule', node_id: 'calibration-1', phase_id: 'p2', rule_id: 'r3' }] })
-    expect(update.mock.calls[0][1].flow_settings!.node_settings['calibration-1'].calibration!.phases[1].rules).toEqual([])
-    expect(wrapper.findAll('.calibration-phase')[1].findAll('.rule-row')).toHaveLength(0)
+    expect(update).not.toHaveBeenCalled()
+    const draft = wrapper.emitted('update:modelValue')!.at(-1)![0] as ProjectFlow
+    expect(draft.node_settings['calibration-1'].calibration!.phases[1].rules).toEqual([])
     expect(wrapper.get('.add-phase').element.nextElementSibling?.textContent).toBe('请配置校准范围')
-    await wrapper.setProps({ modelValue: update.mock.calls[0][1].flow_settings })
+    await wrapper.setProps({ modelValue: draft })
     expect(wrapper.findAll('.calibration-phase')[1].findAll('.rule-row')).toHaveLength(0)
     wrapper.unmount()
   })
-  it('saves rule deletion in a closed phase without enabling phase deletion or rule editing', async () => {
-    const update = vi.spyOn(performanceProjectApi, 'update').mockImplementation(async (_id, patch) => ({ flow_settings: patch.flow_settings, editing_policy: policy(false) } as any))
+  it('still allows removing a rule in a closed phase without enabling phase deletion or rule editing', async () => {
+    const update = vi.spyOn(performanceProjectApi, 'update')
     const wrapper = started(false)
     const phase = wrapper.findAll('.calibration-phase')[0]
     expect(phase.get('.phase-heading button').attributes('disabled')).toBeDefined()
@@ -1372,10 +1334,7 @@ describe('CR-013 calibration editing policy', () => {
     expect(deletion.attributes('disabled')).toBeUndefined()
     await deletion.trigger('click')
     ;(document.body.querySelector('.performance-confirm-dialog__button--danger') as HTMLButtonElement).click(); await flushPromises()
-    expect(update).toHaveBeenCalledOnce()
-    const patch = update.mock.calls[0][1]
-    expect(patch.calibration_operations).toEqual([{ operation: 'delete_rule', node_id: 'calibration-1', phase_id: 'p1', rule_id: 'r1' }])
-    expect(patch.flow_settings?.node_times).toEqual(initial().node_times)
+    expect(update).not.toHaveBeenCalled()
     expect(phase.findAll('.rule-row')).toHaveLength(1)
     expect(phase.get('.phase-heading button').attributes('disabled')).toBeDefined()
     wrapper.unmount()

@@ -29,7 +29,7 @@
   - UI：原路由项目编辑，既有项编辑disabled、截止删除disabled、分布按阶段时间、ConfirmDialog #check通知；失败保留输入。新增阶段时间只在“起止时间”步骤编辑，“流程设置”只维护草稿，不展示新增阶段后的说明及“取消新增阶段”按钮，使用阶段自带删除入口；下一步不提前保存阶段，“完成”统一原子提交。
   - 修正证据（2026-11-06）：项目设置页/流程/时间三个现有 spec 共73项通过（27/31/15），覆盖真实组件新增→下一步→时间→完成、空/反向日期零请求、回退不提前保存、UTC与add_phase摘要单次提交、失败同草稿重试、邀请提交复验和请求中防覆盖。前端 vue-tsc 与 Vite 生产构建通过（3608模块，仅既有VueUse PURE注释提示），目标文件 git diff --check 通过。无后端/API/迁移变更；真实登录API/数据库/浏览器PNG未执行，整体任务保持未勾选。
   - 简化补充（2026-11-06）：按用户要求移除新增阶段后的操作说明、“取消新增阶段”按钮及本地规则保存成功后的同类说明；删除入口及保存隔离逻辑保持。项目流程/设置页/起止时间定向回归77项通过（31/27/19），未执行本次浏览器验收或生产部署。
-  - 验收：无改下一步、抽屉即时保存基线、增删时窗、时间补齐、结果开通及刷新；独立PNG CR-013-T03-implemented-project.png。
+  - 验收：无改下一步、校准草稿提交与独立保存隔离、增删时窗、时间补齐、结果开通及刷新；原独立 PNG CR-013-T03-implemented-project.png，2026-12-04 增量证据见下文。
 - [ ] CR-013-T04 周期及人员受控更新
   - 范围：cycle service/router、周期页及实际人员组件、唯一迁移链串行、既有测试。
   - 验收：old_start_at锁、反选/标签/清空保护，已开始单员工资料更新成功，普通锁保护仍有效、异常事务不泄漏；独立PNG CR-013-T04-implemented-cycle.png。
@@ -58,6 +58,13 @@
 - 历史来源不能证明原生成资格或aggregate一致时返回 CALIBRATION_HISTORY_CONFLICT，不猜测、不全项目重算。并行项目复制/共享UI改动原样保留；未commit/push。
 
 后续应在获准的隔离数据库完成两项迁移升降级/触发器/并发回滚，以及真实应用验收，再按任务逐项勾选；不以本轮本地回归替代发布与生产验收。
+
+## 2026-12-04 校准草稿与历史空阶段延期（CR-013-T03 增量）
+
+- 用户确认按方案修复保存时机，截止策略不变。现有项目配置权限、原向导和项目 PATCH/GET 不变；阶段/单条规则增删先改页面草稿，校验通过后在「下一步」提交原摘要及显式操作。含新增阶段仍到「起止时间 → 完成」才一起提交。返回确认离开丢弃，失败保留草稿，不发任务撤销通知；通知选项对成功保存批次生效。
+- 独立邀请保存不能夹带/丢弃校准草稿。已启动项目已保存为空且被截止策略阻止删除的阶段，可在原阶段标题单独延期：只保存该阶段时间和派生节点窗口，无结构操作、配置完成标记或通知。成功后以响应为新基线，再按原策略将整阶段删除放入草稿。已有开始时间锁、阶段不重叠和至少保留一阶段维持原规则。
+- 修改边界：原项目设置页/流程设置组件、既有对应测试与交互记录；不改后端截止策略、接口、权限、快照、数据库和生产。复用共享对话框、日期输入和现有时间校验，无新页面或整套蓝图。验收覆盖空草稿返回重开、批次提交及失败重试、独立保存隔离、历史空阶段延期后再删除；本地与真实登录/API/SQL/部署分开记录。
+- 测试证据：`npm --prefix hr-portal/frontend run test -- src/components/performance/PerformanceProjectFlowSettings.spec.ts src/views/performance/PerformanceProjectSettingsPage.spec.ts src/components/performance/PerformanceProjectTimeSettings.spec.ts src/components/performance/PerformanceDateTimeField.spec.ts src/views/performance/CycleManagement.spec.ts` 5 文件 263 通过；在 backend 执行 `.venv/Scripts/python.exe -m pytest tests/test_performance_projects.py -q --tb=short -k 'deadline_extension or old_window or canonical_read_and_explicit_delete or deletes_last_calibration_rule or calibration_delta_overlap'` 7 通过（1300 未选、既有依赖提示）。目标 Vue 文件 UI 规则 0 违规，通用 N000/N00/N11 检查未改变菜单/权限，无新增共享样式。`npm --prefix hr-portal/frontend run build` 通过（vue-tsc + Vite，4027 模块，既有 PURE 注释提示）。以远端 `main` 的 `c5fc92dc` 为基线隔离复验：前端 263 项、后端 7 项均通过，构建通过（4023 模块），目标 UI 规则 0 违规。实际登录浏览器/独立截图、真实 API/SQL 回读与生产部署未执行，保留任务未勾选。
 
 ## 2026-11-10 校准延期保存修复（CR-013-T02 增量）
 
