@@ -10,6 +10,16 @@ const record = (overrides: Partial<PerformanceMemberDelegation> = {}): Performan
 afterEach(() => { document.body.innerHTML = '' })
 
 describe('PerformanceMemberIdentity', () => {
+  it('renders notice names as inline text with the full name and no person action', () => {
+    const displayName = '<b>长姓名示例</b>'.repeat(8)
+    const wrapper = mount(PerformanceMemberIdentity, { props: { displayName, notice: true, avatarUrl: 'https://example.test/avatar.png', dimission: true } })
+    expect(wrapper.element.tagName).toBe('SPAN')
+    expect(wrapper.classes()).toContain('member-identity__notice')
+    expect(wrapper.text()).toBe(displayName)
+    expect(wrapper.attributes('title')).toBe(displayName)
+    expect(wrapper.find('a, button, img, b').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('记录里的发起人和接收人复用头像，但只有接收人显示胶囊', async () => {
     const wrapper = mount(PerformanceMemberIdentity, { props: { displayName: '人员示例', avatarUrl: 'https://example.test/avatar.png', record: true } })
     expect(wrapper.classes()).toContain('is-record')

@@ -4,7 +4,7 @@
       <div class="performance-review-evaluation-drawer__person">
         <PerformanceReviewPersonHeader :person="displayPerson" @translate="notifyTranslationUnavailable" @translate-menu="notifyTranslationUnavailable" @copy-link="emit('copy-link')"><template #actions-end><PerformanceMemberMoreMenu v-if="managementMember" :member="managementMember" @authorize="onMoreAuthorize" @transfer="onMoreTransfer" @delete="deleteOpen = true" /></template></PerformanceReviewPersonHeader>
         <PerformancePromptNotice v-if="showResultNotices && task?.opened_at" type="info" multiline class="performance-review-evaluation-drawer__opening">
-          <template v-if="task.opening_method === 'manual' && task.opened_by">本次绩效结果已由 <span class="performance-review-evaluation-drawer__opener">{{ task.opened_by }}</span> 在 {{ formatDate(task.opened_at) }} 开通。</template>
+          <template v-if="task.opening_method === 'manual' && task.opened_by">本次绩效结果已由 <PerformanceMemberIdentity notice :display-name="task.opened_by" /> 在 {{ formatDate(task.opened_at) }} 开通。</template>
           <template v-else>本次绩效结果已于 {{ formatDate(task.opened_at) }} 开通</template>
         </PerformancePromptNotice>
       </div>
@@ -99,8 +99,9 @@ import PerformanceLineTabs, { type PerformanceLineTab } from './PerformanceLineT
 import PerformanceLockedEvaluationContent from './PerformanceLockedEvaluationContent.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
+import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
-import PerformanceReviewCompletionNotice from './PerformanceReviewCompletionNotice.vue'
+import PerformanceReviewCompletionNotice, { type PerformanceCompletionMessage } from './PerformanceReviewCompletionNotice.vue'
 import PerformanceReviewPersonHeader from './PerformanceReviewPersonHeader.vue'
 import PerformanceReferenceContent from './PerformanceReferenceContent.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
@@ -183,7 +184,7 @@ const tabs = computed<PerformanceLineTab[]>(() => task.value?.management_tabs
     { key: 'evaluation', label: title.value },
     ...referenceTabs.value.map(reference => ({ key: reference.key, label: reference.node_name })),
   ])
-const managementCompletionMessages = computed(() => {
+const managementCompletionMessages = computed<PerformanceCompletionMessage[]>(() => {
   const tab = managementTab.value
   if (!tab || managementTabLocked.value) return []
   const anonymous = task.value?.stage_views?.some(view => view.node_id === tab.node_id && view.anonymous)
@@ -192,7 +193,7 @@ const managementCompletionMessages = computed(() => {
     const deadlineAt = currentManagementTab.value ? task.value?.deadline_at : tab.deadline_at
     const deadline = formatDate(deadlineAt)
     const suffix = deadline && Date.parse(deadlineAt || '') < Date.now() ? `，该环节已在 ${deadline} 截止` : deadline && managementTabEditable.value ? `，你可在 ${deadline} 前继续编辑` : ''
-    return tab.answer_submissions.slice(-1).map(item => `以下内容由 ${item.display_name} 在 ${formatDate(item.submitted_at)} 提交${suffix}`)
+    return tab.answer_submissions.slice(-1).map(item => ({ before: '以下内容由 ', displayName: item.display_name, after: ` 在 ${formatDate(item.submitted_at)} 提交${suffix}` }))
   }
   if (currentManagementTab.value && task.value?.submitted_at) return completionMessages.value
   return tab.submitted_at ? [`以下内容由 评估人 在 ${formatDate(tab.submitted_at)} 提交`] : []
@@ -227,29 +228,25 @@ watch([calibrationDeadline, unsubmittedStageDeadline], (deadlines, _, onCleanup)
   onCleanup(() => window.clearInterval(timer))
 })
 const taskEditable = computed(() => Boolean(!props.readonly && !props.referencePage && !task.value?.final_result_locked && task.value?.editable && task.value?.submit_allowed && !calibrationDeadlinePassed.value))
-const completionMessages = computed(() => {
+const completionMessages = computed<PerformanceCompletionMessage[]>(() => {
   const current = task.value
   if (current?.final_result_locked) return []
   if (current?.stage_views?.some(view => view.node_id === current.node_id && view.anonymous)) return current.submitted_at ? ['该评估内容已提交'] : []
+  const submission = current?.answer_submissions?.at(-1)
+  const deadline = formatDate(current?.deadline_at)
   if (current?.task_kind !== 'calibration') {
-    const deadline = formatDate(current?.deadline_at)
-    const submissions = current?.answer_submissions?.length ? current.answer_submissions.slice(-1) : [{ display_name: '评估人', submitted_at: current?.submitted_at || '' }]
-    return submissions.map(item => {
-      const submittedAt = formatDate(item.submitted_at)
-      const prefix = submittedAt ? `以下内容由 ${item.display_name} 在 ${submittedAt} 提交` : '该评估内容已提交'
-      if (submittedAt && deadline && Date.parse(current?.deadline_at || '') < Date.now()) return `${prefix}，该环节已在 ${deadline} 截止`
-      if (submittedAt && deadline && taskEditable.value) return `${prefix}，你可在 ${deadline} 前继续编辑`
-      return prefix
-    })
+    const submittedAt = formatDate(submission ? submission.submitted_at : current?.submitted_at)
+    if (!submittedAt) return ['该评估内容已提交']
+    const suffix = deadline && Date.parse(current?.deadline_at || '') < Date.now() ? `，该环节已在 ${deadline} 截止` : deadline && taskEditable.value ? `，你可在 ${deadline} 前继续编辑` : ''
+    const after = ` 在 ${submittedAt} 提交${suffix}`
+    return [submission ? { before: '以下内容由 ', displayName: submission.display_name, after } : `以下内容由 评估人${after}`]
   }
-  const deadline = formatDate(current.deadline_at)
   const suffix = deadline && calibrationDeadlinePassed.value
     ? `，该环节已在 ${deadline} 截止`
     : deadline && taskEditable.value ? `，你可以在 ${deadline} 前继续编辑` : ''
-  const submissions = (current.answer_submissions || []).slice(-1)
-  return submissions.length
-    ? submissions.map(item => `以下内容由 ${item.display_name}在 ${formatDate(item.submitted_at)} 提交${suffix}`)
-    : [`以下为当前绩效结果${suffix}`]
+  return [submission
+    ? { before: '以下内容由 ', displayName: submission.display_name, after: `在 ${formatDate(submission.submitted_at)} 提交${suffix}` }
+    : `以下为当前绩效结果${suffix}`]
 })
 function formatDate(value?: string | null) {
   if (!value) return ''
@@ -402,7 +399,6 @@ onBeforeUnmount(() => { ++contextSequence; ++loadSequence; pendingDetails.clear(
 .performance-review-evaluation-drawer__reference-header h1 { margin: 0 0 var(--spacing-4); font: var(--font-weight-semibold) var(--font-size-xl)/var(--page-title-line-height) var(--font-sans); }
 .performance-review-evaluation-drawer__loading{min-block-size:var(--performance-evaluation-loading-min-height);border-radius:var(--ui-surface-radius-all)}
 .performance-review-evaluation-drawer__person{width:100%;min-width:0;flex:1}.performance-review-evaluation-drawer__opening{margin-top:var(--spacing-3)}
-.performance-review-evaluation-drawer__opener{color:var(--perf-b-500)}
 .performance-review-evaluation-drawer__scroll{display:flex;min-width:0;min-height:0;flex:1;flex-direction:column;overflow:auto;background:var(--performance-page-surface)}.performance-review-evaluation-drawer__scroll :deep(.line-tabs){min-height:100%;flex:1 0 auto}.performance-review-evaluation-drawer__scroll :deep(.template-section-header--readonly .performance-assessment-preview-header){margin-bottom:16px;padding-left:0}.performance-review-evaluation-drawer__scroll :deep(.template-section-header--readonly .performance-assessment-preview-header::before){display:none}.performance-review-evaluation-drawer__scroll :deep(.line-tabs-content),.performance-review-evaluation-drawer__scroll :deep(.line-tabs-pane){display:flex;min-height:0;flex:1 0 auto;flex-direction:column}.performance-review-evaluation-drawer__tab-content{display:flex;min-height:0;flex:1 0 auto;flex-direction:column;padding:12px 4px 12px 12px;box-sizing:border-box;background:var(--performance-page-surface)}.performance-review-evaluation-drawer__card{flex:1 0 auto;padding:12px 20px;box-sizing:border-box;border-radius:8px;background:var(--color-bg-card);box-shadow:rgba(31,35,41,.03) 0 4px 16px 4px,rgba(31,35,41,.02) 0 4px 8px,rgba(31,35,41,.02) 0 2px 4px -4px}.performance-review-evaluation-drawer__card :deep(.performance-reference-content){min-height:0}.performance-review-evaluation-drawer__card-title{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;color:var(--color-text-primary);font-size:16px;font-weight:600;line-height:24px}.performance-review-evaluation-drawer__card-title>span{min-width:0;overflow-wrap:anywhere}.performance-review-evaluation-drawer__card-title :deep(.reconsideration-detail__history-link){flex:none;margin:0 0 0 auto;font-size:14px;font-weight:400}.performance-review-evaluation-drawer__state{display:flex;min-height:320px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:14px}.performance-review-evaluation-drawer__state p{margin:0 0 12px}.performance-review-evaluation-drawer__state button{height:32px;padding:4px 16px;border:0;border-radius:6px;background:var(--color-primary);color:var(--color-bg-card);cursor:pointer;font:400 14px/22px var(--font-sans)}.performance-review-evaluation-drawer__state--error{color:var(--performance-completion-error-color)}.performance-review-evaluation-drawer__tab-placeholder{display:grid;min-height:360px;place-items:center;color:var(--color-text-placeholder);font-size:14px}
 .performance-stage-empty{display:flex;min-height:320px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary);font-size:16px;line-height:24px}.performance-stage-empty p{margin:16px 0 24px}.performance-stage-empty__actions{display:flex;align-items:center;gap:12px}.performance-stage-empty__fill{display:inline-flex;align-items:center;justify-content:center;min-width:80px;height:32px;padding:4px 11px;box-sizing:border-box;border:1px solid var(--color-primary);border-radius:6px;background:var(--color-primary);color:var(--color-bg-card);cursor:pointer;font:400 14px/22px var(--font-sans)}.performance-stage-empty__fill:hover{background:var(--performance-evaluation-drawer-action-hover)}.performance-stage-empty__remind{display:inline-flex;align-items:center;justify-content:center;min-width:80px;height:32px;padding:4px 11px;box-sizing:border-box;border:1px solid var(--color-primary);border-radius:6px;background:var(--color-bg-card);color:var(--color-primary);cursor:pointer;font:400 14px/22px var(--font-sans)}.performance-stage-empty__remind:hover{background:var(--performance-page-surface)}.performance-stage-empty__remind svg{display:inline-block;width:14px;height:14px;margin-right:4px}.performance-remind-preview-link{color:var(--color-primary);cursor:pointer;font:400 14px/22px var(--font-sans);text-decoration:none}.performance-remind-preview-link:hover{color:var(--performance-evaluation-drawer-action-hover)}
 .performance-review-evaluation-drawer__tab-content.performance-review-evaluation-drawer__tab-content--history { padding-inline-end: var(--spacing-3); }

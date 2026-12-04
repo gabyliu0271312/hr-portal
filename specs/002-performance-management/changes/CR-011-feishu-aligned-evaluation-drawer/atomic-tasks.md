@@ -147,3 +147,10 @@
 - 后端：`hr-portal/backend/.venv/Scripts/python.exe -m pytest hr-portal/backend/tests/test_performance_projects.py -k 'member_opening_metadata or team_detail_shared_response or management_detail_defaults_latest' -q --tb=short` → 6 通过；整文件 1299 通过、5 跳过、3 失败。内存对照移除本轮生产代码增量后，仍复现原有两项 360° 策略断言及一项「更多参考」`project.status` 夹具错误，未修改这些用例的业务口径。
 - 主分支基线 `425928dd` 隔离复验：前端定向 230 项、后端定向 6 项通过，UI 检查 0 违规。后端整文件仍为 1299 通过、5 跳过、3 失败；三项失败均在未修改的同一主分支上复现。未操作部署。
 - Chromium 桌面合成数据：姓名 `rgb(51, 112, 255)`、警示底色 `rgb(255, 243, 229)`，GMT+8 时间和双提示共存、黄条位于空态上方，页面异常 0。已检查独立截图 `%TEMP%/cr-011-t08-lNoZnW/CR-011-T08-implemented-result-notices.png`；非真实业务账号或生产证据。
+
+## CR-011-T09 提示条姓名统一展示（2026-12-04）
+
+- [x] 依据本 CR 的 AC1–AC2 和交互 §11，只调整既有提示的姓名样式，无新页面或蓝图。
+- 边界：复用 `PerformanceMemberIdentity`、`PerformancePromptNotice` 和 `PerformanceReviewCompletionNotice`。原提示条接受纯文本或在前端分离的「前文／姓名／后文」，不解析整句或拼 HTML。开通、提交、复议调用方继续使用原数据和可见性。无 API、权限、数据库或外部系统变更。
+- 开发工作区 Chromium 合成数据：普通与带编辑操作的提示条在 280px 下仅姓名为绩效蓝，长姓名省略并保留全名，正文色不变；修改全局颜色 token 后两个场景同步变化。未使用真实账号或部署。
+- 主分支隔离复验：Vitest 运行 `PerformanceMemberIdentity.spec.ts`、`PerformanceReviewEvaluationDrawer.spec.ts`、`Review.spec.ts`、`ProjectManagement.spec.ts`，424 项全部通过；`npm run build` 通过；6 个相关 Vue 文件 UI 规则检查 0 违规，`git diff --check` 通过。隔离版 Chromium 同样验证 280px 下的姓名截断、全名、全局 token 更新及编辑按钮保留。

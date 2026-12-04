@@ -1,5 +1,6 @@
 <template>
-  <div class="member-identity" :class="[{ 'is-dimission': dimission && !identityStatus, 'is-tag': tag, 'is-record': record, 'has-identity-status': identityStatus, 'has-group-tags': identityStatus?.group_tags?.length, 'without-avatar': !showAvatar }, `member-identity--${size}`]">
+  <span v-if="notice" class="member-identity__notice" :title="displayName">{{ displayName }}</span>
+  <div v-else class="member-identity" :class="[{ 'is-dimission': dimission && !identityStatus, 'is-tag': tag, 'is-record': record, 'has-identity-status': identityStatus, 'has-group-tags': identityStatus?.group_tags?.length, 'without-avatar': !showAvatar }, `member-identity--${size}`]">
     <UiPersonAvatar v-if="showAvatar" class="member-avatar" :class="`member-avatar--${size}`" :avatar-url="avatarUrl" :fallback-text="fallbackText" />
     <span class="member-name" :class="`member-name--${size}`" :title="displayName">{{ displayName }}<span v-if="dimission && !identityStatus" class="member-dimission-mark">（已离职）</span></span>
     <span v-if="identityStatus" class="member-status-tags">
@@ -25,6 +26,7 @@ const props = withDefaults(defineProps<{
   dimission?: boolean
   tag?: boolean
   record?: boolean
+  notice?: boolean
   showAvatar?: boolean
   identityStatus?: PerformanceMemberIdentityStatus | null
 }>(), { size: 'md', dimission: false, tag: false, identityStatus: null, showAvatar: true })
@@ -39,6 +41,7 @@ function groupColors(group: PerformanceMemberGroupTag) {
 </script>
 
 <style scoped>
+.member-identity__notice{display:inline-block;box-sizing:border-box;max-width:100%;padding-inline:calc(var(--spacing-1) / 2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;color:var(--perf-b-500);font-size:var(--font-size-md);line-height:var(--performance-input-line-height);font-weight:var(--font-weight-normal)}
 .member-identity{display:flex;align-items:center;min-width:0}
 .member-avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 var(--performance-member-avatar-size);width:var(--performance-member-avatar-size);height:var(--performance-member-avatar-size);border-radius:var(--performance-member-avatar-radius);background:var(--performance-member-avatar-background);color:var(--performance-member-avatar-color);font-size:var(--performance-member-avatar-font-size)}
 .member-avatar--sm{flex-basis:var(--performance-member-avatar-size-sm);width:var(--performance-member-avatar-size-sm);height:var(--performance-member-avatar-size-sm);font-size:var(--performance-member-avatar-font-size-sm)}

@@ -4,7 +4,7 @@
       <template #icon><InfoFilledIcon /></template>
       <strong class="reconsideration-detail__heading">复议处理中</strong>
       <div v-for="handler in detail.handlers" :key="`${handler.task_id}:${handler.role_key}:${handler.employee_no}`" class="reconsideration-detail__handler">
-        <span>处理人：{{ handler.role_label }} {{ handler.display_name }}</span>
+        <span>处理人：{{ handler.role_label }} <PerformanceMemberIdentity v-if="handler.display_name && handler.display_name !== handler.employee_no" notice :display-name="handler.display_name" /><template v-else>{{ handler.display_name }}</template></span>
         <PerformanceReminderButton v-if="!readonly && handler.can_remind && !editable" variant="text" @click="emit('remind', handler.task_id)" />
       </div>
       <div v-if="detail.deadline_at">复议处理截止时间：{{ formatDate(detail.deadline_at) }}</div>
@@ -22,9 +22,10 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import type { PerformanceReconsiderationDetail, PerformanceTemplateField } from '@/api/performance'
 import InfoFilledIcon from './InfoFilledIcon.vue'
+import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformanceReadonlyAnswer from './PerformanceReadonlyAnswer.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
-import PerformanceReviewCompletionNotice from './PerformanceReviewCompletionNotice.vue'
+import PerformanceReviewCompletionNotice, { type PerformanceCompletionMessage } from './PerformanceReviewCompletionNotice.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import PerformanceAssessmentPreviewHeader from './PerformanceAssessmentPreviewHeader.vue'
 import PerformanceReconsiderationAdjustments from './PerformanceReconsiderationAdjustments.vue'
@@ -35,12 +36,12 @@ const timer = window.setInterval(() => { clock.value = Date.now() }, 1000)
 onBeforeUnmount(() => window.clearInterval(timer))
 const expired = computed(() => Boolean(props.detail.deadline_at && Date.parse(props.detail.deadline_at) < clock.value))
 const editable = computed(() => !props.readonly && props.detail.can_edit && !expired.value && props.detail.edit_task_id != null)
-const completionMessage = computed(() => {
+const completionMessage = computed<PerformanceCompletionMessage>(() => {
   const detail = props.detail
-  const prefix = `以下内容由 ${detail.submitted_by || '处理人'} 在 ${formatDate(detail.submitted_at)} 提交`
-  if (!detail.deadline_at) return prefix
-  if (expired.value) return `${prefix}，该环节已在 ${formatDate(detail.deadline_at)} 截止`
-  return editable.value ? `${prefix}，你可在 ${formatDate(detail.deadline_at)} 前继续编辑` : prefix
+  const deadline = formatDate(detail.deadline_at)
+  const suffix = !deadline ? '' : expired.value ? `，该环节已在 ${deadline} 截止` : editable.value ? `，你可在 ${deadline} 前继续编辑` : ''
+  const after = ` 在 ${formatDate(detail.submitted_at)} 提交${suffix}`
+  return detail.submitted_by ? { before: '以下内容由 ', displayName: detail.submitted_by, after } : `以下内容由 处理人${after}`
 })
 const reasonField: PerformanceTemplateField = { id: 'reconsideration-reason', type: 'rich_text', label: '复议理由' }
 function formatDate(value?: string | null) {

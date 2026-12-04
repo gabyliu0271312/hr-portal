@@ -475,7 +475,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(notice?.textContent).toBe(manualName
       ? '本次绩效结果已由 实际开通人 在 2026-09-02 10:48（GMT+8） 开通。'
       : '本次绩效结果已于 2026-09-02 10:48（GMT+8） 开通')
-    expect(notice?.querySelector('.performance-review-evaluation-drawer__opener')?.textContent ?? null).toBe(manualName)
+    expect(notice?.querySelector('.member-identity__notice')?.textContent ?? null).toBe(manualName)
   })
 
   it('does not show an opening notice for an unopened result', async () => {
@@ -502,7 +502,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(warning()?.textContent?.trim()).toBe('该环节已于 2026-08-21 23:59（GMT+8） 截止；如有疑问，请联系你的 HRBP。')
     expect(warning()?.nextElementSibling?.textContent).toContain('暂未提交')
-    expect(document.body.querySelector('.performance-review-evaluation-drawer__opener')?.textContent).toBe('实际开通人')
+    expect(document.body.querySelector('.member-identity__notice')?.textContent).toBe('实际开通人')
     await wrapper.setProps({ activeTab: final.key })
     expect(warning()?.textContent).toContain('2026-08-20 23:59（GMT+8）')
     await wrapper.setProps({ activeTab: other.key })
@@ -564,6 +564,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     const wrapper = mount(PerformanceReconsiderationDetail, { props: { employeeNo: 'E001', nodeName: '复议处理', detail } })
     const pending = wrapper.get('.reconsideration-detail__pending')
     expect(pending.get('.reconsideration-detail__heading').text()).toBe('复议处理中')
+    expect(pending.get('.member-identity__notice').text()).toBe('处理人')
     expect(pending.text()).toContain('复议处理截止时间：2026-10-03 23:59（GMT+8）')
     expect(wrapper.findComponent(PerformanceReminderButton).exists()).toBe(false)
     await wrapper.get('[aria-label="编辑已提交内容"]').trigger('click')
@@ -580,6 +581,22 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(wrapper.findComponent(PerformanceReminderButton).exists()).toBe(false)
   })
 
+  it('keeps role and employee-number fallbacks as plain text in notices', async () => {
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145 } })
+    await flushPromises()
+    const evaluation = document.body.querySelector('.performance-review-completion-notice__description')!
+    expect(evaluation.textContent).toContain('以下内容由 评估人 在')
+    expect(evaluation.querySelector('.member-identity__notice')).toBeNull()
+
+    const detail = { reason: '', status: 'pending' as const, handlers: [{ task_id: 901, employee_no: 'E900', display_name: 'E900', role_key: 'HRBP', role_label: 'HRBP', can_remind: false }], adjustments: [], history: [], form_schema: [], answers: {}, can_edit: false }
+    const appeal = mount(PerformanceReconsiderationDetail, { props: { employeeNo: 'E001', nodeName: '复议处理', detail } })
+    expect(appeal.get('.reconsideration-detail__handler').text()).toBe('处理人：HRBP E900')
+    expect(appeal.find('.member-identity__notice').exists()).toBe(false)
+    await appeal.setProps({ detail: { ...detail, status: 'deadline_locked', submitted_at: task.submitted_at, submitted_by: null } })
+    expect(appeal.text()).toContain('以下内容由 处理人 在')
+    expect(appeal.find('.member-identity__notice').exists()).toBe(false)
+  })
+
   it('edits reconsideration only through the server-authorized handler task and hides editing across the deadline', async () => {
     vi.useRealTimers()
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
@@ -589,7 +606,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, readonly: true, detailLoader: vi.fn().mockResolvedValue(detail) } })
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 902 })
     await flushPromises()
-    expect(document.body.textContent).toContain('真实提交人')
+    expect(document.body.querySelector('.member-identity__notice')?.textContent).toBe('真实提交人')
     expect(document.body.querySelector('[aria-label="结果调整"] del')?.textContent).toContain('原')
     expect(document.body.querySelector('[aria-label="结果调整"] ins')?.textContent).toContain('调整')
     const edit = document.body.querySelector<HTMLButtonElement>('[aria-label="编辑已提交内容"]')!
@@ -896,14 +913,20 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     try {
       await flushPromises()
       expect(document.body.textContent).toContain('主页签真实提交人 在 2026-09-22 16:00')
+      expect(document.body.querySelector('.member-identity__notice')?.textContent).toBe('主页签真实提交人')
       expect(document.body.textContent).not.toContain('顶层旧提交人')
       expect(document.body.textContent).not.toContain('主页签较早提交人')
       expect(document.body.querySelectorAll('.performance-review-completion-notice')).toHaveLength(1)
       expect(document.body.textContent).not.toContain('错误处理人')
       ;(document.body.querySelectorAll('.performance-drawer .line-tab')[1] as HTMLButtonElement).click()
       await flushPromises()
-      if (anonymous) expect(document.body.textContent).not.toContain('其他真实提交人')
-      else expect(document.body.textContent).toContain('其他真实提交人 在 2026-09-22 17:00')
+      if (anonymous) {
+        expect(document.body.textContent).not.toContain('其他真实提交人')
+        expect(document.body.querySelector('.member-identity__notice')).toBeNull()
+      } else {
+        expect(document.body.textContent).toContain('其他真实提交人 在 2026-09-22 17:00')
+        expect(document.body.querySelector('.member-identity__notice')?.textContent).toBe('其他真实提交人')
+      }
       expect(document.body.textContent).not.toContain('其他错误处理人')
       expect(document.body.textContent).not.toContain('其他较早提交人')
       expect(document.body.querySelectorAll('.performance-review-completion-notice').length).toBeLessThanOrEqual(1)

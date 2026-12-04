@@ -131,7 +131,7 @@ const submissionMessage = computed(() => {
   if (!latest) return task.value.final_result_locked ? '以下为当前绩效结果' : saveMessage.value === '提交成功' ? '提交成功，可在允许的期限内继续编辑' : '已提交，可在允许的期限内继续编辑'
   if (task.value.stage_views?.some(stage => stage.node_id === task.value.node_id && stage.anonymous)) return '该评估内容已提交'
   const submitted = new Date(latest.submitted_at).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-  return `以下内容由 ${latest.display_name} 在 ${submitted}（GMT+8） 提交`
+  return { before: '以下内容由 ', displayName: latest.display_name, after: ` 在 ${submitted}（GMT+8） 提交` }
 })
 const { reminderOpen, reminderContext, openMemberReminder } = usePerformanceMemberReminder()
 const baseResultVersion = ref<number | null | undefined>()

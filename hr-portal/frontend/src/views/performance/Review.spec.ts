@@ -1950,6 +1950,24 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])('uses the shared submission name in the task workspace without exposing anonymous names: %s', async anonymous => {
+    routeQuery = { task_id: '22', view: '1' }
+    vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({
+      task_id: 22, task_kind: 'evaluation', node_id: 'review', node_name: '上级评估', entry_mode: 'template_task',
+      person: { employee_no: 'E001', display_name: '被评估人示例' },
+      editable: false, submit_allowed: false, form_schema: [{ id: 'result', name: '评估内容', fields: [{ id: 'answer', label: '评价', type: 'rich_text' }] }], answers: {},
+      answer_submissions: [{ display_name: '提交人示例', submitted_at: '2026-09-22T08:00:00Z' }],
+      stage_views: [{ node_id: 'review', node_type: 'evaluation', node_name: '上级评估', key: 'review', status: 'completed', empty: false, anonymous, can_fill: false, can_remind: false, task_id: 22 }],
+    })
+    const workspace = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      const notice = workspace.get('.performance-review-completion-notice__description')
+      expect(notice.text()).toBe(anonymous ? '该评估内容已提交' : '以下内容由 提交人示例 在 2026-09-22 16:00（GMT+8） 提交')
+      expect(notice.find('.member-identity__notice').exists()).toBe(!anonymous)
+    } finally { workspace.unmount() }
+  })
+
   it.each(['valid', 'submitted', 'denied'] as const)('handles manager-list return state: %s', async scenario => {
     const invalidated = scenario === 'submitted'
     const evaluation = structuredClone(overview)
