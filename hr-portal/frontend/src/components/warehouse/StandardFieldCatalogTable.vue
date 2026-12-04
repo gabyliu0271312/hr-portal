@@ -134,7 +134,7 @@ async function reorder(from: number, to: number) {
           {{ title }}<span v-if="!loading && !error"> ({{ total }})</span>
         </UiButton>
       </h3>
-      <PermissionButton v-if="!entityId || (canEntityView && userStore.hasOp('system.master_entities', 'C'))" :menu="menu" op="C" @click="emit('create')">
+      <PermissionButton v-if="!entityId || (canEntityView && userStore.hasOp('system.master_entities', 'C'))" :menu="menu" op="C" type="primary" link @click="emit('create')">
         <el-icon><Plus /></el-icon>添加字段
       </PermissionButton>
     </header>

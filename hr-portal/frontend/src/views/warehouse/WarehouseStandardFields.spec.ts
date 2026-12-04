@@ -204,7 +204,10 @@ describe('people admin field settings', () => {
   it('opens the existing create drawer with the selected section ID and blocks global reorder from a section', async () => {
     const wrapper = mount(WarehouseStandardFields, options); await flushPromises()
     const personal = wrapper.findAll('.field-catalog-table')[1]
-    await personal.findAll('.field-catalog-table__header button').find(button => button.text() === '添加字段')!.trigger('click')
+    const add = personal.get('.field-catalog-table__header button[link]')
+    expect(add.text()).toBe('添加字段')
+    expect(personal.getComponent(stubs.PermissionButton).props('type')).toBe('primary')
+    await add.trigger('click')
     expect(wrapper.find('.drawer-stub').text()).toBe('42')
     await personal.get('.field-catalog-table__toggle').trigger('click')
     await personal.get('.sortable-reorder').trigger('click')
