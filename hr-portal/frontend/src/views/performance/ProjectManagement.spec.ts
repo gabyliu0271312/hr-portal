@@ -706,6 +706,53 @@ describe('ProjectManagement', () => {
     }
   })
 
+  it('carries applied filters across all three analysis tabs in both directions and resets on scope change', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const options = vi.spyOn(mockedApi, 'filterOptions').mockResolvedValue({ fields: [] })
+    const presets = vi.spyOn(performanceFilterPresetApi, 'list').mockResolvedValue({ items: [] })
+    const statistics = vi.spyOn(mockedApi, 'levelStatistics').mockResolvedValue({ source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 0, ratings: [], distribution: {}, departments: [] })
+    const scope = { management_role: 'project_admin' }
+    const department = { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['研发部'] }] }
+    const updated = { ...department, conditions: [...department.conditions, { key: 'is_manager', op: 'eq', values: ['true'] }] }
+    const wrapper = mountView()
+    const switchTo = async (index: number) => {
+      await wrapper.findAll('.line-tab')[index].trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('.filter-button').isVisible()).toBe(true), { timeout: 5000 })
+    }
+    const apply = async (filters: typeof department) => {
+      await wrapper.get('.filter-button').trigger('click')
+      const popover = wrapper.getComponent({ name: 'PerformanceMemberFilter' })
+      expect(popover.props('visible')).toBe(true)
+      popover.vm.$emit('apply', filters)
+      popover.vm.$emit('close')
+      await flushPromises()
+    }
+    try {
+      await vi.waitFor(() => expect(wrapper.get('.filter-button').isVisible()).toBe(true))
+      await apply(department)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, department)
+      await switchTo(2)
+      expect(mockedApi.managementMatrix).toHaveBeenLastCalledWith(1, scope, department)
+      expect(wrapper.get('.filter-button').text()).toContain('筛选 (1)')
+      await switchTo(3)
+      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined, department)
+      expect(wrapper.get('.filter-button').text()).toContain('筛选 (1)')
+      await apply(updated)
+      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined, updated)
+      await switchTo(1)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, updated)
+      expect(wrapper.get('.filter-button').text()).toContain('筛选 (2)')
+      route.query.project_id = '4'
+      await vi.waitFor(() => expect(wrapper.getComponent(ProjectMemberListPanel).props('projectId')).toBe(4))
+      expect(wrapper.getComponent(ProjectMemberListPanel).props('filters')).toEqual({ logic: 'and', conditions: [] })
+    } finally {
+      options.mockRestore()
+      presets.mockRestore()
+      statistics.mockRestore()
+    }
+  })
+
   it('shares project tabs, uses project members and real timeline, and preserves role on action navigation', async () => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'hrbp', project_id: '4', tab: 'members' })
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({ active_role: 'hrbp', categories: [{ key: 'hrbp', label: 'HRBP', projects: overviewOf().projects }] }))

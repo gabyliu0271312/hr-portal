@@ -112,6 +112,13 @@ DOM+computedStyle原始本地证据：临时 rea-rating-network-1795689749280.js
 - 本地回归：`pytest` 运行 `test_performance_member_filters.py`、`test_performance_management_scope.py`、`test_performance_projects.py`、`test_performance_calibration_workspace.py`：1380 通过，5 跳过，1 项既有弃用警告；`vitest run` 运行 `Review.spec.ts` 与 `PerformanceMemberFilter.spec.ts`：213 通过。`npm --prefix hr-portal/frontend run build` 首轮受并行任务新增的 Vitest 断言类型不兼容阻塞，断言改用兼容写法后复跑通过（vue-tsc＋Vite，3995 模块；既有 VueUse 注解警告）。隔离 SQLite 的实际 HTTP 测试不等同于生产验收。
 - 验收边界：FastAPI HTTP＋隔离 SQLite，覆盖有权请求、跨项目／阶段拒绝、撤销及转交、不可见字段的反向筛选、命名方案及无额外分析授权。前端未改布局、组件或 API 合同；补跑 UI 规则检查发现未改动的 `PerformanceReview360FeedbackPanel.vue` 有一处既有硬编码颜色，本次不改样式。无新蓝图、迁移或外部系统变更。真实登录、PostgreSQL、浏览器与生产部署未验收，T04/T05/T06 不整卡勾选。
 
+## 2026-12-03 共享报表筛选修复（T05/T06 局部）
+
+- 共享报表复用成员筛选按钮和弹层，只在控件区域恢复鼠标事件；新范围首个有效报表展示后才显示筛选，同范围刷新保留工具栏，无候选提供方不显示旧占位按钮。校准单任务、指定任务和全部被校准人给矩阵及报表透传各自成员列表的同范围命名方案；不改授权和接口。
+- 开发工作区浏览器验收：Chrome 1440×1000，实际构建的项目管理路由，使用拦截的合成 API 数据。延迟报表首请求时按钮不显示；成员列表应用条件→矩阵→报表保持筛选；实际点击报表按钮可回显和修改，统计、下钻及返回成员列表都携带对应 `filters`；清空后矩阵无 `filters`，切具体项目后条件清空。无页面脚本错误。[报表筛选回显截图](../ui-blueprints/CR-016-T05-workspace-filters-implemented.png)。
+- 自动化：`ProjectManagement.spec.ts` 新增三页签双向条件和范围重置；`ProjectStatisticsReportPanel.spec.ts` 覆盖首加载、同范围刷新、旧响应和无筛选入口；校准单任务覆盖三页签条件及同范围命名方案。基于 `main`（`9d111d25`）的发布版本回归 12 文件、401 项全通过；开发工作区原先失败的团队／关注结果筛选预取两项均通过。vue-tsc＋Vite 构建通过，UI 规则检查 0 违规。
+- 无新页面、迁移、API、统计口径或权限修改；未做真实登录、真实后端或 PostgreSQL 验收，未操作或部署生产。T05/T06 不整卡勾选。
+
 ## 停止及回滚
 
 仅撤销本卡精确增量，保留所有用户已有未提交文件；不执行git reset、不改权限配置、数据库、任务答案或审计。无自动commit/push/deploy。

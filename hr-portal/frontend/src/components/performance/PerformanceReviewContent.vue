@@ -59,7 +59,7 @@
             @select-member="emit('open-member', { node, member: $event })"
             @remind-evaluate="emit('remind-evaluate', { node, ...$event })"
           />
-          <slot v-else-if="evaluationTab === 'matrix' || evaluationTab === 'reports'" name="analysis" :key="analysisScopeKey" :tab="evaluationTab === 'matrix' ? 'matrix' : 'report'" :filters="analysisFilters" :set-filters="setAnalysisFilters" :filter-options-provider="reviewFilterOptionsProvider">
+          <slot v-else-if="evaluationTab === 'matrix' || evaluationTab === 'reports'" name="analysis" :key="analysisScopeKey" :tab="evaluationTab === 'matrix' ? 'matrix' : 'report'" :filters="analysisFilters" :set-filters="setAnalysisFilters" :filter-options-provider="reviewFilterOptionsProvider" :filter-preset-provider="analysisPresetProvider">
             <PerformanceReviewScopeAnalysis
               v-if="props.projectId && analysisCycleId"
               :key="analysisScopeKey"
@@ -221,7 +221,9 @@ const analysisPresetProvider = computed(() => {
   const projectId = props.projectId
   const node = props.node
   if (!cycleId || !projectId || !node?.node_id) return undefined
-  const scope = { cycle_id: cycleId, source: 'review' as const, project_id: Number(projectId), node_id: node.node_id, ...(node.phase_id ? { phase_id: node.phase_id } : {}) }
+  const scope = node.node_type === 'calibration' && node.scope_key
+    ? { cycle_id: cycleId, source: 'calibration' as const, scope_keys: JSON.stringify([node.scope_key]) }
+    : { cycle_id: cycleId, source: 'review' as const, project_id: Number(projectId), node_id: node.node_id, ...(node.phase_id ? { phase_id: node.phase_id } : {}) }
   return {
     list: () => performanceFilterPresetApi.list(scope),
     save: (name: string, filters: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, filters),

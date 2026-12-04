@@ -6,7 +6,7 @@ import CalibrationTaskCompletion from './CalibrationTaskCompletion.vue'
 import PerformanceReviewContent from '../PerformanceReviewContent.vue'
 import ProjectMemberListPanel from '../ProjectMemberListPanel.vue'
 import reviewContentSource from '../PerformanceReviewContent.vue?raw'
-import { performanceWorkbenchApi } from '@/api/performance'
+import { performanceFilterPresetApi, performanceWorkbenchApi } from '@/api/performance'
 import { performanceCalibrationApi, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
 vi.mock('@/api/performanceCalibration', async original => ({ ...await original<typeof import('@/api/performanceCalibration')>(), performanceCalibrationApi: { missingResults: vi.fn(), distribution: vi.fn(), confirm: vi.fn(), scopeMembers: vi.fn(), scopeFilterOptions: vi.fn() } }))
 const scope: PerformanceCalibrationTaskScope = { scope_key: 'single', project_id: 2, project_name: '项目', node_id: 'calibration', node_name: '绩效校准', phase_id: 'phase', source_rule_id: 'rule', task_number: 1, scope_label: '项目全员', rule: null, status: 'pending', start_at: null, end_at: null, member_count: 2, read_only: false, can_complete: true }
@@ -40,11 +40,15 @@ describe('single calibration shares task completion and scoped distribution', ()
     const wrapper = mount(CalibrationSingleTask, { props: { scope, cycleId: 1, pendingMemberCount: 2 }, global: { stubs: { ProjectMemberListPanel: true, CalibrationScopeAnalysis: true } } })
     const panel = wrapper.getComponent(ProjectMemberListPanel)
     const provider = panel.props('filterOptionsProvider')
+    const presetProvider = panel.props('filterPresetProvider')
+    const list = vi.spyOn(performanceFilterPresetApi, 'list').mockResolvedValue({ items: [] })
+    await presetProvider!.list()
+    expect(list).toHaveBeenCalledWith({ cycle_id: 1, source: 'calibration', scope_keys: '["single"]' })
     const filters = { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E1'] }] }
     panel.vm.$emit('update:filters', filters)
     for (const label of ['矩阵分析', '统计报表']) {
       await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
-      expect(wrapper.getComponent(CalibrationScopeAnalysis).props()).toMatchObject({ filterOptionsProvider: provider, filters })
+      expect(wrapper.getComponent(CalibrationScopeAnalysis).props()).toMatchObject({ filterOptionsProvider: provider, filterPresetProvider: presetProvider, filters })
     }
     expect(vi.mocked(performanceCalibrationApi.scopeFilterOptions).mock.calls).toEqual([[[scope], 1, undefined, undefined]])
     wrapper.unmount()

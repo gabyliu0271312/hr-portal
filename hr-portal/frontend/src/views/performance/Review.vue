@@ -24,8 +24,8 @@
       @remind-evaluate="openEvaluateReminder"
     >
       <template #all-people="{ tasks, cycleId, tab }"><CalibrationAllPeople :tasks="tasks" :cycle-id="cycleId" :tab="tab" @open-member="openMember" /></template>
-      <template #matrix="{ scope, filters, setFilters, filterOptionsProvider }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="matrix" :filters="filters" :filter-options-provider="filterOptionsProvider" @update:filters="setFilters" @open-member="openMember" /></template>
-      <template #report="{ scope, filters, setFilters, filterOptionsProvider }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="report" :filters="filters" :filter-options-provider="filterOptionsProvider" @update:filters="setFilters" @open-member="openMember" /></template>
+      <template #matrix="{ scope, filters, setFilters, filterOptionsProvider, filterPresetProvider }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="matrix" :filters="filters" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" @update:filters="setFilters" @open-member="openMember" /></template>
+      <template #report="{ scope, filters, setFilters, filterOptionsProvider, filterPresetProvider }"><CalibrationScopeAnalysis :scope="scope" :cycle-id="projectContext.activeCycleId" tab="report" :filters="filters" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" @update:filters="setFilters" @open-member="openMember" /></template>
     </PerformanceCalibrationWorkspace>
     <PerformanceReviewContent
       v-else

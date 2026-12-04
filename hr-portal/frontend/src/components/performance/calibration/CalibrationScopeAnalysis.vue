@@ -4,9 +4,9 @@
       <label v-if="indicators.length > 1" class="analysis-indicator">评估维度
         <PerformanceSearchSelect :model-value="activeIndicator ?? null" :options="indicators.map(indicator => ({ value: indicator.key, label: indicator.label }))" selection-style="plain" aria-label="校准矩阵评估维度" @update:model-value="selectIndicator" />
       </label>
-      <ProjectPerformanceMatrix :key="scopeKey" v-model:filters="filters" stable-loading embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" @open-member="openMember" />
+      <ProjectPerformanceMatrix :key="scopeKey" v-model:filters="filters" stable-loading embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" @open-member="openMember" />
     </template>
-    <ProjectStatisticsReportPanel v-else :key="scopeKey" v-model:filters="filters" :cache-scope="`calibration:${contextKey}`" stable-loading embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
+    <ProjectStatisticsReportPanel v-else :key="scopeKey" v-model:filters="filters" :cache-scope="`calibration:${contextKey}`" stable-loading embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
     <p v-if="memberError" role="alert">{{ memberError }}</p>
   </section>
 </template>
@@ -21,11 +21,11 @@ import { usePerformanceProjectContextStore } from '@/stores/performanceProjectCo
 import ProjectPerformanceMatrix from '../ProjectPerformanceMatrix.vue'
 import ProjectStatisticsReportPanel from '../ProjectStatisticsReportPanel.vue'
 import PerformanceSearchSelect from '../PerformanceSearchSelect.vue'
-import type { PerformanceFilterOptionsProvider } from '../performanceFilterTypes'
+import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from '../performanceFilterTypes'
 import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from '../projectStatisticsReport'
 
-const props = defineProps<{ scope?: CalibrationAnalysisScope; scopes?: CalibrationAnalysisScope[]; cycleId: number; tab: 'matrix' | 'report'; filterOptionsProvider?: PerformanceFilterOptionsProvider }>()
+const props = defineProps<{ scope?: CalibrationAnalysisScope; scopes?: CalibrationAnalysisScope[]; cycleId: number; tab: 'matrix' | 'report'; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
 const emit = defineEmits<{ 'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }] }>()
 const scopes = computed(() => props.scopes ?? (props.scope ? [props.scope] : []))
 const projectId = computed(() => props.scopes ? 0 : props.scope?.project_id ?? 0)

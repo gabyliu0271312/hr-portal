@@ -68,8 +68,8 @@ onBeforeUnmount(() => { ++sequence })
       <ProjectMemberListPanel v-if="tab === 'members'" :key="`${scope.scope_key}:${memberVersion}`" stable-loading variant="embedded" member-picker v-model:filters="filters" :project-id="scope.project_id" :show-export="false" :readonly="scope.read_only" :review-context="{ nodeId: scope.node_id, state: 'all', phaseId: scope.phase_id }" :provider="provider" :cycle-id="cycleId" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" :preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id, role_key: 'assessment.calibrator' }" @select-member="emit('open-member', { node, member: $event })" @remind-evaluate="emit('remind-evaluate', { node, ...$event })">
         <template #empty><CalibrationState /></template>
       </ProjectMemberListPanel>
-      <template v-else-if="tab === 'matrix'"><slot v-if="$slots.matrix" name="matrix" :scope="scope" :filters="filters" :set-filters="setFilters" :filter-options-provider="filterOptionsProvider" /><p v-else role="status">矩阵分析尚未接入当前校准任务。</p></template>
-      <template v-else-if="tab === 'report'"><slot v-if="$slots.report" name="report" :scope="scope" :filters="filters" :set-filters="setFilters" :filter-options-provider="filterOptionsProvider" /><p v-else role="status">统计报表尚未接入当前校准任务。</p></template>
+      <template v-else-if="tab === 'matrix'"><slot v-if="$slots.matrix" name="matrix" :scope="scope" :filters="filters" :set-filters="setFilters" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" /><p v-else role="status">矩阵分析尚未接入当前校准任务。</p></template>
+      <template v-else-if="tab === 'report'"><slot v-if="$slots.report" name="report" :scope="scope" :filters="filters" :set-filters="setFilters" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" /><p v-else role="status">统计报表尚未接入当前校准任务。</p></template>
     </PerformanceLineTabs>
   </CalibrationContentSurface>
 </template>

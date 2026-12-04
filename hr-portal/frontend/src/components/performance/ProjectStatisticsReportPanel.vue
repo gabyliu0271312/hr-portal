@@ -3,11 +3,9 @@
     <PerformanceSurfaceCard class="report-surface" :embedded="embedded">
       <div class="report-wrapper" :class="{ 'directory-collapsed': collapsed }">
         <div class="report-top-spacer" aria-hidden="true" />
-        <div class="report-filter-overlay">
+        <div v-if="filterOptionsProvider" v-show="reportScopeReady" class="report-filter-overlay">
           <div class="report-sticky-filter">
-            <PerformanceWorkspaceFilter v-if="filterOptionsProvider" :cycle-id="cycleId" :context-key="filterContextKey" v-model="filters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
-            <button v-else type="button" class="report-filter-button" :class="{ 'is-active': filterActive }" @click="requestFilter"><FilterOutlinedIcon />筛选</button>
-            <p v-if="feedback" class="report-feedback" role="status">{{ feedback }}</p>
+            <PerformanceWorkspaceFilter class="report-filter-control" :cycle-id="cycleId" :context-key="filterContextKey" v-model="filters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
           </div>
         </div>
         <PerformanceLoadingIndicator v-if="initialReportLoading" class="report-entry-loading" label="正在加载统计报表" />
@@ -72,7 +70,7 @@ import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceWorkspaceFilter from './PerformanceWorkspaceFilter.vue'
 import type { PerformanceMemberFilters } from '@/api/performance'
 import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
-import FilterOutlinedIcon from './FilterOutlinedIcon.vue'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import PerformanceReportSectionTitle from './PerformanceReportSectionTitle.vue'
 import ProjectReportNavigation from './ProjectReportNavigation.vue'
 import ProjectReportDistribution from './ProjectReportDistribution.vue'
@@ -86,14 +84,17 @@ import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type ProjectReportComparisonKind, type ProjectReportComparisonProvider, type ProjectReportComparisonQuery, type ProjectReportDimension, type ProjectReportProvider, type ProjectStatisticsReport } from './projectStatisticsReport'
 import { useProjectReportNavigation } from './useProjectReportNavigation'
 
-const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; stableLoading?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; embedded?: boolean; stableLoading?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
 const reportStore = usePerformanceProjectContextStore()
-const emit = defineEmits<{ filter: [event?: MouseEvent]; compare: []; 'open-member': [member: ProjectMember] }>()
+const emit = defineEmits<{ compare: []; 'open-member': [member: ProjectMember] }>()
 const peopleOpen = ref(false)
 const peopleSelection = ref<{ query: ReportPeopleQuery; description: string } | null>(null)
 const peopleScopeKey = computed(() => JSON.stringify(props.noteScope))
+const reportScope = computed(() => JSON.stringify([props.cycleId, props.filterContextKey, peopleScopeKey.value, employeeSwitchEpoch.value]))
+const readyReportScope = ref('')
+const reportScopeReady = computed(() => readyReportScope.value === reportScope.value)
 const peopleProvider = computed<PerformancePeopleProvider>(() => {
   const cycleId = props.cycleId
   const selection = peopleSelection.value?.query
@@ -128,7 +129,6 @@ const comparisonLoading = ref<Partial<Record<ProjectReportComparisonKind, boolea
 const comparisonErrors = ref<Partial<Record<ProjectReportComparisonKind, string>>>({})
 const comparisonDimensionLoading = ref(false)
 const comparisonDimensionError = ref('')
-const feedback = ref('')
 const { activeKey, visibleKeys, menuHeight, select, refresh } = useProjectReportNavigation(root)
 const comparisonDimensions = ref<Array<'team' | 'department' | 'sequence'>>([])
 const requestIds: Record<ProjectReportDimension, number> = { department: 0, team: 0, sequence: 0, level: 0, tenure: 0 }
@@ -136,7 +136,7 @@ const comparisonIds: Record<ProjectReportComparisonKind, number> = { 'self-final
 let generation = 0
 const reportLoading = computed(() => Object.values(loadingDimensions.value).some(Boolean) || Object.values(comparisonLoading.value).some(Boolean))
 const firstReportSettled = ref(false)
-const initialReportLoading = computed(() => props.stableLoading && !firstReportSettled.value && Boolean(loadingDimensions.value.department))
+const initialReportLoading = computed(() => props.stableLoading && !reportScopeReady.value && Boolean(loadingDimensions.value.department))
 function isDimension(key: string): key is ProjectReportDimension { return key in requestIds }
 function isComparison(key: string): key is ProjectReportComparisonKind { return key in comparisonIds }
 function failureMessage(cause: unknown, label: string) {
@@ -150,6 +150,7 @@ function failureMessage(cause: unknown, label: string) {
 
 async function loadDimension(dimension: ProjectReportDimension, preserve = false) {
   const id = ++requestIds[dimension]
+  const scope = reportScope.value
   const indicatorKey = indicators.value[dimension]
   if (!preserve) delete reports.value[dimension]
   loadingDimensions.value = { ...loadingDimensions.value, [dimension]: true }
@@ -168,7 +169,10 @@ async function loadDimension(dimension: ProjectReportDimension, preserve = false
       : provider ? await load()
       : await reportStore.loadReport(`statistics:${query.cycleId}:${dimension}:${indicatorKey || ''}:${filters ? JSON.stringify(filters) : ''}`, load)
     const report = { ...value, ratings: value.ratings.map(rating => ({ ...rating, color: rating.color ?? undefined })) }
-    if (id === requestIds[dimension]) reports.value = { ...reports.value, [dimension]: report }
+    if (id === requestIds[dimension]) {
+      reports.value = { ...reports.value, [dimension]: report }
+      if (dimension === 'department') readyReportScope.value = scope
+    }
   } catch (cause) {
     if (id === requestIds[dimension]) errors.value = { ...errors.value, [dimension]: failureMessage(cause, '统计报表') }
   } finally {
@@ -248,12 +252,9 @@ async function loadComparisonDimension(dimension: 'team' | 'department' | 'seque
   comparisonDimensionLoading.value = false
   comparisonDimensionError.value = errors.value[dimension] || ''
 }
-function requestFilter(event: MouseEvent) {
-  if (!props.filterEnabled) feedback.value = '筛选入口已预留，筛选条件尚未接入。'
-  emit('filter', event)
-}
-watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, () => props.cacheScope, peopleScopeKey, () => reportStore.cacheVersion, () => JSON.stringify(filters.value)], () => {
+watch([reportScope, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, () => props.cacheScope, () => reportStore.cacheVersion, () => JSON.stringify(filters.value)], () => {
   generation++
+  if (!reportScopeReady.value) readyReportScope.value = ''
   peopleOpen.value = false
   peopleSelection.value = null
   for (const dimension of Object.keys(requestIds) as ProjectReportDimension[]) requestIds[dimension]++
@@ -270,7 +271,6 @@ watch([() => props.cycleId, () => props.provider, () => props.selfFinalProvider,
   comparisonErrors.value = {}
   comparisonDimensionLoading.value = false
   comparisonDimensionError.value = ''
-  feedback.value = ''
   collapsed.value = false
   activeKey.value = 'overview'
   void loadDimension('department')
@@ -322,12 +322,8 @@ onBeforeUnmount(() => {
 .report-filter-overlay { position: absolute; inset: var(--spacing-5) calc(var(--spacing-8) * 6 - var(--spacing-5) / 4) 0 var(--performance-calibration-empty-size); z-index: var(--performance-member-sticky-mask-z-index); padding-right: var(--ui-control-border-width); pointer-events: none; }
 .directory-collapsed .report-filter-overlay { right: var(--spacing-5); }
 .report-sticky-filter { position: sticky; top: var(--report-sticky-top); display: flex; justify-content: flex-end; height: var(--spacing-7); pointer-events: none; }
-.report-filter-button { display: inline-flex; align-items: center; justify-content: center; gap: var(--spacing-1); flex: 0 0 calc(var(--spacing-8) * 2); width: calc(var(--spacing-8) * 2); height: var(--spacing-7); box-sizing: border-box; padding: var(--spacing-1) var(--performance-button-padding-x); border: var(--ui-control-border-width) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-text-primary); font: inherit; line-height: var(--performance-button-line-height); cursor: pointer; pointer-events: auto; }
-.report-filter-button :deep(svg), .report-filter-button :deep(.filter-outlined-icon) { width: var(--font-size-md); height: var(--font-size-md); }
-.report-filter-button:hover { background: var(--color-bg-hover); }
-.report-filter-button:focus-visible { outline: var(--spacing-1) solid var(--color-primary); outline-offset: var(--radius-xs); }
+.report-filter-control { pointer-events: auto; }
 .report-source-notice { margin: 0 0 var(--spacing-5); color: var(--color-text-tertiary); font-size: var(--font-size-xs); }
-.report-feedback { position: absolute; top: calc(var(--spacing-7) + var(--spacing-1)); right: 0; width: max-content; max-width: 100%; box-sizing: border-box; padding: var(--spacing-25) var(--spacing-3); margin: 0; background: var(--color-bg-subtle); border: var(--ui-control-border-width) solid var(--color-border-light); border-radius: var(--radius-md); color: var(--color-text-tertiary); font-size: var(--font-size-sm); }
 .report-state { padding: var(--spacing-6) 0; color: var(--color-text-tertiary); text-align: center; }
 .report-state button { padding: var(--radius-md) var(--spacing-3); border: var(--ui-control-border-width) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-primary); cursor: pointer; }
 .report-placeholder { display: flex; flex-direction: column; justify-content: center; gap: var(--spacing-2); margin: 0; padding: var(--spacing-7) var(--spacing-5); background: var(--color-bg-subtle); border-radius: var(--radius-md); color: var(--color-text-tertiary); font-size: var(--font-size-md); }

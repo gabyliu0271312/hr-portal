@@ -12,6 +12,7 @@ import ProjectReportNavigation from './ProjectReportNavigation.vue'
 import PerformanceReportCommentButton from './PerformanceReportCommentButton.vue'
 import PerformanceReportCycleSelector from './PerformanceReportCycleSelector.vue'
 import { reportNotesApi } from '@/api/performanceReportNotes'
+import * as filterSettings from '@/api/performanceFieldSettings'
 import { mockProjectReportComparison, mockProjectReportProvider, type ProjectReportDimension, type ProjectReportProvider, type ProjectStatisticsReport } from './projectStatisticsReport'
 
 const global = { stubs: { ProjectReportMatrix: true } }
@@ -90,6 +91,33 @@ describe('ProjectStatisticsReportPanel', () => {
       resolveLevel(levelReport())
       await flushPromises()
       expect(wrapper.find('[data-report-section="level"] [role="progressbar"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('shows the shared filter only after first data in the scope and keeps it during a filter refresh', async () => {
+    vi.spyOn(filterSettings, 'getPerformanceFilterConditions').mockResolvedValue([])
+    const filterOptionsProvider = vi.fn().mockResolvedValue({ fields: [] })
+    const pending: Array<(value: ProjectStatisticsReport) => void> = []
+    const provider: ProjectReportProvider = () => new Promise(resolve => pending.push(resolve))
+    const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, filterContextKey: 'first', provider, filterOptionsProvider, stableLoading: true, allowComments: false }, global })
+    const overview = apiReport(await mockProjectReportProvider({ cycleId: 7, dimension: 'department' }))
+    try {
+      expect(filterOptionsProvider).toHaveBeenCalled()
+      expect(wrapper.get('.filter-button').isVisible()).toBe(false)
+      pending.shift()!(overview)
+      await flushPromises()
+      expect(wrapper.get('.filter-button').isVisible()).toBe(true)
+      await wrapper.setProps({ filters: { logic: 'and', conditions: [{ key: 'name', op: 'in', values: ['E001'] }] } })
+      expect(wrapper.get('.filter-button').isVisible()).toBe(true)
+      expect(wrapper.get('.filter-button').text()).toContain('筛选 (1)')
+      expect(wrapper.find('.report-entry-loading').exists()).toBe(false)
+      await wrapper.setProps({ filterContextKey: 'second' })
+      pending.shift()!(overview)
+      await flushPromises()
+      expect(wrapper.get('.filter-button').isVisible()).toBe(false)
+      pending.shift()!(overview)
+      await flushPromises()
+      expect(wrapper.get('.filter-button').isVisible()).toBe(true)
     } finally { wrapper.unmount() }
   })
 
@@ -249,9 +277,7 @@ describe('ProjectStatisticsReportPanel', () => {
     expect(wrapper.find('.surface-card > .section-card-header').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('更多')
     expect(wrapper.findAll('canvas')).toHaveLength(0)
-    await wrapper.get('.report-filter-button').trigger('click')
-    expect(wrapper.get('[role="status"]').text()).toContain('筛选条件尚未接入')
-    expect(wrapper.emitted('filter')).toHaveLength(1)
+    expect(wrapper.find('.report-filter-overlay').exists()).toBe(false)
     expect(wrapper.find('input').exists()).toBe(false)
     await wrapper.get('[aria-label="收起报表目录"]').trigger('click')
     expect(wrapper.get('.report-wrapper').classes()).toContain('directory-collapsed')
