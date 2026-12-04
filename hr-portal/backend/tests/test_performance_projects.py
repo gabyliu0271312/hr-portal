@@ -13658,9 +13658,11 @@ async def test_management_reconsideration_tab_keeps_frozen_final_and_separate_ed
 
 
 @pytest.mark.asyncio
-async def test_final_result_history_keeps_final_and_calibration_independent_from_reconsideration(management_member_data):
+async def test_final_result_history_keeps_final_and_calibration_independent_from_reconsideration(management_member_data, monkeypatch):
     from datetime import UTC, datetime
     from copy import deepcopy
+    from unittest.mock import AsyncMock
+    from app import people_avatar
     from app.performance.models import PerformanceAuditEvent
     data = management_member_data
     data.nodes.append(data.node(25, "calibration"))
@@ -13687,13 +13689,28 @@ async def test_final_result_history_keeps_final_and_calibration_independent_from
     data.db.events[2].actor_type = "PORTAL_USER"
     data.db.events[2].actor_ref = "42"
     data.db.events[2].after_state["identity_switch"] = {"business_actor_type": "EMPLOYEE", "business_actor_ref": "ACTUAL"}
+    data.db.events.append(event(9, calibration, "CALIBRATION_ADJUSTED", {"answers": {"text": "旧"}}, {"answers": {"text": "新"}}))
+    data.db.events[-1].actor_ref = "UNKNOWN"
+    data.db.events.append(event(10, final, "PERFORMANCE_TASK_SUBMITTED", {"answers": {"text": "旧"}}, {"answers": {"text": "新"}}))
+    data.db.events[-1].actor_ref = "M2"
+    url = "https://example.test/calibrator.png"
+    load_avatar = AsyncMock(return_value={
+        "ACTUAL": {"avatar_url": url, "avatar_fallback_text": "真"},
+        "M2": {"avatar_url": None, "avatar_fallback_text": "冻"},
+    })
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", load_avatar)
     before = deepcopy([(item.before_state, item.after_state) for item in data.db.events])
     history = await data.routes._final_result_history(data.project, data.members[0], data.nodes, data.tasks, schema, data.db)
-    assert [item["id"] for item in history] == [3, 2]
-    assert [item["node_name"] for item in history] == ["环节20", "环节25"]
-    assert all(item["display_name"] == "真实业务提交人" for item in history)
-    assert history[0]["adjustments"][0]["after"] == "复议后终评"
-    assert history[1]["adjustments"][0]["before"] == "首次"
+    assert [item["id"] for item in history] == [10, 9, 3, 2]
+    assert [item["node_name"] for item in history] == ["环节20", "环节25", "环节20", "环节25"]
+    fallback, unknown, *identified = history
+    assert fallback["avatar_fallback_text"] == "冻" and "avatar_url" not in fallback
+    assert unknown["display_name"] == "评估人" and not {"avatar_url", "avatar_fallback_text"} & unknown.keys()
+    assert all(item["display_name"] == "真实业务提交人" for item in identified)
+    assert all(item["avatar_url"] == url and item["avatar_fallback_text"] == "真" for item in identified)
+    load_avatar.assert_awaited_once_with(data.db, employee_nos={"ACTUAL", "M2"}, portal_user_ids=set())
+    assert identified[0]["adjustments"][0]["after"] == "复议后终评"
+    assert identified[1]["adjustments"][0]["before"] == "首次"
     assert "secret" not in str(history) and "秘密" not in str(history)
     assert before == [(item.before_state, item.after_state) for item in data.db.events]
     assert history == await data.routes._final_result_history(data.project, data.members[0], data.nodes, data.tasks, schema, data.db)
@@ -13703,10 +13720,14 @@ async def test_final_result_history_keeps_final_and_calibration_independent_from
 
 
 @pytest.mark.asyncio
-async def test_final_history_detail_is_lazy_and_respects_reference_visibility(management_member_data):
+async def test_final_history_detail_is_lazy_and_respects_reference_visibility(management_member_data, monkeypatch):
     from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+    from app import people_avatar
     from app.performance.models import PerformanceAuditEvent
     data = management_member_data
+    avatar = {"avatar_url": "https://example.test/manager.png", "avatar_fallback_text": "冻"}
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", AsyncMock(return_value={"M2": avatar}))
     data.tasks[:] = [data.task(2)]
     data.db.events = [PerformanceAuditEvent(id=1, event_at=datetime(2026, 11, 16, tzinfo=UTC),
         cycle_ref="C1", employee_no="E1", subject_type="PERFORMANCE_NODE_TASK", subject_ref="2",
@@ -13720,6 +13741,7 @@ async def test_final_history_detail_is_lazy_and_respects_reference_visibility(ma
     final = next(tab for tab in detail["management_tabs"] if tab["node_id"] == "node-20")
     assert final["result_history"][0]["adjustments"][0]["after"] == "新文"
     assert final["result_history"][0]["display_name"] == "冻结处理人2"
+    assert {key: final["result_history"][0][key] for key in avatar} == avatar
     drawer = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1,
         view="drawer", reference_node_id="node-20", task_drawer_source=data.tasks[0])
     assert drawer["management_tabs"][0]["result_history"] == final["result_history"]

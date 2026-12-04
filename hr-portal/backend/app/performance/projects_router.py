@@ -5531,8 +5531,13 @@ async def _final_result_history(project, member, nodes, tasks, schema, db):
                 PerformanceProjectMemberSnapshot.project_id == project.id,
                 PerformanceAuthorizationSnapshotPerson.employee_no.in_(actor_refs)))).scalars().all())
         names = {person.employee_no: person.display_name for person in people if person.display_name and person.display_name.strip()}
+    avatar_bindings = []
     for item in history:
-        item["display_name"] = names.get(item.pop("_actor_ref"), "评估人")
+        actor_ref = item.pop("_actor_ref")
+        if actor_ref in names:
+            item["display_name"] = names[actor_ref]
+            avatar_bindings.append((item, actor_ref, ""))
+    await hydrate_avatar_bindings(db, avatar_bindings)
     return history
 
 

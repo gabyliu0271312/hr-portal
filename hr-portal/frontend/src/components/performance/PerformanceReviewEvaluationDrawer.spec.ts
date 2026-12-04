@@ -394,8 +394,8 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     const detail: PerformanceManagementDetail = {
       ...structuredClone(task),
       management_tabs: [{ key: 'final', node_id: 'final', node_name: '模板终评', employee_no: 'E001', status: 'completed', can_remind: false, form_schema: task.form_schema, answers: { good: '当前终评结果' }, result_history: [
-        { id: 2, submitted_at: '2026-09-22T08:29:00Z', display_name: '校准人', node_name: '公司级校准', adjustments: [{ section_id: 'value', section_name: '价值贡献', field_id: 'good', field_label: '做得好的', field_type: 'rich_text', before: '原结果', after: '校准结果' }] },
-        { id: 1, submitted_at: task.submitted_at, display_name: '终评人', node_name: '模板终评', adjustments: [] },
+        { id: 2, submitted_at: '2026-09-22T08:29:00Z', display_name: '校准人', avatar_url: 'https://example.test/calibrator.png', avatar_fallback_text: '校', node_name: '公司级校准', adjustments: [{ section_id: 'value', section_name: '价值贡献', field_id: 'good', field_label: '做得好的', field_type: 'rich_text', before: '原结果', after: '校准结果' }] },
+        { id: 1, submitted_at: task.submitted_at, display_name: '终评人', avatar_fallback_text: '终', node_name: '模板终评', adjustments: [] },
       ] }], default_active_tab: 'final',
     }
     const loader = vi.fn().mockResolvedValue(detail)
@@ -412,6 +412,14 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(dialog.querySelector('.reconsideration-detail__history-time')?.textContent).toBe('2026-09-22 16:29（GMT+8）')
     expect(dialog.textContent).toContain('校准人')
     expect(dialog.textContent).toContain('终评人')
+    const [calibratorAvatar, reviewerAvatar] = dialog.querySelectorAll('.ui-person-avatar')
+    const avatarImage = calibratorAvatar.querySelector('img')!
+    expect(avatarImage.getAttribute('src')).toBe('https://example.test/calibrator.png')
+    expect(reviewerAvatar.textContent).toBe('终')
+    avatarImage.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(calibratorAvatar.querySelector('img')).toBeNull()
+    expect(calibratorAvatar.textContent).toBe('校')
     expect(dialog.querySelector('del')?.textContent).toBe('原')
     expect(dialog.querySelector('ins')?.textContent).toBe('校准')
     expect(document.body.querySelector('.performance-review-evaluation-drawer__card')?.textContent).toContain('当前终评结果')
