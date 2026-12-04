@@ -1535,6 +1535,7 @@ export type PerformanceFilterPresetScope = {
   phase_id?: string
   scope_keys?: string
   overview?: boolean
+  member_list?: boolean
   management_role?: 'hrbp' | 'project_admin'
 }
 
@@ -1591,8 +1592,8 @@ export const resultViewApi = {
 }
 
 export const projectManagementApi = {
-  async filterOptions(cycleId: number, scope?: PerformanceManagementScope, overview = false, key?: string, keyword?: string, selectedValues?: string[]): Promise<{ fields: PerformanceMemberFilterField[] }> {
-    const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, overview, key, keyword, selected_values: selectedValues, fields_only: key === undefined ? true : undefined }, paramsSerializer: { indexes: null } })
+  async filterOptions(cycleId: number, scope?: PerformanceManagementScope, overview = false, key?: string, keyword?: string, selectedValues?: string[], memberList = false): Promise<{ fields: PerformanceMemberFilterField[] }> {
+    const { data } = await api.get('/performance/project-management/filter-options', { params: { cycle_id: cycleId, ...scope, overview, ...(memberList && !overview ? { member_list: true } : {}), key, keyword, selected_values: selectedValues, fields_only: key === undefined ? true : undefined }, paramsSerializer: { indexes: null } })
     return data
   },
   async overview(cycleId?: number, scope?: PerformanceManagementScope, includeStatistics = true, filters?: PerformanceMemberFilters): Promise<ProjectManagementOverview> {

@@ -3,6 +3,7 @@ import type { PerformanceFilterCondition } from './performanceFieldSettings'
 
 export const MEMBER_FILTER_KEY_BY_SETTING_KEY: Record<string, string> = {
   directLeader: 'direct_supervisor',
+  leaders: 'supervisors',
   hrbp: 'hrbp',
   departments: 'department_path',
   directDepartment: 'department',
@@ -10,8 +11,11 @@ export const MEMBER_FILTER_KEY_BY_SETTING_KEY: Record<string, string> = {
   allCategories: 'job_sequence_descendants',
   directCategory: 'job_sequence',
   userId: 'name',
+  followGroup: 'people_group',
   joinDate: 'hire_date',
+  realTimeDimissionStatus: 'current_employment_status',
   employeeType: 'employee_type',
+  stageReviewDataChangedGroup: 'calibration_result_changed',
   activity: 'project_name',
   isManager: 'is_manager',
 }

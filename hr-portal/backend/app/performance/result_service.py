@@ -1,5 +1,6 @@
 """Resolve submitted performance results without database access or mutations."""
 from copy import deepcopy
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
@@ -189,3 +190,86 @@ def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=No
         source_kind = "result_reconsideration"
     return {"answers": deepcopy(answers), "calibrated": calibrated, "source_task": source_task,
             "source_kind": source_kind, "source_tasks": _unique_tasks(source_tasks)}
+
+
+def _calibration_time(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return (value if value.tzinfo else value.replace(tzinfo=UTC)) if isinstance(value, datetime) else None
+
+
+def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
+    tasks = list(tasks)
+    formal = {str(_get(task, "id")): task for task in tasks
+              if _get(task, "task_kind") == "calibration" and _submitted(task) and _get(task, "id") is not None}
+    if not formal:
+        return None
+    events = [event for event in audit_events if _get(event, "event_type") == "CALIBRATION_ADJUSTED"
+              and _get(event, "subject_type", "PERFORMANCE_NODE_TASK") == "PERFORMANCE_NODE_TASK"
+              and str(_get(event, "subject_ref")) in formal]
+    if all(_get(event, "id") is not None for event in events):
+        events.sort(key=lambda event: _get(event, "id"))
+    elif all(_calibration_time(_get(event, "event_at")) is not None for event in events):
+        events.sort(key=lambda event: _calibration_time(_get(event, "event_at")))
+
+    before = after = None
+    exact_before = False
+    shared = any(isinstance(state := _get(event, "after_state"), dict) and "shared_result_state" in state
+                 for event in events)
+    if shared:
+        first, last = events[0], events[-1]
+        first_state = _get(_get(first, "after_state"), "shared_result_state")
+        last_state = _get(_get(last, "after_state"), "shared_result_state")
+        if not isinstance(last_state, dict):
+            return None
+        exact_before = isinstance(first_state, dict)
+        before = _get(_get(first, "before_state"), "answers") if exact_before else None
+        after = last_state.get("answers")
+        audited_ids = {str(_get(event, "subject_ref")) for event in events}
+        unaudited = [task for key, task in formal.items() if key not in audited_ids]
+        if unaudited:
+            first_at = _calibration_time(_get(first_state, "submitted_at")) or _calibration_time(_get(first, "event_at"))
+            last_at = _calibration_time(last_state.get("submitted_at")) or _calibration_time(_get(last, "event_at"))
+            times = [_calibration_time(_get(task, "submitted_at")) for task in unaudited]
+            if last_at is None or any(at is None or at >= last_at for at in times):
+                return None
+            if exact_before:
+                if first_at is None or first_at in times:
+                    return None
+                exact_before = not any(at < first_at for at in times)
+        if not exact_before and not isinstance(first_state, dict):
+            first_after = _get(first, "after_state")
+            if not isinstance(_get(first_after, "answers"), dict) or "shared_result_state" in first_after:
+                return None
+
+    if not exact_before:
+        nodes = sorted(nodes, key=lambda node: _get(node, "node_order", 0))
+        phases = [(_get(node, "id"), phase.get("phase_id")) for node in nodes
+                  if _get(node, "node_type") == "calibration"
+                  for phase in (((_get(node, "config") or {}).get("calibration") or {}).get("phases") or [])]
+        formal_phases = {(_get(task, "node_snapshot_id"), _get(task, "phase_id")) for task in formal.values()}
+        cutoff = next((phase for phase in phases if phase in formal_phases), None)
+        if cutoff is None or not formal_phases.issubset(phases):
+            return None
+        submitted_times = [_calibration_time(_get(task, "submitted_at")) for task in formal.values()]
+        submitted_times.extend(_calibration_time(_get(event, "event_at")) for event in events)
+        first_at = min((at for at in submitted_times if at is not None), default=None)
+        if first_at is None:
+            return None
+        legacy_tasks = [task for task in tasks if _get(task, "task_kind") != "evaluation"
+                        or ((at := _calibration_time(_get(task, "submitted_at"))) is not None and at <= first_at)]
+        try:
+            before = resolve_effective_result(nodes, legacy_tasks, before_calibration=cutoff)["answers"]
+            if not shared:
+                after = resolve_effective_result(nodes, legacy_tasks)["answers"]
+        except HTTPException as error:
+            if error.detail != "CALIBRATION_SOURCE_CONFLICT":
+                raise
+            return None
+
+    if not isinstance(before, dict) or not before or not isinstance(after, dict) or not after:
+        return None
+    return "yes" if before != after else "no"

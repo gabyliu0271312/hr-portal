@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 enableAutoUnmount(afterEach)
 import { defineComponent, reactive } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
-import { performanceApi, performanceFilterPresetApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceNavigationContext, type ProjectManagementOverview } from '@/api/performance'
+import { performanceApi, performanceFilterPresetApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview } from '@/api/performance'
+import { getPerformanceFilterConditions } from '@/api/performanceFieldSettings'
+import { clearEmployeeSwitch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 
 const { routeQuery } = vi.hoisted(() => ({ routeQuery: {} as Record<string, string> }))
@@ -24,6 +26,7 @@ vi.mock('@/api/performance', async () => {
 
 import ProjectManagement from './ProjectManagement.vue'
 import ProjectMemberListPanel from '@/components/performance/ProjectMemberListPanel.vue'
+import PerformanceMemberFilter from '@/components/performance/PerformanceMemberFilter.vue'
 import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
 import sidebarSource from '@/components/performance/PerformanceReviewCategorySidebar.vue?raw'
 import lineTabsSource from '@/components/performance/PerformanceLineTabs.vue?raw'
@@ -746,6 +749,69 @@ describe('ProjectManagement', () => {
       route.query.project_id = '4'
       await vi.waitFor(() => expect(wrapper.getComponent(ProjectMemberListPanel).props('projectId')).toBe(4))
       expect(wrapper.getComponent(ProjectMemberListPanel).props('filters')).toEqual({ logic: 'and', conditions: [] })
+    } finally {
+      options.mockRestore()
+      presets.mockRestore()
+      statistics.mockRestore()
+    }
+  })
+
+  it('keeps the whole expanded member expression local while other tabs retain their own filters', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const configuredKeys = ['leaders', 'hrbp', 'realTimeDimissionStatus', 'employeeType', 'followGroup', 'stageReviewDataChangedGroup']
+    const fieldKeys = ['supervisors', 'hrbp', 'current_employment_status', 'employee_type', 'people_group', 'calibration_result_changed']
+    vi.mocked(getPerformanceFilterConditions).mockResolvedValueOnce([...configuredKeys, 'directLeader'].map(filter_key => ({ filter_key, label: filter_key, default: true, disable_set_default: false })))
+    const fields = [...fieldKeys].reverse().map(key => ({ key, label: key, kind: 'select' as const, operators: [{ value: 'in' as const, label: '包含' }], options: [] }))
+    const options = vi.spyOn(mockedApi, 'filterOptions').mockResolvedValue({ fields: [] }).mockResolvedValueOnce({ fields })
+    const presets = vi.spyOn(performanceFilterPresetApi, 'list').mockResolvedValue({ items: [] })
+    const statistics = vi.spyOn(mockedApi, 'levelStatistics').mockResolvedValue({ source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 0, ratings: [], distribution: {}, departments: [] })
+    const scope = { management_role: 'project_admin' }
+    const shared: PerformanceMemberFilters = { logic: 'and', conditions: [{ key: 'is_manager', op: 'eq', values: ['true'] }] }
+    const local: PerformanceMemberFilters = { logic: 'or', conditions: [{ key: 'department', op: 'in', values: ['org:集团/研发部'] }, { key: 'hrbp', op: 'in', values: ['E3'] }] }
+    const empty: PerformanceMemberFilters = { logic: 'and', conditions: [] }
+    const wrapper = mountView()
+    const popover = () => wrapper.getComponent(PerformanceMemberFilter)
+    const member = () => wrapper.getComponent(ProjectMemberListPanel)
+    async function switchTo(index: number) {
+      await wrapper.findAll('.line-tab')[index].trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('.filter-button').isVisible()).toBe(true))
+    }
+    async function apply(filters: PerformanceMemberFilters) {
+      popover().vm.$emit('apply', filters)
+      await flushPromises()
+    }
+    try {
+      await flushPromises()
+      expect(options.mock.calls).toEqual([[1, scope, false, undefined, undefined, undefined, true]])
+      await wrapper.get('.filter-button').trigger('click')
+      await flushPromises()
+      expect(options).toHaveBeenCalledTimes(1)
+      expect(popover().findAllComponents({ name: 'PerformanceMemberFilterField' }).map(field => field.props('modelValue'))).toEqual(fieldKeys)
+      expect(presets).toHaveBeenLastCalledWith({ ...scope, cycle_id: 1, source: 'management', overview: false, member_list: true })
+      await apply(shared)
+      await apply(local)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, local, undefined, 'project_admin')
+      await switchTo(2)
+      expect(mockedApi.managementMatrix).toHaveBeenLastCalledWith(1, scope, shared)
+      await switchTo(3)
+      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined, shared)
+      await apply(empty)
+      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined)
+      await switchTo(0)
+      expect(popover().props('modelValue')).toEqual(empty)
+      await popover().props('optionsProvider')?.('hrbp', undefined, ['E3'])
+      expect(options).toHaveBeenLastCalledWith(1, scope, true, 'hrbp', undefined, ['E3'])
+      await switchTo(1)
+      expect(member().props('filters')).toEqual(local)
+      route.query.project_id = '4'
+      await vi.waitFor(() => expect(member().props('projectId')).toBe(4))
+      expect(member().props('filters')).toEqual(empty)
+      await apply(local)
+      expect(member().props('filters')).toEqual(local)
+      clearEmployeeSwitch()
+      await flushPromises()
+      expect(member().props('filters')).toEqual(empty)
     } finally {
       options.mockRestore()
       presets.mockRestore()

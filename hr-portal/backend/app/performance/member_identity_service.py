@@ -122,7 +122,7 @@ async def hydrate_project_member_avatars(db, items):
     await hydrate_avatar_bindings(db, bindings)
 
 
-async def inject_current_employment_filter_values(db, items):
+async def inject_current_employment_filter_values(db, items, *, require_field_visibility=True):
     keys = {(_value(item, "project_id"), _value(item, "root_review_id", _value(item, "id"))) for item in items}
     keys = {(project_id, member_id) for project_id, member_id in keys if project_id is not None and member_id is not None}
     if not keys:
@@ -134,7 +134,7 @@ async def inject_current_employment_filter_values(db, items):
         .where(tuple_(snapshot.project_id, member.id).in_(keys)))).all()
     live = {(project_id, member_id, employee_no): value for project_id, member_id, employee_no, value in rows}
     for item in items:
-        if "employment_status" not in (_value(item, "visible_profile_fields", []) or []):
+        if require_field_visibility and "employment_status" not in (_value(item, "visible_profile_fields", []) or []):
             continue
         value = live.get((_value(item, "project_id"), _value(item, "root_review_id", _value(item, "id")), _value(item, "employee_no")))
         value = value if value in {"在职", "离职"} else None

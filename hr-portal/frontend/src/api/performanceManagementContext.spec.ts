@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
 import { api } from './client'
-import { performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi, resultViewApi } from './performance'
+import { performanceFilterPresetApi, performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi, resultViewApi } from './performance'
 import { performanceCalibrationApi } from './performanceCalibration'
 import { getPerformanceFilterConditions } from './performanceFieldSettings'
 
@@ -29,6 +29,27 @@ describe('management request scope', () => {
     await projectManagementApi.reportPeople(9, { type: 'comparison', kind: 'history', xKey: 'old', yKey: 'now', historyCycleId: 3, xRatingKey: 'A', yRatingKey: 'B' }, { page: 1, pageSize: 50 }, { result_kind: 'focus' })
     expect(requests[1].url).toBe('/performance/project-management/comparison/members')
     expect(requests[1].params).toMatchObject({ cycle_id: 9, result_kind: 'focus', kind: 'history', x_key: 'old', y_key: 'now', history_cycle_id: 3, x_rating_key: 'A', y_rating_key: 'B' })
+  })
+  it('opts in to expanded member filter options and presets without changing analysis or overview queries', async () => {
+    const requests: Parameters<AxiosAdapter>[0][] = []
+    api.defaults.adapter = async config => { requests.push(config); return response(config) }
+    const management = { project_id: 29, management_role: 'hrbp' as const }
+    const scope = { ...management, cycle_id: 9, source: 'management' as const }
+    await projectManagementApi.filterOptions(9, management, false, 'supervisors', undefined, ['E1', 'E2'], true)
+    await projectManagementApi.filterOptions(9, management)
+    await projectManagementApi.filterOptions(9, management, true, 'hrbp', undefined, ['E3'])
+    await performanceFilterPresetApi.list(scope)
+    const members = { ...scope, member_list: true }
+    await performanceFilterPresetApi.list(members)
+    await performanceFilterPresetApi.save(members, '方案', { logic: 'or', conditions: [{ key: 'hrbp', op: 'in', values: ['E3'] }] })
+    await performanceFilterPresetApi.remove(members, 4)
+    await performanceFilterPresetApi.list({ ...scope, overview: true })
+    const queries = requests.map(config => new URL(api.getUri(config), 'http://localhost').searchParams)
+    expect(queries.map(query => query.get('member_list'))).toEqual(['true', null, null, null, 'true', 'true', 'true', null])
+    expect(queries[0].getAll('selected_values')).toEqual(['E1', 'E2'])
+    expect(queries[1].get('fields_only')).toBe('true')
+    expect(queries[2].get('overview')).toBe('true')
+    expect(queries[2].getAll('selected_values')).toEqual(['E3'])
   })
   it('submits one scope request and rejects an unsuccessful receipt', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []

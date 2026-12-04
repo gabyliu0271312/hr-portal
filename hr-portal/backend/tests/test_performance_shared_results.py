@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from app.performance import shared_result_service as shared
 from app.performance import calibration_completion_service as completion
-from app.performance.result_service import resolve_effective_result
+from app.performance.result_service import calibration_result_changed, resolve_effective_result
 
 
 def test_actor_drafts_are_private_and_legacy_only_belongs_to_handler():
@@ -50,6 +50,84 @@ def test_current_shared_result_does_not_reapply_old_calibration_but_historical_c
     task = SimpleNamespace(id=1, revoked_at=None, status="completed", submitted_at=datetime.now(UTC))
     assert resolve_effective_result(nodes, [task], shared_state=state)["answers"] == {"rating": "new-final"}
     assert resolve_effective_result(nodes, [task], shared_state=state, before_calibration=(20, "p"))["answers"] == {"rating": "before"}
+
+
+@pytest.fixture
+def calibration_change_workflow():
+    start = datetime(2026, 11, 11, tzinfo=UTC)
+    items = [{"id": "grade", "kind": "rating", "options": [{"id": "A"}, {"id": "B"}]}, {"id": "note", "kind": "fill"}]
+    nodes = [
+        SimpleNamespace(id=10, node_type="evaluation", node_order=1, config={"template": {
+            "include_final_result": True, "content": [{"id": "result", "type": "custom", "items": items}]}}),
+        *[SimpleNamespace(id=i, node_type="calibration", node_order=i, config={"template": {
+            "content": [{"id": "result", "type": "custom", "items": items}]}, "calibration": {"phases": [{"phase_id": "p"}]}})
+          for i in (20, 30)],
+    ]
+
+    def task(task_id, node, grade, *, minute=0, kind="calibration", **overrides):
+        return SimpleNamespace(**{"id": task_id, "node_snapshot_id": node, "task_kind": kind, "phase_id": "p",
+            "answers": {"grade": grade}, "status": "completed", "submitted_at": start + timedelta(minutes=minute),
+            "revoked_at": None, **overrides})
+
+    return nodes, task
+
+
+def _change_event(event_id, task_id, before, after, **overrides):
+    return {"id": event_id, "subject_type": "PERFORMANCE_NODE_TASK", "subject_ref": str(task_id),
+            "event_type": "CALIBRATION_ADJUSTED", "before_state": {"answers": before},
+            "after_state": {"shared_result_state": {"answers": after}}, **overrides}
+
+
+@pytest.mark.parametrize(("last_grade", "expected"), [("B", "no"), ("A", "yes")])
+def test_calibration_result_changed_uses_exact_audit_endpoints_across_workflow(calibration_change_workflow, last_grade, expected):
+    nodes, task = calibration_change_workflow
+    tasks = [task(31, 30, "A"), task(21, 20, "A"), task(10, 10, "A", kind="evaluation", minute=10),
+             task(42, 30, "B", revoked_at=datetime.now(UTC)), task(43, 30, "A", submitted_at=None),
+             task(44, 40, "B", kind="result_reconsideration")]
+    events = [
+        _change_event(3, 31, {"grade": "A"}, {"grade": last_grade}),
+        _change_event(2, 21, {"grade": "A"}, {"grade": "A"}),
+        _change_event(1, 21, {"grade": "B"}, {"grade": "A"}),
+        _change_event(10, 21, {"grade": "B"}, {"grade": "A"}, event_type="CALIBRATION_DRAFT_SAVED"),
+        _change_event(11, 42, {"grade": "B"}, {"grade": "A"}),
+        _change_event(12, 43, {"grade": "B"}, {"grade": "A"}),
+        _change_event(13, 44, {"grade": "B"}, {"grade": "A"}),
+        _change_event(14, 21, {"grade": "B"}, {"grade": "A"}, subject_type="CALIBRATION_GROUP"),
+        _change_event(15, 10, {"grade": "B"}, {"grade": "A"}, event_type="PERFORMANCE_TASK_SUBMITTED"),
+    ]
+    original = deepcopy((nodes, tasks, events))
+    assert calibration_result_changed(nodes, tasks, events) == expected
+    assert (nodes, tasks, events) == original
+
+
+@pytest.mark.parametrize(("before", "after"), [({}, {"grade": "A"}), ({"grade": "B"}, None), (None, {"grade": "B"})])
+def test_calibration_result_changed_does_not_skip_an_incomparable_audit_endpoint(calibration_change_workflow, before, after):
+    nodes, task = calibration_change_workflow
+    tasks = [task(21, 20, "A"), task(10, 10, "B", kind="evaluation")]
+    events = [_change_event(1, 21, before, {"grade": "A"}), _change_event(2, 21, {"grade": "A"}, after)]
+    assert calibration_result_changed(nodes, tasks, events) is None
+
+
+@pytest.mark.parametrize(("last_grade", "expected"), [("B", "no"), ("A", "yes")])
+def test_calibration_result_changed_resolves_legacy_phase_order_and_ignores_later_evaluation(calibration_change_workflow, last_grade, expected):
+    nodes, task = calibration_change_workflow
+    final = task(10, 10, "B", kind="evaluation")
+    later = task(11, 10, "A", kind="evaluation", minute=4)
+    first, last = task(21, 20, "A", minute=1), task(31, 30, last_grade, minute=2)
+    legacy_audit = _change_event(1, 21, {"grade": "A"}, None, after_state={"answers": {"grade": "A"}})
+    assert calibration_result_changed(reversed(nodes), [last, later, first, final], [legacy_audit]) == expected
+    assert calibration_result_changed(nodes, [later, first, last]) is None
+    assert calibration_result_changed(nodes, [final, task(22, 20, "A", submitted_at=None)]) is None
+    assert calibration_result_changed(nodes, [final, first, task(22, 20, "B", minute=1)]) is None
+
+
+def test_calibration_result_changed_preserves_legacy_baseline_when_a_later_phase_has_shared_audit(calibration_change_workflow):
+    nodes, task = calibration_change_workflow
+    final = task(10, 10, "B", kind="evaluation")
+    first, last = task(21, 20, "A", minute=1), task(31, 30, "B", minute=2)
+    audit = _change_event(2, 31, {"grade": "A"}, {"grade": "B"}, event_at=last.submitted_at)
+    assert calibration_result_changed(nodes, [final, first, last], [audit]) == "no"
+    assert calibration_result_changed(nodes, [final, first, last, task(32, 30, "A", minute=3)], [audit]) is None
 
 
 @pytest.mark.asyncio
@@ -273,6 +351,8 @@ async def test_real_sql_alternating_formal_writes_private_drafts_and_reopen(monk
         session.expire_all()
         reopened = await routes._effective_member_result(1, "c", 7, "e", db)
         assert reopened["answers"] == {"text": "C4"} and reopened["shared_state"]["revision"] == 4
+        events = session.scalars(select(models.PerformanceAuditEvent)).all()
+        assert calibration_result_changed([final_node, calibration_node], [final, calibration], events) is None
         assert session.scalar(select(models.PerformanceAuditEvent).where(models.PerformanceAuditEvent.event_type == "PERFORMANCE_TASK_SUBMITTED")).actor_ref == "manager"
         session.close()
     finally:

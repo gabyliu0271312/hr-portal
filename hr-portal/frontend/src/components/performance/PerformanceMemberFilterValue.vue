@@ -98,8 +98,11 @@ const nodes = computed(() => {
   return roots
 })
 const organizationFallbackLabel = (value: string) => value.startsWith('org:') ? value.slice(4).split('/').at(-1) || value : value
+const singleChoice = computed(() => props.field.operators.every(({ value }) => value === 'eq' || value === 'ne'))
 const allSelected = computed(() => options.value.length > 0 && options.value.every(option => props.modelValue.includes(option.value)))
-function toggle(value: string) { emit('update:modelValue', props.modelValue.includes(value) ? props.modelValue.filter(item => item !== value) : [...props.modelValue, value]) }
+function toggle(value: string) {
+  emit('update:modelValue', props.modelValue.includes(value) ? props.modelValue.filter(item => item !== value) : singleChoice.value ? [value] : [...props.modelValue, value])
+}
 </script>
 
 <template>
@@ -115,7 +118,7 @@ function toggle(value: string) { emit('update:modelValue', props.modelValue.incl
     <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personDisplayOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])" />
     <PerformanceSelectShell v-else :model-value="modelValue" :selected-items="selected" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="请选择" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
       <template #default="{ query }">
-        <div role="listbox" aria-multiselectable="true" :aria-label="`${field.label}选项`" class="member-filter-value__options">
+        <div role="listbox" :aria-multiselectable="!singleChoice" :aria-label="`${field.label}选项`" class="member-filter-value__options">
           <UiButton v-for="option in options.filter(item => `${item.label} ${item.subLabel || ''}`.toLowerCase().includes(query.trim().toLowerCase()))" :key="option.value" variant="text" role="option" :aria-selected="modelValue.includes(option.value)" class="member-filter-value__option" @click="toggle(option.value)">
             <PerformanceRatingTag v-if="field.key.startsWith('rating:') || field.key.startsWith('history_rating:')" :label="option.label" :color="option.color || undefined" />
             <span v-else>{{ option.label }}</span>
@@ -126,7 +129,7 @@ function toggle(value: string) { emit('update:modelValue', props.modelValue.incl
           <p v-else-if="error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="loadOptions">重试</UiButton></p>
           <p v-else-if="!options.length" class="member-filter-value__empty">暂无可选项</p>
         </div>
-        <div v-if="options.length" class="member-filter-value__footer">
+        <div v-if="!singleChoice && options.length" class="member-filter-value__footer">
           <PerformanceCheckbox :model-value="allSelected" :indeterminate="modelValue.length > 0 && !allSelected" :label="`全选 (${options.length})`" @update:model-value="emit('update:modelValue', $event ? options.map(option => option.value) : [])" />
         </div>
       </template>

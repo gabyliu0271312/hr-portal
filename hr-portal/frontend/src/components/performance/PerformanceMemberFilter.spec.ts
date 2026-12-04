@@ -419,6 +419,26 @@ describe('cycle member advanced filters', () => {
     expect(row.props('modelValue')).toBe('name')
   })
 
+  it.each([
+    ['current_employment_status', '当前雇佣状态', '在职', '离职'],
+    ['calibration_result_changed', '校准环节是否有结果变更', '是', '否'],
+  ])('reuses the select shell with a single choice for %s', async (key, label, first, second) => {
+    const wrapper = mount(PerformanceMemberFilterValue, { attachTo: document.body, props: {
+      cycleId: 1, modelValue: [first], field: {
+        ...field, key, label, operators: [{ value: 'eq', label: '等于' }, { value: 'ne', label: '不等于' }],
+        options: [{ value: first, label: first }, { value: second, label: second }],
+      },
+    } })
+    wrapper.getComponent(PerformanceSelectShell).vm.openMenu()
+    await flushPromises()
+    const list = document.querySelector(`[aria-label="${label}选项"] [role="listbox"]`)
+    expect(list?.getAttribute('aria-multiselectable')).toBe('false')
+    expect(document.querySelector('.member-filter-value__footer')).toBeNull()
+    ;(list?.querySelectorAll<HTMLElement>('[role="option"]')[1])?.click()
+    expect(wrapper.emitted('update:modelValue')).toEqual([[[second]]])
+    wrapper.unmount()
+  })
+
   it('caches loaded candidates per scope and reuses them when reopened', async () => {
     const level = { ...field, key: 'position_level', label: '职级', options: [] }
     const provider = vi.fn((key?: string) => Promise.resolve({ fields: [key ? { ...level, options: [{ value: 'P5', label: 'P5' }] } : level] }))

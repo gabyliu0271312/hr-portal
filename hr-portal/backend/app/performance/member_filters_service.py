@@ -20,6 +20,22 @@ CURRENT_EMPLOYMENT_FIELD = {
     "options": [{"value": "在职", "label": "在职"}, {"value": "离职", "label": "离职"}],
 }
 OPERATORS = [{"value": "in", "label": "包含"}, {"value": "not_in", "label": "不包含"}]
+MANAGEMENT_OVERVIEW_FIELDS = (
+    {"key": "hrbp", "label": "HRBP", "kind": "person", "group": [], "operators": OPERATORS,
+     "options": [], "resolve_selected": True},
+    CURRENT_EMPLOYMENT_FIELD,
+)
+MANAGEMENT_MEMBER_FIELDS = (
+    *MANAGEMENT_OVERVIEW_FIELDS,
+    {"key": "supervisors", "label": "上级", "kind": "person", "group": [], "operators": OPERATORS,
+     "options": [], "resolve_selected": True},
+    {"key": "calibration_result_changed", "label": "校准环节是否有结果变更", "kind": "select", "group": [],
+     "operators": CURRENT_EMPLOYMENT_FIELD["operators"],
+     "options": [{"value": "yes", "label": "是"}, {"value": "no", "label": "否"}]},
+)
+MANAGEMENT_FILTER_ONLY_KEYS = frozenset({"hrbp", "supervisors", "people_group", "calibration_result_changed"})
+MULTI_VALUE_FIELDS = frozenset({"supervisors", "people_group"})
+FIXED_OPTION_FIELDS = frozenset({"is_manager", "current_employment_status", "people_group", "calibration_result_changed"})
 DEPARTMENT_PATH_PREFIX = "org:"
 IS_MANAGER_FIELD = {
     "key": "is_manager",
@@ -125,6 +141,9 @@ def member_filter_fields(schema, items=()):
     fields.extend(field for key, field in metadata.items() if key.startswith("history_rating:") or key == "current_employment_status")
     if not any(field["key"] == "is_manager" for field in fields):
         fields.append(dict(IS_MANAGER_FIELD))
+    configured = {field["key"]: field for field in schema.get("_management_filter_fields", ())}
+    if configured:
+        fields = [field for field in fields if field["key"] not in configured] + [dict(field) for field in configured.values()]
     if schema.get("_overview_filters"):
         fields = [field for field in fields if field["key"] in OVERVIEW_FILTER_KEYS]
     return fields
@@ -141,15 +160,15 @@ def sequence_identity(parts):
     return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
 
-def member_filter_values(item):
+def member_filter_values(item, *, management=False):
     values = dict(_value(item, "column_values", {}) or {})
     overrides = _value(item, "filter_values", {}) or {}
     for key in values:
         if key in overrides:
             values[key] = overrides[key]
-    for key in ("is_manager", "current_employment_status"):
-        if key in overrides:
-            values[key] = overrides[key]
+    for key, value in overrides.items():
+        if key in {"is_manager", "current_employment_status"} or key.startswith("history_rating:") or management and key in MANAGEMENT_FILTER_ONLY_KEYS:
+            values[key] = value
     if "name" in values:
         values["name"] = {"value": str(_value(item, "employee_no")), "label": _value(item, "display_name")}
         if _value(item, "avatar_url"):
@@ -159,9 +178,6 @@ def member_filter_values(item):
     parts = sequence_path(values)
     if parts:
         values["job_sequence_descendants"] = sequence_identity(parts)
-    for key, value in overrides.items():
-        if key.startswith("history_rating:"):
-            values[key] = value
     return values
 
 
@@ -229,8 +245,9 @@ def filter_member_rows(items, filters, schema):
             not value.startswith(DEPARTMENT_PATH_PREFIX) or value == DEPARTMENT_PATH_PREFIX for value in condition["values"]
         ):
             invalid_filter()
-        if field["key"] == "current_employment_status" and (
-            condition["op"] not in {"eq", "ne"} or not set(condition["values"]) <= {"在职", "离职"}
+        if field["key"] in {"current_employment_status", "calibration_result_changed", "people_group"} and (
+            condition["op"] not in {operator["value"] for operator in field["operators"]}
+            or not set(condition["values"]) <= {option["value"] for option in field["options"]}
         ):
             invalid_filter()
         if field["key"].startswith("stage:") and field["options"]:
@@ -252,6 +269,12 @@ def filter_member_rows(items, filters, schema):
         key = condition["key"]
         if key not in values:
             return False
+        if key in MULTI_VALUE_FIELDS:
+            items = values[key]
+            if not isinstance(items, list):
+                return False
+            included = any(option["value"] in condition["values"] for item in items if (option := _option(item)))
+            return not included if condition["op"] in ("not_in", "ne") else included
         if fields[key].get("value_format") == "department_path":
             path = values.get("department_path")
             actual = DEPARTMENT_PATH_PREFIX + path if path else None
@@ -276,7 +299,8 @@ def filter_member_rows(items, filters, schema):
         return not included if condition["op"] in ("not_in", "ne") else included
 
     combine = all if filters["logic"] == "and" else any
-    return [item for item in items if combine(matches(member_filter_values(item), condition) for condition in filters["conditions"])]
+    management = bool(schema.get("_management_filter_fields"))
+    return [item for item in items if combine(matches(member_filter_values(item, management=management), condition) for condition in filters["conditions"])]
 
 
 def member_filter_options(items, schema, *, key=None, keyword=None, selected_values=()):
@@ -286,14 +310,14 @@ def member_filter_options(items, schema, *, key=None, keyword=None, selected_val
         if not fields:
             invalid_filter()
     needle = (keyword or "").strip().casefold()
-    values = [member_filter_values(item) for item in items]
+    values = [member_filter_values(item, management=bool(schema.get("_management_filter_fields"))) for item in items]
     configured = {field["key"] for field in schema.get("_filter_fields", [])}
     for field in fields:
         if field["key"] in configured and field["key"].startswith(("rating:", "history_rating:")):
             continue
         if field["key"].startswith("stage:") and field["options"]:
             continue
-        if field["key"] in {"is_manager", "current_employment_status"} and field["options"]:
+        if field["key"] in FIXED_OPTION_FIELDS and field["options"]:
             continue
         if field["kind"] == "sequence":
             roots = {}
@@ -323,20 +347,23 @@ def member_filter_options(items, schema, *, key=None, keyword=None, selected_val
             continue
         options = {}
         for row in values:
-            option = _option(row.get(field["key"]))
-            if not option or selected_values and option["value"] not in selected_values:
-                continue
-            if field["kind"] == "person":
-                option.setdefault("subLabel", option["value"])
-            candidates = [option]
-            if field["key"] == "department_path":
-                parts = option["value"].split("/")
-                candidates = [{"value": "/".join(parts[:index]), "label": "/".join(parts[:index])} for index in range(1, len(parts) + 1)]
+            source = row.get(field["key"])
+            candidates = source if field["key"] in MULTI_VALUE_FIELDS and isinstance(source, list) else [source]
             for candidate in candidates:
-                if not needle or needle in candidate["label"].casefold() or needle in candidate["value"].casefold():
-                    identity = candidate["value"]
-                    if identity not in options or options[identity]["label"] == "人员信息不可用":
-                        options[identity] = candidate
+                option = _option(candidate)
+                if not option or selected_values and option["value"] not in selected_values:
+                    continue
+                if field["kind"] == "person":
+                    option.setdefault("subLabel", option["value"])
+                expanded = [option]
+                if field["key"] == "department_path":
+                    parts = option["value"].split("/")
+                    expanded = [{"value": "/".join(parts[:index]), "label": "/".join(parts[:index])} for index in range(1, len(parts) + 1)]
+                for candidate in expanded:
+                    if not needle or needle in candidate["label"].casefold() or needle in candidate["value"].casefold():
+                        identity = candidate["value"]
+                        if identity not in options or options[identity]["label"] == "人员信息不可用":
+                            options[identity] = candidate
         field["options"] = sorted(options.values(), key=lambda option: (option["label"], option["value"]))
         if field["kind"] == "person":
             field["options"] = field["options"][:100]

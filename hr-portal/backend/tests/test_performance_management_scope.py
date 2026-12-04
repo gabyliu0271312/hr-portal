@@ -16,7 +16,7 @@ from app.performance.auth_context import PerformanceAccessContext, management_re
 from app.performance.management_scope import MANAGEMENT_FEATURES, management_projects, named_project_scope
 from app.performance.models import (
     PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
-    PerformanceHrbpPermission, PerformanceProject, PerformanceProjectMember,
+    PerformanceFocusGroup, PerformanceHrbpPermission, PerformanceProject, PerformanceProjectMember,
     PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceRole, PerformanceNodeTask, PerformanceNodeTaskAuthorization,
     PerformanceResultReconsideration,
 )
@@ -39,7 +39,7 @@ def scope_db(monkeypatch):
     models = [PerformanceCycle, PerformanceProject, PerformanceAuthorizationSnapshot,
               PerformanceAuthorizationSnapshotPerson, PerformanceHrbpPermission, PerformanceRole,
               PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceProjectNodeSnapshot, PerformanceNodeTask,
-              PerformanceNodeTaskAuthorization, PerformanceResultReconsideration]
+              PerformanceNodeTaskAuthorization, PerformanceResultReconsideration, PerformanceFocusGroup]
     tables = {model: Table(model.__tablename__, metadata, *[
         Column(column.name, JSON() if isinstance(column.type, JSONB) else column.type,
                primary_key=column.primary_key, nullable=True) for column in model.__table__.columns
