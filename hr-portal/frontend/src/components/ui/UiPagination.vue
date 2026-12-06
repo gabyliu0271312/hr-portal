@@ -18,10 +18,12 @@
         </button>
       </li>
     </ul>
-    <el-select v-if="showSize" popper-class="ui-pagination-size-popper" class="page-size-select" :model-value="pageSize" :suffix-icon="ArrowDown" size="small" aria-label="每页条数" @change="emit('page-size-change', $event)">
-      <el-option v-for="size in sizes" :key="size" :label="`${size} 条/页`" :value="size" />
-    </el-select>
-    <span v-if="showJump" class="pagination-jump">跳至 <input v-model="jumpText" class="pagination-jump-input" type="text" inputmode="numeric" aria-label="跳至页码" @keyup.enter="jumpToPage" @blur="jumpToPage" /> 页</span>
+    <div v-if="showSize || showJump" class="pagination-options">
+      <el-select v-if="showSize" popper-class="ui-pagination-size-popper" class="page-size-select" :model-value="pageSize" :suffix-icon="ArrowDown" size="small" aria-label="每页条数" @change="emit('page-size-change', $event)">
+        <el-option v-for="size in sizes" :key="size" :label="`${size} 条/页`" :value="size" />
+      </el-select>
+      <span v-if="showJump" class="pagination-jump">跳至 <input v-model="jumpText" class="pagination-jump-input" type="text" inputmode="numeric" aria-label="跳至页码" @keyup.enter="jumpToPage" @blur="jumpToPage" /> 页</span>
+    </div>
   </div>
 </template>
 
@@ -104,39 +106,57 @@ function jumpToPage() {
   min-width: 0;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--ui-pagination-group-gap);
+  gap: var(--ui-pagination-item-gap);
   color: var(--ui-pagination-color);
   font-size: var(--font-size-md);
+  font-weight: var(--font-weight-normal);
 }
 .pagination-list { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: var(--ui-pagination-item-gap); margin: 0; padding: 0; list-style: none; }
 .pagination-arrow, .page-number, .pagination-ellipsis {
+  box-sizing: border-box;
   min-width: var(--ui-pagination-item-size);
   height: var(--ui-pagination-height);
   display: inline-grid;
   place-items: center;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--ui-pagination-item-radius);
-  background: transparent;
   color: var(--ui-pagination-color);
   font: inherit;
 }
-.pagination-arrow { border-color: var(--ui-pagination-arrow-border); background: var(--ui-pagination-arrow-background); }
+.pagination-arrow, .page-number, .pagination-jump-input {
+  border: var(--ui-control-border-width) solid var(--ui-pagination-border);
+  border-radius: var(--ui-pagination-item-radius);
+  background: var(--ui-pagination-background);
+}
+.pagination-arrow { color: var(--ui-pagination-muted-color); cursor: pointer; }
 .pagination-arrow svg { width: var(--ui-pagination-arrow-icon-size); height: var(--ui-pagination-arrow-icon-size); }
 .pagination-arrow:disabled { color: var(--ui-pagination-disabled-color); cursor: not-allowed; }
+.pagination-ellipsis { color: var(--ui-pagination-muted-color); }
 .page-number { cursor: pointer; }
-.page-number:hover { background: var(--ui-pagination-hover-background); }
-.page-number.current { border-color: var(--ui-pagination-active-color); color: var(--ui-pagination-active-color); font-weight: 600; }
-.page-size-select { width: var(--ui-pagination-select-width); }
+.page-number:hover { color: var(--ui-pagination-active-color); }
+.page-number.current { border-color: var(--ui-pagination-active-color); color: var(--ui-pagination-active-color); }
+.pagination-options { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--ui-pagination-group-gap); }
+.page-size-select { width: max-content; }
+.page-size-select :deep(.el-select__wrapper) {
+  min-height: var(--ui-pagination-height);
+  padding: 0 var(--ui-pagination-select-padding-inline);
+  gap: var(--ui-pagination-item-gap);
+  border: var(--ui-control-border-width) solid var(--ui-pagination-border);
+  border-radius: var(--ui-pagination-item-radius);
+  background: var(--ui-pagination-background);
+  box-shadow: none;
+}
+.page-size-select :deep(.el-select__wrapper.is-hovering:not(.is-focused)) { box-shadow: none; }
+.page-size-select :deep(.el-select__wrapper.is-focused) { border-color: var(--ui-pagination-active-color); box-shadow: none; }
+.page-size-select :deep(.el-select__placeholder) { position: static; width: auto; transform: none; color: var(--ui-pagination-color); }
+.page-size-select :deep(.el-select__caret) { font-size: var(--ui-pagination-select-icon-size); color: var(--ui-pagination-muted-color); }
 .pagination-jump { display: inline-flex; align-items: center; gap: var(--ui-pagination-item-gap); color: var(--ui-pagination-color); }
 .pagination-jump-input {
   width: var(--ui-pagination-jump-input-width);
   height: var(--ui-pagination-height);
-  padding: 0 6px;
-  border: 1px solid var(--ui-pagination-arrow-border);
-  border-radius: var(--ui-pagination-item-radius);
+  padding: 0 var(--ui-pagination-jump-padding-inline);
   box-sizing: border-box;
+  color: inherit;
   font: inherit;
-  text-align: center;
+  text-align: start;
 }
 </style>
