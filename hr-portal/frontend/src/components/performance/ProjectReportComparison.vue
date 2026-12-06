@@ -50,10 +50,11 @@ function changeDimension(axis: 'x' | 'y', key: string) { if (!showExample.value)
 </script>
 
 <style scoped>
-.report-comparison { position: relative; min-width: 0; margin-bottom: 0; color: rgba(0,0,0,.65); font-size: 14px; line-height: 22px; }
-.comparison-mark-label { position: absolute; top: -34px; right: 0; display: flex; align-items: center; gap: 8px; height: 26px; margin-bottom: 8px; white-space: nowrap; }
-.focus-stripe-icon { display: block; width: 15px; height: 15px; border: 1px solid #ffb34d; box-sizing: border-box; background: repeating-linear-gradient(135deg, rgba(255,179,77,.08) 0 2px, rgba(255,179,77,.45) 2px 3px, rgba(255,179,77,.08) 3px 6px); }
-.comparison-unavailable { display: flex; align-items: center; flex-wrap: wrap; margin-bottom: 16px; gap: 12px; color: var(--color-text-secondary, #646a73); }
+.report-comparison { position: relative; min-width: 0; color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: var(--ui-table-line-height); }
+.comparison-mark-label { position: absolute; top: calc(-1 * (var(--performance-report-comparison-legend-height) + var(--spacing-2))); right: 0; display: flex; align-items: center; gap: var(--spacing-2); height: var(--performance-report-comparison-legend-height); white-space: nowrap; }
+.focus-stripe-icon { display: block; width: var(--performance-report-comparison-legend-size); height: var(--performance-report-comparison-legend-size); border: var(--ui-control-border-width) solid var(--performance-report-comparison-focus-border); box-sizing: border-box; background: var(--performance-report-comparison-legend-fill); }
+.comparison-unavailable { display: flex; align-items: center; flex-wrap: wrap; margin-bottom: var(--spacing-4); gap: var(--spacing-3); }
 .example-button, .comparison-example-notice button { padding: 0; border: 0; background: transparent; color: var(--color-primary); font: inherit; cursor: pointer; }
-.comparison-example-notice { margin-bottom: 16px; padding: 8px 12px; background: #f0f4ff; }.comparison-example-notice button { margin-left: 12px; }.history-cycle-control { width: 240px; max-width: 100%; margin-bottom: 16px; }.history-cycle-select { width: 100%; }
+.comparison-example-notice { margin-bottom: var(--spacing-4); padding: var(--spacing-2) var(--spacing-3); background: var(--performance-report-comparison-example-surface); }
+.comparison-example-notice button { margin-left: var(--spacing-3); }
 </style>

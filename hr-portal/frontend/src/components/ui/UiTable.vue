@@ -43,22 +43,25 @@
             :class="cellClasses(column)"
             :style="fixedStyle(index)"
             scope="col"
+            :aria-sort="column.sortable && sortKey === column.key && sortOrder ? (sortOrder === 'asc' ? 'ascending' : 'descending') : undefined"
           >
-            <button
-              v-if="column.sortable"
-              type="button"
-              class="ui-table__sort-header"
-              :class="{ 'is-align-right': column.align === 'right' }"
-              :aria-label="`${column.label}，点击切换排序`"
-              @click.stop="onSort(column.key)"
-            >
-              <span class="ui-table__sort-label">{{ column.label }}</span>
-              <span class="ui-table__sort-icons" aria-hidden="true">
-                <svg viewBox="0 0 24 24" :class="{ 'is-active': sortOrder === 'asc' && sortKey === column.key }"><path d="M11.228 5.376a1 1 0 0 1 1.559 0l8.305 10.334a1 1 0 0 1-.78 1.626H3.703a1 1 0 0 1-.78-1.626l8.306-10.334Z" fill="currentColor" /></svg>
-                <svg viewBox="0 0 24 24" :class="{ 'is-active': sortOrder === 'desc' && sortKey === column.key }"><path d="M11.22 18.46a1 1 0 0 0 1.56 0l8.305-10.334a1 1 0 0 0-.78-1.626H3.696a1 1 0 0 0-.78 1.626L11.22 18.46Z" fill="currentColor" /></svg>
-              </span>
-            </button>
-            <template v-else>{{ column.label }}</template>
+            <slot name="header" :column="column">
+              <button
+                v-if="column.sortable"
+                type="button"
+                class="ui-table__sort-header"
+                :class="{ 'is-align-right': column.align === 'right' }"
+                :aria-label="`${column.label}，点击切换排序`"
+                @click.stop="onSort(column.key)"
+              >
+                <span class="ui-table__sort-label">{{ column.label }}</span>
+                <span class="ui-table__sort-icons" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" :class="{ 'is-active': sortOrder === 'asc' && sortKey === column.key }"><path d="M11.228 5.376a1 1 0 0 1 1.559 0l8.305 10.334a1 1 0 0 1-.78 1.626H3.703a1 1 0 0 1-.78-1.626l8.306-10.334Z" fill="currentColor" /></svg>
+                  <svg viewBox="0 0 24 24" :class="{ 'is-active': sortOrder === 'desc' && sortKey === column.key }"><path d="M11.22 18.46a1 1 0 0 0 1.56 0l8.305-10.334a1 1 0 0 0-.78-1.626H3.696a1 1 0 0 0-.78 1.626L11.22 18.46Z" fill="currentColor" /></svg>
+                </span>
+              </button>
+              <template v-else>{{ column.label }}</template>
+            </slot>
           </th>
         </tr>
       </thead>
@@ -208,6 +211,7 @@ const emit = defineEmits<{
 defineSlots<{
   'before-row'?: (props: { row: any; rowIndex: number; columns: UiTableColumn[] }) => any
   row?: (props: { row: any; rowIndex: number; columns: UiTableColumn[] }) => any
+  header?: (props: { column: UiTableColumn }) => any
   /** 单元格插槽；未提供时显示 row[column.key]，空值显示 placeholder */
   cell?: (props: { row: any; column: UiTableColumn; value: any }) => any
   /** 空/加载态插槽 */
@@ -489,7 +493,7 @@ function onSort(key: string) {
 /* 行 hover 仅作用于数据行；空态/加载态行（--state）不响应 hover */
 .ui-table__row:not(.ui-table__row--state):hover > .ui-table__cell { background: var(--ui-table-row-hover-background); }
 .ui-table__row.is-clickable { cursor: pointer; }
-.ui-table__row.is-highlighted > .ui-table__cell { background: var(--ui-table-highlight-background, #e8f3ff); }
+.ui-table__row.is-highlighted > .ui-table__cell { background: var(--ui-table-highlight-background); }
 .ui-table__state {
   height: var(--ui-table-empty-height);
   padding: 0;
