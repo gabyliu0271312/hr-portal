@@ -1,4 +1,5 @@
 import json
+from io import BytesIO
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -305,6 +306,115 @@ async def test_api_export_reuses_filters_and_export_permission(api, monkeypatch)
     assert excluded.json()["total"] == 0
     assert [item["employee_no"] for item in allowed.json()["items"]] == ["VISIBLE1"]
     assert denied.status_code == 403 and denied.json()["detail"] == "PERFORMANCE_MEMBER_EXPORT_FORBIDDEN"
+
+
+@pytest.mark.asyncio
+async def test_management_workbooks_share_scope_and_export_only_formal_visible_records(api):
+    from openpyxl import load_workbook
+
+    role = api.db.session.get(routes.PerformanceRole, 1)
+    role.function_permission_keys = [*role.function_permission_keys, "performance.frontend.export-details"]
+    for project in (1, 2):
+        api.db.session.get(PerformanceProjectMemberSnapshot, project * 10).source_snapshot_id = 1
+    event_table = Table(PerformanceAuditEvent.__tablename__, MetaData(), *[
+        Column(column.name, JSON() if isinstance(column.type, JSONB) else column.type,
+               primary_key=column.primary_key, nullable=True) for column in PerformanceAuditEvent.__table__.columns
+    ])
+    event_table.create(api.db.session.connection())
+    form = [{"id": "rating", "type": "custom", "name": "价值贡献", "items": [
+        {"id": "note", "kind": "fill", "label": "做得好的"},
+        {"id": "hidden", "kind": "fill", "label": "待改进的", "settings": {"allowView": False}},
+    ]}]
+    for node_id, node_type, name, config in (
+        (1, "evaluation", "自评", {"executor_role_code": "assessment.reviewee", "content": form}),
+        (2, "evaluation", "上级评估", {"executor_role_code": "assessment.line_manager", "content": form, "include_final_result": True}),
+        (3, "calibration", "绩效校准", {}),
+    ):
+        api.db.insert(PerformanceProjectNodeSnapshot, id=node_id, project_id=1, node_id=str(node_id), node_type=node_type,
+                      node_order=node_id, name=name, config={"template": config})
+    when = datetime(2026, 12, 6, 2, tzinfo=UTC)
+    for task_id, node, kind, status, answers, submitted in (
+        (12, 1, "evaluation", "pending", {}, None),
+        (13, 2, "evaluation", "completed", {"note": "<p>原始上级评估</p>", "hidden": "不可见"}, when),
+        (14, 3, "calibration", "completed", {"note": "校准结果"}, when),
+    ):
+        api.db.insert(PerformanceNodeTask, id=task_id, project_id=1, cycle_ref="C1", member_snapshot_id=10,
+                      target_employee_no="VISIBLE1", node_snapshot_id=node, task_kind=kind, status=status,
+                      answers=answers, draft_answers={"note": "不可导出的草稿"}, submitted_at=submitted,
+                      handler_ref="ADMIN", phase_id="")
+    for event_id, project_id, old, new in (
+        (1, 1, {"note": "原始上级评估", "hidden": "不可见"}, {"note": "校准结果", "hidden": "也不可见"}),
+        (2, 1, {}, {"note": "无历史基线"}),
+        (3, 2, {"note": "跨项目"}, {"note": "不能导出"}),
+    ):
+        api.db.session.execute(event_table.insert().values(id=event_id, event_at=when, cycle_ref="C1", employee_no="VISIBLE1",
+            actor_type="EMPLOYEE", actor_ref="ADMIN", subject_type="PERFORMANCE_NODE_TASK", subject_ref="14",
+            event_type="CALIBRATION_ADJUSTED", before_state={"answers": old},
+            after_state={"project_id": project_id, "node_id": "3", "answers": new}))
+    api.db.session.flush()
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
+        url = "/api/v1/performance/project-management/cycles/1/members/workbook"
+        responses = {}
+        for kind in ("members", "assessment", "changes"):
+            response = await client.post(url, json={"kind": kind, "filters": payload(("position_level", "eq", ["P5"])),
+                                                   "sort_by": "name", "sort_order": "desc", "column_keys": ["position_level"]} if kind == "members" else
+                                                  {"kind": kind, "project_id": 1})
+            assert response.status_code == 200, response.text[:500]
+            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["content-disposition"].endswith(".xlsx")
+            responses[kind] = load_workbook(BytesIO(response.content))
+        unsliced = await client.post(url, json={"kind": "members", "sort_by": "name", "sort_order": "desc", "column_keys": ["position_level"]})
+        assert unsliced.status_code == 200
+        assert [row[1] for row in list(load_workbook(BytesIO(unsliced.content)).active.values)[1:]] == ["VISIBLE2", "VISIBLE1"]
+        role.function_permission_keys = ["performance.frontend.data-view", "performance.frontend.export-members"]
+        api.db.session.flush()
+        for kind in ("assessment", "changes"):
+            assert (await client.post(url, json={"kind": kind})).status_code == 403
+        assert (await client.post(url, json={"kind": "members", "project_id": 3})).status_code == 404
+
+    members = list(responses["members"].active.values)
+    assert members[0] == ("姓名", "工号", "邮箱", "飞书用户 ID", "User ID", "职级", "当前雇佣状态")
+    assert members[1:] == [("VISIBLE1", "VISIBLE1", None, None, None, "P5", None)]
+    evaluation = responses["assessment"]
+    assert evaluation.sheetnames == ["填写工作总结", "自评", "上级评估", "结果沟通"]
+    assert [sheet.max_column for sheet in evaluation] == [27, 33, 33, 27]
+    assert evaluation["自评"]["T3"].value == "待完成"
+    assert evaluation["自评"]["AB3"].value is None
+    assert evaluation["上级评估"]["AB3"].value == "原始上级评估"
+    assert evaluation["上级评估"]["AC3"].value is None
+    changes = responses["changes"]
+    assert changes.sheetnames == ["绩效结果变更总览", "绩效结果变更明细"]
+    overview, detail = changes.worksheets
+    assert (overview.max_column, detail.max_column) == (55, 39)
+    assert detail.max_row == 3
+    assert (detail["X3"].value, detail["AB3"].value, detail["AC3"].value) == ("绩效校准", "原始上级评估", "校准结果")
+    assert overview["AL3"].value == "原始上级评估"
+    assert detail["AD3"].value is None
+
+
+def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula():
+    from openpyxl import load_workbook
+    from app.performance.member_export_data import _changes_rows
+    from app.performance.member_export_workbook import build_member_export_workbook
+
+    when = datetime(2026, 12, 6, 2, tzinfo=UTC)
+    node = SimpleNamespace(id=1, node_type="evaluation", node_order=1, config={"template": {
+        "include_final_result": True, "executor_role_code": "assessment.line_manager",
+    }})
+    task = SimpleNamespace(id=5, node_snapshot_id=1, status="completed", submitted_at=when, answers={}, handler_ref="ADMIN")
+    event = SimpleNamespace(id=1, event_at=when, before_state={"answers": {"note": "旧值"}},
+                            after_state={"answers": {"note": "=1+1"}}, actor_type="EMPLOYEE", actor_ref="ADMIN")
+    fields = {1: {"做得好的": [{"id": "note", "type": "rich_text"}]}}
+    data = {"overview": [], "detail": []}
+    _changes_rows(data, ["员工"] + [None] * 18, [node], [task], None,
+                  {("PERFORMANCE_NODE_TASK", 5): [event]}, fields, {}, 1)
+    overview, detail = load_workbook(BytesIO(build_member_export_workbook("changes", data))).worksheets
+    assert overview.max_row == 2
+    assert detail.max_row == 3
+    assert detail["AB3"].value == "旧值"
+    assert detail["AC3"].value == "=1+1"
+    assert detail["AC3"].data_type == "s"
 
 
 @pytest.mark.asyncio
