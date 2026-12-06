@@ -20,6 +20,7 @@ import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
 import PerformanceManageReviewersDialog from './PerformanceManageReviewersDialog.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
+import PerformanceMemberExportMenu from './PerformanceMemberExportMenu.vue'
 import ProjectMemberColumnDrawer, { type MemberColumnOption } from './ProjectMemberColumnDrawer.vue'
 import { type PerformanceTableColumn } from './performanceTableColumns'
 import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTableSort'
@@ -41,6 +42,7 @@ const props = withDefaults(defineProps<{
   managementRole?: import('@/api/performance').PerformanceManagementRole
   reviewContext?: { nodeId: string; state: 'pending' | 'completed' | 'all'; phaseId?: string | null }
   showExport?: boolean
+  workbookExport?: boolean
   readonly?: boolean
   columnSchema?: Partial<PerformanceMemberColumnSchema>
   preferenceScope?: PerformanceColumnPreferenceScope
@@ -431,6 +433,15 @@ const tableColumns = computed<PerformanceTableColumn[]>(() => visibleColumns.val
   fixed: column.key === 'name',
 })))
 
+function loadWorkbook(kind: import('@/api/performance').ProjectMemberWorkbookKind, signal: AbortSignal) {
+  const { keyword, employeeNo, sortBy, sortOrder, filters } = memberCriteria()
+  return projectManagementApi.cycleMemberWorkbook(props.cycleId!, {
+    kind, project_id: hasProject.value ? Number(props.projectId) : undefined,
+    keyword, employee_no: employeeNo, sort_by: sortBy, sort_order: sortOrder, filters,
+    ...(kind === 'members' ? { column_keys: visibleColumns.value.map(column => column.key) } : {}),
+  }, props.managementRole, signal)
+}
+
 async function exportProviderRows() {
   const provider = props.provider!
   const query = { ...memberCriteria(), pageSize: 100 }
@@ -604,7 +615,8 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <PerformanceWorkspaceFilter :cycle-id="cycleId" :context-key="memberScopeKey" :model-value="effectiveFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @update:model-value="applyMemberFilters" />
       </template>
       <template v-if="showExport" #actions>
-        <PerformanceExportButton :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
+        <PerformanceMemberExportMenu v-if="workbookExport" :key="memberScopeKey" :cycle-id="cycleId" :load-workbook="loadWorkbook" :disabled="!cycleId || loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" />
+        <PerformanceExportButton v-else :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
       </template>
     </PerformanceListToolbar>
     <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />

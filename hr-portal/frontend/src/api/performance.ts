@@ -1536,6 +1536,18 @@ function memberFilterParams(filters?: PerformanceMemberFilters) {
   return filters?.conditions.length ? { filters: JSON.stringify(filters) } : {}
 }
 
+export type ProjectMemberWorkbookKind = 'members' | 'assessment' | 'changes'
+export interface ProjectMemberWorkbookQuery {
+  kind: ProjectMemberWorkbookKind
+  project_id?: number
+  keyword?: string
+  employee_no?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+  filters?: PerformanceMemberFilters
+  column_keys?: string[]
+}
+
 export type PerformanceFilterPresetScope = {
   cycle_id: number
   source: 'management' | 'result' | 'review' | 'calibration'
@@ -1720,6 +1732,16 @@ export const projectManagementApi = {
   async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}) } })
     return data
+  },
+  async cycleMemberWorkbook(cycleId: number, query: ProjectMemberWorkbookQuery, managementRole?: PerformanceManagementRole, signal?: AbortSignal) {
+    const { kind, filters, column_keys, ...criteria } = query
+    const { data, headers } = await api.post<Blob>(`/performance/project-management/cycles/${cycleId}/members/workbook`, {
+      kind, ...criteria, ...memberFilterParams(filters), ...(kind === 'members' ? { column_keys } : {}),
+    }, {
+      params: managementRole ? { management_role: managementRole } : undefined,
+      responseType: 'blob', signal, suppressErrorToast: true,
+    })
+    return { blob: data, disposition: headers['content-disposition'] as string | undefined }
   },
   async cycleExportMembers(cycleId: number, keyword?: string, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members/export`, { params: { keyword, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}) } })

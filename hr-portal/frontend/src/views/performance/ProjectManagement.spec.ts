@@ -2,6 +2,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 enableAutoUnmount(afterEach)
 import { defineComponent, reactive } from 'vue'
+import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
+import { api } from '@/api/client'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { performanceApi, performanceFilterPresetApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview, type ProjectMember, type ProjectMemberPage } from '@/api/performance'
 import { getPerformanceFilterConditions } from '@/api/performanceFieldSettings'
@@ -1196,8 +1198,7 @@ describe('ProjectManagement', () => {
     dept.mockRestore()
   })
 
-  it('exports every matching member from a later page with the selected columns and permits retry', async () => {
-    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+  it('keeps the legacy CSV export for non-opted-in member panels', async () => {
     const all = Array.from({ length: 151 }, (_, index) => ({
       id: index + 1, employee_no: `E${index}`, display_name: `员工${index}`, avatar_url: null,
       rating: null, rating_tone: null, completion: '0/0', job_family: null, job_category: null,
@@ -1206,11 +1207,9 @@ describe('ProjectManagement', () => {
     }))
     vi.mocked(mockedApi.cycleMembers).mockImplementation(async (_id, _keyword, page = 1, size = 50) => ({ items: all.slice((page - 1) * size, page * size), total: all.length, page, page_size: size }))
     vi.mocked(mockedApi.cycleExportMembers).mockResolvedValue({ items: all, total: all.length, page: 1, page_size: all.length })
-    const wrapper = mountView()
+    const panel = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 1, managementRole: 'project_admin' }, global: { plugins: [pinia] } })
     await flushPromises()
-    await wrapper.findAll('.line-tab')[1].trigger('click')
-    await flushPromises()
-    const panel = wrapper.getComponent({ name: 'ProjectMemberListPanel' })
+    expect(panel.findComponent({ name: 'PerformanceMemberExportMenu' }).exists()).toBe(false)
     panel.getComponent({ name: 'PerformanceManagementTable' }).vm.$emit('page-change', 2)
     await flushPromises()
     panel.getComponent({ name: 'ProjectMemberColumnDrawer' }).vm.$emit('confirm', ['name'])
@@ -1226,7 +1225,108 @@ describe('ProjectManagement', () => {
     button.vm.$emit('success')
     await flushPromises()
     expect(panel.text()).toContain('导出成功')
-    wrapper.unmount()
+    panel.unmount()
+  })
+
+  it('opens the workbook menu by hover, focus and click and downloads each kind with the current criteria', async () => {
+    routeQuery.tab = 'members'
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const blob = new Blob(['xlsx'])
+    const response = { data: blob, headers: new AxiosHeaders({ 'content-disposition': "attachment; filename*=UTF-8''%E7%BB%93%E6%9E%9C.xlsx" }) } as AxiosResponse<Blob>
+    const fallback = { ...response, headers: new AxiosHeaders() }
+    const post = vi.spyOn(api, 'post').mockResolvedValueOnce(response).mockResolvedValue(fallback)
+    const createObjectURL = vi.fn(() => 'blob:member-workbook')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', class extends URL { static createObjectURL = createObjectURL; static revokeObjectURL = revokeObjectURL })
+    const filenames: string[] = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { filenames.push(this.download) })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      const panel = wrapper.getComponent(ProjectMemberListPanel)
+      const filters: PerformanceMemberFilters = { logic: 'or', conditions: [{ key: 'department', op: 'in', values: ['研发'] }] }
+      panel.vm.$emit('update:filters', filters)
+      panel.getComponent({ name: 'PerformanceListToolbar' }).vm.$emit('update:employee-no', 'E001')
+      const table = panel.getComponent({ name: 'PerformanceManagementTable' })
+      table.vm.$emit('sort-change', { key: 'name', order: 'desc' })
+      table.vm.$emit('page-change', 2)
+      panel.getComponent({ name: 'ProjectMemberColumnDrawer' }).vm.$emit('confirm', ['department', 'completion', 'name'])
+      await flushPromises()
+      expect(panel.findComponent({ name: 'PerformanceExportButton' }).exists()).toBe(false)
+      const trigger = panel.get<HTMLButtonElement>('button[aria-label="导出"]')
+      const options = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.member-export-popover [role="menuitem"]'))
+      await panel.get('.member-export-trigger').trigger('mouseenter')
+      expect(options().map(option => option.textContent)).toEqual(['导出成员列表', '导出绩效评估详情', '导出绩效结果变更详情'])
+      await trigger.trigger('keydown', { key: 'Escape' })
+      expect(options()).toHaveLength(0)
+      trigger.element.focus()
+      await flushPromises()
+      expect(trigger.attributes('aria-expanded')).toBe('true')
+      await trigger.trigger('keydown', { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(options()[0])
+      options()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+      expect(document.activeElement).toBe(options()[2])
+      options()[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(document.activeElement).toBe(trigger.element)
+      expect(trigger.attributes('aria-expanded')).toBe('false')
+      for (const [index, kind] of ['members', 'assessment', 'changes'].entries()) {
+        await trigger.trigger('click')
+        options()[index].click()
+        await flushPromises()
+        const payload = post.mock.calls[index][1]
+        expect(JSON.parse(JSON.stringify(payload))).toEqual({
+          kind, employee_no: 'E001', sort_by: 'name', sort_order: 'desc', filters: JSON.stringify(filters),
+          ...(kind === 'members' ? { column_keys: ['name', 'department', 'completion'] } : {}),
+        })
+        expect(post.mock.calls[index][0]).toBe('/performance/project-management/cycles/1/members/workbook')
+        expect(post.mock.calls[index][2]).toMatchObject({ params: { management_role: 'project_admin' }, responseType: 'blob', suppressErrorToast: true })
+      }
+      expect(filenames).toEqual(['结果.xlsx', '绩效评估详情_1.xlsx', '绩效结果变更详情_1.xlsx'])
+      expect(createObjectURL).toHaveBeenCalledWith(blob)
+      expect(revokeObjectURL).toHaveBeenCalledTimes(3)
+      expect(panel.text()).not.toContain('导出成功')
+      expect(mockedApi.cycleExportMembers).not.toHaveBeenCalled()
+    } finally { wrapper.unmount(); click.mockRestore(); post.mockRestore(); vi.unstubAllGlobals() }
+  })
+
+  it('shows a forbidden workbook error, blocks repeat requests while busy and discards a workbook from an old project', async () => {
+    const response = { data: new Blob(['xlsx']), headers: new AxiosHeaders() } as AxiosResponse<Blob>
+    let resolveDownload!: (result: AxiosResponse<Blob>) => void
+    const post = vi.spyOn(api, 'post')
+      .mockRejectedValueOnce(new AxiosError('Forbidden', undefined, undefined, undefined, { ...response, status: 403 }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveDownload = resolve }))
+    const createObjectURL = vi.fn()
+    vi.stubGlobal('URL', class extends URL { static createObjectURL = createObjectURL })
+    const panel = mount(ProjectMemberListPanel, { attachTo: document.body, props: { projectId: 3, cycleId: 1, managementRole: 'hrbp', workbookExport: true }, global: { plugins: [pinia] } })
+    const trigger = () => panel.get<HTMLButtonElement>('button[aria-label="导出"]')
+    async function choose() {
+      await trigger().trigger('click')
+      document.querySelector<HTMLButtonElement>('.member-export-popover [role="menuitem"]')!.click()
+      await flushPromises()
+    }
+    try {
+      expect(trigger().element.disabled).toBe(true)
+      await flushPromises()
+      await choose()
+      expect(panel.get('.member-export-error').text()).toBe('无权限导出该工作簿')
+      expect(trigger().element.disabled).toBe(false)
+      await choose()
+      expect(panel.find('.member-export-error').exists()).toBe(false)
+      expect(trigger().element.disabled).toBe(true)
+      expect(trigger().attributes('aria-busy')).toBe('true')
+      await trigger().trigger('click')
+      expect(post).toHaveBeenCalledTimes(2)
+      expect(post.mock.calls[1][1]).toMatchObject({ kind: 'members', project_id: 3 })
+      expect(post.mock.calls[1][2]?.params).toEqual({ management_role: 'hrbp' })
+      const signal = post.mock.calls[1][2]?.signal
+      await panel.setProps({ projectId: 4 })
+      expect(signal?.aborted).toBe(true)
+      resolveDownload(response)
+      await flushPromises()
+      expect(createObjectURL).not.toHaveBeenCalled()
+      expect(trigger().element.disabled).toBe(false)
+    } finally { panel.unmount(); post.mockRestore(); vi.unstubAllGlobals() }
   })
 
   it('opens reconsideration edits in the full task workspace with management return context', async () => {
@@ -1258,7 +1358,6 @@ describe('ProjectManagement', () => {
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     const member = { id: 71, root_review_id: 71, project_id: 3, employee_no: 'E1', display_name: '管理可见员工', can_view_detail: true, avatar_url: null, rating: null, rating_tone: null, completion: '0/0', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null, ratings: { 'rating:grade': { label: '3星+' }, 'rating:value': { label: 'A' } } }
     vi.mocked(mockedApi.cycleMembers).mockResolvedValue({ items: [member], total: 1, page: 1, page_size: 50, rating_columns: [{ key: 'rating:grade', label: '年度绩效' }, { key: 'rating:value', label: '价值贡献' }] })
-    vi.mocked(mockedApi.cycleExportMembers).mockResolvedValue({ items: [member], total: 1, page: 1, page_size: 50 })
     const tabs = [
       { key: 'management-comm', kind: 'node' as const, node_id: 'comm', node_name: '绩效沟通', status: 'completed' as const, employee_no: 'E1', can_remind: false, form_schema: [{ id: 'advice', name: '发展建议', fields: [{ id: 'text', type: 'rich_text' as const, label: '发展建议' }] }], answers: { text: '沟通已提交内容' } },
       { key: 'management-final', kind: 'node' as const, node_id: 'final', node_name: '上级评估', status: 'completed' as const, employee_no: 'E1', can_remind: false, form_schema: [{ id: 'review', name: '绩效内容', fields: [{ id: 'text', type: 'rich_text' as const, label: '评估' }] }], answers: { text: '上级已提交内容' } },
@@ -1271,8 +1370,6 @@ describe('ProjectManagement', () => {
     const panel = wrapper.getComponent({ name: 'ProjectMemberListPanel' })
     expect(panel.findAll('.ui-table__sort-label').map(item => item.text())).toEqual(expect.arrayContaining(['年度绩效', '价值贡献']))
     expect(panel.findAll('.performance-rating-tag').map(item => item.text())).toEqual(['3星+', 'A'])
-    const exported = await panel.getComponent({ name: 'PerformanceExportButton' }).props('loadRows')()
-    expect(exported[1][exported[0].indexOf('年度绩效')]).toBe('3星+')
     panel.getComponent({ name: 'PerformanceManagementTable' }).vm.$emit('row-click', member)
     await flushPromises()
     expect(mockedApi.memberDetail).toHaveBeenCalledWith(3, 'E1', 71, '')

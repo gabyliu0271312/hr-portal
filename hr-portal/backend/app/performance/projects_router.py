@@ -4222,7 +4222,7 @@ async def _inject_calibration_changed_filter(db, items, members):
                 item.filter_values["calibration_result_changed"] = value
 
 
-async def _apply_member_filters(items, schema, filters, context, db, *, cycle_id=None, overview=False, options=False, history_scope_loader=None, export=False, management_mode=None, authorized=()):
+async def _apply_member_filters(items, schema, filters, context, db, *, cycle_id=None, overview=False, options=False, history_scope_loader=None, export=False, management_mode=None, authorized=(), export_function=None):
     from app.performance.member_filters_service import parse_member_filters, filter_member_rows
     from app.performance.member_identity_service import inject_current_employment_filter_values
     parsed = parse_member_filters(filters)
@@ -4241,7 +4241,8 @@ async def _apply_member_filters(items, schema, filters, context, db, *, cycle_id
         await inject_current_employment_filter_values(db, items)
     if not overview and (options or any(key.startswith("history_rating:") for key in keys)):
         if history_scope_loader is None:
-            await _cycle_member_history_filters(cycle_id, items, schema, context, db, export=export)
+            scope_options = {"export_function": export_function} if export_function else {}
+            await _cycle_member_history_filters(cycle_id, items, schema, context, db, export=export, **scope_options)
         else:
             await _scoped_member_history_filters(cycle_id, items, schema, context, db, history_scope_loader)
     return filter_member_rows(items, parsed, schema), schema
@@ -4326,7 +4327,8 @@ async def _filter_member_pairs(matches, pairs):
             if project.id in matches and member.employee_no in matches[project.id]]
 
 
-async def _cycle_member_scope(cycle_id, context, db, *, export=False, frontend_access=None):
+async def _cycle_member_scope(cycle_id, context, db, *, export=False, frontend_access=None,
+                              export_function="performance.frontend.export-members", project_id=None):
     _enable_member_read_reuse(db)
     if context.management_role:
         from app.performance.management_scope import management_projects
@@ -4337,14 +4339,16 @@ async def _cycle_member_scope(cycle_id, context, db, *, export=False, frontend_a
         if not any(cycle.id == cycle_id for cycle in access.cycles):
             raise HTTPException(status_code=404, detail="CYCLE_NOT_FOUND")
         managed = {project.id: project for project, cycle in access.manage_projects if cycle.id == cycle_id}
+    if project_id is not None:
+        managed = {key: project for key, project in managed.items() if key == project_id}
     if not managed:
-        raise HTTPException(status_code=404, detail="CYCLE_NOT_FOUND")
+        raise HTTPException(status_code=404, detail="PROJECT_NOT_FOUND" if project_id is not None else "CYCLE_NOT_FOUND")
     authorized = []
     for project in managed.values():
         try:
             scope = await _project_data_scope(context, project, db, "performance.frontend.data-view")
             if export:
-                export_scope = await _project_data_scope(context, project, db, "performance.frontend.export-members")
+                export_scope = await _project_data_scope(context, project, db, export_function)
                 scope = export_scope if scope is None else scope if export_scope is None else scope & export_scope
         except HTTPException as exc:
             if exc.status_code == 403:
@@ -4356,11 +4360,12 @@ async def _cycle_member_scope(cycle_id, context, db, *, export=False, frontend_a
     return authorized
 
 
-async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None, employee_no=None):
+async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None, employee_no=None, export_function=None):
     from app.performance.member_filters_service import parse_member_filters
 
     parsed_filters = parse_member_filters(filters)
-    authorized = await _cycle_member_scope(cycle_id, context, db, export=export)
+    scope_options = {"export_function": export_function} if export_function else {}
+    authorized = await _cycle_member_scope(cycle_id, context, db, export=export, **scope_options)
     merged_schema = await _management_member_schema(context, db, authorized=authorized)
     if schema_out is not None:
         schema_out.update(merged_schema)
@@ -4772,7 +4777,7 @@ async def cycle_project_members(
     return ProjectMemberPage(items=items, total=total, page=page, page_size=page_size, rating_columns=columns, **schema)
 
 
-async def _cycle_member_history_filters(cycle_id, items, schema, context, db, *, export=False, fields_only=False):
+async def _cycle_member_history_filters(cycle_id, items, schema, context, db, *, export=False, fields_only=False, export_function=None):
     from app.performance.member_filters_service import member_filter_values
 
     cycle = await db.get(PerformanceCycle, cycle_id)
@@ -4804,8 +4809,9 @@ async def _cycle_member_history_filters(cycle_id, items, schema, context, db, *,
                 historical = []
             else:
                 historical_schema = {}
+                scope_options = {"export_function": export_function} if export_function else {}
                 historical, _columns, _total = await _cycle_member_rows(
-                    history.id, None, None, None, history_context, db, export=export, schema_out=historical_schema)
+                    history.id, None, None, None, history_context, db, export=export, schema_out=historical_schema, **scope_options)
         except (PerformanceIdentityMappingNotFound, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code not in {403, 404}:
                 raise
@@ -5253,6 +5259,51 @@ async def export_cycle_project_members(
     items, columns, _total = await _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, export=True, schema_out=schema, filters=filters, **exact)
     await hydrate_project_member_rows(db, items, context=context, verified_view=True)
     return ProjectMemberPage(items=items, total=len(items), page=1, page_size=len(items), rating_columns=columns, **schema)
+
+
+class MemberWorkbookRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["members", "assessment", "changes"]
+    project_id: int | None = Field(default=None, gt=0)
+    keyword: str | None = Field(default=None, max_length=128)
+    employee_no: str | None = Field(default=None, min_length=1, max_length=128)
+    sort_by: str | None = Field(default=None, max_length=256)
+    sort_order: Literal["asc", "desc"] | None = None
+    filters: str | None = Field(default=None, max_length=262144)
+    column_keys: list[Annotated[str, Field(min_length=1, max_length=256)]] | None = Field(default=None, max_length=512)
+
+
+@router.post("/project-management/cycles/{cycle_id}/members/workbook")
+async def export_management_member_workbook(
+    cycle_id: int, payload: MemberWorkbookRequest,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from urllib.parse import quote
+    from app.performance.member_export_data import member_export_data
+    from app.performance.member_export_workbook import build_member_export_workbook
+
+    if not context.management_role:
+        raise HTTPException(403, "PERFORMANCE_MEMBER_EXPORT_FORBIDDEN")
+    export_function = f"performance.frontend.export-{'members' if payload.kind == 'members' else 'details'}"
+    authorized = await _cycle_member_scope(cycle_id, context, db, export=True, export_function=export_function,
+                                           project_id=payload.project_id)
+    schema = await _management_member_schema(context, db, authorized=authorized)
+    items, _, _ = await _authorized_member_rows(authorized, payload.keyword, payload.sort_by, payload.sort_order,
+                                                context, db, schema, export=True, employee_no=payload.employee_no)
+    if payload.filters is not None:
+        items, _ = await _apply_member_filters(items, schema, payload.filters, context, db, cycle_id=cycle_id,
+                                              export=True, management_mode="members", authorized=authorized,
+                                              export_function=export_function)
+    data = await member_export_data(db, {project.id: project for project, _ in authorized}, items, schema,
+                                    payload.kind, payload.column_keys)
+    workbook = await run_in_threadpool(build_member_export_workbook, payload.kind, data)
+    prefix = {"members": "绩效评估结果", "assessment": "绩效评估详情", "changes": "绩效结果变更详情"}[payload.kind]
+    filename = quote(f"{prefix}-{cycle_id}.xlsx")
+    return Response(workbook, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+                             "Cache-Control": "no-store"})
 
 
 async def _member_visibility_role(context, project, member, scope, actor_ref, db):
