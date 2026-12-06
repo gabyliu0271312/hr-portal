@@ -158,6 +158,8 @@ seed 幂等执行：已存在菜单不动，仅 INSERT 新菜单。**不会自�
 **选用优先级**：绩效业务专用组件（`components/performance/`）> 通用 `Ui`（`components/ui/`）> Element Plus 原子 > 自写。
 例：选择器用 `PerformanceSearchSelect`，浮层用 `PerformancePopover`，绩效弹窗用 `PerformanceDialogShell`。
 
+**已有组件必须复用；确实没有，就在同一个 PR 里新增组件并把页面接上。** 跨业务通用能力放 `src/components/ui/`，业务专用界面放 `src/components/<模块>/`。页面负责组装，普通布局和静态内容不为过检查单独套组件。PR 说明现有组件为何不够、新组件的职责及使用入口；不要新增只是包一层底层控件的等价组件。底层原件仅在对应共享组件的实现内允许使用，不豁免整个组件目录。
+
 **视觉风格**：主色 `#3370ff` 飞书蓝；页面底色 `#f5f6f7`；字体系统默认 sans-serif；三层菜单（顶部 tab → 左侧分组 → 左侧叶子）。
 
 ### 铁律二：禁止魔法值，一切走 token
@@ -194,13 +196,15 @@ seed 幂等执行：已存在菜单不动，仅 INSERT 新菜单。**不会自�
 
 ### 铁律三：改完必自检
 
-改完任何前端页面，运行：
+在 `hr-portal/frontend` 目录运行：
 
 ```bash
-node frontend/scripts/check-ui-rules.mjs --files <改动过的 .vue 文件...>
+npm run check:ui-diff -- origin/main
 ```
 
-改动文件必须 0 违规（裸 el-dialog/drawer/table、硬编码色值、裸 px）。存量页面不在本次范围，但**每次改到一个页面就顺手对齐它**。
+`main` 的必过检查 `table-reuse` 比较 PR 基线与待合并版本，扫描 `src/` 中变更的 Vue、CSS 和 JS/TS 源文件（不含测试）。检查已登记的底层控件、绩效表格旧分支，以及样式块、CSS 文件、内联样式和可静态识别的脚本样式中的硬编码。不拦存量，只报新增违规；`npm run check:ui` 可盘点存量。
+
+设计 token 的值在 `tokens.css` 的自定义属性中定义；零值、相对布局比例、图标 SVG 的 `fill/stroke` 属性、本来就要运行时计算的几何尺寸不当成设计常量。静态检查不推断任意动态渲染，也不能判断新业务组件的拆分是否合理，这两项由 PR 审查确认。
 
 ### PermissionButton 用法
 
