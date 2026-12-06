@@ -130,7 +130,10 @@ const quickGroups = computed<WorkbenchLinkGroup[]>(() => {
   function resultsScope(kind: 'team' | 'focus') {
     return { name: 'PerformanceReview', query: { cycle_id: String(activeCycleId.value), node: `__${kind}-results__`, tab: 'members' } }
   }
-  const groups: WorkbenchLinkGroup[] = [{ label: '我的绩效', items: [shortcut('我的绩效结果', reviewQuery(), FileLinkOtherfileOutlinedIcon)] }]
+  const groups: WorkbenchLinkGroup[] = []
+  const eligible = projects.value.filter(project => project.has_own_result_view)
+  const ownProject = eligible.find(project => project.project_id === activeProjectId.value) ?? eligible[0]
+  if (ownProject) groups.push({ label: '我的绩效', items: [shortcut('我的绩效结果', reviewQuery(ownProject.project_id), FileLinkOtherfileOutlinedIcon)] })
   if (canViewFocusResults.value) groups.push({ label: '重点关注人员', items: [shortcut('重点关注人员的绩效结果', resultsScope('focus'), focusIcon, 'is-success')] })
   if (canViewTeamResults.value) groups.push({ label: '我管理的团队', items: [shortcut('我团队成员的绩效', resultsScope('team'), GroupOutlinedIcon)] })
   if (managementRole.value) {
