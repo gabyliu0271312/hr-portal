@@ -61,6 +61,7 @@ export interface PerformanceWorkbenchProject {
   project_status: string
   project_started_at?: string | null
   result_published?: boolean
+  has_own_result_view?: boolean
   participation_roles?: string[]
 }
 

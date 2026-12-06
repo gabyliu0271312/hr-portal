@@ -55,22 +55,23 @@ function mountView(attachTo?: HTMLElement) {
 
 describe('PerformanceWorkbench project context', () => {
   it.each([
-    ['普通员工', false, false, [], null],
-    ['管理者', true, false, [], null],
-    ['HRBP', false, false, ['hrbp'], 'hrbp'],
-    ['项目管理员', false, false, ['project_admin'], 'project_admin'],
-    ['双角色', false, false, ['project_admin', 'hrbp'], 'hrbp'],
-    ['管理者兼HRBP及关注人', true, true, ['hrbp'], 'hrbp'],
-    ['仅关注结果资格', false, true, [], null],
-  ] as const)('按%s资格显示入口并精确跳转周期目标', async (_label, team, focus, roles, role) => {
+    ['普通员工', true, false, false, [], null],
+    ['仅管理者', false, true, false, [], null],
+    ['仅HRBP', false, false, false, ['hrbp'], 'hrbp'],
+    ['仅项目管理员', false, false, false, ['project_admin'], 'project_admin'],
+    ['双管理角色', false, false, false, ['project_admin', 'hrbp'], 'hrbp'],
+    ['参评者兼管理者及HRBP', true, true, true, ['hrbp'], 'hrbp'],
+    ['仅关注结果资格', false, false, true, [], null],
+  ] as const)('按%s资格显示入口并精确跳转周期目标', async (_label, own, team, focus, roles, role) => {
     const context = usePerformanceProjectContextStore()
     context.setNavigation(navigationOf(1, { can_view_team_results: team, can_view_focus_results: focus, management_roles: [...roles] }))
+    vi.mocked(performanceWorkbenchApi.listProjects).mockResolvedValue([{ ...projects[0], has_own_result_view: own }])
     context.setActiveProjectId(99)
     const wrapper = mountView()
     await flushPromises()
     const groups = wrapper.findAll('.quick-group')
     expect(groups.map(group => group.get('.quick-group-label').text())).toEqual([
-      '我的绩效', ...(focus ? ['重点关注人员'] : []), ...(team ? ['我管理的团队'] : []), ...(role ? ['我支持的团队'] : []),
+      ...(own ? ['我的绩效'] : []), ...(focus ? ['重点关注人员'] : []), ...(team ? ['我管理的团队'] : []), ...(role ? ['我支持的团队'] : []),
     ])
     for (const [label, node] of [['重点关注人员', '__focus-results__'], ['我管理的团队', '__team-results__']]) {
       const group = groups.find(item => item.get('.quick-group-label').text() === label)
@@ -110,10 +111,10 @@ describe('PerformanceWorkbench project context', () => {
     await flushPromises()
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
     expect(wrapper.get('.workbench-main').isVisible()).toBe(true)
-    expect(wrapper.findAll('.quick-group')).toHaveLength(1)
+    expect(wrapper.findAll('.quick-group')).toHaveLength(0)
     context.resetIdentity()
     await flushPromises()
-    expect(wrapper.findAll('.quick-group')).toHaveLength(1)
+    expect(wrapper.findAll('.quick-group')).toHaveLength(0)
     wrapper.unmount()
   })
 
@@ -136,7 +137,7 @@ describe('PerformanceWorkbench project context', () => {
     vi.spyOn(performanceNavigationApi, 'get').mockImplementation(async (cycleId) => navigationOf(cycleId || 1))
     const context = usePerformanceProjectContextStore()
     context.setNavigation(navigationOf(1))
-    vi.spyOn(performanceWorkbenchApi, 'listProjects').mockImplementation(async (_keyword, cycleId) => cycleId === 2 ? [projects[1]] : [projects[0]])
+    vi.spyOn(performanceWorkbenchApi, 'listProjects').mockImplementation(async (_keyword, cycleId) => [{ ...(cycleId === 2 ? projects[1] : projects[0]), has_own_result_view: true }])
     vi.spyOn(performanceWorkbenchApi, 'timeline').mockResolvedValue(timeline)
     vi.spyOn(performanceWorkbenchApi, 'tasks').mockImplementation(async (_projectId, state) => state === 'pending' ? pending : [])
     vi.spyOn(performanceWorkbenchApi, 'summary').mockImplementation(async (cycleId) => {
@@ -193,8 +194,24 @@ describe('PerformanceWorkbench project context', () => {
     wrapper.unmount()
   })
 
+  it('uses the eligible project for my results when the active project is management-only', async () => {
+    const context = usePerformanceProjectContextStore()
+    context.setActiveProjectId(1)
+    vi.mocked(performanceWorkbenchApi.listProjects).mockResolvedValue([
+      { ...projects[0], has_own_result_view: false },
+      { ...projects[0], project_id: 3, has_own_result_view: true },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(context.activeProjectId).toBe(1)
+    await wrapper.get('.quick-link').trigger('click')
+    expect(push).toHaveBeenLastCalledWith({ name: 'PerformanceReview', query: { entry: 'results', cycle_id: '1', project_id: '3' } })
+    wrapper.unmount()
+  })
+
   it('keeps the active cycle and project for both result entry points', async () => {
-    vi.mocked(performanceWorkbenchApi.listProjects).mockResolvedValue([{ ...projects[1], result_published: true }])
+    vi.mocked(performanceWorkbenchApi.listProjects).mockResolvedValue([{ ...projects[1], result_published: true, has_own_result_view: true }])
     const context = usePerformanceProjectContextStore()
     context.setActiveCycleId(2)
     context.setActiveProjectId(2)

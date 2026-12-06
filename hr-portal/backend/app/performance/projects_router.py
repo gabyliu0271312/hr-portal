@@ -10228,6 +10228,12 @@ async def workbench_summary(
             "pending": _workbench_task_groups(project_tasks, "pending", project_map, names, now),
             "completed": _workbench_task_groups(project_tasks, "completed", project_map, names, now),
         }
+    for project in projects:
+        project_id = project["project_id"]
+        visible_ids = access.visible_node_ids_by_project.get(project_id, set())
+        project["has_own_result_view"] = project_id in access.member_project_ids and any(
+            node.node_type == "result_view" and node.id in visible_ids for node in nodes.get(project_id, [])
+        )
     return {"projects": projects, "snapshots": snapshots}
 
 

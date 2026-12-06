@@ -5306,10 +5306,13 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
     second.settings.update({"template_id": 102, "flow_settings": {}})
     first_node = SimpleNamespace(id=11, project_id=1, node_id="review", node_type="evaluation", node_order=1, name="旧名称", config={})
     second_node = SimpleNamespace(id=12, project_id=2, node_id="cal", node_type="calibration", node_order=1, name="校准", config={})
+    first_result = SimpleNamespace(id=13, project_id=1, node_id="result", node_type="result_view", node_order=2, name="结果", config={})
+    second_result = SimpleNamespace(id=14, project_id=2, node_id="result", node_type="result_view", node_order=2, name="结果", config={})
     pending = SimpleNamespace(id=21, project_id=1, status="pending", submitted_at=None, task_kind="evaluation", phase_id=None, available_at=None, due_at=None)
     completed = SimpleNamespace(id=22, project_id=2, status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), task_kind="calibration", phase_id=None, available_at=None, due_at=None)
     workflows = [SimpleNamespace(template_id=101, nodes=[{"node_id": "review", "name": "上级评估"}]), SimpleNamespace(template_id=102, nodes=[])]
-    access = _frontend_access(cycles=[cycle], workbench_projects=[(first, cycle), (second, cycle)])
+    access = _frontend_access(cycles=[cycle], workbench_projects=[(first, cycle), (second, cycle)], visible={1: {11, 13}, 2: {12}})
+    access.member_project_ids.add(1)
     monkeypatch.setattr(routes, "resolve_frontend_access", AsyncMock(return_value=access))
 
     class Db:
@@ -5324,13 +5327,14 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
             if "performance_template_workflows" in sql:
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: workflows))
             if "performance_project_node_snapshots" in sql and "performance_node_tasks" not in sql:
-                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [first_node, second_node]))
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [first_node, second_node, first_result, second_result]))
             return SimpleNamespace(all=lambda: [(first_node, pending), (second_node, completed)])
 
     db = Db()
     response = await routes.workbench_summary(1, context(), db)
     assert [item["project_id"] for item in response["projects"]] == [1, 2]
     assert response["projects"][0]["result_published"] and not response["projects"][1]["result_published"]
+    assert [item["has_own_result_view"] for item in response["projects"]] == [True, False]
     assert response["snapshots"]["1"]["timeline"][0]["node_name"] == "上级评估"
     assert response["snapshots"]["1"]["pending"][0]["task_id"] == 21
     assert response["snapshots"]["2"]["completed"][0]["task_id"] == 22
