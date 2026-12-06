@@ -1,25 +1,22 @@
 <template>
-  <div class="segmented-control" :class="[`size-${size}`, { 'variant-calibration': variant === 'calibration' }]" role="radiogroup" :aria-label="ariaLabel">
-    <button
+  <div class="segmented-control" :class="[`size-${size}`, `variant-${variant}`, { readonly }]" role="radiogroup" :aria-label="ariaLabel || undefined">
+    <label
       v-for="(option, index) in options"
       :key="option.value"
-      type="button"
       class="segment"
       :class="{ checked: modelValue === option.value, first: index === 0, last: index === options.length - 1, disabled: option.disabled }"
-      role="radio"
-      :aria-checked="modelValue === option.value"
-      :disabled="option.disabled"
       :title="option.disabled ? '该功能暂不可用' : undefined"
-      @click="select(option)"
     >
-      <span v-if="option.icon" class="segment-icon"><component :is="option.icon" /></span>
+      <input type="radio" :name="groupName" :value="option.value" :checked="modelValue === option.value" :disabled="readonly || option.disabled" @change="select($event, option)" />
+      <span v-if="option.icon" class="segment-icon" aria-hidden="true"><component :is="option.icon" /></span>
       <span class="segment-label">{{ option.label }}</span>
-    </button>
+    </label>
   </div>
 </template>
 
 <script setup lang="ts">
-import type { Component } from 'vue'
+import { getCurrentInstance, type Component } from 'vue'
+import { syncPerformanceRadioSelection } from './PerformanceRadioGroup.vue'
 
 export interface PerformanceSegmentedOption {
   value: string
@@ -32,47 +29,46 @@ const props = withDefaults(defineProps<{
   modelValue: string
   options: PerformanceSegmentedOption[]
   size?: 'md' | 'sm'
-  variant?: 'default' | 'calibration'
+  variant?: 'default' | 'calibration' | 'invite'
   ariaLabel?: string
+  readonly?: boolean
 }>(), {
   size: 'md',
   variant: 'default',
   ariaLabel: '',
 })
 
-const emit = defineEmits<{
-  'update:modelValue': [value: string]
-}>()
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+const groupName = `performance-segmented-${getCurrentInstance()!.uid}`
 
-function select(option: PerformanceSegmentedOption) {
-  if (option.disabled || option.value === props.modelValue) return
-  emit('update:modelValue', option.value)
+function select(event: Event, option: PerformanceSegmentedOption) {
+  if (!props.readonly && !option.disabled && option.value !== props.modelValue) emit('update:modelValue', option.value)
+  syncPerformanceRadioSelection(event, () => props.modelValue)
 }
 </script>
 
 <style scoped>
-.segmented-control { display: inline-flex; flex-wrap: wrap; min-width: 0; background: #fff; border-radius: 6px; }
-.segment { display: inline-flex; position: relative; align-items: center; box-sizing: border-box; border: 1px solid #bbbfc4; background: #fff; color: #1f2329; cursor: pointer; font-family: inherit; line-height: 22px; white-space: nowrap; transition: color 0.1s ease-in, background-color 0.1s ease-in, border-color 0.1s ease-in; }
-.segment.first { border-radius: 6px 0 0 6px; }
-.segment.last { border-radius: 0 6px 6px 0; }
-.segment + .segment { margin-left: -1px; }
-.segmented-control.size-md .segment { padding: 4px 20px; font-size: 14px; font-weight: 400; }
-.segmented-control.size-sm .segment { padding: 2px 8px; font-size: 12px; font-weight: 500; line-height: 20px; }
-.segment:hover { background: #e1eaff; border-color: #3370ff; color: #3370ff; }
-.segment:active { background: #bacefd; border-color: #3370ff; color: #3370ff; }
-.segment.checked { border-color: #3370ff; color: var(--color-primary); font-weight: 500; }
-.segment.checked:hover { background: #e1eaff; border-color: #3370ff; color: var(--color-primary); }
-.segment.disabled { color: #bbbfc4; cursor: not-allowed; }
-.segment.disabled:hover { background: #fff; border-color: #bbbfc4; color: #bbbfc4; }
-.segment-icon { display: inline-flex; flex: 0 0 auto; margin-right: 4px; }
-.segmented-control.size-md .segment-icon { width: 14px; height: 14px; }
-.segmented-control.size-sm .segment-icon { width: 12px; height: 12px; }
+.segmented-control { display: inline-flex; flex-wrap: wrap; min-width: 0; max-width: 100%; background: var(--color-bg-card); border-radius: var(--radius-md); }
+.segment { display: inline-flex; position: relative; align-items: center; box-sizing: border-box; min-width: var(--ui-choice-target-size); min-height: var(--ui-choice-target-size); max-width: 100%; border: var(--ui-control-border-width) solid var(--ui-choice-border); background: var(--color-bg-card); color: var(--color-text-primary); cursor: pointer; font-family: inherit; line-height: var(--performance-input-line-height); }
+.segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.segment.first { border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.segment.last { border-start-end-radius: var(--radius-md); border-end-end-radius: var(--radius-md); }
+.segment + .segment { margin-inline-start: calc(-1 * var(--ui-control-border-width)); }
+.segmented-control.size-md .segment { padding: var(--spacing-1) var(--spacing-5); font-size: var(--font-size-md); font-weight: var(--font-weight-normal); }
+.segmented-control.size-sm .segment { padding: calc(var(--spacing-1) / 2) var(--spacing-2); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); line-height: var(--spacing-5); }
+.segmented-control:not(.readonly) .segment:not(.disabled):hover { z-index: var(--ui-choice-active-layer); background: var(--performance-tag-blue-background); border-color: var(--color-primary); color: var(--color-primary-hover); }
+.segmented-control:not(.readonly) .segment:not(.disabled):active { background: var(--performance-report-matrix-heat-medium); }
+.segmented-control .segment.checked { z-index: var(--ui-choice-active-layer); border-color: var(--color-primary); color: var(--color-primary-hover); font-weight: var(--font-weight-medium); }
+.segment:has(input:focus-visible) { z-index: var(--ui-choice-focus-layer); outline: var(--ui-radio-focus-width) solid var(--color-primary-hover); }
+.segment.disabled { border-color: var(--color-border); color: var(--color-text-placeholder); cursor: not-allowed; }
+.segmented-control.readonly .segment { cursor: default; }
+.segment-icon { display: inline-flex; flex: none; width: var(--performance-inline-choice-icon-size); height: var(--performance-inline-choice-icon-size); margin-right: var(--spacing-1); }
 .segment-icon :deep(svg) { width: 100%; height: 100%; }
-.segment-label { min-width: 0; overflow: hidden; max-width: 240px; text-overflow: ellipsis; word-break: keep-all; }
+.segment-label { min-width: 0; max-width: 240px; overflow-wrap: anywhere; }
 .segmented-control.variant-calibration { flex-wrap: nowrap; border-radius: var(--performance-calibration-filter-radius); }
-.segmented-control.variant-calibration .segment { height: var(--performance-calibration-filter-height); padding: 0 var(--performance-calibration-filter-padding-x); border-color: var(--performance-calibration-filter-border); font-size: var(--performance-calibration-filter-font-size); font-weight: var(--font-weight-normal); line-height: var(--performance-calibration-filter-line-height); }
-.variant-calibration .segment.first { border-radius: var(--performance-calibration-filter-radius) 0 0 var(--performance-calibration-filter-radius); }
-.variant-calibration .segment.last { border-radius: 0 var(--performance-calibration-filter-radius) var(--performance-calibration-filter-radius) 0; }
-.variant-calibration .segment.checked { z-index: 1; border-color: var(--color-primary); color: var(--color-primary); font-weight: var(--font-weight-medium); }
-.variant-calibration .segment:hover { z-index: 1; border-color: var(--color-primary); }
+.segmented-control.variant-calibration .segment { min-height: var(--performance-calibration-filter-height); padding: 0 var(--performance-calibration-filter-padding-x); font-size: var(--performance-calibration-filter-font-size); line-height: var(--performance-calibration-filter-line-height); }
+.variant-calibration .segment.first { border-start-start-radius: var(--performance-calibration-filter-radius); border-end-start-radius: var(--performance-calibration-filter-radius); }
+.variant-calibration .segment.last { border-start-end-radius: var(--performance-calibration-filter-radius); border-end-end-radius: var(--performance-calibration-filter-radius); }
+.segmented-control.variant-invite .segment { padding-inline: var(--spacing-4); }
+.segmented-control.variant-invite.readonly .segment:not(.checked) { border-color: var(--performance-invite-border-color); }
 </style>

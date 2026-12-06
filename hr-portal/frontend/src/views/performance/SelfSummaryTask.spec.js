@@ -318,7 +318,7 @@ describe('comparison runtime', () => {
       comparison: result({ reason: '正式对比理由' }), has_draft: true, draft_answers: { rating: 'five' }, draft_diff_reason: '私有草稿理由',
       answers: {}, reference_tabs: [{ key: 'ref', node_id: 'ref', node_name: '工作总结', status: 'pending', form_schema: [], answers: {} }] })
     const load = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(response)
-    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { stubs: { Teleport: true } } })
     const drawer = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 91 }, global: { stubs: { Teleport: true } } })
     await flushPromises()
     const locked = wrapper.getComponent(PerformanceLockedEvaluationContent)
@@ -334,7 +334,7 @@ describe('comparison runtime', () => {
     expect(wrapper.getComponent(PerformanceChangeHistory).props('history')).toEqual(history)
     expect(drawer.getComponent(PerformanceChangeHistory).props('history')).toEqual(history)
     await control.get('.write-mode-trigger').trigger('click')
-    await control.get('[role="radio"][aria-label="双屏填写"]').trigger('click')
+    await control.get('input[type="radio"][aria-label="双屏填写"]').setValue(true)
     expect(wrapper.find('.performance-split-workspace.is-split').exists()).toBe(true)
     expect(wrapper.getComponent(PerformanceChangeHistory).props('history')).toEqual(history)
     expect(wrapper.get('.reference-tabs').text()).toContain('工作总结')
@@ -760,11 +760,11 @@ describe('shared task entry with real controls', () => {
     expect(renderer.props('editable')).toBe(true)
     expect(renderer.props('sections')[0].fields[0].readonly).not.toBe(true)
     expect(wrapper.text()).not.toContain('管理只读投影')
-    const radio = wrapper.get('[role="radio"][aria-checked="true"]')
-    expect(radio.text()).toBe(entry === 'use' ? '5星' : '1星')
-    expect(radio.attributes('aria-disabled')).toBeUndefined()
-    const target = entry === 'use' ? '1星' : '5星'
-    await wrapper.findAll('[role="radio"]').find(option => option.text() === target).trigger('click')
+    const radio = wrapper.get('.performance-rating-control input[type="radio"]:checked')
+    expect(radio.element.parentElement.textContent.trim()).toBe(entry === 'use' ? '5星' : '1星')
+    expect(radio.element.disabled).toBe(false)
+    const target = entry === 'use' ? 'one' : 'five'
+    await wrapper.get(`.performance-rating-control input[type="radio"][value="${target}"]`).setValue(true)
     await vi.advanceTimersByTimeAsync(350)
     expect(performanceReviewApi.saveTemplateTaskDraft).toHaveBeenLastCalledWith(145, { rating: entry === 'use' ? 'one' : 'five' }, 1, 'E001', undefined)
     expect(renderer.props('answers').source).toBe('<p>保留来源内容</p>')
@@ -777,7 +777,8 @@ describe('shared task entry with real controls', () => {
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...structuredClone(task), task_id: 145, task_kind: 'evaluation', answers: { rating: 'one' }, form_schema: [{ id: 'rating', name: '上级评估', fields: [field] }], ...restriction })
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
     await flushPromises()
-    for (const radio of wrapper.findAll('[role="radio"]')) {
+    expect(wrapper.find('.performance-rating-control input[type="radio"]:not(:disabled)').exists()).toBe(false)
+    for (const radio of wrapper.findAll('.performance-rating-control [role="radio"]')) {
       expect(radio.attributes('aria-disabled')).toBe('true')
       await radio.trigger('click')
     }
@@ -796,7 +797,7 @@ describe('shared task entry with real controls', () => {
     await wrapper.findAll('.draft-choice-buttons button').find(button => button.text() === '使用草稿').trigger('click')
     await flushPromises()
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('edit')
-    expect(wrapper.get('[role="radio"][aria-checked="true"]').text()).toBe('5星')
+    expect(wrapper.get('.performance-rating-control input[type="radio"]:checked').element.value).toBe('five')
     wrapper.unmount()
   })
 
@@ -1127,7 +1128,7 @@ describe('SelfSummaryTask', () => {
     // 复议理由 + 单选项 + 绩效结果内容链均渲染
     expect(wrapper.get('.task-form-shell .reconsideration-reason').text()).toBe('对评级有异议')
     expect(wrapper.get('.reconsideration-choice-label').text()).toBe('是否保持复议前结果')
-    expect(wrapper.findAll('.reconsideration-choice .performance-single-select__option')).toHaveLength(2)
+    expect(wrapper.findAll('.reconsideration-choice input[type="radio"]')).toHaveLength(2)
     expect(wrapper.find('[contenteditable="true"]').exists()).toBe(true)
     // 切换到「保持原结果」→ 内容链隐藏，显示保持提示
     await wrapper.get('.reconsideration-choice input[value="keep"]').setValue(true)
@@ -1531,7 +1532,7 @@ describe('SelfSummaryTask', () => {
     const richInputs = wrapper.findAll('.rich-input')
     richInputs[1].element.innerHTML = '本期完成项目交付'
     await richInputs[1].trigger('input')
-    await wrapper.findAll('.rating-option')[0].trigger('click')
+    await wrapper.get('.rating-option input[value="one"]').setValue(true)
     const tagInput = wrapper.get('.tag-rich-input')
     tagInput.element.innerHTML = '主动解决关键问题'
     await tagInput.trigger('input')
@@ -1641,7 +1642,7 @@ describe('SelfSummaryTask', () => {
     vi.mocked(performanceReviewApi.submitSelfSummary).mockClear()
     await wrapper.get('[aria-label="编辑已提交内容"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-field-id="grade"] .rating-option').trigger('click')
+    await wrapper.get('[data-field-id="grade"] .rating-option input[value="a"]').setValue(true)
     await wrapper.get('.self-summary-footer .performance-button--primary').trigger('click')
     expect(wrapper.text()).toContain('说明为必填')
     expect(performanceReviewApi.submitSelfSummary).not.toHaveBeenCalled()
@@ -1832,13 +1833,13 @@ describe('SelfSummaryTask', () => {
     const wrapper = mount(SelfSummaryTask)
     try {
       await flushPromises()
-      await wrapper.findAll('.rating-option')[0].trigger('click')
+      await wrapper.get('.rating-option input[value="one"]').setValue(true)
       await wrapper.findAll('.tag-options input')[0].setValue(true)
       await vi.advanceTimersByTimeAsync(350)
       await flushPromises()
       expect(performanceReviewApi.saveSelfSummaryDraft).toHaveBeenCalledWith('task-1', expect.objectContaining({ rating: 'one', value: { tags: ['good'], notes: {} } }), 1)
       vi.mocked(performanceReviewApi.saveSelfSummaryDraft).mockRejectedValueOnce(new Error('offline'))
-      await wrapper.findAll('.rating-option')[1].trigger('click')
+      await wrapper.get('.rating-option input[value="five"]').setValue(true)
       await vi.advanceTimersByTimeAsync(350)
       await flushPromises()
       expect(wrapper.text()).toContain('自动保存失败，内容已保留')

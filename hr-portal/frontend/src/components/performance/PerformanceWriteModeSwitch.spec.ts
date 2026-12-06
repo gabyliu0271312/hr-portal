@@ -4,20 +4,20 @@ import PerformanceWriteModeSwitch from './PerformanceWriteModeSwitch.vue'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => { localStorage.clear(); document.body.innerHTML = '' })
-const options = () => [...document.querySelectorAll<HTMLButtonElement>('.write-mode-option')]
+const options = () => [...document.querySelectorAll<HTMLInputElement>('.write-mode-option input[type="radio"]')]
 describe('PerformanceWriteModeSwitch', () => {
   it('renders exact mode card assets and keeps the menu open after selection', async () => {
     const wrapper = mount(PerformanceWriteModeSwitch, { attachTo: document.body, props: { modelValue: 'fullScreenMode' } })
     await wrapper.get('.write-mode-trigger').trigger('click')
     const cards = options()
     expect(cards).toHaveLength(2)
-    expect(cards.map(card => card.getAttribute('aria-checked'))).toEqual(['false', 'true'])
-    expect(cards.map(card => card.querySelector('img')?.getAttribute('width'))).toEqual(['124', '124'])
-    expect(cards[0].querySelector('img')?.getAttribute('src')).toContain('dual-default')
+    expect(cards.map(card => card.checked)).toEqual([false, true])
+    expect(cards.map(card => card.nextElementSibling?.getAttribute('width'))).toEqual(['124', '124'])
+    expect(cards[0].nextElementSibling?.getAttribute('src')).toContain('dual-default')
     cards[0].click()
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['basicWriteMode'])
     await wrapper.setProps({ modelValue: 'basicWriteMode' })
-    expect(options()[0].getAttribute('aria-checked')).toBe('true')
+    expect(options()[0].checked).toBe(true)
     expect(document.querySelector('.write-mode-menu')).not.toBeNull()
     expect(wrapper.get('.write-mode-trigger').text()).toBe('双屏填写')
   })

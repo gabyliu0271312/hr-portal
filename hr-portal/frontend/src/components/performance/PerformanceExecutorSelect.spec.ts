@@ -30,6 +30,22 @@ describe('PerformanceExecutorSelect', () => {
     expect(wrapper.find('.executor-options').exists()).toBe(false)
   })
 
+  it('moves focus without changing selection and restores it after the popup closes', async () => {
+    const wrapper = mount(PerformanceExecutorSelect, { attachTo: document.body, props: { modelValue: '实线上级', options } })
+    const trigger = wrapper.get('.ud__select__selector')
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    const search = wrapper.get('input[type="search"]')
+    expect(document.activeElement).toBe(search.element)
+    await search.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(wrapper.findAll('[role="option"]')[0].element)
+    expect(wrapper.get('[aria-selected="true"] svg').attributes('data-icon')).toBe('ListCheckBoldOutlined')
+    await wrapper.findAll('[role="option"]')[0].trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger.element)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.find('[role="listbox"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('lets the option list height follow its rendered options and caps long lists', () => {
     expect(executorSelectSource).toContain('height:auto;max-height:165.333px;overflow:auto;padding:2px 0')
     expect(executorSelectSource).not.toContain('height:165.333px;max-height:165.333px')

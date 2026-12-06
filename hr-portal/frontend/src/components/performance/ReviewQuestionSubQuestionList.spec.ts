@@ -45,6 +45,27 @@ describe('ReviewQuestionSubQuestionList', () => {
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[]])
   })
 
+  it('exposes the selected child question and restores focus after keyboard dismissal', async () => {
+    const wrapper = mount(ReviewQuestionSubQuestionList, {
+      attachTo: document.body,
+      props: { modelValue: [{ id: 'first', question_id: option.id }], calculationRule: 'none', options: [option] },
+      global,
+    })
+    const trigger = wrapper.get('[data-action="new-sub-question"]')
+    await trigger.trigger('click')
+    const search = wrapper.get('.sub-question-picker input')
+    expect(document.activeElement).toBe(search.element)
+    expect(wrapper.get('[aria-label="子评估题候选"]').attributes('aria-multiselectable')).toBe('true')
+    const selected = wrapper.get('[role="option"][aria-selected="true"]')
+    expect(selected.get('svg').attributes('data-icon')).toBe('ListCheckBoldOutlined')
+    await search.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(selected.element)
+    await selected.trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger.element)
+    expect(wrapper.find('.sub-question-picker').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('closes the candidate picker when clicking outside the component', async () => {
     const wrapper = mount(ReviewQuestionSubQuestionList, {
       props: { modelValue: [], calculationRule: 'none', options: [option] },

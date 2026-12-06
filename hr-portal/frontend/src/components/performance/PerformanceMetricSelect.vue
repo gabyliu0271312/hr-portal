@@ -1,6 +1,7 @@
 <template>
-  <div ref="root" class="performance-metric-select" :class="{ 'is-open': open, 'is-invalid': invalid, 'is-disabled': disabled }">
+  <div ref="root" class="performance-metric-select" :class="{ 'is-open': open, 'is-invalid': invalid, 'is-disabled': disabled }" @keydown="navigate">
     <button
+      ref="trigger"
       class="performance-metric-select__trigger"
       type="button"
       role="combobox"
@@ -9,7 +10,6 @@
       :aria-invalid="invalid || undefined"
       :disabled="disabled"
       @click="toggle"
-      @keydown.esc="close"
     >
       <span :class="{ 'is-placeholder': !selectedLabel }">{{ selectedLabel || placeholder }}</span>
       <svg class="performance-metric-select__arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -28,9 +28,7 @@
         @click="select(option.value)"
       >
         <span>{{ option.label }}</span>
-        <svg v-if="option.value === modelValue" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="m5 12 4 4L19 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
+        <PerformanceSymbol v-if="option.value === modelValue" name="ListCheckBoldOutlined" selection />
       </button>
       <p v-if="!options.length" class="performance-metric-select__empty">{{ emptyText }}</p>
     </div>
@@ -38,7 +36,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import PerformanceSymbol from './PerformanceSymbol.vue'
 
 export interface PerformanceMetricSelectOption {
   value: string
@@ -62,6 +61,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const root = ref<HTMLElement | null>(null)
+const trigger = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
 const selectedLabel = computed(() => props.options.find(option => option.value === props.modelValue)?.label || '')
 
@@ -69,9 +69,30 @@ function toggle() {
   if (!props.disabled) open.value = !open.value
 }
 function close() { open.value = false }
+async function navigate(event: KeyboardEvent) {
+  if (props.disabled || event.isComposing) return
+  if (open.value && event.key === 'Escape') {
+    event.stopPropagation()
+    close()
+    trigger.value?.focus()
+    return
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  if (!open.value && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  const opening = !open.value
+  open.value = true
+  if (opening) await nextTick()
+  const options = Array.from(root.value?.querySelectorAll<HTMLButtonElement>('[role="option"]') || [])
+  if (!options.length) return
+  const current = options.indexOf(event.target as HTMLButtonElement)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' || (current < 0 && event.key === 'ArrowUp') ? options.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+  options[next].focus()
+}
 function select(value: string) {
   emit('update:modelValue', value)
   close()
+  trigger.value?.focus()
 }
 function onOutside(event: PointerEvent) {
   const target = event.target
@@ -94,6 +115,5 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
 .performance-metric-select__option { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: var(--performance-select-option-height); padding: 0 var(--performance-select-option-padding-x); border: 0; background: var(--color-bg-card); color: var(--color-text-primary); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); text-align: left; cursor: pointer; }
 .performance-metric-select__option:hover { background: var(--performance-select-option-hover); }
 .performance-metric-select__option.is-selected { background: var(--performance-select-option-selected); color: var(--performance-select-check-color); }
-.performance-metric-select__option svg { width: var(--performance-select-check-size); height: var(--performance-select-check-size); color: var(--performance-select-check-color); }
 .performance-metric-select__empty { margin: 0; padding: var(--spacing-2) var(--performance-input-padding-x); color: var(--color-text-placeholder); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
 </style>

@@ -41,10 +41,7 @@
         <!-- REA 复议处理模块2（上级评估/final）：绩效结果设置——显示绩效结果并允许修改（默认勾选，取消后 final 内容链隐藏） -->
         <div v-if="reconFinalHeadingSelected && isResultReconsiderationFill" class="recon-result-settings">
           <div class="recon-result-settings__title">绩效结果设置</div>
-          <label class="recon-result-settings__option" :class="{ 'is-disabled': pageNameLocked || writeSettingsLocked }">
-            <input class="recon-result-settings__checkbox" type="checkbox" :checked="showResultAndModify" :disabled="pageNameLocked || writeSettingsLocked" @change="toggleShowResultAndModify($event.target as HTMLInputElement)" />
-            <span>显示绩效结果并允许修改</span>
-          </label>
+          <UiCheckbox class="recon-result-settings__option" :model-value="showResultAndModify" :disabled="pageNameLocked || writeSettingsLocked" compact @update:model-value="toggleShowResultAndModify">显示绩效结果并允许修改</UiCheckbox>
         </div>
       </div>
       <div v-else-if="!hasActiveConfiguredSettings" class="text-normal__body"><span>{{ (isReviewer360Fill && reviewer360PreviewSelected) || (isResultReconsiderationFill && resultReconsiderationPreviewSelected) ? '暂无可配置内容' : '暂未选择内容' }}</span></div>
@@ -281,6 +278,7 @@ import PerformanceTemplateSectionCard from '@/components/performance/Performance
 import PerformancePromptModal from '@/components/performance/PerformancePromptModal.vue'
 import PerformancePromptNotice from '@/components/performance/PerformancePromptNotice.vue'
 import PerformanceAssessmentContentLayers, { type AssessmentContentDraft, type AssessmentContentType, type AssessmentOption, type AssessmentTagOption } from '@/components/performance/PerformanceAssessmentContentLayers.vue'
+import UiCheckbox from '@/components/ui/UiCheckbox.vue'
 import UiSortableList from '@/components/ui/UiSortableList.vue'
 import PerformanceTemplateOperateBar from '@/components/performance/PerformanceTemplateOperateBar.vue'
 import PerformanceReviewer360Content from '@/components/performance/PerformanceReviewer360Content.vue'
@@ -477,9 +475,9 @@ const reconsiderationContents = computed(() => resolveCalibrationContents(finalF
 const finalModuleTitle = computed(() => finalNode.value?.name || selectedStageData.value?.title || '上级评估')
 /** 结果复议处理：显示绩效结果并允许修改（REA 复议 final 面板勾选，默认 true；取消后 final 内容链隐藏只剩表头） */
 const showResultAndModify = computed(() => selectedWorkflowNode.value?.show_result_and_modify !== false)
-function toggleShowResultAndModify(input: HTMLInputElement) {
+function toggleShowResultAndModify(checked: boolean) {
   if (pageNameLocked.value || writeSettingsLocked.value || !selectedWorkflowNode.value) return
-  selectedWorkflowNode.value.show_result_and_modify = input.checked
+  selectedWorkflowNode.value.show_result_and_modify = checked
 }
 const finalContentRestriction = computed(() => `仅可选择终评环节执行人「${finalExecutorLabel.value}」填写的内容`)
 const summaryActions = computed(() => {
@@ -1468,10 +1466,7 @@ onMounted(async () => {
 /* REA 复议 final 面板「绩效结果设置」：标题 14px medium + 16×16 checkbox，垂直间距 14（text-normal px-10） */
 .recon-result-settings{margin-top:8px;color:var(--color-text-primary);font:400 14px/22px var(--font-sans)}
 .recon-result-settings__title{font-weight:500;line-height:22px}
-.recon-result-settings__option{display:flex;align-items:center;min-height:22px;margin-top:8px;gap:8px;cursor:pointer}
-.recon-result-settings__checkbox{width:16px;height:16px;margin:0;accent-color:var(--performance-content-hover-border,var(--perf-b-500));cursor:pointer}
-.recon-result-settings__option.is-disabled{cursor:not-allowed}
-.recon-result-settings__option.is-disabled .recon-result-settings__checkbox{opacity:.5}
+.recon-result-settings__option { display: grid; margin-top: var(--spacing-2); }
 .text-normal__body { margin-top: 212px; color: var(--color-text-placeholder); font-size: 14px; line-height: 22px; text-align: center; }
 .configured-content-section { width: var(--performance-content-width); max-width: 100%; margin: 0; padding: 0; border: 0; border-radius: 4px; background: var(--color-bg-card); overflow: visible; }
 .configured-content-sortable-list { width: 100%; }

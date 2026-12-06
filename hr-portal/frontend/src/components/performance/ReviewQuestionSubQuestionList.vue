@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PerformanceReviewSubQuestionOption } from '@/api/performance'
 import UiDragHandle from '../ui/UiDragHandle.vue'
 import PerformanceIconButton from './PerformanceIconButton.vue'
+import PerformanceSymbol from './PerformanceSymbol.vue'
 import UiSortableList from '../ui/UiSortableList.vue'
 import ReviewQuestionSubQuestionSelect from './ReviewQuestionSubQuestionSelect.vue'
 
@@ -22,6 +23,9 @@ const emit = defineEmits<{
 
 const pickerOpen = ref(false)
 const pickerQuery = ref('')
+const pickerTrigger = ref<HTMLButtonElement | null>(null)
+const pickerSearch = ref<HTMLInputElement | null>(null)
+const pickerOptions = ref<HTMLElement | null>(null)
 const rootRef = ref<HTMLElement | null>(null)
 const isCondition = computed(() => props.calculationRule === 'condition')
 const showWeight = computed(() => props.calculationRule === 'weighted_sum')
@@ -29,7 +33,7 @@ const filteredOptions = computed(() => {
   const query = pickerQuery.value.trim().toLowerCase()
   return query ? props.options.filter((option) => `${option.name} ${option.rule_name}`.toLowerCase().includes(query)) : props.options
 })
-const selectedIds = computed(() => new Set(props.modelValue.map((row) => row.question_id).filter((id): id is number | string => id !== null)))
+const selectedIds = computed(() => new Set(props.modelValue.flatMap(row => row.question_id === null ? [] : [String(row.question_id)])))
 const selectedOption = (questionId: number | string | null) => props.options.find((option) => String(option.id) === String(questionId)) ?? null
 
 function updateQuestion(index: number, questionId: number | string | null) {
@@ -39,6 +43,23 @@ function updateQuestion(index: number, questionId: number | string | null) {
 function openPicker() {
   pickerQuery.value = ''
   pickerOpen.value = true
+  void nextTick(() => pickerSearch.value?.focus())
+}
+
+function closePicker(event: KeyboardEvent) {
+  if (!pickerOpen.value) return
+  event.stopPropagation()
+  pickerOpen.value = false
+  pickerTrigger.value?.focus()
+}
+
+function movePickerFocus(event: KeyboardEvent) {
+  const options = Array.from(pickerOptions.value?.querySelectorAll<HTMLButtonElement>('[role="option"]') || [])
+  if (!options.length || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const current = options.indexOf(event.target as HTMLButtonElement)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : current < 0 ? (event.key === 'ArrowDown' ? 0 : options.length - 1) : (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+  options[next].focus()
 }
 
 function selectOption(option: PerformanceReviewSubQuestionOption) {
@@ -80,14 +101,14 @@ onMounted(() => document.addEventListener('click', handleDocumentClick))
 onBeforeUnmount(() => document.removeEventListener('click', handleDocumentClick))
 
 watch(() => [props.calculationRule, props.options.map((option) => String(option.id)).join(',')] as const, () => {
-  const validIds = new Set(props.options.map((option) => option.id))
-  const next = props.modelValue.filter((row) => row.question_id === null || validIds.has(row.question_id))
+  const validIds = new Set(props.options.map(option => String(option.id)))
+  const next = props.modelValue.filter((row) => row.question_id === null || validIds.has(String(row.question_id)))
   if (next.length !== props.modelValue.length || next.some((row, index) => row.question_id !== props.modelValue[index]?.question_id)) emit('update:modelValue', next)
 })
 </script>
 
 <template>
-  <div ref="rootRef" class="sub-question-list" :class="{ 'is-sortable': !isCondition, 'is-condition': isCondition, 'has-weight': showWeight }" data-component="review-question-sub-question-list" @keydown.esc="pickerOpen = false">
+  <div ref="rootRef" class="sub-question-list" :class="{ 'is-sortable': !isCondition, 'is-condition': isCondition, 'has-weight': showWeight }" data-component="review-question-sub-question-list" @keydown.esc="closePicker">
     <div class="additional-label">子评估题<span class="required-mark">*</span></div>
 
     <template v-if="!isCondition">
@@ -122,18 +143,18 @@ watch(() => [props.calculationRule, props.options.map((option) => String(option.
       </div>
     </template>
 
-    <button v-if="!isCondition" class="new-sub-question" type="button" data-action="new-sub-question" :aria-expanded="pickerOpen" @click="openPicker">＋ 新建子评估题</button>
+    <button v-if="!isCondition" ref="pickerTrigger" class="new-sub-question" type="button" data-action="new-sub-question" aria-haspopup="dialog" :aria-expanded="pickerOpen" @click="openPicker">＋ 新建子评估题</button>
     <div v-if="!isCondition && validationMessage" class="sub-question-validation" role="alert">{{ validationMessage }}</div>
 
     <div v-if="!isCondition && pickerOpen" class="sub-question-picker" role="dialog" aria-label="子评估题选择" @click.stop>
       <div class="sub-question-picker-search">
-        <input v-model="pickerQuery" type="search" placeholder="通过子评估题名称搜索" aria-label="通过子评估题名称搜索" />
+        <input ref="pickerSearch" v-model="pickerQuery" type="search" placeholder="通过子评估题名称搜索" aria-label="通过子评估题名称搜索" @keydown.down="movePickerFocus" @keydown.up="movePickerFocus" />
       </div>
-      <div class="sub-question-picker-options" role="listbox" aria-label="子评估题候选">
-        <button v-for="option in filteredOptions" :key="option.id" class="sub-question-picker-option" :class="{ selected: selectedIds.has(option.id) }" type="button" role="option" :aria-selected="selectedIds.has(option.id)" :data-cy="option.id" :data-id="option.id" @click="selectOption(option)">
+      <div ref="pickerOptions" class="sub-question-picker-options" role="listbox" aria-label="子评估题候选" aria-multiselectable="true" @keydown="movePickerFocus">
+        <button v-for="option in filteredOptions" :key="option.id" class="sub-question-picker-option" :class="{ selected: selectedIds.has(String(option.id)) }" type="button" role="option" :aria-selected="selectedIds.has(String(option.id))" :data-cy="option.id" :data-id="option.id" @click="selectOption(option)">
           <span class="sub-question-picker-option-main">{{ option.name }}</span>
           <span class="sub-question-picker-option-summary">{{ option.score_min ?? '--' }}-{{ option.score_max ?? '--' }}分，{{ option.rule_name }}</span>
-          <span v-if="selectedIds.has(option.id)" class="sub-question-picker-option-check" aria-hidden="true">✓</span>
+          <PerformanceSymbol v-if="selectedIds.has(String(option.id))" name="ListCheckBoldOutlined" selection class="sub-question-picker-option-check" />
         </button>
         <div v-if="!filteredOptions.length" class="sub-question-picker-empty">暂无可选子评估题</div>
       </div>
@@ -144,10 +165,10 @@ watch(() => [props.calculationRule, props.options.map((option) => String(option.
 
 <style scoped>
 .sub-question-list { position: relative; width: 758px; max-width: 100%; margin-bottom: 20px; }
-.additional-label { height: 22px; margin-bottom: 8px; color: #1f2329; font-size: 14px; font-weight: 600; line-height: 22px; }
-.required-mark { margin-left: 4px; color: #f54a45; font-family: SimSun, sans-serif; font-weight: 400; }
+.additional-label { height: 22px; margin-bottom: 8px; color: var(--color-text-primary); font-size: 14px; font-weight: 600; line-height: 22px; }
+.required-mark { margin-left: 4px; color: var(--color-text-danger-strong); font-family: SimSun, sans-serif; font-weight: 400; }
 .sub-question-header, .sub-question-row { align-items: center; width: 758px; max-width: 100%; }
-.sub-question-header { display: grid; height: 22px; color: #646a73; font-size: 14px; line-height: 22px; }
+.sub-question-header { display: grid; height: 22px; color: var(--color-text-tertiary); font-size: 14px; line-height: 22px; }
 .sub-question-row { min-height: 32px; }
 .performance-sortable-list { margin-top: 8px; }
 .performance-sortable-list :deep(.sub-question-row + .sub-question-row) { margin-top: 12px; }
@@ -165,21 +186,21 @@ watch(() => [props.calculationRule, props.options.map((option) => String(option.
 .condition-grid > :last-child { grid-column: 3; }
 .is-condition .sub-question-header + .sub-question-row { margin-top: 8px; }
 .is-condition .sub-question-row + .sub-question-row { margin-top: 12px; }
-.derived-cell { display: flex; align-items: center; width: 100%; height: 32px; padding: 4px 11px; overflow: hidden; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; background: #f1f2f3; color: #8f959e; font: 400 14px/22px inherit; text-overflow: ellipsis; white-space: nowrap; }
+.derived-cell { display: flex; align-items: center; width: 100%; height: 32px; padding: 4px 11px; overflow: hidden; box-sizing: border-box; border: var(--ui-control-border-width) solid var(--performance-control-border); border-radius: 6px; background: var(--performance-subquestion-muted-surface); color: var(--color-text-placeholder); font: 400 14px/22px inherit; text-overflow: ellipsis; white-space: nowrap; }
 .new-sub-question { display: block; width: 110px; height: 22px; margin: 8px 0 0 -4px; padding: 0; border: 0; background: transparent; color: var(--color-primary); font: 400 14px/22px inherit; cursor: pointer; }
-.new-sub-question:hover { color: #0d3fb8; }
-.sub-question-validation { width: 100%; height: 21px; margin-top: 2px; color: #f54a45; font-size: 14px; font-weight: 400; line-height: 21px; }
-.sub-question-row.is-dragging { border-radius: 6px; background: #fff; box-shadow: 0 4px 12px rgba(31,35,41,.12); }
-.sub-question-picker { position: absolute; left: -4px; bottom: 30px; z-index: 1050; display: flex; flex-direction: column; width: 360px; height: 416px; box-sizing: border-box; overflow: hidden; border: 1px solid #dee0e3; border-radius: 4px; background: #fff; box-shadow: 0 4px 12px rgba(31,35,41,.12); }
-.sub-question-picker-search { flex: 0 0 44px; display: flex; align-items: center; padding: 8px 12px; border-bottom: 1px solid #f1f2f3; }
-.sub-question-picker-search input { width: 100%; height: 28px; border: 0; outline: none; color: #1f2329; font: 400 14px/22px inherit; }
+.new-sub-question:hover { color: var(--performance-subquestion-link-hover); }
+.sub-question-validation { width: 100%; height: 21px; margin-top: 2px; color: var(--color-text-danger-strong); font-size: 14px; font-weight: 400; line-height: 21px; }
+.sub-question-row.is-dragging { border-radius: 6px; background: var(--color-bg-card); box-shadow: var(--performance-choice-popover-shadow); }
+.sub-question-picker { position: absolute; left: -4px; bottom: 30px; z-index: 1050; display: flex; flex-direction: column; width: 360px; height: 416px; box-sizing: border-box; overflow: hidden; border: var(--ui-control-border-width) solid var(--performance-popover-border); border-radius: 4px; background: var(--color-bg-card); box-shadow: var(--performance-choice-popover-shadow); }
+.sub-question-picker-search { flex: 0 0 44px; display: flex; align-items: center; padding: 8px 12px; border-bottom: var(--ui-control-border-width) solid var(--performance-subquestion-muted-surface); }
+.sub-question-picker-search input { width: 100%; height: 28px; border: 0; outline: none; color: var(--color-text-primary); font: 400 14px/22px inherit; }
 .sub-question-picker-options { flex: 1 1 auto; overflow: auto; }
-.sub-question-picker-option { position: relative; display: flex; flex-direction: column; width: 100%; min-height: 50px; padding: 4px 16px; border: 0; background: #fff; color: #1f2329; text-align: left; cursor: pointer; }
-.sub-question-picker-option:hover { background: rgba(31,35,41,.08); }
+.sub-question-picker-option { position: relative; display: flex; flex-direction: column; width: 100%; min-height: 50px; padding: 4px 16px; border: 0; background: var(--color-bg-card); color: var(--color-text-primary); text-align: left; cursor: pointer; }
+.sub-question-picker-option:hover { background: var(--performance-select-option-hover); }
 .sub-question-picker-option.selected { color: var(--color-primary); }
 .sub-question-picker-option-main { max-width: calc(100% - 24px); overflow: hidden; font-size: 14px; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
-.sub-question-picker-option-summary { color: #8f959e; font-size: 12px; line-height: 20px; }
-.sub-question-picker-option-check { position: absolute; top: 14px; right: 16px; color: #3370ff; font-size: 16px; line-height: 22px; }
-.sub-question-picker-empty { padding: 16px; color: #8f959e; font-size: 14px; line-height: 22px; }
-.sub-question-picker-create { flex: 0 0 42px; height: 42px; padding: 0 16px; border: 0; border-top: 1px solid #f1f2f3; background: #fff; color: var(--color-primary); text-align: left; font: 400 14px/22px inherit; cursor: pointer; }
+.sub-question-picker-option-summary { color: var(--color-text-placeholder); font-size: 12px; line-height: 20px; }
+.sub-question-picker-option-check { position: absolute; inset-block-start: 50%; inset-inline-end: var(--spacing-4); transform: translateY(-50%); }
+.sub-question-picker-empty { padding: 16px; color: var(--color-text-placeholder); font-size: 14px; line-height: 22px; }
+.sub-question-picker-create { flex: 0 0 42px; height: 42px; padding: 0 16px; border: 0; border-top: var(--ui-control-border-width) solid var(--performance-subquestion-muted-surface); background: var(--color-bg-card); color: var(--color-primary); text-align: left; font: 400 14px/22px inherit; cursor: pointer; }
 </style>

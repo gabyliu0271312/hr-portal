@@ -65,7 +65,7 @@ describe('PerformanceReview360InvitePanel', () => {
     expect(wrapper.find('.performance-drawer').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('搜索添加')
     expect(wrapper.text()).not.toContain('确认邀请')
-    await wrapper.get('button[role="radio"][aria-checked="false"]').trigger('click')
+    await wrapper.get('input[type="radio"][value="inviter"]').setValue(true)
     expect(wrapper.findAll('tr').map(row => row.find('td').text())).toEqual(['系统默认邀请', '自己邀请', '上级邀请', 'HRBP 或其他人邀请'])
     expect(wrapper.findAll('tr').slice(2).every(row => row.text().includes('暂无人员'))).toBe(true)
     expect(wrapper.emitted('change')).toBeUndefined()
@@ -297,7 +297,7 @@ describe('PerformanceReview360InvitePanel', () => {
   it('maps all manual inviters into the fixed four groups and never invents dotted-manager relationships', async () => {
     const wrapper = render({ data: snapshot({ items: [reviewer('A', 'DEFAULT'), reviewer('B'), { ...reviewer('C', 'MANAGER'), source_label: '直属领导添加', inviter_ref: 'manager' }, { ...reviewer('D', 'MANUAL'), source_label: 'HRBP邀请', inviter_ref: 'hrbp' }] }) })
     expect(wrapper.text()).not.toContain('虚线上级')
-    await wrapper.get('button[role="radio"][aria-checked="false"]').trigger('click')
+    await wrapper.get('input[type="radio"][value="inviter"]').setValue(true)
     expect(wrapper.findAll('tr').map(row => row.get('.member-name').text())).toEqual(['成员A', '成员B', '成员C', '成员D'])
   })
 
@@ -380,7 +380,7 @@ describe('PerformanceReview360InvitePanel', () => {
     expect(wrapper.text()).toContain('已邀请列表：当前共 2 人')
     expect(wrapper.find('.invite-panel__remove').exists()).toBe(false)
     expect(wrapper.find('.is-removable').exists()).toBe(false)
-    await wrapper.get('button[role="radio"][aria-checked="false"]').trigger('click')
+    await wrapper.get('input[type="radio"][value="inviter"]').setValue(true)
     expect(wrapper.text()).toContain('自己邀请')
     expect(api.list).not.toHaveBeenCalled()
     expect(api.candidates).not.toHaveBeenCalled()

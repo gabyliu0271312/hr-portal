@@ -27,10 +27,11 @@
     @update:model-value="updateValues"
   >
     <template #default="{ query, close, focus }">
-      <div ref="optionList" class="performance-flat-option-list" :class="{ 'performance-flat-option-list--checkmark': optionStyle === 'checkmark', 'performance-flat-option-list--detailed': optionLayout === 'detailed' }" role="listbox" :aria-label="`${ariaLabel}选项`">
+      <div ref="optionList" class="performance-flat-option-list" :class="{ 'performance-flat-option-list--checkmark': optionStyle === 'checkmark', 'performance-flat-option-list--detailed': optionLayout === 'detailed' }" role="listbox" :aria-label="`${ariaLabel}选项`" :aria-multiselectable="multiple || undefined">
         <button
           v-for="option in visibleOptions"
           :key="option.value"
+          :data-active="activeValue === option.value || undefined"
           class="performance-flat-option-list__option"
           :class="[
             { 'is-selected': selectedValues.includes(option.value), 'is-active': highlightActiveOption && activeValue === option.value, 'is-disabled': option.disabled, 'has-avatar': option.showAvatar, 'has-sublabel': Boolean(option.subLabel) },
@@ -40,6 +41,7 @@
           role="option"
           :aria-selected="selectedValues.includes(option.value)"
           :disabled="option.disabled"
+          @focus="activeValue = option.value"
           @mouseenter="activeValue = option.disabled ? activeValue : option.value"
           @click="select(option.value, () => close(true, true), focus)"
         >
@@ -56,8 +58,8 @@
             </span>
             <span v-if="option.subLabel" class="performance-flat-option-list__sub">{{ option.subLabel }}</span>
           </span>
-          <span v-if="optionStyle === 'checkmark'" class="performance-flat-option-list__check" aria-hidden="true"><svg v-if="selectedValues.includes(option.value)" class="performance-flat-option-list__checkmark" width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor" /></svg></span>
           <span v-if="option.disabled && option.disabledText" class="performance-flat-option-list__disabled-reason">{{ option.disabledText }}</span>
+          <span v-if="optionStyle === 'checkmark'" class="performance-flat-option-list__check" aria-hidden="true"><PerformanceSymbol v-if="selectedValues.includes(option.value)" name="ListCheckBoldOutlined" selection class="performance-flat-option-list__checkmark" /></span>
         </button>
         <slot v-if="loading && $slots.loading" name="loading" />
         <div v-else-if="!visibleOptions.length" class="performance-flat-option-list__empty">{{ loading ? loadingText : emptyText }}</div>
@@ -72,6 +74,7 @@ import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, nextTick, ref, useSlots, watch } from 'vue'
 import PerformanceSelectShell, { type PerformanceSelectItem } from './PerformanceSelectShell.vue'
+import PerformanceSymbol from './PerformanceSymbol.vue'
 
 export type PerformanceSearchSelectOption = PerformanceSelectItem & {
   display_name?: string
@@ -213,7 +216,11 @@ function onKeydown(event: KeyboardEvent) {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
       : (current + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length
     activeValue.value = options[Math.max(0, next)].value
-    void nextTick(() => optionList.value?.querySelector<HTMLElement>('.is-active')?.scrollIntoView?.({ block: 'nearest' }))
+    void nextTick(() => {
+      const option = optionList.value?.querySelector<HTMLButtonElement>('[data-active="true"]')
+      if (event.target instanceof HTMLElement && event.target.matches('[role="option"]')) option?.focus()
+      else option?.scrollIntoView?.({ block: 'nearest' })
+    })
     return
   }
   const option = options.find(item => item.value === activeValue.value)
@@ -257,8 +264,7 @@ function select(value: string, close: () => void, focus: () => void) {
 .performance-flat-option-list__name.has-sub { line-height: var(--performance-scope-search-name-line-height); }
 .performance-flat-option-list__highlight { background: transparent; color: var(--performance-select-check-color); }
 .performance-flat-option-list__sub { overflow: hidden; color: var(--performance-scope-search-dept-color); font-size: var(--font-size-xs); line-height: var(--performance-scope-search-dept-line-height); text-overflow: ellipsis; white-space: nowrap; }
-.performance-flat-option-list__check { display: flex; align-items: center; flex: 0 0 var(--performance-select-check-size); width: var(--performance-select-check-size); height: 22px; margin-left: auto; color: var(--performance-select-check-color); }
-.performance-flat-option-list__checkmark { width: var(--performance-select-check-size); height: var(--performance-select-check-size); }
+.performance-flat-option-list__check { display: flex; align-items: center; flex: 0 0 var(--performance-select-check-size); margin-inline-start: auto; }
 .performance-flat-option-list__disabled-reason { flex: none; margin-left: auto; color: var(--performance-scope-search-dept-color); font-size: var(--font-size-md); line-height: var(--performance-scope-search-name-line-height); white-space: nowrap; }
 .performance-flat-option-list__empty { padding: var(--spacing-2) var(--performance-select-option-padding-x); color: var(--color-text-placeholder); line-height: 22px; }
 .performance-flat-option-list--detailed { flex: 0 1 auto; padding-block: var(--performance-select-option-margin-block); }

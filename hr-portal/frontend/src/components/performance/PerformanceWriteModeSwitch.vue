@@ -11,9 +11,10 @@
         <section v-if="open" ref="panel" class="write-mode-menu" :style="position" role="dialog" aria-label="为当前窗口选择合适的填写模式" @keydown="onPanelKeydown">
           <h2>为当前窗口选择合适的填写模式</h2>
           <div class="write-mode-options" role="radiogroup" aria-label="填写模式">
-            <button v-for="option in options" :key="option.mode" type="button" class="write-mode-option" role="radio" :aria-label="option.label" :aria-checked="modelValue === option.mode" :disabled="option.mode === 'basicWriteMode' && !splitAvailable" :class="{ 'is-selected': modelValue === option.mode }" @click="select(option.mode)">
+            <label v-for="option in options" :key="option.mode" class="write-mode-option" :class="{ 'is-selected': modelValue === option.mode, 'is-disabled': option.mode === 'basicWriteMode' && !splitAvailable }">
+              <input type="radio" :name="groupName" :value="option.mode" :aria-label="option.label" :checked="modelValue === option.mode" :disabled="option.mode === 'basicWriteMode' && !splitAvailable" @change="select($event, option.mode)" />
               <img :src="option.mode === 'basicWriteMode' ? modelValue === option.mode ? dualSelected : dualDefault : modelValue === option.mode ? fullSelected : fullDefault" alt="" width="124" height="106" />
-            </button>
+            </label>
           </div>
           <p v-if="!splitAvailable" class="write-mode-hint">窗口过窄，暂用全屏填写；扩大窗口后恢复双屏偏好。</p>
         </section>
@@ -23,16 +24,18 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
+import { getCurrentInstance, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
 import type { PerformanceWriteMode } from '@/composables/usePerformanceWriteMode'
 import dualDefault from './write-mode-assets/dual-default.svg'
 import dualSelected from './write-mode-assets/dual-selected.svg'
 import fullDefault from './write-mode-assets/full-default.svg'
 import fullSelected from './write-mode-assets/full-selected.svg'
+import { syncPerformanceRadioSelection } from './PerformanceRadioGroup.vue'
 
 const props = withDefaults(defineProps<{ modelValue: PerformanceWriteMode; disabled?: boolean; splitAvailable?: boolean }>(), { disabled: false, splitAvailable: true })
 const emit = defineEmits<{ 'update:modelValue': [value: PerformanceWriteMode] }>()
 const options: { mode: PerformanceWriteMode; label: string }[] = [{ mode: 'basicWriteMode', label: '双屏填写' }, { mode: 'fullScreenMode', label: '全屏填写' }]
+const groupName = `performance-write-mode-${getCurrentInstance()!.uid}`
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
@@ -61,26 +64,26 @@ async function toggle() {
   await nextTick()
   if (!open.value || !panel.value || !trigger.value?.isConnected) return
   updatePosition()
-  panel.value?.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)')?.focus({ preventScroll: true })
-  if (!panel.value?.contains(document.activeElement)) panel.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+  const focusTarget = panel.value.querySelector<HTMLInputElement>('input:checked:not(:disabled)') ?? panel.value.querySelector<HTMLInputElement>('input:not(:disabled)')
+  focusTarget?.focus({ preventScroll: true })
   document.addEventListener('mousedown', onOutside)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', updatePosition)
   window.addEventListener('scroll', updatePosition, true)
 }
-function select(mode: PerformanceWriteMode) { if (mode !== props.modelValue && (mode !== 'basicWriteMode' || props.splitAvailable)) emit('update:modelValue', mode) }
+function select(event: Event, mode: PerformanceWriteMode) {
+  if (mode !== props.modelValue && (mode !== 'basicWriteMode' || props.splitAvailable)) emit('update:modelValue', mode)
+  syncPerformanceRadioSelection(event, () => props.modelValue)
+}
 function onPanelKeydown(event: KeyboardEvent) {
-  const buttons = Array.from(panel.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || [])
-  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-    event.preventDefault()
-    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length
-    buttons[next]?.focus()
-  }
-  if (event.key === 'Tab' && buttons.length) {
-    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
-    if ((event.shiftKey && index === 0) || (!event.shiftKey && index === buttons.length - 1)) { event.preventDefault(); buttons[event.shiftKey ? buttons.length - 1 : 0].focus() }
-  }
+  if (event.key === 'Tab') close()
+  if (event.key !== 'Home' && event.key !== 'End') return
+  const radios = Array.from(panel.value?.querySelectorAll<HTMLInputElement>('input:not(:disabled)') ?? [])
+  const target = event.key === 'Home' ? radios[0] : radios.at(-1)
+  if (!target) return
+  event.preventDefault()
+  target.focus()
+  target.click()
 }
 watch(open, value => { if (!value) cleanup() })
 watch(() => props.disabled, value => { if (value) close(false) })
@@ -94,16 +97,17 @@ onBeforeUnmount(cleanup)
 .write-mode-trigger:hover,.write-mode-trigger[aria-expanded="true"]{background:rgba(31,35,41,.1)}
 .write-mode-trigger:active{background:rgba(31,35,41,.2)}
 .write-mode-trigger:disabled{cursor:not-allowed;opacity:.55;background:transparent}
-.write-mode-trigger:focus-visible,.write-mode-option:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+.write-mode-trigger:focus-visible,.write-mode-option:has(input:focus-visible){outline:var(--ui-radio-focus-width) solid var(--color-primary-hover);outline-offset:var(--ui-radio-focus-width)}
 .write-mode-chevron{color:var(--color-text-secondary);transition:transform .2s cubic-bezier(.34,.69,.1,1)}
 .write-mode-chevron.is-open{transform:rotate(180deg)}
-.write-mode-menu{position:fixed;z-index:var(--performance-popover-z-index,2201);padding:20px 16px;box-sizing:border-box;border:1px solid var(--color-border,#dee0e3);border-radius:8px;background:var(--color-bg-card);color:var(--color-text-primary);font:400 16px/24px var(--font-sans);box-shadow:rgba(31,35,41,.03) 0 6px 18px 6px,rgba(31,35,41,.05) 0 3px 6px -6px,rgba(31,35,41,.03) 0 4px 8px;overflow:auto}
+.write-mode-menu{position:fixed;z-index:var(--performance-popover-z-index,2201);padding:20px 16px;box-sizing:border-box;border:var(--ui-control-border-width) solid var(--color-border);border-radius:8px;background:var(--color-bg-card);color:var(--color-text-primary);font:400 16px/24px var(--font-sans);box-shadow:rgba(31,35,41,.03) 0 6px 18px 6px,rgba(31,35,41,.05) 0 3px 6px -6px,rgba(31,35,41,.03) 0 4px 8px;overflow:auto}
 .write-mode-menu h2{margin:0 0 12px;font:400 16px/24px var(--font-sans);color:var(--color-text-secondary);white-space:nowrap}
 .write-mode-options{display:flex;gap:12px}
-.write-mode-option{display:block;flex:0 0 124px;width:124px;height:106px;padding:0;border:0;background:transparent;cursor:pointer}
+.write-mode-option{position:relative;display:block;flex:0 0 124px;width:124px;height:106px;padding:0;border:0;background:transparent;cursor:pointer}
+.write-mode-option input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
 .write-mode-option img{display:block;width:124px;height:106px}
-.write-mode-option:not(.is-selected):not(:disabled):hover img{box-shadow:rgba(31,35,41,.03) 0 6px 18px 6px,rgba(31,35,41,.05) 0 3px 6px -6px,rgba(31,35,41,.03) 0 4px 8px}
-.write-mode-option:disabled{opacity:.45;cursor:not-allowed}
+.write-mode-option:not(.is-selected,.is-disabled):hover img{box-shadow:rgba(31,35,41,.03) 0 6px 18px 6px,rgba(31,35,41,.05) 0 3px 6px -6px,rgba(31,35,41,.03) 0 4px 8px}
+.write-mode-option.is-disabled{opacity:.45;cursor:not-allowed}
 .write-mode-hint{margin:12px 0 0;font:400 12px/18px var(--font-sans);color:var(--color-text-secondary);white-space:normal}
 .write-mode-popup-enter-active{transition:opacity .3s cubic-bezier(.34,.69,.1,1),transform .3s cubic-bezier(.34,.69,.1,1)}
 .write-mode-popup-leave-active{transition:opacity .2s cubic-bezier(.34,.69,.1,1),transform .2s cubic-bezier(.34,.69,.1,1);pointer-events:none}

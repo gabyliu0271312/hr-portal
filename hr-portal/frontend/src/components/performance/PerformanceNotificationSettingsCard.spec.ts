@@ -70,23 +70,27 @@ describe('PerformanceNotificationSettingsCard', () => {
   })
 
   it('saves radio changes and requests confirmation before disabling checkboxes', async () => {
-    const wrapper = mountCard()
-    await wrapper.findAll('input[type="radio"]')[1].setValue(true)
-    await wrapper.findAll('input[type="radio"]')[3].setValue(true)
-    await wrapper.findAll('input[type="checkbox"]')[0].setValue(false)
-    await wrapper.findAll('input[type="checkbox"]')[1].setValue(false)
-    await wrapper.findAll('.notification-rule-summary__name .performance-checkbox__label')[2].trigger('click')
+    const wrapper = mount(PerformanceNotificationSettingsCard, { attachTo: document.body, props: { settings: defaults } })
+    try {
+      await wrapper.findAll('input[type="radio"]')[1].setValue(true)
+      await wrapper.findAll('input[type="radio"]')[3].setValue(true)
+      await wrapper.findAll('input[type="checkbox"]')[0].setValue(false)
+      await wrapper.findAll('input[type="checkbox"]')[1].setValue(false)
+      await wrapper.findAll('.notification-rule-summary__name .performance-checkbox__label')[2].trigger('click')
 
-    expect(wrapper.emitted('request-save')).toEqual([
-      [{ calibration_delivery_mode: 'after_calibration' }],
-      [{ result_change_notification_scope: 'any_content' }],
-    ])
-    expect(wrapper.emitted('request-disable')).toEqual([
-      ['todo_task_notification_enabled'],
-      ['progress_daily_notification_enabled'],
-      ['stage_start_notification_enabled'],
-    ])
-    expect(wrapper.findAll('input[type="checkbox"]:checked')).toHaveLength(3)
+      expect(wrapper.emitted('request-save')).toEqual([
+        [{ calibration_delivery_mode: 'after_calibration' }],
+        [{ result_change_notification_scope: 'any_content' }],
+      ])
+      expect(wrapper.emitted('request-disable')).toEqual([
+        ['todo_task_notification_enabled'],
+        ['progress_daily_notification_enabled'],
+        ['stage_start_notification_enabled'],
+      ])
+      expect(wrapper.findAll('input[type="checkbox"]:checked')).toHaveLength(3)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('enables an unchecked notification without asking for confirmation', async () => {

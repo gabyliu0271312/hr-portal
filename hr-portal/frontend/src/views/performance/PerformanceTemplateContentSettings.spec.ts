@@ -775,7 +775,7 @@ describe('PerformanceTemplateContentSettings', () => {
     await wrapper.vm.$nextTick()
     expect(block.props('writeSettingsDisabled')).toBe(true)
     await wrapper.get('.recon-module--final .recon-module__head').trigger('click')
-    expect((wrapper.get('.recon-result-settings__checkbox').element as HTMLInputElement).disabled).toBe(true)
+    expect((wrapper.get('.recon-result-settings__option input[type="checkbox"]').element as HTMLInputElement).disabled).toBe(true)
     await (wrapper.vm as any).save()
     expect(update.mock.calls.at(-1)![1].nodes[1].calibration_settings).toEqual({ result: { items: { note: { allowModify: false, hideName: true } } } })
     wrapper.unmount()
@@ -801,7 +801,7 @@ describe('PerformanceTemplateContentSettings', () => {
     await finalHead.trigger('click')
     await flushPromises()
     expect(wrapper.get('.recon-result-settings__title').text()).toBe('绩效结果设置')
-    const checkbox = wrapper.get('.recon-result-settings__checkbox')
+    const checkbox = wrapper.get('.recon-result-settings__option input[type="checkbox"]')
     expect((checkbox.element as HTMLInputElement).checked).toBe(true)
     // 内容链默认显示
     expect(wrapper.get('.recon-module--final .recon-module__contents').text()).toContain('工作总结')
@@ -1377,11 +1377,11 @@ describe('PerformanceTemplateContentSettings', () => {
     expect(preview.get('.reviewer-360-content__intro').text()).toBe('通过「搜索」添加 360° 评估人除系统默认邀请外，建议至少邀请 5 人。上级和 HRBP 也可继续补充邀请 360° 评估人。')
     expect(preview.get('.reviewer-360-content__search').text()).toBe('搜索成员')
     expect(preview.get('.reviewer-360-content__list-title').text()).toBe('已邀请列表：当前共 0 人')
-    expect(preview.findAll('[role="radio"]').map(item => [item.text(), item.attributes('aria-checked')])).toEqual([['按关系', 'true'], ['按邀请人', 'false']])
+    expect(preview.findAll('.segment').map(item => [item.text(), (item.get('input[type="radio"]').element as HTMLInputElement).checked])).toEqual([['按关系', true], ['按邀请人', false]])
     expect(preview.findAll('tr').map(row => row.findAll('td').map(cell => cell.text()))).toEqual([
       ['不同上级同事', '暂无人员'], ['相同上级同事', '暂无人员'],
     ])
-    expect(preview.findAll('input, textarea, select')).toHaveLength(0)
+    expect(preview.findAll('input:not(:disabled), textarea, select')).toHaveLength(0)
     expect(preview.get('[tabindex="0"]').attributes('aria-label')).toBe('选择页面标题')
     expect(preview.findAll('button')).toHaveLength(1)
     expect(preview.get('button').text()).toBe('添加提示')
@@ -2011,7 +2011,7 @@ describe('PerformanceTemplateContentSettings', () => {
     const moreCards = [...document.body.querySelectorAll('.reference-drawer__group:nth-of-type(2) .reference-option-card__text')].map((node) => node.textContent)
     expect(moreCards).toEqual(['OKR', '更多参考', '团队统计'])
 
-    const okrInput = document.body.querySelector('.reference-drawer__group:nth-of-type(2) .reference-option-card__input') as HTMLInputElement
+    const okrInput = document.body.querySelector('.reference-drawer__group:nth-of-type(2) .reference-option-card input[type=checkbox]') as HTMLInputElement
     okrInput.click()
     await wrapper.vm.$nextTick()
     ;([...document.body.querySelectorAll('.reference-drawer__footer button')].find((node) => node.textContent === '确认') as HTMLButtonElement).click()
@@ -2042,7 +2042,7 @@ describe('PerformanceTemplateContentSettings', () => {
     const wrapper = mount(PerformanceTemplateContentSettings, { props: { templateId: 1 } })
     await openReferenceTab(wrapper)
     await wrapper.get('.reference-entry-bar button').trigger('click')
-    ;(document.body.querySelector('.reference-option-card__input[value="more_reference"]') as HTMLInputElement).click()
+    ;(document.body.querySelector('.reference-option-card input[type=checkbox][value="more_reference"]') as HTMLInputElement).click()
     ;(document.body.querySelector('.reference-drawer__confirm') as HTMLButtonElement).click()
     await wrapper.vm.$nextTick()
     const unit = (key: string) => wrapper.get(`[data-more-reference-unit="${key}"]`)
@@ -2109,7 +2109,7 @@ describe('PerformanceTemplateContentSettings', () => {
     await flushPromises()
     await openTarget()
     await wrapper.get('.reference-entry-bar button').trigger('click')
-    ;(document.body.querySelector('.reference-option-card__input[value="more_reference"]') as HTMLInputElement).click()
+    ;(document.body.querySelector('.reference-option-card input[type=checkbox][value="more_reference"]') as HTMLInputElement).click()
     ;(document.body.querySelector('.reference-drawer__confirm') as HTMLButtonElement).click()
     await wrapper.vm.$nextTick()
     expect(wrapper.findAll('.more-reference__name').map(item => item.text())).toEqual(['绩效信息', '异动信息', '补充信息'])

@@ -316,7 +316,7 @@ describe('ProjectStatisticsReportPanel', () => {
     expect(wrapper.text()).not.toContain('更多')
     expect(wrapper.findAll('canvas')).toHaveLength(0)
     expect(wrapper.find('.report-filter-overlay').exists()).toBe(false)
-    expect(wrapper.find('input').exists()).toBe(false)
+    expect(wrapper.find('input:not([type="radio"])').exists()).toBe(false)
     await wrapper.get('[aria-label="收起报表目录"]').trigger('click')
     expect(wrapper.get('.report-wrapper').classes()).toContain('directory-collapsed')
     expect(wrapper.find('.report-menu').exists()).toBe(false)

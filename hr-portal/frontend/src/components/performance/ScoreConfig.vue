@@ -80,12 +80,10 @@ function updatePrecision(precision: string) {
 </template>
 
 <style scoped>
-.score-config { color: #1f2329; }
-.score-config h3 { margin: 0 0 16px; font-size: 16px; font-weight: 600; line-height: 24px; }
-.form-row { display: block; margin-bottom: 20px; }
-.field-label { min-height: 22px; margin-bottom: 8px; font-size: 14px; font-weight: 600; line-height: 22px; }
-.field-control { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px; min-width: 0; }
+.score-config { color: var(--color-text-primary); }
+.score-config h3 { margin: 0 0 var(--spacing-4); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); line-height: var(--spacing-6); }
+.form-row { display: block; margin-bottom: var(--spacing-5); }
+.field-label { min-height: var(--performance-input-line-height); margin-bottom: var(--spacing-2); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); line-height: var(--performance-input-line-height); }
+.field-control { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2) var(--spacing-6); min-width: 0; }
 .fixed-score-options-row .field-control { display: block; width: 100%; }
-.solid-radio { display: inline-flex; align-items: center; height: 22px; gap: 8px; font-size: 14px; line-height: 22px; cursor: pointer; }
-.solid-radio input { width: 16px; height: 16px; margin: 0; accent-color: #3370ff; }
 </style>

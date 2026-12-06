@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ElTableColumn } from 'element-plus'
+import { computed, ref, watch } from 'vue'
+import type { PerformanceTableColumn } from './performanceTableColumns'
 import PerformanceCreateButton from './PerformanceCreateButton.vue'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import PerformancePermissionButton from './PerformancePermissionButton.vue'
@@ -12,7 +13,14 @@ type HrbpPermissionRow = {
   invisiblePeople: string
 }
 
-withDefaults(defineProps<{
+const columns: PerformanceTableColumn[] = [
+  { key: 'hrbp', label: 'HRBP', width: 300 },
+  { key: 'scope', label: '本周期负责范围', width: 856 },
+  { key: 'invisiblePeople', label: '不可见人员', width: 150 },
+  { key: 'actions', label: '操作', width: 128, fixed: 'right' },
+]
+
+const props = withDefaults(defineProps<{
   rows: HrbpPermissionRow[]
   page?: number
   pageSize?: number
@@ -34,10 +42,21 @@ const emit = defineEmits<{
   'page-size-change': [pageSize: number]
 }>()
 
+const tableRows = computed(() => props.rows.map(row => ({ ...row, display_name: row.hrbp })))
+const selectedKeys = ref<string[]>([])
+watch([() => props.page, () => props.pageSize, () => props.rows], () => {
+  if (!selectedKeys.value.length) return
+  selectedKeys.value = []
+  emit('selection-change', [])
+})
+
 function create() { emit('create') }
-function edit(row: unknown) { emit('edit', row as HrbpPermissionRow) }
-function remove(row: unknown) { emit('remove', row as HrbpPermissionRow) }
-function selectionChange(rows: unknown) { emit('selection-change', rows as HrbpPermissionRow[]) }
+function edit(row: HrbpPermissionRow) { const original = props.rows.find(item => item.id === row.id); if (original) emit('edit', original) }
+function remove(row: HrbpPermissionRow) { const original = props.rows.find(item => item.id === row.id); if (original) emit('remove', original) }
+function selectionChange(rows: HrbpPermissionRow[]) {
+  const selected = new Set(rows.map(row => row.id))
+  emit('selection-change', props.rows.filter(row => selected.has(row.id)))
+}
 function pageChange(page: number) { emit('page-change', page) }
 function pageSizeChange(pageSize: number) { emit('page-size-change', pageSize) }
 </script>
@@ -53,7 +72,10 @@ function pageSizeChange(pageSize: number) { emit('page-size-change', pageSize) }
     </div>
 
     <PerformanceManagementTable
-      :rows="rows"
+      v-model:selected-keys="selectedKeys"
+      :rows="tableRows"
+      :columns="columns"
+      selectable
       :loading="false"
       loading-text="正在加载 HRBP 权限配置..."
       empty-text="暂无 HRBP 权限配置"
@@ -66,18 +88,13 @@ function pageSizeChange(pageSize: number) { emit('page-size-change', pageSize) }
       @page-change="pageChange"
       @page-size-change="pageSizeChange"
     >
-      <el-table-column type="selection" width="40" align="left" header-align="left" />
-      <el-table-column prop="hrbp" label="HRBP" min-width="300" align="left" header-align="left" show-overflow-tooltip />
-      <el-table-column prop="scope" label="本周期负责范围" min-width="856" align="left" header-align="left" show-overflow-tooltip />
-      <el-table-column prop="invisiblePeople" label="不可见人员" min-width="150" align="left" header-align="left" show-overflow-tooltip />
-      <el-table-column label="操作" width="128" align="left" header-align="left" fixed="right">
-        <template #default="{ row }">
-          <div class="permission-row-actions">
-            <PerformancePermissionButton :allowed="allowed" op="U" class="row-action" :aria-label="`编辑${row.hrbp}`" @click="edit(row)">编辑</PerformancePermissionButton>
-            <PerformancePermissionButton :allowed="allowed" op="D" class="row-action" :aria-label="`删除${row.hrbp}`" @click="remove(row)">删除</PerformancePermissionButton>
-          </div>
-        </template>
-      </el-table-column>
+      <template #cell="{ row, column, value }">
+        <div v-if="column.key === 'actions'" class="permission-row-actions">
+          <PerformancePermissionButton :allowed="allowed" op="U" class="row-action" :aria-label="`编辑${row.hrbp}`" @click="edit(row)">编辑</PerformancePermissionButton>
+          <PerformancePermissionButton :allowed="allowed" op="D" class="row-action" :aria-label="`删除${row.hrbp}`" @click="remove(row)">删除</PerformancePermissionButton>
+        </div>
+        <span v-else class="permission-cell-value" :title="String(value ?? '')">{{ value }}</span>
+      </template>
     </PerformanceManagementTable>
   </section>
 </template>
@@ -85,10 +102,9 @@ function pageSizeChange(pageSize: number) { emit('page-size-change', pageSize) }
 <style scoped>
 .hrbp-permission-list { min-width: 0; }
 .permission-notice { width: 100%; height: 40px; margin-bottom: 16px; }
-.permission-count { color: #3370ff; }
+.permission-count { color: var(--color-primary); }
 .permission-toolbar { display: flex; align-items: center; justify-content: flex-start; min-height: 32px; margin-bottom: 16px; }
 .permission-create-button { min-width: 109px; }
 .permission-row-actions { display: flex; align-items: center; gap: var(--performance-button-gap); white-space: nowrap; }
-.hrbp-permission-list :deep(.el-table th.el-table__cell) { color: #646a73; font-weight: 500; }
-.hrbp-permission-list :deep(.el-table__row:hover > td.el-table__cell) { background: #eff0f1; }
+.permission-cell-value { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

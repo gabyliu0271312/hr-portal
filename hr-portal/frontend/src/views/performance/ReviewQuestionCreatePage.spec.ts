@@ -115,7 +115,7 @@ describe('ReviewQuestionCreatePage rule relationship', () => {
     await wrapper.get('select').setValue('11')
     await flushPromises()
 
-    await wrapper.findAll('[aria-label="展示方式"] [role="radio"]')[1].trigger('click')
+    await wrapper.get('input[type="radio"][value="下拉样式"]').setValue(true)
     await wrapper.get('[data-submit]').trigger('click')
 
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ rule_id: 11, display_mode: '下拉样式' }))
@@ -131,8 +131,7 @@ describe('ReviewQuestionCreatePage rule relationship', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    const modes = wrapper.findAll('[aria-label="展示方式"] [role="radio"]')
-    expect(modes[1].attributes('aria-checked')).toBe('true')
+    expect(wrapper.get<HTMLInputElement>('input[type="radio"][value="下拉样式"]').element.checked).toBe(true)
     await wrapper.get('[data-submit]').trigger('click')
     expect(update).toHaveBeenCalledWith(2, expect.objectContaining({ display_mode: '下拉样式' }))
   })

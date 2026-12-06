@@ -1,6 +1,6 @@
 <template>
   <section class="notification-rule-summary">
-    <div ref="nameRoot" class="notification-rule-summary__name" @click="onLabelClick">
+    <div class="notification-rule-summary__name">
       <PerformanceCheckbox :model-value="enabled" :label="label" :disabled="disabled" @update:model-value="onToggle" />
       <PerformanceInfoPopover v-if="info || image" class="notification-rule-summary__info" :content="info || ''" :image="image" :image-padding-x="14" @click.prevent.stop />
     </div>
@@ -17,7 +17,6 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
 import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformanceInfoPopover from './PerformanceInfoPopover.vue'
 import PerformancePermissionButton from './PerformancePermissionButton.vue'
@@ -25,18 +24,9 @@ import PerformancePermissionButton from './PerformancePermissionButton.vue'
 const props = defineProps<{ label: string; enabled: boolean; disabled?: boolean; editable?: boolean; editingDisabled?: boolean; frequency: string; time: string; holidayPolicy: string; info?: string; image?: string }>()
 
 const emit = defineEmits<{ (event: 'update:enabled', value: boolean): void; (event: 'edit'): void }>()
-const nameRoot = ref<HTMLElement | null>(null)
 
 function onToggle(value: boolean) {
-  const input = nameRoot.value?.querySelector<HTMLInputElement>('input[type=checkbox]')
-  if (input) input.checked = props.enabled
   if (!props.disabled) emit('update:enabled', value)
-}
-
-function onLabelClick(event: MouseEvent) {
-  if (!props.disabled && (event.target as HTMLElement).closest('.performance-checkbox__label')) {
-    emit('update:enabled', !props.enabled)
-  }
 }
 </script>
 

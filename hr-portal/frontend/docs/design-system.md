@@ -260,6 +260,12 @@ HR Portal 是平台入口，不是单一工具页面集合。绩效管理、招�
 <PerformanceSearchSelect v-model="selectedValue" :options="options" selection-style="plain" aria-label="选择类型" />
 ```
 
+### 绩效表单单选与复选
+
+- 互斥表单选项复用 `PerformanceRadioGroup`：圆形外框和圆心表示选中；保留描述、提示和卡片变体，不用方框勾表示互斥。评级胶囊和分段按钮保留各自外观，但同样支持方向键和单一 Tab 入口。
+- 布尔、多选、批量选行复用 `UiCheckbox`（绩效的 `PerformanceCheckbox` 只适配文案）：方框勾表示选中，横杠表示部分选中；文案和方框均可点击，长文案可换行，禁用与只读分别处理。
+- 列表和菜单的裸勾只标记已选项，复用 `PerformanceSymbol` 的 `ListCheckBoldOutlined` 和 `--performance-select-check-*`；选中状态由控件的原生或 ARIA 语义表达。成功、完成图标不使用此规格。
+
 ### 固定字段筛选浮层（2026-11-28）
 
 - 通用外壳 `PerformanceFilterPopover`：复用 `PerformancePopover` 的 Teleport/定位/翻转/滚动/Escape；宽 `--performance-filter-popover-width`（348px，max 420），内容 padding 12/16、边框/圆角/阴影沿用 popover token；`close-on-outside` 忽略锚点与 `.performance-select-shell__popup` 远程下拉。

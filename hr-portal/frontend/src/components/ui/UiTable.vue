@@ -25,16 +25,18 @@
             v-if="selectable"
             class="ui-table__cell ui-table__cell--head ui-table__cell--selection is-fixed-left"
             style="left: 0"
+            scope="col"
           >
-            <input
-              type="checkbox"
-              :checked="scopeSelection?.all ?? allSelected"
+            <UiCheckbox
+              class="ui-table__selection"
+              compact
+              :model-value="scopeSelection?.all ?? allSelected"
               :indeterminate="scopeSelection?.some ?? someSelected"
               :disabled="selectionDisabled"
               aria-label="全选"
               @click.stop
-              @change="toggleAll(($event.target as HTMLInputElement).checked)"
-            >
+              @update:model-value="toggleAll"
+            />
           </th>
           <th
             v-for="(column, index) in columns"
@@ -92,13 +94,14 @@
               style="left: 0"
               @click.stop
             >
-              <input
-                type="checkbox"
-                :checked="isRowSelected(row)"
+              <UiCheckbox
+                class="ui-table__selection"
+                compact
+                :model-value="isRowSelected(row)"
                 :disabled="Boolean(isRowSelectable && !isRowSelectable(row))"
                 :aria-label="`选择${(row as any)[selectionLabelKey] ?? rowKeyOf(row, rowIndex)}`"
-                @change="toggleRow(row, ($event.target as HTMLInputElement).checked)"
-              >
+                @update:model-value="toggleRow(row, $event)"
+              />
             </td>
             <td
               v-for="(column, index) in columns"
@@ -125,6 +128,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import UiCheckbox from './UiCheckbox.vue'
 
 /**
  * UiTable —— 全局唯一的表格渲染内核。
@@ -422,21 +426,8 @@ function onSort(key: string) {
   background: var(--ui-table-header-background);
   color: var(--ui-table-header-color);
 }
-.ui-table__cell--selection {
-  padding: 0 4px 0 12px;
-  overflow: visible;
-}
-.ui-table__cell--selection input[type='checkbox'] {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--ui-pagination-active-color);
-  cursor: pointer;
-}
-.ui-table__cell--selection input[type='checkbox']:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
+.ui-table__cell--selection { padding: 0; overflow: visible; }
+.ui-table__selection { display: grid; }
 .ui-table__cell.is-align-right { text-align: right; }
 .ui-table__cell.is-fixed-left { position: sticky; z-index: var(--ui-table-fixed-z-index); }
 .ui-table__cell.is-fixed-right { position: sticky; z-index: var(--ui-table-fixed-z-index); }

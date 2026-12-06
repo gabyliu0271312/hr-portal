@@ -234,6 +234,59 @@ describe('UiTable', () => {
     spy.mockRestore()
   })
 
+  it('selects eligible rows once and retains cross-page keys on select-all and clear', async () => {
+    const rows = [
+      { id: 'a', display_name: '成员甲' },
+      { id: 'b', display_name: '成员乙' },
+      { id: 'locked', display_name: '不可选成员' },
+    ]
+    const wrapper = mount(UiTable, {
+      attachTo: document.body,
+      props: { columns, rows, selectable: true, clickableRows: true, selectedKeys: ['offpage', 'a'], isRowSelectable: row => row.id !== 'locked' },
+    })
+    try {
+      const header = wrapper.get<HTMLInputElement>('thead input')
+      const locked = wrapper.get<HTMLInputElement>('input[aria-label="选择不可选成员"]')
+      expect(header.attributes('aria-checked')).toBe('mixed')
+      expect(header.element.indeterminate).toBe(true)
+      expect(locked.element.disabled).toBe(true)
+      wrapper.get<HTMLElement>('tbody tr:first-child label').element.click()
+      expect(wrapper.emitted('update:selectedKeys')).toEqual([[['offpage']]])
+      expect(wrapper.emitted('row-click')).toBeUndefined()
+      await wrapper.setProps({ selectedKeys: ['offpage'] })
+      expect(wrapper.get<HTMLInputElement>('input[aria-label="选择成员甲"]').element.checked).toBe(false)
+      header.element.click()
+      expect(wrapper.emitted('update:selectedKeys')?.at(-1)).toEqual([['offpage', 'a', 'b']])
+      expect(wrapper.emitted('selection-change')?.at(-1)).toEqual([rows.slice(0, 2)])
+      await wrapper.setProps({ selectedKeys: ['offpage', 'a', 'b'] })
+      expect(header.element.checked).toBe(true)
+      expect(header.element.indeterminate).toBe(false)
+      header.element.click()
+      expect(wrapper.emitted('update:selectedKeys')?.at(-1)).toEqual([['offpage']])
+      await wrapper.setProps({ rows: [{ id: 'offpage', display_name: '下一页成员' }], selectedKeys: ['offpage'] })
+      expect(wrapper.get<HTMLInputElement>('tbody input').element.checked).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+
+  it('uses the supplied range selection state and emits only the range toggle', async () => {
+    const wrapper = mount(UiTable, {
+      attachTo: document.body,
+      props: { columns, rows: [{ id: 'a' }], selectable: true, scopeSelection: { all: false, some: true } },
+    })
+    try {
+      const header = wrapper.get<HTMLInputElement>('thead input')
+      expect(header.element.indeterminate).toBe(true)
+      header.element.click()
+      expect(wrapper.emitted('select-all')).toEqual([[true]])
+      expect(wrapper.emitted('update:selectedKeys')).toBeUndefined()
+      await wrapper.setProps({ scopeSelection: { all: true, some: false }, selectionDisabled: true })
+      expect(header.element.checked).toBe(true)
+      expect(header.element.disabled).toBe(true)
+      header.element.click()
+      expect(wrapper.emitted('select-all')).toEqual([[true]])
+    } finally { wrapper.unmount() }
+  })
+
   it('keeps legacy pagination on the shared pagination kernel without a second size selector', async () => {
     const wrapper = mount(PerformancePagination, { props: { page: 1, pageSize: 10, total: 100 } })
     const pager = wrapper.getComponent(UiPagination)

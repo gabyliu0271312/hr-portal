@@ -281,7 +281,7 @@
 .performance-token-select-popper .el-select-dropdown__item.is-hovering { background: var(--performance-select-option-hover); }
 .performance-token-select-popper .el-select-dropdown__item.is-selected::after {
   position: absolute; top: 50%; right: var(--performance-select-option-padding-x); width: var(--performance-select-check-size); height: var(--performance-select-check-size); transform: translateY(-50%); background-color: var(--performance-select-check-color); content: '';
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m5 12 4 4L19 6' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .el-message.performance-submit-toast {

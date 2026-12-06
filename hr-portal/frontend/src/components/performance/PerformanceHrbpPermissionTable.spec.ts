@@ -1,4 +1,3 @@
-import { ElTableColumn } from 'element-plus'
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import PerformanceHrbpPermissionTable from './PerformanceHrbpPermissionTable.vue'
@@ -19,8 +18,10 @@ describe('PerformanceHrbpPermissionTable', () => {
       global: { stubs: { PerformancePermissionButton: permissionButtonStub } },
     })
 
-    const labels = wrapper.findAllComponents(ElTableColumn).map(column => (column as any).props('label'))
-    expect(labels).toEqual([undefined, 'HRBP', '本周期负责范围', '不可见人员', '操作'])
+    expect(wrapper.findAll('th').map(column => column.text())).toEqual(['', 'HRBP', '本周期负责范围', '不可见人员', '操作'])
+    await wrapper.get('input[aria-label="选择HRBP 示例"]').setValue(true)
+    expect(wrapper.emitted('selection-change')).toEqual([[rows]])
+    expect(wrapper.get('input[aria-label="全选"]').element).toHaveProperty('checked', true)
     await wrapper.get('.permission-create-button').trigger('click')
 
     const buttons = wrapper.findAllComponents(PerformancePermissionButton)
@@ -29,5 +30,19 @@ describe('PerformanceHrbpPermissionTable', () => {
     expect((buttons[0] as any).props('danger')).toBe(false)
     expect((buttons[1] as any).props('danger')).toBe(false)
     expect(wrapper.emitted('create')).toHaveLength(1)
+  })
+
+  it('clears the current page selection when changing pages', async () => {
+    const wrapper = mount(PerformanceHrbpPermissionTable, {
+      props: { rows, total: 2, page: 1, pageSize: 1 },
+      global: { stubs: { PerformancePermissionButton: permissionButtonStub } },
+    })
+    await wrapper.get('input[aria-label="全选"]').setValue(true)
+    await wrapper.setProps({ page: 2, rows: [{ id: 2, hrbp: '另一位 HRBP', scope: '示例部门', invisiblePeople: '' }] })
+    expect(wrapper.emitted('selection-change')).toEqual([[rows], [[]]])
+    expect(wrapper.get('input[aria-label="全选"]').element).toHaveProperty('indeterminate', false)
+    await wrapper.setProps({ page: 1, rows })
+    expect(wrapper.get('input[aria-label="选择HRBP 示例"]').element).toHaveProperty('checked', false)
+    wrapper.unmount()
   })
 })

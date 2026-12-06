@@ -140,7 +140,7 @@ function toggle(value: string) {
             <PerformanceRatingTag v-if="field.key.startsWith('rating:') || field.key.startsWith('history_rating:')" :label="option.label" :color="option.color || undefined" />
             <span v-else>{{ option.label }}</span>
             <span v-if="option.subLabel" class="member-filter-value__description">{{ option.subLabel }}</span>
-            <span v-if="modelValue.includes(option.value)" class="member-filter-value__check" aria-hidden="true"><PerformanceSymbol name="ListCheckBoldOutlined" /></span>
+            <PerformanceSymbol v-if="modelValue.includes(option.value)" name="ListCheckBoldOutlined" selection class="member-filter-value__check" />
           </UiButton>
           <div v-if="loading && quietLoading" class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在加载选项" /></div>
           <p v-else-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
@@ -165,7 +165,7 @@ function toggle(value: string) {
 .member-filter-value__option :deep(.performance-button__content){display:flex;width:100%;gap:var(--spacing-3)}
 .member-filter-value__option:hover{background:var(--performance-select-option-hover)}
 .member-filter-value__description{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text-secondary)}
-.member-filter-value__check{margin-left:auto;color:var(--color-primary)}
+.member-filter-value__check{margin-inline-start:auto}
 .member-filter-value__footer{padding:var(--performance-select-footer-padding);border-top:var(--performance-popover-border-width) solid var(--performance-popover-border)}
 .member-filter-value__pending { display: grid; place-items: center; min-block-size: var(--performance-select-option-height); --performance-loading-size: var(--spacing-4); }
 .member-filter-value__pending :deep(circle) { animation: none; stroke-dasharray: 150 220; }

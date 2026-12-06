@@ -3,6 +3,7 @@ import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, ref } from 'vue'
 import type { PerformanceReview360InvitedReviewer } from '@/api/performance'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
+import PerformanceSegmentedControl from './PerformanceSegmentedControl.vue'
 
 const props = withDefaults(defineProps<{
   items?: PerformanceReview360InvitedReviewer[]
@@ -20,6 +21,7 @@ const props = withDefaults(defineProps<{
   limitHint: '', interactive: false, editable: false, showEditor: true,
 })
 const groupBy = ref<'relationship' | 'inviter'>('relationship')
+const groupingOptions = [{ value: 'relationship', label: '按关系' }, { value: 'inviter', label: '按邀请人' }]
 function inviterGroup(item: PerformanceReview360InvitedReviewer) {
   if (item.source_type === 'DEFAULT') return '系统默认邀请'
   if (item.source_type === 'SELF') return '自己邀请'
@@ -56,16 +58,7 @@ const sections = computed(() => [
     </div>
     <template v-if="showEditor"><slot name="search"><div class="reviewer-360-content__search">搜索成员</div></slot></template>
     <div class="reviewer-360-content__list-title" :class="{ 'is-readonly': !showEditor }">已邀请列表：当前共 {{ total }} 人</div>
-    <div class="reviewer-360-content__segmented" role="radiogroup" aria-label="邀请列表分组方式">
-      <template v-if="interactive">
-        <button type="button" role="radio" :aria-checked="groupBy === 'relationship'" :class="{ 'is-checked': groupBy === 'relationship' }" @click="groupBy = 'relationship'">按关系</button>
-        <button type="button" role="radio" :aria-checked="groupBy === 'inviter'" :class="{ 'is-checked': groupBy === 'inviter' }" @click="groupBy = 'inviter'">按邀请人</button>
-      </template>
-      <template v-else>
-        <span class="is-checked" role="radio" aria-checked="true">按关系</span>
-        <span role="radio" aria-checked="false">按邀请人</span>
-      </template>
-    </div>
+    <PerformanceSegmentedControl class="reviewer-360-content__segmented" variant="invite" aria-label="邀请列表分组方式" :model-value="groupBy" :options="groupingOptions" :readonly="!interactive" @update:model-value="groupBy = $event as typeof groupBy" />
     <template v-for="section in sections" :key="section.key">
       <div v-if="section.title" class="reviewer-360-content__voluntary-title">{{ section.title }}</div>
       <div class="reviewer-360-content__table-wrap">
@@ -101,12 +94,7 @@ const sections = computed(() => [
 .reviewer-360-content__search{display:flex;align-items:center;height:var(--performance-button-height);padding:0 var(--spacing-3);box-sizing:border-box;border:1px solid var(--performance-invite-border-color);border-radius:var(--performance-control-radius);color:var(--color-text-placeholder)}
 .reviewer-360-content__list-title{margin-top:24px;margin-bottom:6px}
 .reviewer-360-content__list-title.is-readonly{margin-top:0}
-.reviewer-360-content__segmented{display:inline-flex;height:32px;margin:0 0 8px;border-radius:var(--performance-control-radius);background:var(--color-bg-card);vertical-align:top}
-.reviewer-360-invite-body--manager .reviewer-360-content__segmented{height:auto}
-.reviewer-360-content__segmented span,.reviewer-360-content__segmented button{display:block;padding:4px 16px;box-sizing:border-box;border:1px solid var(--performance-invite-border-color);border-radius:6px 0 0 6px;background:var(--color-bg-card);color:inherit;font:inherit;line-height:22px}
-.reviewer-360-content__segmented button{cursor:pointer}
-.reviewer-360-content__segmented span+span,.reviewer-360-content__segmented button+button{border-left:0;border-radius:0 6px 6px 0}
-.reviewer-360-content__segmented .is-checked{border-color:var(--color-primary);color:var(--performance-button-text-color);font-weight:500}
+.reviewer-360-content__segmented{margin-block-end:var(--spacing-2);vertical-align:top}
 .reviewer-360-content__table-wrap{overflow:hidden;border:1px solid var(--performance-invite-border-color);border-radius:6px}
 .reviewer-360-content__table{width:calc(100% + 2px);margin:-1px;border-collapse:collapse;table-layout:auto;color:var(--performance-invite-text-color);line-height:24px}
 .reviewer-360-content__table-title{width:var(--performance-invite-group-width);background:var(--performance-review-readonly-surface)}

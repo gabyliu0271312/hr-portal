@@ -7,7 +7,7 @@ import PerformanceInfoPopover from '@/components/performance/PerformanceInfoPopo
 import workflowSource from './PerformanceTemplateWorkflowSettings.vue?raw'
 import infoPopoverSource from '@/components/performance/PerformanceInfoPopover.vue?raw'
 import executorFieldSource from '@/components/performance/WorkflowExecutorField.vue?raw'
-import checkboxSource from '@/components/performance/PerformanceCheckbox.vue?raw'
+import UiCheckbox from '@/components/ui/UiCheckbox.vue'
 import textFieldSource from '@/components/performance/PerformanceTextField.vue?raw'
 
 config.global.stubs = { Teleport: true }
@@ -154,13 +154,13 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.get('.ud__select__selector').trigger('mouseenter')
     await wrapper.findAll('.executor-option').find(option => option.text() === '被评估人')?.trigger('click')
 
-    const evaluationRadios = wrapper.findAll('.ud__radio__input')
+    const evaluationRadios = wrapper.findAll('.evaluation-type-row input[type="radio"]')
     expect((evaluationRadios[0].element as HTMLInputElement).checked).toBe(true)
     expect((evaluationRadios[1].element as HTMLInputElement).checked).toBe(false)
     expect(evaluationRadios.every(radio => (radio.element as HTMLInputElement).disabled)).toBe(true)
-    expect(workflowSource).toContain('.panel-scroll .ud__radio__wrapper{position:relative;display:flex;align-items:center')
-    expect(workflowSource).toContain('.ud__radio__wallpaper{position:absolute;top:50%')
-    expect(workflowSource).toContain('.ud__radio__label-content{display:block;height:22px')
+    expect(evaluationRadios).toHaveLength(2)
+    expect(new Set(evaluationRadios.map(radio => radio.attributes('name'))).size).toBe(1)
+    expect(wrapper.get('[aria-label="评估类型"]').findAll('[data-icon="InfoOutlined"]')).toHaveLength(2)
     expect(wrapper.get('.final-result-row .performance-switch').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.final-result-row .performance-switch').attributes('aria-checked')).toBe('false')
 
@@ -178,9 +178,9 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.get('.ud__select__selector').trigger('mouseenter')
     await wrapper.findAll('.executor-option').find(option => option.text() === '360°评估人')?.trigger('click')
 
-    expect(wrapper.findAll('.ud__radio__input').every(radio => (radio.element as HTMLInputElement).disabled)).toBe(true)
-    expect((wrapper.get('.ud__radio__input[value="SINGLE"]').element as HTMLInputElement).checked).toBe(false)
-    expect((wrapper.get('.ud__radio__input[value="MULTI"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.findAll('.evaluation-type-row input[type="radio"]').every(radio => (radio.element as HTMLInputElement).disabled)).toBe(true)
+    expect((wrapper.get('.evaluation-type-row input[type="radio"][value="SINGLE"]').element as HTMLInputElement).checked).toBe(false)
+    expect((wrapper.get('.evaluation-type-row input[type="radio"][value="MULTI"]').element as HTMLInputElement).checked).toBe(true)
     expect(wrapper.get('.final-result-row .performance-switch').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.final-result-row .performance-switch').attributes('aria-checked')).toBe('false')
 
@@ -193,8 +193,8 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.get('.ud__select__selector').trigger('mouseenter')
     await wrapper.findAll('.executor-option').find(option => option.text() === '实线上级')?.trigger('click')
 
-    expect(wrapper.findAll('.ud__radio__input').every(radio => (radio.element as HTMLInputElement).disabled)).toBe(true)
-    expect((wrapper.get('.ud__radio__input[value="SINGLE"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.findAll('.evaluation-type-row input[type="radio"]').every(radio => (radio.element as HTMLInputElement).disabled)).toBe(true)
+    expect((wrapper.get('.evaluation-type-row input[type="radio"][value="SINGLE"]').element as HTMLInputElement).checked).toBe(true)
     expect(wrapper.get('.final-result-row .performance-switch').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('.final-result-row .performance-switch').attributes('aria-checked')).toBe('false')
     await wrapper.get('.final-result-row .performance-switch').trigger('click')
@@ -206,13 +206,13 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.get('.ud__select__selector').trigger('mouseenter')
     await wrapper.findAll('.executor-option').find(option => option.text() === '虚线上级')?.trigger('click')
 
-    expect(wrapper.findAll('.ud__radio__input').every(radio => !(radio.element as HTMLInputElement).disabled)).toBe(true)
-    expect((wrapper.get('.ud__radio__input[value="SINGLE"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.findAll('.evaluation-type-row input[type="radio"]').every(radio => !(radio.element as HTMLInputElement).disabled)).toBe(true)
+    expect((wrapper.get('.evaluation-type-row input[type="radio"][value="SINGLE"]').element as HTMLInputElement).checked).toBe(true)
     expect(wrapper.get('.final-result-row .performance-switch').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.final-result-row .performance-switch').attributes('aria-checked')).toBe('false')
     expect(wrapper.find('.final-result-help').exists()).toBe(false)
-    await wrapper.get('.ud__radio__input[value="MULTI"]').setValue(true)
-    expect((wrapper.get('.ud__radio__input[value="MULTI"]').element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get('.evaluation-type-row input[type="radio"][value="MULTI"]').setValue(true)
+    expect((wrapper.get('.evaluation-type-row input[type="radio"][value="MULTI"]').element as HTMLInputElement).checked).toBe(true)
 
     await wrapper.get('.final-result-switch-anchor').trigger('mouseenter')
     vi.advanceTimersByTime(138)
@@ -303,9 +303,8 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     expect(executorFieldSource).toContain('.sub-options{display:flex;flex-direction:column;gap:8px;width:263.333px;margin:0 0 20px;padding:12px')
     expect(executorFieldSource).toContain('border-radius:6px;background:#f8f9fa')
     expect(executorFieldSource).toContain('.check-row{width:100%}')
-    expect(checkboxSource).toContain('border:.666667px solid var(--color-text-placeholder);border-radius:var(--radius-sm);background:var(--color-bg-card)')
-    expect(checkboxSource).toContain('.ud__checkbox__wallpaper--checked{border-color:transparent;background:var(--performance-checkbox-checked-color, var(--performance-checkbox-checked))}')
-    expect(checkboxSource).toContain('margin-left:var(--performance-field-label-gap)')
+    expect(rows[0].getComponent(UiCheckbox).props('modelValue')).toBe(true)
+    expect(rows[1].getComponent(UiCheckbox).props('modelValue')).toBe(true)
   })
 
   it.each([
@@ -357,7 +356,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
   })
 
   it('applies the captured node and trash-button hover states without a dead pointer gap', () => {
-    expect(workflowSource).toContain('.stage-node:hover,.stage-node:focus-visible{border-color:#3370ff;background:rgba(51,112,255,.08);color:#3370ff}')
+    expect(workflowSource).toContain('.stage-node:hover,.stage-node:focus-visible{border-color:var(--color-primary);background:rgba(51,112,255,.08);color:var(--color-primary)}')
     expect(workflowSource).toContain('height:25px')
     expect(workflowSource).toContain('.delete-node::before{position:absolute;top:0;bottom:0;left:-4px;width:4px;content:""}')
     expect(workflowSource).toContain('.delete-node:hover,.delete-node:focus-visible{background-color:rgba(31,35,41,.2)}')
@@ -852,7 +851,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
 
     expect(wrapper.emitted('next')).toBeUndefined()
     expect(wrapper.get('.invite-role-error').text()).toBe('请选择允许邀请的执行人角色')
-    expect(workflowSource).toContain('.invite-role-error{display:inline;margin:0;padding:0;color:#f54a45;font:400 14px/22.001px')
+    expect(workflowSource).toContain('.invite-role-error{display:inline;margin:0;padding:0;color:var(--performance-field-error-color);font:400 14px/22.001px')
     expect(workflowSource).toContain('.invite-scope-panel--error:has(.invite-role-control){height:156px}')
   })
 

@@ -70,7 +70,7 @@ describe('ReviewRuleForm', () => {
 
   it('switches between score and mapping configurations', async () => {
     const wrapper = mountForm()
-    const radios = wrapper.findAll('input[name="review-type"]')
+    const radios = wrapper.findAll('input[name^="review-type-"]')
     await radios[1].setValue()
     expect(wrapper.find('[aria-label="评分设置"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="评分设置"] .score-bounds-field').exists()).toBe(true)
@@ -80,7 +80,7 @@ describe('ReviewRuleForm', () => {
     expect(wrapper.findAll('[aria-label="评分设置"] [data-step="1"]')).toHaveLength(2)
     await wrapper.find('[aria-label="评分设置"] input[aria-label="分数下限"]').setValue('1.234')
     await wrapper.find('[aria-label="评分设置"] input[aria-label="分数上限"]').setValue('9.876')
-    await wrapper.findAll('input[name="score-precision"]')[1].setValue()
+    await wrapper.findAll('input[name^="score-precision-"]')[1].setValue()
     const scoreMinInput = wrapper.find('[aria-label="评分设置"] input[aria-label="分数下限"]')
     const scoreMaxInput = wrapper.find('[aria-label="评分设置"] input[aria-label="分数上限"]')
     expect((scoreMinInput.element as HTMLInputElement).value).toBe('1.2')
@@ -93,13 +93,13 @@ describe('ReviewRuleForm', () => {
     await radios[2].setValue()
     expect(wrapper.find('[aria-label="评分映射等级型设置"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="评分设置"]').exists()).toBe(false)
-    expect(wrapper.find('input[name="mapping-method"]').exists()).toBe(true)
+    expect(wrapper.find('input[name^="mapping-method-"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="评分映射等级型设置"] .score-bounds-field').exists()).toBe(true)
     expect(wrapper.findAll('[aria-label="评分映射等级型设置"] .performance-required-label')).toHaveLength(5)
     expect(wrapper.find('[aria-label="评分映射等级型设置"] .interval-header').text()).toBe('分数子区间*等级代号*等级名称')
     expect(wrapper.findAll('[aria-label="评分映射等级型设置"] .performance-number-input')).toHaveLength(6)
     expect(wrapper.findAll('[aria-label="评分映射等级型设置"] [data-icon="UpBoldOutlined"]')).toHaveLength(6)
-    await wrapper.findAll('input[name="mapping-precision"]')[2].setValue()
+    await wrapper.findAll('input[name^="mapping-precision-"]')[2].setValue()
     expect(wrapper.findAll('[aria-label="评分映射等级型设置"] [data-step="0.01"]')).toHaveLength(6)
     expect(wrapper.findAll('[data-icon="InfoOutlined"]')).toHaveLength(3)
     expect(wrapper.find('[aria-label="评分映射等级型设置"] .interval-header').classes()).not.toContain('has-delete')
@@ -109,8 +109,8 @@ describe('ReviewRuleForm', () => {
 
   it('uses the shared sortable list for fixed score options', async () => {
     const wrapper = mountForm()
-    await wrapper.findAll('input[name="review-type"]')[1].setValue()
-    await wrapper.findAll('input[name="score-method"]')[1].setValue()
+    await wrapper.findAll('input[name^="review-type-"]')[1].setValue()
+    await wrapper.findAll('input[name^="score-method-"]')[1].setValue()
 
     const fixed = wrapper.find('.fixed-score-options-editor')
     expect(fixed.exists()).toBe(true)
@@ -126,7 +126,7 @@ describe('ReviewRuleForm', () => {
 
   it('links mapping interval boundaries to score bounds and previous upper values', async () => {
     const wrapper = mountForm()
-    await wrapper.findAll('input[name="review-type"]')[2].setValue()
+    await wrapper.findAll('input[name^="review-type-"]')[2].setValue()
     const bounds = wrapper.find('.score-bounds-field')
     await bounds.find('input[aria-label="分数下限"]').setValue('0')
     await bounds.find('input[aria-label="分数上限"]').setValue('10')
@@ -140,7 +140,7 @@ describe('ReviewRuleForm', () => {
     await rows[0].findAll('input')[1].setValue('5')
     expect(rows[1].findAll('input')[0].element.value).toBe('5')
 
-    await wrapper.findAll('input[name="mapping-precision"]')[1].setValue()
+    await wrapper.findAll('input[name^="mapping-precision-"]')[1].setValue()
     expect(rows[0].findAll('input')[1].element.value).toBe('5.0')
     expect(rows[1].findAll('input')[1].element.value).toBe('10.0')
     await rows[0].findAll('input')[1].setValue('6')
@@ -167,7 +167,7 @@ describe('ReviewRuleForm', () => {
 
   it('validates and emits score bounds and fixed-option preview payloads', async () => {
     const wrapper = mountForm()
-    await wrapper.findAll('input[name="review-type"]')[1].setValue()
+    await wrapper.findAll('input[name^="review-type-"]')[1].setValue()
     ;(wrapper.vm as any).preview()
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.bounds-error').text()).toBe('评分上下限为必填')
@@ -179,7 +179,7 @@ describe('ReviewRuleForm', () => {
     await wrapper.vm.$nextTick()
     expect((wrapper.emitted('preview')?.at(-1)?.[0] as any).score).toMatchObject({ min: '0', max: '100' })
 
-    await wrapper.findAll('input[name="score-method"]')[1].setValue()
+    await wrapper.findAll('input[name^="score-method-"]')[1].setValue()
     const fixedInputs = wrapper.findAll('.fixed-score-option-row input')
     await fixedInputs[0].setValue('20')
     await fixedInputs[1].setValue('40')
@@ -190,7 +190,7 @@ describe('ReviewRuleForm', () => {
 
   it('validates mapping intervals before emitting the preview payload', async () => {
     const wrapper = mountForm()
-    await wrapper.findAll('input[name="review-type"]')[2].setValue()
+    await wrapper.findAll('input[name^="review-type-"]')[2].setValue()
     ;(wrapper.vm as any).preview()
     await wrapper.vm.$nextTick()
     expect(wrapper.find('.bounds-error').exists()).toBe(true)
@@ -213,7 +213,7 @@ describe('ReviewRuleForm', () => {
 
   it('allows negative score bounds in the preview payload', async () => {
     const wrapper = mountForm()
-    await wrapper.findAll('input[name="review-type"]')[1].setValue()
+    await wrapper.findAll('input[name^="review-type-"]')[1].setValue()
     await wrapper.get('input[placeholder="请输入名称"]').setValue('负数评分规则')
     await wrapper.get('input[aria-label="分数下限"]').setValue('-10')
     await wrapper.get('input[aria-label="分数上限"]').setValue('100')
@@ -225,9 +225,9 @@ describe('ReviewRuleForm', () => {
 
   it('blocks numeric-equivalent duplicate fixed values and accepts negative values after recovery', async () => {
     const wrapper = mountForm()
-    await wrapper.findAll('input[name="review-type"]')[1].setValue()
+    await wrapper.findAll('input[name^="review-type-"]')[1].setValue()
     await wrapper.get('input[placeholder="请输入名称"]').setValue('固定分值规则')
-    await wrapper.findAll('input[name="score-method"]')[1].setValue()
+    await wrapper.findAll('input[name^="score-method-"]')[1].setValue()
     const fixedInputs = wrapper.findAll('.fixed-score-option-row input')
     await fixedInputs[0].setValue('-20')
     await fixedInputs[1].setValue('-20.00')
@@ -268,7 +268,7 @@ describe('ReviewRuleForm', () => {
     const wrapper = mount(ReviewRuleForm, {
       props: { mode: 'edit', isUsed: false, modelValue: { name: '未使用规则' } },
     })
-    expect(wrapper.findAll('input[name="review-type"]').every((input) => input.attributes('disabled') === undefined)).toBe(true)
+    expect(wrapper.findAll('input[name^="review-type-"]').every((input) => input.attributes('disabled') === undefined)).toBe(true)
     expect(wrapper.findAll('input[type="checkbox"]')[1].attributes('disabled')).toBeUndefined()
     expect(wrapper.get('textarea').attributes('disabled')).toBeUndefined()
   })
@@ -290,7 +290,7 @@ describe('ReviewRuleForm', () => {
       },
     })
 
-    expect(wrapper.findAll('input[name="review-type"]').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
+    expect(wrapper.findAll('input[name^="review-type-"]').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
     expect(wrapper.get('.performance-switch').attributes('disabled')).toBeDefined()
     expect(wrapper.findAll('[data-drag-handle]').every((handle) => handle.attributes('aria-disabled') === 'true')).toBe(true)
     expect(wrapper.findAll('input[aria-label$="量化分"]').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
@@ -321,8 +321,8 @@ describe('ReviewRuleForm', () => {
     })
 
     expect(wrapper.get('input[placeholder="请输入名称"]').attributes('disabled')).toBeUndefined()
-    expect(wrapper.findAll('input[name="score-method"]').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
-    expect(wrapper.findAll('input[name="score-precision"]').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
+    expect(wrapper.findAll('input[name^="score-method-"]').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
+    expect(wrapper.findAll('input[name^="score-precision-"]').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
     expect(wrapper.findAll('.fixed-score-option-row input').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
     expect(wrapper.find('.add-fixed-score-button').exists()).toBe(false)
     expect(wrapper.findAll('[data-drag-handle]').every((handle) => handle.attributes('aria-disabled') === 'true')).toBe(true)
@@ -367,8 +367,8 @@ describe('ReviewRuleForm', () => {
     })
 
     expect(wrapper.findAll('.score-bounds-field input').every((input) => input.attributes('disabled') !== undefined)).toBe(true)
-    expect(wrapper.findAll('input[name="mapping-rule"]').every((input) => input.attributes('disabled') === undefined)).toBe(true)
-    expect(wrapper.findAll('input[name="mapping-precision"]').every((input) => input.attributes('disabled') === undefined)).toBe(true)
+    expect(wrapper.findAll('input[name^="mapping-rule-"]').every((input) => input.attributes('disabled') === undefined)).toBe(true)
+    expect(wrapper.findAll('input[name^="mapping-precision-"]').every((input) => input.attributes('disabled') === undefined)).toBe(true)
     expect(wrapper.get('.interval-code-input').attributes('disabled')).toBeUndefined()
     expect(wrapper.find('.add-interval-button').exists()).toBe(false)
     expect(wrapper.find('[aria-label^="删除第"][aria-label$="分数子区间"]').exists()).toBe(false)

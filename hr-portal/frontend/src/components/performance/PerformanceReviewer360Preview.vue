@@ -38,24 +38,24 @@
 
       <!-- 表头：默认灰底黑字，打开后浅蓝底蓝字；同一时刻只打开一个 -->
       <div v-if="!emptyRoster" ref="filterRoot" class="r360-head">
-        <div v-for="filter in filters" :key="filter.key" class="r360-head__filter-wrap">
-          <UiButton variant="text" class="r360-head__filter" :class="{ 'is-open': openFilter === filter.key, 'is-selected': selectedFilters[filter.key] }" :aria-expanded="openFilter === filter.key" aria-haspopup="listbox" @click="toggleFilter(filter.key)">
+        <div v-for="filter in filters" :key="filter.key" class="r360-head__filter-wrap" @keydown="navigatePopup($event, () => dismissFilter(filter.key))" @focusout="closeOnFocusout($event, () => dismissFilter(filter.key))">
+          <UiButton variant="text" class="r360-head__filter" :class="{ 'is-open': openFilter === filter.key, 'is-selected': selectedFilters[filter.key] }" :aria-expanded="openFilter === filter.key" aria-haspopup="listbox" @click="toggleFilter(filter.key, $event)" @keydown.down.prevent.stop="toggleFilter(filter.key, $event)">
             <span class="r360-head__filter-text">{{ filter.label }}</span>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m3.414 7.086-.707.707a1 1 0 0 0 0 1.414l7.778 7.778a2 2 0 0 0 2.829 0l7.778-7.778a1 1 0 0 0 0-1.414l-.707-.707a1 1 0 0 0-1.415 0l-7.07 7.07-7.072-7.07a1 1 0 0 0-1.414 0Z" fill="currentColor"/></svg>
           </UiButton>
           <div v-if="openFilter === filter.key" class="r360-head__menu" role="listbox" :aria-label="filter.label">
-            <button v-for="option in filterOptions(filter.key)" :key="option.value" type="button" class="r360-head__option" role="option" :aria-selected="selectedFilters[filter.key] === option.value" @click="selectFilter(filter.key, option.value)">
+            <UiButton v-for="option in filterOptions(filter.key)" :key="option.value" variant="text" class="r360-head__option" role="option" tabindex="-1" :aria-selected="selectedFilters[filter.key] === option.value" @click="selectFilter(filter.key, option.value, $event)">
               <span>{{ option.label }}</span>
-              <svg v-if="selectedFilters[filter.key] === option.value" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor"/></svg>
-            </button>
+              <PerformanceSymbol v-if="selectedFilters[filter.key] === option.value" name="ListCheckBoldOutlined" selection />
+            </UiButton>
           </div>
         </div>
       </div>
 
       <!-- 工具行：详情视图下拉 + 排序 + 收起详情（REA ud__button--text） -->
       <div v-if="!emptyRoster" class="r360-tools">
-        <div class="r360-view-dropdown">
-          <UiButton variant="text" class="r360-tools__btn r360-tools__btn--view" :aria-expanded="viewMenuOpen" aria-haspopup="menu" @click="viewMenuOpen = !viewMenuOpen">
+        <div ref="viewRoot" class="r360-view-dropdown" @keydown="navigatePopup($event, () => viewMenuOpen = false)" @focusout="closeOnFocusout($event, () => viewMenuOpen = false)">
+          <UiButton variant="text" class="r360-tools__btn r360-tools__btn--view" :aria-expanded="viewMenuOpen" aria-haspopup="menu" @click="toggleViewMenu($event)" @keydown.down.prevent.stop="toggleViewMenu($event)">
             <span class="r360-icon">
               <svg v-if="viewMode === 'card'" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm2 0v16h16V4H4Z" fill="currentColor"/><path d="M12.5 7a1 1 0 1 0 0 2H17a1 1 0 1 0 0-2h-4.5ZM6 8a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H7a1 1 0 0 1-1-1Zm6.5 3a1 1 0 1 0 0 2H17a1 1 0 1 0 0-2h-4.5ZM6 12a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H7a1 1 0 0 1-1-1Zm6.5 3a1 1 0 1 0 0 2H17a1 1 0 1 0 0-2h-4.5ZM6 16a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H7a1 1 0 0 1-1-1Z" fill="currentColor"/></svg>
               <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm7.5 0v4H20V4H9.5Zm0 6v4H20v-4H9.5Zm-2 4v-4H4v4h3.5ZM4 16v4h3.5v-4H4Zm5.5 0v4H20v-4H9.5Zm-2-12H4v4h3.5V4Z" fill="currentColor"/></svg>
@@ -63,14 +63,14 @@
             <span class="r360-tools__view-text">{{ viewMode === 'card' ? '详情视图' : '表格视图' }}</span>
             <span class="r360-icon r360-icon--end"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m3.414 7.086-.707.707a1 1 0 0 0 0 1.414l7.778 7.778a2 2 0 0 0 2.829 0l7.778-7.778a1 1 0 0 0 0-1.414l-.707-.707a1 1 0 0 0-1.415 0l-7.07 7.07-7.072-7.07a1 1 0 0 0-1.414 0Z" fill="currentColor"/></svg></span>
           </UiButton>
-          <div v-if="viewMenuOpen" class="r360-view-menu" role="menu">
-            <button type="button" class="r360-view-menu__item" :class="{ 'is-active': viewMode === 'card' }" role="menuitem" @click="switchView('card')">
+          <div v-if="viewMenuOpen" class="r360-view-menu" role="menu" aria-label="选择视图">
+            <button type="button" class="r360-view-menu__item" :class="{ 'is-active': viewMode === 'card' }" role="menuitemradio" tabindex="-1" :aria-checked="viewMode === 'card'" @click="switchView('card')">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm2 0v16h16V4H4Z" fill="currentColor"/><path d="M12.5 7a1 1 0 1 0 0 2H17a1 1 0 1 0 0-2h-4.5ZM6 8a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H7a1 1 0 0 1-1-1Zm6.5 3a1 1 0 1 0 0 2H17a1 1 0 1 0 0-2h-4.5ZM6 12a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H7a1 1 0 1 1 0-2Zm6.5 3a1 1 0 1 0 0 2H17a1 1 0 1 0 0-2h-4.5ZM6 16a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H7a1 1 0 1 1 0-2Z" fill="currentColor"/></svg>
-              <span>详情视图</span><svg v-if="viewMode === 'card'" class="r360-view-menu__check" width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor"/></svg>
+              <span>详情视图</span><PerformanceSymbol v-if="viewMode === 'card'" name="ListCheckBoldOutlined" selection class="r360-view-menu__check" />
             </button>
-            <button type="button" class="r360-view-menu__item" :class="{ 'is-active': viewMode === 'table' }" role="menuitem" @click="switchView('table')">
+            <button type="button" class="r360-view-menu__item" :class="{ 'is-active': viewMode === 'table' }" role="menuitemradio" tabindex="-1" :aria-checked="viewMode === 'table'" @click="switchView('table')">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm7.5 0v4H20V4H9.5Zm0 6v4H20v-4H9.5Zm-2 4v-4H4v4h3.5ZM4 16v4h3.5v-4H4Zm5.5 0v4H20v-4H9.5Zm-2-12H4v4h3.5V4Z" fill="currentColor"/></svg>
-              <span>表格视图</span><svg v-if="viewMode === 'table'" class="r360-view-menu__check" width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor"/></svg>
+              <span>表格视图</span><PerformanceSymbol v-if="viewMode === 'table'" name="ListCheckBoldOutlined" selection class="r360-view-menu__check" />
             </button>
           </div>
         </div>
@@ -190,7 +190,7 @@ import { personAvatarProps } from '@/components/ui/personAvatar'
  * 360°只拥有自己的统计、筛选和人员卡片外壳；展开后的内容仍然消费来源
  * root/content 与统一 readonly sections，不能在这里伪造固定数量的占位条目。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PerformanceEvaluateRatio, PerformanceReferenceTab, PerformanceTemplateContent, PerformanceTemplateSection } from '@/api/performance'
 import { formatDisplayDateTime } from '@/utils/datetime'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
@@ -199,6 +199,7 @@ import PerformanceManageReviewersDialog from './PerformanceManageReviewersDialog
 import PerformancePopover from './PerformancePopover.vue'
 import PerformanceProfileSeparator from './PerformanceProfileSeparator.vue'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
+import PerformanceSymbol from './PerformanceSymbol.vue'
 import PerformanceWarningFilledIcon from './PerformanceWarningFilledIcon.vue'
 
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
@@ -353,6 +354,7 @@ watch([() => props.reviewers, namedFeedback], () => {
 /** 视图模式：card（详情视图）/ table（表格视图），REA 默认详情视图 */
 const viewMode = ref<'card' | 'table'>('card')
 const viewMenuOpen = ref(false)
+const viewRoot = ref<HTMLElement | null>(null)
 function toggleExpanded() {
   if (hasRuntimeReviewers.value) {
     const visible = new Set(runtimeReviewers.value.map(reviewerKey))
@@ -361,10 +363,54 @@ function toggleExpanded() {
       : collapsedReviewers.value.filter(key => !visible.has(key))
   } else expanded.value = !expanded.value
 }
-function toggleFilter(key: FilterKey) { openFilter.value = openFilter.value === key ? null : key }
-function selectFilter(key: FilterKey, value: string) { selectedFilters.value[key] = value; openFilter.value = null }
+const popupOptions = '[role="option"], [role="menuitemradio"]'
+function focusPopup(event: Event) {
+  const wrapper = (event.currentTarget as HTMLElement).parentElement
+  void nextTick(() => {
+    const option = wrapper?.querySelector<HTMLButtonElement>('[aria-selected="true"], [aria-checked="true"]') || wrapper?.querySelector<HTMLButtonElement>(popupOptions)
+    option?.focus()
+  })
+}
+function dismissFilter(key: FilterKey) { if (openFilter.value === key) openFilter.value = null }
+function toggleFilter(key: FilterKey, event: Event) {
+  openFilter.value = openFilter.value === key && event.type !== 'keydown' ? null : key
+  if (openFilter.value) focusPopup(event)
+}
+function toggleViewMenu(event: Event) {
+  viewMenuOpen.value = event.type === 'keydown' || !viewMenuOpen.value
+  if (viewMenuOpen.value) focusPopup(event)
+}
+function navigatePopup(event: KeyboardEvent, close: () => void) {
+  const wrapper = event.currentTarget as HTMLElement
+  const trigger = wrapper.querySelector<HTMLButtonElement>('[aria-expanded="true"]')
+  if (!trigger) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    close()
+    trigger.focus()
+    return
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const entries = Array.from(wrapper.querySelectorAll<HTMLButtonElement>(popupOptions))
+  if (!entries.length) return
+  event.preventDefault()
+  const index = entries.indexOf(event.target as HTMLButtonElement)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' || (index < 0 && event.key === 'ArrowUp') ? entries.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + entries.length) % entries.length
+  entries[next].focus()
+}
+function closeOnFocusout(event: FocusEvent, close: () => void) {
+  if (event.relatedTarget instanceof Node && !(event.currentTarget as HTMLElement).contains(event.relatedTarget)) close()
+}
+function selectFilter(key: FilterKey, value: string, event: MouseEvent) {
+  const trigger = (event.currentTarget as HTMLElement).closest('.r360-head__filter-wrap')?.querySelector<HTMLButtonElement>('.r360-head__filter')
+  selectedFilters.value[key] = value
+  openFilter.value = null
+  trigger?.focus()
+}
 function closeFilter(event: MouseEvent) {
   if (filterRoot.value && !filterRoot.value.contains(event.target as Node)) openFilter.value = null
+  if (viewRoot.value && !viewRoot.value.contains(event.target as Node)) viewMenuOpen.value = false
 }
 onMounted(() => document.addEventListener('click', closeFilter))
 onBeforeUnmount(() => document.removeEventListener('click', closeFilter))
@@ -373,6 +419,7 @@ function switchView(mode: 'card' | 'table') {
   expanded.value = mode === 'card'
   if (hasRuntimeReviewers.value) collapsedReviewers.value = mode === 'card' ? [] : sourceReviewers.value.map(reviewerKey)
   viewMenuOpen.value = false
+  viewRoot.value?.querySelector<HTMLButtonElement>('.r360-tools__btn--view')?.focus()
 }
 function contentKey(content: PerformanceTemplateContent) {
   return String(content.content_id || content.id || content.name || '')
@@ -411,9 +458,11 @@ function sectionsFor(content: PerformanceTemplateContent) {
 .r360-head__filter svg { display: block; color: currentColor; }
 .r360-head__menu { position: absolute; top: calc(100% + var(--spacing-2)); left: 0; z-index: var(--performance-reference-header-z-index); width: max-content; min-width: 100%; max-width: var(--performance-filter-field-width); border-radius: var(--radius-md); background: var(--color-bg-card); box-shadow: var(--performance-reviewer-360-menu-shadow); }
 .r360-head__option { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); width: 100%; min-height: var(--performance-control-height-compact); padding: var(--spacing-1) var(--spacing-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font: inherit; line-height: var(--performance-input-line-height); text-align: left; cursor: pointer; }
+.r360-head__option.performance-button { height: auto; white-space: normal; }
+.r360-head__option :deep(.performance-button__content) { display: contents; }
 .r360-head__option span { overflow-wrap: anywhere; }
-.r360-head__option:hover { background: var(--performance-menu-item-hover-background); }
-.r360-head__option svg { flex: none; color: var(--color-primary); }
+.r360-head__option:hover:not(:disabled), .r360-head__option:focus-visible { background: var(--performance-menu-item-hover-background); }
+.r360-head__option:focus-visible { outline: revert; box-shadow: none; }
 
 .r360-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-3); margin-top: var(--spacing-2); }
 .r360-tools__spacer { flex: 1; }
@@ -434,10 +483,10 @@ function sectionsFor(content: PerformanceTemplateContent) {
   box-shadow: var(--performance-reviewer-360-menu-shadow);
 }
 .r360-view-menu__item { display: flex; align-items: center; gap: 8px; position: relative; width: 100%; padding: 4px 8px; box-sizing: border-box; border: 0; border-radius: 4px; background: transparent; text-align: left; font-family: inherit; font-size: 14px; line-height: 22px; color: var(--color-text-primary); cursor: pointer; }
-.r360-view-menu__item:hover { background: var(--performance-reviewer-360-menu-hover); }
+.r360-view-menu__item:hover, .r360-view-menu__item:focus-visible { background: var(--performance-reviewer-360-menu-hover); }
 .r360-view-menu__item.is-active { color: var(--color-primary); background: var(--performance-reviewer-360-control-selected); }
 .r360-view-menu__item > svg:first-child { flex: none; color: currentColor; }
-.r360-view-menu__check { margin-left: auto; flex: none; color: var(--color-primary); }
+.r360-view-menu__check { margin-inline-start: auto; }
 .r360-tools__btn--sort { height: 26px; }
 .r360-tools__btn--collapse { height: 28px; }
 .r360-collapse-icon { display: block; color: var(--color-text-primary); }

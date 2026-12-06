@@ -17,7 +17,7 @@
         <UiCheckbox v-if="selectionIndicator === 'checkbox'" :model-value="selected.includes(node.value)" :disabled="disabled" :aria-label="`选择${node.label}`" @update:model-value="$emit('toggle', node.value)" />
         <button class="performance-organization-tree-node__label" type="button" :disabled="disabled" @click="$emit('toggle', node.value)">{{ node.label }}</button>
         <button v-if="selectionIndicator === 'checkmark'" class="performance-organization-tree-node__checker" type="button" :disabled="disabled" :aria-label="`${selected.includes(node.value) ? '取消选择' : '选择'}${node.label}`" @click="$emit('toggle', node.value)">
-          <PerformanceSymbol v-if="selected.includes(node.value)" name="ListCheckBoldOutlined" />
+          <PerformanceSymbol v-if="selected.includes(node.value)" name="ListCheckBoldOutlined" selection />
         </button>
       </div>
       <PerformanceOrganizationTreeNodes v-if="node.children.length && isExpanded(node)" :nodes="node.children" :selected="selected" :searching="searching" :selection-indicator="selectionIndicator" :selected-surface="selectedSurface" :default-expanded="defaultExpanded" :disabled="disabled" @toggle="$emit('toggle', $event)" />
@@ -78,6 +78,6 @@ watch([() => props.nodes, () => props.searching], ([nodes, searching]) => {
 .performance-organization-tree-node__expand svg.is-collapsed { transform: rotate(-90deg); }
 .performance-organization-tree-node__expand--placeholder { pointer-events: none; }
 .performance-organization-tree-node__label { overflow: hidden; min-width: 0; height: var(--performance-tree-node-height); flex: 1; padding: calc((var(--performance-tree-node-height) - var(--input-line-height)) / 2) 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.performance-organization-tree-node__checker { display: grid; place-items: center; width: var(--performance-tree-expand-size); height: var(--performance-tree-expand-size); flex: 0 0 var(--performance-tree-expand-size); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--performance-select-check-color); cursor: pointer; }
+.performance-organization-tree-node__checker { display: grid; place-items: center; width: var(--performance-tree-expand-size); height: var(--performance-tree-expand-size); flex: 0 0 var(--performance-tree-expand-size); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; }
 .performance-organization-tree-node__checker:hover { background: var(--performance-icon-button-hover-background); }
 </style>
