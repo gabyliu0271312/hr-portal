@@ -200,6 +200,9 @@
   --performance-template-tag-background: rgba(31, 35, 41, 0.1);
   --performance-template-tag-text: #646a73;
   --performance-template-description-color: #646a73;
+  --performance-template-list-state-height: 280px;
+  --performance-template-list-pagination-height: 40px;
+  --performance-identity-records-dialog-width: 900px;
 
   /* Shared performance item titles */
   --performance-item-title-font-family: var(--font-sans);

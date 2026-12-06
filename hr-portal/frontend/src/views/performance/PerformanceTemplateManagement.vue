@@ -17,39 +17,30 @@
       <div v-else-if="filteredTemplates.length === 0" class="template-empty">
         <el-empty :description="keyword ? '没有找到匹配的绩效模板' : '暂无绩效模板'" />
       </div>
-      <div v-else class="template-table-wrap">
-        <el-table :data="filteredTemplates" stripe style="width: 100%" max-height="600" :row-key="templateRowKey">
-          <el-table-column prop="name" label="名称" min-width="220" />
-          <el-table-column prop="description" label="描述" min-width="300" show-overflow-tooltip />
-          <el-table-column label="状态" min-width="130">
-            <template #default="{ row }">
-              <span class="status-badge" :class="`status-${row.status}`">
-                <i aria-hidden="true"></i>{{ templateStatusLabel(row.status) }}
-              </span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="createdAt" label="创建时间" min-width="170" />
-          <el-table-column label="操作" width="190" fixed="right">
-            <template #default="{ row }">
-              <div class="row-actions">
-                <PerformancePermissionButton :allowed="true" op="U" class="template-row-button" @click="openEditPage(row)">编辑</PerformancePermissionButton>
-                <PerformancePermissionButton :allowed="true" op="U" class="template-row-button" :disabled="row.status === 'DRAFT'" @click="handleTemplateAction(row.status === 'active' ? '停用' : '启用', row)">{{ row.status === 'active' ? '停用' : '启用' }}</PerformancePermissionButton>
-                <el-dropdown trigger="click" @command="(action: string) => handleTemplateAction(action, row)">
-                  <el-button class="more-button" link aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu class="template-action-menu">
-                      <el-dropdown-item command="复制" :disabled="copyingTemplateId !== null">复制</el-dropdown-item>
-                      <el-dropdown-item command="删除" :disabled="!row.deletable" class="template-delete-item">
-                        <PerformanceDisabledReason :disabled="!row.deletable" :reason="row.deleteReason" class="template-delete-reason"><span :class="{ 'template-delete-disabled': !row.deletable }">删除</span></PerformanceDisabledReason>
-                      </el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-      </div>
+      <UiTable v-else :rows="filteredTemplates" :columns="columns" :row-key="templateRowKey" :max-height="600" aria-label="绩效模板列表">
+        <template #cell="{ row, column, value }">
+          <span v-if="column.key === 'description'" :title="value">{{ value }}</span>
+          <span v-else-if="column.key === 'status'" class="status-badge" :class="`status-${row.status}`">
+            <i aria-hidden="true"></i>{{ templateStatusLabel(row.status) }}
+          </span>
+          <div v-else-if="column.key === 'actions'" class="row-actions">
+            <PerformancePermissionButton :allowed="true" op="U" class="template-row-button" @click="openEditPage(row)">编辑</PerformancePermissionButton>
+            <PerformancePermissionButton :allowed="true" op="U" class="template-row-button" :disabled="row.status === 'DRAFT'" @click="handleTemplateAction(row.status === 'active' ? '停用' : '启用', row)">{{ row.status === 'active' ? '停用' : '启用' }}</PerformancePermissionButton>
+            <el-dropdown trigger="click" @command="(action: string) => handleTemplateAction(action, row)">
+              <el-button class="more-button" link aria-label="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
+              <template #dropdown>
+                <el-dropdown-menu class="template-action-menu">
+                  <el-dropdown-item command="复制" :disabled="copyingTemplateId !== null">复制</el-dropdown-item>
+                  <el-dropdown-item command="删除" :disabled="!row.deletable" class="template-delete-item">
+                    <PerformanceDisabledReason :disabled="!row.deletable" :reason="row.deleteReason" class="template-delete-reason"><span :class="{ 'template-delete-disabled': !row.deletable }">删除</span></PerformanceDisabledReason>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+          <template v-else>{{ value }}</template>
+        </template>
+      </UiTable>
 
       <div class="template-pagination" aria-label="模板分页">
         <span>共 {{ filteredTemplates.length }} 条</span>
@@ -69,6 +60,7 @@ import { useRouter } from 'vue-router'
 import { performanceTemplateApi } from '@/api/performance'
 import { formatDisplayDateTime } from '@/utils/datetime'
 import UiButton from '@/components/ui/UiButton.vue'
+import UiTable, { type UiTableColumn } from '@/components/ui/UiTable.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import PerformanceDisabledReason from '@/components/performance/PerformanceDisabledReason.vue'
 import PerformanceListPage from '@/components/performance/PerformanceListPage.vue'
@@ -99,6 +91,13 @@ const pendingDeleteTemplate = ref<PerformanceTemplate | null>(null)
 const router = useRouter()
 
 const templates = ref<PerformanceTemplate[]>([])
+const columns: UiTableColumn[] = [
+  { key: 'name', label: '名称', minWidth: 220 },
+  { key: 'description', label: '描述', minWidth: 300 },
+  { key: 'status', label: '状态', minWidth: 130 },
+  { key: 'createdAt', label: '创建时间', minWidth: 170 },
+  { key: 'actions', label: '操作', width: 190, fixed: 'right' },
+]
 
 const filteredTemplates = computed(() => {
   const normalizedKeyword = keyword.value.trim().toLowerCase()
@@ -218,13 +217,12 @@ onMounted(loadTemplates)
 
 <style scoped>
 .row-actions { display: flex; align-items: center; }
-.create-button { min-width: 80px; height: 32px; padding: 4px 11px; border-radius: 6px; }
-.template-table-wrap { overflow-x: auto; }
-.status-badge { display: inline-flex; align-items: center; gap: 6px; color: #646a73; white-space: nowrap; }
-.status-badge i { width: 6px; height: 6px; border-radius: 50%; background: #f5920a; }
+.create-button { min-width: var(--performance-button-min-width); height: var(--performance-button-height); padding: var(--spacing-1) var(--performance-button-padding-x); border-radius: var(--performance-button-radius); }
+.status-badge { display: inline-flex; align-items: center; gap: var(--performance-project-status-dot-size); color: var(--color-text-tertiary); white-space: nowrap; }
+.status-badge i { width: var(--performance-project-status-dot-size); height: var(--performance-project-status-dot-size); border-radius: 50%; background: var(--color-warning); }
 .status-inactive i { background: var(--performance-line-tabs-ink); }
-.status-active { color: #1f2329; }.status-active i { background: #12b76a; }
-.row-actions { gap: var(--performance-button-gap); white-space: nowrap; }.more-button { width: 28px; }
+.status-active { color: var(--color-text-primary); }.status-active i { background: var(--color-success); }
+.row-actions { gap: var(--performance-button-gap); white-space: nowrap; }.more-button { width: var(--performance-button-height-small); }
 :global(.template-action-menu) { min-width: 67px; margin: 0; padding: 2px 0; border: var(--performance-popover-border-width) solid var(--performance-popover-border); border-radius: var(--performance-menu-radius); box-shadow: var(--performance-popover-shadow); }
 :global(.template-action-menu .el-dropdown-menu__item) { min-width: 60px; height: 37px; margin: 1px 3px; padding: 7px var(--spacing-4); border-radius: var(--performance-menu-item-radius); color: var(--color-text-primary); font-size: var(--font-size-md); line-height: var(--performance-menu-item-line-height); }
 :global(.template-action-menu .el-dropdown-menu__item:not(.is-disabled):hover) { background: var(--performance-menu-item-hover-background); color: var(--color-text-primary); }
@@ -234,9 +232,9 @@ onMounted(loadTemplates)
 .template-delete-reason :deep(.performance-info-popover__anchor), .template-delete-reason.is-enabled { width: 100%; padding: 7px var(--spacing-4); box-sizing: border-box; }
 :global(.template-action-menu .el-dropdown-menu__item.is-disabled) { color: var(--performance-button-link-disabled-color); cursor: not-allowed; }
 :global(.template-action-menu .el-dropdown-menu__item.is-disabled:hover) { background: transparent; }
-.template-loading, .template-empty { min-height: 280px; display: grid; place-items: center; color: #646a73; }
-.template-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 40px; margin-top: 16px; color: #646a73; font-size: 14px; }
-.template-pagination :deep(.el-button) { width: 28px; height: 28px; padding: 0; }.page-current { width: 28px; height: 28px; border: 1px solid #3370ff; border-radius: 4px; background: #fff; color: #3370ff; }.page-size { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.template-loading, .template-empty { min-height: var(--performance-template-list-state-height); display: grid; place-items: center; color: var(--color-text-tertiary); }
+.template-pagination { display: flex; align-items: center; justify-content: flex-end; gap: var(--spacing-2); min-height: var(--performance-template-list-pagination-height); margin-top: var(--spacing-4); color: var(--color-text-tertiary); font-size: var(--font-size-md); }
+.template-pagination :deep(.el-button) { width: var(--ui-pagination-item-size); height: var(--ui-pagination-height); padding: 0; }.page-current { width: var(--ui-pagination-item-size); height: var(--ui-pagination-height); border: var(--ui-control-border-width) solid var(--color-primary); border-radius: var(--radius-sm); background: var(--color-bg-card); color: var(--color-primary); }.page-size { display: inline-flex; align-items: center; gap: var(--spacing-1); margin-left: var(--spacing-2); }
 .template-notice { position: fixed; right: 24px; bottom: 24px; z-index: 10; width: min(440px, calc(100vw - 48px)); }
 @media (max-width: 640px) { }
 </style>

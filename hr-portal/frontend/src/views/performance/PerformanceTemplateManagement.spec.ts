@@ -1,7 +1,7 @@
 ﻿import { readFileSync } from 'node:fs'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElTable, ElTableColumn } from 'element-plus'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import { performanceTemplateApi } from '@/api/performance'
 
 const persistedTemplates = [
@@ -27,8 +27,6 @@ function mountView(realDropdown = false) {
         'el-dropdown-item': realDropdown ? false : { props: ['command', 'disabled'], template: '<li :aria-disabled="disabled" @click="$emit(\'click\')"><slot /></li>' },
         'el-input': { props: ['modelValue'], emits: ['update:modelValue'], template: '<label><input :value="modelValue" aria-label="通过名称、备注搜索" @input="$emit(\'update:modelValue\', $event.target.value)" /><slot name="prefix" /></label>' },
         'el-empty': { props: ['description'], template: '<div>{{ description }}</div>' },
-        'el-table': ElTable,
-        'el-table-column': ElTableColumn,
         'el-tag': { template: '<span><slot /></span>' },
         'el-alert': { template: '<div>{{ title }}</div>', props: ['title'] },
         'el-icon': { template: '<span><slot /></span>' },
@@ -58,7 +56,9 @@ describe('PerformanceTemplateManagement', () => {
     expect(wrapper.find('.create-button').text()).toContain('新建')
     expect(wrapper.find('.search-input').exists()).toBe(true)
     expect(wrapper.find('.filter-button').exists()).toBe(true)
-    expect(wrapper.text()).toContain('真实半年度模板')
+    const table = wrapper.get('.ui-table[aria-label="绩效模板列表"]')
+    expect(table.get('.ui-table__header th.is-fixed-right').text()).toBe('操作')
+    expect(table.get('.ui-table__body [title="真实半年度模板"]').text()).toBe('真实半年度模板')
     expect(wrapper.text()).toContain('已启用')
     expect(wrapper.text()).toContain('待启用')
     expect(wrapper.text()).toContain('待完成配置')
@@ -68,7 +68,7 @@ describe('PerformanceTemplateManagement', () => {
     const update = vi.spyOn(performanceTemplateApi, 'updateStatus').mockImplementation(async (id, status) => ({ ...persistedTemplates.find(item => item.template_id === id)!, status }))
     const wrapper = mountView()
     await flushPromises()
-    const rows = wrapper.findAll('.el-table__body tr')
+    const rows = wrapper.findAll('.ui-table__body .ui-table__row')
     expect(rows.map(row => row.get('.status-badge').text())).toEqual(['已启用', '待启用', '待完成配置'])
     const draftAction = rows[2].findAll('.template-row-button')[1]
     expect((draftAction.element as HTMLButtonElement).disabled).toBe(true)

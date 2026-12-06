@@ -8,6 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "test": "vitest run",
     "check:ui": "node scripts/check-ui-rules.mjs",
+    "check:table-reuse": "node scripts/check-ui-rules.mjs --table-diff",
     "preview": "vite preview"
   },
   "dependencies": {
