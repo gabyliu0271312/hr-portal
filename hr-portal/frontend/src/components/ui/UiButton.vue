@@ -2,6 +2,7 @@
 withDefaults(defineProps<{
   variant?: 'primary' | 'secondary' | 'outline-primary' | 'text' | 'link' | 'danger' | 'continue' | 'notice-action'
   size?: 'default' | 'small'
+  href?: string
   type?: 'button' | 'submit' | 'reset'
   disabled?: boolean
   loading?: boolean
@@ -19,11 +20,13 @@ defineEmits<{ click: [event: MouseEvent] }>()
 </script>
 
 <template>
-  <button
+  <component
+    :is="href && !disabled && !loading ? 'a' : 'button'"
     class="performance-button"
     :class="[`performance-button--${variant}`, { 'is-small': size === 'small', 'is-loading': loading }]"
-    :type="type"
-    :disabled="disabled || loading"
+    :href="!disabled && !loading ? href : undefined"
+    :type="href && !disabled && !loading ? undefined : type"
+    :disabled="disabled || loading || undefined"
     :aria-label="ariaLabel"
     :aria-busy="loading || undefined"
     @click="$emit('click', $event)"
@@ -36,7 +39,7 @@ defineEmits<{ click: [event: MouseEvent] }>()
       </span>
       <slot />
     </span>
-  </button>
+  </component>
 </template>
 
 <style scoped>
@@ -52,6 +55,7 @@ defineEmits<{ click: [event: MouseEvent] }>()
   border-radius: var(--performance-button-radius);
   font: var(--performance-button-font-weight) var(--performance-button-font-size)/var(--performance-button-line-height) var(--font-sans);
   white-space: nowrap;
+  text-decoration: none;
   cursor: pointer;
   transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
 }

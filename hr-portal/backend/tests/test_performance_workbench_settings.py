@@ -2,15 +2,24 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
+from app.core.db import get_session
+from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
+from app.performance.models import PerformanceWorkbenchEntry, PerformanceWorkbenchSetting
 from app.performance.workbench_settings_router import (
     WorkbenchAnnouncementCreate,
     WorkbenchEntryCreate,
     WorkbenchEntryPatch,
     _announcement_or_404,
     _entry_or_404,
+    consumer_router,
     get_workbench_announcement_feed,
+    router,
 )
 
 
@@ -123,3 +132,56 @@ async def test_workbench_announcement_feed_returns_configured_global_announcemen
     assert result.announcement_enabled is True
     assert result.items[0].title == "绩效面谈指引"
     assert result.items[0].link == "/performance/review"
+
+
+def test_workbench_entry_feed_is_read_only_and_filters_for_authenticated_viewers():
+    app = FastAPI()
+    app.include_router(consumer_router)
+    app.include_router(router)
+    entries = PerformanceWorkbenchEntry.__table__
+    settings = PerformanceWorkbenchSetting.__table__
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    with engine.begin() as connection:
+        entries.create(connection)
+        settings.create(connection)
+        connection.execute(settings.insert().values(id=1, announcement_enabled=False))
+        connection.execute(entries.insert(), [
+            {"id": item_id, "title": f"入口 {item_id}", "link": link, "status": status,
+             "visibility": visibility, "display_order": order, "icon": icon}
+            for item_id, link, status, visibility, order, icon in [
+                (1, " /local ", "active", "所有人", 2, None),
+                (2, "https://example.com/help", "active", "所有人", 1, "help"),
+                (3, "/inactive", "inactive", "所有人", 0, None),
+                (4, "/restricted", "active", "指定角色", 0, None),
+                (5, "data:text/html,example", "active", "所有人", 0, None),
+                (6, "//example.com", "active", "所有人", 0, None),
+                (7, "/second", "active", "所有人", 1, None),
+                (8, " ", "active", "所有人", 0, None),
+                (9, "http://[", "active", "所有人", 0, None),
+            ]
+        ])
+
+    class Db:
+        async def execute(self, statement):
+            with engine.connect() as connection:
+                return connection.execute(statement).freeze()()
+
+    app.dependency_overrides[get_session] = Db
+    path = "/performance/workbench/entries"
+    with TestClient(app) as client:
+        assert client.get(path).status_code == 401
+        app.dependency_overrides[get_performance_access_context] = lambda: PerformanceAccessContext(
+            subject_type="PORTAL_USER", subject_id=1, display_name="员工", account_type=None,
+            portal_entry_permissions=("performance.app",), role_grants=(), permission_codes=(),
+        )
+        assert client.get("/performance/workbench-settings/entries").status_code == 403
+        assert client.post(path).status_code == 405
+        response = client.get(path)
+    engine.dispose()
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": 2, "title": "入口 2", "link": "https://example.com/help", "icon": "help"},
+        {"id": 7, "title": "入口 7", "link": "/second", "icon": None},
+        {"id": 1, "title": "入口 1", "link": "/local", "icon": None},
+    ]

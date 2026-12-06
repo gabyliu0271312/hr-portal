@@ -1060,6 +1060,13 @@ export interface PerformanceWorkbenchAnnouncement {
   updated_at: string
 }
 
+export interface PerformanceWorkbenchEntryFeedItem {
+  id: number
+  title: string
+  link: string
+  icon: string | null
+}
+
 export interface PerformanceWorkbenchAnnouncementFeedItem {
   id: number
   title: string
@@ -2171,6 +2178,10 @@ export const performanceWorkbenchApi = {
       projects.push(...data)
       if (data.length < 100) return projects
     }
+  },
+  async entries(): Promise<PerformanceWorkbenchEntryFeedItem[]> {
+    const { data } = await api.get<PerformanceWorkbenchEntryFeedItem[]>('/performance/workbench/entries')
+    return data
   },
   async announcements(cycleRef?: string | null, cycleId?: number): Promise<PerformanceWorkbenchAnnouncementFeed> {
     const { data } = await api.get<PerformanceWorkbenchAnnouncementFeed>('/performance/workbench/announcements', {

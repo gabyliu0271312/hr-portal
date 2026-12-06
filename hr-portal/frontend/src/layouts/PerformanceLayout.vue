@@ -58,7 +58,7 @@
         </div>
       </el-aside>
 
-      <el-main :class="['performance-main', { 'review-main': isReview || isProjectManagement, 'reference-main': isReferenceDetail }]">
+      <el-main :class="['performance-main', { 'workbench-main-scroll': isWorkbench, 'review-main': isReview || isProjectManagement, 'reference-main': isReferenceDetail }]">
         <div v-if="employeeSwitchTransitioning" role="status">正在切换绩效用户…</div>
         <router-view v-else :key="employeeSwitchEpoch" />
       </el-main>
@@ -241,21 +241,21 @@ onMounted(() => void refreshIdentity())
 .performance-header {
   position: sticky;
   top: 0;
-  z-index: 100;
+  z-index: var(--z-index-topbar);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 56px;
-  padding: 0 16px;
+  flex: none;
+  height: var(--layout-topbar-height);
+  padding: 0 var(--spacing-4);
   box-sizing: border-box;
   border-bottom: 0;
   background: var(--color-bg-card);
-  color: rgba(0, 0, 0, 0.65);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 21px;
-  box-shadow: rgba(31, 35, 41, 0.02) 0 2px 4px -4px, rgba(31, 35, 41, 0.02) 0 4px 8px 0, rgba(31, 35, 41, 0.03) 0 4px 16px 4px;
+  font-family: var(--performance-ui-font-family);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--line-height-base);
+  box-shadow: var(--performance-app-header-shadow);
 }
 .header-left,
 .header-right {
@@ -264,60 +264,41 @@ onMounted(() => void refreshIdentity())
   align-items: center;
   gap: 0;
 }
-.portal-link {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  font-size: 13px;
-}
-.portal-link:hover {
-  color: var(--color-primary);
-}
-.divider {
-  width: 1px;
-  height: 18px;
-  background: var(--color-border);
-}
 .performance-tabs {
   display: flex;
-  gap: 0;
   flex: 0 0 auto;
   min-width: 0;
-  margin: 0 16px;
+  margin-inline: var(--spacing-4);
 }
 .tab-button {
   position: relative;
-  height: 56px;
-  padding: 0 16px;
+  height: var(--layout-topbar-height);
+  padding: 0 var(--spacing-4);
   border: 0;
   background: transparent;
   color: var(--color-text-regular);
   cursor: pointer;
   font-family: inherit;
-  font-size: 16px;
-  font-weight: 400;
-  line-height: 56px;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--layout-topbar-height);
   white-space: nowrap;
 }
 .tab-button:hover,
 .tab-button.active {
-  color: var(--color-primary);
+  color: var(--color-action-primary-hover);
 }
 .tab-button.active {
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 .tab-button.active::after {
   content: '';
   position: absolute;
-  top: 53px;
-  right: 16px;
-  left: 16px;
-  width: auto;
-  height: 3px;
-  border-radius: 0;
-  background: var(--color-primary);
+  bottom: 0;
+  inset-inline: var(--spacing-4);
+  height: var(--performance-workbench-tab-ink-height);
+  border-radius: var(--performance-workbench-tab-radius) var(--performance-workbench-tab-radius) 0 0;
+  background: currentColor;
 }
 .user-name {
   color: var(--color-text-secondary);
@@ -376,29 +357,29 @@ onMounted(() => void refreshIdentity())
   scrollbar-gutter: stable;
   background: var(--performance-page-surface);
 }
+.workbench-main-scroll::-webkit-scrollbar { width: var(--performance-workbench-scrollbar-size); height: var(--performance-workbench-scrollbar-size); }
 .reference-main { scrollbar-gutter: stable both-edges; }
 .review-main {
   min-height: 0;
   overflow: hidden;
   scrollbar-gutter: auto;
 }
-@media (max-width: 640px) {
-  .performance-header { padding: 0 10px; }
-  .header-left { overflow: hidden; }
-  .header-right { flex: 0 0 auto; }
-  .performance-tabs { margin: 0 8px; }
-  .tab-button { padding: 0 10px; font-size: 14px; }
-}
 @media (max-width: 900px) {
-  .performance-header {
-    padding: 0 14px;
-  }
+  .performance-header { padding-inline: var(--font-size-md); }
   .performance-tabs {
     overflow-x: auto;
-    max-width: calc(100vw - 230px);
+    max-width: calc(100vw - var(--performance-app-header-compact-nav-reserve));
   }
   .performance-aside {
     width: 180px !important;
   }
+}
+@media (max-width: 640px) {
+  .performance-header { padding-inline: var(--spacing-25); }
+  .header-left { overflow: hidden; }
+  .header-right { flex: 0 0 auto; }
+  .performance-tabs { margin-inline: var(--spacing-2); }
+  .tab-button { padding-inline: var(--spacing-25); font-size: var(--font-size-md); }
+  .tab-button.active::after { inset-inline: var(--spacing-25); }
 }
 </style>
