@@ -253,6 +253,13 @@ class WorkbenchAnnouncementPage(BaseModel):
     page_size: int
 
 
+class WorkbenchEntryFeedItem(BaseModel):
+    id: int
+    title: str
+    link: str
+    icon: str | None
+
+
 class WorkbenchAnnouncementFeedItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -335,6 +342,27 @@ async def _get_or_create_setting(db: AsyncSession, context: PerformanceAccessCon
         db.add(setting)
         await db.flush()
     return setting
+
+
+@consumer_router.get("/entries", response_model=list[WorkbenchEntryFeedItem])
+async def get_workbench_entry_feed(
+    _: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+) -> list[WorkbenchEntryFeedItem]:
+    entry = PerformanceWorkbenchEntry
+    rows = (await db.execute(select(entry.id, entry.title, entry.link, entry.icon).where(
+        entry.status == "active",
+        entry.visibility == "所有人",
+    ).order_by(entry.display_order, entry.id))).all()
+    items = []
+    for row in rows:
+        try:
+            link = announcement_service.validate_announcement_link(row.link)
+        except ValueError:
+            continue
+        if link:
+            items.append(WorkbenchEntryFeedItem(id=row.id, title=row.title, link=link, icon=row.icon))
+    return items
 
 
 @consumer_router.get("/announcements", response_model=WorkbenchAnnouncementFeedOut)

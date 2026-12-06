@@ -1,8 +1,8 @@
 <template>
-  <div class="line-tabs" :class="{ sticky, flush, fill, 'line-tabs--embedded': embedded, 'line-tabs--evaluation': evaluation }">
+  <div class="line-tabs" :class="{ sticky, flush, fill, 'line-tabs--embedded': embedded, 'line-tabs--evaluation': evaluation, 'line-tabs--workbench': workbench }">
     <div class="line-tabs-holder">
       <div ref="wrapRef" class="line-tabs-wrap">
-        <div class="line-tabs-overflow" :role="evaluation ? 'tablist' : undefined" :aria-label="label">
+        <div class="line-tabs-overflow" :role="evaluation || workbench ? 'tablist' : undefined" :aria-label="label">
           <div v-for="tab in tabs" :key="tab.key" class="line-tabs-item">
             <button
               type="button"
@@ -44,6 +44,7 @@ const props = withDefaults(defineProps<{
   fill?: boolean
   embedded?: boolean
   evaluation?: boolean
+  workbench?: boolean
   label?: string
 }>(), {
   sticky: false,
@@ -129,4 +130,12 @@ watch(() => [props.modelValue, props.tabs], async () => {
 .line-tabs.fill .line-tabs-holder { flex-shrink: 0; }
 .line-tabs.fill .line-tabs-content { display: flex; flex: 1 1 auto; padding-top: var(--performance-table-tabs-gap); overflow: hidden; }
 .line-tabs.fill .line-tabs-pane { display: flex; flex-direction: column; flex: 1 1 auto; overflow: hidden; }
+.line-tabs--workbench .line-tabs-holder { height: var(--performance-workbench-tabbar-height); box-sizing: border-box; margin: 0; padding: var(--spacing-1) 0 0 var(--spacing-4); }
+.line-tabs--workbench .line-tabs-holder, .line-tabs--workbench .line-tabs-content { background: var(--color-bg-card); }
+.line-tabs--workbench .line-tabs-overflow { margin: 0; }
+.line-tabs--workbench .line-tab { height: var(--performance-workbench-tab-height); margin-right: var(--performance-workbench-tab-gap); padding: 0; font-family: var(--performance-ui-font-family); }
+.line-tabs--workbench .line-tab.active, .line-tabs--workbench .line-tab:hover { color: var(--color-action-primary-hover); }
+.line-tabs--workbench .line-tab:focus-visible { outline: 0; box-shadow: inset var(--performance-button-focus-ring); }
+.line-tabs--workbench .line-tabs-ink { top: auto; height: var(--performance-workbench-tab-ink-height); border-radius: var(--performance-workbench-tab-radius) var(--performance-workbench-tab-radius) 0 0; background: var(--color-action-primary-hover); }
+.line-tabs--workbench .line-tabs-divider { top: auto; height: var(--performance-workbench-hairline); margin-inline-start: calc(-1 * var(--spacing-4)); }
 </style>

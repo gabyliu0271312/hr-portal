@@ -11,7 +11,7 @@ const push = vi.fn()
 const replace = vi.fn()
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {} }),
-  useRouter: () => ({ push, replace }),
+  useRouter: () => ({ push, replace, resolve: () => ({ href: '/performance/review' }) }),
 }))
 
 const projects: PerformanceWorkbenchProject[] = [
@@ -75,11 +75,11 @@ describe('PerformanceWorkbench project context', () => {
     for (const [label, node] of [['重点关注人员', '__focus-results__'], ['我管理的团队', '__team-results__']]) {
       const group = groups.find(item => item.get('.quick-group-label').text() === label)
       if (!group) continue
-      await group.get('button').trigger('click')
+      await group.get('.quick-link').trigger('click')
       expect(push).toHaveBeenLastCalledWith({ name: 'PerformanceReview', query: { cycle_id: '1', node, tab: 'members' } })
     }
     if (role) {
-      const links = groups.find(item => item.text().includes('我支持的团队'))!.findAll('button')
+      const links = groups.find(item => item.text().includes('我支持的团队'))!.findAll('.quick-link')
       for (const [index, tab] of ['overview', 'members'].entries()) {
         await links[index].trigger('click')
         expect(push).toHaveBeenLastCalledWith({ name: 'PerformanceProjectManagement', query: { cycle_id: '1', management_role: role, tab } })
@@ -148,6 +148,7 @@ describe('PerformanceWorkbench project context', () => {
       }] as const))
       return { projects: loaded, snapshots: Object.fromEntries(entries) }
     })
+    vi.spyOn(performanceWorkbenchApi, 'entries').mockResolvedValue([])
     vi.spyOn(performanceWorkbenchApi, 'announcements').mockResolvedValue({ announcement_enabled: true, items: [] })
     vi.spyOn(performanceWorkbenchApi, 'acknowledge').mockResolvedValue({ acknowledged: true })
     vi.spyOn(performanceWorkbenchApi, 'announcementImage').mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
@@ -175,8 +176,9 @@ describe('PerformanceWorkbench project context', () => {
     const wrapper = mountView()
     await flushPromises()
     if (state === 'completed') await wrapper.findAll('.todo-tabs button')[1].trigger('click')
-    const links = wrapper.findAll('.todo-item')
+    const links = wrapper.findAll('.todo-action')
     expect(links).toHaveLength(nodes.length)
+    expect(links[0].text()).toBe(state === 'pending' ? '去完成' : '查看')
     for (const [index, link] of links.entries()) {
       const url = new URL(link.attributes('href')!, 'http://localhost')
       expect(url.pathname).toBe('/performance/review')
@@ -185,6 +187,7 @@ describe('PerformanceWorkbench project context', () => {
       expect(push).toHaveBeenLastCalledWith(`${url.pathname}${url.search}`)
     }
     push.mockClear()
+    links[0].element.addEventListener('click', event => event.preventDefault(), { once: true })
     await links[0].trigger('click', { ctrlKey: true })
     expect(push).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -197,6 +200,7 @@ describe('PerformanceWorkbench project context', () => {
     context.setActiveProjectId(2)
     const wrapper = mountView()
     await flushPromises()
+    expect(wrapper.get('.result-copy strong').text()).toBe('查看绩效结果')
     await wrapper.get('.quick-link').trigger('click')
     expect(push).toHaveBeenLastCalledWith({ name: 'PerformanceReview', query: { entry: 'results', cycle_id: '2', project_id: '2' } })
     await wrapper.get('.result-card button').trigger('click')
@@ -230,7 +234,65 @@ describe('PerformanceWorkbench project context', () => {
     expect(nodes).toHaveLength(2)
     expect(nodes[0].classes()).toContain('ended')
     expect(nodes[1].classes()).not.toContain('ended')
+    expect(nodes[0].text()).toContain('01/01 08:00（GMT+8） - 02/01 08:00（GMT+8）')
     expect(nodes[1].classes()).not.toContain('current')
+  })
+
+  it('opens the timeline around the current node and flips boundary arrows', async () => {
+    const viewportWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    const overflowWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1432)
+    const nodeOffset = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockReturnValue(1262)
+    const boxWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('timeline-track') ? 1424 : 160
+    })
+    const previous = '[aria-label="查看前序节点"]'
+    const next = '[aria-label="查看后续节点"]'
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.timeline-track').attributes('style')).toContain('translateX(-624px)')
+      expect(wrapper.find(next).exists()).toBe(false)
+      await wrapper.get(previous).trigger('click')
+      expect(wrapper.find(previous).exists()).toBe(false)
+      await wrapper.get(next).trigger('click')
+      expect(wrapper.find(previous).exists()).toBe(true)
+      expect(wrapper.find(next).exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      for (const spy of [viewportWidth, overflowWidth, nodeOffset, boxWidth]) spy.mockRestore()
+    }
+  })
+
+  it('shows a past deadline and evaluation count without marking completed tasks overdue', async () => {
+    vi.mocked(performanceWorkbenchApi.tasks).mockImplementation(async (_projectId, state) => {
+      const item = { ...pending[0], node_type: 'evaluation', executor_role_code: 'assessment.reviewer_360', due_at: '2001-07-10T15:59:00' }
+      return state === 'pending' ? [item] : [
+        { ...item, pending_count: 0 },
+        { ...item, node_id: 'self', executor_role_code: 'assessment.reviewee', pending_count: 0 },
+      ]
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('.todo-deadline').text()).toBe('截止时间已到')
+    expect(wrapper.get('.todo-count').text()).toBe('待评估：1 人')
+    expect(wrapper.get('.todo-meta').text()).toContain('2001-07-10 23:59（GMT+8）')
+    await wrapper.findAll('.todo-tabs button')[1].trigger('click')
+    expect(wrapper.find('.todo-deadline').exists()).toBe(false)
+    expect(wrapper.get('.todo-count').text()).toBe('待评估：0 人')
+    expect(wrapper.findAll('.todo-count')).toHaveLength(1)
+    expect(wrapper.findAll('.todo-item')[1].find('[data-icon="WorkbenchSelfEvaluation"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows configured links independently of the announcement toggle', async () => {
+    vi.mocked(performanceWorkbenchApi.announcements).mockResolvedValue({ announcement_enabled: false, items: [] })
+    vi.mocked(performanceWorkbenchApi.entries).mockResolvedValue([{ id: 7, title: '评估指引', link: 'https://example.com/guide', icon: null }])
+    const wrapper = mountView()
+    await flushPromises()
+    const extra = wrapper.findAll('.quick-group').find(group => group.text().includes('更多入口'))!
+    expect(extra.get('a').attributes()).toMatchObject({ href: 'https://example.com/guide', target: '_blank', rel: 'noreferrer' })
+    expect(wrapper.find('.announcement-card').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('renders announcements returned by workbench settings for the active cycle', async () => {
@@ -271,10 +333,14 @@ describe('PerformanceWorkbench project context', () => {
     expect(wrapper.findAll('.result-card')).toHaveLength(2)
     for (const stateIndex of [0, 1]) {
       await wrapper.findAll('.todo-tabs button')[stateIndex].trigger('click')
-      const links = wrapper.findAll('.todo-item')
-      expect(links).toHaveLength(2)
-      for (const [index, link] of links.entries()) {
-        expect(link.text()).toContain(projects[index].project_name)
+      const rows = wrapper.findAll('.todo-item')
+      expect(rows).toHaveLength(2)
+      for (const [index, row] of rows.entries()) {
+        expect(row.text()).not.toContain(projects[index].project_name)
+        const link = row.get('.todo-action')
+        expect(link.element.tagName).toBe('A')
+        expect(link.text()).toBe(stateIndex === 0 ? '去完成' : '查看')
+        expect(link.classes()).toContain(stateIndex === 0 ? 'performance-button--outline-primary' : 'performance-button--secondary')
         const url = new URL(link.attributes('href')!, 'http://localhost')
         expect(Object.fromEntries(url.searchParams)).toEqual({ cycle_id: '1', project_id: String(index + 1), node: 'summary' })
         await link.trigger('click')
