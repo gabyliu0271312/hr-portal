@@ -151,8 +151,8 @@
               <div class="field-group language-group">
                 <label><PerformanceRequiredLabel label="语言" /></label>
                 <div class="language-options">
-                  <label><input id="cycle-language-zh" type="checkbox" checked disabled /> <span>中文</span></label>
-                  <label><input id="cycle-language-en" type="checkbox" disabled /> <span>英文</span></label>
+                  <UiCheckbox :model-value="true" disabled>中文</UiCheckbox>
+                  <UiCheckbox :model-value="false" disabled>英文</UiCheckbox>
                 </div>
               </div>
               <div class="field-group">
@@ -245,7 +245,7 @@
               <div class="switch-field"><label for="leaver-enabled">离职人员可在本周期成为被评估人</label><input id="leaver-enabled" v-model="form.leaver_enabled" type="checkbox" role="switch" :disabled="!leaverRangeEditable" /></div>
               <p class="field-description">开启后，离职人员也可在本周期项目中被圈选为被评估人。</p>
               <PerformanceDisabledReason v-if="!leaverRangeEditable" disabled :reason="editBaseline?.leaver_range_editable_reason || '绩效环节已开始，不能修改离职人员参评范围'"><span class="field-description">{{ editBaseline?.leaver_range_editable_reason || '绩效环节已开始，不能修改离职人员参评范围' }}</span></PerformanceDisabledReason>
-              <div v-if="form.leaver_enabled" class="sub-card"><div class="field-group"><label><PerformanceRequiredLabel label="离职日期范围" /></label><div class="two-col field-row"><input id="leaver-start" v-model="form.leaver_start_date" type="date" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-start']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-start'] ? 'leaver-start-error' : leaverDateError ? 'leaver-date-error' : undefined" /><input id="leaver-end" v-model="form.leaver_end_date" type="date" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-end']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-end'] ? 'leaver-end-error' : leaverDateError ? 'leaver-date-error' : undefined" /></div><small v-if="fieldErrors['leaver-start']" id="leaver-start-error" class="error" role="alert">{{ fieldErrors['leaver-start'] }}</small><small v-if="fieldErrors['leaver-end']" id="leaver-end-error" class="error" role="alert">{{ fieldErrors['leaver-end'] }}</small><small v-if="leaverDateError" id="leaver-date-error" class="error" role="alert">离职人员参评日期范围不合法</small></div><div class="field-group"><label>离职人员参评方式</label><div class="radio-row"><label><input v-model="form.leaver_participation_mode" value="CREATE_TASK" type="radio" /> <span>生成评估任务，并纳入报表统计</span></label><label><input v-model="form.leaver_participation_mode" value="REPORT_ONLY" type="radio" /> <span>不生成评估任务，仅纳入报表统计</span></label></div></div></div>
+              <div v-if="form.leaver_enabled" class="sub-card"><div class="field-group"><label><PerformanceRequiredLabel label="离职日期范围" /></label><div class="two-col field-row"><input id="leaver-start" v-model="form.leaver_start_date" type="date" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-start']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-start'] ? 'leaver-start-error' : leaverDateError ? 'leaver-date-error' : undefined" /><input id="leaver-end" v-model="form.leaver_end_date" type="date" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-end']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-end'] ? 'leaver-end-error' : leaverDateError ? 'leaver-date-error' : undefined" /></div><small v-if="fieldErrors['leaver-start']" id="leaver-start-error" class="error" role="alert">{{ fieldErrors['leaver-start'] }}</small><small v-if="fieldErrors['leaver-end']" id="leaver-end-error" class="error" role="alert">{{ fieldErrors['leaver-end'] }}</small><small v-if="leaverDateError" id="leaver-date-error" class="error" role="alert">离职人员参评日期范围不合法</small></div><div class="field-group"><label>离职人员参评方式</label><PerformanceRadioGroup v-model="form.leaver_participation_mode" :options="leaverParticipationOptions" gap="var(--spacing-2) var(--spacing-5)" aria-label="离职人员参评方式" /></div></div>
             </section>
           </div>
         </div>
@@ -279,9 +279,12 @@ import PerformanceCycleSettingsMenu from '@/components/performance/PerformanceCy
 import PerformanceCycleOverdueSubmissionDialog from '@/components/performance/PerformanceCycleOverdueSubmissionDialog.vue'
 import PerformanceDisabledReason from '@/components/performance/PerformanceDisabledReason.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
+import UiCheckbox from '@/components/ui/UiCheckbox.vue'
+import PerformanceRadioGroup from '@/components/performance/PerformanceRadioGroup.vue'
 import { usePerformanceProjectStart } from '@/composables/usePerformanceProjectStart'
 import { performanceApi, performanceCycleApi, performanceOtherSettingsApi, performanceProjectApi, performanceTemplateApi, type PerformanceAccessContext, type PerformanceCycle, type PerformanceCyclePayload, type PerformanceCyclePerson, type PerformanceCycleProjectShell, type PerformanceProjectPayload, type PerformanceTemplateListItem, type PerformanceCyclePeriodSubtype, type PerformanceCyclePeriodType, type PerformanceComparisonRule } from '@/api/performance'
 
+const leaverParticipationOptions = [{ value: 'CREATE_TASK', label: '生成评估任务，并纳入报表统计' }, { value: 'REPORT_ONLY', label: '不生成评估任务，仅纳入报表统计' }]
 const organizationFields = [{ key: 'company_org', label: '公司级组织' }, { key: 'department', label: '一级部门' }, { key: 'department_2', label: '二级部门' }, { key: 'department_3', label: '三级部门' }, { key: 'department_4', label: '四级部门' }, { key: 'department_5', label: '五级部门' }] as const
 const route = useRoute(); const router = useRouter(); const cycles = ref<PerformanceCycle[]>([]); const selected = ref<PerformanceCycle | null>(null); const loading = ref(false); const saving = ref(false); const deleting = ref(false); const editing = ref(false); const formMode = ref<'create' | 'edit'>('create'); const keyword = ref(''); const page = ref(1); const pageSize = ref(20); const total = ref(0); const formError = ref(''); const saveSuccess = ref(false); const accessContext = ref<PerformanceAccessContext | null>(null); const people = ref<PerformanceCyclePerson[]>([]); const peopleLoading = ref(false); const showPeople = ref(false); const peopleReason = ref(''); const deleteConfirm = ref(false); const initialForm = ref(''); const requestVersion = ref(0); const anchorObserver = ref<IntersectionObserver | null>(null)
 const projectDialogOpen = ref(false); const projectDialogMode = ref<'create' | 'edit' | 'copy'>('create'); const projectDialogProject = ref<PerformanceCycleProjectShell | null>(null); const projectSaving = ref(false); const projectActionSuccess = ref(''); const projectRemoveTarget = ref<PerformanceCycleProjectShell | null>(null); const projectRemoveOpen = ref(false); const projectRemoving = ref(false)
@@ -790,88 +793,15 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   margin-top: 0;
 }
 
-.language-group .radio-row {
-  margin-top: 0;
-}
-
 .language-options {
   display: flex;
-  align-items: flex-start;
-  gap: 24px;
-}
-
-.language-options label {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0;
-  color: var(--color-text-primary);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 22px;
-  cursor: pointer;
-}
-
-.language-options input[type='checkbox'] {
-  position: relative;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  appearance: none;
-  box-sizing: border-box;
-  border: 1px solid var(--color-text-placeholder);
-  border-radius: 4px;
-  background: var(--color-bg-card);
-  cursor: pointer;
-}
-
-.language-options input[type='checkbox']:checked,
-.language-options input[type='checkbox']:checked:disabled {
-  border-color: var(--color-primary);
-  background: var(--color-primary);
-}
-
-.language-options input[type='checkbox']:checked::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 5px;
-  width: 4px;
-  height: 8px;
-  border: solid var(--color-surface-card);
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-}
-
-.language-options input[type='checkbox']:disabled {
-  cursor: default;
-}
-
-.radio-row {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 20px;
+  align-items: flex-start;
+  gap: var(--spacing-6);
 }
 
-.radio-row label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0;
-  color: var(--color-text-primary);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 22px;
-  cursor: pointer;
-}
-
-.radio-row input[type='radio'] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--color-primary);
-  cursor: pointer;
+.language-options :deep(.ui-checkbox) {
+  min-height: var(--ui-choice-target-size);
 }
 
 .year-picker {

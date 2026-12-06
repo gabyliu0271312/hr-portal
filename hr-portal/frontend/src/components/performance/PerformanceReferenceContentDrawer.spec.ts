@@ -66,16 +66,12 @@ describe('PerformanceReferenceContentDrawer', () => {
 
   it('toggles selection with the captured checked visual contract and emits confirm with selection', async () => {
     const wrapper = mountDrawer({ selected: ['n1'] })
-    const wallpapers = [...document.body.querySelectorAll('.reference-drawer__group:nth-of-type(1) .reference-option-card__wallpaper')] as HTMLElement[]
-    expect(wallpapers[0].classList.contains('reference-option-card__wallpaper--checked')).toBe(true)
-    expect(wallpapers[1].classList.contains('reference-option-card__wallpaper--checked')).toBe(false)
-    expect(wallpapers[0].querySelector('.reference-option-card__checked-svg')).not.toBeNull()
-    expect(wallpapers[1].querySelector('.reference-option-card__checked-svg')).toBeNull()
-
-    const inputs = [...document.body.querySelectorAll('.reference-drawer__group:nth-of-type(1) .reference-option-card__input')] as HTMLInputElement[]
-    inputs[1].click()
+    const inputs = Array.from(document.body.querySelectorAll<HTMLInputElement>('.reference-drawer__group:nth-of-type(1) .reference-option-card input[type="checkbox"]'))
+    expect(inputs.map(input => input.checked)).toEqual([true, false])
+    const secondLabel = inputs[1].closest('label')!
+    secondLabel.click()
     await wrapper.vm.$nextTick()
-    expect(wallpapers[1].classList.contains('reference-option-card__wallpaper--checked')).toBe(true)
+    expect(inputs[1].checked).toBe(true)
 
     ;([...document.body.querySelectorAll('.reference-drawer__footer button')].find((n) => n.textContent === '确认') as HTMLButtonElement).click()
     const confirmEvents = wrapper.emitted('confirm')
@@ -106,23 +102,18 @@ describe('PerformanceReferenceContentDrawer', () => {
     expect(componentSource).toContain('UiDrawerShell')
     expect(componentSource).toContain('var(--drawer-wide-width)')
     const expectations = [
-      'min-height: 54px;',
-      'padding-top: 12px; padding-bottom: 12px;',
-      'border: 1px solid #dee0e3;',
+      '<UiCheckbox',
+      'padding: var(--spacing-3) var(--spacing-4);',
       'gap: var(--performance-content-option-card-list-gap);',
-      '.reference-option-card:hover { border-color: #3370ff; }',
-      'border: 1px solid #8f959e;',
-      'border-radius: 4px;',
-      '.reference-option-card__wallpaper--checked { border-color: transparent; background: var(--color-primary); }',
-      'margin-left: 12px;',
-      'color: #646a73;',
+      '.reference-option-card:hover, .reference-option-card:focus-within { border-color: var(--color-primary); }',
+      'color: var(--color-text-tertiary);',
       'height: 62px; padding: 10px 0 20px 24px;',
       'min-width: 80px;',
       'border: 1px solid var(--color-primary);',
       'margin-right: 12px;',
-      'border: 1px solid #d0d3d6;',
-      '.reference-drawer__confirm:active { background: #0442d2;',
-      '.reference-drawer__cancel:hover { background: #eff0f1; }',
+      'border: 1px solid var(--performance-control-border);',
+      '.reference-drawer__confirm:active { background: var(--performance-confirm-submit-active);',
+      '.reference-drawer__cancel:hover { background: var(--perf-n-200); }',
     ]
     expectations.forEach((declaration) => { expect(css).toContain(declaration) })
   })

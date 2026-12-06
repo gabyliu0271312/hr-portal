@@ -430,7 +430,9 @@ describe('PerformanceAssessmentContentLayers', () => {
     expect(wrapper.get('.select-shell > button').text()).toContain('年度综合评级')
     await wrapper.get('.select-shell > button').trigger('click')
     expect(wrapper.findAll('.option-menu [role="option"]')[1].classes()).toContain('selected')
-    expect(wrapper.findAll('.option-menu [role="option"]')[1].find('.option-check').exists()).toBe(true)
+    const selectedOption = wrapper.findAll('.option-menu [role="option"]')[1]
+    expect(selectedOption.attributes('aria-selected')).toBe('true')
+    expect(selectedOption.find('svg[data-icon="ListCheckBoldOutlined"]').exists()).toBe(true)
     expect(wrapper.findAll('.rating-preview .performance-rating-control__option').map((item) => item.text())).toEqual(['1星', '2星', '3星-', '3星', '3星+', '4星', '5星'])
   })
 

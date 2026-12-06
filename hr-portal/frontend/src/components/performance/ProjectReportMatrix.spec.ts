@@ -322,6 +322,31 @@ describe('report comparison matrices', () => {
     wrapper.unmount()
   })
 
+  it('keeps keyboard focus and checked assessment state distinct in the historical cycle menu', async () => {
+    const loadOptions = vi.fn().mockResolvedValue([{ key: 'old', label: '旧评估项' }, { key: 'selected', label: '当前评估项' }])
+    const wrapper = mount(PerformanceReportCycleSelector, { attachTo: document.body, props: { axis: 'x', label: '历史周期', cycles: [{ id: 3, name: '2025年' }], selectedCycle: 3, selectedKey: 'selected', loadOptions } })
+    const trigger = wrapper.get('.axis-trigger')
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    const cycle = document.querySelector<HTMLButtonElement>('[data-cycle-id="3"]')!
+    expect(document.activeElement).toBe(cycle)
+    await trigger.trigger('keydown', { key: 'Enter', code: 'Enter' })
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(cycle)
+    cycle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flushPromises()
+    const choices = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+    expect(choices.map(item => item.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    expect(choices[1].querySelector('svg[data-icon="ListCheckBoldOutlined"]')).not.toBeNull()
+    expect(document.activeElement).toBe(choices[1])
+    choices[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(document.activeElement).toBe(choices[0])
+    choices[0].click()
+    expect(wrapper.emitted('select')).toEqual([[3, 'old']])
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
+  })
+
   it('exposes historical cycle choices and sends numeric historyCycleId', async () => {
     const comparison = { ...mockProjectReportComparison(), historyCycles: [{ id: 3, name: '2025年' }], historyCycleId: 3 }
     const wrapper = mount(ProjectReportComparison, { props: { comparison, kind: 'history' } })

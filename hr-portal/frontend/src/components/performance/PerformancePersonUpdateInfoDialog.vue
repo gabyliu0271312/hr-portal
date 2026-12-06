@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import UiCheckbox from '../ui/UiCheckbox.vue'
 import { performanceCycleApi, type PerformancePersonChangeItem } from '@/api/performance'
 
 const props = defineProps<{
@@ -82,23 +83,14 @@ async function submit() {
               <button type="button" class="ufd__tips-link">查看详情</button>
             </div>
             <div class="ufd__options">
-              <label
+              <UiCheckbox
                 v-for="option in UPDATE_OPTIONS"
                 :key="option.field"
                 class="ufd__option"
-                :class="{ 'ufd__option--checked': selected.includes(option.field) }"
-              >
-                <input
-                  type="checkbox"
-                  class="ufd__option-input"
-                  :checked="selected.includes(option.field)"
-                  @change="onToggle(option.field, ($event.target as HTMLInputElement).checked)"
-                />
-                <span class="ufd__option-box" aria-hidden="true">
-                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" class="ufd__option-check"><path d="M9.589 2.903l.808.809a.35.35 0 010 .495L5.18 9.425a.35.35 0 01-.495 0l-2.981-2.98a.35.35 0 010-.496l.808-.808a.35.35 0 01.495 0l1.925 1.925 4.163-4.163a.35.35 0 01.495 0z" fill="currentColor"/></svg>
-                </span>
-                <span class="ufd__option-label">{{ option.label }}</span>
-              </label>
+                :model-value="selected.includes(option.field)"
+                compact
+                @update:model-value="onToggle(option.field, $event)"
+              >{{ option.label }}</UiCheckbox>
             </div>
           </div>
         </div>
@@ -249,67 +241,8 @@ async function submit() {
 .ufd__options {
   display: flex;
   flex-wrap: wrap;
-  column-gap: 24px;
-  row-gap: 8px;
-}
-.ufd__option {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  cursor: pointer;
-  min-height: 24px;
-}
-.ufd__option-input {
-  position: absolute;
-  opacity: 0;
-  width: 100%;
-  height: 16px;
-  top: 50%;
-  left: 0;
-  transform: translateY(-50%);
-  margin: 0;
-  cursor: pointer;
-  z-index: 1;
-}
-.ufd__option-box {
-  position: relative;
-  display: block;
-  width: 16px;
-  height: 16px;
-  border: 1px solid var(--performance-checkbox-border);
-  border-radius: 4px;
-  background: var(--color-bg-card);
-  box-sizing: border-box;
-  flex: none;
-  color: var(--color-bg-card);
-  transition: background-color 0.2s cubic-bezier(0.34, 0.69, 0.1, 1), border-color 0.2s cubic-bezier(0.34, 0.69, 0.1, 1);
-}
-.ufd__option--checked .ufd__option-box {
-  background: var(--performance-primary-deep);
-  border-color: transparent;
-}
-.ufd__option-input:hover ~ .ufd__option-box {
-  background: var(--performance-primary-bright);
-  border-color: transparent;
-}
-.ufd__option--checked .ufd__option-check {
-  opacity: 1;
-  transform: translate(-50%, -50%) scale(1);
-}
-.ufd__option-check {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%) scale(0);
-  opacity: 0;
-  transition: opacity 0.2s cubic-bezier(0.34, 0.69, 0.1, 1), transform 0.2s cubic-bezier(0.34, 0.69, 0.1, 1);
-}
-.ufd__option-label {
-  margin-left: 8px;
-  color: var(--color-text-primary);
-  font-size: var(--font-size-md);
-  line-height: 22px;
-  user-select: none;
+  column-gap: var(--spacing-6);
+  row-gap: var(--spacing-2);
 }
 .ufd__footer {
   display: flex;

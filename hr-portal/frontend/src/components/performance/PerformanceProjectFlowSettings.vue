@@ -102,8 +102,8 @@
           </template>
           本组织已不允许手动开通绩效结果，勾选「手动开通」不会生效。
         </PerformancePromptNotice>
-        <div class="result-view-choices" :class="{ 'result-view-choices--error': openingInvalid(node) }">
-          <PerformanceCheckbox :model-value="resultViewSettings(node).automatic_enabled" label="按流程自动开通" @update:model-value="setOpeningMode(node, 'automatic_enabled', $event)" />
+        <div class="result-view-choices">
+          <PerformanceCheckbox :model-value="resultViewSettings(node).automatic_enabled" label="按流程自动开通" :invalid="openingInvalid(node)" @update:model-value="setOpeningMode(node, 'automatic_enabled', $event)" />
           <PerformanceRadioGroup
             v-if="resultViewSettings(node).automatic_enabled"
             :model-value="resultViewSettings(node).automatic_rule"
@@ -122,6 +122,7 @@
             <PerformanceCheckbox
               :model-value="resultViewSettings(node).manual_enabled"
               label="手动开通"
+              :invalid="openingInvalid(node)"
               :disabled="manualOpeningDisabled(node)"
               @update:model-value="setOpeningMode(node, 'manual_enabled', $event)"
             />
@@ -712,7 +713,6 @@ watch(draft, value => { ensureCalibrationPhaseIds(value.node_settings); syncCali
 .setting-disabled-reason{margin:4px 0;color:var(--color-text-secondary);font-size:14px;line-height:22px}.phase-save-error{color:var(--color-danger);font-size:14px;line-height:22px}
 .distribution-settings{display:flex;flex-direction:column;gap:var(--spacing-3);margin-top:var(--spacing-3)}.distribution-settings :deep(.performance-radio-group){gap:var(--spacing-6)!important}.distribution-rule-summary{display:flex;flex-direction:column;align-items:flex-start;gap:var(--spacing-2)}.distribution-rule-summary>strong{font-size:var(--font-size-md);line-height:22px}.distribution-rule-summary__row{display:flex;width:100%;flex-direction:column;gap:var(--spacing-1);margin:var(--spacing-1) 0 var(--spacing-2);padding:var(--spacing-4) var(--spacing-5);box-sizing:border-box;border-radius:var(--radius-sm);background:var(--performance-review-readonly-surface);color:var(--color-text-primary);font-size:var(--font-size-md);line-height:22px}.distribution-rule-card__header{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--spacing-1)}.distribution-rule-card__actions{display:flex;align-items:center;gap:var(--spacing-3)}.distribution-rule-card__actions :deep(.performance-icon-button){--performance-icon-button-size:20px;padding:2px}.distribution-rule-card__meta{display:flex;align-items:center;gap:var(--spacing-5);margin-bottom:var(--spacing-2)}.distribution-rule-card__label{color:var(--color-text-secondary)}.distribution-rule-card__conditions{display:flex;flex-direction:column}.distribution-rule-card__condition{display:flex;align-items:center;gap:var(--spacing-2)}.distribution-rule-card__rounding{display:flex;flex-direction:column;gap:var(--spacing-1);margin-top:var(--spacing-3)}.distribution-add-rule{margin-top:0}.distribution-scope-placeholder{padding:var(--spacing-3);border:1px dashed var(--color-line-control);border-radius:var(--radius-md);color:var(--color-text-secondary);font-size:var(--font-size-md);line-height:22px}.calibration-distribution-heading{display:flex;align-items:center;gap:var(--spacing-2)}.calibration-distribution-heading strong{font-size:var(--font-size-md);line-height:22px}.calibration-distribution-help{margin:var(--spacing-1) 0 0;color:var(--color-text-secondary);font-size:var(--font-size-md);line-height:22px}.calibration-heading h3{display:flex;align-items:center;gap:var(--spacing-1)}
 .result-view-notice{margin-bottom:var(--spacing-3)}
-.result-view-choices--error :deep(.ud__checkbox__wallpaper){border-color:var(--performance-field-error-color)}
 .result-view-choices .performance-radio-group{display:flex;margin:8px 0 12px 24px;max-width:100%}
 .result-view-choices :deep(.performance-radio-option){height:auto;min-height:22px;white-space:normal}
 .result-view-choices :deep(.radio-label){white-space:normal}

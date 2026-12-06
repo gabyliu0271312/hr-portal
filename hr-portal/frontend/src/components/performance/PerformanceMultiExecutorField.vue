@@ -4,17 +4,9 @@
     <div class="multi-executor-help">若有多名执行人，他们共同填写一份复议结果，截止时间前允许相互修改，并以最后提交内容为准</div>
     <div class="executor-role-list">
       <div v-for="role in roleOrder" :key="role" class="executor-role">
-        <label class="check-row">
-          <input class="sr-input" type="checkbox" :checked="hasRole(role)" :disabled="disabled" @change="toggleRole(role, ($event.target as HTMLInputElement).checked)" />
-          <span class="check-wallpaper" :class="{ checked: hasRole(role) }" aria-hidden="true"><svg v-if="hasRole(role)" width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M9.589 2.903l.808.809a.35.35 0 010 .495L5.18 9.425a.35.35 0 01-.495 0l-2.981-2.98a.35.35 0 010-.496l.808-.808a.35.35 0 01.495 0l1.925 1.925 4.163-4.163a.35.35 0 01.495 0z" fill="currentColor" /></svg></span>
-          <span>{{ roleLabels[role] }}</span>
-        </label>
+        <UiCheckbox :model-value="hasRole(role)" :disabled="disabled" compact @update:model-value="toggleRole(role, $event)">{{ roleLabels[role] }}</UiCheckbox>
         <div v-if="role === 'REAL_LINE_MANAGER' && hasRole(role)" class="nested-options">
-          <label v-for="level in managerLevels" :key="level.value" class="check-row">
-            <input class="sr-input" type="checkbox" :checked="hasLevel(role, level.value)" :disabled="disabled" @change="toggleLevel(role, level.value, ($event.target as HTMLInputElement).checked)" />
-            <span class="check-wallpaper" :class="{ checked: hasLevel(role, level.value) }" aria-hidden="true"><svg v-if="hasLevel(role, level.value)" width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M9.589 2.903l.808.809a.35.35 0 010 .495L5.18 9.425a.35.35 0 01-.495 0l-2.981-2.98a.35.35 0 010-.496l.808-.808a.35.35 0 01.495 0l1.925 1.925 4.163-4.163a.35.35 0 01.495 0z" fill="currentColor" /></svg></span>
-            <span>{{ level.label }}</span>
-          </label>
+          <UiCheckbox v-for="level in managerLevels" :key="level.value" :model-value="hasLevel(role, level.value)" :disabled="disabled" compact @update:model-value="toggleLevel(role, level.value, $event)">{{ level.label }}</UiCheckbox>
         </div>
         <div v-if="role === 'DEPARTMENT_HEAD' && hasRole(role)" class="nested-select">
           <PerformanceSearchSelect :model-value="departmentLevel" :options="[...departmentLevels]" :disabled="disabled" selection-style="plain" aria-label="部门负责人层级" @update:model-value="setDepartmentLevel(String($event || ''))" />
@@ -31,6 +23,7 @@
 <script setup lang="ts">
 import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
 import PerformancePersonSelect from './PerformancePersonSelect.vue'
+import UiCheckbox from '../ui/UiCheckbox.vue'
 import { computed } from 'vue'
 import type { PerformanceExecutorConfig, PerformanceExecutorPerson, PerformanceExecutorRole, PerformanceExecutorRoleType } from '@/api/performance'
 
@@ -69,5 +62,12 @@ function setPeople(value: string | string[] | null) {
 </script>
 
 <style scoped>
-.multi-executor-field{width:100%;box-sizing:border-box;color:#1f2329;font:400 14px/22px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif}.multi-executor-label{height:22px;color:rgba(0,0,0,.85);font-weight:500}.required-mark{margin-left:2px;color:#f54a45;font-family:SimSun,sans-serif}.multi-executor-help{width:263.333px;margin-top:-8px;margin-bottom:8px;color:#646a73;line-height:22px}.executor-role-list{display:flex;flex-direction:column;gap:8px;width:263.333px}.executor-role{display:flex;flex-direction:column;gap:8px}.check-row{display:flex;align-items:baseline;position:relative;min-height:22px;color:#1f2329;cursor:pointer}.sr-input{position:absolute;width:16px;height:16px;opacity:0}.check-wallpaper{display:flex;align-items:center;justify-content:center;width:16px;height:16px;margin-right:8px;box-sizing:border-box;border:.666667px solid #8f959e;border-radius:4px;background:#fff;color:#fff}.check-wallpaper.checked{border-color:transparent;background:var(--color-primary)}.nested-options{display:flex;flex-direction:column;gap:8px;margin:0 0 0 24px}.nested-select{margin-left:24px}.nested-select select{width:239.333px;height:32px;padding:1px 11px;border:.666667px solid #d0d3d6;border-radius:6px;background:#fff;color:#1f2329;font:400 14px/22px inherit}.selected-people{display:block;margin-top:4px;color:#646a73;font-size:12px}.executor-error{margin-top:8px;color:#f54a45;font-size:12px}
+.multi-executor-field { width: 100%; color: var(--color-text-primary); font: var(--font-weight-normal) var(--font-size-md)/var(--input-line-height) var(--font-sans); }
+.multi-executor-label { font-weight: var(--font-weight-medium); }
+.required-mark { margin-left: var(--performance-required-mark-gap); color: var(--color-danger); }
+.multi-executor-help { width: min(100%, var(--performance-multi-executor-width)); margin: calc(-1 * var(--spacing-2)) 0 var(--spacing-2); color: var(--color-text-tertiary); }
+.executor-role-list, .executor-role, .nested-options { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.executor-role-list { width: min(100%, var(--performance-multi-executor-width)); }
+.nested-options, .nested-select { margin-left: var(--spacing-6); }
+.executor-error { margin-top: var(--spacing-2); color: var(--color-danger); font-size: var(--font-size-sm); }
 </style>

@@ -807,6 +807,26 @@ describe('PerformanceProjectFlowSettings', () => {
     wrapper.unmount()
   })
 
+  it('keeps the 360° relationship as a right-checked multi-select with keyboard deselection', async () => {
+    const wrapper = mount(PerformanceProjectFlowSettings, { attachTo: document.body, props: { nodes: [reviewer360Node(1)] } })
+    await wrapper.get('.outline-button').trigger('click')
+    const input = document.body.querySelector<HTMLInputElement>('[role="combobox"][aria-label="选择与被评估人的关系"]')!
+    input.focus()
+    await flushPromises()
+    const list = document.body.querySelector('[role="listbox"][aria-label="选择与被评估人的关系选项"]')!
+    const relation = list.querySelector('[role="option"]')!
+    expect(list.getAttribute('aria-multiselectable')).toBe('true')
+    expect(relation.getAttribute('aria-selected')).toBe('true')
+    expect(relation.querySelector('svg[data-icon="ListCheckBoldOutlined"]')).not.toBeNull()
+    expect(relation.querySelector('[role="checkbox"], input[type="checkbox"]')).toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(relation.getAttribute('aria-selected')).toBe('false')
+    expect(relation.querySelector('svg')).toBeNull()
+    expect(document.activeElement).toBe(input)
+    wrapper.unmount()
+  })
+
   it('opens max-invite options only from its selector', async () => {
     const wrapper = mount(PerformanceProjectFlowSettings, { props: { nodes: [reviewer360Node(1)] } })
     await wrapper.get('.outline-button').trigger('click')
@@ -820,6 +840,8 @@ describe('PerformanceProjectFlowSettings', () => {
     await wrapper.vm.$nextTick()
     const popup = document.body.querySelector('[aria-label="最多邀请人数提示方式选项"]') as HTMLElement
     expect(popup).not.toBeNull()
+    expect(popup.querySelector('[role="listbox"]')).not.toBeNull()
+    expect(popup.querySelector('[role="option"][aria-selected="true"] svg[data-icon="ListCheckBoldOutlined"]')).not.toBeNull()
     expect(popup.querySelectorAll('[role="option"]')).toHaveLength(2)
     const limitOption = Array.from(popup.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(option => option.textContent?.includes('限制值'))!
     expect(limitOption.disabled).toBe(false)
@@ -842,6 +864,18 @@ describe('PerformanceProjectFlowSettings', () => {
     await wrapper.vm.$nextTick()
     ;(drawer.querySelector('input[aria-label="最多邀请人数"]') as HTMLInputElement).dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[aria-label="最多邀请人数提示方式选项"]')).toBeNull()
+    const combobox = selector.querySelector<HTMLInputElement>('[role="combobox"]')!
+    combobox.focus()
+    combobox.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    await flushPromises()
+    const choices = [...document.body.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="最多邀请人数提示方式选项"] [role="option"]')]
+    expect(document.activeElement).toBe(choices[0])
+    choices[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(choices[1])
+    choices[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(document.activeElement).toBe(combobox)
     expect(document.body.querySelector('[aria-label="最多邀请人数提示方式选项"]')).toBeNull()
     wrapper.unmount()
   })
@@ -1066,9 +1100,9 @@ describe('PerformanceProjectFlowSettings', () => {
     result.name = '我的绩效结果'
     const wrapper = mount(PerformanceProjectFlowSettings, { props: { nodes: [previous, result], showOpeningError: true } })
     expect(wrapper.get('.result-view-error').text()).toBe('请至少选择一种方式')
-    expect(wrapper.find('.result-view-choices--error').exists()).toBe(true)
     const choices = wrapper.findAll('.result-view-choices input[type="checkbox"]')
     expect(choices).toHaveLength(2)
+    expect(choices.map(choice => choice.attributes('aria-invalid'))).toEqual(['true', 'true'])
     await choices[0].setValue(true)
     expect(wrapper.findAll('.result-view-choices input[type="radio"]')).toHaveLength(2)
     expect(wrapper.text()).toContain('完成直属经理评价，且到达我的绩效结果开始时间时开通')

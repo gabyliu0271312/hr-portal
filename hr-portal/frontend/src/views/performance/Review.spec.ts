@@ -2680,7 +2680,7 @@ describe('PerformanceReview', () => {
           expect(dialog.textContent).not.toContain('自愿评估')
           expect(voluntary).toBeNull()
         }
-        dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!.click()
+        dialog.querySelectorAll<HTMLInputElement>('[aria-label="邀请列表分组方式"] input[type="radio"]')[1]!.click()
         await flushPromises()
         expect(roster()?.textContent).toContain('自己邀请')
       }

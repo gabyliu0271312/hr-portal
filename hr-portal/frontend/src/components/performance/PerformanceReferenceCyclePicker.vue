@@ -36,7 +36,7 @@
                 <span class="reference-cycle-option__name">{{ option.name }}<span v-if="option.status" class="reference-cycle-option__status">{{ option.status }}</span></span>
                 <span class="reference-cycle-option__dates">起止时间：{{ option.start }} - {{ option.end }}</span>
               </span>
-              <PerformanceSymbol v-if="option.id === String(modelValue)" name="ListCheckBoldOutlined" class="reference-cycle-option__check" />
+              <PerformanceSymbol v-if="option.id === String(modelValue)" name="ListCheckBoldOutlined" selection class="reference-cycle-option__check" />
             </el-dropdown-item>
           </el-dropdown-menu>
         </div>
@@ -107,5 +107,4 @@ function close() {
 .reference-cycle-option__name { overflow: hidden; font-size: var(--font-size-md); line-height: var(--line-height-base); text-overflow: ellipsis; white-space: nowrap; }
 .reference-cycle-option__status { margin-inline-start: var(--spacing-2); font-size: var(--font-size-xs); }
 .reference-cycle-option__dates { color: var(--color-text-placeholder); font-size: var(--font-size-xs); line-height: var(--performance-reference-cycle-date-line-height); }
-.reference-cycle-option__check { flex: 0 0 var(--performance-select-check-size); width: var(--performance-select-check-size); height: var(--performance-select-check-size); color: var(--performance-select-check-color); }
 </style>

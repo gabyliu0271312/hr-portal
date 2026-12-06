@@ -35,7 +35,7 @@ describe('PerformanceTodoNotificationDialog', () => {
     expect(wrapper.get('#todo-notification-title').text()).toBe('编辑待办任务通知')
     await wrapper.setProps({ title: '编辑绩效进度日报通知' })
     expect(wrapper.get('#todo-notification-title').text()).toBe('编辑绩效进度日报通知')
-    expect(wrapper.findAll('input[name="todo-notification-frequency"]')).toHaveLength(3)
+    expect(wrapper.findAll('[aria-label="通知频率"] input[type="radio"]')).toHaveLength(3)
     expect(wrapper.findAll('[role="radiogroup"]')).toHaveLength(2)
     wrapper.unmount()
   })

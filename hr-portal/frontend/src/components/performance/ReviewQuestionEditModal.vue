@@ -4,6 +4,9 @@ import type { ReviewQuestion, ReviewQuestionForm, ReviewRuleOption } from './rev
 import UiButton from '../ui/UiButton.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import ReviewQuestionFormType from './ReviewQuestionFormType.vue'
+import PerformanceRadioGroup from './PerformanceRadioGroup.vue'
+
+const languageOptions = ['中文', '英文'].map(value => ({ value, label: value }))
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -58,10 +61,7 @@ function handleSubmit() {
   >
     <el-form label-width="96px" label-position="left">
       <el-form-item label="语言">
-        <el-radio-group v-model="form.language">
-          <el-radio value="中文">中文</el-radio>
-          <el-radio value="英文">英文</el-radio>
-        </el-radio-group>
+        <PerformanceRadioGroup :model-value="form.language" :options="languageOptions" aria-label="语言" @update:model-value="form.language = $event as ReviewQuestionForm['language']" />
       </el-form-item>
       <el-form-item label="名称" required>
         <el-input v-model="form.name" placeholder="请输入名称" />

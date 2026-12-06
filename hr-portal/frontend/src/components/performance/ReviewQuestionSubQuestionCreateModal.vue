@@ -2,6 +2,7 @@
 import { reactive, watch } from 'vue'
 import type { ReviewQuestionForm, ReviewRuleOption } from './reviewQuestionTypes'
 import UiButton from '../ui/UiButton.vue'
+import UiCheckbox from '../ui/UiCheckbox.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import PerformanceRequiredLabel from './PerformanceRequiredLabel.vue'
 import PerformanceTextField from './PerformanceTextField.vue'
@@ -56,8 +57,8 @@ function submit() {
         <div class="sub-question-modal-field">
           <span class="field-label">语言</span>
           <div class="language-options">
-            <label><input type="checkbox" checked disabled />中文</label>
-            <label><input type="checkbox" disabled />英文</label>
+            <UiCheckbox :model-value="true" disabled compact>中文</UiCheckbox>
+            <UiCheckbox :model-value="false" disabled compact>英文</UiCheckbox>
           </div>
         </div>
         <div class="sub-question-modal-field">
@@ -105,9 +106,7 @@ function submit() {
 .sub-question-modal-field { margin-bottom: var(--spacing-5); }
 .sub-question-modal-input { width: 100%; height: var(--performance-control-height); padding: 4px var(--performance-input-padding-x); box-sizing: border-box; border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius); outline: none; font: inherit; transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard); }
 .sub-question-modal-input:focus { border-color: var(--performance-field-border-focus); box-shadow: var(--performance-field-focus-ring); }
-.language-options { display: flex; gap: var(--spacing-4); height: 22px; align-items: center; color: var(--color-text-secondary); }
-.language-options label { display: inline-flex; gap: var(--spacing-2); align-items: center; }
-.language-options input { width: 16px; height: 16px; margin: 0; }
+.language-options { display: flex; flex-wrap: wrap; gap: var(--spacing-4); align-items: center; }
 .field-label { display: block; height: 22px; margin-bottom: var(--performance-field-label-gap); color: var(--color-text-primary); font-weight: 600; line-height: 22px; }
 .sub-question-modal-footer { display: flex; justify-content: flex-end; gap: var(--performance-button-gap); }
 .sub-question-modal-footer :deep(.performance-button) { min-width: var(--performance-button-min-width); }

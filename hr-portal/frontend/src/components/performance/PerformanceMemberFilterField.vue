@@ -75,7 +75,7 @@ defineExpose({ open })
           <div v-else-if="error" role="alert" class="member-filter-field__empty">{{ error }} <UiButton variant="text" @click="emit('retry')">重试</UiButton></div>
           <div v-for="(nodes, depth) in loading || error ? [] : columns" :key="depth" class="member-filter-field__column" role="listbox" :aria-label="depth ? '下级筛选字段' : '筛选字段'">
             <button v-for="node in nodes" :key="node.value" class="member-filter-field__option" type="button" role="option" :aria-selected="modelValue === node.value" :aria-expanded="node.children ? path[depth] === node.value : undefined" @mouseenter="node.children && choose(node, depth)" @click="choose(node, depth)">
-              <span>{{ node.label }}</span><span v-if="node.children" aria-hidden="true">›</span><span v-else-if="node.value === modelValue" aria-hidden="true"><PerformanceSymbol name="ListCheckBoldOutlined" /></span>
+              <span>{{ node.label }}</span><span v-if="node.children" aria-hidden="true">›</span><PerformanceSymbol v-else-if="node.value === modelValue" name="ListCheckBoldOutlined" selection />
             </button>
             <div v-if="!nodes.length" class="member-filter-field__empty" role="status">{{ path[depth - 1] === 'group:历史周期绩效结果' ? '暂无可用周期' : '没有找到相关结果' }}</div>
           </div>

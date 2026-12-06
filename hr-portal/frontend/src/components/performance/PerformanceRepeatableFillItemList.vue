@@ -45,7 +45,7 @@
         </template>
         <template v-else>
           <div v-if="showQuestionType" class="fill-item-fields">
-            <fieldset class="type-field"><legend>填写题类型<i>*</i></legend><label v-for="option in questionTypeOptions" :key="option.value" class="question-type-option"><input :checked="(item.questionType || 'text') === option.value" type="radio" :name="`custom-question-type-${item.id}`" :value="option.value" @change="setQuestionType(item.id, option.value)" /><span>{{ option.label }}</span></label></fieldset>
+            <fieldset class="type-field"><legend>填写题类型<i>*</i></legend><PerformanceRadioGroup class="question-type-option" :model-value="item.questionType || 'text'" :options="questionTypeOptions" name="custom-question-type" aria-label="填写题类型" @update:model-value="setQuestionType(item.id, $event)" /></fieldset>
             <template v-if="item.questionType === 'tag'">
               <PerformanceAssessmentSelect class="inside-select" label="标签型填写题" required placeholder="请选择" :options="tagOptions" :model-value="item.tagOptionId" empty-text="暂无标签题" @update:model-value="updateTag(item.id, $event)" />
               <div v-if="selectedTag(item)" class="default-all"><strong>默认全部填写</strong><UiSwitch v-model="item.defaultAll" aria-label="默认全部填写" /></div>
@@ -89,6 +89,7 @@ import PerformanceHorizontalDragHandle from './PerformanceHorizontalDragHandle.v
 import PerformanceFormField from './PerformanceFormField.vue'
 import PerformanceItemAddMenu from './PerformanceItemAddMenu.vue'
 import PerformancePromptForm from './PerformancePromptForm.vue'
+import PerformanceRadioGroup from './PerformanceRadioGroup.vue'
 import UiSortableList from '../ui/UiSortableList.vue'
 import UiSwitch from '../ui/UiSwitch.vue'
 
@@ -148,34 +149,31 @@ function selectRating(item: FillItem, value: string) { const option = props.rati
 .has-horizontal-handle .performance-horizontal-drag-handle{position:absolute;top:0;left:0}
 .has-horizontal-handle .config-box__heading{padding-top:24px}
 .repeatable-fill-item-list { display: flex; flex-direction: column; }
-.config-box { border: 1px solid #dee0e3; border-radius: 6px; }
+.config-box { border: var(--ui-control-border-width) solid var(--performance-content-option-card-border); border-radius: var(--radius-md); }
 .saved-item { overflow: hidden; }
-.config-box__heading { display: flex; align-items: center; min-height: 42px; padding: 10px 12px 10px 20px; box-sizing: border-box; background: #f8f9fa; color: #646a73; }
-.item-card__title { flex: 1; font-size: 12px; font-weight: 400; line-height: 18px; }
+.config-box__heading { display: flex; align-items: center; min-height: 42px; padding: var(--spacing-25) var(--spacing-3) var(--spacing-25) var(--spacing-5); box-sizing: border-box; background: var(--performance-evaluation-rule-surface); color: var(--color-text-tertiary); }
+.item-card__title { flex: 1; font-size: var(--font-size-xs); font-weight: var(--font-weight-normal); line-height: var(--line-height-base); }
 .item-card__actions { display: flex; align-items: center; }
-.item-card__actions button { display: grid; place-items: center; width: 24px; height: 24px; padding: 4px; border: 0; background: transparent; color: #646a73; cursor: pointer; }
+.item-card__actions button { display: grid; place-items: center; width: var(--spacing-6); height: var(--spacing-6); padding: var(--spacing-1); border: 0; background: transparent; color: var(--color-text-tertiary); cursor: pointer; }
 .item-card__actions button:hover, .item-card__actions button:focus-visible { background: var(--performance-menu-item-hover-background); outline: 0; }
-.item-card__actions svg { width: 12px; }
+.item-card__actions svg { width: var(--spacing-3); }
 .fill-item-fields, .prompt-item-fields { padding: var(--spacing-5); }
-.fill-item-fields .type-field { margin: 0 0 20px; padding: 0; border: 0; }
-.fill-item-fields .type-field legend { margin-bottom: 8px; font-weight: 600; }
-.fill-item-fields .type-field i { margin-left: 2px; color: #f54a45; font-style: normal; }
-.question-type-option { display: inline-flex; align-items: center; height: 22px; margin-right: 24px; color: #1f2329; line-height: 22px; cursor: pointer; }
-.question-type-option input { width: 16px; height: 16px; margin: 0 8px 0 0; accent-color: var(--color-primary); }
-.single-options { display: flex; flex-direction: column; gap: 8px; }
-.single-options__legend { color: #1f2329; font-size: 14px; line-height: 22px; }
-.single-options__legend i { margin-left: 2px; color: #f54a45; font-style: normal; }
-.single-options__row { display: flex; align-items: center; gap: 8px; }
-.single-options__input { flex: 1; min-width: 0; height: 32px; padding: 0 12px; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; font-family: inherit; font-size: 14px; line-height: 22px; color: #1f2329; }
-.single-options__input:focus { border-color: #1456f0; outline: none; }
-.single-options__remove { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid #d0d3d6; border-radius: 6px; background: #fff; color: #646a73; cursor: pointer; }
-.single-options__remove:disabled { color: #bbbfc4; cursor: not-allowed; }
-.single-options__add { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; height: 32px; padding: 0 12px; border: 1px solid #d0d3d6; border-radius: 6px; background: #fff; font-family: inherit; font-size: 14px; color: #1f2329; cursor: pointer; }
+.fill-item-fields .type-field { min-width: 0; margin: 0 0 var(--spacing-5); padding: 0; border: 0; }
+.fill-item-fields .type-field legend { margin-bottom: var(--spacing-2); font-weight: var(--font-weight-semibold); }
+.fill-item-fields .type-field i, .single-options__legend i { margin-left: var(--radius-xs); color: var(--performance-field-error-color); font-style: normal; }
+.single-options { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.single-options__legend { color: var(--color-text-primary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
+.single-options__row { display: flex; align-items: center; gap: var(--spacing-2); }
+.single-options__input { flex: 1; min-width: 0; height: var(--performance-control-height); padding: 0 var(--spacing-3); box-sizing: border-box; border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); font-family: inherit; font-size: var(--font-size-md); line-height: var(--performance-input-line-height); color: var(--color-text-primary); }
+.single-options__input:focus { border-color: var(--color-primary-hover); outline: none; }
+.single-options__remove { display: inline-flex; align-items: center; justify-content: center; width: var(--performance-control-height); height: var(--performance-control-height); padding: 0; border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-text-tertiary); cursor: pointer; }
+.single-options__remove:disabled { color: var(--color-border); cursor: not-allowed; }
+.single-options__add { display: inline-flex; align-items: center; gap: var(--spacing-1); align-self: flex-start; height: var(--performance-control-height); padding: 0 var(--spacing-3); border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); background: var(--color-bg-card); font-family: inherit; font-size: var(--font-size-md); color: var(--color-text-primary); cursor: pointer; }
 .fill-item-fields .inside-select, .saved-item > .inside-select { margin: 18px 20px; }
 .fill-item-fields .default-all { margin: 16px 0 0; }
 .drag-instruction, .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.add-area { margin-top: 8px; }
-.add-button { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 46px; border: 0; background: #f5f6f7; color: #245bdb; font: inherit; cursor: pointer; }
-.add-button:hover, .add-button:focus-visible { background: #eff0f1; outline: 0; }
-.add-button svg { width: 14px; }
+.add-area { margin-top: var(--spacing-2); }
+.add-button { display: flex; align-items: center; justify-content: center; gap: var(--spacing-1); width: 100%; height: 46px; border: 0; background: var(--ui-page-background); color: var(--color-primary-active); font: inherit; cursor: pointer; }
+.add-button:hover, .add-button:focus-visible { background: var(--color-surface-disabled); outline: 0; }
+.add-button svg { width: var(--performance-inline-choice-icon-size); }
 </style>

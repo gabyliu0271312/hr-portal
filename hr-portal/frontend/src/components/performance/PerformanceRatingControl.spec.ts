@@ -10,8 +10,21 @@ describe('PerformanceRatingControl', () => {
     const wrapper = mount(PerformanceRatingControl, { props: { options, displayMode: '标签样式', interactive: true } })
     expect(wrapper.findAll('.performance-rating-control__option').map(item => item.text())).toEqual(['卓越', '符合预期'])
     expect(wrapper.findAll('.performance-rating-control__connector')).toHaveLength(1)
-    await wrapper.findAll('.performance-rating-control__option')[1].trigger('click')
+    await wrapper.findAll('.performance-rating-control__option')[1].get('input[type="radio"]').setValue(true)
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['a'])
+  })
+
+  it('moves keyboard focus through readonly rating details without selecting a value', async () => {
+    const wrapper = mount(PerformanceRatingControl, { attachTo: document.body, props: { options, modelValue: 's', previewHover: true } })
+    const [first, second] = wrapper.findAll<HTMLElement>('button[role="radio"]')
+    expect([first.element.tabIndex, second.element.tabIndex]).toEqual([0, -1])
+    first.element.focus()
+    await first.trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(second.element)
+    expect([first.element.tabIndex, second.element.tabIndex]).toEqual([-1, 0])
+    expect(second.attributes('aria-checked')).toBe('false')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('renders and updates dropdown-style ratings', async () => {
@@ -28,7 +41,7 @@ describe('PerformanceRatingControl', () => {
     if (displayMode === '下拉样式') await wrapper.get('.performance-select-shell__selector').trigger('click')
     const selector = displayMode === '标签样式' ? '.rating-option' : '[role="option"]'
     expect(wrapper.findAll(selector).map(option => option.text())).toEqual(['卓越', '符合预期', '不了解'])
-    if (displayMode === '标签样式') await wrapper.findAll(selector)[2].trigger('click')
+    if (displayMode === '标签样式') await wrapper.findAll(selector)[2].get('input[type="radio"]').setValue(true)
     else await wrapper.findAll(selector)[2].trigger('click')
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['__unknown__'])
     expect(source[2].label).toBe('旧值')
@@ -62,7 +75,7 @@ describe('PerformanceRatingControl', () => {
     const wrapper = mount(PerformanceRatingControl, { props: { options: [configured, { id: 'five', code: '5星', label: '卓越', name: '卓越', description: '结果突出', color: 'rgb(183, 237, 177)' }], modelValue: 'one', interactive: true }, attachTo: document.body })
     const selected = wrapper.findAll('.rating-option')[0]
     expect(selected.text()).toBe('1星')
-    expect(selected.attributes('aria-checked')).toBe('true')
+    expect(selected.get<HTMLInputElement>('input[type="radio"]').element.checked).toBe(true)
     expect(selected.attributes('style')).toContain('background: rgb(253, 226, 226)')
     await selected.trigger('mouseenter')
     const popup = document.body.querySelector('.performance-rating-popover') as HTMLElement
@@ -70,7 +83,7 @@ describe('PerformanceRatingControl', () => {
     expect(popup.textContent).toContain('不合格')
     expect(popup.textContent).toContain('结果低于标准')
     expect((popup.querySelector('.performance-rating-control__code') as HTMLElement).style.backgroundColor).toBe('rgb(253, 226, 226)')
-    await wrapper.findAll('.rating-option')[1].trigger('click')
+    await wrapper.findAll('.rating-option')[1].get('input[type="radio"]').setValue(true)
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['five'])
     expect(wrapper.emitted('update:modelValue')?.at(-1)).not.toContain('1星')
     wrapper.unmount()

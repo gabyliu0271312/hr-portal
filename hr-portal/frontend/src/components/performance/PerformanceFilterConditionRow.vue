@@ -14,7 +14,6 @@
         :model-value="item.default"
         :label="item.label"
         :disabled="disabled || item.disable_set_default"
-        checked-color="var(--ui-checkbox-checked)"
         @update:model-value="$emit('toggle', $event)"
       />
     </div>

@@ -30,20 +30,15 @@
           <div class="invite-settings-field-label">按与被评估人的关系邀请</div>
           <div class="invite-settings-surface">
             <div class="invite-settings-field-label">选择与被评估人的关系</div>
-            <PerformanceSelectShell
-              v-model="relationDraft"
-              :selected-items="selectedRelations"
+            <PerformanceSearchSelect
+              :model-value="relationDraft"
+              :options="relationOptions"
+              multiple
               placeholder="请选择"
               aria-label="选择与被评估人的关系"
-              popup-label="与被评估人的关系选项"
               :disabled="lockedFields"
-            >
-              <template #default="{ query, focus }">
-                <button v-for="option in relationOptions.filter(item => item.label.includes(query.trim()))" :key="option.value" class="invite-settings-option" type="button" role="option" :aria-selected="relationDraft.includes(option.value)" @click="toggleRelation(option.value, focus)">
-                  <span class="invite-settings-option__checkbox" :class="{ 'is-selected': relationDraft.includes(option.value) }">{{ relationDraft.includes(option.value) ? '✓' : '' }}</span>{{ option.label }}
-                </button>
-              </template>
-            </PerformanceSelectShell>
+              @update:model-value="relationDraft = Array.isArray($event) ? $event : []"
+            />
           </div>
         </div>
       </section>
@@ -128,7 +123,9 @@
               <small>邀请到此人数时，系统将进行提示</small>
               <div class="invite-settings-number-with-prefix">
                 <PerformanceSelectShell
+                  ref="maxModeSelect"
                   v-model="maxInviteModeValues"
+                  @keydown="navigatePrefix($event, maxModeSelect, () => maxModeList)"
                   :selected-items="selectedMaxInviteModeItems"
                   selection-style="plain"
                   :open-on-focus="false"
@@ -141,11 +138,13 @@
                   class="invite-settings-prefix-select"
                 >
                   <template #default="{ close }">
-                    <button class="invite-settings-prefix-option" type="button" role="option" :aria-selected="maxInviteModeValues.includes('SUGGESTED')" @click="selectMaxInviteMode('SUGGESTED', close)">
-                      <span>建议值<small>到达建议值后，被评估人仍可继续邀请 360° 评估人</small></span>
-                      <svg v-if="maxInviteModeValues.includes('SUGGESTED')" width="12" height="12" viewBox="0 0 24 24" fill="none" data-icon="ListCheckBoldOutlined" aria-hidden="true"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor" /></svg>
-                    </button>
-                    <button class="invite-settings-prefix-option invite-settings-prefix-option--limit" type="button" role="option" :aria-selected="maxInviteModeValues.includes('LIMIT')" @click="selectMaxInviteMode('LIMIT', close)"><span>限制值<small>到达限制值后，被评估人不可继续邀请 360° 评估人</small></span><svg v-if="maxInviteModeValues.includes('LIMIT')" width="12" height="12" viewBox="0 0 24 24" fill="none" data-icon="ListCheckBoldOutlined" aria-hidden="true"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor" /></svg></button>
+                    <div ref="maxModeList" role="listbox" aria-label="最多邀请人数提示方式选项">
+                      <button class="invite-settings-prefix-option" type="button" role="option" :aria-selected="maxInviteModeValues.includes('SUGGESTED')" @click="selectMaxInviteMode('SUGGESTED', close)">
+                        <span>建议值<small>到达建议值后，被评估人仍可继续邀请 360° 评估人</small></span>
+                        <PerformanceSymbol v-if="maxInviteModeValues.includes('SUGGESTED')" name="ListCheckBoldOutlined" selection />
+                      </button>
+                      <button class="invite-settings-prefix-option invite-settings-prefix-option--limit" type="button" role="option" :aria-selected="maxInviteModeValues.includes('LIMIT')" @click="selectMaxInviteMode('LIMIT', close)"><span>限制值<small>到达限制值后，被评估人不可继续邀请 360° 评估人</small></span><PerformanceSymbol v-if="maxInviteModeValues.includes('LIMIT')" name="ListCheckBoldOutlined" selection /></button>
+                    </div>
                   </template>
                 </PerformanceSelectShell>
                 <PerformanceNumberInput
@@ -170,7 +169,9 @@
             <div v-if="secondPromptEnabled" class="invite-settings-number-field invite-settings-second-prompt">
               <div class="invite-settings-number-with-prefix">
                 <PerformanceSelectShell
+                  ref="secondModeSelect"
                   v-model="secondPromptModeValues"
+                  @keydown="navigatePrefix($event, secondModeSelect, () => secondModeList)"
                   :selected-items="selectedSecondPromptModeItems"
                   selection-style="plain"
                   :open-on-focus="false"
@@ -183,11 +184,13 @@
                   class="invite-settings-prefix-select"
                 >
                   <template #default="{ close }">
-                    <button class="invite-settings-prefix-option" type="button" role="option" :aria-selected="secondPromptModeValues.includes('SUGGESTED')" @click="selectSecondPromptMode('SUGGESTED', close)">
-                      <span>建议值<small>到达建议值后，被评估人仍可继续邀请 360° 评估人</small></span>
-                      <svg v-if="secondPromptModeValues.includes('SUGGESTED')" width="12" height="12" viewBox="0 0 24 24" fill="none" data-icon="ListCheckBoldOutlined" aria-hidden="true"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor" /></svg>
-                    </button>
-                    <button class="invite-settings-prefix-option invite-settings-prefix-option--limit" type="button" role="option" :aria-selected="secondPromptModeValues.includes('LIMIT')" @click="selectSecondPromptMode('LIMIT', close)"><span>限制值<small>到达限制值后，被评估人不可继续邀请 360° 评估人</small></span><svg v-if="secondPromptModeValues.includes('LIMIT')" width="12" height="12" viewBox="0 0 24 24" fill="none" data-icon="ListCheckBoldOutlined" aria-hidden="true"><path d="M4 11.293a1 1 0 0 1 1.414 0l4.072 4.07 9.07-9.07a1 1 0 0 1 1.415 0l.706.707a1 1 0 0 1 0 1.414L10.193 18.9a1 1 0 0 1-1.415 0l-5.485-5.485a1 1 0 0 1 0-1.414L4 11.293Z" fill="currentColor" /></svg></button>
+                    <div ref="secondModeList" role="listbox" aria-label="二次触发提示方式选项">
+                      <button class="invite-settings-prefix-option" type="button" role="option" :aria-selected="secondPromptModeValues.includes('SUGGESTED')" @click="selectSecondPromptMode('SUGGESTED', close)">
+                        <span>建议值<small>到达建议值后，被评估人仍可继续邀请 360° 评估人</small></span>
+                        <PerformanceSymbol v-if="secondPromptModeValues.includes('SUGGESTED')" name="ListCheckBoldOutlined" selection />
+                      </button>
+                      <button class="invite-settings-prefix-option invite-settings-prefix-option--limit" type="button" role="option" :aria-selected="secondPromptModeValues.includes('LIMIT')" @click="selectSecondPromptMode('LIMIT', close)"><span>限制值<small>到达限制值后，被评估人不可继续邀请 360° 评估人</small></span><PerformanceSymbol v-if="secondPromptModeValues.includes('LIMIT')" name="ListCheckBoldOutlined" selection /></button>
+                    </div>
                   </template>
                 </PerformanceSelectShell>
                 <PerformanceNumberInput
@@ -253,6 +256,8 @@ import PerformanceProject360InviteImportDialog from './PerformanceProject360Invi
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
 import PerformanceNumberInput from './PerformanceNumberInput.vue'
 import PerformanceSelectShell from './PerformanceSelectShell.vue'
+import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
+import PerformanceSymbol from './PerformanceSymbol.vue'
 import UiSwitch from '../ui/UiSwitch.vue'
 
 type InviteSettings = NonNullable<PerformanceProjectFlowSettings['node_settings'][string]['invite']>
@@ -311,7 +316,10 @@ const selectedMaxInviteModeItems = computed(() => maxInviteModeItems.filter(item
 const selectedSecondPromptModeItems = computed(() => maxInviteModeItems.filter(item => secondPromptModeValues.value.includes(item.value)))
 
 const relationOptions = [{ value: 'DIRECT_SUBORDINATES', label: '直属下级' }]
-const selectedRelations = computed(() => relationOptions.filter(option => relationDraft.value.includes(option.value)))
+const maxModeSelect = ref<InstanceType<typeof PerformanceSelectShell>>()
+const secondModeSelect = ref<InstanceType<typeof PerformanceSelectShell>>()
+const maxModeList = ref<HTMLElement>()
+const secondModeList = ref<HTMLElement>()
 const defaultInviteNotes = [
   '如果有 360° 邀请/确认环节：系统将在 360° 邀请/确认提交后，自动邀请默认人员。',
   '如果没有 360° 邀请/确认环节，系统将在 360° 评估环节开始时，自动邀请默认人员。',
@@ -342,9 +350,39 @@ function hydrate(value: InviteSettings) {
   relationDraft.value = draft.value.default_invite === 'DIRECT_SUBORDINATES' ? ['DIRECT_SUBORDINATES'] : []
   recommendedRoles.value = [...draft.value.recommended_invite]
 }
-function toggleRelation(value: string, focus: () => void) {
-  relationDraft.value = relationDraft.value.includes(value) ? relationDraft.value.filter(item => item !== value) : [...relationDraft.value, value]
-  focus()
+async function navigatePrefix(event: KeyboardEvent, select: InstanceType<typeof PerformanceSelectShell> | undefined, getList: () => HTMLElement | undefined) {
+  if (!select || event.isComposing || event.defaultPrevented) return
+  const target = event.target as HTMLElement
+  if (!target.matches('[role="combobox"], [role="option"]')) return
+  if (event.key === 'Escape' && select.isOpen) {
+    event.stopPropagation()
+    select.close()
+    return
+  }
+  const activation = event.key === 'Enter' || event.key === ' '
+  if (activation && target.matches('[role="option"]')) return
+  if (!activation && !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  if (!select.isOpen && (event.key === 'Home' || event.key === 'End')) return
+  event.preventDefault()
+  event.stopPropagation()
+  const opening = !select.isOpen
+  if (opening) {
+    select.openMenu()
+    await nextTick()
+    await nextTick()
+  }
+  const options = Array.from(getList()?.querySelectorAll<HTMLButtonElement>('[role="option"]') || [])
+  if (!options.length) return
+  const selected = options.find(option => option.getAttribute('aria-selected') === 'true')
+  if (opening) {
+    const option = selected || options[0]
+    option.focus()
+  } else if (activation) selected?.click()
+  else {
+    const current = options.indexOf(target as HTMLButtonElement)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' || (current < 0 && event.key === 'ArrowUp') ? options.length - 1 : (current + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length
+    options[next].focus()
+  }
 }
 function toggleEmployeeType(value: string, enabled: boolean) {
   const selected = draft.value.limit_employee_types || []
@@ -404,7 +442,7 @@ watch(importOpen, async visible => {
 </script>
 
 <style scoped>
-.invite-settings-drawer__header-content{display:flex;min-width:0;align-items:center}.invite-settings-drawer__title{display:flex;flex-direction:column;min-width:0}.invite-settings-drawer__title strong{color:var(--color-text-primary);font-size:16px;font-weight:600;line-height:24px}.invite-settings-drawer__title span{color:var(--color-text-secondary);font-size:14px;font-weight:400;line-height:24px}.invite-settings-drawer{width:624px;max-width:100%;min-width:0;color:var(--color-text-primary);font:400 var(--font-size-md)/22px var(--font-sans)}.invite-settings-section{min-width:0}.invite-settings-section--spaced{margin-top:var(--spacing-7)}.invite-settings-section h3{position:relative;margin:0;padding-left:8px;box-sizing:border-box;color:var(--color-text-primary);font-size:16px;font-weight:600;line-height:24px}.invite-settings-section h3::before{display:block;position:absolute;top:5px;left:0;width:2px;height:14px;content:"";background:var(--color-primary)}.invite-settings-section__header{display:flex;flex-direction:column}.invite-settings-section__description{max-width:600px;margin-top:var(--spacing-2);color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-section__description p{display:flex;align-items:flex-start;margin:0}.invite-settings-section__description p+p{margin-top:var(--spacing-1)}.invite-settings-section__description p>span{display:block;flex:0 0 4px;width:4px;height:4px;margin:10px 8px 0 0;overflow:hidden;box-sizing:border-box;border:2px solid var(--color-text-placeholder);border-radius:var(--radius-pill);color:var(--color-text-secondary)}.invite-settings-section__body{margin-top:var(--spacing-4)}.invite-settings-field-label{margin-bottom:var(--spacing-2);color:var(--color-text-primary);font-weight:600;line-height:22px}.invite-settings-surface{width:100%;padding:var(--spacing-4);box-sizing:border-box;border-radius:var(--radius-md);background:var(--performance-review-readonly-surface)}.invite-settings-surface .invite-settings-field-label{font-weight:400}.invite-settings-surface :deep(.performance-select-shell){width:100%}.invite-settings-switch-line{display:flex;align-items:center;justify-content:space-between;min-height:22px;color:var(--color-text-primary);font-size:14px;line-height:22px}.invite-settings-switch-line+.invite-settings-switch-line{margin-top:var(--spacing-4)}.invite-settings-switch-line--section-title{justify-content:flex-start;gap:var(--spacing-2)}.invite-settings-switch-line--section-title h3{margin:0;font-size:16px}.invite-settings-muted{margin:var(--spacing-2) 0 0;color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-surface--import{display:flex;align-items:center;height:64px}.invite-settings-surface--settings{min-height:90px}.invite-settings-surface--limits{min-height:346px}.invite-settings-import-icon{margin-right:var(--spacing-1);flex:none}.invite-settings-check-group{display:flex;flex-direction:column;gap:var(--spacing-2);margin-top:var(--spacing-3)}.invite-settings-check-group p{margin:calc(var(--spacing-1) * -1) 0 0 24px;color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-subsection{margin-top:var(--spacing-4)}.invite-settings-surface--limits{display:flex;flex-direction:column;gap:var(--spacing-4)}.invite-settings-number-field{display:grid;grid-template-columns:1fr;gap:var(--spacing-1);color:var(--color-text-primary);font-size:14px;line-height:22px}.invite-settings-number-field small{color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-number-with-prefix{display:flex;align-items:stretch;width:max-content;max-width:100%}.invite-settings-number-with-prefix :deep(.performance-select-shell){width:90px;flex:0 0 90px}.invite-settings-number-with-prefix :deep(.performance-select-shell__selector.invite-settings-prefix-select){height:33px;min-height:33px;padding-left:11px;border-radius:var(--radius-md) 0 0 var(--radius-md)}.invite-settings-number-with-prefix :deep(.performance-select-shell__selector.invite-settings-prefix-select:hover),.invite-settings-number-with-prefix :deep(.performance-select-shell.is-open .performance-select-shell__selector.invite-settings-prefix-select){border-color:var(--color-primary)}.invite-settings-number-with-prefix :deep(.performance-select-shell__tag){color:var(--color-text-primary)}.invite-settings-number-with-prefix :deep(.performance-select-shell__tag-content){overflow:visible}.invite-settings-number-with-prefix :deep(.performance-number-input){border-radius:0 var(--radius-md) var(--radius-md) 0}.invite-settings-prefix-option{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:calc(100% - 6px);min-height:74px;margin:1px 3px;padding:4px 8px;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--color-text-primary);font:400 var(--font-size-md)/22px var(--font-sans);text-align:left;cursor:pointer}.invite-settings-prefix-option[aria-selected="true"]{background:rgba(31,35,41,.08);color:var(--color-primary-hover)}.invite-settings-prefix-option[aria-selected="true"] small{color:var(--color-text-placeholder)}.invite-settings-prefix-option--limit{color:var(--color-text-primary);cursor:pointer}.invite-settings-prefix-option>span{display:flex;flex-direction:column;min-width:0}.invite-settings-prefix-option small{color:var(--color-text-placeholder);font:inherit;white-space:normal}.invite-settings-prefix-option svg{flex:0 0 12px;align-self:center;color:var(--color-primary-hover)}.invite-settings-prefix-option--disabled{color:var(--color-border);cursor:not-allowed}.invite-settings-prefix-option--disabled small{color:var(--color-border)}.invite-settings-required{margin-left:var(--spacing-1);color:var(--color-text-danger-strong)}.invite-settings-error{display:block;margin-top:var(--spacing-1);color:var(--performance-field-error-color);font-size:var(--performance-field-error-font-size);line-height:var(--performance-field-error-line-height)}.invite-settings-second-prompt{margin-top:var(--spacing-2)}.invite-settings-checkbox-line{display:flex;align-items:center;gap:var(--spacing-2);min-height:22px;color:var(--color-text-primary);font-size:14px;line-height:22px}.invite-settings-checkbox-line input{width:16px;height:16px;margin:0;accent-color:var(--color-primary-hover)}.invite-settings-checkbox-line--disabled{color:var(--color-text-placeholder)}.invite-settings-role-list{display:flex;flex-direction:column;gap:var(--spacing-2);margin-left:24px}.invite-settings-option{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:5px 10px;border:0;background:transparent;color:var(--color-text-primary);font:400 14px/22px var(--font-sans);text-align:left;cursor:pointer}.invite-settings-option:hover{background:var(--color-bg-page)}.invite-settings-option__checkbox{display:grid;place-items:center;width:16px;height:16px;box-sizing:border-box;border:1px solid var(--color-border);border-radius:var(--radius-sm);color:var(--color-bg-card);font-size:12px}.invite-settings-option__checkbox.is-selected{border-color:var(--color-primary-hover);background:var(--color-primary-hover)}.invite-settings-drawer__body :deep(.performance-drawer__body){overflow:auto;padding:24px 24px 40px;box-sizing:border-box}@media (max-width:700px){.invite-settings-drawer__body :deep(.performance-drawer__panel){width:min(680px,100vw)!important}.invite-settings-surface{padding:var(--spacing-3)}.invite-settings-section--spaced{margin-top:var(--spacing-6)}}
+.invite-settings-drawer__header-content{display:flex;min-width:0;align-items:center}.invite-settings-drawer__title{display:flex;flex-direction:column;min-width:0}.invite-settings-drawer__title strong{color:var(--color-text-primary);font-size:16px;font-weight:600;line-height:24px}.invite-settings-drawer__title span{color:var(--color-text-secondary);font-size:14px;font-weight:400;line-height:24px}.invite-settings-drawer{width:624px;max-width:100%;min-width:0;color:var(--color-text-primary);font:400 var(--font-size-md)/22px var(--font-sans)}.invite-settings-section{min-width:0}.invite-settings-section--spaced{margin-top:var(--spacing-7)}.invite-settings-section h3{position:relative;margin:0;padding-left:8px;box-sizing:border-box;color:var(--color-text-primary);font-size:16px;font-weight:600;line-height:24px}.invite-settings-section h3::before{display:block;position:absolute;top:5px;left:0;width:2px;height:14px;content:"";background:var(--color-primary)}.invite-settings-section__header{display:flex;flex-direction:column}.invite-settings-section__description{max-width:600px;margin-top:var(--spacing-2);color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-section__description p{display:flex;align-items:flex-start;margin:0}.invite-settings-section__description p+p{margin-top:var(--spacing-1)}.invite-settings-section__description p>span{display:block;flex:0 0 4px;width:4px;height:4px;margin:10px 8px 0 0;overflow:hidden;box-sizing:border-box;border:2px solid var(--color-text-placeholder);border-radius:var(--radius-pill);color:var(--color-text-secondary)}.invite-settings-section__body{margin-top:var(--spacing-4)}.invite-settings-field-label{margin-bottom:var(--spacing-2);color:var(--color-text-primary);font-weight:600;line-height:22px}.invite-settings-surface{width:100%;padding:var(--spacing-4);box-sizing:border-box;border-radius:var(--radius-md);background:var(--performance-review-readonly-surface)}.invite-settings-surface .invite-settings-field-label{font-weight:400}.invite-settings-surface :deep(.performance-select-shell){width:100%}.invite-settings-switch-line{display:flex;align-items:center;justify-content:space-between;min-height:22px;color:var(--color-text-primary);font-size:14px;line-height:22px}.invite-settings-switch-line+.invite-settings-switch-line{margin-top:var(--spacing-4)}.invite-settings-switch-line--section-title{justify-content:flex-start;gap:var(--spacing-2)}.invite-settings-switch-line--section-title h3{margin:0;font-size:16px}.invite-settings-muted{margin:var(--spacing-2) 0 0;color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-surface--import{display:flex;align-items:center;height:64px}.invite-settings-surface--settings{min-height:90px}.invite-settings-surface--limits{min-height:346px}.invite-settings-import-icon{margin-right:var(--spacing-1);flex:none}.invite-settings-check-group{display:flex;flex-direction:column;gap:var(--spacing-2);margin-top:var(--spacing-3)}.invite-settings-check-group p{margin:calc(var(--spacing-1) * -1) 0 0 24px;color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-subsection{margin-top:var(--spacing-4)}.invite-settings-surface--limits{display:flex;flex-direction:column;gap:var(--spacing-4)}.invite-settings-number-field{display:grid;grid-template-columns:1fr;gap:var(--spacing-1);color:var(--color-text-primary);font-size:14px;line-height:22px}.invite-settings-number-field small{color:var(--color-text-secondary);font-size:14px;line-height:22px}.invite-settings-number-with-prefix{display:flex;align-items:stretch;width:max-content;max-width:100%}.invite-settings-number-with-prefix :deep(.performance-select-shell){width:90px;flex:0 0 90px}.invite-settings-number-with-prefix :deep(.performance-select-shell__selector.invite-settings-prefix-select){height:33px;min-height:33px;padding-left:11px;border-radius:var(--radius-md) 0 0 var(--radius-md)}.invite-settings-number-with-prefix :deep(.performance-select-shell__selector.invite-settings-prefix-select:hover),.invite-settings-number-with-prefix :deep(.performance-select-shell.is-open .performance-select-shell__selector.invite-settings-prefix-select){border-color:var(--color-primary)}.invite-settings-number-with-prefix :deep(.performance-select-shell__tag){color:var(--color-text-primary)}.invite-settings-number-with-prefix :deep(.performance-select-shell__tag-content){overflow:visible}.invite-settings-number-with-prefix :deep(.performance-number-input){border-radius:0 var(--radius-md) var(--radius-md) 0}.invite-settings-prefix-option{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:calc(100% - 6px);min-height:74px;margin:1px 3px;padding:4px 8px;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--color-text-primary);font:400 var(--font-size-md)/22px var(--font-sans);text-align:left;cursor:pointer}.invite-settings-prefix-option[aria-selected="true"]{background:rgba(31,35,41,.08);color:var(--color-primary-hover)}.invite-settings-prefix-option[aria-selected="true"] small{color:var(--color-text-placeholder)}.invite-settings-prefix-option--limit{color:var(--color-text-primary);cursor:pointer}.invite-settings-prefix-option>span{display:flex;flex-direction:column;min-width:0}.invite-settings-prefix-option small{color:var(--color-text-placeholder);font:inherit;white-space:normal}.invite-settings-prefix-option svg{align-self:center}.invite-settings-prefix-option--disabled{color:var(--color-border);cursor:not-allowed}.invite-settings-prefix-option--disabled small{color:var(--color-border)}.invite-settings-required{margin-left:var(--spacing-1);color:var(--color-text-danger-strong)}.invite-settings-error{display:block;margin-top:var(--spacing-1);color:var(--performance-field-error-color);font-size:var(--performance-field-error-font-size);line-height:var(--performance-field-error-line-height)}.invite-settings-second-prompt{margin-top:var(--spacing-2)}.invite-settings-checkbox-line{display:flex;align-items:center;gap:var(--spacing-2);min-height:22px;color:var(--color-text-primary);font-size:14px;line-height:22px}.invite-settings-checkbox-line input{width:16px;height:16px;margin:0;accent-color:var(--color-primary-hover)}.invite-settings-checkbox-line--disabled{color:var(--color-text-placeholder)}.invite-settings-role-list{display:flex;flex-direction:column;gap:var(--spacing-2);margin-left:24px}.invite-settings-drawer__body :deep(.performance-drawer__body){overflow:auto;padding:24px 24px 40px;box-sizing:border-box}@media (max-width:700px){.invite-settings-drawer__body :deep(.performance-drawer__panel){width:min(680px,100vw)!important}.invite-settings-surface{padding:var(--spacing-3)}.invite-settings-section--spaced{margin-top:var(--spacing-6)}}
 .invite-settings-surface--settings .invite-settings-switch-line { justify-content: flex-start; gap: var(--spacing-2); }
 .invite-settings-scope-options { display: flex; flex-wrap: wrap; gap: var(--spacing-2) var(--spacing-6); margin-block: var(--spacing-2) var(--spacing-4); }
 .invite-settings-scope-options > .performance-checkbox { width: auto; }

@@ -796,14 +796,13 @@ describe('CycleManagement', () => {
     await flushPromises()
     expect(wrapper.find('.cycle-modal').exists()).toBe(false)
   })
-  it('renders the language options vertically with Chinese selected by default', async () => {
+  it('keeps the language checkboxes disabled and Chinese selected by default', async () => {
     const wrapper = await mountView('/performance/settings/cycles/new')
 
     const options = wrapper.findAll('.language-options label')
     expect(options.map(option => option.text())).toEqual(['中文', '英文'])
-    expect((wrapper.get('#cycle-language-zh').element as HTMLInputElement).checked).toBe(true)
-    expect((wrapper.get('#cycle-language-en').element as HTMLInputElement).checked).toBe(false)
-    expect(wrapper.get('.language-options').classes()).toContain('language-options')
+    const checkboxes = wrapper.findAll<HTMLInputElement>('.language-options input[type="checkbox"]')
+    expect(checkboxes.map(option => [option.element.checked, option.element.disabled])).toEqual([[true, true], [false, true]])
   })
 
   it('only shows scheduled lock details inside the gray settings area', async () => {

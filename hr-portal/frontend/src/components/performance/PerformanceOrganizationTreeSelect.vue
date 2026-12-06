@@ -16,7 +16,7 @@
     <template #default>
       <p v-if="description" class="organization-tree__description">{{ description }}</p>
       <div class="organization-tree__list">
-        <div class="organization-tree__scroll" role="tree">
+        <div class="organization-tree__scroll" role="tree" :aria-label="popupLabel" aria-multiselectable="true">
           <PerformanceOrganizationTreeNodes :nodes="filteredNodes" :selected="modelValue" :searching="Boolean(query.trim())" :selection-indicator="selectionIndicator" :selected-surface="selectedSurface" :default-expanded="defaultExpanded" :disabled="disabled" @toggle="toggleNode" />
           <slot v-if="!filteredNodes.length" name="empty"><div class="organization-tree__empty">暂无内容</div></slot>
         </div>
