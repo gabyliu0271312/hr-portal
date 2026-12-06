@@ -1,4 +1,4 @@
-name: Table reuse
+name: UI gate
 
 on:
   pull_request:
@@ -24,11 +24,11 @@ jobs:
           cache: npm
           cache-dependency-path: hr-portal/frontend/package-lock.json
       - run: npm ci --ignore-scripts
-      - name: Check new table reuse violations
+      - name: Check new UI reuse and design token violations
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
             BASE=$(git rev-parse HEAD^)
           fi
-          npm run check:table-reuse -- "$BASE" HEAD
+          npm run check:ui-diff -- "$BASE" HEAD
