@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
-from app.performance.self_summary_service import build_self_summary_schema, project_self_summary_answers
+from app.performance.self_summary_service import build_self_summary_schema, project_self_summary_answers, self_summary_value_empty
 
 
 def _get(value, key, default=None):
@@ -314,6 +314,13 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
     return last.astimezone(UTC).isoformat()
 
 
+def _filled_calibration_answer(value):
+    if isinstance(value, list):
+        return any(_filled_calibration_answer(item) for item in value)
+    field = {"type": "tag_with_followup"} if isinstance(value, dict) else {}
+    return not self_summary_value_empty(field, value)
+
+
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
     tasks = list(tasks)
     formal = {str(_get(task, "id")): task for task in tasks
@@ -383,6 +390,14 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
                 raise
             return None
 
-    if not isinstance(before, dict) or not before or not isinstance(after, dict) or not after:
+    if not isinstance(before, dict) or not isinstance(after, dict) or not after:
         return None
+    if not before:
+        if not exact_before or not any(_filled_calibration_answer(value) for value in after.values()):
+            return None
+        last_at = _calibration_time(last_state.get("submitted_at"))
+        task_times = {key: _calibration_time(_get(task, "submitted_at")) for key, task in formal.items()}
+        if (last_at is None or task_times[str(_get(last, "subject_ref"))] != last_at
+                or any(at is None or at > last_at for at in task_times.values())):
+            return None
     return "yes" if before != after else "no"

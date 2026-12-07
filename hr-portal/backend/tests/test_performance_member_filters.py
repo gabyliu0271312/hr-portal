@@ -1487,10 +1487,13 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
 
 
 @pytest.mark.asyncio
-async def test_management_member_calibration_filters_net_formal_results(management_filter_api):
+@pytest.mark.parametrize(("baseline", "changed"), [({"grade": "B"}, ["VISIBLE2"]), ({}, ["VISIBLE2"]), (None, [])])
+async def test_management_member_calibration_filters_net_formal_results(management_filter_api, baseline, changed):
     api = management_filter_api
-    for project_id, employee, end_grade in ((1, "VISIBLE1", "B"), (2, "VISIBLE2", "C")):
-        for phase, before, after in ((1, "B", "A"), (2, "A", end_grade)):
+    for project_id, employee, start, end_grade in (
+        (1, "VISIBLE1", {"grade": "B"}, "B"), (2, "VISIBLE2", baseline, "C"),
+    ):
+        for phase, before, after in ((1, start, "A"), (2, {"grade": "A"}, end_grade)):
             identity = project_id * 10 + phase
             timestamp = datetime(2026, 1, phase, tzinfo=UTC)
             api.db.insert(PerformanceProjectNodeSnapshot, id=identity, project_id=project_id, node_id=f"N{phase}",
@@ -1500,12 +1503,15 @@ async def test_management_member_calibration_filters_net_formal_results(manageme
                           status="completed", submitted_at=timestamp)
             api.db.session.add(PerformanceAuditEvent(id=identity, cycle_ref="C1", employee_no=employee, event_type="CALIBRATION_ADJUSTED",
                 subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(identity), actor_type="EMPLOYEE", actor_ref="ADMIN", event_at=timestamp,
-                before_state={"answers": {"grade": before}}, after_state={"shared_result_state": {"answers": {"grade": after}}}))
+                before_state={"answers": before} if before is not None else {},
+                after_state={"shared_result_state": {"answers": {"grade": after}, "submitted_at": timestamp.isoformat()}}))
     api.db.session.commit()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
-        for answer, member in (("no", "VISIBLE1"), ("yes", "VISIBLE2")):
-            response = await client.get("project-management/cycles/1/members", params={"filters": payload(("calibration_result_changed", "eq", [answer]))})
-            assert response.status_code == 200, response.text
-            assert [item["employee_no"] for item in response.json()["items"]] == [member]
-            absent = await client.get("project-management/filter-options", params={"cycle_id": 1, "overview": True, "key": "calibration_result_changed"})
-            assert absent.status_code == 422
+        for op, answer, expected in (("eq", "no", ["VISIBLE1"]), ("eq", "yes", changed), ("ne", "no", changed)):
+            filters = payload(("calibration_result_changed", op, [answer]))
+            for suffix in ("", "/export"):
+                response = await client.get(f"project-management/cycles/1/members{suffix}", params={"filters": filters})
+                assert response.status_code == 200, response.text
+                assert [item["employee_no"] for item in response.json()["items"]] == expected
+        absent = await client.get("project-management/filter-options", params={"cycle_id": 1, "overview": True, "key": "calibration_result_changed"})
+        assert absent.status_code == 422
