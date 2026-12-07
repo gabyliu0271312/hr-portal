@@ -727,10 +727,19 @@ async def test_reviewer_360_overview_uses_current_policy_and_shared_guards(revie
     data.task.task_kind = data.node.node_type = kind
     data.node.node_order = 1
     data.task.due_at = datetime.now(UTC) - timedelta(days=1)
-    cycle = SimpleNamespace(id=1, cycle_ref="C1", name="周期", start_at=None, end_at=None)
+    cycle = SimpleNamespace(id=1, cycle_ref="C1", name="周期", start_at=None, end_at=None,
+        overdue_submission_enabled=guard != "policy", overdue_submission_scope="ALL")
+    global_setting = SimpleNamespace(overdue_single_submission_enabled=True, cycle_overdue_submission_override_enabled=True)
+    original_get = data.db.get
+
+    async def get(model, key):
+        if model is data.routes.PerformanceOtherSetting and key == 1:
+            return global_setting
+        return await original_get(model, key)
+
+    monkeypatch.setattr(data.db, "get", get)
     access = _frontend_access(cycles=[cycle], review_projects=[(data.project, cycle)], visible={1: {11}}, tasks={1: {601}})
     monkeypatch.setattr(data.routes, "resolve_frontend_access", AsyncMock(return_value=access))
-    if guard == "policy": data.routes._overdue_submission_allowed.return_value = False
     if guard == "previous": monkeypatch.setattr(data.service, "previous_ready", AsyncMock(return_value=False))
     if guard == "readonly": data.routes._task_edit_allowed.return_value = False
     if guard == "final": data.routes._final_result_locked.return_value = True
@@ -747,7 +756,7 @@ async def test_reviewer_360_overview_uses_current_policy_and_shared_guards(revie
     result = await data.routes.review_overview(1, context(), data.db)
     assert result["categories"][0]["nodes"][0]["editable"] is (guard is None)
     if guard == "policy":
-        data.routes._overdue_submission_allowed.return_value = True
+        cycle.overdue_submission_enabled = True
         result = await data.routes.review_overview(1, context(), data.db)
         assert result["categories"][0]["nodes"][0]["editable"]
 
@@ -14095,6 +14104,7 @@ async def test_management_drawer_hydrates_only_active_template(management_member
 async def test_management_drawer_projects_more_reference_only_from_source_stage(management_member_data, monkeypatch):
     from unittest.mock import AsyncMock
     data = management_member_data
+    data.project.status = "STARTED"
     monkeypatch.setattr(data.routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="ADMIN", actor_type="PORTAL_USER")))
     source = data.nodes[1]
     more = {"content_slot": "reference", "reference_kind": "more", "reference_value": "more_reference", "reference_settings": {"page_name": "环节资料"}}
