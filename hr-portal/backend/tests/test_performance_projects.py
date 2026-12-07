@@ -6757,6 +6757,50 @@ async def test_team_statistics_builds_supervisor_chain_tree(statistics_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("role,result_kind", [("hrbp", None), (None, "team")])
+@pytest.mark.parametrize("visible,expected_roots", [({"E002"}, ["M3"]), ({"E001", "E002", "E003"}, ["M1", "M4"])])
+async def test_team_statistics_scoped_roots_preserve_subtrees_and_drilldown(report_drilldown, monkeypatch, role, result_kind, visible, expected_roots):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    data = report_drilldown
+    db = data.db
+    db.members = [
+        _statistics_member(employee, display_name=employee, direct_supervisor_employee_no=supervisor)
+        for employee, supervisor in [
+            ("TOP", None), ("M1", "TOP"), ("M2", "M1"), ("M3", "M2"), ("M4", "TOP"),
+            ("E001", "M1"), ("E002", "M3"), ("E003", "M4"), ("OUT", "M3"),
+        ]
+    ]
+    db.tasks = [_statistics_task(employee, task_id=index) for index, employee in enumerate(("E001", "E002", "E003", "OUT"), 101)]
+    scope = AsyncMock(return_value=(db.cycle, db.projects, {1: visible}))
+    monkeypatch.setattr(data.routes, "_report_project_scope", scope)
+
+    admin = replace(context(), management_role="project_admin")
+    full_tree = await data.routes.project_management_statistics(1, "team", admin, db)
+    assert [row.name for row in full_tree.departments] == ["TOP"]
+    actor = replace(context(), management_role=role)
+    scoped = await data.routes.project_management_statistics(1, "team", actor, db, result_kind=result_kind)
+    scope.assert_awaited_with(1, actor, db, result_kind, None)
+    assert [row.name for row in scoped.departments] == expected_roots
+
+    def index(rows):
+        result = {}
+        for row in rows:
+            result[row.name] = row
+            result.update(index(row.children))
+        return result
+
+    previous = index(full_tree.departments)
+    assert scoped.departments == [previous[name] for name in expected_roots]
+    assert scoped.distribution == full_tree.distribution
+    assert scoped.totalParticipants == full_tree.totalParticipants == len(visible)
+    leaf = index(scoped.departments)["M3"]
+    members = await data.statistics(dimension="team", context=actor, result_kind=result_kind, row_key=leaf.id, rating_key="five")
+    assert {member.employee_no for member in members.items} == {"E002"}
+
+
+@pytest.mark.asyncio
 async def test_sequence_statistics_builds_org_path_tree(statistics_db):
     from app.performance.projects_router import project_management_statistics
 

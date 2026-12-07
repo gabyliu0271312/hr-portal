@@ -9483,6 +9483,7 @@ async def _report_statistics_data(
     row_members = {}
     rated_members = {}
     rows: dict[tuple[str, ...], dict[str, int]] = {}
+    scoped_team_paths = set() if dimension == "team" and (context.management_role == "hrbp" or result_kind == "team") else None
     if dimension == "tenure":
         tenure_as_of = normalize_cycle_datetime(cycle.end_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
         rows = {(bucket,): {} for bucket in _TENURE_BUCKET_LABELS}
@@ -9521,6 +9522,8 @@ async def _report_statistics_data(
             member = members_by_employee[employee_no]
             if dimension == "team":
                 paths = _team_chain_paths(member, team_people)
+                if scoped_team_paths is not None:
+                    scoped_team_paths.add(paths[-1])
             elif dimension == "tenure":
                 paths = [(_tenure_bucket(member.hire_date, tenure_as_of),)]
             else:
@@ -9563,7 +9566,12 @@ async def _report_statistics_data(
             children = [make_row(child) for child in children_by_parent.get(path, [])]
             return {"id": f"{dimension}:" + "/".join(path), "name": path[-1], "counts": {key: own.get(key, 0) for key in keys}, "heatLevels": row_heat_levels(own), "children": children}
 
-        report_rows = [make_row(path) for path in paths if len(path) == 1]
+        if scoped_team_paths is None:
+            roots = [path for path in paths if len(path) == 1]
+        else:
+            roots = [path for path in paths if path in scoped_team_paths
+                     and not any(path[:depth] in scoped_team_paths for depth in range(1, len(path)))]
+        report_rows = [make_row(path) for path in roots]
     else:
         report_rows = [{
             "id": f"{dimension}:{bucket[0]}",
