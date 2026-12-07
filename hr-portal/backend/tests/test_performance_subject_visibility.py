@@ -146,6 +146,33 @@ async def test_role_resolution_prefers_subject_and_direct_manager_without_databa
 
 
 @pytest.mark.asyncio
+async def test_hrbp_profile_visibility_requires_cycle_scope_not_roster_or_template():
+    member = SimpleNamespace(employee_no="E001", organization_ref="A/Team", hrbp_employee_no="H001")
+    node = SimpleNamespace(node_type="result_reconsideration", config={"template": {"executor_types": ["HRBP"]}})
+    project = SimpleNamespace(cycle_ref="C1", administrators=[])
+    permissions = []
+    setting = SimpleNamespace(hrbp_invisible_people=[])
+
+    class Db:
+        async def execute(self, statement):
+            assert statement.compile().params == {"cycle_ref_1": "C1", "hrbp_employee_no_1": "H001"}
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: permissions))
+
+        async def get(self, *_args):
+            return setting
+
+    db = Db()
+    assert await resolve_subject_visibility_role(db, context(), "H001", member, node, project) == "other"
+    permissions.append(SimpleNamespace(hrbp_employee_no="H001", scope=["A"], invisible_people=[]))
+    assert await resolve_subject_visibility_role(db, context(), "H001", member, node, project) == "hrbp"
+    setting.hrbp_invisible_people = ["E001"]
+    assert await resolve_subject_visibility_role(db, context(), "H001", member, node, project) == "other"
+    setting.hrbp_invisible_people = []
+    member.organization_ref = "AB/Team"
+    assert await resolve_subject_visibility_role(db, context(), "H001", member, node, project) == "other"
+
+
+@pytest.mark.asyncio
 async def test_subject_visibility_patch_persists_and_writes_audit(monkeypatch):
     from app.performance import subject_visibility_router as router_module
     from app.performance.models import PerformanceAuditEvent, PerformanceSubjectVisibilitySetting

@@ -3739,7 +3739,6 @@ async def _member_task_options(
 ) -> list[ProjectMemberTaskOption]:
     cache = people_cache if people_cache is not None else {}
     people = await _delegation_snapshot_people(db, getattr(member, "snapshot_id", None), cache)
-    hrbp = getattr(member, "hrbp_employee_no", None)
     reconsideration_nodes = {node_id for node_id, stage in stages.items() if stage["node"].node_type == "result_reconsideration"}
     if reconsideration_nodes and getattr(member, "snapshot_id", None) is not None and getattr(project, "id", None) is not None:
         appeal_key = ("appeals", project.id, member.snapshot_id)
@@ -3771,28 +3770,16 @@ async def _member_task_options(
                 role_type = role.get("type")
                 if role_type == "REAL_LINE_MANAGER":
                     role_candidates.extend(_manager_delegation_roles(member, task.handler_ref, set(role.get("levels") or []), people))
-                elif role_type == "HRBP" and hrbp and str(task.handler_ref) == str(hrbp):
-                    role_candidates.append(("HRBP", "HRBP"))
                 elif role_type == "SPECIFIED_PERSON" and any(str(person["employee_no"]) == str(task.handler_ref) for person in role["people"]):
                     role_candidates.append(("SPECIFIED_PERSON", "指定人员"))
             if node.node_type == "result_reconsideration" and not role_candidates:
-                from app.performance.reconsideration_service import _fallback_employee_nos, resolve_handlers
-                fallback = _fallback_employee_nos(project, node)
-                if str(task.handler_ref) in fallback:
-                    try:
-                        resolve_handlers(template, member, people, [])
-                    except HTTPException as exc:
-                        if exc.detail != "RECONSIDERATION_FALLBACK_NOT_CONFIGURED":
-                            raise
-                        if str(task.handler_ref) in people:
-                            role_candidates.append(("SPECIFIED_PERSON", "指定人员"))
-                elif not str(task.handler_ref) and not fallback:
-                    try:
-                        resolve_handlers(template, member, people, [])
-                    except HTTPException as exc:
-                        if exc.detail != "RECONSIDERATION_FALLBACK_NOT_CONFIGURED":
-                            raise
-                        role_candidates.append(("SPECIFIED_PERSON", "指定人员"))
+                from app.performance.reconsideration_service import _fallback_employee_nos
+
+                handler = str(task.handler_ref or "")
+                if handler in _fallback_employee_nos(project, node) and handler in people:
+                    role_candidates.append(("SPECIFIED_PERSON", "指定人员"))
+                elif handler and any(role.get("type") == "HRBP" for role in roles):
+                    role_candidates.append(("HRBP", "HRBP"))
         else:
             role_code = node_role_code(template)
             types = set(template.get("executor_types") or [])
@@ -3802,7 +3789,7 @@ async def _member_task_options(
                 role_candidates.append(("PROJECT_MANAGER", "直属项目上级"))
             if role_code in {ROLE_DOTTED_MANAGER, ROLE_METRIC_EVALUATOR} and str(task.handler_ref or "").strip():
                 role_candidates.append(("DOTTED_MANAGER" if role_code == ROLE_DOTTED_MANAGER else "METRIC_EVALUATOR", "虚线上级" if role_code == ROLE_DOTTED_MANAGER else "指标评价人"))
-            if role_code is None and "HRBP" in types and hrbp and str(task.handler_ref) == str(hrbp):
+            if role_code is None and "HRBP" in types and str(task.handler_ref or "").strip():
                 role_candidates.append(("HRBP", "HRBP"))
             if role_code is None and "SPECIFIED_PERSON" in types and any(
                 role.get("type") == "SPECIFIED_PERSON" and any(str(person.get("employee_no")) == str(task.handler_ref) for person in role.get("people") or [])
@@ -4212,7 +4199,13 @@ async def _management_filter_schema(schema, authorized, context, db, *, mode, ke
     return {**schema, "_management_filter_fields": fields, "_management_group_values": groups}
 
 
-async def _inject_management_filter_values(db, items, schema, keys):
+def _person_filter_option(employee_no, people):
+    person = people.get(employee_no)
+    return {"value": employee_no, "label": getattr(person, "display_name", None) or "人员信息不可用"}
+
+
+async def _inject_management_filter_values(db, items, schema, keys, *, cycle_ref=None, management=True):
+    from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
     from app.performance.member_identity_service import inject_current_employment_filter_values
 
     if "current_employment_status" in keys:
@@ -4222,6 +4215,7 @@ async def _inject_management_filter_values(db, items, schema, keys):
             item.filter_values["people_group"] = schema["_management_group_values"].get((item.project_id, item.employee_no), [])
     if not items or not keys.intersection({"hrbp", "supervisors", "calibration_result_changed"}):
         return
+    hrbp_scopes = await load_cycle_hrbp_scopes(db, cycle_ref) if "hrbp" in keys and cycle_ref else []
     ids = {getattr(item, "root_review_id", None) or getattr(item, "id", None) for item in items} - {None}
     if not ids:
         return
@@ -4233,23 +4227,20 @@ async def _inject_management_filter_values(db, items, schema, keys):
         if member is None or member.employee_no != item.employee_no:
             continue
         wants_supervisors = "supervisors" in keys and "direct_supervisor" in item.visible_profile_fields
-        if "hrbp" not in keys and not wants_supervisors:
+        hrbp_nos = matching_hrbp_employee_nos(member, hrbp_scopes) if management or "hrbp" in item.visible_profile_fields else set()
+        if not hrbp_nos and not wants_supervisors:
             continue
         people = await _delegation_snapshot_people(db, member.snapshot_id, people_cache)
 
-        def option(employee_no):
-            person = people.get(employee_no)
-            return {"value": employee_no, "label": getattr(person, "display_name", None) or "人员信息不可用"}
-
-        if "hrbp" in keys and member.hrbp_employee_no:
-            item.filter_values["hrbp"] = option(member.hrbp_employee_no)
+        if hrbp_nos:
+            item.filter_values["hrbp"] = [_person_filter_option(employee_no, people) for employee_no in sorted(hrbp_nos)]
         if wants_supervisors and member.direct_supervisor_employee_no:
             visited = {member.employee_no}
             supervisor = member.direct_supervisor_employee_no
             ancestors = []
             while supervisor and supervisor not in visited:
                 visited.add(supervisor)
-                ancestors.append(option(supervisor))
+                ancestors.append(_person_filter_option(supervisor, people))
                 supervisor = getattr(people.get(supervisor), "direct_supervisor_employee_no", None)
             if ancestors:
                 item.filter_values["supervisors"] = ancestors
@@ -4311,9 +4302,14 @@ async def _apply_member_filters(items, schema, filters, context, db, *, cycle_id
     if "is_manager" in keys:
         await _inject_is_manager_values(db, items)
     if management_mode:
-        await _inject_management_filter_values(db, items, schema, keys)
-    elif "current_employment_status" in keys:
-        await inject_current_employment_filter_values(db, items)
+        await _inject_management_filter_values(db, items, schema, keys, cycle_ref=authorized[0][0].cycle_ref if authorized else None)
+    else:
+        if "current_employment_status" in keys:
+            await inject_current_employment_filter_values(db, items)
+        if "hrbp" in keys and items and cycle_id is not None:
+            cycle = await db.get(PerformanceCycle, cycle_id)
+            if cycle is not None:
+                await _inject_management_filter_values(db, items, schema, {"hrbp"}, cycle_ref=cycle.cycle_ref, management=False)
     if not overview and (options or any(key.startswith("history_rating:") for key in keys)):
         if history_scope_loader is None:
             scope_options = {"export_function": export_function} if export_function else {}
@@ -4990,7 +4986,7 @@ async def cycle_member_filter_options(
         return await _member_filter_options_with_avatars(db, [], schema, key=key, keyword=keyword, fields_only=True)
     items, _, _ = await _authorized_member_rows(authorized, None, None, None, context, db, schema)
     if key in {"hrbp", "supervisors"}:
-        await _inject_management_filter_values(db, items, schema, {key})
+        await _inject_management_filter_values(db, items, schema, {key}, cycle_ref=authorized[0][0].cycle_ref)
     if key is None or key.startswith("history_rating:"):
         await _cycle_member_history_filters(cycle_id, items, schema, context, db)
     return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, selected_values=selected)
@@ -5136,8 +5132,8 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
         if mode == "members" and (warm_candidates or options_key in MEMBER_LIST_WARM_FIELDS):
             return [row async for row in _member_list_candidate_rows(pairs, content, db)], schema
         items, _, _ = await _authorized_member_rows(pairs, None, None, None, content, db, schema, readonly=overview)
-        if mode and options_key in {"hrbp", "supervisors"}:
-            await _inject_management_filter_values(db, items, schema, {options_key})
+        if options_key in {"hrbp", "supervisors"}:
+            await _inject_management_filter_values(db, items, schema, {options_key}, cycle_ref=pairs[0][0].cycle_ref, management=bool(mode))
         return items, schema
     if source == "result":
         if result_kind not in {"team", "focus"}:
@@ -5148,6 +5144,8 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
         if fields_only:
             return [], schema
         items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema, readonly=True)
+        if options_key == "hrbp":
+            await _inject_management_filter_values(db, items, schema, {"hrbp"}, cycle_ref=scope.cycle.cycle_ref, management=False)
         return items, schema
     if source == "review":
         if project_id is None or not node_id:
@@ -5231,7 +5229,7 @@ async def result_view_filter_options(
     from app.performance.member_filters_service import invalid_filter
     if key is not None and (not key.strip() or len(key) > 256):
         invalid_filter()
-    items, schema = await _filter_schema_items(cycle_id, context, db, source="result", result_kind=kind, fields_only=fields_only)
+    items, schema = await _filter_schema_items(cycle_id, context, db, source="result", result_kind=kind, fields_only=fields_only, options_key=key)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
     return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only)
@@ -5633,8 +5631,6 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
             row_schema = {"allowed_column_keys": [key for key in row_schema["allowed_column_keys"] if key in projected_keys]}
         _member_row_column_values(item, row_schema, stages=_member_stage_values(member_tasks, stage_nodes, project) if stage_nodes and not report_drilldown else None)
         filter_values = {}
-        if "hrbp" in item["column_values"] and getattr(member, "hrbp_employee_no", None):
-            filter_values["hrbp"] = {"value": member.hrbp_employee_no, "label": item["hrbp"]}
         if "direct_supervisor" in item["column_values"] and member.direct_supervisor_employee_no:
             filter_values["direct_supervisor"] = {"value": member.direct_supervisor_employee_no, "label": item["direct_supervisor"] or (member.direct_supervisor_employee_no if readonly else "人员信息不可用")}
         answers = effective["answers"] if effective is not None else (latest_final.answers or {}) if latest_final is not None else {}
@@ -7872,7 +7868,7 @@ async def delegation_candidates_batch(
 
 
 async def _virtual_reconsideration_task(db, project_id: int, virtual_task_id: int, *, lock=False):
-    from app.performance.reconsideration_service import _fallback_employee_nos, resolve_handlers
+    from app.performance.reconsideration_service import _fallback_employee_nos, resolve_project_handlers
     appeal_id = -virtual_task_id
     if lock:
         await db.scalar(select(PerformanceProject).where(
@@ -7921,7 +7917,7 @@ async def _virtual_reconsideration_task(db, project_id: int, virtual_task_id: in
     if fallback:
         return None
     try:
-        resolve_handlers((node.config or {}).get("template") or {}, member, {person.employee_no: person for person in people}, [])
+        await resolve_project_handlers(db, project, (node.config or {}).get("template") or {}, member, {person.employee_no: person for person in people}, [])
     except HTTPException as exc:
         if exc.detail not in {"RECONSIDERATION_HANDLER_NOT_CONFIGURED", "RECONSIDERATION_FALLBACK_NOT_CONFIGURED"}:
             raise
@@ -10682,7 +10678,8 @@ async def _workbench_task_member_rows(db, scope, handler):
     return [row for row in rows if getattr(row[0], "revoked_at", None) is None and (row[1].node_type != "calibration" or calibration_task_scope(row[0], row[1]))]
 
 
-async def _communication_filter_data(project, rows, context, handler, db, *, fields_only=False):
+async def _communication_filter_data(project, rows, context, handler, db, *, fields_only=False, include_hrbp=False):
+    from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
     from app.performance.member_columns_service import column_schema, SNAPSHOT_PROFILE_FIELDS
     from app.performance.member_filters_service import rating_filter_field, stage_filter_field
 
@@ -10700,6 +10697,8 @@ async def _communication_filter_data(project, rows, context, handler, db, *, fie
         return [], schema
     supervisors = await _snapshot_supervisor_names(db, [member for _, _, member in rows if member]) if "direct_supervisor" in allowed else {}
     levels = await _previous_published_position_levels(db, project, {task.target_employee_no for task, _, _ in rows}) if "position_level" in allowed else {}
+    hrbp_scopes = await load_cycle_hrbp_scopes(db, project.cycle_ref) if include_hrbp and "hrbp" in allowed else []
+    people_cache = {}
     items = []
     for (task, node, member), fields in zip(rows, visible):
         employee_no = task.target_employee_no
@@ -10714,7 +10713,6 @@ async def _communication_filter_data(project, rows, context, handler, db, *, fie
             "position_level": getattr(member, "position_level", None), "previous_position_level": levels.get(employee_no),
             "hire_date": getattr(member, "hire_date", None), "employee_type": getattr(member, "employee_type", None),
             "direct_supervisor": {"value": supervisor, "label": supervisors.get((member.snapshot_id, supervisor))} if supervisor else None,
-            "hrbp": getattr(member, "hrbp_employee_no", None),
         }
         stage = "completed" if _task_completed(task) else _review_task_status(task, *[
             value.isoformat() if value else None for value in _task_window(task, node, project)])
@@ -10722,11 +10720,16 @@ async def _communication_filter_data(project, rows, context, handler, db, *, fie
         item = {key: data[key] for key in ("task_id", "employee_no", "display_name")}
         _member_row_column_values(data, row_schema, stages={f"stage:{node.node_id}": stage})
         item["column_values"] = data["column_values"]
+        if member is not None and "hrbp" in item["column_values"]:
+            matches = matching_hrbp_employee_nos(member, hrbp_scopes)
+            if matches:
+                people = await _delegation_snapshot_people(db, member.snapshot_id, people_cache)
+                item["filter_values"] = {"hrbp": [_person_filter_option(no, people) for no in sorted(matches)]}
         items.append(item)
     return items, schema
 
 
-async def _communication_review_filter_items(cycle_id, context, db, project_id, node_id, phase_id, *, fields_only=False):
+async def _communication_review_filter_items(cycle_id, context, db, project_id, node_id, phase_id, *, fields_only=False, include_hrbp=False):
     project = await db.scalar(select(PerformanceProject)
         .join(PerformanceCycle, PerformanceCycle.cycle_ref == PerformanceProject.cycle_ref)
         .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.project_id == PerformanceProject.id)
@@ -10742,7 +10745,7 @@ async def _communication_review_filter_items(cycle_id, context, db, project_id, 
     rows = await _workbench_task_member_rows(db, (*scope, PerformanceProjectNodeSnapshot.node_type == "result_communication"), handler)
     if not rows:
         raise HTTPException(403, "REVIEW_ANALYSIS_FORBIDDEN")
-    return await _communication_filter_data(project, rows, context, handler, db, fields_only=fields_only)
+    return await _communication_filter_data(project, rows, context, handler, db, fields_only=fields_only, include_hrbp=include_hrbp)
 
 
 async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node_id=None, phase_id=None):
@@ -10917,7 +10920,9 @@ async def workbench_task_analysis(
     if analysis_kind == "filter-options":
         if key is not None and (not key.strip() or len(key) > 256):
             raise HTTPException(422, "INVALID_MEMBER_FILTER")
-        communication = await _communication_review_filter_items(cycle.id, context, db, project_id, node_id, phase_id, fields_only=fields_only)
+        communication = await _communication_review_filter_items(
+            cycle.id, context, db, project_id, node_id, phase_id, fields_only=fields_only, include_hrbp=key == "hrbp",
+        )
         if communication is not None:
             items, schema = communication
             return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only)
@@ -10929,6 +10934,8 @@ async def workbench_task_analysis(
         items = []
         if not fields_only:
             items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema, readonly=True)
+            if key == "hrbp":
+                await _inject_management_filter_values(db, items, schema, {"hrbp"}, cycle_ref=cycle.cycle_ref, management=False)
         if fields_only or key is None or key.startswith("history_rating:"):
             await _cycle_member_history_filters(cycle.id, items, schema, context, db, fields_only=fields_only)
         return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only)
@@ -11029,8 +11036,9 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
         if project is not None and rows and all(node.node_type == "result_communication" for _, node, _ in rows):
             from app.performance.member_filters_service import filter_member_rows, parse_member_filters
             parsed = parse_member_filters(filters)
-            filter_items, filter_schema = await _communication_filter_data(project, rows, context, handler, db)
-            if any(condition["key"] == "is_manager" for condition in parsed["conditions"]):
+            keys = {condition["key"] for condition in parsed["conditions"]}
+            filter_items, filter_schema = await _communication_filter_data(project, rows, context, handler, db, include_hrbp="hrbp" in keys)
+            if "is_manager" in keys:
                 await _inject_is_manager_values(db, filter_items)
             matched = {item["task_id"] for item in filter_member_rows(filter_items, parsed, filter_schema)}
             rows = [row for row in rows if row[0].id in matched]

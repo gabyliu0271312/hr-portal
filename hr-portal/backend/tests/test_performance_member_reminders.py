@@ -24,6 +24,7 @@ from app.performance.models import (
     PerformanceProjectNodeSnapshot,
     PerformanceCycle,
     PerformanceDynamicIdentityAssignment,
+    PerformanceHrbpPermission,
     PerformanceOtherPermissionSetting,
 )
 from app.users.models import User
@@ -112,7 +113,7 @@ class Db:
             return result([(item, self.nodes[item.node_snapshot_id]) for item in self.tasks.values()])
         if entity is PerformanceAuthorizationSnapshot:
             return result([SimpleNamespace(id=100, cycle_ref=self.snapshot.cycle_ref, status="LOCKED")])
-        if entity is PerformanceDynamicIdentityAssignment:
+        if entity in (PerformanceDynamicIdentityAssignment, PerformanceHrbpPermission):
             return result([])
         if entity is PerformanceAuthorizationSnapshotPerson:
             return result(self.people)

@@ -290,6 +290,8 @@ def resolve_identity_scopes(
     identity_type: str,
 ) -> tuple[DynamicIdentityScope, ...]:
     """Resolve snapshot relationships and explicit dynamic assignments for one actor."""
+    if identity_type == DYNAMIC_IDENTITY_TYPE_HRBP:
+        return ()
     actor_ref = _normalized_reference(actor_ref) or ""
     people_by_employee = {person.employee_no: person for person in people}
     scopes: set[tuple[str, str]] = set()
@@ -316,12 +318,6 @@ def resolve_identity_scopes(
                     if manager_employee_no == actor_ref:
                         scopes.add((DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, person.employee_no))
                         break
-        elif identity_type == DYNAMIC_IDENTITY_TYPE_HRBP:
-            scopes.update(
-                (DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, person.employee_no)
-                for person in people_by_employee.values()
-                if person.hrbp_employee_no == actor_ref
-            )
 
     for assignment in assignments:
         if (
@@ -697,6 +693,7 @@ class PerformanceAuthorizationSnapshotService:
         actor_type: str,
         actor_ref: str,
         identity_types: Iterable[str],
+        hrbp_members=None,
     ) -> dict[str, tuple[DynamicIdentityScope, ...]]:
         """Load one fresh snapshot view and resolve several identities for one read operation."""
         identities = tuple(dict.fromkeys(identity_types))
@@ -724,7 +721,7 @@ class PerformanceAuthorizationSnapshotService:
                     source_roster_id=person.source_roster_id,
                     bu=person.bu,
                     **{key: getattr(person, key) for key in ORGANIZATION_FIELDS},
-                    organization_ref=organization_path(person),
+                    organization_ref=getattr(person, "organization_ref", None) or organization_path(person),
                     direct_supervisor_employee_no=person.direct_supervisor_employee_no,
                     direct_supervisor_source_value=person.direct_supervisor_source_value,
                     hrbp_employee_no=person.hrbp_employee_no,
@@ -754,13 +751,23 @@ class PerformanceAuthorizationSnapshotService:
                 )
                 for assignment in assignments
         )
-        return {
+        scopes = {
             identity: resolve_identity_scopes(
                 converted_people, converted_assignments,
                 actor_type=actor_type, actor_ref=actor_ref, identity_type=identity,
             )
             for identity in identities
         }
+        if DYNAMIC_IDENTITY_TYPE_HRBP in scopes and actor_type == DYNAMIC_ASSIGNMENT_ACTOR_TYPE_EMPLOYEE:
+            from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
+
+            configured = await load_cycle_hrbp_scopes(self.db, cycle_ref, actor_ref)
+            members = converted_people if hrbp_members is None else hrbp_members
+            scopes[DYNAMIC_IDENTITY_TYPE_HRBP] = tuple(
+                DynamicIdentityScope(DYNAMIC_IDENTITY_TYPE_HRBP, DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, member.employee_no)
+                for member in members if matching_hrbp_employee_nos(member, configured)
+            )
+        return scopes
 
     async def _get_snapshot(
         self,

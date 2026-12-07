@@ -16,6 +16,7 @@ from app.performance.models import (
 )
 from app.performance.executor_config import normalize_executor_config
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.project_service import _manager_chain_handlers, _parse_time, reconsideration_handler_employee_nos
 
 
@@ -70,14 +71,13 @@ def _fallback_employee_nos(project, node) -> list[str]:
     return reconsideration_handler_employee_nos((flow_settings.get("node_settings") or {}).get(node.node_id))
 
 
-def resolve_handlers(template, member, people, fallback_employee_nos=None):
+def resolve_handlers(template, member, people, fallback_employee_nos=None, *, hrbp_employee_nos=()):
     handlers = set()
     for role in normalize_executor_config(template.get("executor_config"))["roles"]:
         if role["type"] == "SPECIFIED_PERSON":
             handlers.update(person["employee_no"] for person in role["people"])
         elif role["type"] == "HRBP":
-            if getattr(member, "hrbp_employee_no", None):
-                handlers.add(member.hrbp_employee_no)
+            handlers.update(hrbp_employee_nos)
         elif role["type"] == "REAL_LINE_MANAGER":
             handlers.update(_manager_chain_handlers(member, people, set(role["levels"])))
         else:
@@ -95,6 +95,15 @@ def resolve_handlers(template, member, people, fallback_employee_nos=None):
     if fallback_employee_nos is not None:
         raise HTTPException(409, "RECONSIDERATION_FALLBACK_NOT_CONFIGURED")
     raise HTTPException(409, "RECONSIDERATION_HANDLER_NOT_CONFIGURED")
+
+
+async def resolve_project_handlers(db, project, template, member, people, fallback_employee_nos=None):
+    roles = normalize_executor_config(template.get("executor_config"))["roles"]
+    hrbp_employee_nos = ()
+    if any(role["type"] == "HRBP" for role in roles):
+        scopes = await load_cycle_hrbp_scopes(db, project.cycle_ref)
+        hrbp_employee_nos = matching_hrbp_employee_nos(member, scopes)
+    return resolve_handlers(template, member, people, fallback_employee_nos, hrbp_employee_nos=hrbp_employee_nos)
 
 
 async def submission_context(db, project_id, employee_no, *, lock=False):
@@ -269,8 +278,8 @@ async def submit_reconsideration(db, project_id, employee_no, reason, actor, ver
     people = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
         PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.source_snapshot_id,
     ))).scalars().all())
-    handlers = resolve_handlers(
-        (node.config or {}).get("template") or {}, member,
+    handlers = await resolve_project_handlers(
+        db, project, (node.config or {}).get("template") or {}, member,
         {person.employee_no: person for person in people}, _fallback_employee_nos(project, node),
     )
     before = _appeal_state(appeal)

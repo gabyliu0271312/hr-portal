@@ -198,10 +198,15 @@ class _FocusDb:
             rows = self.people
         elif "FROM performance_roles" in text:
             rows = self.roles
+        elif "FROM performance_hrbp_permissions" in text:
+            params = statement.compile().params
+            rows = [self.permission] if self.permission and params.get("cycle_ref_1") == "C" and params.get("hrbp_employee_no_1") == "actor" else []
         elif "FROM performance_projects" in text:
             rows = self.projects
         elif "FROM performance_project_members" in text:
             rows = list(self.members[statement.compile().params["snapshot_id_1"]])
+            if statement.column_descriptions[0]["name"] == "PerformanceProjectMember":
+                rows = [SimpleNamespace(employee_no=no, organization_ref="New/Team" if no == "A" else "Org/Team") for no in rows]
         elif "FROM performance_audit_events" in text:
             rows = self.events
         elif "FROM users" in text:
@@ -305,20 +310,34 @@ async def test_focus_rejects_forged_actor_and_cross_cycle(focus_auth):
 
 
 @pytest.mark.asyncio
-async def test_focus_hrbp_relation_and_org_grant_hide_person_and_global(focus_auth, monkeypatch):
+async def test_focus_hrbp_grant_uses_cycle_only_and_honors_person_and_global_exclusions(focus_auth, monkeypatch):
     db, context, _, facade = focus_auth
     db.group.roles_of_managing_scope = ["hrbp"]
-    db.permission = SimpleNamespace(scope=["Org"], invisible_people=["actor"])
+    db.people[1].hrbp_employee_no = "actor"
+    with pytest.raises(PerformanceObjectAuthorizationDenied):
+        await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
+    db.permission = SimpleNamespace(hrbp_employee_no="actor", scope=["Org"], invisible_people=["actor"])
     _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
     assert {person.employee_no for person in people} == {"A", "B"}
+    db.group.tab = "project"
+    db.group.project_ref = "P3"
+    db.projects = [SimpleNamespace(id=3, project_ref="P3"), SimpleNamespace(id=4, project_ref="P4")]
+    with pytest.raises(PerformanceObjectAuthorizationDenied):
+        await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
+    db.permission.scope = ["New"]
+    _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
+    assert {person.employee_no for person in people} == {"A"}
+    db.group.tab = "semester"
+    db.permission.scope = ["Org"]
     db.permission.invisible_people = ["actor", "A"]
     monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", AsyncMock(return_value={"B"}))
     with pytest.raises(PerformanceObjectAuthorizationDenied):
         await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
     db.permission = None
     monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", AsyncMock(return_value=set()))
-    _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
-    assert {person.employee_no for person in people} == {"A"}
+    with pytest.raises(PerformanceObjectAuthorizationDenied):
+        await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
+    db.permission = SimpleNamespace(hrbp_employee_no="actor", scope=["Org"], invisible_people=[])
     db.roles[1].is_active = False
     with pytest.raises(PerformanceObjectAuthorizationDenied):
         await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
@@ -524,7 +543,7 @@ async def test_focus_change_log_diff_add_remove_and_added_by(focus_auth, monkeyp
     monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda db: facade)
     # hrbp + 组织范围覆盖：A/B 都在可维护范围内
     db.group.roles_of_managing_scope = ["hrbp"]
-    db.permission = SimpleNamespace(scope=["Org"], invisible_people=[])
+    db.permission = SimpleNamespace(hrbp_employee_no="actor", scope=["Org"], invisible_people=[])
     for person in db.people:
         person.department = "Org"
         person.department_2 = "一级"

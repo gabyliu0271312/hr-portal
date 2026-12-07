@@ -16,7 +16,7 @@ from app.performance.auth_context import PerformanceAccessContext, management_re
 from app.performance.management_scope import MANAGEMENT_FEATURES, management_projects, named_project_scope
 from app.performance.models import (
     PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
-    PerformanceFocusGroup, PerformanceHrbpPermission, PerformanceProject, PerformanceProjectMember,
+    PerformanceFocusGroup, PerformanceHrbpPermission, PerformanceOtherPermissionSetting, PerformanceProject, PerformanceProjectMember,
     PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceRole, PerformanceNodeTask, PerformanceNodeTaskAuthorization,
     PerformanceResultReconsideration,
 )
@@ -39,7 +39,7 @@ def scope_db(monkeypatch):
     models = [PerformanceCycle, PerformanceProject, PerformanceAuthorizationSnapshot,
               PerformanceAuthorizationSnapshotPerson, PerformanceHrbpPermission, PerformanceRole,
               PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceProjectNodeSnapshot, PerformanceNodeTask,
-              PerformanceNodeTaskAuthorization, PerformanceResultReconsideration, PerformanceFocusGroup]
+              PerformanceNodeTaskAuthorization, PerformanceResultReconsideration, PerformanceFocusGroup, PerformanceOtherPermissionSetting]
     tables = {model: Table(model.__tablename__, metadata, *[
         Column(column.name, JSON() if isinstance(column.type, JSONB) else column.type,
                primary_key=column.primary_key, nullable=True) for column in model.__table__.columns
@@ -87,6 +87,48 @@ async def test_named_roles_are_independent_and_cycle_manager_cannot_expand_scope
     assert not router._is_cycle_manager(context())
     permitted = await management_projects(1, context(project=2), db, ("performance.frontend.data-view",))
     assert [(project.id, scope) for project, scope in permitted] == [(2, {"VISIBLE2"})]
+
+
+@pytest.mark.asyncio
+async def test_object_result_authorization_uses_current_cycle_configuration_and_project_snapshot(scope_db, monkeypatch):
+    from dataclasses import replace
+    from app.performance.authorization_service import (
+        ObjectAuthorizationRequest, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService,
+    )
+    from app.performance.models import PerformanceDynamicIdentityAssignment
+
+    db = scope_db
+    PerformanceDynamicIdentityAssignment.__table__.create(db.session.get_bind())
+    db.session.get(PerformanceAuthorizationSnapshot, 1).status = "LOCKED"
+    db.insert(PerformanceAuthorizationSnapshotPerson, id=20, snapshot_id=1, employee_no="VISIBLE1",
+              display_name="成员", department="周期旧组织", hrbp_employee_no="LEGACY")
+    db.session.add(PerformanceDynamicIdentityAssignment(
+        id=1, snapshot_id=1, actor_type="EMPLOYEE", actor_ref="LEGACY", identity_type="HRBP",
+        target_type="EMPLOYEE", target_ref="VISIBLE1", source_type="MANUAL", is_active=True,
+    ))
+    member = db.session.get(PerformanceProjectMember, 10)
+    member.hrbp_employee_no = "LEGACY"
+    db.insert(PerformanceHrbpPermission, id=2, cycle_ref="C2", hrbp_employee_no="LEGACY", scope=["集团/A"], invisible_people=[])
+    db.insert(PerformanceHrbpPermission, id=3, cycle_ref="C1", hrbp_employee_no="SECOND", scope=["集团/A"], invisible_people=[])
+    db.session.commit()
+    hidden = AsyncMock(return_value={"GLOBAL_HIDDEN"})
+    monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", hidden)
+    service = PerformanceObjectAuthorizationService(db)
+    request = ObjectAuthorizationRequest(cycle_ref="C1", employee_no="VISIBLE1", actor_type="EMPLOYEE",
+        actor_ref="ADMIN", action="RESULT_READ", cycle_status="ACTIVE", node_status="OPEN", record_status="PUBLISHED", project_id=1)
+
+    await service.authorize(request)
+    await service.authorize(replace(request, actor_ref="SECOND"))
+    for denied in (replace(request, actor_ref="LEGACY"), replace(request, project_id=3),
+                   replace(request, employee_no="HIDDEN"), replace(request, employee_no="GLOBAL_HIDDEN"),
+                   replace(request, project_id=None)):
+        with pytest.raises(PerformanceObjectAuthorizationDenied):
+            await service.authorize(denied)
+    db.session.delete(db.session.get(PerformanceHrbpPermission, 1))
+    db.session.commit()
+    with pytest.raises(PerformanceObjectAuthorizationDenied):
+        await service.authorize(request)
+    await service.authorize(replace(request, actor_ref="SECOND"))
 
 
 @pytest.mark.asyncio

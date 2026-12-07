@@ -180,10 +180,7 @@ def test_resolver_uses_frozen_reporting_chain_and_hrbp_scope():
 
     assert _scope_refs(direct_scopes) == {(DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, "300")}
     assert _scope_refs(indirect_scopes) == {(DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, "300")}
-    assert _scope_refs(hrbp_scopes) == {
-        (DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, "200"),
-        (DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, "300"),
-    }
+    assert _scope_refs(hrbp_scopes) == set()
 
 
 def test_resolver_uses_explicit_dynamic_assignments_for_calibrator_and_360():
@@ -416,12 +413,13 @@ async def test_live_sync_preserves_snapshot_fields_and_identity_scopes(monkeypat
     monkeypatch.setattr(snapshot_service, "resolve_identity_scopes", resolve)
     for live in ["离职", "在职", None]:
         person.live_employment_status = live
-        for identity, actor in [("SELF", "300"), ("DIRECT_MANAGER", "200"), ("HRBP", "400")]:
+        for identity, actor in [("SELF", "300"), ("DIRECT_MANAGER", "200")]:
             scopes = await service.resolve_scopes("cycle:one", actor_type="EMPLOYEE", actor_ref=actor, identity_type=identity)
             assert _scope_refs(scopes) == {(DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, "300")}
             assert captured[-1].employment_status == snapshot_status
             assert captured[-1].live_employment_status is None
             assert person.employment_status == snapshot_status
+        assert not await service.resolve_scopes("cycle:one", actor_type="EMPLOYEE", actor_ref="400", identity_type="HRBP")
 
 
 @pytest.mark.asyncio
@@ -494,7 +492,7 @@ def test_live_status_migration_compiles_snapshot_only_backfill_and_downgrade():
 async def test_resolve_scopes_batch_loads_snapshot_rows_once_and_keeps_identity_separation():
     from types import SimpleNamespace
     from app.performance import snapshot_service
-    from app.performance.models import PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceDynamicIdentityAssignment
+    from app.performance.models import PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceDynamicIdentityAssignment, PerformanceHrbpPermission
 
     snapshot = SimpleNamespace(id=7)
     manager = SimpleNamespace(employee_no="200", display_name="经理", source_roster_id=None, portal_user_id=None, bu=None, company_org=None, department=None, department_2=None, department_3=None, department_4=None, department_5=None, direct_supervisor_employee_no="100", direct_supervisor_source_value=None, hrbp_employee_no=None, hrbp_source_value=None, employee_type=None, employment_status="在职", job_family=None, job_category=None, standard_position=None, position_level=None, hire_date=None, departure_date=None)
@@ -505,6 +503,9 @@ async def test_resolve_scopes_batch_loads_snapshot_rows_once_and_keeps_identity_
     class Db:
         async def execute(self, statement):
             entity = statement.column_descriptions[0]["entity"]
+            if entity is PerformanceHrbpPermission:
+                assert statement.compile().params == {"cycle_ref_1": "C1", "hrbp_employee_no_1": "200"}
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
             key = "snapshot" if entity is PerformanceAuthorizationSnapshot else "people" if entity is PerformanceAuthorizationSnapshotPerson else "assignments"
             counts[key] += 1
             values = {"people": [manager, employee], "assignments": [assignment]}.get(key, [])
@@ -532,6 +533,7 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from app.performance import result_view_scope as scopes
+    from app.performance.models import PerformanceHrbpPermission
 
     cycle = SimpleNamespace(id=1, cycle_ref="C1")
     team, focus = scopes.TEAM_RESULT_KIND, scopes.FOCUS_RESULT_KIND
@@ -544,9 +546,16 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
     monkeypatch.setattr(scopes, "resolve_trusted_performance_actor", trusted)
     monkeypatch.setattr(scopes.PerformanceAuthorizationSnapshotService, "resolve_scopes_batch", assignments)
     projects = [SimpleNamespace(id=i, project_ref=f"P{i}") for i in (1, 2)]
-    groups = [SimpleNamespace(view_permission=1, tab="activity", project_ref="P1", activity_ids=[], employee_nos=["E2", "E3"])]
-    values = {scopes.PerformanceFocusGroup: groups, scopes.PerformanceProject: projects,
-              scopes.PerformanceProjectMemberSnapshot: [(1, "E1"), (1, "E2"), (1, "E3"), (2, "E2")]}
+    groups = [SimpleNamespace(view_permission=1, tab="activity", project_ref="P1", activity_ids=[], employee_nos=["E2", "E3", "E4"])]
+    permission = SimpleNamespace(hrbp_employee_no="M1", scope=["A"], invisible_people=["E4"])
+    values = {PerformanceHrbpPermission: [], scopes.PerformanceFocusGroup: groups, scopes.PerformanceProject: projects,
+              scopes.PerformanceProjectMemberSnapshot: [
+                  (1, SimpleNamespace(employee_no="E1", organization_ref="B")),
+                  (1, SimpleNamespace(employee_no="E2", organization_ref="B")),
+                  (1, SimpleNamespace(employee_no="E3", organization_ref="A/子部门", hrbp_employee_no="M1")),
+                  (1, SimpleNamespace(employee_no="E4", organization_ref="A")),
+                  (2, SimpleNamespace(employee_no="E3", organization_ref="A")),
+              ]}
     reads = []
 
     async def execute(statement):
@@ -554,7 +563,8 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
         reads.append(entity)
         return SimpleNamespace(all=lambda: values[entity], scalars=lambda: SimpleNamespace(all=lambda: values[entity]))
 
-    db = SimpleNamespace(get=AsyncMock(return_value=cycle), scalar=AsyncMock(return_value=object()), execute=execute)
+    db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, pk: cycle if model is scopes.PerformanceCycle else None),
+                         scalar=AsyncMock(return_value=object()), execute=execute)
     result = await scopes.resolve_result_view_scopes(db, object(), cycle_id=1, kinds=(team, focus))
     assert result[team].scopes == {1: {"E1"}}
     assert result[focus].scopes == {1: {"E2"}}
@@ -563,6 +573,14 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
     db.scalar.assert_awaited_once()
     trusted.assert_awaited_once()
     assignments.assert_awaited_once()
+
+    values[PerformanceHrbpPermission] = [permission]
+    result = await scopes.resolve_result_view_scopes(db, object(), cycle_id=1, kinds=(team, focus))
+    assert result[team].scopes == {1: {"E1"}}
+    assert result[focus].scopes == {1: {"E2", "E3"}}
+    values[PerformanceHrbpPermission] = []
+    result = await scopes.resolve_result_view_scope(db, object(), cycle_id=1, kind=focus)
+    assert result.scopes == {1: {"E2"}}
 
 
 @pytest.mark.asyncio
