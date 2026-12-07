@@ -55,10 +55,12 @@ def lifecycle(monkeypatch):
     project = SimpleNamespace(id=1, cycle_ref="cycle:one", settings={})
     node = SimpleNamespace(id=4, node_id="appeal", config={
         "time": {"start_at": (now - timedelta(days=1)).isoformat(), "appeal_deadline": (now + timedelta(days=1)).isoformat()},
-        "template": {"executor_config": {"mode": "MULTI_ROLE", "roles": [{"type": "HRBP"}]}},
+        "template": {"executor_config": {"mode": "MULTI_ROLE", "roles": [
+            {"type": "SPECIFIED_PERSON", "people": [{"employee_no": "H1", "display_name": "复议处理人"}]},
+        ]}},
     })
     values = [project, SimpleNamespace(id=2, source_snapshot_id=3),
-              SimpleNamespace(employee_no="E1", hrbp_employee_no="H1"),
+              SimpleNamespace(employee_no="E1"),
               SimpleNamespace(result_version={"original": 7}), node, None]
 
     class Db:

@@ -272,9 +272,9 @@ class PerformanceObjectAuthorizationService:
     async def resolve_focus_group_member_scope(self, context, *, cycle_ref, group):
         from app.performance.assessment_roles import ROLE_LINE_MANAGER
         from app.performance.auth_context import PerformanceIdentityMappingNotFound
-        from app.performance.hrbp_scope_service import global_hrbp_invisible_people
+        from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
         from app.performance.models import (
-            PerformanceRole, PerformanceHrbpPermission, PerformanceProjectMember,
+            PerformanceRole, PerformanceProjectMember,
             PerformanceProjectMemberSnapshot, DYNAMIC_ASSIGNMENT_TARGET_TYPE_PROJECT,
         )
         from app.performance.seed import PERFORMANCE_HRBP_ROLE_CODE, PERFORMANCE_PROJECT_ADMIN_ROLE_CODE
@@ -327,15 +327,24 @@ class PerformanceObjectAuthorizationService:
             bound.add(str(group.project_ref))
         if group.tab == "project":
             projects = [project for project in projects if str(project.id) in bound or project.project_ref in bound]
+        configured = await load_cycle_hrbp_scopes(self.db, cycle_ref, actor.actor_ref) if (
+            "hrbp" in selected and PERFORMANCE_HRBP_ROLE_CODE in enabled
+        ) else []
         project_members = {}
         for project in projects:
             member_snapshot = await self.db.scalar(select(PerformanceProjectMemberSnapshot).where(
                 PerformanceProjectMemberSnapshot.project_id == project.id,
                 PerformanceProjectMemberSnapshot.cycle_ref == cycle_ref,
             ).order_by(PerformanceProjectMemberSnapshot.snapshot_version.desc()).limit(1))
-            project_members[project.id] = set((await self.db.execute(select(PerformanceProjectMember.employee_no).where(
+            use_project_hrbp = group.tab == "project" and configured
+            members = (await self.db.execute(select(PerformanceProjectMember if use_project_hrbp else PerformanceProjectMember.employee_no).where(
                 PerformanceProjectMember.snapshot_id == member_snapshot.id,
-            ))).scalars().all()) if member_snapshot else set()
+            ))).scalars().all() if member_snapshot else []
+            if use_project_hrbp:
+                project_members[project.id] = {member.employee_no for member in members}
+                scope.update(member.employee_no for member in members if matching_hrbp_employee_nos(member, configured))
+            else:
+                project_members[project.id] = set(members)
         if "leader" in selected and ROLE_LINE_MANAGER in enabled:
             resolved = await self.snapshot_service.resolve_scopes(
                 cycle_ref, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
@@ -350,24 +359,8 @@ class PerformanceObjectAuthorizationService:
                 inner = set().union(*project_members.values()) if group.tab == "project" and project_members else set(group.employee_nos or [])
                 leader_scope &= inner
             scope |= leader_scope
-        if "hrbp" in selected and PERFORMANCE_HRBP_ROLE_CODE in enabled:
-            resolved = await self.snapshot_service.resolve_scopes(
-                cycle_ref, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
-                identity_type=DYNAMIC_IDENTITY_TYPE_HRBP,
-            )
-            hrbp_scope = {item.target_ref for item in resolved if item.target_type == DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE}
-            permission = await self.db.scalar(select(PerformanceHrbpPermission).where(
-                PerformanceHrbpPermission.cycle_ref == cycle_ref,
-                PerformanceHrbpPermission.hrbp_employee_no == actor.actor_ref,
-            ))
-            organizations = list(permission.scope or []) if permission else []
-            hrbp_scope |= {person.employee_no for person in people if any(
-                person.organization_ref == org or str(person.organization_ref or "").startswith(f"{org}/")
-                for org in organizations
-            )}
-            hidden = set(permission.invisible_people or []) if permission else set()
-            hidden |= await global_hrbp_invisible_people(self.db, scopes=organizations)
-            scope |= hrbp_scope - hidden
+        if configured and group.tab != "project":
+            scope.update(person.employee_no for person in people if matching_hrbp_employee_nos(person, configured))
         if "activity_manager" in selected and PERFORMANCE_PROJECT_ADMIN_ROLE_CODE in enabled:
             resolved = await self.snapshot_service.resolve_scopes(
                 cycle_ref, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
@@ -528,15 +521,29 @@ class PerformanceObjectAuthorizationService:
             DYNAMIC_IDENTITY_TYPE_SELF,
             DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER,
             DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER,
-            DYNAMIC_IDENTITY_TYPE_HRBP,
             DYNAMIC_IDENTITY_TYPE_REVIEWER_360,
             DYNAMIC_IDENTITY_TYPE_CALIBRATOR,
             DYNAMIC_IDENTITY_TYPE_PROJECT_ADMIN,
             DYNAMIC_IDENTITY_TYPE_APPEAL_HANDLER,
         )
+        options = {}
+        if request.action in (OBJECT_ACTION_RESULT_READ, OBJECT_ACTION_WORK_SUMMARY_READ, OBJECT_ACTION_TRANSFER_PUBLICATION):
+            identities += (DYNAMIC_IDENTITY_TYPE_HRBP,)
+            if request.project_id is not None:
+                from app.performance.models import PerformanceProjectMember, PerformanceProjectMemberSnapshot
+
+                latest = select(PerformanceProjectMemberSnapshot.id).where(
+                    PerformanceProjectMemberSnapshot.project_id == request.project_id,
+                    PerformanceProjectMemberSnapshot.cycle_ref == request.cycle_ref,
+                ).order_by(PerformanceProjectMemberSnapshot.id.desc()).limit(1).scalar_subquery()
+                member = await self.db.scalar(select(PerformanceProjectMember).where(
+                    PerformanceProjectMember.snapshot_id == latest,
+                    PerformanceProjectMember.employee_no == request.employee_no,
+                ))
+                options["hrbp_members"] = [member] if member is not None else []
         scopes_by_identity = await self.snapshot_service.resolve_scopes_batch(
             request.cycle_ref, actor_type=request.actor_type,
-            actor_ref=request.actor_ref, identity_types=identities,
+            actor_ref=request.actor_ref, identity_types=identities, **options,
         )
         return {
             identity: {scope.target_ref for scope in scopes if scope.target_type == DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE}

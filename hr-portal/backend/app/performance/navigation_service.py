@@ -9,7 +9,7 @@ from sqlalchemy.orm import load_only
 
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_METRIC_EVALUATOR, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingConflict, employee_no_in_cycle, resolve_performance_employee_no
-from app.performance.hrbp_scope_service import global_hrbp_invisible_people
+from app.performance.hrbp_scope_service import global_hrbp_invisible_people, member_in_hrbp_scope
 from app.performance.calibration_service import calibration_task_scope
 from app.performance.task_authorization_service import task_handler_condition
 from app.performance.review_360_invites_router import _invite_settings, _is_360_evaluation_node
@@ -279,7 +279,7 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
             result.management_scopes_by_role.setdefault("project_admin", {})[project.id] = None
         if "HRBP" in selected and permission and frontend_features.intersection(hrbp_features):
             invisible = await _global_hrbp_invisible_people(db, scopes=permission.scope or [])
-            hrbp_scope = {member.employee_no for member in members if member.employee_no not in (permission.invisible_people or []) and member.employee_no not in invisible and any(member.organization_ref == org or str(member.organization_ref or "").startswith(f"{org}/") for org in permission.scope)}
+            hrbp_scope = {member.employee_no for member in members if member.employee_no not in invisible and member_in_hrbp_scope(member, permission)}
             if hrbp_scope:
                 result.management_projects_by_role.setdefault("hrbp", []).append((project, cycle))
                 result.management_scopes_by_role.setdefault("hrbp", {})[project.id] = hrbp_scope
@@ -306,7 +306,7 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
             continue
         if permission and frontend_features.intersection(hrbp_features):
             global_invisible = await _global_hrbp_invisible_people(db, scopes=permission.scope or [])
-            scope = {member.employee_no for member in members if member.employee_no not in (permission.invisible_people or []) and member.employee_no not in global_invisible and any(member.organization_ref == org or str(member.organization_ref or "").startswith(f"{org}/") for org in permission.scope)}
+            scope = {member.employee_no for member in members if member.employee_no not in global_invisible and member_in_hrbp_scope(member, permission)}
             if scope:
                 result.manage_projects.append((project, cycle))
                 result.management_scopes[project.id] = scope

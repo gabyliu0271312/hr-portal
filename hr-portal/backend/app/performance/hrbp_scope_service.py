@@ -15,7 +15,7 @@ from app.data.employee_roster_contract import (
     require_employee_roster_columns,
 )
 from app.data.models import OrgNode
-from app.performance.models import PerformanceOtherPermissionSetting
+from app.performance.models import PerformanceHrbpPermission, PerformanceOtherPermissionSetting
 from app.performance.snapshot_service import RosterAuthorizationInput, build_snapshot_people
 
 
@@ -115,33 +115,58 @@ def member_in_hrbp_scope(member, permission):
     )
 
 
-async def global_hrbp_invisible_people(db: AsyncSession, *, scopes=()) -> set[str]:
+async def load_cycle_hrbp_scopes(db, cycle_ref, employee_no=None):
+    statement = select(PerformanceHrbpPermission).where(PerformanceHrbpPermission.cycle_ref == cycle_ref)
+    if employee_no is not None:
+        statement = statement.where(PerformanceHrbpPermission.hrbp_employee_no == employee_no)
+    permissions = (await db.execute(statement)).scalars().all()
+    hidden_by_scope = {}
+    shared = {}
+    result = []
+    for permission in permissions:
+        scopes = tuple(sorted(set(permission.scope or [])))
+        if not scopes:
+            continue
+        if scopes not in hidden_by_scope:
+            hidden_by_scope[scopes] = await global_hrbp_invisible_people(db, scopes=scopes, shared=shared)
+        result.append((permission, hidden_by_scope[scopes]))
+    return result
+
+
+def matching_hrbp_employee_nos(member, scopes):
+    return {
+        permission.hrbp_employee_no for permission, hidden in scopes
+        if member.employee_no not in hidden and member_in_hrbp_scope(member, permission)
+    }
+
+
+async def global_hrbp_invisible_people(db: AsyncSession, *, scopes=(), shared=None) -> set[str]:
     # Legacy test doubles without get represent an unconfigured singleton only.
     if not hasattr(db, "get"):
         return set()
-    setting = await db.get(PerformanceOtherPermissionSetting, 1)
+    shared = {} if shared is None else shared
+    if "setting" not in shared:
+        shared["setting"] = await db.get(PerformanceOtherPermissionSetting, 1)
+    setting = shared["setting"]
     if setting is None:
         return set()
     raw_rules = getattr(setting, "hrbp_invisible_rules", None)
-    rules = setting_invisible_rules(setting)
     hide_managers = bool(getattr(setting, "hrbp_invisible_scope_enabled", False) and scopes)
-    if raw_rules is None and not hide_managers:
-        return {
-            str(ref).strip()
-            for ref in (getattr(setting, "hrbp_invisible_people", None) or [])
-            if str(ref).strip()
-        }
-    if not rules and not hide_managers:
-        return set()
-    people = await load_hrbp_roster_people(db)
-    result = (
-        {str(ref).strip() for ref in (setting.hrbp_invisible_people or []) if str(ref).strip()}
-        if raw_rules is None else evaluate_hrbp_invisible_rules(rules, people)
-    )
+    if "hidden" not in shared:
+        if raw_rules:
+            shared["people"] = await load_hrbp_roster_people(db)
+            shared["hidden"] = evaluate_hrbp_invisible_rules(setting_invisible_rules(setting), shared["people"])
+        elif raw_rules is None:
+            shared["hidden"] = {str(ref).strip() for ref in (getattr(setting, "hrbp_invisible_people", None) or []) if str(ref).strip()}
+        else:
+            shared["hidden"] = set()
+    result = set(shared["hidden"])
     if hide_managers:
+        if "people" not in shared:
+            shared["people"] = await load_hrbp_roster_people(db)
         nodes = (await db.execute(select(OrgNode).where(
             OrgNode.is_active.is_(True),
             func.btrim(OrgNode.path, "/").in_([str(scope).strip("/") for scope in scopes]),
         ))).scalars().all()
-        result |= scope_department_managers(scopes, nodes, people)
+        result |= scope_department_managers(scopes, nodes, shared["people"])
     return result

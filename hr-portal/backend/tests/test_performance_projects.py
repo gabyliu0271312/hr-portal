@@ -1705,19 +1705,29 @@ async def test_project_unrelated_patch_does_not_revalidate_or_rewrite_historical
     assert target.settings["flow_settings"] == flow and db.commit.await_count == 2
 
 
-def test_reconsideration_handlers_merge_roles_without_duplicate_tasks():
-    from app.performance.reconsideration_service import resolve_handlers
-    member = SimpleNamespace(employee_no="E1", direct_supervisor_employee_no="M1", hrbp_employee_no="H1")
-    manager = SimpleNamespace(employee_no="M1", direct_supervisor_employee_no=None)
-    template = {"executor_config": {"mode": "MULTI_ROLE", "roles": [
-        {"type": "HRBP"}, {"type": "REAL_LINE_MANAGER", "levels": ["DIRECT_MANAGER"]},
-        {"type": "SPECIFIED_PERSON", "people": [{"employee_no": "H1", "display_name": "HR"}, {"employee_no": "P1", "display_name": "指定处理人"}]},
-    ]}}
-    assert resolve_handlers(template, member, {"M1": manager}) == ["H1", "M1", "P1"]
-    missing_hrbp = {"executor_config": {"mode": "MULTI_ROLE", "roles": [{"type": "HRBP"}]}}
-    assert resolve_handlers(missing_hrbp, SimpleNamespace(employee_no="E1", direct_supervisor_employee_no=None, hrbp_employee_no=None), {"F1": SimpleNamespace(employee_no="F1")}, ["F1"]) == ["F1"]
-    partial = {"executor_config": {"mode": "MULTI_ROLE", "roles": [{"type": "HRBP"}, {"type": "REAL_LINE_MANAGER", "levels": ["DIRECT_MANAGER"]}]}}
-    assert resolve_handlers(partial, SimpleNamespace(employee_no="E1", direct_supervisor_employee_no="M1", hrbp_employee_no=None), {"M1": manager}, ["F1"]) == ["M1"]
+@pytest.mark.asyncio
+async def test_reconsideration_handlers_merge_roles_without_duplicate_tasks():
+    from fastapi import HTTPException
+    from app.performance.reconsideration_service import resolve_handlers, resolve_project_handlers
+
+    member = SimpleNamespace(employee_no="E1", direct_supervisor_employee_no="M1", hrbp_employee_no="LEGACY")
+    people = {"M1": SimpleNamespace(employee_no="M1", direct_supervisor_employee_no=None), "F1": SimpleNamespace(employee_no="F1")}
+    manager_role = {"type": "REAL_LINE_MANAGER", "levels": ["DIRECT_MANAGER"]}
+    hrbp_role = {"type": "HRBP"}
+    specified_role = {"type": "SPECIFIED_PERSON", "people": [{"employee_no": "H1", "display_name": "HR"}, {"employee_no": "P1", "display_name": "指定处理人"}]}
+    template = {"executor_config": {"mode": "MULTI_ROLE", "roles": [hrbp_role, manager_role, specified_role]}}
+    assert resolve_handlers(template, member, people, ["F1"], hrbp_employee_nos={"H1", "H2"}) == ["H1", "H2", "M1", "P1"]
+
+    template["executor_config"]["roles"] = [hrbp_role, manager_role]
+    assert resolve_handlers(template, member, people, ["F1"]) == ["M1"]
+    template["executor_config"]["roles"] = [hrbp_role]
+    assert resolve_handlers(template, member, people, ["F1", "F1", "unknown"]) == ["F1"]
+    with pytest.raises(HTTPException) as error:
+        resolve_handlers(template, member, people, ["unknown"])
+    assert (error.value.status_code, error.value.detail) == (409, "RECONSIDERATION_FALLBACK_NOT_CONFIGURED")
+
+    template["executor_config"]["roles"] = [manager_role]
+    assert await resolve_project_handlers(None, None, template, member, people, ["F1"]) == ["M1"]
 
 
 def test_reconsideration_fallback_people_round_trip_and_legacy_handler_compatibility():
@@ -1768,14 +1778,35 @@ async def test_reconsideration_fallback_editing_follows_project_start(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_reconsideration_submission_creates_tasks_and_durable_notifications_once(monkeypatch):
+@pytest.mark.parametrize("globally_hidden,also_specified,expected_handlers", [
+    pytest.param(False, False, ["H1", "H2"], id="cycle-hrbp"),
+    pytest.param(False, True, ["H1", "H2"], id="specified-overlap"),
+    pytest.param(True, False, ["P1", "P2"], id="project-fallback"),
+])
+async def test_reconsideration_submission_creates_tasks_and_durable_notifications_once(monkeypatch, globally_hidden, also_specified, expected_handlers):
     from datetime import UTC, datetime, timedelta
     from fastapi import HTTPException
     from app.performance import reconsideration_service as service
-    from app.performance.models import PerformanceNodeTask, PerformanceReconsiderationNotification, PerformanceResultReconsideration
+    from app.performance.models import (
+        PerformanceAuditEvent, PerformanceAuthorizationSnapshotPerson, PerformanceHrbpPermission,
+        PerformanceNodeTask, PerformanceOtherPermissionSetting, PerformanceReconsiderationNotification,
+        PerformanceResultReconsideration,
+    )
+
     project_row = SimpleNamespace(id=1, cycle_ref="cycle:one", settings={"flow_settings": {"node_settings": {"appeal": {"result_reconsideration": {"handler_employee_nos": ["P1", "P2"]}}}}})
-    node = SimpleNamespace(id=4, node_id="appeal", config={"time": {"appeal_deadline": (datetime.now(UTC) + timedelta(days=1)).isoformat()}, "template": {"executor_config": {"mode": "MULTI_ROLE", "roles": [{"type": "HRBP"}]}}})
-    values = [project_row, SimpleNamespace(id=2, source_snapshot_id=3), SimpleNamespace(employee_no="E1"), SimpleNamespace(result_version={"v": 2}), node, None]
+    roles = [{"type": "HRBP"}]
+    if also_specified:
+        roles.append({"type": "SPECIFIED_PERSON", "people": [{"employee_no": "H1", "display_name": "HR"}]})
+    node = SimpleNamespace(id=4, node_id="appeal", config={"time": {"appeal_deadline": (datetime.now(UTC) + timedelta(days=1)).isoformat()}, "template": {"executor_config": {"mode": "MULTI_ROLE", "roles": roles}}})
+    member = SimpleNamespace(employee_no="E1", organization_ref="Company/Department/Team", hrbp_employee_no="LEGACY")
+    values = [project_row, SimpleNamespace(id=2, source_snapshot_id=3), member, SimpleNamespace(result_version={"v": 2}), node, None]
+    permissions = [
+        PerformanceHrbpPermission(cycle_ref="cycle:one", hrbp_employee_no="H1", scope=["Company/Department", "Company/Department/Team"], invisible_people=[]),
+        PerformanceHrbpPermission(cycle_ref="cycle:one", hrbp_employee_no="H2", scope=["Company/Department/Team"], invisible_people=[]),
+        PerformanceHrbpPermission(cycle_ref="cycle:one", hrbp_employee_no="H3", scope=["Company/Department"], invisible_people=["E1"]),
+        PerformanceHrbpPermission(cycle_ref="cycle:one", hrbp_employee_no="H4", scope=["Company/Depart"], invisible_people=[]),
+    ]
+
     async def submission(*args, **kwargs):
         assert kwargs.get("lock") is True
         return values
@@ -1789,30 +1820,49 @@ async def test_reconsideration_submission_creates_tasks_and_durable_notification
         def __init__(self):
             self.rows = []
             self.commits = 0
-            self.people = [SimpleNamespace(employee_no="P1"), SimpleNamespace(employee_no="P2")]
+            self.people = [SimpleNamespace(employee_no=no) for no in ("P1", "P2", "H1", "H2", "LEGACY")]
         def add(self, row):
             row.id = len(self.rows) + 1
             self.rows.append(row)
         async def flush(self):
             pass
         async def execute(self, statement):
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: self.people))
+            entity = statement.column_descriptions[0]["entity"]
+            params = statement.compile().params
+            if entity is PerformanceHrbpPermission:
+                assert list(params.values()) == ["cycle:one"]
+                rows = permissions
+            else:
+                assert entity is PerformanceAuthorizationSnapshotPerson and list(params.values()) == [3]
+                rows = self.people
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+        async def get(self, entity, key):
+            assert entity is PerformanceOtherPermissionSetting and key == 1
+            return SimpleNamespace(hrbp_invisible_people=["E1"]) if globally_hidden else None
         async def commit(self):
             self.commits += 1
     db = Db()
     actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="E1")
     result = await service.submit_reconsideration(db, 1, "E1", "核对事实", actor)
-    assert result["task_count"] == 2
+    assert result["task_count"] == 2 and result["notification_status"] == "pending"
     assert db.commits == 1
-    assert len([row for row in db.rows if isinstance(row, PerformanceNodeTask)]) == 2
-    assert len([row for row in db.rows if isinstance(row, PerformanceReconsiderationNotification)]) == 2
-    appeal = next(row for row in db.rows if isinstance(row, PerformanceResultReconsideration))
+    appeal, = [row for row in db.rows if isinstance(row, PerformanceResultReconsideration)]
     assert appeal.reason == "核对事实" and appeal.result_version == {"v": 2}
+    task_rows = [row for row in db.rows if isinstance(row, PerformanceNodeTask)]
+    assert [task.handler_ref for task in task_rows] == expected_handlers
+    assert all((task.project_id, task.member_snapshot_id, task.node_snapshot_id, task.target_employee_no) == (
+        appeal.project_id, appeal.member_snapshot_id, appeal.node_snapshot_id, appeal.employee_no,
+    ) and task.status == "pending" for task in task_rows)
+    notifications = [row for row in db.rows if isinstance(row, PerformanceReconsiderationNotification)]
+    assert [(row.task_id, row.status) for row in notifications] == [(task.id, "pending") for task in task_rows]
+    audit, = [row for row in db.rows if isinstance(row, PerformanceAuditEvent)]
+    assert audit.event_type == "PERFORMANCE_RECONSIDERATION_SUBMITTED"
+    assert audit.subject_ref == str(appeal.id) and audit.after_state["handlers"] == expected_handlers
     values[-1] = appeal
     with pytest.raises(HTTPException) as error:
         await service.submit_reconsideration(db, 1, "E1", "重复", actor)
     assert error.value.detail == "RECONSIDERATION_ALREADY_SUBMITTED"
-    assert db.commits == 1
+    assert db.commits == 1 and len(db.rows) == 6
     values[-1] = None
     node.config["time"]["appeal_deadline"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     with pytest.raises(HTTPException) as error:
@@ -15381,19 +15431,19 @@ async def test_management_member_remind_forwards_to_shared_sender(management_mem
 
 
 @pytest.mark.asyncio
-async def test_delegation_roles_follow_frozen_config_and_matching_handler(monkeypatch):
+async def test_delegation_reconsideration_roles_follow_frozen_config_and_matching_handler(monkeypatch):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as routes
-    member = SimpleNamespace(employee_no="E1", direct_supervisor_employee_no="BOTH", hrbp_employee_no="BOTH")
+    member = SimpleNamespace(employee_no="E1", direct_supervisor_employee_no="BOTH", hrbp_employee_no="LEGACY")
     roles = [{"type": "REAL_LINE_MANAGER", "levels": ["DIRECT_MANAGER"]}, {"type": "HRBP"},
              {"type": "SPECIFIED_PERSON", "people": [{"employee_no": "BOTH", "display_name": "重叠处理人"}, {"employee_no": "P1", "display_name": "指定处理人"}]},
              {"type": "DEPARTMENT_HEAD", "levels": ["CURRENT_DEPARTMENT"]}]
     node = SimpleNamespace(node_id="appeal", node_type="result_reconsideration", name="复议", config={"template": {"executor_config": {"mode": "MULTI_ROLE", "roles": roles}}})
     stages = {10: {"key": "result-reconsideration", "label": "结果复议处理", "node": node}}
-    tasks = [SimpleNamespace(id=index, node_snapshot_id=10, handler_ref=handler, revoked_at=None) for index, handler in enumerate(["BOTH", "P1", "OUTSIDE"], 1)]
+    tasks = [SimpleNamespace(id=index, node_snapshot_id=10, handler_ref=handler, revoked_at=None) for index, handler in enumerate(["BOTH", "P1", "H1", "H2"], 1)]
     monkeypatch.setattr(routes, "_authorize_task_delegation", AsyncMock(return_value=True))
     options = await routes._member_task_options(member, tasks, stages, {}, None, project("STARTED"), context(), "ADMIN", object())
-    assert [(item.task_id, item.role_key) for item in options] == [(1, "DIRECT_SUPERVISOR"), (1, "HRBP"), (1, "SPECIFIED_PERSON"), (2, "SPECIFIED_PERSON")]
+    assert [(item.task_id, item.role_key) for item in options] == [(1, "DIRECT_SUPERVISOR"), (1, "SPECIFIED_PERSON"), (2, "SPECIFIED_PERSON"), (3, "HRBP"), (4, "HRBP")]
     assert all(item.stage_id == "appeal" for item in options)
     roles[:] = [{"type": "SPECIFIED_PERSON", "people": [{"employee_no": "P1", "display_name": "指定处理人"}]}]
     options = await routes._member_task_options(member, tasks, stages, {}, None, project("STARTED"), context(), "ADMIN", object())
@@ -15784,22 +15834,27 @@ async def test_delegation_transfer_replaces_previous_authorizations(task_delegat
 
 
 @pytest.mark.asyncio
-async def test_delegation_reconsideration_fallback_only_when_configured_roles_unresolved(monkeypatch):
+async def test_delegation_reconsideration_keeps_existing_handlers_independent_of_roster_hrbp(monkeypatch):
     from app.performance import projects_router as routes
+    from app.performance.models import PerformanceAuthorizationSnapshotPerson, PerformanceProjectMemberSnapshot
     from unittest.mock import AsyncMock
-    member = SimpleNamespace(snapshot_id=1, employee_no="E1", direct_supervisor_employee_no=None, hrbp_employee_no=None)
-    target = SimpleNamespace(settings={"flow_settings": {"node_settings": {"appeal": {"result_reconsideration": {"handler_employee_nos": ["F1"]}}}}})
+    member = SimpleNamespace(snapshot_id=1, employee_no="E1", organization_ref="Company/Team", direct_supervisor_employee_no=None, hrbp_employee_no=None)
+    target = SimpleNamespace(cycle_ref="cycle:one", settings={"flow_settings": {"node_settings": {"appeal": {"result_reconsideration": {"handler_employee_nos": ["F1"]}}}}})
     node = SimpleNamespace(node_type="result_reconsideration", node_id="appeal", name="复议", config={"template": {"executor_config": {"mode": "MULTI_ROLE", "roles": [{"type": "HRBP"}]}}})
-    task = SimpleNamespace(id=1, node_snapshot_id=10, handler_ref="F1", status="pending")
+    tasks = [SimpleNamespace(id=index, node_snapshot_id=10, handler_ref=no, status="pending") for index, no in enumerate(("F1", "H1", "H2"), 1)]
     stages = {10: {"key": "result-reconsideration", "label": "复议", "node": node}}
     monkeypatch.setattr(routes, "_authorize_task_delegation", AsyncMock(return_value=True))
     class Db:
-        async def get(self, *args): return SimpleNamespace(source_snapshot_id=20)
-        async def execute(self, *args): return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [SimpleNamespace(employee_no="F1")]))
-    options = await routes._member_task_options(member, [task], stages, {}, None, target, context(), "ADMIN", Db())
-    assert [option.role_key for option in options] == ["SPECIFIED_PERSON"]
-    member.hrbp_employee_no = "H1"
-    assert await routes._member_task_options(member, [task], stages, {}, None, target, context(), "ADMIN", Db()) == []
+        async def get(self, entity, key):
+            assert entity is PerformanceProjectMemberSnapshot and key == 1
+            return SimpleNamespace(source_snapshot_id=20)
+        async def execute(self, statement):
+            assert statement.column_descriptions[0]["entity"] is PerformanceAuthorizationSnapshotPerson
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [SimpleNamespace(employee_no="F1")]))
+    for legacy_hrbp in (None, "LEGACY"):
+        member.hrbp_employee_no = legacy_hrbp
+        options = await routes._member_task_options(member, tasks, stages, {}, None, target, context(), "ADMIN", Db())
+        assert [(option.handler_ref, option.role_key) for option in options] == [("F1", "SPECIFIED_PERSON"), ("H1", "HRBP"), ("H2", "HRBP")]
 
 
 @pytest.mark.asyncio
@@ -16583,12 +16638,14 @@ def virtual_reconsideration_backend(task_delegation_backend):
     data = task_delegation_backend
     data.node.node_type = "result_reconsideration"
     data.node.config = {"template": {"executor_config": {"mode": "MULTI_ROLE", "roles": [{"type": "HRBP"}]}}}
-    member = SimpleNamespace(snapshot_id=10, employee_no="E1", hrbp_employee_no=None, direct_supervisor_employee_no=None)
+    member = SimpleNamespace(snapshot_id=10, employee_no="E1", organization_ref="Company/Team", hrbp_employee_no="LEGACY", direct_supervisor_employee_no=None)
     appeal = data.models.PerformanceResultReconsideration(id=12, project_id=3, member_snapshot_id=10, node_snapshot_id=5, employee_no="E1", reason="已申请", submitted_at=datetime.now(UTC))
-    generated = []
+    generated, permissions = [], []
     original_execute, original_scalar, original_get, original_add, original_flush = data.db.execute, data.db.scalar, data.db.get, data.db.add, data.db.flush
     async def execute(statement):
         entity = statement.column_descriptions[0]["entity"]
+        if entity is data.models.PerformanceHrbpPermission:
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: permissions))
         if entity is data.models.PerformanceResultReconsideration:
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [appeal] if data.appeal else []))
         if entity is data.models.PerformanceNodeTask:
@@ -16606,6 +16663,8 @@ def virtual_reconsideration_backend(task_delegation_backend):
             return SimpleNamespace(id=10, project_id=3, source_snapshot_id=20)
         if model is data.models.PerformanceProjectNodeSnapshot:
             return data.node
+        if model is data.models.PerformanceOtherPermissionSetting:
+            return None
         return await original_get(model, key)
     def add(row):
         if isinstance(row, data.models.PerformanceNodeTask): generated.append(row)
@@ -16614,7 +16673,7 @@ def virtual_reconsideration_backend(task_delegation_backend):
         for task in generated: task.id = 70
         await original_flush()
     data.db.execute, data.db.scalar, data.db.get, data.db.add, data.db.flush = execute, scalar, get, add, flush
-    data.member, data.appeal, data.generated = member, appeal, generated
+    data.member, data.appeal, data.generated, data.permissions = member, appeal, generated, permissions
     return data
 
 
@@ -16649,6 +16708,12 @@ async def test_delegation_virtual_reconsideration_rejects_missing_appeal_or_exis
         await data.routes.create_task_delegation(3, -12, payload, context(), data.db)
     assert error.value.status_code == 404
     data.appeal = appeal
+    data.permissions.append(data.models.PerformanceHrbpPermission(cycle_ref="C1", hrbp_employee_no="H1", scope=["Company"], invisible_people=[]))
+    with pytest.raises(HTTPException) as error:
+        await data.routes.create_task_delegation(3, -12, payload, context(), data.db)
+    assert error.value.status_code == 404
+    assert not data.generated
+    data.permissions.clear()
     data.generated.append(data.task)
     with pytest.raises(HTTPException) as error:
         await data.routes.create_task_delegation(3, -12, payload, context(), data.db)

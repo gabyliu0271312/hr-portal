@@ -242,11 +242,7 @@ def _resolve_node_handlers(node: dict, person: Any, people_by_employee: dict[str
         return _manager_chain_handlers(person, people_by_employee, set(node.get("executor_types") or []))
     if role in {ROLE_DOTTED_MANAGER, ROLE_REVIEWER_360, ROLE_METRIC_EVALUATOR, ROLE_CALIBRATOR}:
         return set()
-    types = set(node.get("executor_types") or [])
-    handlers: set[str] = set()
-    if "HRBP" in types and person.hrbp_employee_no:
-        handlers.add(person.hrbp_employee_no)
-    return handlers | _specified_person_handlers(node)
+    return _specified_person_handlers(node)
 
 
 async def _canonical_roster_rows(db: AsyncSession) -> list[dict[str, Any]]:

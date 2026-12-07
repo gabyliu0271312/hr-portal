@@ -611,9 +611,8 @@ def test_v2_person_avatar_and_hrbp_follow_visible_values():
     current["columns"].append({"key": "hrbp", "label": "HRBP"})
     visible = row("A", hrbp="冻结HRBP")
     visible.avatar_url = "/avatar/a.png"
-    visible.filter_values = {"hrbp": {"value": "H1", "label": "冻结HRBP", "avatarUrl": "/avatar/h.png"}}
-    hidden = row("B")
-    hidden.filter_values = {"hrbp": {"value": "SECRET", "label": "不可见"}}
+    visible.filter_values = {"hrbp": [{"value": "H1", "label": "冻结HRBP", "avatarUrl": "/avatar/h.png"}]}
+    hidden = row("B", hrbp="花名册专用")
     assert member_filter_options([visible], current, key="name", keyword="A")["fields"][0]["options"][0]["avatarUrl"] == "/avatar/a.png"
     options = member_filter_options([visible, hidden], current, key="hrbp", keyword="HRBP")["fields"][0]["options"]
     assert options == [{"value": "H1", "label": "冻结HRBP", "avatarUrl": "/avatar/h.png", "subLabel": "H1"}]
@@ -821,7 +820,7 @@ async def test_history_fields_never_bypass_project_configuration_or_actor_bounda
 
 
 @pytest.mark.asyncio
-async def test_v2_hrbp_real_member_rows_use_snapshot_and_field_permission(management_member_data, scope_db, monkeypatch):
+async def test_v2_hrbp_legacy_display_respects_field_permission_without_feeding_filters(management_member_data, scope_db, monkeypatch):
     data = management_member_data
     data.members[0].hrbp_employee_no = "FROZEN-HR"
     from app.performance.subject_visibility_service import normalize_subject_visibility_rules, DEFAULT_SUBJECT_VISIBILITY_RULES, load_subject_visibility_rules
@@ -843,7 +842,7 @@ async def test_v2_hrbp_real_member_rows_use_snapshot_and_field_permission(manage
     people = AsyncMock(return_value={"FROZEN-HR": SimpleNamespace(display_name="冻结HR")})
     monkeypatch.setattr(routes, "_delegation_snapshot_people", people)
     items, _ = await routes._project_member_rows(data.project, None, None, None, None, legacy_context(), data.db)
-    assert items[0].filter_values["hrbp"] == {"value": "FROZEN-HR", "label": "冻结HR"}
+    assert "hrbp" not in items[0].filter_values
     assert items[0].column_values["hrbp"] == "冻结HR"
     monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
     app = FastAPI()
@@ -1255,11 +1254,25 @@ async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(m
     db = api.db
     for snapshot_id in (10, 20):
         db.session.get(PerformanceProjectMemberSnapshot, snapshot_id).source_snapshot_id = 1
-    for member_id, supervisor, hrbp in ((10, "DIRECT", "HR1"), (20, "TOP", "HR2"), (11, "SECRET", "HR3")):
+    from app.performance.models import PerformanceHrbpPermission, PerformanceOtherPermissionSetting
+
+    for member_id, supervisor, hrbp in ((10, "DIRECT", None), (20, "TOP", "ROSTER"), (11, "SECRET", "HR1")):
         member = db.session.get(PerformanceProjectMember, member_id)
         member.direct_supervisor_employee_no = supervisor
         member.hrbp_employee_no = hrbp
         member.employee_type = "正式" if member_id == 10 else "实习"
+    db.session.get(PerformanceProjectMember, 20).organization_ref = "集团/A/其他部门"
+    db.session.get(PerformanceProjectMember, 13).organization_ref = "集团/A/全局排除"
+    for index, (cycle_ref, employee_no, scope, hidden) in enumerate([
+        ("C1", "HR1", ["集团/A/子部门"], []),
+        ("C1", "HR2", ["集团/A"], ["VISIBLE2"]),
+        ("C1", "HR3", ["集团/B"], []),
+        ("C2", "OTHER-CYCLE", ["集团/A"], []),
+        ("C1", "PREFIX", ["集团/A/子"], []),
+        ("C1", "GLOBAL", ["集团/A/全局排除"], []),
+    ], 2):
+        db.insert(PerformanceHrbpPermission, id=index, cycle_ref=cycle_ref, hrbp_employee_no=employee_no, scope=scope, invisible_people=hidden)
+    db.session.add(PerformanceOtherPermissionSetting(id=1, hrbp_invisible_people=["GLOBAL_HIDDEN"]))
     for index, (no, label, supervisor, live) in enumerate([
         ("DIRECT", "直属", "TOP", None), ("TOP", "隔级", "DIRECT", None), ("SECRET", "隐藏上级", None, None),
         ("HR1", "人事甲", None, None), ("HR2", "人事乙", None, None), ("HR3", "范围外人事", None, None),
@@ -1286,14 +1299,28 @@ async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(m
             keys = {field["key"] for field in fields.json()["fields"]}
             assert {"hrbp", "current_employment_status"} <= keys
             assert ("supervisors" in keys) is ("member_list" in scene)
-            candidates = await client.get("project-management/filter-options", params={**params, **scene, "key": "hrbp", "selected_values": ["HR1", "HR3"]})
+            candidates = await client.get("project-management/filter-options", params={**params, **scene, "key": "hrbp", "selected_values": ["HR1", "HR2", "HR3", "ROSTER", "OTHER-CYCLE", "PREFIX"]})
             assert candidates.status_code == 200, candidates.text
-            assert [option["value"] for option in candidates.json()["fields"][0]["options"]] == ["HR1"]
+            assert {option["value"] for option in candidates.json()["fields"][0]["options"]} == {"HR1", "HR2"}
+            search = await client.get("project-management/filter-options", params={**params, **scene, "key": "hrbp", "keyword": "人事"})
+            assert search.status_code == 200, search.text
+            assert {(option["value"], option["label"]) for option in search.json()["fields"][0]["options"]} == {("HR1", "人事甲"), ("HR2", "人事乙")}
+        preset_url = "filter-presets"
+        preset_params = {**params, "source": "management", "member_list": True}
+        preset_filters = json.loads(payload(("hrbp", "in", ["HR1", "HR2"])))
+        created = await client.post(preset_url, params=preset_params, json={"name": "两位HRBP", "filters": preset_filters})
+        assert created.status_code == 200, created.text
+        saved = await client.get(preset_url, params=preset_params)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["items"][0]["filters"] == preset_filters
         ancestor = await client.get("project-management/filter-options", params={**params, "member_list": True, "key": "supervisors", "keyword": "隔级"})
         assert ancestor.status_code == 200, ancestor.text
         assert [option["value"] for option in ancestor.json()["fields"][0]["options"]] == ["TOP"]
         for key, op, values, expected in (
             ("hrbp", "in", ["HR1", "HR3"], ["VISIBLE1"]),
+            ("hrbp", "in", ["HR2"], ["VISIBLE1"]),
+            ("hrbp", "not_in", ["HR2"], ["VISIBLE2"]),
+            ("hrbp", "in", ["ROSTER", "OTHER-CYCLE", "PREFIX"], []),
             ("direct_supervisor", "in", ["TOP"], ["VISIBLE2"]),
             ("supervisors", "in", ["TOP"], ["VISIBLE1", "VISIBLE2"]),
             ("current_employment_status", "eq", ["离职"], ["VISIBLE1"]),
@@ -1304,6 +1331,16 @@ async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(m
                 assert response.status_code == 200, response.text
                 assert [item["employee_no"] for item in response.json()["items"]] == expected
                 assert all("hrbp" not in item["column_values"] and "filter_values" not in item for item in response.json()["items"])
+        from io import BytesIO
+        from openpyxl import load_workbook
+
+        book = await client.post("project-management/cycles/1/members/workbook", json={"kind": "members", "filters": json.dumps(preset_filters), "column_keys": ["name"]})
+        assert book.status_code == 200, book.text
+        assert [row[1] for row in list(load_workbook(BytesIO(book.content)).active.values)[1:]] == ["VISIBLE1"]
+        api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context("project_admin")
+        hidden = await client.get("project-management/filter-options", params={**params, "member_list": True, "key": "hrbp", "selected_values": ["GLOBAL"]})
+        assert hidden.status_code == 200 and hidden.json()["fields"][0]["options"] == []
+        api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context()
         overview_filter = payload(("hrbp", "in", ["HR1"]), ("current_employment_status", "eq", ["离职"]))
         overview = await client.get("project-management/overview", params={**params, "filters": overview_filter})
         assert overview.status_code == 200, overview.text
@@ -1311,6 +1348,13 @@ async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(m
         departments = await client.get("project-management/department-completion", params={**params, "filters": overview_filter})
         assert departments.status_code == 200, departments.text
         assert [(project.id, scope) for project, scope in department.await_args.args[0]] == [(1, {"VISIBLE1"}), (2, set())]
+        db.session.delete(db.session.get(PerformanceHrbpPermission, 2))
+        db.session.commit()
+        selected = await client.get("project-management/filter-options", params={**params, "member_list": True, "key": "hrbp", "selected_values": ["HR1", "HR2"]})
+        assert selected.status_code == 200, selected.text
+        assert [option["value"] for option in selected.json()["fields"][0]["options"]] == ["HR2"]
+        revoked = await client.get("project-management/cycles/1/members", params={"filters": payload(("hrbp", "in", ["HR1"]))})
+        assert revoked.status_code == 200 and revoked.json()["items"] == []
         db.session.get(routes.PerformanceRole, 1).function_permission_keys = ["performance.frontend.progress"]
         db.session.commit()
         for endpoint in ("overview", "department-completion"):

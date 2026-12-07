@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 enableAutoUnmount(afterEach)
@@ -414,9 +415,13 @@ describe('ProjectManagement', () => {
     expect(wrapper.get('.review-sidebar').classes()).toContain('is-collapsed')
     const sidebarZ = Number(sidebarSource.match(/\.review-sidebar\s*\{[^}]*z-index:\s*(\d+)/)?.[1])
     const tabsZ = Number(lineTabsSource.match(/\.line-tabs\.sticky \.line-tabs-holder\s*\{[^}]*z-index:\s*(\d+)/)?.[1])
-    const headerZ = Number(layoutSource.match(/\.performance-header\s*\{[^}]*z-index:\s*(\d+)/)?.[1])
+    const headerToken = layoutSource.match(/\.performance-header\s*\{[^}]*z-index:\s*var\((--[\w-]+)\)\s*;/)?.[1]
+    expect(headerToken, 'the app header must reference a z-index token').toBeDefined()
+    const tokensSource = readFileSync('src/styles/tokens.css', 'utf8')
+    const headerValue = tokensSource.match(new RegExp(`^\\s*${headerToken}:\\s*(\\d+)\\s*;`, 'm'))?.[1]
+    expect(headerValue, `${headerToken} must declare a numeric z-index`).toBeDefined()
     expect(sidebarZ).toBeGreaterThan(tabsZ)
-    expect(sidebarZ).toBeLessThan(headerZ)
+    expect(sidebarZ).toBeLessThan(Number(headerValue))
     wrapper.unmount()
   })
 

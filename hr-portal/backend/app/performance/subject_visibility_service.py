@@ -5,14 +5,13 @@ from copy import deepcopy
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.data.employee_roster_contract import format_job_sequence, organization_leaf
 from app.performance.assessment_roles import ROLE_CALIBRATOR, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.auth_context import PerformanceAccessContext
+from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.models import (
-    PerformanceHrbpPermission,
     PerformanceProject,
     PerformanceProjectMember,
     PerformanceProjectNodeSnapshot,
@@ -122,26 +121,21 @@ async def resolve_subject_visibility_role(
     if project and context.display_name in (getattr(project, "administrators", None) or []):
         return "activity_manager"
     cycle_ref = getattr(project, "cycle_ref", None) if project else None
-    if cycle_ref:
+    if cycle_ref and member is not None and getattr(member, "organization_ref", None):
         try:
-            hrbp = await read_subject_reference(
-                db, ("hrbp_exists", cycle_ref, actor_ref),
-                lambda: db.scalar(select(PerformanceHrbpPermission.id).where(
-                    PerformanceHrbpPermission.cycle_ref == cycle_ref,
-                    PerformanceHrbpPermission.hrbp_employee_no == actor_ref,
-                ).limit(1)),
+            scopes = await read_subject_reference(
+                db, ("hrbp_scope", cycle_ref, actor_ref),
+                lambda: load_cycle_hrbp_scopes(db, cycle_ref, actor_ref),
             )
         except (AttributeError, AssertionError):
-            hrbp = None
-        if hrbp is not None:
+            scopes = []
+        if matching_hrbp_employee_nos(member, scopes):
             return "hrbp"
     template = (getattr(node, "config", None) or {}).get("template")
     template = template if isinstance(template, dict) else {}
     role_code = node_role_code(template)
     if role_code in VISIBILITY_BY_ROLE_CODE:
         return VISIBILITY_BY_ROLE_CODE[role_code]
-    if "HRBP" in (template.get("executor_types") or []):
-        return "hrbp"
     if getattr(node, "node_type", "") == "calibration":
         return "adjuster"
     return "other"

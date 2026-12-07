@@ -276,6 +276,8 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
                     item.filter_values.update(by_employee.get(item.employee_no, {}))
     if fields_only:
         return authorized, [], schema
+    if (options and field_key == "hrbp") or (parsed and any(condition["key"] == "hrbp" for condition in parsed["conditions"])):
+        await routes._inject_management_filter_values(db, items, schema, {"hrbp"}, cycle_ref=cycle.cycle_ref, management=False)
     items = filter_member_rows(items, parsed, schema)
     selected = {(item.project_id, item.employee_no) for item in items}
     return (cycle, projects, {project.id: {employee for employee in scopes[project.id] if (project.id, employee) in selected} for project in projects}), items, schema

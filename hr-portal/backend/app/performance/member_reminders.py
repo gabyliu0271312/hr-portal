@@ -211,7 +211,7 @@ async def _result_read_allowed(db, project, employee_no, actor):
         await PerformanceObjectAuthorizationService(db).authorize(ObjectAuthorizationRequest(
             cycle_ref=project.cycle_ref, employee_no=employee_no,
             actor_type=actor.actor_type, actor_ref=actor.actor_ref, action="RESULT_READ",
-            cycle_status="ACTIVE", node_status="OPEN", record_status="DRAFT",
+            cycle_status="ACTIVE", node_status="OPEN", record_status="DRAFT", project_id=project.id,
         ))
     except PerformanceObjectAuthorizationDenied:
         return False

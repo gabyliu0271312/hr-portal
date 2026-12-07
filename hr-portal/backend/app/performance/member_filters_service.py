@@ -34,7 +34,7 @@ MANAGEMENT_MEMBER_FIELDS = (
      "options": [{"value": "yes", "label": "是"}, {"value": "no", "label": "否"}]},
 )
 MANAGEMENT_FILTER_ONLY_KEYS = frozenset({"hrbp", "supervisors", "people_group", "calibration_result_changed"})
-MULTI_VALUE_FIELDS = frozenset({"supervisors", "people_group"})
+MULTI_VALUE_FIELDS = frozenset({"supervisors", "people_group", "hrbp"})
 FIXED_OPTION_FIELDS = frozenset({"is_manager", "current_employment_status", "people_group", "calibration_result_changed"})
 MEMBER_LIST_WARM_FIELDS = frozenset({"department", "department_path", "position_level", "job_sequence", "job_sequence_descendants"})
 DEPARTMENT_PATH_PREFIX = "org:"
@@ -164,6 +164,8 @@ def sequence_identity(parts):
 def member_filter_values(item, *, management=False):
     values = dict(_value(item, "column_values", {}) or {})
     overrides = _value(item, "filter_values", {}) or {}
+    if "hrbp" not in overrides:
+        values.pop("hrbp", None)
     for key in values:
         if key in overrides:
             values[key] = overrides[key]
@@ -272,7 +274,7 @@ def filter_member_rows(items, filters, schema):
             return False
         if key in MULTI_VALUE_FIELDS:
             items = values[key]
-            if not isinstance(items, list):
+            if not isinstance(items, list) or key == "hrbp" and not items:
                 return False
             included = any(option["value"] in condition["values"] for item in items if (option := _option(item)))
             return not included if condition["op"] in ("not_in", "ne") else included

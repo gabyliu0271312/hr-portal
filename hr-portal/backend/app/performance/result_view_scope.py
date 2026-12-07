@@ -7,12 +7,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.performance.auth_context import PerformanceAccessContext, resolve_trusted_performance_actor
+from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.models import (
     DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE,
     DYNAMIC_IDENTITY_TYPE_APPEAL_HANDLER,
     DYNAMIC_IDENTITY_TYPE_CALIBRATOR,
     DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER,
-    DYNAMIC_IDENTITY_TYPE_HRBP,
     DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER,
     PerformanceAuthorizationSnapshot,
     PerformanceCycle,
@@ -30,7 +30,6 @@ RESULT_VIEW_KINDS = {TEAM_RESULT_KIND, FOCUS_RESULT_KIND}
 _RESULT_READ_IDENTITIES = (
     DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER,
     DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER,
-    DYNAMIC_IDENTITY_TYPE_HRBP,
     DYNAMIC_IDENTITY_TYPE_CALIBRATOR,
     DYNAMIC_IDENTITY_TYPE_APPEAL_HANDLER,
 )
@@ -129,7 +128,8 @@ async def resolve_result_view_scopes(
         for kind in kinds
     }
     groups: list[PerformanceFocusGroup] = []
-    if readable.get(FOCUS_RESULT_KIND):
+    hrbp_scopes = await load_cycle_hrbp_scopes(db, cycle.cycle_ref, actor_ref) if FOCUS_RESULT_KIND in kinds else []
+    if readable.get(FOCUS_RESULT_KIND) or hrbp_scopes:
         groups = visible_focus_groups((await db.execute(select(PerformanceFocusGroup).where(
             PerformanceFocusGroup.cycle_ref == cycle.cycle_ref,
             PerformanceFocusGroup.view_permission.in_([0, 1, 2]),
@@ -138,6 +138,8 @@ async def resolve_result_view_scopes(
             employee_no for group in groups for employee_no in (group.employee_nos or [])
         )
     employee_nos = set().union(*readable.values())
+    if hrbp_scopes:
+        employee_nos.update(employee_no for group in groups for employee_no in (group.employee_nos or []))
     if not employee_nos:
         return result
 
@@ -150,23 +152,28 @@ async def resolve_result_view_scopes(
     latest = select(
         PerformanceProjectMemberSnapshot.project_id,
         func.max(PerformanceProjectMemberSnapshot.id).label("snapshot_id"),
-    ).where(PerformanceProjectMemberSnapshot.project_id.in_([project.id for project in projects])).group_by(PerformanceProjectMemberSnapshot.project_id).subquery()
+    ).where(PerformanceProjectMemberSnapshot.cycle_ref == cycle.cycle_ref,
+            PerformanceProjectMemberSnapshot.project_id.in_([project.id for project in projects])).group_by(PerformanceProjectMemberSnapshot.project_id).subquery()
     rows = (await db.execute(select(
         PerformanceProjectMemberSnapshot.project_id,
-        PerformanceProjectMember.employee_no,
+        PerformanceProjectMember,
     ).join(latest, latest.c.snapshot_id == PerformanceProjectMemberSnapshot.id).join(
         PerformanceProjectMember, PerformanceProjectMember.snapshot_id == PerformanceProjectMemberSnapshot.id,
-    ))).all()
-    project_members: dict[int, set[str]] = {}
-    for project_id, employee_no in rows:
-        project_members.setdefault(project_id, set()).add(employee_no)
+    ).where(PerformanceProjectMember.employee_no.in_(employee_nos)))).all()
+    project_members: dict[int, list[PerformanceProjectMember]] = {}
+    for project_id, member in rows:
+        project_members.setdefault(project_id, []).append(member)
 
     for project in projects:
-        members = project_members.get(project.id, set())
+        members = project_members.get(project.id, [])
+        member_nos = {member.employee_no for member in members}
         for kind, allowed_members in readable.items():
-            allowed = allowed_members & members
-            if allowed and kind == FOCUS_RESULT_KIND:
-                allowed.intersection_update(focus_group_members_for_project(groups, project))
+            allowed = allowed_members & member_nos
+            if kind == FOCUS_RESULT_KIND:
+                group_members = focus_group_members_for_project(groups, project)
+                allowed.intersection_update(group_members)
+                allowed.update(member.employee_no for member in members if member.employee_no in group_members
+                               and matching_hrbp_employee_nos(member, hrbp_scopes))
             if allowed:
                 result[kind].projects.append(project)
                 result[kind].scopes[project.id] = allowed

@@ -258,6 +258,33 @@ async def test_general_switch_hides_only_scope_level_manager_with_full_path(monk
 
 
 @pytest.mark.asyncio
+async def test_cycle_hrbp_batch_shares_global_reads_without_merging_scope_manager_exclusions(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.performance.models import PerformanceHrbpPermission
+
+    parent = SimpleNamespace(hrbp_employee_no="H1", scope=["公司/研发"], invisible_people=[])
+    child = SimpleNamespace(hrbp_employee_no="H2", scope=["公司/研发/平台"], invisible_people=[])
+    nodes = [SimpleNamespace(path="公司/研发", manager="M1", is_active=True),
+             SimpleNamespace(path="公司/研发/平台", manager="M2", is_active=True)]
+    setting = SimpleNamespace(hrbp_invisible_rules=_rules(_condition(values=["E1"])), hrbp_invisible_scope_enabled=True)
+    roster = AsyncMock(return_value=_live_people())
+    monkeypatch.setattr(scope_service, "load_hrbp_roster_people", roster)
+
+    async def execute(statement):
+        if statement.column_descriptions[0]["entity"] is PerformanceHrbpPermission:
+            assert statement.compile().params == {"cycle_ref_1": "C1"}
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [parent, child]))
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: nodes))
+
+    db = SimpleNamespace(execute=execute, get=AsyncMock(return_value=setting))
+    scopes = await scope_service.load_cycle_hrbp_scopes(db, "C1")
+    assert scopes == [(parent, {"E1", "M1"}), (child, {"E1", "M2"})]
+    assert scope_service.matching_hrbp_employee_nos(SimpleNamespace(employee_no="M2", organization_ref="公司/研发/平台"), scopes) == {"H1"}
+    db.get.assert_awaited_once_with(PerformanceOtherPermissionSetting, 1)
+    roster.assert_awaited_once_with(db)
+
+
+@pytest.mark.asyncio
 async def test_runtime_database_errors_are_not_treated_as_empty_configuration():
     class Db:
         async def get(self, *args):
