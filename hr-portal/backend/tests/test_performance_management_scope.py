@@ -638,6 +638,11 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
     from app.performance.auth_context import get_performance_access_context
     seed_review_analysis(scope_db, monkeypatch)
     seed_matrix_ratings(scope_db, 1, ("R", "绩效评级", ("A",)), ("potential", "潜力", ("high",)))
+    scope_db.session.get(PerformanceProjectMemberSnapshot, 10).source_snapshot_id = 1
+    scope_db.session.get(PerformanceProjectMember, 10).direct_supervisor_employee_no = "ADMIN"
+    scope_db.session.get(PerformanceProjectMember, 11).direct_supervisor_employee_no = "ADMIN"
+    scope_db.session.get(PerformanceAuthorizationSnapshotPerson, 1).direct_supervisor_employee_no = "TOP"
+    scope_db.insert(PerformanceAuthorizationSnapshotPerson, id=2, snapshot_id=1, employee_no="TOP", display_name="顶层上级")
     scope_db.session.commit()
     monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
 
@@ -710,6 +715,20 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
         assert member_page.await_args.args[2] == {"VISIBLE1"}
         assert member_page.await_args.args[1] == {1: {"VISIBLE1"}}
         assert member_page.await_args.kwargs == {"readonly": True}
+        team = client.get(url + "statistics" + query + "&dimension=team")
+        assert team.status_code == 200
+        assert team.json()["totalParticipants"] == 1 and team.json()["distribution"] == {"A": 1}
+        roots = team.json()["departments"]
+        assert [root["name"] for root in roots] == ["管理人"]
+        assert roots[0]["children"] == [] and roots[0]["counts"] == {"A": 1}
+        row_key = roots[0]["id"]
+        assert row_key == "team:顶层上级/管理人"
+        drilldown = client.get(url + "statistics-members", params={
+            "project_id": 1, "phase_id": "P1", "dimension": "team", "row_key": row_key, "rating_key": "A",
+        })
+        assert drilldown.status_code == 200
+        assert member_page.await_args.args[1:3] == ({1: {"VISIBLE1"}}, {"VISIBLE1"})
+        assert client.get(url + "statistics?project_id=1&phase_id=missing&dimension=team").status_code == 403
         assert client.get(url + "comparison" + query + "&kind=dimension").status_code == 200
         assert client.get(url + "statistics" + query + "&indicator_key=forged").status_code == 422
         assert client.get(url + "statistics-members" + query + "&row_key=forged").status_code == 422

@@ -9465,7 +9465,7 @@ async def _report_statistics_data(
     result_kind: Literal["team", "focus"] | None = Query(default=None),
     project_id: int | None = None,
     indicator_key: str | None = None,
-    *, authorized_scope=None, filters=None,
+    *, authorized_scope=None, filters=None, use_scoped_team_roots=False,
 ):
     cycle, projects, scopes = authorized_scope if authorized_scope is not None else await _report_project_scope(cycle_id, context, db, result_kind, project_id)
     if filters is not None:
@@ -9483,7 +9483,9 @@ async def _report_statistics_data(
     row_members = {}
     rated_members = {}
     rows: dict[tuple[str, ...], dict[str, int]] = {}
-    scoped_team_paths = set() if dimension == "team" and (context.management_role == "hrbp" or result_kind == "team") else None
+    scoped_team_paths = set() if dimension == "team" and (
+        use_scoped_team_roots or context.management_role == "hrbp" or result_kind == "team"
+    ) else None
     if dimension == "tenure":
         tenure_as_of = normalize_cycle_datetime(cycle.end_at).astimezone(ZoneInfo("Asia/Shanghai")).date()
         rows = {(bucket,): {} for bucket in _TENURE_BUCKET_LABELS}
@@ -10806,7 +10808,8 @@ async def calibration_analysis(
         employees = _matrix_cell_scope(all_rows, matrix_level, matrix_rating, matrix_bu)
     elif analysis_kind in {"statistics", "statistics-members"}:
         report, _, _, rated, rows, summary = await _report_statistics_data(
-            cycle.id, dimension, context, db, None, None, indicator_key, authorized_scope=authorized,
+            cycle.id, dimension, context, db, None, None, indicator_key,
+            authorized_scope=authorized, use_scoped_team_roots=True,
         )
         if analysis_kind == "statistics":
             return report
@@ -10893,7 +10896,8 @@ async def workbench_task_analysis(
         return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key)
     if analysis_kind in {"statistics", "statistics-members"}:
         report, _, _, rated, rows, summary = await _report_statistics_data(
-            cycle.id, dimension, context, db, None, project_id, indicator_key, authorized_scope=authorized,
+            cycle.id, dimension, context, db, None, project_id, indicator_key,
+            authorized_scope=authorized, use_scoped_team_roots=True,
         )
         if analysis_kind == "statistics":
             return report
