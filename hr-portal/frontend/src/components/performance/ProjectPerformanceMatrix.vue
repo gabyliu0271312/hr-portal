@@ -39,10 +39,12 @@
 
       <section class="matrix-block completed-block">
         <div class="completed-heading">
-          <h3 class="matrix-title">已完成评估 <span>（{{ matrix.completed_count }} 人）</span></h3>
+          <h3 class="matrix-title" :title="`已完成评估（${matrix.completed_count} 人）`">已完成评估 <span>（{{ matrix.completed_count }} 人）</span></h3>
           <div class="matrix-selects">
-            <PerformanceSearchSelect v-if="indicatorOptions.length > 1 || (indicatorOptions.length === 1 && !activeIndicatorKey)" class="matrix-display-select" :model-value="activeIndicatorKey" :options="indicatorOptions" :placeholder="indicatorLabel ? `评估维度：${indicatorLabel}` : '请选择评估维度'" selection-style="plain" :clearable="false" aria-label="评估维度" @update:model-value="changeIndicator" />
-            <span v-else-if="indicatorLabel" class="matrix-dimension-label">评估维度：{{ indicatorLabel }}</span>
+            <div v-if="indicatorOptions.length > 1 || (indicatorOptions.length === 1 && !activeIndicatorKey)" class="matrix-display-select" :title="indicatorLabel ? `评估维度：${indicatorLabel}` : undefined">
+              <PerformanceSearchSelect :model-value="activeIndicatorKey" :options="indicatorOptions" :placeholder="indicatorLabel ? `评估维度：${indicatorLabel}` : '请选择评估维度'" selection-style="plain" :clearable="false" aria-label="评估维度" @update:model-value="changeIndicator" />
+            </div>
+            <span v-else-if="indicatorLabel" class="matrix-dimension-label" :title="`评估维度：${indicatorLabel}`">评估维度：{{ indicatorLabel }}</span>
             <label class="matrix-display-select">
               <span class="sr-only">展示方式</span>
               <PerformanceSearchSelect :model-value="displayMode" :options="[{ value: 'name', label: '展示方式：人员姓名' }, { value: 'count', label: '展示方式：人员数量' }]" selection-style="plain" aria-label="展示方式" @update:model-value="displayMode = $event === 'count' ? 'count' : 'name'" />
@@ -394,9 +396,11 @@ export default { components: { PeopleCell } }
 .matrix-title::before { content: ''; position: absolute; left: 0; top: 5px; width: 2px; height: 14px; background: var(--color-success); }
 .pending-block .matrix-title::before { background: var(--color-warning); }
 .matrix-title span { font-weight: 600; }
-.completed-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 0 0 12px; }
+.completed-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-5); margin: 0 0 var(--spacing-3); }
 .completed-heading .matrix-title { margin: 0; }
-.matrix-selects { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-3); }
+.matrix-selects { display: flex; min-inline-size: 0; align-items: center; gap: var(--spacing-3); }
+.matrix-display-select, .matrix-dimension-label { inline-size: calc(var(--spacing-6) * 7); min-inline-size: 0; }
+.completed-heading .matrix-title, .matrix-dimension-label { overflow: hidden; min-inline-size: 0; text-overflow: ellipsis; white-space: nowrap; }
 .matrix-dimension-label { color: var(--color-text-primary); font-size: var(--font-size-md); }
 .matrix-table-wrap { overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 6px; }
 .matrix-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 14px; }
@@ -437,6 +441,4 @@ export default { components: { PeopleCell } }
 .matrix-state-error { color: var(--color-danger); }
 .matrix-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--spacing-2); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-@media (max-width: 900px) { .completed-heading { align-items: flex-start; flex-direction: column; } .matrix-selects { width: 100%; } }
-.matrix-display-select { inline-size: calc(var(--spacing-6) * 7); max-inline-size: 100%; min-inline-size: 0; }
 </style>
