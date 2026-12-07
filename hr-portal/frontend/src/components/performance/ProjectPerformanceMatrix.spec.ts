@@ -71,20 +71,28 @@ describe('ProjectPerformanceMatrix', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('shows a sole dimension as text and clears selection across scopes', async () => {
-    const indicator = { key: 'rating:potential', label: '发展潜力' }
+  it('opens the sole dimension without fetching it again and clears selection across scopes', async () => {
+    const indicator = { key: 'rating:grade', label: '绩效评级' }
     const provider = vi.fn().mockResolvedValue(matrixOf({ indicators: [indicator], indicatorKey: indicator.key }))
-    const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 0, cycleId: 1, scopeKey: 'team', provider, readonly: true } })
+    const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 0, cycleId: 1, scopeKey: 'team', provider, readonly: true }, global: { stubs: { Teleport: true } } })
     try {
       await flushPromises()
-      const dimension = wrapper.get('.matrix-selects > .matrix-dimension-label')
-      expect(dimension.text()).toBe('评估维度：发展潜力')
-      expect(dimension.attributes('title')).toBe(dimension.text())
-      expect(wrapper.find('[aria-label="评估维度"]').exists()).toBe(false)
+      const dimension = wrapper.get('.matrix-selects > .matrix-display-select')
+      expect(dimension.get('.performance-select-shell__tag-content').text()).toBe('评估维度：绩效评级')
+      expect(dimension.attributes('title')).toBe('评估维度：绩效评级')
+      await dimension.get('.performance-select-shell__selector').trigger('click')
+      const options = dimension.get('[role="listbox"]').findAll('[role="option"]')
+      expect(options).toHaveLength(1)
+      expect(options[0].text()).toBe('绩效评级')
+      expect(options[0].attributes('aria-selected')).toBe('true')
+      await options[0].trigger('click')
+      expect(dimension.find('[role="listbox"]').exists()).toBe(false)
+      expect(provider).toHaveBeenCalledTimes(1)
       const empty = vi.fn().mockResolvedValue(matrixOf({ indicators: [], indicatorKey: null }))
       await wrapper.setProps({ scopeKey: 'focus', provider: empty })
       await flushPromises()
       expect(empty).toHaveBeenCalledWith()
+      expect(wrapper.find('[aria-label="评估维度"]').exists()).toBe(false)
       expect(wrapper.text()).not.toContain('评估维度：')
     } finally { wrapper.unmount() }
   })
