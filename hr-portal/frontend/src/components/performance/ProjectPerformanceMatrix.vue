@@ -41,7 +41,7 @@
         <div class="completed-heading">
           <h3 class="matrix-title" :title="`已完成评估（${matrix.completed_count} 人）`">已完成评估 <span>（{{ matrix.completed_count }} 人）</span></h3>
           <div class="matrix-selects">
-            <div v-if="indicatorOptions.length > 1 || (indicatorOptions.length === 1 && !activeIndicatorKey)" class="matrix-display-select" :title="indicatorLabel ? `评估维度：${indicatorLabel}` : undefined">
+            <div v-if="indicatorOptions.length" class="matrix-display-select" :title="indicatorLabel ? `评估维度：${indicatorLabel}` : undefined">
               <PerformanceSearchSelect :model-value="activeIndicatorKey" :options="indicatorOptions" :placeholder="indicatorLabel ? `评估维度：${indicatorLabel}` : '请选择评估维度'" selection-style="plain" :clearable="false" aria-label="评估维度" @update:model-value="changeIndicator" />
             </div>
             <span v-else-if="indicatorLabel" class="matrix-dimension-label" :title="`评估维度：${indicatorLabel}`">评估维度：{{ indicatorLabel }}</span>
@@ -397,10 +397,10 @@ export default { components: { PeopleCell } }
 .pending-block .matrix-title::before { background: var(--color-warning); }
 .matrix-title span { font-weight: 600; }
 .completed-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-5); margin: 0 0 var(--spacing-3); }
-.completed-heading .matrix-title { margin: 0; }
+.completed-heading .matrix-title { min-inline-size: min(calc(var(--spacing-8) * 2), 25%); flex-shrink: 2; margin: 0; }
 .matrix-selects { display: flex; min-inline-size: 0; align-items: center; gap: var(--spacing-3); }
-.matrix-display-select, .matrix-dimension-label { inline-size: calc(var(--spacing-6) * 7); min-inline-size: 0; }
-.completed-heading .matrix-title, .matrix-dimension-label { overflow: hidden; min-inline-size: 0; text-overflow: ellipsis; white-space: nowrap; }
+.matrix-display-select, .matrix-dimension-label { inline-size: calc(var(--spacing-8) * 5); min-inline-size: 0; }
+.completed-heading .matrix-title, .matrix-dimension-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .matrix-dimension-label { color: var(--color-text-primary); font-size: var(--font-size-md); }
 .matrix-table-wrap { overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 6px; }
 .matrix-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 14px; }
