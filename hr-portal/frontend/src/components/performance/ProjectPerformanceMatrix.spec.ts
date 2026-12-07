@@ -47,6 +47,8 @@ describe('ProjectPerformanceMatrix', () => {
       await flushPromises()
       const select = (label: string) => wrapper.findAllComponents({ name: 'PerformanceSearchSelect' }).find(control => control.props('ariaLabel') === label)!
       expect(wrapper.findAll('[aria-label="评估维度"]')).toHaveLength(1)
+      expect(wrapper.get('.matrix-selects > .matrix-display-select').find('[aria-label="评估维度"]').exists()).toBe(true)
+      expect(wrapper.get('.matrix-selects > .matrix-display-select').attributes('title')).toBe('评估维度：绩效评级')
       expect(select('评估维度').props('options')).toEqual(indicators.map(({ key, label }) => ({ value: key, label, selectedLabel: `评估维度：${label}` })))
       expect(select('评估维度').props('modelValue')).toBe('rating:grade')
       select('展示方式').vm.$emit('update:modelValue', 'count')
@@ -75,7 +77,9 @@ describe('ProjectPerformanceMatrix', () => {
     const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 0, cycleId: 1, scopeKey: 'team', provider, readonly: true } })
     try {
       await flushPromises()
-      expect(wrapper.get('.matrix-dimension-label').text()).toBe('评估维度：发展潜力')
+      const dimension = wrapper.get('.matrix-selects > .matrix-dimension-label')
+      expect(dimension.text()).toBe('评估维度：发展潜力')
+      expect(dimension.attributes('title')).toBe(dimension.text())
       expect(wrapper.find('[aria-label="评估维度"]').exists()).toBe(false)
       const empty = vi.fn().mockResolvedValue(matrixOf({ indicators: [], indicatorKey: null }))
       await wrapper.setProps({ scopeKey: 'focus', provider: empty })
