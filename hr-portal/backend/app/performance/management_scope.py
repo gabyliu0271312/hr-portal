@@ -3,6 +3,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.performance.auth_context import PerformanceIdentityMappingNotFound, resolve_trusted_performance_actor
+from app.performance.hrbp_scope_service import member_in_hrbp_scope
 from app.performance.subject_visibility_service import read_subject_reference, subject_read_batch
 from app.performance.models import (
     PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
@@ -85,9 +86,7 @@ async def named_project_scope(context, project, db, function_key, *, candidates=
         db, ("project_members", project.id), load_members,
     )
     scope = {member.employee_no for member in members if member.employee_no not in invisible and any(
-        member.employee_no not in (permission.invisible_people or [])
-        and shared._organization_in_scope(member.organization_ref, permission.scope or [])
-        for permission in permissions
+        member_in_hrbp_scope(member, permission) for permission in permissions
     )}
     if not scope:
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
