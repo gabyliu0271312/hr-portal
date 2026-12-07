@@ -1209,44 +1209,62 @@ async def test_management_legacy_department_presets_convert_only_unique_visible_
 
 
 @pytest.mark.asyncio
-async def test_management_members_share_one_strictly_previous_cycle_opening_snapshot(management_filter_api):
+async def test_management_previous_level_uses_strictly_previous_member_snapshots_without_results(management_filter_api):
     api = management_filter_api
     db = api.db
-    project_ids = {"C2": 3, "OLD": 4, "SAME": 5, "FUTURE": 6}
-    for cycle_id, cycle_ref, started_at in ((2, "C2", datetime(2025, 10, 1, tzinfo=UTC)),
-                                           (3, "OLD", datetime(2025, 1, 1, tzinfo=UTC)),
-                                           (4, "SAME", datetime(2026, 1, 1, tzinfo=UTC)),
-                                           (5, "FUTURE", datetime(2027, 1, 1, tzinfo=UTC))):
-        if cycle_id == 2:
-            db.session.get(PerformanceCycle, cycle_id).start_at = started_at
-        else:
-            db.insert(PerformanceCycle, id=cycle_id, cycle_ref=cycle_ref, name=cycle_ref, start_at=started_at)
-            db.insert(routes.PerformanceProject, id=project_ids[cycle_ref], cycle_ref=cycle_ref,
-                      project_ref=f"P-{cycle_ref}", name=cycle_ref, status="STARTED")
-    table = PerformanceResultOpening.__table__
-    for idx, (cycle_ref, employee, level) in enumerate([
-        ("OLD", "VISIBLE1", "P0"), ("OLD", "VISIBLE2", "P9"), ("C2", "VISIBLE1", "P6"),
-        ("SAME", "VISIBLE1", "P8"), ("FUTURE", "VISIBLE2", "P10"),
-    ], 1):
-        db.session.execute(table.insert().values(id=idx, project_id=project_ids[cycle_ref], cycle_ref=cycle_ref,
-                           employee_no=employee, published_position_level=level, result_version={},
-                           opened_at=datetime(2027, 12, 1, tzinfo=UTC), opened_by_type="EMPLOYEE", opened_by_ref="ADMIN"))
+    previous_start = datetime(2025, 10, 1, tzinfo=UTC)
+    db.session.get(PerformanceCycle, 2).start_at = previous_start
+    for cycle_id, ref, start in (
+        (3, "OLD", datetime(2025, 1, 1, tzinfo=UTC)), (4, "SAME", datetime(2026, 1, 1, tzinfo=UTC)),
+        (5, "FUTURE", datetime(2027, 1, 1, tzinfo=UTC)), (6, "PREV", previous_start),
+    ):
+        db.insert(PerformanceCycle, id=cycle_id, cycle_ref=ref, name=ref, start_at=start)
+    for project_id, ref in ((4, "OLD"), (5, "SAME"), (6, "FUTURE"), (7, "PREV"), (8, "PREV")):
+        db.insert(routes.PerformanceProject, id=project_id, cycle_ref=ref, project_ref=f"P{project_id}", name=ref, status="STARTED")
+    for snapshot_id, project_id, ref, version in (
+        (40, 4, "OLD", 1), (50, 5, "SAME", 1), (60, 6, "FUTURE", 1),
+        (70, 7, "PREV", 1), (71, 7, "PREV", 2), (80, 8, "PREV", 1),
+    ):
+        db.insert(PerformanceProjectMemberSnapshot, id=snapshot_id, project_id=project_id, cycle_ref=ref, snapshot_version=version)
+    for snapshot_id, levels in (
+        (10, {"MISSING": "P5", "EMPTY": "P5", "CONFLICT": "P5"}),
+        (30, {"MISSING": "TIED_CYCLE"}), (40, {"MISSING": "OLDER_CYCLE"}),
+        (50, {"VISIBLE1": "SAME_START"}), (60, {"VISIBLE2": "FUTURE"}),
+        (70, {"VISIBLE1": "SUPERSEDED", "MISSING": "REMOVED"}),
+        (71, {"VISIBLE1": "P6", "VISIBLE2": "P7", "EMPTY": "", "CONFLICT": "P8", "HIDDEN": "HIDDEN_LEVEL"}),
+        (80, {"VISIBLE1": "P6", "CONFLICT": "P9", "OUTSIDE1": "OUTSIDE_LEVEL"}),
+    ):
+        for index, (employee, level) in enumerate(levels.items()):
+            db.insert(PerformanceProjectMember, id=snapshot_id * 100 + index, snapshot_id=snapshot_id,
+                      employee_no=employee, display_name=employee, position_level=level, organization_ref="集团/A")
+    for opening_id, employee in enumerate(("VISIBLE1", "MISSING"), 1):
+        db.session.execute(PerformanceResultOpening.__table__.insert().values(
+            id=opening_id, project_id=7, cycle_ref="PREV", employee_no=employee, published_position_level="RESULT_ONLY",
+            result_version={}, opened_at=previous_start, opened_by_type="EMPLOYEE", opened_by_ref="ADMIN",
+        ))
     db.session.commit()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
-        members = await client.get("project-management/cycles/1/members")
+        cycle_members = "project-management/cycles/1/members"
+        members = await client.get(cycle_members)
         assert members.status_code == 200, members.text
         assert {item["employee_no"]: item["column_values"]["previous_position_level"] for item in members.json()["items"]} == {
-            "VISIBLE1": "P6", "VISIBLE2": None,
+            "VISIBLE1": "P6", "VISIBLE2": "P7", "MISSING": None, "EMPTY": None, "CONFLICT": None,
         }
-        options = await client.get("project-management/filter-options", params={"cycle_id": 1, "key": "previous_position_level"})
-        assert options.status_code == 200, options.text
-        assert options.json()["fields"][0]["options"] == [{"value": "P6", "label": "P6"}]
-        for endpoint, present in (("project-management/cycles/1/members", ["VISIBLE1"]), ("projects/2/members", [])):
-            positive = await client.get(endpoint, params={"filters": payload(("previous_position_level", "in", ["P9"]))})
-            assert positive.status_code == 200 and positive.json()["total"] == 0
-            negative = await client.get(endpoint, params={"filters": payload(("previous_position_level", "not_in", ["P9"]))})
-            assert negative.status_code == 200
-            assert [item["employee_no"] for item in negative.json()["items"]] == present
+        params = {"cycle_id": 1, "key": "previous_position_level", "member_list": True}
+        for scope, expected in (({}, ["P6", "P7"]), ({"project_id": 2}, ["P7"])):
+            options = await client.get("project-management/filter-options", params={**params, **scope})
+            assert options.status_code == 200, options.text
+            assert [option["value"] for option in options.json()["fields"][0]["options"]] == expected
+        denied = await client.get("project-management/filter-options", params={**params, "project_id": 7})
+        assert denied.status_code == 404
+        for endpoint in (cycle_members, f"{cycle_members}/export", "projects/2/members", "projects/2/members/export"):
+            for op, levels, expected in (
+                ("in", ["P7"], ["VISIBLE2"]), ("not_in", ["P6"], ["VISIBLE2"]),
+                ("in", ["HIDDEN_LEVEL", "OUTSIDE_LEVEL", "RESULT_ONLY"], []),
+            ):
+                response = await client.get(endpoint, params={"filters": payload(("previous_position_level", op, levels))})
+                assert response.status_code == 200, response.text
+                assert [item["employee_no"] for item in response.json()["items"]] == expected
 
 
 @pytest.mark.asyncio

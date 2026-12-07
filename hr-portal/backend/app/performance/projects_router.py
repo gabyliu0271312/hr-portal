@@ -5496,9 +5496,10 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
     column_schema = await _project_member_column_schema(project, scope, context, db, nodes=nodes, rating_columns=rating_columns, rating_metadata=metadata, actor_ref=actor_ref, rules=visibility_rules, readonly=readonly)
     if sort_by is not None and sort_by not in column_schema["sort_keys"]:
         raise HTTPException(status_code=422, detail="INVALID_MEMBER_SORT_KEY")
-    previous_levels = await _previous_published_position_levels(
-        db, project, {member.employee_no for member in members}, shared_cycle=not readonly,
-    ) if members and "previous_position_level" in column_schema["allowed_column_keys"] else {}
+    previous_levels = {}
+    if members and "previous_position_level" in column_schema["allowed_column_keys"]:
+        load_previous_levels = _previous_published_position_levels if readonly else _previous_member_position_levels
+        previous_levels = await load_previous_levels(db, project, {member.employee_no for member in members})
     stages = await _delegatable_stages(db, project, nodes)
     tasks = list((await db.execute(select(PerformanceNodeTask).where(
         PerformanceNodeTask.project_id == project.id,
@@ -10540,19 +10541,24 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
     return payload
 
 
-async def _previous_published_position_levels(db, project, employee_nos, *, shared_cycle=False):
-    if shared_cycle:
-        current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == project.cycle_ref).scalar_subquery()
-        previous_ref = select(PerformanceCycle.cycle_ref).where(PerformanceCycle.start_at < current_start).order_by(
-            PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(),
-        ).limit(1).scalar_subquery()
-        rows = (await db.execute(select(PerformanceResultOpening.employee_no, PerformanceResultOpening.published_position_level).where(
-            PerformanceResultOpening.cycle_ref == previous_ref, PerformanceResultOpening.employee_no.in_(employee_nos),
-        ))).all()
-        levels = {}
-        for employee_no, level in rows:
-            levels.setdefault(employee_no, set()).add(level)
-        return {employee: next(iter(values)) if len(values) == 1 else None for employee, values in levels.items()}
+async def _previous_member_position_levels(db, project, employee_nos):
+    current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == project.cycle_ref).scalar_subquery()
+    previous_ref = select(PerformanceCycle.cycle_ref).where(PerformanceCycle.start_at < current_start).order_by(
+        PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(),
+    ).limit(1).scalar_subquery()
+    latest_snapshots = select(func.max(PerformanceProjectMemberSnapshot.id)).where(
+        PerformanceProjectMemberSnapshot.cycle_ref == previous_ref,
+    ).group_by(PerformanceProjectMemberSnapshot.project_id)
+    rows = (await db.execute(select(PerformanceProjectMember.employee_no, PerformanceProjectMember.position_level).where(
+        PerformanceProjectMember.snapshot_id.in_(latest_snapshots), PerformanceProjectMember.employee_no.in_(employee_nos),
+    ))).all()
+    levels = {}
+    for employee_no, level in rows:
+        levels.setdefault(employee_no, set()).add(level if level and level.strip() else None)
+    return {employee: next(iter(values)) if len(values) == 1 else None for employee, values in levels.items()}
+
+
+async def _previous_published_position_levels(db, project, employee_nos):
     current = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     if current is None:
         return {}
