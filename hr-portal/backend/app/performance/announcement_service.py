@@ -10,10 +10,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.performance.auth_context import resolve_trusted_performance_actor
+from app.performance.hrbp_scope_service import global_hrbp_invisible_people, member_in_hrbp_scope
 from app.performance.models import (
     PerformanceAnnouncementAcknowledgement,
     PerformanceAnnouncementImage,
     PerformanceCycle,
+    PerformanceHrbpPermission,
     PerformanceNodeTask,
     PerformanceProject,
     PerformanceProjectMember,
@@ -94,7 +96,7 @@ def actual_member_numbers(snapshot, members, task_numbers, evaluated_count):
     return numbers
 
 
-async def audience_roles(db, employee_no, cycle_ref=None):
+async def audience_roles(db, employee_no, cycle_ref=None, *, requested_roles=("HRBP", "REAL_LINE_MANAGER")):
     if employee_no is None:
         return set()
     latest = select(
@@ -123,17 +125,30 @@ async def audience_roles(db, employee_no, cycle_ref=None):
         PerformanceNodeTask.cycle_ref == PerformanceProjectMemberSnapshot.cycle_ref,
         PerformanceNodeTask.revoked_at.is_(None),
     ).distinct())).all()
+    permissions = {}
+    if "HRBP" in requested_roles:
+        permissions = {permission.cycle_ref: permission for permission in (await db.execute(select(PerformanceHrbpPermission).where(
+            PerformanceHrbpPermission.hrbp_employee_no == employee_no,
+            PerformanceHrbpPermission.cycle_ref.in_({snapshot.cycle_ref for snapshot, _ in snapshots}),
+        ))).scalars().all()}
     roles = set()
+    hrbp_candidates = {}
     for snapshot, count in snapshots:
         current = [member for member in members if member.snapshot_id == snapshot.id]
         actual = actual_member_numbers(snapshot, current, [number for sid, number in tasks if sid == snapshot.id], count)
+        permission = permissions.get(snapshot.cycle_ref)
         for member in current:
             if member.employee_no not in actual:
                 continue
-            if member.hrbp_employee_no == employee_no:
-                roles.add("HRBP")
-            if member.direct_supervisor_employee_no == employee_no:
+            if permission and member_in_hrbp_scope(member, permission):
+                hrbp_candidates.setdefault(snapshot.cycle_ref, set()).add(member.employee_no)
+            if "REAL_LINE_MANAGER" in requested_roles and member.direct_supervisor_employee_no == employee_no:
                 roles.add("REAL_LINE_MANAGER")
+    for ref, candidates in hrbp_candidates.items():
+        invisible = await global_hrbp_invisible_people(db, scopes=permissions[ref].scope)
+        if candidates - invisible:
+            roles.add("HRBP")
+            break
     return roles
 
 
@@ -155,8 +170,9 @@ async def visible_announcements(db, context, cycle_ref, *, image_id=None):
     items = (await db.execute(select(PerformanceWorkbenchAnnouncement).where(*conditions).order_by(
         PerformanceWorkbenchAnnouncement.display_order, PerformanceWorkbenchAnnouncement.id,
     ))).scalars().all()
-    employee_no = await employee_identity(db, context, cycle_ref) if items and (cycle_ref is not None or any(item.visibility == "指定角色" for item in items)) else None
-    roles = await audience_roles(db, employee_no, cycle_ref) if any(item.visibility == "指定角色" for item in items) else set()
+    requested_roles = {role for item in items if item.visibility == "指定角色" for role in item.visibility_roles}
+    employee_no = await employee_identity(db, context, cycle_ref) if items and (cycle_ref is not None or requested_roles) else None
+    roles = await audience_roles(db, employee_no, cycle_ref, requested_roles=requested_roles) if requested_roles else set()
     return [item for item in items if announcement_visible(item, cycle_ref, roles)], employee_no
 
 
@@ -182,7 +198,7 @@ async def acknowledge_announcement(db, context, announcement_id, cycle_ref):
     employee_no = await employee_identity(db, context, cycle_ref)
     if employee_no is None:
         raise HTTPException(403, "ANNOUNCEMENT_EMPLOYEE_REQUIRED")
-    roles = await audience_roles(db, employee_no, cycle_ref) if item.visibility == "指定角色" else set()
+    roles = await audience_roles(db, employee_no, cycle_ref, requested_roles=item.visibility_roles) if item.visibility == "指定角色" else set()
     visible_scope = item.visibility == "所有人" or (item.visibility == "指定角色" and bool(set(item.visibility_roles) & roles))
     if item.cycle_ref not in (None, cycle_ref) or not visible_scope:
         raise HTTPException(404, "ANNOUNCEMENT_NOT_FOUND")

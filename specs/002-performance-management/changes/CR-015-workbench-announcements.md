@@ -6,7 +6,7 @@
 
 用户已授权按 REA 实采完成全链路开发、必要规格/UI蓝图/测试文件。入口：后台应用设置→系统设置→工作台设置→公告；员工工作台。知悉唯一键为员工身份+公告ID+周期，跨设备有效。修改任何原公告字段、停用再启用均不重置；需要再次知悉必须新建公告。不创建内容版本。所有周期公告仍按当前具体周期独立确认。无周期不要求确认。
 
-角色：HRBP、REAL_LINE_MANAGER 多选，任一满足即可见。关联周期内项目当前成员快照中的实际参评人及其冻结HRBP/实线上级关系；不查实时花名册。无员工映射/身份冲突不作为员工角色，系统账号无自动绕过。所有人公告对已有绩效入口权限的登录用户可见。配置接口继续要求 performance.configuration.manage。图片读取须为管理员或可见该公告的登录者，不公开静态上传目录。
+角色：HRBP、REAL_LINE_MANAGER 多选，任一满足即可见。两者均以关联周期内各项目最新成员快照中的实际参评人为准。HRBP 以「周期与项目 → 设置 → HRBP 权限管理」配置为准，按周期和当前员工工号查找配置；参评人的冻结部门命中配置部门或子部门，且不在个人或全局 HRBP 不可见范围内，即命中 HRBP。同一部门可命中多位 HRBP；无配置或无符合条件参评人不命中，不以参评人快照的 HRBP 工号兜底。实线上级仍按参评人的冻结实线上级工号判断。无员工映射/身份冲突不作为员工角色，系统账号无自动绕过。所有人公告对已有绩效入口权限的登录用户可见。配置接口继续要求 performance.configuration.manage。图片读取须为管理员或可见该公告的登录者，不公开静态上传目录。
 
 不做定时弹出、其他弹出页面、消息通知、生产部署，不改其他在途项目。
 
@@ -22,7 +22,7 @@
 
 既有公告CRUD路径不变。公告新增 visibility_roles: ('HRBP'|'REAL_LINE_MANAGER')[]、title_en、link_en、description、description_en（字符串默认空）、image_id、image_en_id（整数或null）；原 visibility_role 通过新迁移转数组后退役，禁止两套写入。visibility存“所有人”或“指定角色”，指定角色至少一项；无效URL/未知角色拒绝422；原合法相对路径保留。普通PATCH不修改知悉表。
 
-GET /performance/workbench/announcements 接受cycle_ref或cycle_id，返回既有feed加cycle_ref及每项acknowledged（无周期为false）、上述正文/图片字段。feed中的require_ack表示当前可执行要求：配置要求确认、已解析EMPLOYEE身份且有具体周期时才为true；后台CRUD保留配置原值。系统/未映射/冲突身份可读所有人公告但不陷入不可提交的强制弹窗，不绕过角色筛选。无周期只返回所有周期公告，角色范围按含实际参评成员的周期关系并集判断。POST /performance/workbench/announcements/{id}/acknowledge，body {cycle_ref}，返回{acknowledged:true}；在同一事务重新校验启用/可见性/周期/需知悉，采用数据库唯一约束和幂等插入。不存在或不可见404 ANNOUNCEMENT_NOT_FOUND，停用或不要求知悉409 ANNOUNCEMENT_ACK_NOT_REQUIRED，身份未映射403 ANNOUNCEMENT_EMPLOYEE_REQUIRED。
+GET /performance/workbench/announcements 接受cycle_ref或cycle_id，返回既有feed加cycle_ref及每项acknowledged（无周期为false）、上述正文/图片字段。feed中的require_ack表示当前可执行要求：配置要求确认、已解析EMPLOYEE身份且有具体周期时才为true；后台CRUD保留配置原值。系统/未映射/冲突身份可读所有人公告但不陷入不可提交的强制弹窗，不绕过角色筛选。无周期只返回所有周期公告，按各周期独立匹配参评人和角色后取并集，HRBP 配置不跨周期使用。POST /performance/workbench/announcements/{id}/acknowledge，body {cycle_ref}，返回{acknowledged:true}；在同一事务重新校验启用/可见性/周期/需知悉，采用数据库唯一约束和幂等插入。不存在或不可见404 ANNOUNCEMENT_NOT_FOUND，停用或不要求知悉409 ANNOUNCEMENT_ACK_NOT_REQUIRED，身份未映射403 ANNOUNCEMENT_EMPLOYEE_REQUIRED。
 
 POST /performance/workbench-settings/announcement-images，multipart file，返回{id}；图片数据库存储，验证实际图片格式及长度，不信任声明mime。GET /performance/workbench/announcement-images/{id}?cycle_ref=...，认证blob读取；管理员或公告可见用户可读，不可枚举未关联上传。后端限制10MiB，响应nosniff/no-store。
 
@@ -51,3 +51,5 @@ POST /performance/workbench-settings/announcement-images，multipart file，返�
 - 最终生产构建：`npm run build`（vue-tsc --noEmit && vite build）退出码0，Vite 43.60s构建完成；仅第三方@vueuse PURE注释位置提示，不影响构建。
 
 部署前必须恢复可用PostgreSQL，执行PG专用验收及正常新迁移升级，再运行真实身份的配置→上传→feed→确认→回读。降级存在新正文、多角色、图片或确认记录时主动拒绝数据丢失。
+
+2026-12-07 HRBP 可见范围修复：本地公告、工作台设置、管理范围及其他权限设置四组定向测试共 120 项通过。回归覆盖同部门多 HRBP、实际参评、周期隔离、个人及全局排除、撤销权限后列表/配图/知悉一致拒绝且保留原知悉记录。未运行 PostgreSQL 专用验收，未部署。

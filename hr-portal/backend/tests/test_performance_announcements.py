@@ -23,7 +23,9 @@ from app.performance.models import (
     PerformanceAuthorizationSnapshot as AuthorizationSnapshot,
     PerformanceAuthorizationSnapshotPerson as SnapshotPerson,
     PerformanceCycle as Cycle,
+    PerformanceHrbpPermission as HrbpPermission,
     PerformanceNodeTask as Task,
+    PerformanceOtherPermissionSetting as OtherPermissionSetting,
     PerformanceProject as Project,
     PerformanceProjectMember as Member,
     PerformanceProjectMemberSnapshot as Snapshot,
@@ -74,7 +76,7 @@ def db():
         connection.create_function("jsonb_typeof", 1, lambda value: "array" if value.startswith("[") else "object")
 
     metadata = MetaData()
-    models = (Template, Cycle, AuthorizationSnapshot, SnapshotPerson, Project, Snapshot, Member, Node, Task, Picture, Announcement, Ack, Setting)
+    models = (Template, Cycle, AuthorizationSnapshot, SnapshotPerson, HrbpPermission, OtherPermissionSetting, Project, Snapshot, Member, Node, Task, Picture, Announcement, Ack, Setting)
     for model in models:
         table = model.__table__.to_metadata(metadata)
         for column in table.columns:
@@ -129,12 +131,19 @@ def project_snapshot(db, *, project_id=1, snapshot_id=1, cycle_ref="A", actual=(
     return item
 
 
-def member(db, snapshot_id, number, *, hrbp=None, manager=None):
+def member(db, snapshot_id, number, *, hrbp=None, manager=None, organization=None):
     item = Member(snapshot_id=snapshot_id, employee_no=number, display_name=number,
-        hrbp_employee_no=hrbp, direct_supervisor_employee_no=manager)
+        hrbp_employee_no=hrbp, direct_supervisor_employee_no=manager, organization_ref=organization)
     db.add(item)
     db.session.flush()
     return item
+
+
+def hrbp_permission(db, number, scope, *, cycle_ref="A", invisible=()):
+    permission = HrbpPermission(cycle_ref=cycle_ref, hrbp_employee_no=number, scope=list(scope), invisible_people=list(invisible))
+    db.add(permission)
+    db.session.flush()
+    return permission
 
 
 def image_bytes(image_format="PNG"):
@@ -171,24 +180,61 @@ def test_role_payload_retires_single_role_and_rejects_missing_unknown_and_null_v
 
 
 @pytest.mark.asyncio
-async def test_role_union_uses_latest_snapshot_actual_members_and_frozen_relationships(db):
+async def test_role_union_uses_cycle_hrbp_scope_and_latest_actual_members(db):
     cycle(db, "A", 1)
     project_snapshot(db)
-    member(db, 1, "E", hrbp="OLD")
+    member(db, 1, "E", hrbp="OLD", organization="公司/旧部门")
     project_snapshot(db, snapshot_id=2, version=2)
-    member(db, 2, "E", hrbp="HR", manager="MANAGER")
-    member(db, 2, "REPORT_ONLY", hrbp="REPORT_HR", manager="REPORT_MANAGER")
-    assert await service.audience_roles(db, "OLD", "A") == set()
-    assert await service.audience_roles(db, "REPORT_HR", "A") == set()
-    assert await service.audience_roles(db, "REPORT_MANAGER", "A") == set()
-    assert await service.audience_roles(db, "HR", "A") == {"HRBP"}
+    member(db, 2, "E", hrbp="HR", manager="MANAGER", organization="公司/研发/平台")
+    member(db, 2, "REPORT_ONLY", hrbp="REPORT_HR", manager="REPORT_MANAGER", organization="公司/报表")
+    for number, scope in (("HR", ["公司/研发"]), ("HR2", ["公司/研发"]), ("OLD", ["公司/旧部门"]),
+                          ("REPORT_HR", ["公司/报表"]), ("NEAR_PREFIX", ["公司/研"]), ("EMPTY", [])):
+        hrbp_permission(db, number, scope)
+    for number in ("OLD", "REPORT_HR", "REPORT_MANAGER", "NEAR_PREFIX", "EMPTY"):
+        assert await service.audience_roles(db, number, "A") == set()
+    for number in ("HR", "HR2"):
+        assert await service.audience_roles(db, number, "A") == {"HRBP"}
     assert await service.audience_roles(db, "MANAGER", "A") == {"REAL_LINE_MANAGER"}
     notice = announcement(db, visibility="指定角色", visibility_roles=["HRBP", "REAL_LINE_MANAGER"])
-    for identity in ("HR", "MANAGER"):
+    for identity in ("HR", "HR2", "MANAGER"):
         assert (await service.visible_announcements(db, context(identity), "A"))[0] == [notice]
     assert (await service.visible_announcements(db, context("REPORT_HR"), "A"))[0] == []
     assert (await service.visible_announcements(db, context(None, "SYSTEM_ACCOUNT"), "A"))[0] == []
-    assert (await service.visible_announcements(db, context("HR"), None))[0] == [notice]
+    assert (await service.visible_announcements(db, context("HR2"), None))[0] == [notice]
+
+
+@pytest.mark.asyncio
+async def test_hrbp_permissions_do_not_cross_cycles_even_for_all_cycle_feed(db):
+    cycle(db, "A", 1)
+    cycle(db, "B", 2)
+    project_snapshot(db)
+    member(db, 1, "E", hrbp="HR", organization="公司/研发")
+    project_snapshot(db, project_id=2, snapshot_id=2, cycle_ref="B")
+    member(db, 2, "E", organization="公司/运营")
+    permission = hrbp_permission(db, "HR", ["公司/研发"], cycle_ref="B")
+    notice = announcement(db, visibility="指定角色", visibility_roles=["HRBP"])
+    for cycle_ref in ("A", "B", None):
+        assert (await service.visible_announcements(db, context(), cycle_ref))[0] == []
+    permission.scope = ["公司/运营"]
+    db.session.flush()
+    assert (await service.visible_announcements(db, context(), "A"))[0] == []
+    for cycle_ref in ("B", None):
+        assert (await service.visible_announcements(db, context(), cycle_ref))[0] == [notice]
+
+
+@pytest.mark.asyncio
+async def test_hrbp_uses_personal_and_global_exclusions(db):
+    cycle(db, "A", 1)
+    project_snapshot(db, actual=("LOCAL", "GLOBAL"), count=2)
+    member(db, 1, "LOCAL", organization="公司/研发")
+    member(db, 1, "GLOBAL", organization="公司/研发")
+    permission = hrbp_permission(db, "HR", ["公司/研发"], invisible=["LOCAL"])
+    db.add(OtherPermissionSetting(id=1, hrbp_invisible_people=["GLOBAL"]))
+    db.session.flush()
+    assert await service.audience_roles(db, "HR", "A") == set()
+    permission.invisible_people = []
+    db.session.flush()
+    assert await service.audience_roles(db, "HR", "A") == {"HRBP"}
 
 
 @pytest.mark.asyncio
@@ -206,8 +252,10 @@ async def test_ambiguous_historical_actual_members_block_instead_of_granting_rol
 async def test_legacy_tasks_classify_actual_members_but_revoked_tasks_do_not(db):
     cycle(db, "A", 1)
     project_snapshot(db, actual=None, count=1)
-    member(db, 1, "E", hrbp="HR")
-    member(db, 1, "REPORT", hrbp="REPORT_HR")
+    member(db, 1, "E", hrbp="HR", organization="公司/研发")
+    member(db, 1, "REPORT", hrbp="REPORT_HR", organization="公司/报表")
+    hrbp_permission(db, "HR", ["公司/研发"])
+    hrbp_permission(db, "REPORT_HR", ["公司/报表"])
     db.add(Node(id=1, project_id=1, node_id="node", node_type="evaluation", name="Evaluation", node_order=0))
     db.session.flush()
     for number, revoked_at in (("E", None), ("REPORT", datetime.now(UTC))):
@@ -346,7 +394,8 @@ async def test_image_references_and_role_patch_validated_before_write(db, monkey
 async def test_unmapped_and_conflicting_portal_identity_never_gain_role_visibility(db, monkeypatch):
     cycle(db, "A", 1)
     project_snapshot(db)
-    member(db, 1, "E", hrbp="HR")
+    member(db, 1, "E", hrbp="HR", organization="公司/研发")
+    hrbp_permission(db, "HR", ["公司/研发"])
     announcement(db, visibility="指定角色", visibility_roles=["HRBP"], require_ack=True)
     caller = context(None, "PORTAL_USER")
     for resolution in (AsyncMock(return_value=None), AsyncMock(side_effect=PerformanceIdentityMappingConflict("conflicting mapping"))):
@@ -391,12 +440,21 @@ async def test_role_image_and_confirmation_follow_cycle_visibility(db):
     cycle(db, "A", 1)
     cycle(db, "B", 2)
     project_snapshot(db)
-    member(db, 1, "E", manager="MANAGER")
+    member(db, 1, "E", hrbp="HR", manager="MANAGER", organization="公司/研发")
+    permission = hrbp_permission(db, "HR", ["公司/研发"])
     db.add(Picture(id=1, content=image_bytes(), content_type="image/png"))
     db.session.flush()
-    announcement(db, cycle_ref="A", visibility="指定角色", visibility_roles=["REAL_LINE_MANAGER"], image_id=1, require_ack=True)
-    assert (await routes.get_announcement_image(1, "A", context("MANAGER"), db)).body == image_bytes()
-    assert await service.acknowledge_announcement(db, context("MANAGER"), 1, "A") == {"acknowledged": True}
+    notice = announcement(db, cycle_ref="A", visibility="指定角色", visibility_roles=["HRBP", "REAL_LINE_MANAGER"], image_id=1, require_ack=True)
+    for number in ("HR", "MANAGER"):
+        caller = context(number)
+        assert (await routes.get_announcement_image(1, "A", caller, db)).body == image_bytes()
+        assert await service.acknowledge_announcement(db, caller, 1, "A") == {"acknowledged": True}
+    await db.delete(permission)
+    await db.commit()
+    for number, expected in (("HR", []), ("MANAGER", [notice.id])):
+        feed = await routes.get_workbench_announcement_feed(cycle_ref="A", cycle_id=None, context=context(number), db=db)
+        assert [item.id for item in feed.items] == expected
+    assert await db.scalar(select(func.count(Ack.id))) == 2
     for caller, ref in ((context("HR"), "A"), (context("MANAGER"), "B"), (context(None, "SYSTEM_ACCOUNT"), "A")):
         with pytest.raises(HTTPException) as error:
             await routes.get_announcement_image(1, ref, caller, db)

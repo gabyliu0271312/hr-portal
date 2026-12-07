@@ -106,6 +106,15 @@ def scope_department_managers(scopes, nodes, people) -> set[str]:
     return result
 
 
+def member_in_hrbp_scope(member, permission):
+    organization = str(member.organization_ref or "").strip()
+    return (
+        bool(organization)
+        and member.employee_no not in (permission.invisible_people or [])
+        and any(organization == scope or organization.startswith(f"{scope}/") for scope in permission.scope or [])
+    )
+
+
 async def global_hrbp_invisible_people(db: AsyncSession, *, scopes=()) -> set[str]:
     # Legacy test doubles without get represent an unconfigured singleton only.
     if not hasattr(db, "get"):
