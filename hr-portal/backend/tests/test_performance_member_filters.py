@@ -237,6 +237,108 @@ async def test_real_member_rows_keep_snapshot_supervisor_ids_and_effective_ratin
     assert filter_member_rows(items, parse_member_filters(payload(("rating:grade", "eq", ["grade-a"]))), schema()) == [items[0]]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key,value,columns,task_nodes", [
+    ("department", "org:集团/研发", {"department", "department_path"}, None),
+    ("job_sequence_descendants", '["技术"]', {"job_family", "job_category", "job_sequence"}, None),
+    ("direct_supervisor", "M1", {"direct_supervisor"}, None),
+    ("stage:node-20", "completed", {"stage:node-20"}, [20]),
+    ("rating:grade", "grade-a", {"rating:grade"}, []),
+])
+async def test_report_filter_projection_preserves_values_without_member_actions(management_member_data, monkeypatch, key, value, columns, task_nodes):
+    from app.performance import member_reminders
+
+    data = management_member_data
+    data.members[0].organization_ref = "集团/研发"
+    data.members[0].job_family, data.members[0].job_category = "技术", "研发"
+    data.tasks[:] = [task for task in data.tasks if task.status == "completed"]
+    data.members[0].direct_supervisor_employee_no = "M1"
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"activity_manager": ["department", "job_sequence", "direct_supervisor"]}))
+    monkeypatch.setattr(routes, "_matrix_node_schema", AsyncMock(return_value=[{"id": "final", "fields": [{
+        "id": "grade", "type": "rating", "label": "最终评级", "options": [{"id": "grade-a", "label": "优秀"}]
+    }]}]))
+    effective = AsyncMock(return_value={(7, "E1"): {"answers": {"grade": "grade-a"}}})
+    monkeypatch.setattr(routes, "_effective_project_results", effective)
+    for owner, method in [(routes, "_communication_progress_detail"), (routes, "_delegatable_stages"),
+                          (routes, "_member_task_options"), (member_reminders, "preload_member_reminders"),
+                          (member_reminders, "can_remind_member")]:
+        monkeypatch.setattr(owner, method, AsyncMock(side_effect=AssertionError(method)))
+
+    account = legacy_context()
+    current_schema = await routes._project_member_column_schema(data.project, None, account, data.db)
+    items, _ = await routes._project_member_rows(data.project, None, None, None, None, account, data.db, filter_keys={key})
+    assert all(set(item.column_values) == columns for item in items)
+    assert [item.employee_no for item in filter_member_rows(items, parse_member_filters(payload((key, "in", [value]))), current_schema)] == ["E1"]
+    task_queries = [query for query in data.db.queries if query.column_descriptions[0]["entity"] is PerformanceNodeTask]
+    if task_nodes is None:
+        assert task_queries == []
+    else:
+        assert len(task_queries) == 1
+        assert task_queries[0].compile().params.get("node_snapshot_id_1", []) == task_nodes
+    assert effective.await_count == int(key == "rating:grade")
+
+
+@pytest.mark.asyncio
+async def test_statistics_http_filter_respects_authorized_scope_and_returns_empty_result(management_member_data, monkeypatch):
+    data = management_member_data
+    data.members[0].position_level = data.members[1].position_level = "J6"
+    data.members[0].organization_ref = "集团/研发"
+    data.members[1].organization_ref = "集团/其他部门"
+    monkeypatch.setattr(routes, "_report_project_scope", AsyncMock(return_value=(SimpleNamespace(id=7), [data.project], {1: {"E1"}})))
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"hrbp": ["position_level"]}))
+    rating = {"key": "a", "label": "A"}
+
+    async def ratings(project, employees, db, **kwargs):
+        return [rating], {employee: (0, 0, "", rating) for employee in employees}, []
+
+    monkeypatch.setattr(routes, "_project_final_ratings", ratings)
+    monkeypatch.setattr(routes, "_project_self_ratings", ratings)
+    monkeypatch.setattr(routes, "_project_report_indicators", AsyncMock(return_value=[{"key": "rating:grade", "label": "评级"}]))
+    member_page = AsyncMock(return_value=routes.ProjectMemberPage(items=[], total=0, page=1, page_size=50))
+    monkeypatch.setattr(routes, "_report_member_page", member_page)
+    monkeypatch.setattr(routes, "_communication_progress_detail", AsyncMock(side_effect=AssertionError("member list work")))
+    original_execute = data.db.execute
+
+    async def execute(query):
+        result = await original_execute(query)
+        if query.column_descriptions[0]["entity"] is PerformanceProjectMember and "employee_no_1" in query.compile().params:
+            allowed = query.compile().params["employee_no_1"]
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [row for row in result.scalars().all() if row.employee_no in allowed]))
+        return result
+
+    monkeypatch.setattr(data.db, "execute", execute)
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: legacy_context()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        base = "/api/v1/performance/project-management"
+        url = f"{base}/statistics"
+        for condition, expected in [(None, 1), (("position_level", "in", ["J6"]), 1),
+                                     (("position_level", "in", ["J7"]), 0), (("name", "in", ["E2"]), 0)]:
+            params = {"cycle_id": 7, "dimension": "department"}
+            if condition:
+                params["filters"] = payload(condition)
+            response = await client.get(url, params=params)
+            assert response.status_code == 200, response.text
+            assert response.json()["totalParticipants"] == expected
+            assert response.json()["distribution"] == {"a": expected}
+        invalid = await client.get(url, params={"cycle_id": 7, "filters": payload(("department", "in", ["org:集团/其他部门"]))})
+        assert invalid.status_code == 422 and invalid.json()["detail"] == "INVALID_MEMBER_FILTER"
+
+        matched = {"cycle_id": 7, "filters": payload(("position_level", "in", ["J6"]))}
+        drilldown = await client.get(f"{url}/members", params={**matched, "rating_key": "a"})
+        assert drilldown.status_code == 200, drilldown.text
+        assert member_page.await_args.args[1:3] == ({1: {"E1"}}, {"E1"})
+        for endpoint, extra in [("comparison", {"kind": "self-final"}), ("self-final-comparison", {})]:
+            response = await client.get(f"{base}/{endpoint}", params={**matched, **extra})
+            assert response.status_code == 200, response.text
+            assert response.json()["total"] == 1
+            response = await client.get(f"{base}/{endpoint}", params={**matched, **extra, "filters": payload(("name", "in", ["E2"]))})
+            assert response.status_code == 200, response.text
+            assert response.json()["total"] == 0
+
+
 @pytest.fixture
 def api(scope_db, monkeypatch):
     db = scope_db

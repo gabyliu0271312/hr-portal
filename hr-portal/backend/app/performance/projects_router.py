@@ -4352,7 +4352,7 @@ async def _scoped_member_history_filters(cycle_id, items, schema, context, db, l
                 item.filter_values.update(by_employee.get(item.employee_no, {}))
 
 
-async def _filtered_authorized_scope(authorized, context, db, filters=None, *, readonly=False, overview=False, options=False, history_scope_loader=None, management_mode=None):
+async def _filtered_authorized_scope(authorized, context, db, filters=None, *, readonly=False, overview=False, options=False, history_scope_loader=None, management_mode=None, filter_keys=None):
     if filters is None and not options:
         return authorized, [], {}
     cycle, projects, scopes = authorized
@@ -4375,7 +4375,8 @@ async def _filtered_authorized_scope(authorized, context, db, filters=None, *, r
                 raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
             permitted = readable
     schema = await _management_member_schema(context, db, authorized=permitted, readonly=readonly)
-    items, _, _ = await _authorized_member_rows(permitted, None, None, None, context, db, schema, readonly=readonly)
+    projection = {"filter_keys": filter_keys} if filter_keys is not None else {}
+    items, _, _ = await _authorized_member_rows(permitted, None, None, None, context, db, schema, readonly=readonly, **projection)
     items, schema = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle.id,
         overview=overview, options=options, history_scope_loader=history_scope_loader, management_mode=management_mode, authorized=permitted)
     selected = {(item.project_id, item.employee_no) for item in items}
@@ -4456,12 +4457,15 @@ async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db
     return await _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, export=export, page=page, page_size=page_size, **exact)
 
 
-async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, *, export=False, page=None, page_size=50, readonly=False, employee_no=None):
+async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, context, db, merged_schema, *, export=False, page=None, page_size=50, readonly=False, employee_no=None, filter_keys=None):
     _sort_member_rows([], sort_by, sort_order, [], merged_schema)
     columns = {column["key"]: {"key": column["key"], "label": column["label"]}
                for column in merged_schema.get("columns", []) if column["key"].startswith("rating:")}
     items = []
     total = 0
+    row_options = {"readonly": True} if readonly else {}
+    if filter_keys is not None:
+        row_options["filter_keys"] = filter_keys
     if page is not None and not export and sort_by in {None, "name"}:
         latest = select(PerformanceProjectMemberSnapshot.project_id,
             func.max(PerformanceProjectMemberSnapshot.id).label("snapshot_id")).where(
@@ -4490,7 +4494,7 @@ async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, cont
             employee_nos = selected_by_project.get(project.id)
             if not employee_nos:
                 continue
-            project_items, project_columns = await _project_member_rows(project, scope, keyword, None, None, context, db, employee_nos=employee_nos, **({"readonly": True} if readonly else {}))
+            project_items, project_columns = await _project_member_rows(project, scope, keyword, None, None, context, db, employee_nos=employee_nos, **row_options)
             items.extend(project_items)
             for column in project_columns:
                 columns.setdefault(column["key"], column)
@@ -4499,7 +4503,7 @@ async def _authorized_member_rows(authorized, keyword, sort_by, sort_order, cont
     else:
         exact = {"employee_nos": {employee_no}} if employee_no is not None else {}
         for project, scope in authorized:
-            project_items, project_columns = await _project_member_rows(project, scope, keyword, None, None, context, db, **({"readonly": True} if readonly else {}), **exact)
+            project_items, project_columns = await _project_member_rows(project, scope, keyword, None, None, context, db, **row_options, **exact)
             items.extend(project_items)
             for column in project_columns:
                 columns.setdefault(column["key"], column)
@@ -5449,7 +5453,9 @@ async def _report_rating_modified_times(project, nodes, members, tasks, effectiv
     ) for key in members_by_key.keys() & effective_results.keys()}
 
 
-async def _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, employee_nos=None, readonly=False, report_drilldown=False):
+async def _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, employee_nos=None, readonly=False, report_drilldown=False, filter_keys=None):
+    full_rows = filter_keys is None
+    include_actions = full_rows and not readonly
     project_id = project.id
     snapshot_id = _latest_member_snapshot_statement(project_id)
     statement = select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == snapshot_id)
@@ -5475,7 +5481,7 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
     members = list((await db.execute(statement.order_by(name_order, PerformanceProjectMember.id.asc()))).scalars().all())
     if page is None:
         member_total = len(members)
-    supervisor_names = await _snapshot_supervisor_names(db, members)
+    supervisor_names = await _snapshot_supervisor_names(db, members) if full_rows or "direct_supervisor" in filter_keys else {}
     info = getattr(db, "info", None)
     column_cache = info.get("performance_member_read_columns", {}) if isinstance(info, dict) else {}
     cached = column_cache.get((context, project.id, None if scope is None else frozenset(scope), readonly))
@@ -5496,26 +5502,43 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
     column_schema = await _project_member_column_schema(project, scope, context, db, nodes=nodes, rating_columns=rating_columns, rating_metadata=metadata, actor_ref=actor_ref, rules=visibility_rules, readonly=readonly)
     if sort_by is not None and sort_by not in column_schema["sort_keys"]:
         raise HTTPException(status_code=422, detail="INVALID_MEMBER_SORT_KEY")
+    projected_keys = set(column_schema["allowed_column_keys"])
+    if not full_rows:
+        selected_keys = set(filter_keys)
+        if "department" in selected_keys:
+            selected_keys.add("department_path")
+        if selected_keys & {"job_sequence", "job_sequence_descendants"}:
+            selected_keys.update({"job_sequence", "job_family", "job_category"})
+        projected_keys &= selected_keys
+        metadata = [rating for rating in metadata if rating["key"] in projected_keys]
+    stage_nodes = nodes if full_rows else [node for node in nodes if f"stage:{node.node_id}" in projected_keys]
     previous_levels = {}
-    if members and "previous_position_level" in column_schema["allowed_column_keys"]:
+    if members and "previous_position_level" in projected_keys:
         load_previous_levels = _previous_published_position_levels if readonly else _previous_member_position_levels
         previous_levels = await load_previous_levels(db, project, {member.employee_no for member in members})
-    stages = await _delegatable_stages(db, project, nodes)
-    tasks = list((await db.execute(select(PerformanceNodeTask).where(
-        PerformanceNodeTask.project_id == project.id,
-        PerformanceNodeTask.member_snapshot_id == snapshot_id,
-        PerformanceNodeTask.target_employee_no.in_({member.employee_no for member in members}),
-        PerformanceNodeTask.revoked_at.is_(None),
-    ))).scalars().all()) if members and nodes else []
-    node_by_id = {node.id: node for node in nodes}
-    progress_rows = [(task, node_by_id[task.node_snapshot_id]) for task in tasks
-        if task.node_snapshot_id in node_by_id and task.project_id == project.id and task.cycle_ref == project.cycle_ref
-        and task.task_kind == "evaluation" and node_by_id[task.node_snapshot_id].node_type == "evaluation"
-        and task.status in {"pending", "completed"}]
+    stages = await _delegatable_stages(db, project, nodes) if full_rows else {}
+    tasks = []
+    if members and nodes and (full_rows or metadata or stage_nodes):
+        task_statement = select(PerformanceNodeTask).where(
+            PerformanceNodeTask.project_id == project.id,
+            PerformanceNodeTask.member_snapshot_id == snapshot_id,
+            PerformanceNodeTask.target_employee_no.in_({member.employee_no for member in members}),
+            PerformanceNodeTask.revoked_at.is_(None),
+        )
+        if not full_rows and not metadata:
+            task_statement = task_statement.where(PerformanceNodeTask.node_snapshot_id.in_([node.id for node in stage_nodes]))
+        tasks = list((await db.execute(task_statement)).scalars().all())
     reviewer_avatar_bindings = {}
-    progress_detail = await _communication_progress_detail(db, project, {member.employee_no for member in members}, viewer_ref=actor_ref, rows=progress_rows, avatar_bindings_by_employee=reviewer_avatar_bindings) if members else {}
+    progress_detail = {}
+    if full_rows and members:
+        node_by_id = {node.id: node for node in nodes}
+        progress_rows = [(task, node_by_id[task.node_snapshot_id]) for task in tasks
+            if task.node_snapshot_id in node_by_id and task.project_id == project.id and task.cycle_ref == project.cycle_ref
+            and task.task_kind == "evaluation" and node_by_id[task.node_snapshot_id].node_type == "evaluation"
+            and task.status in {"pending", "completed"}]
+        progress_detail = await _communication_progress_detail(db, project, {member.employee_no for member in members}, viewer_ref=actor_ref, rows=progress_rows, avatar_bindings_by_employee=reviewer_avatar_bindings)
     progress = {employee: value["completion"] for employee, value in progress_detail.items()}
-    if readonly:
+    if not include_actions:
         active_by_task = {}
         progress_scope = set()
     else:
@@ -5535,7 +5558,7 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
         by_employee.setdefault(task.target_employee_no, []).append(task)
 
     effective_results = await _effective_project_results(project, nodes, tasks, db, members=members,
-        **({"include_appeal": True} if report_drilldown else {})) if tasks else {}
+        **({"include_appeal": True} if report_drilldown else {})) if tasks and (full_rows or metadata) else {}
     modified_times = {}
     if report_drilldown and effective_results:
         allowed = set(column_schema["allowed_column_keys"])
@@ -5545,13 +5568,14 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
     items = []
     people_cache = {}
     from app.performance.member_reminders import preload_member_reminders
-    if not readonly:
+    if include_actions:
         await preload_member_reminders(project, members, context, db, tasks=tasks, nodes=nodes, active_by_task=active_by_task, actor=actor)
     for member in members:
         item = _serialize_project_member(member, project.id).model_dump()
         item["can_view_detail"] = True
         item["rating_columns"] = rating_columns
-        final_tasks = [task for task in by_employee.get(member.employee_no, []) if final_node is not None and task.node_snapshot_id == final_node.id and getattr(task, "submitted_at", None) is not None]
+        member_tasks = by_employee.get(member.employee_no, [])
+        final_tasks = [task for task in member_tasks if metadata and final_node is not None and task.node_snapshot_id == final_node.id and getattr(task, "submitted_at", None) is not None]
         latest_final = max(final_tasks, key=lambda task: (task.submitted_at, task.id), default=None)
         effective = effective_results.get((member.snapshot_id, member.employee_no))
         item["ratings"] = _rating_values_from_answers(effective["answers"], metadata) if effective is not None else _task_rating_values(latest_final, metadata)
@@ -5562,11 +5586,11 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
         item["completion"] = progress.get(member.employee_no, "0/0")
         item["evaluate_ratio"] = progress_detail.get(member.employee_no)
         from app.performance.member_reminders import can_remind_member
-        item["can_remind"] = False if readonly else await can_remind_member(project, member.employee_no, context, db)
+        item["can_remind"] = await can_remind_member(project, member.employee_no, context, db) if include_actions else False
         item["direct_supervisor"] = supervisor_names.get((member.snapshot_id, getattr(member, "direct_supervisor_employee_no", None)))
         visible_fields = visible_fields_by_member[member.id]
         item["visible_profile_fields"] = visible_fields
-        if "hrbp" in visible_fields:
+        if "hrbp" in visible_fields and (full_rows or "hrbp" in projected_keys):
             hrbp_no = getattr(member, "hrbp_employee_no", None)
             people = await _delegation_snapshot_people(db, member.snapshot_id, people_cache) if hrbp_no else {}
             person = people.get(hrbp_no)
@@ -5591,12 +5615,12 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
             "job_category": item.get("job_category"),
         }
         item.update(mask_profile_values(profile_values, visible_fields))
-        if readonly:
+        if not include_actions:
             item["task_id"] = None
             item["can_authorize"] = False
             item["task_map"] = []
         else:
-            options = await _member_task_options(member, by_employee.get(member.employee_no, []), stages, active_by_task, progress_scope, project, context, actor_ref, db, people_cache, management_only=True)
+            options = await _member_task_options(member, member_tasks, stages, active_by_task, progress_scope, project, context, actor_ref, db, people_cache, management_only=True)
             item["task_id"] = options[0].task_id if options and options[0].can_authorize else None
             item["can_authorize"] = bool(options) and any(option.can_authorize for option in options)
             item["task_map"] = [option.model_dump() for option in options]
@@ -5605,7 +5629,9 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
         if report_drilldown:
             row_schema = report_drilldown_column_schema(row_schema)
             item["final_review_modified_at"] = modified_times.get((member.snapshot_id, member.employee_no))
-        _member_row_column_values(item, row_schema, stages=None if report_drilldown else _member_stage_values(by_employee.get(member.employee_no, []), nodes, project))
+        if not full_rows:
+            row_schema = {"allowed_column_keys": [key for key in row_schema["allowed_column_keys"] if key in projected_keys]}
+        _member_row_column_values(item, row_schema, stages=_member_stage_values(member_tasks, stage_nodes, project) if stage_nodes and not report_drilldown else None)
         filter_values = {}
         if "hrbp" in item["column_values"] and getattr(member, "hrbp_employee_no", None):
             filter_values["hrbp"] = {"value": member.hrbp_employee_no, "label": item["hrbp"]}
@@ -9458,6 +9484,17 @@ async def put_project_management_report_note(
     return ReportNoteResponse(content=content, version=version)
 
 
+async def _report_filtered_scope(authorized, context, db, filters, *, readonly, history_scope_loader=None):
+    from app.performance.member_filters_service import parse_member_filters
+
+    filter_keys = {condition["key"] for condition in parse_member_filters(filters)["conditions"]}
+    _enable_member_read_reuse(db)
+    with subject_read_batch(db):
+        scope, _, _ = await _filtered_authorized_scope(authorized, context, db, filters,
+            readonly=readonly, history_scope_loader=history_scope_loader, filter_keys=filter_keys)
+    return scope
+
+
 async def _report_statistics_data(
     cycle_id: int = Query(..., ge=1),
     dimension: str = Query(default="level", pattern="^(level|tenure|department|team|sequence)$"),
@@ -9472,7 +9509,7 @@ async def _report_statistics_data(
     if filters is not None:
         async def history_loader(previous_id):
             return await _report_project_scope(previous_id, replace(context, management_cycle_id=previous_id, management_project_id=None), db, result_kind)
-        (cycle, projects, scopes), _, _ = await _filtered_authorized_scope((cycle, projects, scopes), context, db, filters,
+        cycle, projects, scopes = await _report_filtered_scope((cycle, projects, scopes), context, db, filters,
             readonly=result_kind in {"team", "focus"}, history_scope_loader=history_loader)
     indicators = []
     for project in projects:
@@ -9708,7 +9745,7 @@ async def _report_comparison_data(
             if history_scope_loader is not None:
                 return await history_scope_loader(previous_id)
             return await _report_project_scope(previous_id, replace(context, management_cycle_id=previous_id, management_project_id=None), db, result_kind)
-        (cycle, projects, scopes), _, _ = await _filtered_authorized_scope((cycle, projects, scopes), context, db, filters,
+        cycle, projects, scopes = await _report_filtered_scope((cycle, projects, scopes), context, db, filters,
             readonly=result_kind in {"team", "focus"}, history_scope_loader=filter_history_loader)
     y_options, y_axes = await _report_comparison_axis(projects, scopes, db)
 
@@ -9883,7 +9920,7 @@ async def project_management_self_final_comparison(
 ):
     _cycle, projects, scopes = await _report_project_scope(cycle_id, context, db, result_kind, project_id)
     if filters:
-        (_cycle, projects, scopes), _, _ = await _filtered_authorized_scope((_cycle, projects, scopes), context, db, filters, readonly=result_kind in {"team", "focus"})
+        _cycle, projects, scopes = await _report_filtered_scope((_cycle, projects, scopes), context, db, filters, readonly=result_kind in {"team", "focus"})
     x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True, legacy=True)
     y_options, y_axes = await _report_comparison_axis(projects, scopes, db, legacy=True)
     return _report_comparison_response(
