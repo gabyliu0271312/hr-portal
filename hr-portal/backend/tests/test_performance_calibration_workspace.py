@@ -593,12 +593,24 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
     import json
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
+    from app.performance.auth_context import PerformanceAccessContext
     data = analysis_data
+    members = data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == 100))
+    for member in members:
+        member.direct_supervisor_employee_no = "H" if member.employee_no == "E1" else "M2"
+    data.session.get(models.PerformanceAuthorizationSnapshotPerson, 3).direct_supervisor_employee_no = "TOP"
+    data.session.add_all([
+        models.PerformanceAuthorizationSnapshotPerson(id=5, snapshot_id=1, employee_no="TOP", display_name="顶层上级"),
+        models.PerformanceAuthorizationSnapshotPerson(id=6, snapshot_id=1, employee_no="M2", display_name="二组上级", direct_supervisor_employee_no="TOP"),
+    ])
+    data.session.commit()
     rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
     app = FastAPI()
     app.include_router(routes.router, prefix="/api/v1")
     app.dependency_overrides[routes.get_session] = lambda: data.db
-    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: PerformanceAccessContext(
+        "EMPLOYEE", 1, "姓名H", None, (), (), (), effective_employee_no="H",
+    )
     params = {"cycle_id": 1, "scope_keys": json.dumps([rows[0]["scope_key"], rows[1]["scope_key"]])}
     url = "/api/v1/performance/review/calibration-analysis/"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -646,6 +658,21 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
             report = report.json()
             assert report["distribution"] == {"S": 0, "A": 2, "B": 0}
             assert report["departments"][0]["children"] and set(report["heatLevels"]) == {"S", "A", "B"}
+        single = {**params, "scope_keys": json.dumps([rows[1]["scope_key"]])}
+        for scope_params, expected in ((single, {"姓名H"}), (params, {"姓名H", "二组上级"})):
+            team = await client.get(url + "statistics", params={**scope_params, "dimension": "team"})
+            assert team.status_code == 200, team.text
+            assert team.json()["distribution"] == {"S": 0, "A": len(expected), "B": 0}
+            roots = {row["name"]: row for row in team.json()["departments"]}
+            assert roots.keys() == expected
+            assert all(row["counts"]["A"] == 1 and not row["children"] for row in roots.values())
+            row_key = roots["姓名H"]["id"]
+            assert row_key == "team:顶层上级/姓名H"
+            drill = await client.get(url + "statistics-members", params={
+                **scope_params, "dimension": "team", "row_key": row_key, "rating_key": "A",
+            })
+            assert drill.status_code == 200, drill.text
+            assert [person["employee_no"] for person in drill.json()["items"]] == ["E1"]
         filtered = {**params, "filters": json.dumps({"logic": "and", "conditions": [{"key": "name", "op": "in", "values": ["E2"]}]})}
         mismatched = await client.get(url + "members", params={**filtered, "employee_no": "E1"})
         assert mismatched.status_code == 200 and mismatched.json()["total"] == 0
