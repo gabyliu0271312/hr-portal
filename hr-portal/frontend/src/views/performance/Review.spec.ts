@@ -1707,11 +1707,17 @@ describe('PerformanceReview', () => {
     const comparison = { source: 'api', total: 1, ratings: report.ratings, xRatings: report.ratings, yRatings: report.ratings, counts: [[1]], heatLevels: [[1]], xKey: 'previous', yKey: 'value', historyCycleId: 8 }
     const member = { id: 91, employee_no: 'E091', display_name: '范围内成员', project_id: 1, root_review_id: 91, can_view_detail: true }
     const fieldsEndpoint = '/performance/workbench/tasks/manager-review/analysis/filter-options'
-    const get = vi.spyOn(api, 'get').mockImplementation(async url => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
       if (url === fieldsEndpoint) return { data: { fields: [{ key: 'position_level', label: '职级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] } }
       if (String(url).endsWith('/filter-presets')) return { data: { items: [] } }
       if (String(url).endsWith('/analysis/matrix')) return { data: matrix }
-      if (String(url).endsWith('/analysis/statistics')) return { data: report }
+      if (String(url).endsWith('/analysis/statistics')) {
+        const dimension = config?.params?.dimension ?? 'department'
+        return { data: { ...report, dimension, departments: [
+          { id: `${dimension}:empty`, name: '零人分类', counts: { A: 0 } },
+          { id: `${dimension}:missing`, name: '--', counts: { A: 1 } },
+        ] } }
+      }
       if (String(url).endsWith('/analysis/comparison')) return { data: comparison }
       if (String(url).endsWith('-members')) return { data: { items: [member], total: 1, page: 1, page_size: 50 } }
       return { data: { column_keys: null } }
@@ -1743,6 +1749,14 @@ describe('PerformanceReview', () => {
       expect(panel.props()).toMatchObject({ allowExamples: false, allowComments: false, cycleId: 1 })
       expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/manager-review/analysis/statistics', { params: { project_id: 1, phase_id: 'phase-a', dimension: 'department' } })
       expect(wrapper.getComponent(ProjectReportDistribution).props('report').ratings[0].color).toBeUndefined()
+      for (const dimension of ['sequence', 'level', 'tenure', 'department', 'team']) {
+        await wrapper.get(`[data-key="${dimension}"]`).trigger('click')
+        await flushPromises()
+        const names = panel.get(`[data-report-section="${dimension}"]`).findAll('.matrix-department-name').map(cell => cell.text())
+        expect(names).toContain('汇总')
+        expect(names).toContain('--')
+        expect(names.includes('零人分类')).toBe(dimension === 'department' || dimension === 'team')
+      }
       wrapper.getComponent(ProjectReportDistribution).vm.$emit('people', { dimension: 'department', rowLabel: '汇总', ratingKey: 'A', count: 1 })
       await flushPromises()
       expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/manager-review/analysis/statistics-members', { params: expect.objectContaining({ project_id: 1, phase_id: 'phase-a', indicator_key: 'value', rating_key: 'A', page: 1, page_size: 50, sort_by: 'name', sort_order: 'asc' }) })
