@@ -1,11 +1,6 @@
 <template>
   <section class="calibration-scope-analysis">
-    <template v-if="tab === 'matrix'">
-      <label v-if="indicators.length > 1" class="analysis-indicator">评估维度
-        <PerformanceSearchSelect :model-value="activeIndicator ?? null" :options="indicators.map(indicator => ({ value: indicator.key, label: indicator.label }))" selection-style="plain" aria-label="校准矩阵评估维度" @update:model-value="selectIndicator" />
-      </label>
-      <ProjectPerformanceMatrix :key="scopeKey" v-model:filters="filters" stable-loading embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" @open-member="openMember" />
-    </template>
+    <ProjectPerformanceMatrix v-if="tab === 'matrix'" :key="scopeKey" v-model:filters="filters" stable-loading embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" @open-member="openMember" />
     <ProjectStatisticsReportPanel v-else :key="scopeKey" v-model:filters="filters" :cache-scope="`calibration:${contextKey}`" stable-loading embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
     <p v-if="memberError" role="alert">{{ memberError }}</p>
   </section>
@@ -14,13 +9,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
-import type { PeoplePageQuery, PerformanceMemberFilters, PerformanceReviewMemberContext, PerformanceReviewNode, ProjectMember } from '@/api/performance'
+import type { MatrixPeopleSelection, PeoplePageQuery, PerformanceMemberFilters, PerformanceReviewMemberContext, PerformanceReviewNode, ProjectMember } from '@/api/performance'
 import { performanceCalibrationApi, type CalibrationAnalysisScope, type CalibrationMember } from '@/api/performanceCalibration'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import ProjectPerformanceMatrix from '../ProjectPerformanceMatrix.vue'
 import ProjectStatisticsReportPanel from '../ProjectStatisticsReportPanel.vue'
-import PerformanceSearchSelect from '../PerformanceSearchSelect.vue'
 import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from '../performanceFilterTypes'
 import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from '../projectStatisticsReport'
@@ -33,28 +27,19 @@ const pinia = getActivePinia()
 const projectContext = pinia && usePerformanceProjectContextStore(pinia)
 const scopeKey = computed(() => JSON.stringify([props.cycleId, employeeSwitchEpoch.value, scopes.value.map(({ project_id, node_id, phase_id, scope_key }) => [project_id, node_id, phase_id, scope_key])]))
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
-const indicators = ref<Array<{ key: string; label: string }>>([])
-const indicatorKey = ref<string>()
-const responseIndicatorKey = ref<string>()
-const activeIndicator = computed(() => indicatorKey.value ?? responseIndicatorKey.value)
 const memberError = ref('')
 const contextKey = computed(() => JSON.stringify([scopeKey.value, filters.value, projectContext?.cacheVersion, projectContext?.teamReviewVersion]))
 const requestContext = computed(() => ({ scopes: scopes.value.map(scope => ({ ...scope })), cycleId: props.cycleId, filters: { logic: filters.value.logic, conditions: filters.value.conditions.map(condition => ({ ...condition, values: [...condition.values] })) }, key: contextKey.value }))
 const matrixProvider = computed(() => {
-  const context = requestContext.value, indicator = indicatorKey.value
-  return async () => {
-    const load = () => performanceCalibrationApi.scopeMatrix(context.scopes, context.cycleId, indicator, context.filters)
-    const result = await (projectContext ? projectContext.loadTeamReview(['calibration', context.key, 'matrix', indicator], load) : load())
-    if (context.key === contextKey.value && indicator === indicatorKey.value) {
-      indicators.value = result.indicators || []
-      responseIndicatorKey.value = result.indicatorKey
-    }
-    return result
+  const context = requestContext.value
+  return (indicatorKey?: string) => {
+    const load = () => performanceCalibrationApi.scopeMatrix(context.scopes, context.cycleId, indicatorKey, context.filters)
+    return projectContext ? projectContext.loadTeamReview(['calibration', context.key, 'matrix', indicatorKey], load) : load()
   }
 })
 const matrixPeopleProvider = computed(() => {
-  const context = requestContext.value, indicator = indicatorKey.value
-  return (selection: { level: string; ratingKey: string; bu: string | null }, query: PeoplePageQuery) => performanceCalibrationApi.scopeMatrixPeople(context.scopes, context.cycleId, selection, query, indicator, context.filters)
+  const context = requestContext.value
+  return ({ indicatorKey, ...selection }: MatrixPeopleSelection, query: PeoplePageQuery) => performanceCalibrationApi.scopeMatrixPeople(context.scopes, context.cycleId, selection, query, indicatorKey, context.filters)
 })
 const statisticsProvider = computed((): ProjectReportProvider => {
   const context = requestContext.value
@@ -81,9 +66,6 @@ const filterOptionsProvider = computed(() => {
   return (key?: string, keyword?: string) => performanceCalibrationApi.scopeFilterOptions(selectedScopes, cycleId, key, keyword)
 })
 if (!props.filterOptionsProvider) providePerformanceFilterPreparation(() => props.cycleId && scopes.value.length ? scopeKey.value : null, () => filterOptionsProvider.value)
-function selectIndicator(value: string | string[] | null) {
-  if (typeof value === 'string' && indicators.value.some(indicator => indicator.key === value)) indicatorKey.value = value
-}
 let memberRequest = 0
 async function openMember(selected: { project_id?: number; employee_no: string; can_view_detail?: boolean }) {
   if (!selected.can_view_detail) return
@@ -107,12 +89,10 @@ async function openMember(selected: { project_id?: number; employee_no: string; 
   }
 }
 watch(filters, () => { memberError.value = '' })
-watch(scopeKey, () => { if (!props.filterOptionsProvider) filters.value = { logic: 'and', conditions: [] }; indicators.value = []; indicatorKey.value = undefined; responseIndicatorKey.value = undefined; memberError.value = ''; memberRequest++ }, { flush: 'sync' })
+watch(scopeKey, () => { if (!props.filterOptionsProvider) filters.value = { logic: 'and', conditions: [] }; memberError.value = ''; memberRequest++ }, { flush: 'sync' })
 onBeforeUnmount(() => { memberRequest++ })
 </script>
 
 <style scoped>
 .calibration-scope-analysis { min-width: 0; }
-.analysis-indicator { display: flex; align-items: center; gap: var(--spacing-3); padding: var(--spacing-3) var(--spacing-5); color: var(--color-text-secondary); }
-.analysis-indicator :deep(.perf-search-select) { max-width: calc(var(--spacing-8) * 7); }
 </style>

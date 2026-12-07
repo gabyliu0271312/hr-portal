@@ -4,7 +4,10 @@
     <div v-else-if="loading" class="matrix-state">正在加载矩阵分析…</div>
     <div v-else-if="error" class="matrix-state matrix-state-error">
       <p>{{ error }}</p>
-      <button type="button" @click="load">重新加载</button>
+      <div class="matrix-state-actions">
+        <UiButton variant="primary" @click="load()">重新加载</UiButton>
+        <UiButton v-if="requestedIndicatorKey" @click="resetIndicator">恢复默认维度</UiButton>
+      </div>
     </div>
     <template v-else>
       <header class="matrix-toolbar">
@@ -38,7 +41,8 @@
         <div class="completed-heading">
           <h3 class="matrix-title">已完成评估 <span>（{{ matrix.completed_count }} 人）</span></h3>
           <div class="matrix-selects">
-            <label class="matrix-select">评估维度：绩效评级</label>
+            <PerformanceSearchSelect v-if="indicatorOptions.length > 1 || (indicatorOptions.length === 1 && !activeIndicatorKey)" class="matrix-display-select" :model-value="activeIndicatorKey" :options="indicatorOptions" :placeholder="indicatorLabel ? `评估维度：${indicatorLabel}` : '请选择评估维度'" selection-style="plain" :clearable="false" aria-label="评估维度" @update:model-value="changeIndicator" />
+            <span v-else-if="indicatorLabel" class="matrix-dimension-label">评估维度：{{ indicatorLabel }}</span>
             <label class="matrix-display-select">
               <span class="sr-only">展示方式</span>
               <PerformanceSearchSelect :model-value="displayMode" :options="[{ value: 'name', label: '展示方式：人员姓名' }, { value: 'count', label: '展示方式：人员数量' }]" selection-style="plain" aria-label="展示方式" @update:model-value="displayMode = $event === 'count' ? 'count' : 'name'" />
@@ -67,7 +71,7 @@
             </colgroup>
             <tbody>
               <tr aria-hidden="true" class="matrix-measure-row"><td></td><td v-for="rating in matrix.ratings" :key="rating.key"></td></tr>
-              <tr v-if="!matrix.completed_rows.length"><td :colspan="Math.max(matrix.ratings.length + 1, 2)" class="matrix-empty">暂无最终绩效评级</td></tr>
+              <tr v-if="!matrix.completed_rows.length"><td :colspan="Math.max(matrix.ratings.length + 1, 2)" class="matrix-empty">{{ indicatorLabel ? `暂无${indicatorLabel}结果` : '暂无最终绩效评级' }}</td></tr>
               <tr v-for="row in matrix.completed_rows" :key="`completed-${row.level}`">
                 <td class="level-cell sticky-level">{{ row.level }}</td>
                 <td v-for="rating in matrix.ratings" :key="rating.key" class="rating-cell" :class="{ 'count-cell': displayMode === 'count' }">
@@ -96,7 +100,7 @@
         :rating-key="drilldown.rating.key"
         :rating-label="drilldown.rating.label"
         :provider="drilldownProvider"
-        :people="props.peopleProvider ? undefined : props.cycleId ? drilldownPeople : undefined"
+        :people="drilldownProvider ? undefined : props.cycleId ? drilldownPeople : undefined"
         :bu="selectedBu"
         @select-member="onDialogSelectMember"
       />
@@ -106,6 +110,7 @@
 
 <script setup lang="ts">
 import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
+import UiButton from '@/components/ui/UiButton.vue'
 import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import MatrixBuNavigation from './MatrixBuNavigation.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -117,11 +122,15 @@ import type { PerformanceMemberFilters } from '@/api/performance'
 import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import { performanceLevelBackground } from './performanceColorOptions'
 
-const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: () => Promise<ProjectMatrix>; peopleProvider?: (selection: MatrixPeopleSelection, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
+const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: (indicatorKey?: string) => Promise<ProjectMatrix>; peopleProvider?: (selection: MatrixPeopleSelection, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const peopleColumnKeys = defineModel<string[] | null>('peopleColumnKeys', { default: null })
 const emit = defineEmits<{ filter: [event: MouseEvent]; 'open-member': [member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }] }>()
 const sourceMatrix = ref<ProjectMatrix>({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] })
+const requestedIndicatorKey = ref<string>()
+const indicatorOptions = computed(() => (sourceMatrix.value.indicators ?? []).map(({ key, label }) => ({ value: key, label, selectedLabel: `评估维度：${label}` })))
+const activeIndicatorKey = computed(() => sourceMatrix.value.indicatorKey === undefined ? indicatorOptions.value[0]?.value ?? null : sourceMatrix.value.indicatorKey)
+const indicatorLabel = computed(() => sourceMatrix.value.indicatorLabel ?? indicatorOptions.value.find(option => option.value === activeIndicatorKey.value)?.label)
 const selectedBu = ref<string | null>(null)
 const buItems = computed(() => {
   const items = new Map<string, { value: string; label: string; completed: number; total: number }>()
@@ -163,7 +172,15 @@ const drilldownPeople = computed(() => drilldown.value ? matrix.value.completed_
 
 const drilldownProvider = computed<PerformancePeopleProvider | undefined>(() => {
   const provider = props.peopleProvider, selected = drilldown.value, bu = selectedBu.value
-  return provider && selected ? query => provider({ level: selected.level, ratingKey: selected.rating.key, bu }, query) : undefined
+  if (!selected) return undefined
+  const indicatorKey = sourceMatrix.value.indicatorKey ?? undefined
+  const selection = { level: selected.level, ratingKey: selected.rating.key, bu, ...(indicatorKey ? { indicatorKey } : {}) }
+  if (provider) return query => provider(selection, query)
+  if (!props.cycleId && (indicatorKey || filters.value.conditions.length)) {
+    const projectId = props.projectId, appliedFilters = filters.value
+    return query => projectManagementApi.members(projectId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, selection.level, selection.ratingKey, bu, appliedFilters, undefined, undefined, indicatorKey)
+  }
+  return undefined
 })
 
 function openPeople(level: string, rating: ProjectMatrixRating) {
@@ -218,19 +235,35 @@ function syncColumnWidths() {
 }
 
 let requestId = 0
-async function load() {
+function changeIndicator(value: string | string[] | null) {
+  if (typeof value !== 'string' || value === activeIndicatorKey.value || !indicatorOptions.value.some(option => option.value === value)) return
+  requestedIndicatorKey.value = value
+  void load(true)
+}
+
+function resetIndicator() {
+  requestedIndicatorKey.value = undefined
+  void load(true)
+}
+
+async function load(keepBu = false) {
   const request = ++requestId
+  const indicatorKey = requestedIndicatorKey.value
   peopleOpen.value = false
   drilldown.value = null
-  selectedBu.value = null
-  if (!props.provider && !props.projectId) return
+  if (!keepBu) selectedBu.value = null
+  if (!props.provider && !props.projectId) { loading.value = false; return }
+  const appliedFilters = filters.value.conditions.length ? filters.value : undefined
   loading.value = true
   error.value = ''
   try {
-    const loaded = props.provider ? await props.provider() : await projectManagementApi.matrix(props.projectId, ...(filters.value.conditions.length ? [filters.value] : []))
+    const loaded = props.provider
+      ? indicatorKey ? await props.provider(indicatorKey) : await props.provider()
+      : indicatorKey ? await projectManagementApi.matrix(props.projectId, appliedFilters, indicatorKey)
+        : await projectManagementApi.matrix(props.projectId, ...(appliedFilters ? [appliedFilters] : []))
     if (request !== requestId) return
     sourceMatrix.value = loaded
-    selectedBu.value = null
+    if (selectedBu.value !== null && !buItems.value.some(item => item.value === selectedBu.value)) selectedBu.value = null
     expanded.value = new Set()
   } catch {
     if (request === requestId) error.value = '矩阵分析加载失败，请稍后重试'
@@ -309,8 +342,12 @@ watch(selectedBu, async () => {
   await nextTick()
   syncColumnWidths()
 })
-onMounted(load)
-watch([() => props.projectId, () => props.cycleId, () => props.scopeKey, () => props.provider, () => JSON.stringify(filters.value), () => props.filterContextKey], load)
+const dimensionScopeKey = computed(() => JSON.stringify([props.projectId, props.cycleId, props.filterContextKey ?? props.scopeKey]))
+onMounted(() => load())
+watch([dimensionScopeKey, () => props.scopeKey, () => props.provider, () => JSON.stringify(filters.value)], ([key], [previousKey]) => {
+  if (key !== previousKey) requestedIndicatorKey.value = undefined
+  void load()
+})
 onBeforeUnmount(() => { requestId++ })
 watch(displayMode, () => nextTick(syncColumnWidths))
 </script>
@@ -359,9 +396,8 @@ export default { components: { PeopleCell } }
 .matrix-title span { font-weight: 600; }
 .completed-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin: 0 0 12px; }
 .completed-heading .matrix-title { margin: 0; }
-.matrix-selects { display: flex; align-items: center; gap: 24px; }
-.matrix-select { display: inline-flex; align-items: center; height: 32px; min-width: 170px; padding: 0 10px; border: 1px solid var(--color-border); border-radius: 6px; color: var(--color-text-secondary); font-size: 14px; white-space: nowrap; }
-.matrix-select select { width: 100%; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.matrix-selects { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-3); }
+.matrix-dimension-label { color: var(--color-text-primary); font-size: var(--font-size-md); }
 .matrix-table-wrap { overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 6px; }
 .matrix-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 14px; }
 .matrix-table th, .matrix-table td { border-right: 1px solid var(--color-border-light); border-bottom: 1px solid var(--color-border-light); text-align: left; vertical-align: top; }
@@ -399,8 +435,8 @@ export default { components: { PeopleCell } }
 .matrix-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
 .matrix-state { display: grid; place-items: center; min-height: var(--performance-completion-state-min-height); color: var(--color-text-secondary); }
 .matrix-state-error { color: var(--color-danger); }
-.matrix-state-error button { padding: 6px 18px; border: 0; border-radius: 6px; background: var(--color-primary); color: var(--color-bg-card); cursor: pointer; }
+.matrix-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--spacing-2); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 900px) { .completed-heading { align-items: flex-start; flex-direction: column; } .matrix-selects { width: 100%; } }
-.matrix-display-select { width: 200px; min-width: 0; }
+.matrix-display-select { inline-size: calc(var(--spacing-6) * 7); max-inline-size: 100%; min-inline-size: 0; }
 </style>

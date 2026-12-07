@@ -2125,6 +2125,11 @@ class MatrixRowResponse(BaseModel):
     cells: dict[str, MatrixCellResponse]
 
 
+class ReportIndicatorResponse(BaseModel):
+    key: str
+    label: str
+
+
 class ProjectMatrixResponse(BaseModel):
     source: str
     dimension: str
@@ -2135,6 +2140,9 @@ class ProjectMatrixResponse(BaseModel):
     ratings: list[MatrixRatingResponse]
     pending_rows: list[MatrixRowResponse]
     completed_rows: list[MatrixRowResponse]
+    indicators: list[ReportIndicatorResponse] = Field(default_factory=list)
+    indicatorKey: str | None = None
+    indicatorLabel: str | None = None
 
 
 class ProjectStatisticsRowResponse(BaseModel):
@@ -2143,11 +2151,6 @@ class ProjectStatisticsRowResponse(BaseModel):
     counts: dict[str, int]
     heatLevels: dict[str, int] = {}
     children: list["ProjectStatisticsRowResponse"] = []
-
-
-class ReportIndicatorResponse(BaseModel):
-    key: str
-    label: str
 
 
 class ProjectStatisticsReportResponse(BaseModel):
@@ -2332,10 +2335,9 @@ def _report_self_node(node) -> bool:
     )
 
 
-async def _project_report_indicators(project, db, *, self_only=False) -> list[dict]:
-    nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(
-        PerformanceProjectNodeSnapshot.project_id == project.id,
-    ).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
+async def _project_report_indicators(project, db, *, self_only=False, matrix_mode=None, nodes=None) -> list[dict]:
+    if nodes is None:
+        nodes = await _matrix_project_nodes(project, db)
     indicators = []
     seen = set()
     for node in nodes:
@@ -2344,26 +2346,76 @@ async def _project_report_indicators(project, db, *, self_only=False) -> list[di
             continue
         if not self_only and not template.get("include_final_result"):
             continue
-        schema = await _matrix_node_schema(node, project, db)
+        legacy = bool(matrix_mode and not template.get("content"))
+        if legacy and matrix_mode == "frozen":
+            continue
+        schema = build_self_summary_schema(template) if matrix_mode and not legacy else await _matrix_node_schema(node, project, db)
         for section in schema:
             for field in section.get("fields", []):
                 if field.get("type") != "rating" or not field.get("id"):
                     continue
                 key = f"self:{node.node_id}:rating:{field['id']}" if self_only else f"rating:{field['id']}"
-                if key in seen:
+                if (key, legacy) in seen:
                     continue
-                seen.add(key)
-                indicators.append({"key": key, "label": field.get("label") or section.get("name") or "绩效评级"})
+                seen.add((key, legacy))
+                indicator = {"key": key, "label": field.get("label") or section.get("name") or "绩效评级"}
+                if legacy:
+                    indicator["legacy"] = True
+                indicators.append(indicator)
     return indicators
 
 
-async def _project_final_ratings(project, employee_nos, db, *, member_snapshot_id=None, indicator_key=None):
+async def _matrix_project_nodes(project, db):
+    return list((await db.execute(select(PerformanceProjectNodeSnapshot).where(
+        PerformanceProjectNodeSnapshot.project_id == project.id,
+    ).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
+
+
+async def _matrix_indicator_selection(projects, nodes_by_project, db, indicator_key, *, reject_conflicts=False, calibration_default=False):
+    indicators, conflicts, defaults, calibration_indicators = [], set(), [], []
+    legacy_keys = set()
+    for project in projects:
+        project_indicators = await _project_report_indicators(
+            project, db, nodes=nodes_by_project[project.id],
+            matrix_mode="legacy" if calibration_default and indicator_key is None else "frozen",
+        )
+        if calibration_default and indicator_key is None:
+            _merge_report_indicators(calibration_indicators, project_indicators)
+            legacy_keys.update(item["key"] for item in project_indicators if item.get("legacy"))
+        frozen = [item for item in project_indicators if not item.get("legacy")]
+        defaults.append(next(iter(frozen), None))
+        _merge_report_indicators(indicators, frozen, conflicts=conflicts)
+    options = {item["key"]: item for item in indicators if item["key"] not in conflicts}
+    selected = None
+    calculation_key = indicator_key
+    default_label = None
+    if indicator_key is not None:
+        if (reject_conflicts and indicator_key in conflicts) or (calibration_default and conflicts):
+            raise HTTPException(409, "INDICATOR_SEMANTICS_CONFLICT")
+        selected = options.get(indicator_key)
+        if selected is None:
+            raise HTTPException(422, "INVALID_INDICATOR_KEY")
+    elif calibration_indicators:
+        legacy_default = calibration_indicators[0]
+        calculation_key = legacy_default["key"]
+        if calculation_key not in legacy_keys:
+            selected = options.get(calculation_key)
+        default_label = legacy_default["label"] if options else None
+    elif defaults and defaults[0] is not None and all(item == defaults[0] for item in defaults):
+        selected = options.get(defaults[0]["key"])
+    if default_label is None and options and not calibration_default:
+        default_label = "各项目默认"
+    return {
+        "indicators": list(options.values()),
+        "indicatorKey": selected["key"] if selected else None,
+        "indicatorLabel": selected["label"] if selected else default_label,
+    }, calculation_key
+
+
+async def _project_final_ratings(project, employee_nos, db, *, member_snapshot_id=None, indicator_key=None, nodes=None, frozen_indicator=False):
     project_id = project.id
-    nodes = list((await db.execute(
-        select(PerformanceProjectNodeSnapshot).where(
-            PerformanceProjectNodeSnapshot.project_id == project_id,
-        ).order_by(PerformanceProjectNodeSnapshot.node_order)
-    )).scalars().all())
+    if nodes is None:
+        nodes = await _matrix_project_nodes(project, db)
     final_nodes = [
         node for node in nodes
         if bool(((node.config or {}).get("template") or {}).get("include_final_result"))
@@ -2383,6 +2435,8 @@ async def _project_final_ratings(project, employee_nos, db, *, member_snapshot_i
     rating_scales = []
     final_values: dict[str, tuple[int, int, str, dict]] = {}
     for node in final_nodes:
+        if frozen_indicator and not ((node.config or {}).get("template") or {}).get("content"):
+            continue
         schema = await _matrix_node_schema(node, project, db)
         rating_fields = [field for section in schema for field in section.get("fields", []) if field.get("type") == "rating"]
         if not rating_fields:
@@ -2480,19 +2534,24 @@ async def _project_self_ratings(project, employee_nos, db, *, member_snapshot_id
     return self_ratings, self_values, self_scales
 
 
+async def _single_project_matrix_filtered_scope(project, scope, context, db, filters):
+    cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+    (_, _, scopes), _, _ = await _filtered_authorized_scope((cycle, [project], {project.id: scope}), context, db, filters)
+    return scopes[project.id]
+
+
 @router.get("/projects/{project_id}/matrix", response_model=ProjectMatrixResponse)
 async def project_matrix(
     project_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
+    indicator_key: str | None = None,
 ):
     project = await _get_project(db, project_id)
     scope = await _project_data_scope(context, project, db, "performance.frontend.data-view")
     if filters is not None:
-        cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
-        (_, _, scopes), _, _ = await _filtered_authorized_scope((cycle, [project], {project.id: scope}), context, db, filters)
-        scope = scopes[project.id]
+        scope = await _single_project_matrix_filtered_scope(project, scope, context, db, filters)
 
     snapshot_id = _latest_member_snapshot_statement(project_id)
     members = list((await db.execute(
@@ -2500,6 +2559,8 @@ async def project_matrix(
     )).scalars().all())
     if scope is not None:
         members = [member for member in members if member.employee_no in scope]
+    nodes = await _matrix_project_nodes(project, db)
+    metadata, calculation_key = await _matrix_indicator_selection([project], {project.id: nodes}, db, indicator_key, reject_conflicts=True)
     levels = {
         member.employee_no: _matrix_level(member.position_level)
         for member in members
@@ -2508,7 +2569,9 @@ async def project_matrix(
     await hydrate_member_identities(db, [(people[member.employee_no], project.id, member.snapshot_id) for member in members],
                                     context=context, verified_view_keys={(project.id, member.snapshot_id, member.employee_no) for member in members})
     await hydrate_avatar_rows(db, people.values())
-    ratings, final_values, _ = await _project_final_ratings(project, set(people), db)
+    ratings, final_values, _ = await _project_final_ratings(
+        project, set(people), db, nodes=nodes, indicator_key=calculation_key, frozen_indicator=indicator_key is not None,
+    )
 
     pending_groups: dict[str, list[dict]] = {}
     completed_groups: dict[str, dict[str, list[dict]]] = {level: {} for level in set(levels.values())}
@@ -2535,16 +2598,22 @@ async def project_matrix(
         ratings=[MatrixRatingResponse(**rating) for rating in ratings],
         pending_rows=[MatrixRowResponse(**row) for row in pending_rows],
         completed_rows=[MatrixRowResponse(**row) for row in _matrix_rows(completed_groups, ratings)],
+        **metadata,
     )
 
 
-async def _matrix_drilldown_scope(project, scope, level, rating_key, db, bu=None):
+async def _matrix_drilldown_scope(project, scope, level, rating_key, db, bu=None, *, indicator_key=None):
     snapshot_id = _latest_member_snapshot_statement(project.id)
     statement = select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == snapshot_id)
     if scope is not None:
         statement = statement.where(PerformanceProjectMember.employee_no.in_(scope))
     members = list((await db.execute(statement)).scalars().all())
-    _, final_values, _ = await _project_final_ratings(project, {member.employee_no for member in members}, db)
+    rating_kwargs = {}
+    if indicator_key is not None:
+        nodes = await _matrix_project_nodes(project, db)
+        await _matrix_indicator_selection([project], {project.id: nodes}, db, indicator_key, reject_conflicts=True)
+        rating_kwargs = {"indicator_key": indicator_key, "nodes": nodes, "frozen_indicator": True}
+    _, final_values, _ = await _project_final_ratings(project, {member.employee_no for member in members}, db, **rating_kwargs)
     return {
         member.employee_no for member in members
         if _matrix_level(member.position_level) == level
@@ -3846,10 +3915,11 @@ async def list_project_members(
     matrix_bu: str | None = None,
     filters: str | None = None,
     employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    indicator_key: str | None = None,
 ):
     _enable_member_read_reuse(db)
     project = await _get_project(db, project_id)
-    if bool(matrix_level) != bool(matrix_rating) or (matrix_bu is not None and not (matrix_level and matrix_rating)):
+    if bool(matrix_level) != bool(matrix_rating) or ((matrix_bu is not None or indicator_key is not None) and not (matrix_level and matrix_rating)):
         raise HTTPException(status_code=422, detail="MATRIX_DRILLDOWN_FILTERS_REQUIRED")
     try:
         scope = await _project_data_scope(context, project, db, "performance.frontend.data-view")
@@ -3863,7 +3933,12 @@ async def list_project_members(
 
     schema = await _management_member_schema(context, db, project=project, scope=scope)
     if matrix_level and matrix_rating:
-        scope = await _matrix_drilldown_scope(project, scope, matrix_level, matrix_rating, db, bu=matrix_bu)
+        if filters is not None:
+            scope = await _single_project_matrix_filtered_scope(project, scope, context, db, filters)
+            filters = None
+        scope = await _matrix_drilldown_scope(project, scope, matrix_level, matrix_rating, db, bu=matrix_bu, **(
+            {"indicator_key": indicator_key} if indicator_key is not None else {}
+        ))
     exact = {"employee_nos": {employee_no}} if employee_no is not None else {}
     if filters is None and isinstance(page, int) and sort_by in (None, "name") and sort_order != "desc":
         items, rating_columns, total = await _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, **exact)
@@ -4536,6 +4611,7 @@ async def result_view_matrix(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
+    indicator_key: str | None = None,
 ):
     from app.performance.result_view_scope import resolve_result_view_scope
 
@@ -4548,10 +4624,20 @@ async def result_view_matrix(
         previous = await _result_view_scope(kind, previous_id, context, db)
         return previous.cycle, previous.projects, previous.scopes
     (_, projects, scopes), _, _ = await _filtered_authorized_scope((scope.cycle, scope.projects, scope.scopes), context, db, filters, readonly=True, history_scope_loader=history_loader)
-    return await _aggregate_project_matrix(projects, scopes, context, db)
+    return await _aggregate_project_matrix(projects, scopes, context, db, indicator_key=indicator_key)
 
 
-async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_conflicts=False, indicator_key=None, hydrate_people=True):
+async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_conflicts=False, indicator_key=None, hydrate_people=True, calibration_default=False):
+    nodes_by_project = {project.id: [] for project in projects}
+    if nodes_by_project:
+        nodes = (await db.execute(select(PerformanceProjectNodeSnapshot).where(
+            PerformanceProjectNodeSnapshot.project_id.in_(nodes_by_project),
+        ).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all()
+        for node in nodes:
+            nodes_by_project[node.project_id].append(node)
+    metadata, calculation_key = await _matrix_indicator_selection(
+        projects, nodes_by_project, db, indicator_key, reject_conflicts=reject_conflicts, calibration_default=calibration_default,
+    )
     ratings, pending_groups, completed_groups, people_rows = [], {}, {}, []
     employees, rating_scale = set(), None
     for project in projects:
@@ -4571,10 +4657,10 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
                 context=context,
                 verified_view_keys={(project.id, member.snapshot_id, member.employee_no) for member in members},
             )
-        rating_kwargs = {"member_snapshot_id": snapshot_id}
-        if indicator_key is not None:
-            rating_kwargs["indicator_key"] = indicator_key
-        project_ratings, final_values, scales = await _project_final_ratings(project, set(people), db, **rating_kwargs)
+        project_ratings, final_values, scales = await _project_final_ratings(
+            project, set(people), db, member_snapshot_id=snapshot_id, nodes=nodes_by_project[project.id],
+            indicator_key=calculation_key, frozen_indicator=indicator_key is not None,
+        )
         for scale in scales:
             if reject_conflicts and rating_scale is not None and scale != rating_scale:
                 raise HTTPException(409, "RATING_SCALE_CONFLICT")
@@ -4604,6 +4690,7 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
         ratings=[MatrixRatingResponse(**rating) for rating in ratings],
         pending_rows=[MatrixRowResponse(**row) for row in pending_rows],
         completed_rows=[MatrixRowResponse(**row) for row in _matrix_rows(completed_groups, ratings)],
+        **metadata,
     )
 
 
@@ -4648,9 +4735,20 @@ async def project_management_matrix(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
+    indicator_key: str | None = None,
 ):
     projects, scopes = await _management_matrix_scope(cycle_id, project_id, context, db, filters)
-    return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True)
+    return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key)
+
+
+def _matrix_cell_scope(rows, level, rating_key, bu):
+    selected = {}
+    for row in rows:
+        if row.level == level and rating_key in row.cells:
+            for person in row.cells[rating_key].people:
+                if bu is None or (person.bu or "") == bu.strip():
+                    selected.setdefault(person.project_id, set()).add(person.employee_no)
+    return selected
 
 
 @router.get("/project-management/matrix/members", response_model=ProjectMemberPage)
@@ -4668,19 +4766,15 @@ async def project_management_matrix_members(
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
     sort_by: Annotated[str | None, Query(max_length=256)] = None,
     sort_order: Literal["asc", "desc"] | None = None,
+    indicator_key: str | None = None,
 ):
     projects, scopes = await _management_matrix_scope(cycle_id, project_id, context, db, filters)
-    matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, hydrate_people=False)
+    matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key, hydrate_people=False)
     if matrix_level not in {row.level for row in matrix.completed_rows + matrix.pending_rows}:
         raise HTTPException(422, "INVALID_MATRIX_LEVEL")
     if matrix_rating not in {rating.key for rating in matrix.ratings}:
         raise HTTPException(422, "INVALID_RATING_KEY")
-    selected = {}
-    for row in matrix.completed_rows:
-        if row.level == matrix_level:
-            for person in row.cells[matrix_rating].people:
-                if matrix_bu is None or (person.bu or "") == matrix_bu.strip():
-                    selected.setdefault(person.project_id, set()).add(person.employee_no)
+    selected = _matrix_cell_scope(matrix.completed_rows, matrix_level, matrix_rating, matrix_bu)
     return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db)
 
 
@@ -9270,11 +9364,13 @@ async def _report_project_scope(cycle_id, context, db, result_kind=None, project
     return cycle, visible, scopes
 
 
-def _merge_report_indicators(target, incoming):
+def _merge_report_indicators(target, incoming, *, conflicts=None):
     for item in incoming:
         previous = next((value for value in target if value["key"] == item["key"]), None)
         if previous is not None and previous["label"] != item["label"]:
-            raise HTTPException(409, "INDICATOR_SEMANTICS_CONFLICT")
+            if conflicts is None:
+                raise HTTPException(409, "INDICATOR_SEMANTICS_CONFLICT")
+            conflicts.add(item["key"])
         if previous is None:
             target.append(item)
 
@@ -10683,16 +10779,12 @@ async def calibration_analysis(
         return {"fields": member_filter_fields(filter_schema)} if fields_only else member_filter_options(filter_items, filter_schema, key=key, keyword=keyword)
     employees = None
     if analysis_kind in {"matrix", "matrix-members"}:
-        indicators = []
-        for project in projects:
-            _merge_report_indicators(indicators, await _project_report_indicators(project, db))
-        selected = next((item for item in indicators if item["key"] == indicator_key), None) if indicator_key else next(iter(indicators), None)
-        if indicator_key is not None and selected is None:
-            raise HTTPException(422, "INVALID_INDICATOR_KEY")
-        matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=selected["key"] if selected else None)
+        matrix = await _aggregate_project_matrix(
+            projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key,
+            hydrate_people=analysis_kind == "matrix", calibration_default=True,
+        )
         if analysis_kind == "matrix":
             result = matrix.model_dump()
-            result.update(indicators=indicators, indicatorKey=selected["key"] if selected else None, indicatorLabel=selected["label"] if selected else None)
             for row in result["pending_rows"] + result["completed_rows"]:
                 for cell in row["cells"].values():
                     for person in cell["people"]:
@@ -10703,7 +10795,7 @@ async def calibration_analysis(
             raise HTTPException(422, "INVALID_MATRIX_LEVEL")
         if matrix_rating is None or matrix_rating not in {"pending", *(rating.key for rating in matrix.ratings)}:
             raise HTTPException(422, "INVALID_RATING_KEY")
-        employees = {person.employee_no for row in all_rows if row.level == matrix_level for rating, cell in row.cells.items() if rating == matrix_rating for person in cell.people if matrix_bu is None or (person.bu or "") == matrix_bu}
+        employees = _matrix_cell_scope(all_rows, matrix_level, matrix_rating, matrix_bu)
     elif analysis_kind in {"statistics", "statistics-members"}:
         report, _, _, rated, rows, summary = await _report_statistics_data(
             cycle.id, dimension, context, db, None, None, indicator_key, authorized_scope=authorized,
@@ -10790,7 +10882,7 @@ async def workbench_task_analysis(
         authorized, _, _ = await _filtered_authorized_scope(authorized, context, db, filters, readonly=True)
     _, projects, scopes = authorized
     if analysis_kind == "matrix":
-        return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True)
+        return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key)
     if analysis_kind in {"statistics", "statistics-members"}:
         report, _, _, rated, rows, summary = await _report_statistics_data(
             cycle.id, dimension, context, db, None, project_id, indicator_key, authorized_scope=authorized,

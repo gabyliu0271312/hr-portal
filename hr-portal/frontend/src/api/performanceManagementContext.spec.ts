@@ -32,6 +32,34 @@ describe('management request scope', () => {
     await projectManagementApi.managementMatrixPeople(9, { level: 'P5', ratingKey: 'A', bu: null }, query, scope)
     expect(requests[1].params.matrix_bu).toBeUndefined()
   })
+  it('sends the selected dimension to every matrix adapter without replacing its scope', async () => {
+    const requests: Parameters<AxiosAdapter>[0][] = []
+    api.defaults.adapter = async config => { requests.push(config); return response(config) }
+    const key = 'rating:potential'
+    const scopes = [{ project_id: 29, node_id: 'adjust', phase_id: 'P1', scope_key: 'scope-1' }]
+    const filters = { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E001'] }] }
+    const selection = { level: 'P5', ratingKey: 'high', bu: '', indicatorKey: key }
+    await projectManagementApi.managementMatrix(9, { management_role: 'hrbp', project_id: 29 }, filters, key)
+    await projectManagementApi.matrix(29, filters, key)
+    await resultViewApi.matrix('team', 9, filters, key)
+    await resultViewApi.matrix('focus', 9, filters, key)
+    await performanceWorkbenchApi.taskAnalysisMatrix(29, 'evaluation', 'P1', filters, key)
+    await performanceCalibrationApi.scopeMatrix(scopes, 9, key, filters)
+    await projectManagementApi.managementMatrixPeople(9, selection, { page: 1, pageSize: 50 }, { management_role: 'hrbp', project_id: 29 }, filters)
+    await projectManagementApi.members(29, undefined, 1, 50, undefined, undefined, 'P5', 'high', '', filters, undefined, undefined, key)
+    await performanceCalibrationApi.scopeMatrixPeople(scopes, 9, selection, { page: 1, pageSize: 50 }, key, filters)
+    expect(requests.map(r => r.url)).toEqual([
+      '/performance/project-management/matrix', '/performance/projects/29/matrix',
+      '/performance/result-views/team/matrix', '/performance/result-views/focus/matrix',
+      '/performance/workbench/tasks/evaluation/analysis/matrix', '/performance/review/calibration-analysis/matrix',
+      '/performance/project-management/matrix/members', '/performance/projects/29/members', '/performance/review/calibration-analysis/matrix-members',
+    ])
+    for (const request of requests) expect(request.params).toMatchObject({ indicator_key: key, filters: JSON.stringify(filters) })
+    expect(requests[0].params).toMatchObject({ management_role: 'hrbp', cycle_id: 9, project_id: 29 })
+    expect(requests[4].params).toMatchObject({ project_id: 29, phase_id: 'P1' })
+    expect(requests[5].params).toMatchObject({ cycle_id: 9, scope_keys: '["scope-1"]' })
+    for (const request of requests.slice(-3)) expect(request.params).toMatchObject({ matrix_level: 'P5', matrix_rating: 'high', matrix_bu: '' })
+  })
   it('serializes statistics and historical drilldown keys without losing entry permissions', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []
     api.defaults.adapter = async config => { requests.push(config); return response(config) }

@@ -34,7 +34,7 @@ export interface CalibrationPeopleQuery {
   filters?: PerformanceMemberFilters
 }
 export type CalibrationAnalysisScope = Pick<PerformanceCalibrationTaskScope, 'scope_key' | 'project_id' | 'node_id' | 'phase_id'>
-export type CalibrationMatrix = ProjectMatrix & { indicators?: Array<{ key: string; label: string }>; indicatorKey?: string; indicatorLabel?: string }
+export type CalibrationMatrix = ProjectMatrix
 export type CalibrationMember = ProjectMember & { aggregate_task_id?: number | null; phase_id?: string | null; node_id: string; scope_key: string; status: string; due_at: string | null }
 export function calibrationMember(scope: PerformanceCalibrationTaskScope, person: PerformanceWorkbenchTaskPerson): CalibrationMember {
   return { ...person, id: person.task_id, project_id: scope.project_id, node_id: scope.node_id, phase_id: scope.phase_id, scope_key: scope.scope_key, avatar_url: person.avatar_url ?? null, rating: person.rating ?? null, rating_tone: person.rating_tone ?? null, completion: person.completion ?? '0/0' }

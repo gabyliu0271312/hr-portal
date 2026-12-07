@@ -199,6 +199,15 @@ async def test_management_timeline_includes_reconsideration_workbench_excludes_i
     assert [item["node_type"] for item in await router._project_timeline(project, db)] == ["work_summary"]
 
 
+def seed_matrix_ratings(db, project_id, *fields):
+    db.insert(PerformanceProjectNodeSnapshot, id=100 + project_id, project_id=project_id, node_id="matrix-final",
+              name="矩阵终评", node_type="evaluation", node_order=99, config={"template": {
+                  "include_final_result": True,
+                  "content": [{"type": "rating", "name": label, "items": [{"id": field_id, "label": label}],
+                               "options": [{"id": key, "label": key} for key in options]} for field_id, label, options in fields],
+              }})
+
+
 @pytest.mark.asyncio
 async def test_cycle_matrix_reuses_aggregation_and_rejects_overlap_and_scale_conflicts(scope_db, monkeypatch):
     db = scope_db
@@ -221,6 +230,74 @@ async def test_cycle_matrix_reuses_aggregation_and_rejects_overlap_and_scale_con
     assert conflict.value.detail == "RATING_SCALE_CONFLICT"
 
 
+@pytest.mark.asyncio
+async def test_cycle_matrix_keeps_mixed_defaults_and_never_falls_back_when_explicit(scope_db, monkeypatch):
+    db = scope_db
+    seed_matrix_ratings(db, 1, ("grade", "绩效", ("A",)), ("potential", "潜力", ("high",)))
+    seed_matrix_ratings(db, 2, ("quality", "质量", ("A",)))
+    db.session.commit()
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
+
+    async def effective(project, nodes, tasks, db):
+        employee = f"VISIBLE{project.id}"
+        task = SimpleNamespace(target_employee_no=employee, id=project.id, submitted_at=datetime(2026, 1, 1, tzinfo=UTC))
+        return {(project.id * 10, employee): {"source_task": task, "answers": {"grade": "A", "potential": "high", "quality": "A"}}}
+
+    monkeypatch.setattr(router, "_effective_project_results", effective)
+    default = await router.project_management_matrix(1, None, context(), db)
+    assert default.indicatorKey is None and default.indicatorLabel == "各项目默认"
+    assert default.completed_rows[0].cells["A"].count == 2
+    explicit = await router.project_management_matrix(1, None, context(), db, indicator_key="rating:potential")
+    assert explicit.indicatorKey == "rating:potential"
+    assert [rating.key for rating in explicit.ratings] == ["high"]
+    assert [person.employee_no for person in explicit.completed_rows[0].cells["high"].people] == ["VISIBLE1"]
+    assert [person.employee_no for person in explicit.pending_rows[0].cells["pending"].people] == ["VISIBLE2"]
+
+
+def test_result_view_matrix_uses_only_team_and_focus_authorized_dimensions(scope_db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.core.db import get_session
+    from app.performance import result_view_scope as views
+    from app.performance.auth_context import get_performance_access_context
+
+    db = scope_db
+    seed_matrix_ratings(db, 1, ("grade", "绩效", ("A",)), ("potential", "潜力", ("high",)))
+    seed_matrix_ratings(db, 2, ("private", "不可见项目维度", ("X",)))
+    db.insert(PerformanceFocusGroup, id=1, cycle_ref="C1", tab="activity", project_ref="P1", view_permission=1,
+              employee_nos=["OUTSIDE1", "VISIBLE2"])
+    db.session.commit()
+    monkeypatch.setattr(views, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ADMIN")))
+    target = lambda employee: SimpleNamespace(target_ref=employee, target_type=views.DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE)
+    assignments = AsyncMock(return_value={
+        views.DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER: [target("VISIBLE1")],
+        views.DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [target("OUTSIDE1"), target("VISIBLE2")],
+    })
+    monkeypatch.setattr(views.PerformanceAuthorizationSnapshotService, "resolve_scopes_batch", assignments)
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    app.dependency_overrides[get_performance_access_context] = lambda: context(None)
+    app.dependency_overrides[get_session] = lambda: db
+    with TestClient(app) as client:
+        for kind, employee in [("team", "VISIBLE1"), ("focus", "OUTSIDE1")]:
+            url = f"/api/v1/performance/result-views/{kind}/matrix"
+            query = {"cycle_id": 1, "indicator_key": "rating:potential"}
+            result = client.get(url, params=query)
+            assert result.status_code == 200, result.text
+            assert [item["key"] for item in result.json()["indicators"]] == ["rating:grade", "rating:potential"]
+            assert result.json()["indicatorKey"] == "rating:potential"
+            assert [rating["key"] for rating in result.json()["ratings"]] == ["high"]
+            assert [person["employee_no"] for person in result.json()["pending_rows"][0]["cells"]["pending"]["people"]] == [employee]
+            invalid = client.get(url, params={**query, "indicator_key": "rating:private"})
+            assert (invalid.status_code, invalid.json()["detail"]) == (422, "INVALID_INDICATOR_KEY")
+        assignments.return_value = {}
+        denied = client.get(url, params={**query, "indicator_key": "rating:private"})
+        assert (denied.status_code, denied.json()["detail"]) == (403, "RESULT_VIEW_FORBIDDEN")
+
+
 def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_counts(scope_db, monkeypatch):
     from fastapi import FastAPI, Request
     from fastapi.testclient import TestClient
@@ -231,6 +308,9 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
     db = scope_db
     db.session.get(PerformanceProjectMember, 10).bu = " 工程 "
     db.session.get(PerformanceProjectMember, 21).employee_no = "VISIBLE1"  # outside scope in project 2
+    for project_id in (1, 2):
+        seed_matrix_ratings(db, project_id, ("grade", "绩效", ("A", "B")), ("potential", "潜力", ("high", "low")))
+    seed_matrix_ratings(db, 3, ("hidden", "其他周期指标", ("hidden",)))
     db.session.commit()
     monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
     monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
@@ -241,8 +321,10 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
     monkeypatch.setattr(member_reminders, "can_remind_member", AsyncMock(return_value=False))
 
     async def final(project, employees, _db, **kwargs):
-        return ([{"key": "A", "label": "A"}, {"key": "B", "label": "B"}],
-                {employee: (1, 1, "", {"key": "A"}) for employee in employees}, ["scale"])
+        potential = kwargs.get("indicator_key") == "rating:potential"
+        keys = ("high", "low") if potential else ("A", "B")
+        return ([{"key": key, "label": key} for key in keys],
+                {employee: (1, 1, "", {"key": keys[1] if potential and project.id == 2 else keys[0]}) for employee in employees}, ["scale"])
 
     monkeypatch.setattr(router, "_project_final_ratings", final)
     app = FastAPI()
@@ -257,7 +339,20 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
     scope = {"cycle_id": 1, "management_role": "hrbp"}
     selected = {**scope, "matrix_level": "P5", "matrix_rating": "A"}
     with TestClient(app) as client:
-        cell = client.get(url, params=scope).json()["completed_rows"][0]["cells"]["A"]
+        matrix = client.get(url, params=scope).json()
+        assert matrix["indicatorKey"] == "rating:grade"
+        assert [item["key"] for item in matrix["indicators"]] == ["rating:grade", "rating:potential"]
+        cell = matrix["completed_rows"][0]["cells"]["A"]
+        potential = {**scope, "indicator_key": "rating:potential"}
+        switched = client.get(url, params=potential)
+        assert switched.status_code == 200 and switched.json()["indicatorLabel"] == "潜力"
+        low = client.get(url + "/members", params={**potential, "matrix_level": "P5", "matrix_rating": "low", "matrix_bu": ""})
+        assert low.status_code == 200
+        assert low.json()["total"] == switched.json()["completed_rows"][0]["cells"]["low"]["count"] == 1
+        assert [item["employee_no"] for item in low.json()["items"]] == ["VISIBLE2"]
+        for endpoint, query in [(url, scope), (url + "/members", selected)]:
+            invalid = client.get(endpoint, params={**query, "indicator_key": "rating:hidden"})
+            assert (invalid.status_code, invalid.json()["detail"]) == (422, "INVALID_INDICATOR_KEY")
         page = client.get(url + "/members", params={**selected, "page_size": 1, "sort_by": "name", "sort_order": "desc"})
         assert page.status_code == 200
         assert page.json()["total"] == cell["count"] == 2
@@ -272,6 +367,13 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
         filters = json.dumps({"logic": "and", "conditions": [{"key": "name", "op": "eq", "values": ["VISIBLE2"]}]})
         cell = client.get(url, params={**scope, "filters": filters}).json()["completed_rows"][0]["cells"]["A"]
         assert client.get(url + "/members", params={**selected, "filters": filters}).json()["total"] == cell["count"] == 1
+        project_url = "/api/v1/performance/projects/2"
+        scoped = {**potential, "project_id": 2, "filters": filters}
+        project_matrix = client.get(project_url + "/matrix", params=scoped)
+        assert project_matrix.status_code == 200 and project_matrix.json()["indicatorKey"] == "rating:potential"
+        project_people = client.get(project_url + "/members", params={**scoped, "matrix_level": "P5", "matrix_rating": "low", "matrix_bu": ""})
+        assert project_people.status_code == 200, project_people.text
+        assert project_people.json()["total"] == project_matrix.json()["completed_rows"][0]["cells"]["low"]["count"] == 1
         for query, status, detail in [({"project_id": 3}, 404, "PROJECT_NOT_FOUND"), ({"cycle_id": 9}, 404, "CYCLE_NOT_FOUND"),
                                       ({"matrix_level": "invalid"}, 422, "INVALID_MATRIX_LEVEL"), ({"matrix_rating": "invalid"}, 422, "INVALID_RATING_KEY"),
                                       ({"sort_by": "stage:private"}, 422, "INVALID_MEMBER_SORT_KEY"), ({"filters": "invalid"}, 422, "INVALID_MEMBER_FILTER")]:
@@ -535,9 +637,15 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
     from app.core.db import get_session
     from app.performance.auth_context import get_performance_access_context
     seed_review_analysis(scope_db, monkeypatch)
+    seed_matrix_ratings(scope_db, 1, ("R", "绩效评级", ("A",)), ("potential", "潜力", ("high",)))
+    scope_db.session.commit()
     monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
-    monkeypatch.setattr(router, "_project_report_indicators", AsyncMock(return_value=[{"key": "rating:R", "label": "绩效评级"}]))
-    final = AsyncMock(return_value=([{"key": "A", "label": "A"}], {"VISIBLE1": (1, 1, "", {"key": "A"})}, []))
+
+    def rating_result(_project, _employees, _db, *, indicator_key=None, **kwargs):
+        key = "high" if indicator_key == "rating:potential" else "A"
+        return ([{"key": key, "label": key}], {"VISIBLE1": (1, 1, "", {"key": key})}, [])
+
+    final = AsyncMock(side_effect=rating_result)
     monkeypatch.setattr(router, "_project_final_ratings", final)
     member_page = AsyncMock(return_value=router.ProjectMemberPage(items=[], total=0, page=1, page_size=50, rating_columns=[]))
     monkeypatch.setattr(router, "_report_member_page", member_page)
@@ -586,6 +694,14 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
         matrix = client.get(url + "matrix" + query)
         assert matrix.status_code == 200
         assert matrix.json()["total"] == matrix.json()["completed_count"] == 1
+        assert matrix.json()["indicatorKey"] == "rating:R"
+        changed = client.get(url + "matrix" + query + "&indicator_key=rating%3Apotential")
+        assert changed.status_code == 200 and changed.json()["indicatorKey"] == "rating:potential"
+        assert changed.json()["completed_rows"][0]["cells"]["high"]["people"][0]["employee_no"] == "VISIBLE1"
+        invalid = client.get(url + "matrix" + query + "&indicator_key=forged")
+        assert (invalid.status_code, invalid.json()["detail"]) == (422, "INVALID_INDICATOR_KEY")
+        denied = client.get(url + "matrix?project_id=1&phase_id=missing&indicator_key=forged")
+        assert (denied.status_code, denied.json()["detail"]) == (403, "REVIEW_ANALYSIS_FORBIDDEN")
         report = client.get(url + "statistics" + query + "&dimension=level")
         assert report.status_code == 200
         assert report.json()["totalParticipants"] == 1 and report.json()["distribution"] == {"A": 1}

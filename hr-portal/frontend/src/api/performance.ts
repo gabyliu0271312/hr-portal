@@ -1413,6 +1413,9 @@ export interface ProjectMatrixRow {
 export interface ProjectMatrix {
   source: string
   dimension: string
+  indicators?: Array<{ key: string; label: string }>
+  indicatorKey?: string | null
+  indicatorLabel?: string | null
   display_modes: Array<'name' | 'count'>
   total: number
   completed_count: number
@@ -1447,6 +1450,7 @@ export interface MatrixPeopleSelection {
   level: string
   ratingKey: string
   bu: string | null
+  indicatorKey?: string
 }
 export interface ReportStatisticsRow {
   id: string
@@ -1599,8 +1603,8 @@ export const resultViewApi = {
   async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
     return readPerformanceOnce(`/performance/result-views/${kind}/members`, { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) })
   },
-  async matrix(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {
-    const { data } = await api.get<ProjectMatrix>(`/performance/result-views/${kind}/matrix`, { params: { cycle_id: cycleId, ...memberFilterParams(filters) } })
+  async matrix(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
+    const { data } = await api.get<ProjectMatrix>(`/performance/result-views/${kind}/matrix`, { params: { cycle_id: cycleId, ...memberFilterParams(filters), ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } })
     return data
   },
   async detail(kind: 'team' | 'focus', cycleId: number, projectId: number, employeeNo: string, rootReviewId?: number, activeTab?: string): Promise<PerformanceManagementDetail> {
@@ -1755,9 +1759,9 @@ export const projectManagementApi = {
     const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members/export`, { params: { keyword, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}) } })
     return data
   },
-  async members(projectId: number | string, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', matrixLevel?: string, matrixRating?: string, matrixBu?: string | null, filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
+  async members(projectId: number | string, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', matrixLevel?: string, matrixRating?: string, matrixBu?: string | null, filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole, indicatorKey?: string): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/projects/${encodeURIComponent(String(projectId))}/members`, {
-      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}), ...(matrixLevel && matrixRating ? { matrix_level: matrixLevel, matrix_rating: matrixRating } : {}), ...(matrixBu != null ? { matrix_bu: matrixBu } : {}), ...(managementRole ? { management_role: managementRole } : {}), page, page_size: pageSize },
+      params: { ...memberFilterParams(filters), ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(sortBy && sortOrder ? { sort_by: sortBy, sort_order: sortOrder } : {}), ...(matrixLevel && matrixRating ? { matrix_level: matrixLevel, matrix_rating: matrixRating, ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } : {}), ...(matrixBu != null ? { matrix_bu: matrixBu } : {}), ...(managementRole ? { management_role: managementRole } : {}), page, page_size: pageSize },
     })
     return data
   },
@@ -1799,16 +1803,16 @@ export const projectManagementApi = {
     const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(employeeNo)}/remind`, context)
     return data
   },
-  async managementMatrix(cycleId: number, scope?: PerformanceManagementScope, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {
-    const { data } = await api.get<ProjectMatrix>('/performance/project-management/matrix', { params: { cycle_id: cycleId, ...scope, ...memberFilterParams(filters) } })
+  async managementMatrix(cycleId: number, scope?: PerformanceManagementScope, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
+    const { data } = await api.get<ProjectMatrix>('/performance/project-management/matrix', { params: { cycle_id: cycleId, ...scope, ...memberFilterParams(filters), ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } })
     return data
   },
   async timeline(cycleId: number, projectId: number, role?: PerformanceManagementRole): Promise<PerformanceWorkbenchTimelineNode[]> {
     const { data } = await api.get<PerformanceWorkbenchTimelineNode[]>('/performance/project-management/timeline', { params: { cycle_id: cycleId, project_id: projectId, management_role: role } })
     return data
   },
-  async matrix(projectId: number | string, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {
-    const { data } = await api.get<ProjectMatrix>(`/performance/projects/${encodeURIComponent(String(projectId))}/matrix`, { params: memberFilterParams(filters) })
+  async matrix(projectId: number | string, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
+    const { data } = await api.get<ProjectMatrix>(`/performance/projects/${encodeURIComponent(String(projectId))}/matrix`, { params: indicatorKey ? { ...memberFilterParams(filters), indicator_key: indicatorKey } : memberFilterParams(filters) })
     return data
   },
   async remindTasks(projectId: number | string, nodeId: string, taskIds: number[]): Promise<PerformanceReminderResult> {
@@ -1845,7 +1849,7 @@ export const projectManagementApi = {
   },
   async managementMatrixPeople(cycleId: number, selection: MatrixPeopleSelection, query: PeoplePageQuery, scope?: PerformanceManagementScope, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>('/performance/project-management/matrix/members', { params: {
-      cycle_id: cycleId, ...scope, ...memberFilterParams(filters), matrix_level: selection.level, matrix_rating: selection.ratingKey,
+      cycle_id: cycleId, ...scope, ...memberFilterParams(filters), ...(selection.indicatorKey ? { indicator_key: selection.indicatorKey } : {}), matrix_level: selection.level, matrix_rating: selection.ratingKey,
       matrix_bu: selection.bu ?? undefined, keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
     } })
     return data
@@ -2145,8 +2149,8 @@ export const performanceWorkbenchApi = {
     const { data } = await api.get(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/filter-options`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), key, keyword, fields_only: key === undefined ? true : undefined }, suppressErrorToast: key === undefined })
     return data
   },
-  async taskAnalysisMatrix(projectId: number, nodeId: string, phaseId?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectMatrix> {
-    const { data } = await api.get<ProjectMatrix>(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/matrix`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), ...memberFilterParams(filters) } })
+  async taskAnalysisMatrix(projectId: number, nodeId: string, phaseId?: string | null, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
+    const { data } = await api.get<ProjectMatrix>(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/matrix`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), ...memberFilterParams(filters), ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } })
     return data
   },
   async taskAnalysisStatistics(projectId: number, nodeId: string, dimension: ProjectStatisticsReport['dimension'] = 'department', indicatorKey?: string, phaseId?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectStatisticsReport> {
