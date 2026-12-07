@@ -14970,7 +14970,7 @@ async def test_management_report_drilldown_projects_exact_columns_and_preserves_
     visible = ["direct_supervisor", "hire_date", "position_level", "department", "job_sequence", "employee_type", "hrbp"]
     monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"activity_manager": visible, "reviewee": [], "leader": []}))
     monkeypatch.setattr(routes, "_member_visibility_role", AsyncMock(side_effect=lambda ctx, project, member, *args: "reviewee" if member.employee_no == "E2" else "activity_manager"))
-    monkeypatch.setattr(routes, "_previous_published_position_levels", AsyncMock(return_value={"E1": "P4", "E2": "秘密"}))
+    monkeypatch.setattr(routes, "_previous_member_position_levels", AsyncMock(return_value={"E1": "P4", "E2": "秘密"}))
     monkeypatch.setattr(routes, "_snapshot_supervisor_names", AsyncMock(return_value={(7, "M1"): "上级"}))
     monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
     monkeypatch.setattr(member_reminders, "preload_member_reminders", AsyncMock())
