@@ -85,7 +85,7 @@ def _normalize_rating_item(content: dict) -> None:
         content["ratingOptionId"] = reference
 
 
-async def hydrate_self_summary_template(template: dict, db: AsyncSession) -> dict:
+async def hydrate_self_summary_template(template: dict, db: AsyncSession, *, refresh_rating_colors: bool = False) -> dict:
     hydrated = deepcopy(template)
     contents = hydrated.get("content") or []
     for content in contents:
@@ -132,6 +132,8 @@ async def hydrate_self_summary_template(template: dict, db: AsyncSession) -> dic
                 }
                 for option in target["options"]:
                     level = levels_by_id.get(str(option.get("id")))
+                    if refresh_rating_colors and level is not None and "color" in level:
+                        option["color"] = level["color"]
                     if level is None and option.get("code") is not None:
                         level = levels_by_code.get(str(option["code"]))
                     if not level:
