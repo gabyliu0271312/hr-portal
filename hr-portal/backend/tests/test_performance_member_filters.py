@@ -1402,7 +1402,7 @@ async def test_management_member_calibration_filters_net_formal_results(manageme
             api.db.session.add(PerformanceAuditEvent(id=identity, cycle_ref="C1", employee_no=employee, event_type="CALIBRATION_ADJUSTED",
                 subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(identity), actor_type="EMPLOYEE", actor_ref="ADMIN", event_at=timestamp,
                 before_state={"answers": before} if before is not None else {},
-                after_state={"shared_result_state": {"answers": {"grade": after}}}))
+                after_state={"shared_result_state": {"answers": {"grade": after}, "submitted_at": timestamp.isoformat()}}))
     api.db.session.commit()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
         for op, answer, expected in (("eq", "no", ["VISIBLE1"]), ("eq", "yes", changed), ("ne", "no", changed)):

@@ -100,13 +100,24 @@ def test_calibration_result_changed_uses_exact_audit_endpoints_across_workflow(c
     assert (nodes, tasks, events) == original
 
 
-def test_calibration_result_changed_counts_first_formal_result_against_empty_audit_baseline(calibration_change_workflow):
+@pytest.mark.parametrize(("after", "audit_minute", "expected"), [
+    ({"grade": "A"}, 2, "yes"),
+    ({"note": "", "repeated": [None, "<p>&nbsp;</p>"]}, 2, None),
+    ({"grade": "A"}, 1, None),
+    ({"grade": "A"}, None, None),
+])
+def test_calibration_result_changed_counts_first_formal_result_against_empty_audit_baseline(
+    calibration_change_workflow, after, audit_minute, expected,
+):
     nodes, task = calibration_change_workflow
     evaluation = task(10, 10, "B", kind="evaluation", submitted_at=None, answers={})
-    calibration = task(21, 20, "A", minute=1)
+    calibration = task(21, 20, "A", minute=2)
     draft = _change_event(1, 21, {}, {"grade": "A"}, event_type="CALIBRATION_DRAFT_SAVED")
-    submitted = _change_event(2, 21, {}, {"grade": "A"})
-    assert calibration_result_changed(nodes, [evaluation, calibration], [draft, submitted]) == "yes"
+    submitted = _change_event(2, 21, {}, after)
+    if audit_minute is not None:
+        audited_at = calibration.submitted_at + timedelta(minutes=audit_minute - 2)
+        submitted["after_state"]["shared_result_state"]["submitted_at"] = audited_at.isoformat()
+    assert calibration_result_changed(nodes, [evaluation, calibration], [draft, submitted]) == expected
     assert calibration_result_changed(nodes, [evaluation, calibration], [draft]) is None
 
 
