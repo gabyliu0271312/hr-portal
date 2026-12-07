@@ -162,6 +162,29 @@ describe('ProjectReportMatrix', () => {
     wrapper.unmount()
   })
 
+  it('hides zero-person sequence branches at every depth and uses the empty state after the report changes', async () => {
+    const report = await mockProjectReportProvider({ cycleId: 1, dimension: 'sequence' })
+    const row = (name: string, count: number) => ({ id: name, name, counts: { 'rating-0': count } })
+    const populated = {
+      ...report, source: 'api' as const, distribution: { 'rating-0': 3 }, departments: [
+        { ...row('BU1', 2), children: [{ ...row('技术族', 2), children: [row('后端', 2), row('零人职位', 0)] }, row('零人职位族', 0)] },
+        { ...row('BU2', 1), children: [row('零人子序列', 0)] },
+        row('零人BU', 0),
+      ],
+    }
+    const wrapper = mount(ProjectReportMatrix, { props: { report: populated, hideEmptyRows: true } })
+    const names = () => wrapper.findAll('.matrix-department-name').map(cell => cell.text())
+    expect(names()).toEqual(['汇总', 'BU1', 'BU2'])
+    expect(wrapper.find('[aria-label="展开BU2"]').exists()).toBe(false)
+    await wrapper.get('[aria-label="展开BU1"]').trigger('click')
+    await wrapper.get('[aria-label="展开技术族"]').trigger('click')
+    expect(names()).toEqual(['汇总', 'BU1', '技术族', '后端', 'BU2'])
+    await wrapper.setProps({ report: { ...populated, distribution: {}, departments: [row('零人BU', 0)] } })
+    expect(names()).toEqual([])
+    expect(wrapper.text()).toContain(`暂无${report.rowLabel}统计数据`)
+    wrapper.unmount()
+  })
+
   it('renders real level headers as rule grades with configured colors, not grade names', async () => {
     const labels = ['1星', '2星', '3星-', '3星', '3星+', '4星', '5星']
     const colors = ['rgb(251, 191, 188)', 'rgb(254, 212, 164)', 'rgb(248, 230, 171)', 'rgb(183, 237, 177)', 'rgb(169, 239, 230)', 'rgb(177, 232, 252)', 'rgb(186, 206, 253)']
