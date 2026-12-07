@@ -520,7 +520,7 @@ async def test_child_source_and_readonly_cannot_escape_ancestor(data):
 
 
 @pytest.fixture
-def analysis_data(data, monkeypatch):
+def analysis_results(data, monkeypatch):
     data.session.add_all([models.PerformanceCycle(id=identity, cycle_ref=ref, name=ref, period_year=year, period_type="YEAR", lock_rule="IMMEDIATE", created_by_type="EMPLOYEE", created_by_ref="H", start_at=datetime(year, 1, 1), end_at=datetime(year, 12, 31), status="LOCKED") for identity, ref, year in [(1, "c", 2026), (2, "old", 2025)]])
     monkeypatch.setattr(routes, "_get_cycle", AsyncMock(side_effect=lambda db, identity: db.session.get(models.PerformanceCycle, identity)))
     fields = [
@@ -551,6 +551,12 @@ def analysis_data(data, monkeypatch):
     async def effective(project, nodes, tasks, db, **kwargs):
         return {(100, employee): {"source_task": SimpleNamespace(id=index + 200, target_employee_no=employee, submitted_at=datetime(2026, 1, 2)), "answers": {"grade": "A", "potential": "high" if employee == "E1" else "low"}} for index, employee in enumerate(("E1", "E2"))}
     monkeypatch.setattr(routes, "_effective_project_results", effective)
+    return data, fields
+
+
+@pytest.fixture
+def analysis_data(analysis_results, monkeypatch):
+    data, fields = analysis_results
     schema = {"columns": [{"key": key, "label": label} for key, label in [("name", "姓名"), ("department", "部门"), ("rating:grade", "绩效"), ("rating:potential", "潜力")]], "allowed_column_keys": ["name", "department", "rating:grade", "rating:potential"], "default_column_keys": ["name"], "locked_column_keys": ["name"], "sort_keys": ["name", "department", "rating:grade", "rating:potential"]}
     from app.performance.member_filters_service import rating_filter_field
     schema["_filter_fields"] = [rating_filter_field({"key": f"rating:{field['id']}", **field}) for field in fields]
@@ -705,6 +711,119 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
         for raw in ("[]", "{}", "[1]", "not-json", json.dumps([rows[0]["scope_key"], "forged"])):
             invalid = await client.get(url + "members", params={**exact_params, "scope_keys": raw})
             assert invalid.status_code == (404 if "forged" in raw else 422)
+
+
+@pytest.mark.asyncio
+async def test_analysis_filters_use_manager_standard_and_visible_live_status(analysis_results, monkeypatch):
+    import json
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.performance import auth_rule_service
+    from app.performance.auth_context import PerformanceAccessContext
+
+    data, _ = analysis_results
+    visibility = {"leader": ["department", "employment_status"]}
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value=visibility))
+    monkeypatch.setattr(routes, "hydrate_avatar_rows", AsyncMock())
+    roster = AsyncMock(return_value=[
+        SimpleNamespace(employment_status="在职", employee_type="正式", direct_supervisor_employee_no="E1"),
+        SimpleNamespace(employment_status="在职", employee_type="实习", direct_supervisor_employee_no="E2"),
+    ])
+    monkeypatch.setattr(auth_rule_service, "load_rule_roster_people", roster)
+    original_get = data.db.get
+
+    async def get(model, key):
+        if model is models.PerformanceManagerStandardSetting:
+            return SimpleNamespace(manager_standard="specific_employee_type_underling", specific_employee_types=["正式"])
+        return await original_get(model, key)
+
+    monkeypatch.setattr(data.db, "get", get)
+    employed, departed = [data.session.get(models.PerformanceAuthorizationSnapshotPerson, key) for key in (1, 2)]
+    employed.live_employment_status, employed.employment_status = "在职", "离职"
+    departed.live_employment_status, departed.employment_status = "离职", "在职"
+    for member in data.session.scalars(select(models.PerformanceProjectMember)):
+        member.employment_status = (employed if member.employee_no == "E1" else departed).employment_status
+    for task in data.tasks:
+        if task.project_id == 2:
+            task.revoked_at = datetime.now(UTC)
+    data.session.commit()
+    keys = [row["scope_key"] for row in (await workspace.list_scopes(data.db, 1, None))["tasks"]]
+    assert len(keys) == 4
+
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: PerformanceAccessContext(
+        "EMPLOYEE", 1, "姓名H", None, (), (), (), effective_employee_no="H",
+    )
+    status_key = "current_employment_status"
+    url = "/api/v1/performance/review/calibration-analysis/"
+
+    def query(scopes, *conditions):
+        params = {"cycle_id": 1, "scope_keys": json.dumps(scopes)}
+        if conditions:
+            params["filters"] = json.dumps({"logic": "and", "conditions": [
+                {"key": key, "op": op, "values": [value]} for key, op, value in conditions
+            ]})
+        return params
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        options = await client.get(url + "filter-options", params={**query(keys), "fields_only": True})
+        assert options.status_code == 200, options.text
+        fields = {field["key"]: field for field in options.json()["fields"]}
+        assert [option["value"] for option in fields["is_manager"]["options"]] == ["manager", "not_manager"]
+        assert [option["value"] for option in fields[status_key]["options"]] == ["在职", "离职"]
+        roster.assert_not_awaited()
+
+        for scopes in (keys[:1], keys[:2], keys):
+            for key, op, value, employee in (("is_manager", "in", "manager", "E1"), (status_key, "eq", "离职", "E2")):
+                params = query(scopes, (key, op, value))
+                for endpoint, total_key in (("members", "total"), ("matrix", "total"), ("statistics", "totalParticipants"), ("statistics-members", "total")):
+                    response = await client.get(url + endpoint, params=params)
+                    assert response.status_code == 200, response.text
+                    result = response.json()
+                    assert result[total_key] == 1
+                    if "items" in result:
+                        assert [item["employee_no"] for item in result["items"]] == [employee]
+                        assert "filter_values" not in result["items"][0]
+
+        params = query(keys, ("is_manager", "not_in", "manager"), (status_key, "ne", "在职"))
+        match = await client.get(url + "members", params=params)
+        assert [item["employee_no"] for item in match.json()["items"]] == ["E2"]
+        assert (await client.get(url + "members", params={**params, "page_size": 1, "page": 2})).json()["total"] == 1
+        unauthorized = await client.get(url + "members", params=query(keys[1:2], (status_key, "eq", "离职")))
+        assert unauthorized.status_code == 200 and unauthorized.json()["total"] == 0
+
+        for unknown in (None, "未知"):
+            departed.live_employment_status = unknown
+            data.session.commit()
+            for op, value in (("eq", "在职"), ("ne", "离职")):
+                response = await client.get(url + "members", params=query(keys, (status_key, op, value)))
+                assert response.status_code == 200, response.text
+                assert [item["employee_no"] for item in response.json()["items"]] == ["E1"]
+
+        departed.live_employment_status = "离职"
+        data.session.commit()
+        project_member_rows = routes._project_member_rows
+
+        async def hide_one_row(*args, **kwargs):
+            items, ratings = await project_member_rows(*args, **kwargs)
+            for item in items:
+                if item.employee_no == "E2":
+                    item.visible_profile_fields = [key for key in item.visible_profile_fields if key != "employment_status"]
+            return items, ratings
+
+        monkeypatch.setattr(routes, "_project_member_rows", hide_one_row)
+        for op, value in (("eq", "离职"), ("ne", "在职")):
+            response = await client.get(url + "members", params=query(keys, (status_key, op, value)))
+            assert response.status_code == 200 and response.json()["total"] == 0
+
+        visibility["leader"].remove("employment_status")
+        options = await client.get(url + "filter-options", params={**query(keys), "fields_only": True})
+        assert options.status_code == 200 and status_key not in {field["key"] for field in options.json()["fields"]}
+        for op in ("eq", "ne"):
+            response = await client.get(url + "members", params=query(keys, (status_key, op, "在职")))
+            assert response.status_code == 422 and response.json()["detail"] == "INVALID_MEMBER_FILTER"
 
 
 @pytest.mark.asyncio

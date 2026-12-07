@@ -803,20 +803,23 @@ describe('ProjectManagement', () => {
     }
   })
 
-  it('keeps the whole expanded member expression local while other tabs retain their own filters', async () => {
+  it('shares mixed filters, candidates and presets across management analysis tabs while isolating overview', async () => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     const configuredKeys = ['leaders', 'hrbp', 'realTimeDimissionStatus', 'employeeType', 'followGroup', 'stageReviewDataChangedGroup']
     const fieldKeys = ['supervisors', 'hrbp', 'current_employment_status', 'employee_type', 'people_group', 'calibration_result_changed']
     vi.mocked(getPerformanceFilterConditions).mockResolvedValueOnce([...configuredKeys, 'directLeader'].map(filter_key => ({ filter_key, label: filter_key, default: true, disable_set_default: false })))
-    const fields = [...fieldKeys].reverse().map(key => ({ key, label: key, kind: 'select' as const, operators: [{ value: 'in' as const, label: '包含' }], options: [] }))
-    const options = vi.spyOn(mockedApi, 'filterOptions').mockResolvedValue({ fields: [] }).mockResolvedValueOnce({ fields })
-    const presets = vi.spyOn(performanceFilterPresetApi, 'list').mockResolvedValue({ items: [] })
+    const fields = [...fieldKeys, 'department'].reverse().map(key => ({ key, label: key, kind: 'select' as const, operators: [{ value: 'in' as const, label: '包含' }], options: [] }))
+    const options = vi.spyOn(mockedApi, 'filterOptions').mockImplementation(async (_cycleId, _scope, overview, key) => ({ fields: fields.filter(field => (!overview || field.key === 'hrbp') && (!key || field.key === key)) }))
     const statistics = vi.spyOn(mockedApi, 'levelStatistics').mockResolvedValue({ source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 0, ratings: [], distribution: {}, departments: [] })
     const scope = { management_role: 'project_admin' }
-    const shared: PerformanceMemberFilters = { logic: 'and', conditions: [{ key: 'is_manager', op: 'eq', values: ['true'] }] }
-    const local: PerformanceMemberFilters = { logic: 'or', conditions: [{ key: 'department', op: 'in', values: ['org:集团/研发部'] }, { key: 'hrbp', op: 'in', values: ['E3'] }] }
+    const presetScope = { ...scope, cycle_id: 1, source: 'management', overview: false, member_list: true }
+    const mixed: PerformanceMemberFilters = { logic: 'or', conditions: [{ key: 'department', op: 'in', values: ['org:集团/研发部'] }, { key: 'hrbp', op: 'in', values: ['E3'] }] }
+    const matrixFilters: PerformanceMemberFilters = { logic: 'and', conditions: [...mixed.conditions, { key: 'people_group', op: 'in', values: ['9'] }] }
+    const reportFilters: PerformanceMemberFilters = { ...mixed, conditions: [...mixed.conditions, { key: 'employee_type', op: 'in', values: ['正式'] }] }
+    const overviewFilters: PerformanceMemberFilters = { logic: 'and', conditions: [{ key: 'hrbp', op: 'in', values: ['E4'] }] }
     const empty: PerformanceMemberFilters = { logic: 'and', conditions: [] }
+    const presets = vi.spyOn(performanceFilterPresetApi, 'list').mockImplementation(async ({ overview }) => ({ items: overview ? [] : [{ id: 3, name: '混合条件', filters: mixed }] }))
     const wrapper = mountView()
     const popover = () => wrapper.getComponent(PerformanceMemberFilter)
     const member = () => wrapper.getComponent(ProjectMemberListPanel)
@@ -824,38 +827,83 @@ describe('ProjectManagement', () => {
       await wrapper.findAll('.line-tab')[index].trigger('click')
       await vi.waitFor(() => expect(wrapper.get('.filter-button').isVisible()).toBe(true))
     }
+    async function openFilter() {
+      await wrapper.get('.filter-button').trigger('click')
+      await flushPromises()
+      expect(popover().props('visible')).toBe(true)
+    }
     async function apply(filters: PerformanceMemberFilters) {
       popover().vm.$emit('apply', filters)
+      popover().vm.$emit('close')
       await flushPromises()
     }
     try {
       await flushPromises()
       expect(options.mock.calls).toEqual([[1, scope, false, undefined, undefined, undefined, true]])
-      await wrapper.get('.filter-button').trigger('click')
-      await flushPromises()
-      expect(options).toHaveBeenCalledTimes(1)
+      await openFilter()
       expect(popover().findAllComponents({ name: 'PerformanceMemberFilterField' }).map(field => field.props('modelValue'))).toEqual(fieldKeys)
-      expect(presets).toHaveBeenLastCalledWith({ ...scope, cycle_id: 1, source: 'management', overview: false, member_list: true })
-      await apply(shared)
-      await apply(local)
-      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, local, undefined, 'project_admin')
+      const analysisOptions = popover().props('optionsProvider')!
+      const analysisPresets = popover().props('presetProvider')
+      const expectSharedFilter = (filters: PerformanceMemberFilters) => {
+        expect(popover().props('modelValue')).toEqual(filters)
+        expect(popover().props('optionsProvider')).toBe(analysisOptions)
+        expect(popover().props('presetProvider')).toBe(analysisPresets)
+        expect(popover().getComponent({ name: 'PerformanceMemberFilterPresets' }).text()).toContain('已存条件 (1)')
+        expect(presets).toHaveBeenLastCalledWith(presetScope)
+      }
+      expectSharedFilter(empty)
+      await apply(mixed)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, mixed, undefined, 'project_admin')
+
       await switchTo(2)
-      expect(mockedApi.managementMatrix).toHaveBeenLastCalledWith(1, scope, shared)
+      expect(mockedApi.managementMatrix).toHaveBeenLastCalledWith(1, scope, mixed)
+      await openFilter()
+      expectSharedFilter(mixed)
+      await apply(matrixFilters)
+      expect(mockedApi.managementMatrix).toHaveBeenLastCalledWith(1, scope, matrixFilters)
+
       await switchTo(3)
-      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined, shared)
-      await apply(empty)
-      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined)
-      await switchTo(0)
-      expect(popover().props('modelValue')).toEqual(empty)
+      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined, matrixFilters)
+      await openFilter()
+      expectSharedFilter(matrixFilters)
       await popover().props('optionsProvider')?.('hrbp', undefined, ['E3'])
-      expect(options).toHaveBeenLastCalledWith(1, scope, true, 'hrbp', undefined, ['E3'])
+      expect(options).toHaveBeenLastCalledWith(1, scope, false, 'hrbp', undefined, ['E3'], true)
+      await apply(reportFilters)
+      expect(statistics).toHaveBeenLastCalledWith(1, 'department', scope, undefined, reportFilters)
+      await switchTo(2)
+      expect(mockedApi.managementMatrix).toHaveBeenLastCalledWith(1, scope, reportFilters)
+
+      await switchTo(0)
+      await openFilter()
+      expect(popover().props('modelValue')).toEqual(empty)
+      expect(popover().props('optionsProvider')).not.toBe(analysisOptions)
+      expect(popover().props('presetProvider')).not.toBe(analysisPresets)
+      expect(popover().getComponent({ name: 'PerformanceMemberFilterPresets' }).text()).toContain('已存条件 (0)')
+      expect(presets).toHaveBeenLastCalledWith({ ...scope, cycle_id: 1, source: 'management', overview: true })
+      await popover().props('optionsProvider')?.('hrbp', undefined, ['E4'])
+      expect(options).toHaveBeenLastCalledWith(1, scope, true, 'hrbp', undefined, ['E4'])
+      await apply(overviewFilters)
+      expect(mockedApi.overview).toHaveBeenLastCalledWith(1, scope, true, overviewFilters)
       await switchTo(1)
-      expect(member().props('filters')).toEqual(local)
+      expect(mockedApi.cycleMembers).toHaveBeenLastCalledWith(1, undefined, 1, 50, undefined, undefined, reportFilters, undefined, 'project_admin')
+      expect(options.mock.calls.filter(([, , overview, key]) => !overview && !key)).toHaveLength(1)
+      expect(mockedApi.warmMemberFilterCandidates).toHaveBeenCalledOnce()
+      await openFilter()
+      expectSharedFilter(reportFilters)
+      await apply(empty)
+      await switchTo(0)
+      expect(popover().props('modelValue')).toEqual(overviewFilters)
+      await switchTo(1)
+      expect(member().props('filters')).toEqual(empty)
+      await openFilter()
+      await apply(mixed)
+
       route.query.project_id = '4'
       await vi.waitFor(() => expect(member().props('projectId')).toBe(4))
       expect(member().props('filters')).toEqual(empty)
-      await apply(local)
-      expect(member().props('filters')).toEqual(local)
+      await openFilter()
+      await apply(mixed)
+      expect(member().props('filters')).toEqual(mixed)
       clearEmployeeSwitch()
       await flushPromises()
       expect(member().props('filters')).toEqual(empty)
@@ -1483,7 +1531,11 @@ describe('ProjectManagement', () => {
     } finally { wrapper.unmount(); statistics.mockRestore() }
   })
 
-  it('drills real matrix rows and carries the selected columns into statistics only within the same scope', async () => {
+  it('inherits analysis filters in matrix and report drilldown and shares columns within the same scope', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    const filters: PerformanceMemberFilters = { logic: 'or', conditions: [{ key: 'department', op: 'in', values: ['org:平台部'] }, { key: 'hrbp', op: 'in', values: ['E3'] }] }
+    const query = { keyword: undefined, page: 1, pageSize: 50, sortBy: 'name', sortOrder: 'asc' }
+    const scope = { management_role: 'project_admin' }
     const member: ProjectMember = { id: 41, employee_no: 'E1', display_name: '实际明细', project_id: 3, root_review_id: 71, avatar_url: null, rating: null, rating_tone: null, completion: null, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: '平台部', employee_type: null, employment_status: '在职', ratings: { 'rating:final': { label: 'B' }, 'rating:values': { label: 'M' } }, column_values: { department: '平台部' } }
     const columns = [{ key: 'name', label: '姓名' }, { key: 'rating:final', label: '价值贡献' }, { key: 'rating:values', label: '价值观' }, { key: 'department', label: '所属部门' }]
     const page: ProjectMemberPage = { items: [member], total: 1, page: 1, page_size: 50, columns, allowed_column_keys: columns.map(column => column.key), default_column_keys: ['name', 'rating:final', 'rating:values'], locked_column_keys: ['name'], sort_keys: ['name'] }
@@ -1495,6 +1547,7 @@ describe('ProjectManagement', () => {
     const wrapper = mountView()
     try {
       await flushPromises()
+      wrapper.getComponent(ProjectMemberListPanel).vm.$emit('update:filters', filters)
       await wrapper.findAll('.line-tab')[2].trigger('click')
       await vi.dynamicImportSettled()
       await flushPromises()
@@ -1503,9 +1556,16 @@ describe('ProjectManagement', () => {
       await matrix.vm.$nextTick()
       await matrix.get('button[aria-label="查看P5B1人"]').trigger('click')
       await flushPromises()
-      expect(matrixPeople).toHaveBeenCalledWith(1, { level: 'P5', ratingKey: 'B', bu: null }, { keyword: undefined, page: 1, pageSize: 50, sortBy: 'name', sortOrder: 'asc' }, { management_role: 'project_admin' }, undefined)
+      const selection = { level: 'P5', ratingKey: 'B', bu: null }
+      expect(matrixPeople).toHaveBeenCalledWith(1, selection, query, scope, filters)
       expect(mockedApi.members).not.toHaveBeenCalled()
       const dialog = matrix.getComponent({ name: 'MatrixPeopleDialog' })
+      expect(dialog.find('.filter-button').exists()).toBe(false)
+      const search = dialog.get('input[aria-label="搜索成员"]')
+      await search.setValue('实际')
+      await search.trigger('keyup.enter')
+      await flushPromises()
+      expect(matrixPeople).toHaveBeenLastCalledWith(1, selection, { ...query, keyword: '实际' }, scope, filters)
       expect(dialog.findAll('tbody td').map(cell => cell.text())).toEqual(['实际明细', 'B', 'M'])
       await dialog.get('.performance-table-summary__columns').trigger('click')
       dialog.getComponent({ name: 'ProjectMemberColumnDrawer' }).vm.$emit('confirm', [...page.default_column_keys!, 'department'])
@@ -1518,7 +1578,10 @@ describe('ProjectManagement', () => {
       report.getComponent({ name: 'ProjectReportDistribution' }).vm.$emit('people', { dimension: 'department', rowLabel: '汇总', ratingKey: 'B', ratingLabel: 'B', count: 1 })
       await flushPromises()
       expect(reportPeople).toHaveBeenCalledOnce()
-      expect(report.getComponent({ name: 'MatrixPeopleDialog' }).findAll('tbody td').map(cell => cell.text())).toEqual(['实际明细', 'B', 'M', '平台部'])
+      expect(reportPeople).toHaveBeenCalledWith(1, expect.objectContaining({ type: 'statistics', dimension: 'department', ratingKey: 'B' }), query, scope, filters)
+      const reportDialog = report.getComponent({ name: 'MatrixPeopleDialog' })
+      expect(reportDialog.find('.filter-button').exists()).toBe(false)
+      expect(reportDialog.findAll('tbody td').map(cell => cell.text())).toEqual(['实际明细', 'B', 'M', '平台部'])
       await report.get('.full-screen-modal-header-back').trigger('click')
       await wrapper.findAll('.review-node')[1].trigger('click')
       await flushPromises()

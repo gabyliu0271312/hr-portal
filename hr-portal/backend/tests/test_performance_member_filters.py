@@ -20,7 +20,7 @@ from app.performance.models import (
     PerformanceAuditEvent, PerformanceAuthorizationSnapshotPerson, PerformanceCycle, PerformanceFocusGroup, PerformanceNodeTask,
     PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceResultOpening, PerformanceSubjectVisibilitySetting,
 )
-from tests.test_performance_management_scope import context, scope_db
+from tests.test_performance_management_scope import context, scope_db, seed_matrix_ratings
 from tests.test_performance_projects import management_member_data, context as legacy_context
 
 
@@ -1141,6 +1141,63 @@ def management_filter_api(scope_db, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["team", "focus"])
+async def test_result_view_history_menu_preset_and_matrix_recheck_same_scope(management_filter_api, monkeypatch, kind):
+    api = management_filter_api
+    db = api.db
+    api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context(None)
+    seed_matrix_ratings(db, 1, ("current", "当前绩效", ("A",)))
+    seed_matrix_ratings(db, 3, ("grade", "历史绩效", ("B", "C")))
+    db.session.commit()
+    history_allowed = True
+
+    async def result_scope(requested_kind, cycle_id, _context, _db):
+        assert requested_kind == kind
+        if cycle_id == 2 and not history_allowed:
+            raise HTTPException(403, "RESULT_VIEW_FORBIDDEN")
+        project_id = 1 if cycle_id == 1 else 3
+        return SimpleNamespace(cycle=db.session.get(PerformanceCycle, cycle_id),
+            projects=[db.session.get(routes.PerformanceProject, project_id)], scopes={project_id: {"VISIBLE1"}})
+
+    async def rows(*args, **kwargs):
+        if args[0][0][0].id == 3:
+            return [row("VISIBLE1", **{"rating:grade": "B"})], [], 1
+        return await load_current(*args, **kwargs)
+
+    load_current = routes._authorized_member_rows
+    rows_spy = AsyncMock(side_effect=rows)
+    monkeypatch.setattr(routes, "_result_view_scope", result_scope)
+    monkeypatch.setattr(routes, "_authorized_member_rows", rows_spy)
+    history_key = "history_rating:2:grade"
+    filters = payload((history_key, "in", ["B"]))
+    params = {"cycle_id": 1}
+    options = f"result-views/{kind}/filter-options"
+    preset_scope = {**params, "source": "result", "result_kind": kind}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        metadata = await client.get(options, params={**params, "fields_only": True})
+        assert metadata.status_code == 200, metadata.text
+        history = next(field for field in metadata.json()["fields"] if field["key"] == history_key)
+        candidates = await client.get(options, params={**params, "key": history_key})
+        assert candidates.status_code == 200 and candidates.json() == {"fields": [history]}
+        assert [option["value"] for option in history["options"]] == ["B", "C"]
+        rows_spy.assert_not_awaited()
+        overview = await client.get(options, params={**params, "overview": True, "fields_only": True})
+        assert overview.status_code == 200 and all(not field["key"].startswith("history_rating:") for field in overview.json()["fields"])
+        preset = await client.post("filter-presets", params=preset_scope, json={"name": "历史绩效", "filters": json.loads(filters)})
+        assert preset.status_code == 200, preset.text
+        assert (await client.get("filter-presets", params=preset_scope)).json() == {"items": [preset.json()]}
+        matrix_url = f"result-views/{kind}/matrix"
+        matrix = await client.get(matrix_url, params={**params, "filters": filters})
+        assert matrix.status_code == 200 and matrix.json()["total"] == 1, matrix.text
+        history_allowed = False
+        denied = await client.get(options, params={**params, "key": history_key})
+        assert denied.status_code == 422 and denied.json()["detail"] == "INVALID_MEMBER_FILTER"
+        assert (await client.get("filter-presets", params=preset_scope)).json() == {"items": []}
+        denied = await client.get(matrix_url, params={**params, "filters": payload((history_key, "not_in", ["C"]))})
+        assert denied.status_code == 422 and denied.json()["detail"] == "INVALID_MEMBER_FILTER"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["project-management/filter-options", "project-management/cycles/1/members/filter-options"])
 async def test_management_supervisor_options_use_role_and_exact_selected_ids(management_filter_api, path):
     api = management_filter_api
@@ -1413,12 +1470,12 @@ async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(m
     monkeypatch.setattr(routes, "_result_opening_candidates", AsyncMock(return_value=([], {})))
     params = {"cycle_id": 1}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
-        for scene in ({"member_list": True}, {"overview": True}):
+        for scene in ({"member_list": True}, {}, {"overview": True}):
             fields = await client.get("project-management/filter-options", params={**params, **scene, "fields_only": True})
             assert fields.status_code == 200, fields.text
             keys = {field["key"] for field in fields.json()["fields"]}
             assert {"hrbp", "current_employment_status"} <= keys
-            assert ("supervisors" in keys) is ("member_list" in scene)
+            assert ("supervisors" in keys) is ("overview" not in scene)
             candidates = await client.get("project-management/filter-options", params={**params, **scene, "key": "hrbp", "selected_values": ["HR1", "HR2", "HR3", "ROSTER", "OTHER-CYCLE", "PREFIX"]})
             assert candidates.status_code == 200, candidates.text
             assert {option["value"] for option in candidates.json()["fields"][0]["options"]} == {"HR1", "HR2"}
@@ -1507,7 +1564,10 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
             response = await client.get(options, params={**params, **({"project_id": project} if project else {})})
             assert response.status_code == 200, response.text
             assert {option["value"] for option in response.json()["fields"][0]["options"]} == expected
-        assert (await client.get(options, params={"cycle_id": 1, "key": "people_group"})).status_code == 422
+        shared = await client.get(options, params={"cycle_id": 1, "key": "people_group"})
+        assert shared.status_code == 200, shared.text
+        assert {option["value"] for option in shared.json()["fields"][0]["options"]} == {"1", "2"}
+        assert (await client.get(options, params={"cycle_id": 1, "overview": True, "key": "people_group"})).status_code == 422
         members = "project-management/cycles/1/members"
         included = await client.get(members, params={"filters": payload(("people_group", "in", ["1", "2"]))})
         assert included.status_code == 200, included.text
@@ -1519,6 +1579,8 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
         preset = await client.post("filter-presets", params=preset_params,
                                    json={"name": "只看分组", "filters": json.loads(payload(("people_group", "in", ["1"])))})
         assert preset.status_code == 200, preset.text
+        shared_preset_params = {"cycle_id": 1, "source": "management"}
+        assert (await client.get("filter-presets", params=shared_preset_params)).json() == {"items": [preset.json()]}
         db.session.get(PerformanceFocusGroup, 1).view_permission = 0
         db.session.get(PerformanceFocusGroup, 2).followee_user_ids = []
         db.session.commit()
