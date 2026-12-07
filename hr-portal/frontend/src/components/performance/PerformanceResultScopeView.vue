@@ -143,10 +143,11 @@ const memberProvider = computed(() => {
 })
 const matrixProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId
-  return () => {
+  return (indicatorKey?: string) => {
     const filters = analysisFilters.value.conditions.length ? analysisFilters.value : undefined
-    const load = () => filters ? resultViewApi.matrix(kind, cycleId, filters) : resultViewApi.matrix(kind, cycleId)
-    return projectContext ? projectContext.loadTeamReview(['result', kind, cycleId, 'matrix', filters], load) : load()
+    const load = () => indicatorKey ? resultViewApi.matrix(kind, cycleId, filters, indicatorKey)
+      : filters ? resultViewApi.matrix(kind, cycleId, filters) : resultViewApi.matrix(kind, cycleId)
+    return projectContext ? projectContext.loadTeamReview(['result', kind, cycleId, 'matrix', filters, indicatorKey], load) : load()
   }
 })
 const statisticsProvider = computed(() => {

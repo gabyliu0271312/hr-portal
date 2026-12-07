@@ -5897,12 +5897,15 @@ async def test_project_matrix_uses_submitted_rating_from_final_result_node(monke
                     {"id": "one", "label": "1星", "color": "#f54a45"},
                     {"id": "five", "label": "5星", "color": "#3370ff"},
                 ],
+            }, {
+                "type": "rating", "name": "潜力", "items": [{"id": "potential", "label": "潜力"}],
+                "options": [{"id": "high", "label": "高"}, {"id": "low", "label": "低"}],
             }],
         }},
     )
     submitted_rating = datetime(2026, 9, 20, tzinfo=UTC)
     tasks = [
-        SimpleNamespace(project_id=7, cycle_ref="cycle:matrix", member_snapshot_id=21, task_kind="evaluation", node_snapshot_id=31, target_employee_no="E001", submitted_at=submitted_rating, id=101, answers={"rating-field": "five"}, status="completed"),
+        SimpleNamespace(project_id=7, cycle_ref="cycle:matrix", member_snapshot_id=21, task_kind="evaluation", node_snapshot_id=31, target_employee_no="E001", submitted_at=submitted_rating, id=101, answers={"rating-field": "five", "potential": "high"}, status="completed"),
         SimpleNamespace(project_id=7, cycle_ref="cycle:matrix", member_snapshot_id=21, task_kind="evaluation", node_snapshot_id=31, target_employee_no="E002", submitted_at=submitted_rating, id=102, answers={}, status="completed"),
         SimpleNamespace(project_id=7, cycle_ref="cycle:matrix", member_snapshot_id=21, task_kind="evaluation", node_snapshot_id=31, target_employee_no="E003", submitted_at=None, id=103, answers={"rating-field": "one"}, status="completed"),
     ]
@@ -5949,6 +5952,15 @@ async def test_project_matrix_uses_submitted_rating_from_final_result_node(monke
     assert result.completed_rows[2].cells["five"].count == 0
     assert [row.level for row in result.pending_rows] == ["J3", "--"]
     assert result.pending_rows[1].cells["pending"].people[0].employment_status == "离职"
+    assert result.indicatorKey == "rating:rating-field"
+    assert [(item.key, item.label) for item in result.indicators] == [("rating:rating-field", "绩效评级"), ("rating:potential", "潜力")]
+
+    selected = await projects_router.project_matrix(7, context("performance.cycles.manage"), Db(), indicator_key="rating:potential")
+    assert selected.indicatorKey == "rating:potential"
+    cell = selected.completed_rows[0].cells["high"]
+    assert cell.count == 1
+    selected_people = await projects_router._matrix_drilldown_scope(project, None, "J6", "high", Db(), bu="", indicator_key="rating:potential")
+    assert selected_people == {person.employee_no for person in cell.people} == {"E001"}
 
 
 def _statistics_node(project_id=1, *, node_id=31, order=1, options=None, final=True):

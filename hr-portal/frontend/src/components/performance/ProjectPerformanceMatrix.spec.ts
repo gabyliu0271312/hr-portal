@@ -35,6 +35,77 @@ const matrixOf = (overrides: Partial<ProjectMatrix> = {}): ProjectMatrix => ({
 })
 
 describe('ProjectPerformanceMatrix', () => {
+  it('renders one shared dimension selector and drills into the loaded dimension after a slow switch', async () => {
+    const indicators = [{ key: 'rating:grade', label: '绩效评级' }, { key: 'rating:potential', label: '发展潜力' }]
+    let resolve!: (value: ProjectMatrix) => void
+    const provider = vi.fn((key?: string) => key
+      ? new Promise<ProjectMatrix>(done => { resolve = done })
+      : Promise.resolve(matrixOf({ indicators, indicatorKey: indicators[0].key })))
+    const peopleProvider = vi.fn().mockResolvedValue({ items: [], total: 0 })
+    const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 7, provider, peopleProvider, stableLoading: true } })
+    try {
+      await flushPromises()
+      const select = (label: string) => wrapper.findAllComponents({ name: 'PerformanceSearchSelect' }).find(control => control.props('ariaLabel') === label)!
+      expect(wrapper.findAll('[aria-label="评估维度"]')).toHaveLength(1)
+      expect(select('评估维度').props('options')).toEqual(indicators.map(({ key, label }) => ({ value: key, label, selectedLabel: `评估维度：${label}` })))
+      expect(select('评估维度').props('modelValue')).toBe('rating:grade')
+      select('展示方式').vm.$emit('update:modelValue', 'count')
+      await wrapper.vm.$nextTick()
+      await wrapper.get('button[aria-label="查看J61星1人"]').trigger('click')
+      await flushPromises()
+      expect(peopleProvider.mock.calls[0][0]).toEqual({ level: 'J6', ratingKey: 'one', bu: null, indicatorKey: 'rating:grade' })
+      select('评估维度').vm.$emit('update:modelValue', 'rating:potential')
+      await wrapper.vm.$nextTick()
+      expect(provider).toHaveBeenLastCalledWith('rating:potential')
+      expect(wrapper.find('[role="progressbar"]').exists()).toBe(true)
+      expect(wrapper.findComponent(MatrixPeopleDialog).exists()).toBe(false)
+      resolve(matrixOf({ indicators, indicatorKey: 'rating:potential', ratings: [{ key: 'high', label: '高', color: null }], completed_rows: [{ level: 'J6', total: 1, cells: { high: { count: 1, people: [{ employee_no: 'E002', display_name: '员工二', employment_status: '在职' }] } } }] }))
+      await flushPromises()
+      expect(select('评估维度').props('modelValue')).toBe('rating:potential')
+      expect(wrapper.text()).toContain('评估维度：发展潜力')
+      await wrapper.get('button[aria-label="查看J6高1人"]').trigger('click')
+      await flushPromises()
+      expect(peopleProvider.mock.calls[1][0]).toEqual({ level: 'J6', ratingKey: 'high', bu: null, indicatorKey: 'rating:potential' })
+    } finally { wrapper.unmount() }
+  })
+
+  it('shows a sole dimension as text and clears selection across scopes', async () => {
+    const indicator = { key: 'rating:potential', label: '发展潜力' }
+    const provider = vi.fn().mockResolvedValue(matrixOf({ indicators: [indicator], indicatorKey: indicator.key }))
+    const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 0, cycleId: 1, scopeKey: 'team', provider, readonly: true } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.matrix-dimension-label').text()).toBe('评估维度：发展潜力')
+      expect(wrapper.find('[aria-label="评估维度"]').exists()).toBe(false)
+      const empty = vi.fn().mockResolvedValue(matrixOf({ indicators: [], indicatorKey: null }))
+      await wrapper.setProps({ scopeKey: 'focus', provider: empty })
+      await flushPromises()
+      expect(empty).toHaveBeenCalledWith()
+      expect(wrapper.text()).not.toContain('评估维度：')
+    } finally { wrapper.unmount() }
+  })
+
+  it('allows choosing the sole explicit dimension from mixed defaults and recovering from a rejected switch', async () => {
+    const indicators = [{ key: 'rating:potential', label: '发展潜力' }]
+    const mixed = matrixOf({ indicators, indicatorKey: null, indicatorLabel: '各项目默认' })
+    const provider = vi.fn().mockResolvedValueOnce(mixed).mockRejectedValueOnce(new Error('RATING_SCALE_CONFLICT')).mockResolvedValueOnce(mixed)
+    const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 0, cycleId: 1, provider, readonly: true } })
+    try {
+      await flushPromises()
+      const selector = wrapper.findAllComponents({ name: 'PerformanceSearchSelect' }).find(control => control.props('ariaLabel') === '评估维度')!
+      expect(selector.props('modelValue')).toBeNull()
+      expect(selector.props('placeholder')).toBe('评估维度：各项目默认')
+      selector.vm.$emit('update:modelValue', 'rating:potential')
+      await flushPromises()
+      expect(provider).toHaveBeenLastCalledWith('rating:potential')
+      expect(wrapper.find('thead').exists()).toBe(false)
+      await wrapper.findAll('button').find(button => button.text() === '恢复默认维度')!.trigger('click')
+      await flushPromises()
+      expect(provider).toHaveBeenLastCalledWith()
+      expect(wrapper.text()).toContain('评估维度：各项目默认')
+    } finally { wrapper.unmount() }
+  })
+
   it('keeps a single matrix spinner and never paints the previous scope header', async () => {
     let resolveOld!: (value: ProjectMatrix) => void
     let resolveNew!: (value: ProjectMatrix) => void

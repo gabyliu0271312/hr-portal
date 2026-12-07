@@ -41,12 +41,12 @@ const filterPresetProvider = computed(() => {
 })
 const matrixProvider = computed(() => {
   const { key, projectId, nodeId, phaseId } = scope.value
-  return () => {
+  return (indicatorKey?: string) => {
     const activeFilters = filters.value.conditions.length ? filters.value : undefined
-    const load = () => activeFilters
-      ? performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId, activeFilters)
-      : performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId)
-    return props.stableLoading && projectContext ? projectContext.loadTeamReview(['evaluation', key, 'matrix', activeFilters], load) : load()
+    const load = () => indicatorKey ? performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId, activeFilters, indicatorKey)
+      : activeFilters ? performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId, activeFilters)
+        : performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId)
+    return props.stableLoading && projectContext ? projectContext.loadTeamReview(['evaluation', key, 'matrix', activeFilters, indicatorKey], load) : load()
   }
 })
 const statisticsProvider = computed<ProjectReportProvider>(() => {

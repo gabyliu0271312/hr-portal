@@ -528,7 +528,10 @@ def analysis_data(data, monkeypatch):
         {"id": "potential", "type": "rating", "label": "潜力", "options": [{"id": "high", "label": "高"}, {"id": "low", "label": "低"}]},
     ]
     data.session.add_all([
-        models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {"include_final_result": True}}),
+        models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {
+            "include_final_result": True,
+            "content": [{"type": "rating", "name": field["label"], "items": [{"id": field["id"], "label": field["label"]}], "options": field["options"]} for field in fields],
+        }}),
         models.PerformanceProjectNodeSnapshot(id=92, project_id=1, node_id="self", node_type="work_summary", name="自评", node_order=0, config={}),
         models.PerformanceNodeTask(id=101, project_id=1, cycle_ref="c", member_snapshot_id=100, node_snapshot_id=92, target_employee_no="E1", handler_ref="E1", task_kind="evaluation", status="completed", answers={"grade": "B"}, submitted_at=datetime(2026, 1, 2)),
     ])
@@ -540,6 +543,8 @@ def analysis_data(data, monkeypatch):
         member.company_org, member.department_2, member.department_3 = "集团", "部门", "团队"
         member.job_family, member.job_category = "技术", "研发"
     data.session.commit()
+    from app.performance.self_summary_service import build_self_summary_schema
+    monkeypatch.setattr(routes, "build_self_summary_schema", build_self_summary_schema)
     monkeypatch.setattr(routes, "_matrix_node_schema", AsyncMock(return_value=[{"fields": fields}]))
     monkeypatch.setattr(routes, "hydrate_member_identities", AsyncMock())
     monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
@@ -603,6 +608,7 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
         assert [rating["key"] for rating in value["ratings"]] == ["S", "A", "B"]
         assert value["ratings"][0]["color"] == "#3370ff" and value["completed_rows"][0]["cells"]["S"]["count"] == 0
         assert value["total"] == 2 and value["indicatorKey"] == "rating:grade"
+        assert value["indicators"] == [{"key": "rating:grade", "label": "绩效"}, {"key": "rating:potential", "label": "潜力"}]
         exact_params = {**params, "employee_no": "E2", "page_size": 1}
         exact = await client.get(url + "members", params=exact_params)
         assert exact.status_code == 200, exact.text
@@ -615,8 +621,16 @@ async def test_analysis_http_scales_axes_filters_drills_and_real_task_context(an
         person = value["completed_rows"][0]["cells"]["A"]["people"][0]
         assert person["task_id"] == 1 and person["node_id"] == "cal" and person["phase_id"] == "p1" and person["can_view_detail"]
         assert person["status"] == "pending" and "due_at" in person
-        potential = await client.get(url + "matrix", params={**params, "indicator_key": "rating:potential"})
+        potential_params = {**params, "indicator_key": "rating:potential"}
+        potential = await client.get(url + "matrix", params=potential_params)
+        assert potential.status_code == 200, potential.text
+        assert potential.json()["indicatorKey"] == "rating:potential"
         assert [rating["key"] for rating in potential.json()["ratings"]] == ["high", "low"]
+        row = potential.json()["completed_rows"][0]
+        low = await client.get(url + "matrix-members", params={**potential_params, "matrix_level": row["level"], "matrix_rating": "low", "matrix_bu": ""})
+        assert low.status_code == 200, low.text
+        assert low.json()["total"] == row["cells"]["low"]["count"] == 1
+        assert [(item["employee_no"], item["task_id"], item["scope_key"]) for item in low.json()["items"]] == [("E2", 2, rows[0]["scope_key"])]
         comparison = await client.get(url + "comparison", params={**params, "kind": "dimension", "x_key": "rating:grade", "y_key": "rating:potential"})
         assert comparison.status_code == 200, comparison.text
         compared = comparison.json()

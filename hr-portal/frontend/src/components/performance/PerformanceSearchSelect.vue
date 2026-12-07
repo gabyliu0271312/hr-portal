@@ -79,6 +79,7 @@ import PerformanceSymbol from './PerformanceSymbol.vue'
 export type PerformanceSearchSelectOption = PerformanceSelectItem & {
   display_name?: string
   searchText?: string
+  selectedLabel?: string
   disabled?: boolean
   /** 副标签（REA 员工搜索项部门行 12px #8F959E） */
   subLabel?: string
@@ -150,7 +151,10 @@ const activeValue = ref<string | null>(null)
 const optionList = ref<HTMLElement | null>(null)
 const searchQuery = ref('')
 const selectedValues = computed(() => props.multiple ? (Array.isArray(props.modelValue) ? props.modelValue : []) : (typeof props.modelValue === 'string' && props.modelValue ? [props.modelValue] : []))
-const selectedItems = computed(() => selectedValues.value.map(value => props.options.find(option => option.value === value) || { value, label: value }))
+const selectedItems = computed(() => selectedValues.value.map(value => {
+  const option = props.options.find(item => item.value === value)
+  return option?.selectedLabel ? { ...option, label: option.selectedLabel } : option || { value, label: value }
+}))
 
 function filteredOptions(query: string) {
   const keyword = query.trim().toLowerCase()

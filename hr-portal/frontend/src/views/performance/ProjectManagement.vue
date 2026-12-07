@@ -519,7 +519,8 @@ const matrixProvider = computed(() => {
   const cycleId = activeCycle.value?.cycle_id || 0
   const scope = { ...managementScope.value }
   const filters = analysisRequestFilters.value
-  return () => filters ? projectManagementApi.managementMatrix(cycleId, scope, filters) : projectManagementApi.managementMatrix(cycleId, scope)
+  return (indicatorKey?: string) => indicatorKey ? projectManagementApi.managementMatrix(cycleId, scope, filters, indicatorKey)
+    : filters ? projectManagementApi.managementMatrix(cycleId, scope, filters) : projectManagementApi.managementMatrix(cycleId, scope)
 })
 const matrixPeopleProvider = computed(() => {
   const cycleId = activeCycle.value?.cycle_id || 0
