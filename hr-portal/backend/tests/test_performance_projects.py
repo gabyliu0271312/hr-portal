@@ -7061,6 +7061,101 @@ async def test_rating_headers_use_rule_code_color_without_changing_answer_counts
 
 
 @pytest.mark.asyncio
+async def test_project_start_freezes_rating_colors_changed_before_start(statistics_db, monkeypatch):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    from app.performance import models, projects_router, review_router
+
+    old_colors = ["rgb(251, 191, 188)", "rgb(254, 212, 164)", "rgb(248, 230, 171)"]
+    new_colors = ["rgb(183, 237, 177)", "rgb(169, 239, 230)", "rgb(205, 178, 250)"]
+    old_levels = [{"id": f"review-level-{i}", "code": code, "name": code, "color": color}
+                  for i, (code, color) in enumerate(zip("IME", old_colors), 1)]
+    local_level = {"id": "local", "code": "L", "name": "本地档位", "color": "#666666"}
+    block = {"type": "rating", "name": "价值观评估", "ratingOptionId": "5", "options": deepcopy(old_levels), "items": [
+        {"id": "rating-field", "kind": "rating", "ratingOptionId": "5", "label": "价值观评估",
+         "options": [*deepcopy(old_levels), local_level]},
+    ]}
+    workflow = SimpleNamespace(content_library=[], nodes=[
+        {"node_id": "review", "node_type": "evaluation", "name": "上级评估", "executor_role_code": "assessment.line_manager",
+         "include_final_result": True, "content": [block]},
+        {"node_id": "view", "node_type": "result_view", "name": "结果"},
+    ])
+    timestamp = datetime(2026, 12, 7, tzinfo=UTC)
+    rule = models.PerformanceReviewRule(id=4, name="价值观评级", review_type="评级", status="active",
+        config={"levels": old_levels}, remark="", created_at=timestamp, updated_at=timestamp)
+    question = models.PerformanceReviewQuestion(id=5, rule_id=4, description="", display_mode="标签样式")
+    target = project("STARTING")
+    cycle = statistics_db.cycle
+    target.cycle_ref = cycle.cycle_ref
+    target.settings = {
+        "template_id": 11, "configuration_completed": True,
+        "evaluator_rules": {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": ["E1"]}]}]},
+        "flow_settings": {"node_settings": {"view": {"result_view": {"automatic_enabled": True}}}, "node_times": {
+            "review": {"start_at": "2099-01-01T00:00:00Z", "end_at": "2099-01-02T00:00:00Z"},
+            "view": {"start_at": "2099-01-03T00:00:00Z", "appeal_deadline": "2099-01-04T00:00:00Z"},
+        }},
+    }
+    person = _snapshot_filter_people()[0]
+    person.direct_supervisor_employee_no = "M1"
+    manager = SimpleNamespace(**{**vars(person), "employee_no": "M1", "direct_supervisor_employee_no": None})
+    authorization = SimpleNamespace(id=7, status="LOCKED")
+    added = []
+
+    def add(obj):
+        added.append(obj)
+        if hasattr(obj, "id") and obj.id is None:
+            obj.id = len(added)
+
+    def execute(statement):
+        entity = statement.column_descriptions[0]["entity"]
+        if entity is models.PerformanceReviewQuestion:
+            return SimpleNamespace(all=lambda: [(question, rule)], scalar_one_or_none=lambda: question.id)
+        if entity is models.PerformanceAuthorizationSnapshot:
+            return SimpleNamespace(scalar_one_or_none=lambda: authorization)
+        rows = [person, manager] if entity is models.PerformanceAuthorizationSnapshotPerson else []
+        if entity is models.PerformanceRole:
+            rows = [SimpleNamespace(code=code, role_type="ASSESSMENT", is_system=True, is_active=True)
+                    for code in ("assessment.line_manager", "assessment.reviewee")]
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=lambda stmt: {
+            PerformanceCycle: cycle, models.PerformanceAuthorizationSnapshot: authorization,
+        }.get(stmt.column_descriptions[0]["entity"])),
+        execute=AsyncMock(side_effect=execute), get=AsyncMock(side_effect=lambda entity, *_args, **_kwargs: {
+            models.PerformanceTemplateWorkflow: workflow, models.PerformanceReviewRule: rule,
+        }[entity]), add=add, flush=AsyncMock(), commit=AsyncMock(), refresh=AsyncMock())
+    account = context("performance.cycles.manage")
+    new_levels = [{**level, "color": color} for level, color in zip(old_levels, new_colors)]
+    await review_router.update_review_rule(4, review_router.ReviewRuleWriteRequest(
+        name=rule.name, review_type="评级", config={"levels": new_levels}), account, db)
+    await PerformanceProjectService(db).start_project(target, actor_type="PORTAL_USER", actor_id=1, background=True)
+    assert target.status == "STARTED"
+    snapshot = next(obj for obj in added if isinstance(obj, models.PerformanceProjectNodeSnapshot) and obj.node_id == "review")
+    frozen = snapshot.config["template"]["content"][0]
+    assert [option["color"] for option in frozen["options"]] == new_colors
+    assert [option["color"] for option in frozen["items"][0]["options"]] == [*new_colors, local_level["color"]]
+    assert block["options"] == old_levels and block["items"][0]["options"] == [*old_levels, local_level]
+
+    statistics_db.projects = [target]
+    statistics_db.nodes = [snapshot]
+    statistics_db.members = [obj for obj in added if isinstance(obj, models.PerformanceProjectMember)]
+    statistics_db.snapshots = {target.id: statistics_db.members[0].snapshot_id}
+    task = next(obj for obj in added if isinstance(obj, models.PerformanceNodeTask))
+    task.status, task.submitted_at, task.answers = "completed", timestamp, {"rating-field": "review-level-2"}
+    statistics_db.tasks = [task]
+    execute_report = statistics_db.execute
+    monkeypatch.setattr(statistics_db, "execute", lambda stmt: db.execute(stmt) if stmt.column_descriptions[0]["entity"] is models.PerformanceReviewQuestion else execute_report(stmt))
+    report = await projects_router.project_management_statistics(1, "level", account, statistics_db, indicator_key="rating:rating-field")
+    assert [(rating.key, rating.label, rating.color) for rating in report.ratings] == [
+        *((level["id"], level["code"], level["color"]) for level in new_levels), ("local", "L", local_level["color"]),
+    ]
+    assert report.distribution == {"review-level-1": 0, "review-level-2": 1, "review-level-3": 0, "local": 0}
+    rule.config = {"levels": old_levels}
+    refreshed = await projects_router.project_management_statistics(1, "level", account, statistics_db, indicator_key="rating:rating-field")
+    assert refreshed.ratings == report.ratings
+
+
+@pytest.mark.asyncio
 async def test_level_statistics_merges_equal_scales_and_ignores_empty_options(statistics_db):
     from app.performance.projects_router import project_management_statistics
 

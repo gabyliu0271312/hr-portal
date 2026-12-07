@@ -1827,7 +1827,8 @@ class PerformanceProjectService:
                 raw_node = calibration_template(source_node, final_node, content_library)
             else:
                 raw_node = resolve_self_summary_content(source_node, content_library) if node_type in {"work_summary", "evaluation", "result_reconsideration", "reviewer_360_invite", "reviewer_360_confirm"} else source_node
-            raw_node = await hydrate_self_summary_template(raw_node, self.db) if node_type in {"work_summary", "evaluation", "calibration", "result_reconsideration", "reviewer_360_invite", "reviewer_360_confirm"} else raw_node
+            if node_type in {"work_summary", "evaluation", "calibration", "result_reconsideration", "reviewer_360_invite", "reviewer_360_confirm"}:
+                raw_node = await hydrate_self_summary_template(raw_node, self.db, refresh_rating_colors=True)
             node_id = str(raw_node.get("node_id") or f"node-{index + 1}")
             node_snapshot = PerformanceProjectNodeSnapshot(
                 project_id=project.id,
