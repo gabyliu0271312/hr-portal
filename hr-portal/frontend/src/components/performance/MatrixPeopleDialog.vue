@@ -203,7 +203,7 @@ onBeforeUnmount(() => { requestId++ })
     <div class="matrix-people-page">
       <UiSurface class="matrix-people-surface" radius="all" min-width="0" padding="0 var(--ui-surface-padding) var(--ui-surface-padding)" shadow>
       <p v-if="error" class="matrix-people-error" role="alert">{{ error }} <button type="button" @click="load">重新加载</button></p>
-      <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :filter-disabled="loading" @search="search" @clear="clearSearch" @filter="search" />
+      <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :show-filter="false" @search="search" @clear="clearSearch" />
       <PerformanceTableSummary v-if="!legacyColumns && (columnSchema || people)" :total="total" :hidden-column-count="hiddenColumnCount" aria-live="polite" @columns="columnDrawerOpen = true" />
       <div v-else-if="legacyColumns" class="matrix-people-result" aria-live="polite">{{ total }}个结果</div>
       <PerformanceManagementTable

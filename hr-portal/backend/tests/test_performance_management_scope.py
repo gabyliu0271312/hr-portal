@@ -350,6 +350,8 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
     db = scope_db
     db.session.get(PerformanceProjectMember, 10).bu = " 工程 "
     db.session.get(PerformanceProjectMember, 21).employee_no = "VISIBLE1"  # outside scope in project 2
+    db.insert(PerformanceFocusGroup, id=1, cycle_ref="C1", name="二组", view_permission=1,
+              employee_nos=["VISIBLE2", "OUTSIDE1"], tab="semester")
     for project_id in (1, 2):
         seed_matrix_ratings(db, project_id, ("grade", "绩效", ("A", "B")), ("potential", "潜力", ("high", "low")))
     seed_matrix_ratings(db, 3, ("hidden", "其他周期指标", ("hidden",)))
@@ -406,9 +408,21 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
             result = client.get(url + "/members", params={**selected, **query})
             assert result.status_code == 200
             assert [item["employee_no"] for item in result.json()["items"]] == employees
-        filters = json.dumps({"logic": "and", "conditions": [{"key": "name", "op": "eq", "values": ["VISIBLE2"]}]})
+        filters = json.dumps({"logic": "or", "conditions": [
+            {"key": "people_group", "op": "in", "values": ["1"]},
+            {"key": "name", "op": "eq", "values": ["OUTSIDE1"]},
+        ]})
         cell = client.get(url, params={**scope, "filters": filters}).json()["completed_rows"][0]["cells"]["A"]
-        assert client.get(url + "/members", params={**selected, "filters": filters}).json()["total"] == cell["count"] == 1
+        drilldown = client.get(url + "/members", params={**selected, "filters": filters})
+        assert [item["employee_no"] for item in drilldown.json()["items"]] == ["VISIBLE2"]
+        assert drilldown.json()["total"] == cell["count"] == 1
+        statistics = url.removesuffix("matrix") + "statistics"
+        report = client.get(statistics, params={**scope, "filters": filters})
+        assert report.status_code == 200, report.text
+        assert report.json()["totalParticipants"] == 1
+        report_people = client.get(statistics + "/members", params={**scope, "filters": filters, "rating_key": "A"})
+        assert report_people.status_code == 200, report_people.text
+        assert [item["employee_no"] for item in report_people.json()["items"]] == ["VISIBLE2"]
         project_url = "/api/v1/performance/projects/2"
         scoped = {**potential, "project_id": 2, "filters": filters}
         project_matrix = client.get(project_url + "/matrix", params=scoped)
@@ -634,9 +648,10 @@ async def test_workbench_exact_employee_intersects_handler_phase_state_and_keywo
         assert exact["columns"] == fuzzy["columns"]
         later = await people("VISIBLE1", sort_by=sort_by, page=2)
         assert later["total"] == 1 and later["items"] == []
-    for employee in ("OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN"):
+    for employee in ("OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN", "OLD"):
         empty = await people(employee, state="all")
         assert empty["total"] == 0 and empty["items"] == []
+    assert (await people(state="all"))["total"] == 2
     assert (await people("VISIBLE1", keyword="VISIBLE10"))["total"] == 0
     assert (await people("VISIBLE1", state="pending"))["total"] == 0
 

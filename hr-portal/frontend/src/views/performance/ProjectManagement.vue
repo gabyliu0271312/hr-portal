@@ -46,7 +46,7 @@
               <AuthorizationManagementPanel :authorizations="authorizations" @view="handleAuthorizationView" />
               <AuthorizationManagementPanel title="其他" :authorizations="otherModules" @view="handleOtherView" />
             </template>
-            <ProjectMemberListPanel v-else-if="activeTab === 'members'" ref="memberList" stable-loading workbook-export :key="contentKey" v-model:filters="memberFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :management-role="managementScope.management_role" :filter-options-provider="memberFilterOptionsProvider" :filter-preset-provider="memberFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
+            <ProjectMemberListPanel v-else-if="activeTab === 'members'" ref="memberList" stable-loading workbook-export :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :management-role="managementScope.management_role" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
             <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading :key="`${contentKey}:${employeeSwitchEpoch}`" v-model:filters="analysisFilters" v-model:people-column-keys="peopleColumnKeys" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
             <ProjectStatisticsReportPanel v-else-if="activeTab === 'reports'" stable-loading hide-empty-classification-rows :key="contentKey" v-model:filters="analysisFilters" v-model:people-column-keys="peopleColumnKeys" :cycle-id="activeCycle.cycle_id" :cycle-name="activeCycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" :note-scope="managementScope" @open-member="openMatrixMember" />
             <p v-else class="pane-hint">该页签内容将在后续迭代中开发</p>
@@ -138,7 +138,6 @@ import type { AuthorizationItem } from '@/components/performance/AuthorizationMa
 import { usePerformanceProjectContextStore, type PerformanceManagementReturnSnapshot } from '@/stores/performanceProjectContext'
 
 const OVERVIEW_NODE_ID = 'cycle-overview'
-const MEMBER_ONLY_FILTER_KEYS = new Set(['supervisors', 'hrbp', 'current_employment_status', 'employee_type', 'people_group', 'calibration_result_changed'])
 const OVERVIEW_TABS: PerformanceLineTab[] = [
   { key: 'overview', label: '总览' },
   { key: 'members', label: '成员列表' },
@@ -173,21 +172,8 @@ const requestedScope = computed(() => ({
 const managementScope = computed(() => ({ ...requestedScope.value, management_role: managementRole.value as 'hrbp' | 'project_admin' }))
 const scopeKey = computed(() => JSON.stringify([activeCycleId.value, managementRole.value, route.query.project_id || '']))
 const { analysisFilters, overviewFilters, analysisFiltersKey, overviewFiltersKey } = usePerformanceWorkspaceFilters(scopeKey)
-const localMemberFilters = ref<PerformanceMemberFilters | null>(null)
-const memberFilters = computed<PerformanceMemberFilters>({
-  get: () => localMemberFilters.value ?? analysisFilters.value,
-  set: filters => {
-    if (filters.conditions.some(condition => MEMBER_ONLY_FILTER_KEYS.has(condition.key))) {
-      localMemberFilters.value = filters
-    } else {
-      analysisFilters.value = filters
-      localMemberFilters.value = null
-    }
-  },
-})
 const peopleColumnKeys = ref<string[] | null>(null)
 watch([scopeKey, employeeSwitchEpoch], () => {
-  localMemberFilters.value = null
   peopleColumnKeys.value = null
 }, { flush: 'sync' })
 const analysisRequestFilters = computed(() => analysisFilters.value.conditions.length ? analysisFilters.value : undefined)
@@ -480,36 +466,33 @@ const categories = computed<PerformanceReviewCategory[]>(() => managementCategor
 const activeCycle = computed(() => overview.value?.active_cycle || null)
 const selectedProject = computed(() => overview.value?.projects.find(project => project.project_id === Number(route.query.project_id)) || null)
 const memberProjectId = computed(() => selectedProject.value?.project_id ?? 0)
-type FilterScene = 'members' | 'analysis' | 'overview'
-function filterOptionsProvider(scene: FilterScene) {
+function filterOptionsProvider(overview: boolean) {
   const cycleId = activeCycle.value?.cycle_id || 0
   const scope = { ...managementScope.value }
-  const loadCandidates = scene === 'members' ? memberCandidateLoader.value : undefined
+  const loadCandidates = overview ? undefined : memberCandidateLoader.value
   return (key?: string, keyword?: string, selectedValues?: string[]) => {
-    if (scene === 'members') return selectedValues || keyword !== undefined || !key || !memberListWarmFields.has(key)
-      ? projectManagementApi.filterOptions(cycleId, scope, false, key, keyword, selectedValues, true)
-      : loadCandidates!().then(result => ({ fields: result.fields.filter(field => field.key === key) }))
+    if (loadCandidates) return key && !selectedValues && keyword === undefined && memberListWarmFields.has(key)
+      ? loadCandidates().then(result => ({ fields: result.fields.filter(field => field.key === key) }))
+      : projectManagementApi.filterOptions(cycleId, scope, false, key, keyword, selectedValues, true)
     return selectedValues
-      ? projectManagementApi.filterOptions(cycleId, scope, scene === 'overview', key, keyword, selectedValues)
-      : projectManagementApi.filterOptions(cycleId, scope, scene === 'overview', key, keyword)
+      ? projectManagementApi.filterOptions(cycleId, scope, true, key, keyword, selectedValues)
+      : projectManagementApi.filterOptions(cycleId, scope, true, key, keyword)
   }
 }
-const memberFilterOptionsProvider = computed(() => filterOptionsProvider('members'))
-const analysisFilterOptionsProvider = computed(() => filterOptionsProvider('analysis'))
-const overviewFilterOptionsProvider = computed(() => filterOptionsProvider('overview'))
-function filterPresetProvider(scene: FilterScene) {
+const analysisFilterOptionsProvider = computed(() => filterOptionsProvider(false))
+const overviewFilterOptionsProvider = computed(() => filterOptionsProvider(true))
+function filterPresetProvider(overview: boolean) {
   const cycleId = activeCycle.value?.cycle_id || 0
   const projectId = selectedProject.value?.project_id
-  const scope = { cycle_id: cycleId, source: 'management' as const, management_role: managementScope.value.management_role, ...(projectId ? { project_id: projectId } : {}), overview: scene === 'overview', ...(scene === 'members' ? { member_list: true } : {}) }
+  const scope = { cycle_id: cycleId, source: 'management' as const, management_role: managementScope.value.management_role, ...(projectId ? { project_id: projectId } : {}), overview, ...(!overview ? { member_list: true } : {}) }
   return {
     list: () => performanceFilterPresetApi.list(scope),
     save: (name: string, filters: PerformanceMemberFilters) => performanceFilterPresetApi.save(scope, name, filters),
     remove: (id: number) => performanceFilterPresetApi.remove(scope, id),
   }
 }
-const memberFilterPresetProvider = computed(() => filterPresetProvider('members'))
-const analysisFilterPresetProvider = computed(() => filterPresetProvider('analysis'))
-const overviewFilterPresetProvider = computed(() => filterPresetProvider('overview'))
+const analysisFilterPresetProvider = computed(() => filterPresetProvider(false))
+const overviewFilterPresetProvider = computed(() => filterPresetProvider(true))
 const overviewDepartmentProvider = computed(() => {
   const scope = { ...managementScope.value }
   const filters = overviewRequestFilters.value
@@ -589,10 +572,10 @@ watch([() => memberList.value?.filterCandidatesReady, memberCandidateLoader], ([
   if (ready && activeTab.value === 'members' && activeCycle.value?.cycle_id === activeCycleId.value) void load().catch(() => {})
 }, { flush: 'post' })
 providePerformanceFilterPreparation(
-  () => activeTab.value === 'members' && activeCycle.value?.cycle_id === activeCycleId.value && !loading.value && !error.value ? contentKey.value : null,
-  () => memberFilterOptionsProvider.value,
+  () => ['members', 'matrix', 'reports'].includes(activeTab.value) && activeCycle.value?.cycle_id === activeCycleId.value && !loading.value && !error.value ? contentKey.value : null,
+  () => analysisFilterOptionsProvider.value,
   true,
-  { quietCandidates: true },
+  { cacheFields: true, quietCandidates: true },
 )
 const revieweeAddProjects = computed(() => overview.value?.projects?.filter(project => project.status === 'STARTED') ?? [])
 const revieweeAddProjectId = computed(() => {

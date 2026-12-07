@@ -236,16 +236,18 @@ async def history_analysis_scope(db, cycle_id, context):
 async def filtered_analysis_scope(db, authorized, context, filters, *, options=False, fields_only=False, field_key=None):
     from app.performance import projects_router as routes
     from app.performance.member_filters_service import parse_member_filters, filter_member_rows
+    from app.performance.member_identity_service import inject_current_employment_filter_values
     parsed = parse_member_filters(filters)
     if parsed is None and not options:
         return authorized, [], {}
+    keys = {condition["key"] for condition in parsed["conditions"]} if parsed else set()
     cycle, projects, scopes = authorized
     schema = await routes._management_member_schema(context, db, authorized=[(project, scopes[project.id]) for project in projects], readonly=True)
     items = []
     if not fields_only:
         page = await routes._report_member_page(projects, scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
         items = page.items
-    if (parsed and any(condition["key"].startswith("history_rating:") for condition in parsed["conditions"])) or (
+    if any(key.startswith("history_rating:") for key in keys) or (
         options and (field_key is None or field_key.startswith("history_rating:"))
     ):
         from app.performance.member_filters_service import member_filter_values
@@ -276,8 +278,12 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
                     item.filter_values.update(by_employee.get(item.employee_no, {}))
     if fields_only:
         return authorized, [], schema
-    if (options and field_key == "hrbp") or (parsed and any(condition["key"] == "hrbp" for condition in parsed["conditions"])):
+    if (options and field_key == "hrbp") or "hrbp" in keys:
         await routes._inject_management_filter_values(db, items, schema, {"hrbp"}, cycle_ref=cycle.cycle_ref, management=False)
+    if items and "is_manager" in keys:
+        await routes._inject_is_manager_values(db, items)
+    if "current_employment_status" in keys:
+        await inject_current_employment_filter_values(db, items)
     items = filter_member_rows(items, parsed, schema)
     selected = {(item.project_id, item.employee_no) for item in items}
     return (cycle, projects, {project.id: {employee for employee in scopes[project.id] if (project.id, employee) in selected} for project in projects}), items, schema
