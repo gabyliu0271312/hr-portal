@@ -383,6 +383,6 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
                 raise
             return None
 
-    if not isinstance(before, dict) or not before or not isinstance(after, dict) or not after:
+    if not isinstance(before, dict) or (not before and not exact_before) or not isinstance(after, dict) or not after:
         return None
     return "yes" if before != after else "no"
