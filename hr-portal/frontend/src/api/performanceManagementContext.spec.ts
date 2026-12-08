@@ -20,22 +20,29 @@ afterEach(() => {
 })
 
 describe('management request scope', () => {
-  it('keeps the named role on focus group membership reads and writes, but not on backend requests', async () => {
+  it('keeps explicit focus group scope separate from the URL and unscoped backend form requests', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []
     api.defaults.adapter = async config => { requests.push(config); return response(config) }
-    await performanceFocusGroupApi.members(9, 17, { current: 2, size: 20 })
+    const scope = { management_role: 'project_admin', project_id: 31 } as const
+    await performanceFocusGroupApi.overview(9, scope)
+    await performanceFocusGroupApi.members(9, 17, { current: 2, size: 20, filters: { leaderIds: ['E1'] } }, scope)
+    await performanceFocusGroupApi.searchMemberCandidates(9, 17, '甲', scope)
+    await performanceFocusGroupApi.addMembers(9, 17, ['E001'], scope)
+    await performanceFocusGroupApi.removeMember(9, 17, 'E001', scope)
+    await performanceFocusGroupApi.members(9, 17)
     await performanceFocusGroupApi.addMembers(9, 17, ['E001'])
     await performanceFocusGroupApi.updateMembers(9, 17, ['E001'])
     await performanceFocusGroupApi.removeMember(9, 17, 'E001')
-    expect(requests.map(request => request.method)).toEqual(['get', 'post', 'patch', 'delete'])
-    for (const request of requests) {
-      expect(request.params).toMatchObject({ management_role: 'hrbp', cycle_id: '9', project_id: '29' })
-    }
-    expect(requests[0].params).toMatchObject({ current: 2, size: 20 })
-    expect(requests[3].params).toMatchObject({ employee_no: 'E001' })
-    window.history.replaceState({}, '', '/performance-admin/cycles')
-    await performanceFocusGroupApi.members(9, 17)
-    expect(requests[4].params).toBeUndefined()
+    expect(requests.map(request => request.method)).toEqual(['get', 'get', 'get', 'post', 'delete', 'get', 'post', 'patch', 'delete'])
+    expect(requests[0].url).toBe('/performance/cycles/9/focus-groups/overview')
+    expect(requests[0].suppressErrorToast).toBe(true)
+    expect(requests[2].url).toBe('/performance/cycles/9/focus-groups/17/member-candidates')
+    for (const request of requests.slice(0, 5)) expect(request.params).toMatchObject(scope)
+    expect(requests[1].params).toMatchObject({ current: 2, size: 20, filters: '{"leaderIds":["E1"]}' })
+    expect(requests[2].params.keyword).toBe('甲')
+    expect(JSON.parse(requests[3].data)).toEqual({ employee_nos: ['E001'] })
+    expect(requests[4].params.employee_no).toBe('E001')
+    expect(requests.slice(5).map(request => request.params)).toEqual([undefined, undefined, undefined, { employee_no: 'E001' }])
   })
   it('serializes the matrix cell, shared filters and an explicitly empty BU', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []

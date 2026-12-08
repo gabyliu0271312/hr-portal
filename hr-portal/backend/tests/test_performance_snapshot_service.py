@@ -584,6 +584,113 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
 
 
 @pytest.mark.asyncio
+async def test_focus_private_follower_uses_authorized_project_admin_read_per_started_project(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.performance import management_scope, result_view_scope as scopes
+    from app.performance.auth_context import PerformanceAccessContext
+    from app.performance.models import PerformanceAuthorizationSnapshotPerson, PerformanceHrbpPermission, PerformanceRole
+
+    cycle = SimpleNamespace(id=1, cycle_ref="C1")
+    team, focus = scopes.TEAM_RESULT_KIND, scopes.FOCUS_RESULT_KIND
+    context = PerformanceAccessContext("EMPLOYEE", 1, "Follower", None, (), (), (), effective_employee_no="H1")
+    actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="H1")
+    monkeypatch.setattr(scopes, "resolve_trusted_performance_actor", AsyncMock(return_value=actor))
+    management_actor = AsyncMock(return_value=actor)
+    monkeypatch.setattr(management_scope, "resolve_trusted_performance_actor", management_actor)
+    project_admin_scope = AsyncMock(wraps=management_scope.named_project_scope)
+    monkeypatch.setattr(scopes, "named_project_scope", project_admin_scope)
+    def grant(person):
+        return SimpleNamespace(target_ref=person, target_type=DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE)
+
+    monkeypatch.setattr(scopes.PerformanceAuthorizationSnapshotService, "resolve_scopes_batch", AsyncMock(return_value={
+        DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER: [grant("TEAM")],
+        DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [grant("INDEPENDENT_A")],
+        DYNAMIC_IDENTITY_TYPE_HRBP: [grant(no) for no in ("FROZEN_A", "EXCLUDED_B", "INDEPENDENT_A", "PUBLIC_FROZEN")],
+    }))
+    projects = [SimpleNamespace(id=i, cycle_ref="C1", project_ref=f"P{i}", status=scopes.PROJECT_STATUS_STARTED,
+                               settings={"data_managers": ["PROJECT_ADMIN"]}, administrators=[admin])
+                for i, admin in enumerate(("Follower", "Different Admin", "Follower"), start=1)]
+
+    def group(mode, project, people, follower="H1"):
+        return SimpleNamespace(view_permission=mode, tab="activity", project_ref=project,
+                               activity_ids=[], employee_nos=people, followee_user_ids=[follower])
+
+    groups = [
+        group(0, "P1", ["ADMIN_A", "FROZEN_A", "INDEPENDENT_A", "CURRENT_A"]),
+        group(2, "P1", ["LEGACY_A"]),
+        group(2, "P2", ["HRBP_B", "ADMIN_A", "EXCLUDED_B"]),
+        group(0, "P3", ["OLD_ONLY"]),
+        group(1, "P1", ["TEAM", "PUBLIC_HRBP", "PUBLIC_FROZEN"]),
+        group(0, "P1", ["OTHER_PRIVATE"], follower="H2"),
+    ]
+    rows = [(project_id, SimpleNamespace(employee_no=no, organization_ref=org)) for project_id, no, org in (
+        (1, "ADMIN_A", "Outside"), (1, "LEGACY_A", "Outside"), (1, "TEAM", "Outside"),
+        (1, "PUBLIC_HRBP", "HR"), (1, "PUBLIC_FROZEN", "Outside"), (1, "OTHER_PRIVATE", "HR"),
+        (1, "FROZEN_A", "Outside"), (1, "INDEPENDENT_A", "Outside"), (1, "CURRENT_A", "HR"),
+        (2, "HRBP_B", "HR/Child"), (2, "ADMIN_A", "Outside"), (2, "EXCLUDED_B", "HR/Child"),
+        (3, "ADMIN_A", "Outside"),
+    )]
+    permission = SimpleNamespace(hrbp_employee_no="H1", scope=["HR"], invisible_people=["EXCLUDED_B"])
+    role = SimpleNamespace(function_permission_keys=["performance.frontend.data-view"])
+    values = {
+        PerformanceHrbpPermission: [permission], scopes.PerformanceFocusGroup: groups,
+        scopes.PerformanceProject: projects, scopes.PerformanceProjectMemberSnapshot: rows,
+        PerformanceAuthorizationSnapshotPerson: [SimpleNamespace(employee_no="H1", display_name="Follower")],
+    }
+    reads = []
+
+    async def execute(statement):
+        entity = statement.column_descriptions[0]["entity"]
+        reads.append(entity)
+        data = values[entity]
+        return SimpleNamespace(all=lambda: data, scalars=lambda: SimpleNamespace(all=lambda: data))
+
+    async def scalar(statement):
+        entity = statement.column_descriptions[0]["entity"]
+        reads.append(entity)
+        return role if entity is PerformanceRole else object()
+
+    db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, pk: cycle if model is scopes.PerformanceCycle else None),
+                         scalar=scalar, execute=execute)
+    result = await scopes.resolve_result_view_scopes(db, context, cycle_id=1, kinds=(team, focus))
+    assert result[team].scopes == {1: {"TEAM"}}
+    assert result[focus].scopes == {
+        1: {"ADMIN_A", "LEGACY_A", "FROZEN_A", "INDEPENDENT_A", "CURRENT_A", "TEAM", "PUBLIC_HRBP"},
+        2: {"HRBP_B"},
+    }
+    admin_context = replace(context, management_role="project_admin", management_cycle_id=1, management_project_id=None)
+    assert [call.args for call in project_admin_scope.await_args_list] == [
+        (admin_context, project, db, "performance.frontend.data-view") for project in projects[:2]
+    ]
+    assert reads.count(PerformanceRole) == reads.count(PerformanceAuthorizationSnapshotPerson) == 1
+    management_actor.assert_awaited_once()
+    assert context.management_role is None
+
+    async def restricted_admin_scope(context, project, db, feature):
+        scope = await management_scope.named_project_scope(context, project, db, feature)
+        return {"ADMIN_A"} if project.id == 1 else scope
+
+    project_admin_scope.side_effect = restricted_admin_scope
+    result = await scopes.resolve_result_view_scope(db, context, cycle_id=1, kind=focus)
+    assert result.scopes == {1: {"ADMIN_A", "INDEPENDENT_A", "TEAM", "PUBLIC_HRBP"}, 2: {"HRBP_B"}}
+    project_admin_scope.side_effect = None
+
+    role.function_permission_keys = ["performance.frontend.result-open"]
+    result = await scopes.resolve_result_view_scope(db, context, cycle_id=1, kind=focus)
+    assert result.scopes == {1: {"CURRENT_A", "INDEPENDENT_A", "TEAM", "PUBLIC_HRBP"}, 2: {"HRBP_B"}}
+
+    role.function_permission_keys = ["performance.frontend.data-view"]
+    values[PerformanceHrbpPermission] = []
+    project_admin_scope.reset_mock()
+    result = await scopes.resolve_result_view_scope(db, context, cycle_id=1, kind=focus)
+    assert result.scopes == {1: {"INDEPENDENT_A", "TEAM"}}
+    project_admin_scope.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_live_status_isolated_postgres_migration_upgrade_downgrade():
     import os
     if os.getenv("RUN_PERFORMANCE_DB_TEST") != "1":

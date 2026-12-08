@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { performanceFocusGroupApi } from '@/api/performance'
+import { performanceFocusGroupApi, type PerformanceManagementScope } from '@/api/performance'
 import type { PerformanceSearchSelectOption } from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformanceDialogShell from '@/components/performance/PerformanceDialogShell.vue'
 import PerformancePersonSelect from '@/components/performance/PerformancePersonSelect.vue'
@@ -11,52 +11,83 @@ const props = defineProps<{
   modelValue: boolean
   cycleId: number | null
   groupId: number | null
-  currentEmployeeNos: string[]
+  scope: PerformanceManagementScope
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   added: []
 }>()
 
-const open = computed(() => props.modelValue)
 const people = ref<PerformanceSearchSelectOption[]>([])
 const selected = ref<string[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
-const loaded = ref(false)
-let version = 0
+const SEARCH_DEBOUNCE_MS = 250
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+let searchVersion = 0
+let dialogVersion = 0
 
-watch(() => props.modelValue, visible => {
-  if (!visible) return
-  selected.value = []
+function resetSearch() {
+  clearTimeout(searchTimer)
+  searchVersion += 1
   people.value = []
+  loading.value = false
+}
+
+watch(() => [props.modelValue, props.cycleId, props.groupId], () => {
+  dialogVersion += 1
+  resetSearch()
+  selected.value = []
   error.value = ''
-  loaded.value = false
-  if (!props.cycleId || props.groupId == null) return
-  const request = ++version
-  loading.value = true
-  void performanceFocusGroupApi.members(props.cycleId, props.groupId, { size: 1000 })
-    .then(result => {
-      if (request !== version) return
-      people.value = result.people.map(person => ({ value: person.value, label: person.label, subLabel: person.sub_label || undefined }))
-      loaded.value = true
-    })
-    .catch(e => { if (request === version) error.value = e?.response?.data?.detail || '成员加载失败，请重新选择' })
-    .finally(() => { if (request === version) loading.value = false })
 })
+onBeforeUnmount(() => { resetSearch(); dialogVersion += 1 })
+
+function searchPeople(keyword: string) {
+  const { cycleId, groupId } = props
+  const query = keyword.trim()
+  if (!props.modelValue || !cycleId || groupId == null || !query || saving.value) return
+  resetSearch()
+  const request = searchVersion
+  error.value = ''
+  loading.value = true
+  searchTimer = setTimeout(() => void loadPeople(cycleId, groupId, query, request), SEARCH_DEBOUNCE_MS)
+}
+
+async function loadPeople(cycleId: number, groupId: number, keyword: string, request: number) {
+  try {
+    const result = await performanceFocusGroupApi.searchMemberCandidates(cycleId, groupId, keyword, props.scope)
+    if (request !== searchVersion) return
+    people.value = result.map(person => ({
+      value: person.value, label: person.label, subLabel: person.sub_label || undefined,
+      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
+    }))
+  } catch {
+    if (request === searchVersion) error.value = '搜索人员失败，请重试'
+  } finally {
+    if (request === searchVersion) loading.value = false
+  }
+}
 
 async function save() {
-  if (!props.cycleId || props.groupId == null || !selected.value.length || saving.value) return
+  const { cycleId, groupId } = props
+  if (!props.modelValue || !cycleId || groupId == null || !selected.value.length || saving.value) return
+  const version = dialogVersion
   saving.value = true
+  resetSearch()
   error.value = ''
   try {
-    await performanceFocusGroupApi.addMembers(props.cycleId, props.groupId, selected.value)
+    const { added_count } = await performanceFocusGroupApi.addMembers(cycleId, groupId, selected.value, props.scope)
+    if (version !== dialogVersion) return
+    if (!added_count) {
+      error.value = '所选人员已在组内，无需重复添加'
+      return
+    }
     emit('added')
     emit('update:modelValue', false)
     ElMessage.success('添加成功')
   } catch (e: any) {
-    error.value = e?.response?.data?.detail || '添加失败，请稍后重试'
+    if (version === dialogVersion) error.value = e?.response?.data?.detail || '添加失败，请稍后重试'
   } finally {
     saving.value = false
   }
@@ -64,13 +95,11 @@ async function save() {
 </script>
 
 <template>
-  <PerformanceDialogShell v-model="open" title="添加人员" width="var(--performance-dialog-wide-width)" :loading="saving" @close="emit('update:modelValue', false)">
+  <PerformanceDialogShell :model-value="modelValue" title="添加人员" width="var(--performance-dialog-wide-width)" :loading="saving" @update:model-value="emit('update:modelValue', $event)">
     <div class="front-fg-add">
       <p class="front-fg-add__label">选择人员<span class="front-fg-add__required">*</span></p>
       <p v-if="error" class="front-fg-add__error" role="alert">{{ error }}</p>
-      <p v-if="loading" role="status">正在加载成员…</p>
       <PerformancePersonSelect
-        v-if="loaded"
         v-model="selected"
         :options="people"
         multiple
@@ -78,6 +107,9 @@ async function save() {
         aria-label="选择人员"
         placeholder="请输入姓名"
         :disabled="saving"
+        :loading="loading"
+        @search="searchPeople"
+        @close="resetSearch"
       />
     </div>
     <template #footer>
@@ -90,9 +122,9 @@ async function save() {
 </template>
 
 <style scoped>
-.front-fg-add { display: flex; flex-direction: column; gap: 8px; }
-.front-fg-add__label { margin: 0; color: var(--color-text-primary); font: 400 var(--font-size-md)/22px var(--font-sans); }
-.front-fg-add__required { margin-left: 2px; color: var(--performance-field-error-color); }
+.front-fg-add { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.front-fg-add__label { margin: 0; color: var(--color-text-primary); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
+.front-fg-add__required { margin-left: var(--performance-required-mark-gap); color: var(--performance-field-error-color); }
 .front-fg-add__error { margin: 0; color: var(--performance-field-error-color); font-size: var(--performance-field-error-font-size); line-height: var(--performance-field-error-line-height); }
 .front-fg-add__footer { display: flex; justify-content: flex-end; gap: var(--performance-dialog-footer-gap); }
 .front-fg-add__footer .performance-button { min-width: var(--performance-button-min-width); }
