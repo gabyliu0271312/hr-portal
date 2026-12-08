@@ -65,7 +65,7 @@
         @sort-change="changeSort"
       >
         <template #cell="{ row, column }">
-          <PerformanceMemberIdentity v-if="column.key === 'display_name'" v-bind="personAvatarProps(row)" :display-name="row.display_name" size="sm" :identity-status="row.identity_status" />
+          <PerformanceMemberIdentity v-if="column.key === 'display_name'" table-cell v-bind="personAvatarProps(row)" :display-name="row.display_name" size="sm" :identity-status="row.identity_status" />
           <PerformanceCompactPeople v-else-if="rangeMode && reminderPeople(row, column.key)" :people="reminderPeople(row, column.key) || []" variant="tags" />
           <span v-else-if="column.key === 'reminder_target'" class="reminder-target"><PerformanceMemberIdentity v-bind="personAvatarProps(row.reminder_targets?.length === 1 ? row.reminder_targets[0] : undefined)" :display-name="String(reminderCellValue(row, column.key))" size="sm" /></span>
           <PerformanceMemberIdentity v-else-if="(column.key === 'direct_supervisor' || column.key === 'hrbp') && row[column.key]" v-bind="personAvatarProps(column.key === 'hrbp' && row.hrbp_people?.length === 1 ? row.hrbp_people[0] : undefined)" :display-name="row[column.key]" size="sm" />
@@ -257,7 +257,7 @@ function setLoadError(cause: unknown, fallback: string) {
 }
 
 const visibleColumns = computed(() => selectedColumnKeys.value.map(key => columns.value.find(column => column.key === key)).filter((column): column is ReminderColumn => Boolean(column)))
-const tableColumns = computed(() => visibleColumns.value.map(column => ({ key: column.key, label: column.label, width: column.minWidth || 144, fixed: column.key === 'display_name', sortable: column.key !== 'reminder_target' && column.key !== 'hrbp' })))
+const tableColumns = computed(() => visibleColumns.value.map(column => ({ key: column.key, label: column.label, width: column.minWidth || 144, fixed: column.key === 'display_name', fitContent: column.key === 'display_name', sortable: column.key !== 'reminder_target' && column.key !== 'hrbp' })))
 const sortedRows = computed(() => sortPerformanceRows(rows.value, sortKey.value, sortOrder.value, (row, key) => reminderCellValue(row, key)))
 const hiddenColumnCount = computed(() => Math.max(0, columns.value.length - selectedColumnKeys.value.length))
 const selectAllEligible = computed(() => props.selectAllAvailable ?? (props.mode === 'cycle-remind' || props.mode === 'open-result'))

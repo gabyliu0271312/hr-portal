@@ -431,6 +431,7 @@ const tableColumns = computed<PerformanceTableColumn[]>(() => visibleColumns.val
   width: column.width != null && Number.isFinite(Number(column.width)) ? Number(column.width) : undefined,
   sortable: sortableColumnKeys.value.has(column.key),
   fixed: column.key === 'name',
+  fitContent: column.key === 'name',
 })))
 
 function loadWorkbook(kind: import('@/api/performance').ProjectMemberWorkbookKind, signal: AbortSignal) {
@@ -653,7 +654,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       @sort-change="onSortChange"
     >
       <template #cell="{ row, column }">
-        <PerformanceMemberIdentity v-if="column.key === 'name'" v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" />
+        <PerformanceMemberIdentity v-if="column.key === 'name'" table-cell v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" />
         <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" />
         <PerformanceTaskStatus v-else-if="column.key.startsWith('stage:') && stageStatus(row, column.key)" :status="stageStatus(row, column.key)" allow-rejected />
         <PerformanceRatingTag v-else-if="column.key.startsWith('rating:') && row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />

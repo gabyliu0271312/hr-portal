@@ -21,6 +21,36 @@ describe('UiTable', () => {
     wrapper.unmount()
   })
 
+  it('fits opted-in columns to the widest current row in both table sections and restores the minimum after paging', async () => {
+    const getRect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { width: this.dataset.fitColumn === 'name' ? Number(this.textContent) : 0 } as DOMRect
+    })
+    const viewport = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(390)
+    const wrapper = mount(UiTable, { props: {
+      columns: [{ ...columns[0], fitContent: true }, columns[1]],
+      rows: [{ name: 300 }, { name: 420 }], stickyHeaderTop: 0,
+    } })
+    function widths() {
+      return wrapper.findAll('col').map(col => (col.element as HTMLElement).style.width)
+    }
+    try {
+      await nextTick()
+      await nextTick()
+      expect(widths()).toEqual(['420px', '150px', '420px', '150px'])
+      expect(wrapper.get('thead th').classes()).not.toContain('is-fixed-left')
+      await wrapper.setProps({ rows: [], loading: true })
+      expect(widths()).toEqual(['420px', '150px', '420px', '150px'])
+      await wrapper.setProps({ rows: [{ name: 100 }], loading: false })
+      await nextTick()
+      expect(widths()).toEqual(['220px', '150px', '220px', '150px'])
+      expect(wrapper.get('thead th').classes()).toContain('is-fixed-left')
+    } finally {
+      wrapper.unmount()
+      viewport.mockRestore()
+      getRect.mockRestore()
+    }
+  })
+
   it('marks fixed columns and keeps the middle columns unfixed', () => {
     const wrapper = mount(UiTable, { props: { columns, rows: [] } })
     const headers = wrapper.findAll('thead th')
