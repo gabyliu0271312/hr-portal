@@ -336,6 +336,12 @@ def _calibration_answer_blank(value, field):
     return value is None
 
 
+def _untyped_calibration_markup(value):
+    if isinstance(value, str):
+        return bool(value.strip()) and self_summary_value_empty({}, value)
+    return isinstance(value, list) and any(_untyped_calibration_markup(item) for item in value)
+
+
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
     nodes = list(nodes)
     tasks = list(tasks)
@@ -411,8 +417,10 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
     finals = _final_result_nodes(nodes)
     schema = _final_result_schema(finals[0]) if len(finals) == 1 else []
     fields = {field["id"]: field for section in schema for field in section.get("fields") or []}
-    before_content = {key: value for key, value in before.items() if not _calibration_answer_blank(value, fields.get(key, {}))}
-    after_content = {key: value for key, value in after.items() if not _calibration_answer_blank(value, fields.get(key, {}))}
+    uncertain = {key for key in before.keys() | after.keys() if key not in fields and before.get(key) != after.get(key)
+                 and (_untyped_calibration_markup(before.get(key)) or _untyped_calibration_markup(after.get(key)))}
+    before_content = {key: value for key, value in before.items() if key not in uncertain and not _calibration_answer_blank(value, fields.get(key, {}))}
+    after_content = {key: value for key, value in after.items() if key not in uncertain and not _calibration_answer_blank(value, fields.get(key, {}))}
     if not before_content:
         if not exact_before or not after_content:
             return None
@@ -421,4 +429,4 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
         if (last_at is None or task_times[str(_get(last, "subject_ref"))] != last_at
                 or any(at is None or at > last_at for at in task_times.values())):
             return None
-    return "yes" if before_content != after_content else "no"
+    return "yes" if before_content != after_content else None if uncertain else "no"

@@ -191,7 +191,7 @@ async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rost
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["visible", "empty", "frozen_empty", "prompt_only", "hidden_answer"])
+@pytest.mark.parametrize("scenario", ["visible", "empty", "frozen_empty", "frozen_empty_without_tasks", "prompt_only", "hidden_answer"])
 async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_360_backend, monkeypatch, scenario):
     from fastapi import HTTPException
     from app.performance.models import PerformanceNodeTask, PerformanceTemplateWorkflow
@@ -218,8 +218,10 @@ async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_
     monkeypatch.setattr(data.db, "execute", execute)
     if scenario == "empty":
         data.evaluations.clear()
-    elif scenario == "frozen_empty":
+    elif scenario in {"frozen_empty", "frozen_empty_without_tasks"}:
         template["content"] = []
+        if scenario == "frozen_empty_without_tasks":
+            data.evaluations.clear()
     elif scenario in {"prompt_only", "hidden_answer"}:
         prompt = {"id": "notice", "type": "prompt", "prompt": {"content": "说明"}}
         if scenario == "prompt_only":

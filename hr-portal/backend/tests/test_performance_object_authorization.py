@@ -587,11 +587,14 @@ async def test_focus_rule_semester_system_admin_retains_read_and_remove(focus_au
     assert db.commits == 2
 
     db.group.tab = "project"
+    db.group.employee_nos = ["LEGACY"]
+    assert (await get_focus_group_members(1, 8, admin, db))["employee_nos"] == ["LEGACY"]
     with pytest.raises(HTTPException) as error:
-        await remove_focus_group_member(1, 8, "A", admin, db)
+        await remove_focus_group_member(1, 8, "LEGACY", admin, db)
     assert error.value.status_code == 403 and db.commits == 2
     db.group.tab, db.group.scope_setting_mode = "semester", 1
     db.snapshot = SimpleNamespace(id=1, status="LOCKED")
+    assert (await get_focus_group_members(1, 8, admin, db))["employee_nos"] == ["LEGACY"]
     with pytest.raises(HTTPException) as error:
         await append_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=["A"]), admin, db)
     assert error.value.status_code == 403 and db.commits == 2

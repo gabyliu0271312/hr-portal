@@ -198,7 +198,7 @@ describe('PerformanceReviewer360Preview', () => {
   it('shows loaded static prompts without roster, completion or reviewer controls', async () => {
     const reference: PerformanceReferenceTab = {
       key: 'feedback', kind: 'reviewer_360', node_id: 'feedback', node_name: '360°反馈', employee_no: 'E001',
-      status: 'completed', content_loaded: true, answers: {}, reviewers: [], expected_count: 0,
+      status: 'completed', content_loaded: true, answers: {}, reviewers: [], expected_count: 0, can_remind: false,
       form_schema: [{ id: 'notice', name: '', fields: [], elements: [
         { kind: 'prompt', id: 'notice', prompt: { title: '', content: '公开提示', color: '', scope: 'all' } },
       ] }],

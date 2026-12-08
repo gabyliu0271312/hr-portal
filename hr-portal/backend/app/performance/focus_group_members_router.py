@@ -103,14 +103,18 @@ def _member_profile(person, names):
     }
 
 
+def _is_unscoped_standalone_cycle_admin(context):
+    return (
+        context.subject_type == SUBJECT_TYPE_SYSTEM_ACCOUNT
+        and context.account_type == SYSTEM_ACCOUNT_TYPE_ADMIN
+        and context.management_role is None
+        and "performance.cycles.manage" in context.permission_codes
+    )
+
+
 def _can_remove_rule_group_members(context, group):
     return group.tab == "semester" and group.scope_setting_mode != 1 and (
-        is_unscoped_focus_group_cycle_admin(context) or (
-            context.subject_type == SUBJECT_TYPE_SYSTEM_ACCOUNT
-            and context.account_type == SYSTEM_ACCOUNT_TYPE_ADMIN
-            and context.management_role is None
-            and "performance.cycles.manage" in context.permission_codes
-        )
+        is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context)
     )
 
 
@@ -385,7 +389,7 @@ async def get_focus_group_members(
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
     visible_employee_nos = None
-    if not (is_unscoped_focus_group_cycle_admin(context) or _can_remove_rule_group_members(context, group)):
+    if not (is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context)):
         _, scoped_people = await _scope(db, context, cycle, group)
         visible_employee_nos = {person.employee_no for person in scoped_people}
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
