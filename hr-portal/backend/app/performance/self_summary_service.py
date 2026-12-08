@@ -439,16 +439,17 @@ def resolve_rating_option(value: object, options: list[dict], *, historical: boo
         ids = (("id", value.get("id")), ("id", value.get("option_id")))
         groups = (ids, (("id", value.get("value")),), (("label", value.get("label")), ("label", value.get("value"))))
     else:
-        groups = ((("id", value), ("label", value)),)
+        groups = ((("id", value),), (("label", value),))
     for candidates in groups:
         for normalize in (False, True):
             for key, candidate in candidates:
                 if not isinstance(candidate, (str, int, float, bool)):
                     continue
                 raw = str(candidate)
-                if not raw.strip():
+                trimmed = raw.strip()
+                if not trimmed or trimmed == "__unknown__":
                     continue
-                text = raw.strip() if normalize else raw
+                text = trimmed if normalize else raw
                 matches = [option for option in options if option.get("id") is not None
                            and option.get(key) is not None and str(option[key]) == text]
                 if matches:

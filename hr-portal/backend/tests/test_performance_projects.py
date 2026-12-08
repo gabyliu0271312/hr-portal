@@ -2534,6 +2534,16 @@ def test_result_opening_requires_a_recognized_historical_rating(answer, ready):
     assert merge_writable(schema, {}, task.answers) == ({"grade": "A"} if answer in ("A", {"id": "A"}) else {})
 
 
+def test_result_view_keeps_unknown_distinct_from_a_formal_rating():
+    from app.performance.self_summary_service import project_self_summary_answers
+
+    schema = [{"fields": [{"id": "grade", "type": "rating", "allow_unknown": True,
+                           "options": [{"id": "A", "label": "__unknown__"}]}]}]
+    assert project_self_summary_answers(schema, {"grade": "__unknown__"}, historical_ratings=True) == {"grade": "__unknown__"}
+    assert project_self_summary_answers(schema, {"grade": {"value": "__unknown__", "option_id": "A"}},
+                                        historical_ratings=True) == {"grade": "A"}
+
+
 def test_result_opening_batch_contract_is_bounded_and_forbids_unexpected_fields():
     from app.performance.projects_router import ResultOpeningBatchPayload
 
