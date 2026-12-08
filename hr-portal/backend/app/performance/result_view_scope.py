@@ -1,13 +1,15 @@
 """Read-only team and focus-person result scopes from frozen cycle snapshots."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.performance.auth_context import PerformanceAccessContext, resolve_trusted_performance_actor
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
+from app.performance.management_scope import named_project_scope
 from app.performance.models import (
     DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE,
     DYNAMIC_IDENTITY_TYPE_APPEAL_HANDLER,
@@ -23,6 +25,7 @@ from app.performance.models import (
     PROJECT_STATUS_STARTED,
 )
 from app.performance.snapshot_service import PerformanceAuthorizationSnapshotService
+from app.performance.subject_visibility_service import subject_read_batch
 
 TEAM_RESULT_KIND = "team"
 FOCUS_RESULT_KIND = "focus"
@@ -164,17 +167,32 @@ async def resolve_result_view_scopes(
     for project_id, member in rows:
         project_members.setdefault(project_id, []).append(member)
 
-    for project in projects:
-        members = project_members.get(project.id, [])
-        member_nos = {member.employee_no for member in members}
-        for kind, allowed_members in readable.items():
-            allowed = allowed_members & member_nos
-            if kind == FOCUS_RESULT_KIND:
-                group_members = focus_group_members_for_project(groups, project)
-                allowed.intersection_update(group_members)
-                allowed.update(member.employee_no for member in members if member.employee_no in group_members
-                               and matching_hrbp_employee_nos(member, hrbp_scopes))
-            if allowed:
-                result[kind].projects.append(project)
-                result[kind].scopes[project.id] = allowed
+    private_groups = [group for group in groups if normalize_focus_group_view_permission(group.view_permission) == 0] if hrbp_scopes else []
+    public_groups = [group for group in groups if normalize_focus_group_view_permission(group.view_permission) == 1] if private_groups else []
+    with subject_read_batch(db):
+        for project in projects:
+            members = project_members.get(project.id, [])
+            member_nos = {member.employee_no for member in members}
+            for kind, allowed_members in readable.items():
+                allowed = allowed_members & member_nos
+                if kind == FOCUS_RESULT_KIND:
+                    group_members = focus_group_members_for_project(groups, project)
+                    allowed.intersection_update(group_members)
+                    hrbp_members = group_members
+                    private_members = focus_group_members_for_project(private_groups, project) & member_nos
+                    if private_members:
+                        admin_context = replace(context, management_role="project_admin", management_cycle_id=cycle_id, management_project_id=None)
+                        try:
+                            scope = await named_project_scope(admin_context, project, db, "performance.frontend.data-view")
+                        except HTTPException as exc:
+                            if exc.status_code != 403:
+                                raise
+                        else:
+                            allowed.update(private_members if scope is None else private_members & scope)
+                            hrbp_members = focus_group_members_for_project(public_groups, project)
+                    allowed.update(member.employee_no for member in members if member.employee_no in hrbp_members
+                                   and matching_hrbp_employee_nos(member, hrbp_scopes))
+                if allowed:
+                    result[kind].projects.append(project)
+                    result[kind].scopes[project.id] = allowed
     return result

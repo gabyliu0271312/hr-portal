@@ -14,6 +14,7 @@
   --performance-matrix-level-column-width: 100px;
   --performance-matrix-empty-rating-width: 108px;
   --performance-matrix-occupied-rating-min-width: 192px;
+  --performance-matrix-empty-height: 246px;
   --performance-report-stat-label-width: 240px;
   --performance-report-stat-rating-min-width: 86px;
   --performance-report-stat-total-width: 110px;
@@ -523,6 +524,7 @@
   --performance-workbench-tab-height: 48px;
   --performance-workbench-tab-radius: 3px;
   --performance-ui-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+  --performance-project-reviewee-add-min-width: 125px;
   --performance-project-status-wait-config: #ed6d0c;
   --performance-project-status-wait-start: #8f959e;
   --performance-project-status-started: #32a645;

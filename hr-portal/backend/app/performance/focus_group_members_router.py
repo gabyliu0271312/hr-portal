@@ -22,7 +22,8 @@ from app.data.employee_roster_contract import format_job_sequence, organization_
 from app.performance.member_identity_service import hydrate_avatar_rows
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.authorization_service import (
-    AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied, is_unscoped_focus_group_cycle_admin,
+    AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService,
+    is_unscoped_focus_group_cycle_admin,
 )
 from app.performance.feature_authorization import PerformanceFeatureAuthorizationService
 from app.performance.models import (
@@ -81,6 +82,14 @@ async def _cycle(db, cycle_id):
 
 async def _scope(db, context, cycle, group):
     try:
+        if context.management_role is not None:
+            actor, people, scopes = await PerformanceObjectAuthorizationService(db).resolve_managed_focus_group_scopes(
+                context, cycle=cycle, groups=[group],
+            )
+            scope = scopes.get(group.id)
+            if scope is None:
+                raise PerformanceObjectAuthorizationDenied("无权维护该人员组成员")
+            return actor, [person for no, person in people.items() if no in scope.employee_nos]
         return await PerformanceFeatureAuthorizationService(db).resolve_focus_group_member_scope(
             context, cycle_ref=cycle.cycle_ref, group=group,
         )
@@ -493,6 +502,33 @@ async def resolve_focus_group_append_candidates(db, context, cycle, group_id, ca
     group = await _group(db, cycle, group_id)
     actor, people = await _scope(db, context, cycle, group)
     return await _restrict_append_candidates(db, group, actor, candidates.intersection(person.employee_no for person in people))
+
+
+@router.get("/{cycle_id}/focus-groups/{group_id}/member-candidates")
+async def search_focus_group_member_candidates(
+    cycle_id: int, group_id: int,
+    keyword: Annotated[str, Query(min_length=1, max_length=100)],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id)
+    actor, people = await _scope(db, context, cycle, group)
+    query = keyword.strip().casefold()
+    if not query:
+        return []
+    existing = set(group.employee_nos or [])
+    matches = [person for person in people if person.employee_no not in existing and (
+        query in person.display_name.casefold() or query in person.employee_no.casefold()
+    )]
+    eligible = await _restrict_append_candidates(db, group, actor, {person.employee_no for person in matches})
+    result = [{
+        "value": person.employee_no,
+        "label": person.display_name,
+        "sub_label": " · ".join(filter(None, (person.employee_no, person.organization_ref or person.department))),
+    } for person in matches if person.employee_no in eligible][:50]
+    await hydrate_avatar_rows(db, result, id_field="value")
+    return result
 
 
 @router.post("/{cycle_id}/focus-groups/{group_id}/members")

@@ -564,6 +564,13 @@
 - UI 门禁：已读 Spec012 ui-interaction/ui-implementation-guardrails、N000/N00 与原F16交互要求；沿用原页面/组件，既有信息架构 bug 修复无需新蓝图。未引入禁止项；不涉及数据仓库/UCP配置或破坏性操作。
 - 未完成/边界：未进行真实 PostgreSQL/JWT API、真实登录完整团队4页签/关注3页签及详情全流程、部署或生产验收；不据本地合成接口截图提升这些状态，F16整体继续未勾选。无数据库迁移，upgrade/downgrade不适用。
 
+### CR-007-F16-B03 双角色关注范围按项目解析（2026-12-08）
+
+- [ ] 本地实现并验证；真实登录、PostgreSQL 及生产验收未执行。用户明确确认：同一关注人在 A 有项目管理员结果查看资格、在 B 仅有 HRBP 权限，A 用项目管理员范围，B 仍保留 HRBP 范围。
+- 权限契约：仅「仅关注人可见」组的可信关注人、且具备该周期 HRBP 配置适用。对每个已启动项目复用 `named_project_scope` 校验 `performance.frontend.data-view`、项目数据管理者配置与可信身份；使用最新项目成员与组员交集。不以仅开通结果或仅有维护权代替查看权；未通过项目管理员校验保留 HRBP，公开组、其他独立结果读取路径和团队结果不变。入口和各结果读取 API 继续复用 `resolve_result_view_scopes`，保留字段裁剪与只读行为。
+- 文件边界：`backend/app/performance/result_view_scope.py`、既有 `test_performance_snapshot_service.py` 与本卡；无新 API、UI、表、迁移、快照写入或外部调用。停止只撤回本卡增量。
+- 证据：隔离 pytest 联合命令见 F17-B02；新增用例覆盖 A/B 两项目、0/兼容 2、非关注人、公开组、仅有开通权不能扩大和团队名单不变。
+
 ## 2026-11-13 CR-007-F13 前台读链路性能优化
 
 - [ ] CR-007-F13：本地实现及自动化回归通过；真实登录/API/PostgreSQL、运行时前后对比与生产验收未完成，不勾选整体验收。
@@ -641,6 +648,15 @@
 - 修复：周期聚合与单项目统一复用 `MatrixPeopleDialog`。聚合路径直接消费矩阵单元格已有人员，弹窗本地搜索、排序、分页，并保留 `project_id`、`root_review_id`、`can_view_detail`；允许行继续透传 `open-member`，无详情权限行不打开侧栏。单项目仍调用原成员分页接口，不新增接口、模型、迁移、权限或平行组件。
 - 自动化：`npm --prefix hr-portal/frontend test -- src/views/performance/ProjectManagement.spec.ts src/components/performance/ProjectPerformanceMatrix.spec.ts --silent --maxWorkers=2 --minWorkers=1` → **2文件65 passed**；覆盖聚合表格展示、拒绝行、允许行打开详情事件、单项目接口及项目管理侧栏接入。`npm --prefix hr-portal/frontend run build` → **vue-tsc＋Vite exit0，3783模块，48.57s**，仅既有VueUse PURE注释提示；目标文件 `git diff --check` 通过。
 - 边界：既有页面小范围回归修复，无新蓝图；未执行真实JWT登录浏览器、真实API／PostgreSQL、生产部署、commit或push，不将本地自动化视为生产验收。
+
+### CR-007-F17-B02 总览按所选角色显示可维护的人员组（2026-12-08）
+
+- [ ] 本地实现并验证；真实登录、PostgreSQL 及生产验收未执行。仅「项目管理 → HRBP／项目管理员 → 总览 → 其他」及现有人员组维护弹窗；只有当前角色在当前周期／项目有至少一个可维护手动组才显示整个区块。未确认权限、错误或无组时隐藏；空手动组有合规候选范围仍可打开、添加。角色／周期／项目切换丢弃旧响应。沿 F17 v1 蓝图，不新增布局或完整蓝图；Spec 012 A01/A02/A05、N000/N00/N11 通用检查适用，数仓、UCP 和破坏性操作不涉及。
+- API：原 `GET /performance/cycles/{cycle_id}/focus-groups/overview` 接收具名 `management_role` 及可选 `project_id`。无具名入口拒绝；枚举无效 422、无权 403、跨周期项目 404；有合法管理范围但无合规组则 `200 {can_show:false,groups:[]}`。锁定周期快照＋当前角色＋关联项目约束共同决定候选范围，`scope_setting_mode=1` 且当前角色已勾选才进入；人数仅计可见成员，关联项目名仅返回授权项目。成员读取、候选、增删及既有 PATCH 沿同一命名范围，不借另一角色或后台周期管理员补权。未具名既有后台／业务调用、变更记录、锁和审计不改；不改筛选词典接口。
+- 文件边界：`backend/app/performance/{authorization_service,focus_groups_router,focus_group_members_router}.py`、既有人员组与对象权限测试；`frontend/src/api/performance.ts`、`ProjectManagement.vue`、两个现有前台人员组弹窗和对应既有测试、`tokens.css`（保留已有按钮尺寸）。无新路由、权限点、表或迁移；不改后台表单、规则组的结果可见性、总览授权管理、外部系统或生产。停止只撤回本卡增量，不改历史数据。
+- 后端联合验证（含 F16-B03，隔离数据库设置）：`DB_HOST=127.0.0.1 DB_PORT=1 PYTHONPATH=hr-portal/backend hr-portal/backend/.venv/Scripts/python.exe -m pytest hr-portal/backend/tests/test_performance_snapshot_service.py hr-portal/backend/tests/test_performance_focus_groups.py hr-portal/backend/tests/test_performance_object_authorization.py hr-portal/backend/tests/test_performance_management_scope.py -q --tb=short` → 125 passed / 2 opt-in 数据库测试 skipped / 1 Starlette 弃用提示。覆盖手动／非手动、双角色、按项目关联、空组、受限人数、候选和增删改的拒绝、不借后台权限；新增人员组 API 用例运行真实 FastAPI 路由，身份和数据库为受控替身；联合管理范围回归另含 SQLite，不代表 PostgreSQL 验收。
+- 前端：`npm --prefix hr-portal/frontend run test --` 先运行 `ProjectManagement.spec.ts`、`FrontFocusGroupManagementDialog.spec.ts`、`performanceManagementContext.spec.ts` 共 122 通过；请求序列化补测与后台 `FocusGroupMemberAddDialog.spec.ts`、`FocusGroupMembersPanel.spec.ts`、`FocusPeopleGroupCreate.spec.ts` 共 48 通过；撤权补测后弹窗 8 通过；`ProjectManagementNavigation.spec.ts`、`Review.spec.ts` 联合 220 通过（重复用例不累加）。`npm --prefix hr-portal/frontend run build`（vue-tsc＋Vite）通过，有既有 VueUse 注释提示；三个变更 Vue 文件 UI 检查 0 违规、目标 diff-check 通过。
+- UI：本地 Chrome 1440×1000，真实 Vue 路由＋全隔离合成 API，管理员可见并打开空手动组、添加按钮可见、HRBP 无合规组时整个区块隐藏、实际人员读取带角色与项目参数；页面异常、未匹配 API、写请求均为 0。[实现截图](../ui-blueprints/CR-007-F17-B02-focus-group-management-implemented.png)。这不是实际登录或生产环境验收。
 
 ### CR-007-F17-UI01 管理角色图标还原（2026-11-18）
 

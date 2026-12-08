@@ -49,11 +49,10 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (isPerformanceRequest) {
     const tracked = config as SwitchRequestConfig
     const management = managementRouteContext()
-    const scopedRequest = /^\/performance\/(project-management(?:\/|$)|projects(?:\/|$)|cycles\/\d+\/(?:result-opening(?:\/|$)|focus-groups\/\d+\/members$)|tasks\/)/.test(config.url || '')
-    if (management && scopedRequest) {
-      config.params = { ...management, ...config.params }
-      tracked.managementContextKey = managementContextKey()
-    }
+    const scopedRequest = /^\/performance\/(project-management(?:\/|$)|projects(?:\/|$)|cycles\/\d+\/result-opening(?:\/|$)|tasks\/)/.test(config.url || '')
+    const explicitlyScopedFocusGroup = /^\/performance\/cycles\/\d+\/focus-groups\//.test(config.url || '') && config.params?.management_role
+    if (management && scopedRequest) config.params = { ...management, ...config.params }
+    if ((management && scopedRequest) || explicitlyScopedFocusGroup) tracked.managementContextKey = managementContextKey()
     tracked.switchEpoch = employeeSwitchEpoch.value
     if (!config.signal) {
       tracked.switchAbort = new AbortController()
