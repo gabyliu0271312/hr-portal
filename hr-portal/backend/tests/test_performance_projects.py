@@ -2504,6 +2504,24 @@ def test_result_opening_requires_complete_tasks_and_configured_rating_answers():
     assert not _result_opening_scope(context(), [(role, grant)], project, SimpleNamespace(organization_ref="分部/研发"))
 
 
+@pytest.mark.parametrize(("answer", "ready"), [
+    ({"option_id": " A "}, True),
+    ({"value": "优秀", "label": "旧文案"}, True),
+    ({"label": "优秀"}, True),
+    ({"id": "优秀"}, False),
+    ({"label": "A"}, False),
+    (" ", False),
+    ("__unknown__", False),
+])
+def test_result_opening_requires_a_recognized_historical_rating(answer, ready):
+    from datetime import UTC, datetime
+    from app.performance.projects_router import _result_ready
+
+    schema = [{"fields": [{"id": "grade", "type": "rating", "options": [{"id": "A", "label": "优秀"}]}]}]
+    task = SimpleNamespace(status="completed", submitted_at=datetime(2026, 10, 19, tzinfo=UTC), answers={"grade": answer})
+    assert _result_ready([task], schema) is ready
+
+
 def test_result_opening_batch_contract_is_bounded_and_forbids_unexpected_fields():
     from app.performance.projects_router import ResultOpeningBatchPayload
 

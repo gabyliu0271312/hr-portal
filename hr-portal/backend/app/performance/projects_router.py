@@ -2204,12 +2204,24 @@ def _matrix_rating_value(value: object, options: list[dict]) -> dict | None:
     if isinstance(value, list):
         value = value[0] if value else None
     if isinstance(value, dict):
-        value = value.get("id") or value.get("value") or value.get("option_id") or value.get("label")
-    if value is None or not str(value).strip():
-        return None
-    text = str(value).strip()
-    return (next((option for option in options if text == str(option.get("id"))), None)
-            or next((option for option in options if text == str(option.get("label"))), None))
+        candidates = (
+            ("id", value.get("id")), ("id", value.get("value")), ("id", value.get("option_id")),
+            ("label", value.get("label")), ("label", value.get("value")),
+        )
+    else:
+        candidates = (("id", value), ("label", value))
+    for normalize in (False, True):
+        for key, candidate in candidates:
+            if not isinstance(candidate, (str, int, float, bool)):
+                continue
+            raw = str(candidate)
+            if not raw.strip():
+                continue
+            text = raw.strip() if normalize else raw
+            for option in options:
+                if option.get(key) is not None and str(option[key]) == text:
+                    return option
+    return None
 
 
 def _task_rating_metadata(schema: list[dict], *, include_readonly=False) -> list[dict]:

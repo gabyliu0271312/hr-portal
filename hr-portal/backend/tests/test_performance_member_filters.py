@@ -512,11 +512,16 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     ({"id": "卓越"}, None),
     ({"label": "grade-a"}, None),
     ({"value": "卓越"}, "卓越"),
+    ({"value": "卓越", "label": "旧文案"}, "卓越"),
     ({"value": "A ", "label": "待改进"}, "卓越"),
+    ({"id": "old-a", "label": "卓越"}, "卓越"),
+    ({"option_id": " grade-a "}, "A"),
+    ({"option_id": 0}, "合格"),
     ("B ", "B "),
 ])
-def test_workbook_distinguishes_rating_ids_and_labels(grade, expected):
+def test_workbook_and_matrix_distinguish_rating_ids_and_labels(grade, expected):
     from app.performance.member_export_data import _text
+    from app.performance.projects_router import _matrix_rating_value
 
     field = {"type": "rating", "options": [
         {"id": "A ", "label": "卓越"},
@@ -524,7 +529,9 @@ def test_workbook_distinguishes_rating_ids_and_labels(grade, expected):
         {"id": "grade-a", "label": "A"},
         {"id": "grade-b", "label": "B "},
         {"id": "B", "label": "良好"},
+        {"id": "0", "label": "合格"},
     ]}
+    assert (_matrix_rating_value(grade, field["options"]) or {}).get("label") == expected
     assert _text(grade, field) == expected
 
 
