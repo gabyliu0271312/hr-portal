@@ -43,14 +43,14 @@ defineProps<{
 </script>
 
 <style scoped>
-.completion-node-card { --grid-card-padding: 16px; }
-.card-title { display: flex; align-items: center; min-width: 0; min-height: 0; max-width: 100%; margin-bottom: 4px; line-height: 22px; }
-.title-text { min-width: 0; overflow: hidden; margin-right: auto; font-size: 14px; font-weight: 600; line-height: 22px; white-space: nowrap; text-overflow: ellipsis; }
-.card-progress { min-width: 0; min-height: 0; margin-bottom: 12px; font-family: 'DIN Alternate', 'LarkHackSafariFont', sans-serif; font-size: 28px; font-weight: 400; line-height: 32px; color: #3370ff; }
-.card-progress.no-start { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; font-size: 20px; font-weight: 600; color: #8f959e; }
-.card-desc { display: flex; align-items: center; min-width: 0; min-height: 0; margin-top: 4px; font-size: 12px; font-weight: 400; line-height: 20px; color: #646a73; }
-.card-bottom { justify-content: space-between; }
-.desc-icon { display: block; flex: 0 0 12px; width: 12px; height: 12px; margin-right: 4px; align-self: center; color: #646a73; line-height: 0; }
+.completion-node-card.grid-card { --grid-card-padding: var(--spacing-4); min-width: var(--performance-completion-card-min-width); padding-block-end: var(--spacing-2); }
+.card-title { display: flex; align-items: center; min-width: 0; min-height: 0; max-width: 100%; margin-bottom: var(--spacing-1); line-height: var(--performance-item-title-line-height); }
+.title-text { min-width: 0; overflow: hidden; margin-right: auto; font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); line-height: var(--performance-item-title-line-height); white-space: nowrap; text-overflow: ellipsis; }
+.card-progress { min-width: 0; min-height: 0; margin-bottom: var(--spacing-3); font-family: 'DIN Alternate', 'LarkHackSafariFont', sans-serif; font-size: var(--performance-completion-progress-font-size); font-weight: var(--font-weight-normal); line-height: var(--performance-completion-progress-line-height); color: var(--color-primary); }
+.card-progress.no-start { font-family: var(--performance-ui-font-family); font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); color: var(--color-text-placeholder); }
+.card-desc { display: flex; align-items: center; min-width: 0; min-height: 0; margin-top: var(--spacing-1); font-size: var(--font-size-xs); font-weight: var(--font-weight-normal); line-height: var(--performance-completion-description-line-height); color: var(--performance-text-secondary); }
+.card-bottom { align-items: baseline; justify-content: space-between; }
+.desc-icon { display: block; flex: 0 0 var(--spacing-3); width: var(--spacing-3); height: var(--spacing-3); margin-right: var(--spacing-1); align-self: center; line-height: 0; }
 .desc-icon svg { display: block; width: 100%; height: 100%; }
 .desc-time { display: flex; min-width: 0; align-items: center; }
 .time-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

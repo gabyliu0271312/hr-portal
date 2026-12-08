@@ -46,6 +46,10 @@
   --performance-report-comparison-legend-size: 15px;
   --performance-report-comparison-legend-height: 26px;
   --performance-report-comparison-example-surface: #f0f4ff;
+  --performance-completion-card-min-width: 300px;
+  --performance-completion-progress-font-size: 28px;
+  --performance-completion-progress-line-height: 32px;
+  --performance-completion-description-line-height: 20px;
   --performance-completion-header-height: 68px;
   --performance-completion-metric-min-width: 144px;
   --performance-completion-state-min-height: 220px;
