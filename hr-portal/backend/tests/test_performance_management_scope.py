@@ -266,10 +266,67 @@ async def test_cycle_matrix_reuses_aggregation_and_rejects_overlap_and_scale_con
     assert overlap.value.detail == "CYCLE_MEMBER_OVERLAP_UNRESOLVED"
     db.session.get(PerformanceProjectMember, 20).employee_no = "VISIBLE2"
     db.session.commit()
-    final.side_effect = [([], {}, ["scale1"]), ([], {}, ["scale2"])]
+    final.side_effect = [([], {}, [[("A", "A", None, None)]]), ([], {}, [[("B", "B", None, None)]])]
     with pytest.raises(HTTPException) as conflict:
         await router.project_management_matrix(1, None, context(), db)
     assert conflict.value.detail == "RATING_SCALE_CONFLICT"
+
+
+@pytest.mark.parametrize("difference", ["color", "id", "label", "code", "order", "overlap"])
+def test_management_cycle_analysis_checks_rating_meaning_not_cross_project_color(scope_db, monkeypatch, difference):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    db = scope_db
+    colors = {"A": "#3370ff", "B": "#f54a45"}
+    for project_id in (1, 2):
+        employee = f"VISIBLE{project_id}"
+        options = [{"id": key, "label": f"评级{key}", "code": key, "color": color} for key, color in colors.items()]
+        if project_id == 2:
+            if difference == "overlap":
+                employee = "VISIBLE1"
+                db.session.get(PerformanceProjectMember, 20).employee_no = employee
+            elif difference == "order":
+                options.reverse()
+            else:
+                options[0][difference] = "#34a853" if difference == "color" else "different"
+        db.insert(PerformanceProjectNodeSnapshot, id=100 + project_id, project_id=project_id, node_id="final",
+                  node_type="evaluation", node_order=1, config={"template": {"include_final_result": True,
+                      "content": [{"type": "rating", "name": "绩效", "options": options,
+                                   "items": [{"id": "grade", "label": "绩效"}]}]}})
+        db.insert(PerformanceNodeTask, id=project_id, project_id=project_id, cycle_ref="C1",
+                  member_snapshot_id=project_id * 10, node_snapshot_id=100 + project_id, target_employee_no=employee,
+                  task_kind="evaluation", status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC),
+                  answers={"grade": "A" if project_id == 1 else "B"})
+    db.session.commit()
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    app.dependency_overrides[router.get_session] = lambda: db
+    app.dependency_overrides[router.get_performance_access_context] = lambda: context()
+    url = "/api/v1/performance/project-management"
+    with TestClient(app) as client:
+        matrix = client.get(f"{url}/matrix", params={"cycle_id": 1})
+        report = client.get(f"{url}/statistics", params={"cycle_id": 1, "dimension": "department"})
+        comparison = client.get(f"{url}/comparison", params={"cycle_id": 1, "kind": "dimension"})
+        self_final = client.get(f"{url}/self-final-comparison", params={"cycle_id": 1})
+    responses = (matrix, report, comparison, self_final)
+
+    if difference == "color":
+        for response in responses:
+            assert response.status_code == 200, response.text
+        matrix_data, report_data = matrix.json(), report.json()
+        assert (matrix_data["total"], matrix_data["completed_count"], matrix_data["pending_count"]) == (2, 2, 0)
+        assert {key: cell["count"] for key, cell in matrix_data["completed_rows"][0]["cells"].items()} == {"A": 1, "B": 1}
+        assert report_data["totalParticipants"] == 2
+        assert report_data["distribution"] == {"A": 1, "B": 1}
+        for data in (matrix_data, report_data):
+            assert {rating["key"]: rating["color"] for rating in data["ratings"]} == colors
+    else:
+        detail = "CYCLE_MEMBER_OVERLAP_UNRESOLVED" if difference == "overlap" else "RATING_SCALE_CONFLICT"
+        for response in responses:
+            assert (response.status_code, response.json()["detail"]) == (409, detail)
 
 
 @pytest.mark.asyncio
