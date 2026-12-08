@@ -3709,29 +3709,32 @@ export interface PerformanceFocusGroupOverview {
 }
 
 export const performanceFocusGroupApi = {
-  async members(cycleId: number, groupId: number, params?: { current?: number; size?: number; keyword?: string; filters?: PerformanceFocusGroupMemberFilters }): Promise<PerformanceFocusGroupMembers> {
+  async members(cycleId: number, groupId: number, params?: { current?: number; size?: number; keyword?: string; filters?: PerformanceFocusGroupMemberFilters }, scope?: PerformanceManagementScope): Promise<PerformanceFocusGroupMembers> {
     const { data } = await api.get<PerformanceFocusGroupMembers>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, {
-      params: params && (params.current || params.size || params.keyword || params.filters)
-        ? {
-            current: params.current,
-            size: params.size,
-            ...(params.keyword ? { keyword: params.keyword } : {}),
-            ...(params.filters && Object.keys(params.filters).length ? { filters: JSON.stringify(params.filters) } : {}),
-          }
-        : undefined,
+      params: scope || params ? {
+        ...scope,
+        current: params?.current,
+        size: params?.size,
+        ...(params?.keyword ? { keyword: params.keyword } : {}),
+        ...(params?.filters && Object.keys(params.filters).length ? { filters: JSON.stringify(params.filters) } : {}),
+      } : undefined,
     })
     return data
   },
-  async overview(cycleId: number): Promise<PerformanceFocusGroupOverview> {
-    const { data } = await api.get<PerformanceFocusGroupOverview>(`/performance/cycles/${cycleId}/focus-groups/overview`)
+  async overview(cycleId: number, scope: PerformanceManagementScope): Promise<PerformanceFocusGroupOverview> {
+    const { data } = await api.get<PerformanceFocusGroupOverview>(`/performance/cycles/${cycleId}/focus-groups/overview`, { params: scope, suppressErrorToast: true })
     return data
   },
-  async addMembers(cycleId: number, groupId: number, employeeNos: string[]): Promise<PerformanceFocusGroupMembers & { added_count: number }> {
-    const { data } = await api.post<PerformanceFocusGroupMembers & { added_count: number }>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { employee_nos: employeeNos })
+  async searchMemberCandidates(cycleId: number, groupId: number, keyword: string, scope: PerformanceManagementScope): Promise<PerformanceFocusGroupOptions['people']> {
+    const { data } = await api.get<PerformanceFocusGroupOptions['people']>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/member-candidates`, { params: { ...scope, keyword } })
     return data
   },
-  async removeMember(cycleId: number, groupId: number, employeeNo: string): Promise<void> {
-    await api.delete(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { params: { employee_no: employeeNo } })
+  async addMembers(cycleId: number, groupId: number, employeeNos: string[], scope?: PerformanceManagementScope): Promise<PerformanceFocusGroupMembers & { added_count: number }> {
+    const { data } = await api.post<PerformanceFocusGroupMembers & { added_count: number }>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { employee_nos: employeeNos }, scope ? { params: scope } : undefined)
+    return data
+  },
+  async removeMember(cycleId: number, groupId: number, employeeNo: string, scope?: PerformanceManagementScope): Promise<void> {
+    await api.delete(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { params: { ...scope, employee_no: employeeNo } })
   },
   async updateMembers(cycleId: number, groupId: number, employeeNos: string[]): Promise<PerformanceFocusGroupMembers> {
     const { data } = await api.patch<PerformanceFocusGroupMembers>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { employee_nos: employeeNos })

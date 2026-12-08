@@ -24,7 +24,9 @@ from app.performance.auth_context import (
     get_performance_access_context,
     require_performance_permission,
 )
-from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.performance.authorization_service import (
+    AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService,
+)
 from app.performance.focus_group_members_router import resolve_focus_group_append_candidates
 from app.performance.models import (
     PerformanceAuthorizationSnapshotPerson,
@@ -609,7 +611,7 @@ class FocusGroupOverviewItem(BaseModel):
 
 
 class FocusGroupOverviewOut(BaseModel):
-    can_show: bool = True
+    can_show: bool
     groups: list[FocusGroupOverviewItem] = Field(default_factory=list)
 
 
@@ -629,32 +631,33 @@ async def focus_group_overview(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ) -> FocusGroupOverviewOut:
-    """前端项目管理「人员组管理」弹窗：该周期全部人员组（周期级 + 关联项目混合，一次全量）。
-
-    对应飞书 group/list（subjectType:3，无 tab 维度/无分页）；Tab = 组名。
-    鉴权复用 get_performance_access_context（与 members 同模型：项目管理员上下文即可查看，
-    维护能力由成员接口的 scope 校验兜底），而非 admin 权限位。
-    """
-    del context  # 能进入项目管理页 = 具备查看上下文；成员维护权限由 members 接口 scope 校验兜底
+    if context.management_role is None:
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     cycle = await _require_cycle(db, cycle_id)
     groups = (await db.execute(
-        select(PerformanceFocusGroup).where(PerformanceFocusGroup.cycle_ref == cycle.cycle_ref)
-        .order_by(PerformanceFocusGroup.id.desc())
+        select(PerformanceFocusGroup).where(
+            PerformanceFocusGroup.cycle_ref == cycle.cycle_ref,
+            PerformanceFocusGroup.scope_setting_mode == 1,
+        ).order_by(PerformanceFocusGroup.id.desc())
     )).scalars().all()
-    project_ids = [value for group in groups for value in (group.activity_ids or [])]
-    names_by_id = await _project_names(db, project_ids)
+    try:
+        _, _, scopes = await PerformanceObjectAuthorizationService(db).resolve_managed_focus_group_scopes(
+            context, cycle=cycle, groups=groups,
+        )
+    except PerformanceObjectAuthorizationDenied as exc:
+        raise HTTPException(403, str(exc)) from exc
     items = [
         FocusGroupOverviewItem(
             id=group.id,
             name=group.name,
             tab=group.tab,
-            count=len(group.employee_nos or []),
+            count=len(scope.employee_nos.intersection(group.employee_nos or [])),
             scope_setting_mode=group.scope_setting_mode,
-            activity_names=[names_by_id.get(value, value) for value in (group.activity_ids or [])],
+            activity_names=scope.activity_names,
         )
-        for group in groups
+        for group in groups if (scope := scopes.get(group.id)) is not None
     ]
-    return FocusGroupOverviewOut(can_show=True, groups=items)
+    return FocusGroupOverviewOut(can_show=bool(items), groups=items)
 
 
 @router.get("/{cycle_id}/focus-groups", response_model=FocusGroupPage)
@@ -789,6 +792,8 @@ async def update_focus_group(
     context: PerformanceAccessContext = Depends(require_performance_permission(FOCUS_GROUP_PERMISSION)),
     db: AsyncSession = Depends(get_session),
 ) -> FocusGroupOut:
+    if context.management_role is not None:
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     cycle = await _require_cycle(db, cycle_id)
     group = await db.get(PerformanceFocusGroup, group_id)
     if group is None or group.cycle_ref != cycle.cycle_ref:

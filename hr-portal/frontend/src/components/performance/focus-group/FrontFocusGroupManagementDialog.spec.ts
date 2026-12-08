@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import FrontFocusGroupManagementDialog from './FrontFocusGroupManagementDialog.vue'
 import { performanceFocusGroupApi, type PerformanceFocusGroupMember, type PerformanceFocusGroupOverview } from '@/api/performance'
@@ -51,7 +51,7 @@ const confirmDialogStub = {
   template: '<div v-if="modelValue" class="confirm-dialog-stub" :data-message="message"><button class="confirm-ok" @click="$emit(\'confirm\')">确认</button></div>',
 }
 const addDialogStub = {
-  props: ['modelValue', 'cycleId', 'groupId', 'currentEmployeeNos'],
+  props: ['modelValue', 'cycleId', 'groupId'],
   emits: ['update:modelValue', 'added'],
   template: '<div v-if="modelValue" class="add-dialog-stub"><button class="add-ok" @click="$emit(\'added\'); $emit(\'update:modelValue\', false)">确定</button></div>',
 }
@@ -63,6 +63,8 @@ function member(overrides: Partial<PerformanceFocusGroupMember> = {}): Performan
     job_family: '序列', job_category: '研发', job_sequence: '序列-研发', added_by: null, added_at: null, ...overrides,
   }
 }
+
+const scope = { management_role: 'hrbp', project_id: 9 } as const
 
 const overview: PerformanceFocusGroupOverview = {
   can_show: true,
@@ -96,15 +98,15 @@ describe('FrontFocusGroupManagementDialog', () => {
     const replaceSpy = vi.spyOn(performanceFocusGroupApi, 'updateMembers')
 
     const wrapper = mount(FrontFocusGroupManagementDialog, {
-      props: { modelValue: true, cycleId: 7, teleport: false },
+      props: { modelValue: true, cycleId: 7, scope, teleport: false },
       global: { stubs },
     })
     await flushPromises()
 
-    expect(overviewSpy).toHaveBeenCalledWith(7)
+    expect(overviewSpy).toHaveBeenCalledWith(7, scope)
     // Tab = 人员组列表（组名）
     expect(wrapper.findAll('.line-tab').map(tab => tab.text())).toEqual(['核心管理干部', '12'])
-    expect(membersSpy).toHaveBeenCalledWith(7, 1, { current: 1, size: 10, keyword: undefined })
+    expect(membersSpy).toHaveBeenCalledWith(7, 1, { current: 1, size: 10, keyword: undefined }, scope)
     expect(wrapper.text()).toContain('甲')
     expect(wrapper.find('.table-total').text()).toBe('2')
     // 手动组（scope_setting_mode=1）：可添加可移除
@@ -112,7 +114,7 @@ describe('FrontFocusGroupManagementDialog', () => {
     await wrapper.findAll('.ui-button').find(button => button.text() === '移除')!.trigger('click')
     await wrapper.get('.confirm-ok').trigger('click')
     await flushPromises()
-    expect(removeSpy).toHaveBeenCalledWith(7, 1, 'E001')
+    expect(removeSpy).toHaveBeenCalledWith(7, 1, 'E001', scope)
     expect(replaceSpy).not.toHaveBeenCalled()
     expect(membersSpy).toHaveBeenCalledTimes(2)
     expect(wrapper.get('.table-total').text()).toBe('1')
@@ -126,35 +128,50 @@ describe('FrontFocusGroupManagementDialog', () => {
       .mockResolvedValueOnce({ group_id: 2, employee_nos: ['E002'], people: [member({ value: 'E002', label: '乙', display_name: '乙' })], total: 1 })
 
     const wrapper = mount(FrontFocusGroupManagementDialog, {
-      props: { modelValue: true, cycleId: 7, teleport: false },
+      props: { modelValue: true, cycleId: 7, scope, teleport: false },
       global: { stubs },
     })
     await flushPromises()
     await wrapper.findAll('.line-tab')[1].trigger('click')
     await flushPromises()
 
-    expect(membersSpy).toHaveBeenLastCalledWith(7, 2, { current: 1, size: 10, keyword: undefined })
+    expect(membersSpy).toHaveBeenLastCalledWith(7, 2, { current: 1, size: 10, keyword: undefined }, scope)
     expect(wrapper.text()).toContain('乙')
   })
 
-  it('renders project hint with activity names and hides 添加 for non-manual groups', async () => {
+  it('renders project hint for a manageable project group', async () => {
     vi.spyOn(performanceFocusGroupApi, 'overview').mockResolvedValue(overview)
     vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 1, employee_nos: [], people: [], total: 0 })
 
     const wrapper = mount(FrontFocusGroupManagementDialog, {
-      props: { modelValue: true, cycleId: 7, teleport: false },
+      props: { modelValue: true, cycleId: 7, scope, teleport: false },
       global: { stubs },
     })
     await flushPromises()
     expect(wrapper.find('.front-fg-dialog__hint').text()).toContain('仅可查看你有权限的人员组成员')
     expect(wrapper.find('.front-fg-dialog__hint--project').exists()).toBe(false)
+    await wrapper.findAll('.line-tab')[1].trigger('click')
+    expect(wrapper.get('.front-fg-dialog__hint--project').text()).toContain('2026年半年度绩效评估')
+  })
+
+  it.each([false, true])('closes without requesting members after access is removed (forbidden=%s)', async forbidden => {
+    const overviewSpy = vi.spyOn(performanceFocusGroupApi, 'overview')
+    if (forbidden) overviewSpy.mockRejectedValue({ response: { status: 403 } })
+    else overviewSpy.mockResolvedValue({ can_show: false, groups: [] })
+    const members = vi.spyOn(performanceFocusGroupApi, 'members')
+    const wrapper = mount(FrontFocusGroupManagementDialog, { props: { modelValue: true, cycleId: 7, scope, teleport: false }, global: { stubs } })
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+    expect(wrapper.emitted('unavailable')).toHaveLength(1)
+    expect(members).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('renders empty state 暂无人员 via empty illustration', async () => {
     vi.spyOn(performanceFocusGroupApi, 'overview').mockResolvedValue(overview)
     vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 1, employee_nos: [], people: [], total: 0 })
     const wrapper = mount(FrontFocusGroupManagementDialog, {
-      props: { modelValue: true, cycleId: 7, teleport: false },
+      props: { modelValue: true, cycleId: 7, scope, teleport: false },
       global: { stubs },
     })
     await flushPromises()
@@ -169,7 +186,7 @@ describe('FrontFocusGroupManagementDialog', () => {
       people: groupId === 2 ? [] : [member({ display_name: `第${params?.current || 1}页成员` })],
     }))
     const wrapper = mount(FrontFocusGroupManagementDialog, {
-      props: { modelValue: true, cycleId: 7, teleport: false },
+      props: { modelValue: true, cycleId: 7, scope, teleport: false },
       global: { stubs: { PerformanceConfirmDialog: confirmDialogStub, FocusGroupFrontMemberAddDialog: addDialogStub } },
     })
     await flushPromises()
@@ -195,10 +212,10 @@ describe('FrontFocusGroupManagementDialog', () => {
     expect(wrapper.find('.table-toolbar .list-toolbar').exists()).toBe(true)
     await wrapper.get('[aria-label="下一页"]').trigger('click')
     await flushPromises()
-    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 2, size: 10, keyword: undefined })
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 2, size: 10, keyword: undefined }, scope)
     table.vm.$emit('page-size-change', 20)
     await flushPromises()
-    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 20, keyword: undefined })
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 20, keyword: undefined }, scope)
     await wrapper.findAll('.line-tab')[1].trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('共 0 条')
@@ -207,45 +224,44 @@ describe('FrontFocusGroupManagementDialog', () => {
     wrapper.unmount()
   })
 
-  it('keeps the old picker load and appends only its selection before refreshing', async () => {
+  it('searches for a new member, appends only the selection, and refreshes the table', async () => {
+    const result = { group_id: 1, employee_nos: ['E001', 'E002'], people: [member(), member({ value: 'E002', display_name: '乙' })], total: 2 }
     vi.spyOn(performanceFocusGroupApi, 'overview').mockResolvedValue(overview)
-    const selected = member({ value: 'E002', label: '乙', display_name: '乙' })
-    const result = { group_id: 1, employee_nos: ['E001', 'E002'], people: [member(), selected], total: 2 }
     const membersSpy = vi.spyOn(performanceFocusGroupApi, 'members')
       .mockResolvedValueOnce({ group_id: 1, employee_nos: ['E001'], people: [member()], total: 1 })
-      .mockResolvedValueOnce({ group_id: 1, employee_nos: ['E002'], people: [selected], total: 1 })
       .mockResolvedValueOnce(result)
-    const addSpy = vi.spyOn(performanceFocusGroupApi, 'addMembers').mockResolvedValue({ ...result, added_count: 1 })
-    const replaceSpy = vi.spyOn(performanceFocusGroupApi, 'updateMembers')
+    const search = vi.spyOn(performanceFocusGroupApi, 'searchMemberCandidates').mockResolvedValue([{ value: 'E002', label: '乙', sub_label: 'E002' }])
+    const add = vi.spyOn(performanceFocusGroupApi, 'addMembers').mockResolvedValue({ ...result, added_count: 1 })
+    const replace = vi.spyOn(performanceFocusGroupApi, 'updateMembers')
     const wrapper = mount(FrontFocusGroupManagementDialog, {
-      props: { modelValue: true, cycleId: 7, teleport: false },
-      global: { stubs: {
-        ...stubs,
-        FocusGroupFrontMemberAddDialog: false,
-        PerformanceDialogShell: {
-          props: ['modelValue'],
-          template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>',
-        },
-        PerformancePersonSelect: {
-          props: ['options'],
-          emits: ['update:modelValue'],
-          template: '<div><button v-for="option in options" :key="option.value" class="picker-option" @click="$emit(\'update:modelValue\', [option.value])">{{ option.label }}</button></div>',
-        },
-      } },
+      props: { modelValue: true, cycleId: 7, scope, teleport: false },
+      attachTo: document.body,
+      global: { stubs: { PerformanceManagementTable: managementTableStub } },
     })
     await flushPromises()
-    await wrapper.find('.ui-button[data-variant="primary"]').trigger('click')
+    await wrapper.get('.list-toolbar').findAll('button').find(button => button.text() === '添加')!.trigger('click')
+    const body = new DOMWrapper(document.body)
+    const dialog = body.get('.performance-dialog[aria-modal="true"]')
+    expect(dialog.text()).toContain('添加人员')
+    const confirm = dialog.findAll('button').find(button => button.text() === '确定')!
+    expect(confirm.attributes('disabled')).toBeDefined()
+    expect(search).not.toHaveBeenCalled()
+    expect(membersSpy).toHaveBeenCalledTimes(1)
+    await dialog.get('.performance-select-shell__selector').trigger('click')
+    await dialog.get('input[role="combobox"]').setValue('乙')
+    await vi.waitFor(() => expect(search).toHaveBeenCalledWith(7, 1, '乙', scope))
     await flushPromises()
-    expect(membersSpy).toHaveBeenNthCalledWith(2, 7, 1, { size: 1000 })
-    expect(wrapper.get('.picker-option').text()).toBe('乙')
-    await wrapper.get('.picker-option').trigger('click')
-    await wrapper.findAll('.front-fg-add__footer button').find(button => button.text() === '确定')!.trigger('click')
+    const option = body.get('.performance-select-shell__popup [role="option"]')
+    expect(option.text()).toContain('乙')
+    await option.trigger('click')
+    await confirm.trigger('click')
     await flushPromises()
-    expect(addSpy).toHaveBeenCalledTimes(1)
-    expect(addSpy).toHaveBeenCalledWith(7, 1, ['E002'])
-    expect(replaceSpy).not.toHaveBeenCalled()
-    expect(membersSpy).toHaveBeenCalledTimes(3)
+    expect(add).toHaveBeenCalledTimes(1)
+    expect(add).toHaveBeenCalledWith(7, 1, ['E002'], scope)
+    expect(replace).not.toHaveBeenCalled()
+    expect(membersSpy).toHaveBeenCalledTimes(2)
     expect(wrapper.get('.management-table-stub').text()).toContain('乙')
+    expect(body.find('.performance-dialog[aria-modal="true"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

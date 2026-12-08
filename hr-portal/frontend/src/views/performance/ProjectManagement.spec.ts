@@ -6,7 +6,7 @@ import { defineComponent, reactive } from 'vue'
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
 import { api } from '@/api/client'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
-import { performanceApi, performanceFilterPresetApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview, type ProjectMember, type ProjectMemberPage } from '@/api/performance'
+import { performanceApi, performanceFilterPresetApi, performanceFocusGroupApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceFocusGroupOverview, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview, type ProjectMember, type ProjectMemberPage } from '@/api/performance'
 import { getPerformanceFilterConditions } from '@/api/performanceFieldSettings'
 import { clearEmployeeSwitch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
@@ -91,8 +91,15 @@ function mountView() {
   })
 }
 
+const noFocusGroups: PerformanceFocusGroupOverview = { can_show: false, groups: [] }
+const manageableFocusGroups: PerformanceFocusGroupOverview = {
+  can_show: true,
+  groups: [{ id: 1, name: '可维护的手动组', tab: 'semester', count: 0, scope_setting_mode: 1, activity_names: [] }],
+}
+
 beforeEach(() => {
   route.query = routeQuery
+  vi.spyOn(performanceFocusGroupApi, 'overview').mockReset().mockResolvedValue(noFocusGroups)
   push.mockReset()
   replace.mockReset()
 })
@@ -1083,15 +1090,12 @@ describe('ProjectManagement', () => {
     const lineTabs = wrapper.findAllComponents({ name: 'PerformanceLineTabs' })
     expect(lineTabs).toHaveLength(1)
 
-    // 总览 tab 渲染完成率面板（8 张环节卡 + 完成率标题）与授权管理面板、其他面板（人员组管理）
     expect(wrapper.findComponent({ name: 'CompletionRatePanel' }).exists()).toBe(true)
     expect(wrapper.findComponent({ name: 'AuthorizationManagementPanel' }).exists()).toBe(true)
     expect(wrapper.text()).toContain('完成率')
     expect(wrapper.text()).toContain('授权管理')
-    expect(wrapper.text()).toContain('其他')
-    expect(wrapper.text()).toContain('人员组管理')
-    expect(wrapper.text()).toContain('可将管理范围内的人员，添加进对应的人员组中')
-    expect(wrapper.findAll('.grid-card')).toHaveLength(3)
+    expect(wrapper.text()).not.toContain('人员组管理')
+    expect(wrapper.findAll('.grid-card')).toHaveLength(2)
     expect(wrapper.findAll('.completion-node-card')).toHaveLength(0)
 
     await tabs[1].trigger('click')
@@ -1682,24 +1686,46 @@ it('routes authorization views to distinct full-screen pages for the selected cy
   wrapper.unmount()
 })
 
-it('renders the 其他 group with a 人员组管理 card whose 查看 does not navigate yet', async () => {
+it('shows an empty but manageable group in 其他 and opens its scoped dialog without navigating', async () => {
   pinia = createPinia(); setActivePinia(pinia)
   usePerformanceProjectContextStore().setNavigation(navigationOf(1))
+  route.query = { cycle_id: '1', management_role: 'project_admin', project_id: '3' }
   vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+  vi.mocked(performanceFocusGroupApi.overview).mockResolvedValue(manageableFocusGroups)
+  const members = vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 1, employee_nos: [], people: [], total: 0 })
   const wrapper = mountView()
   await flushPromises()
   const panels = wrapper.findAllComponents({ name: 'AuthorizationManagementPanel' })
   expect(panels).toHaveLength(2)
   expect(panels[1].props('title')).toBe('其他')
-  const other = panels[1].findAll('.auth-card')
-  expect(other).toHaveLength(1)
-  expect(other[0].text()).toContain('人员组管理')
-  expect(other[0].text()).toContain('可将管理范围内的人员，添加进对应的人员组中')
-  const pushCallsBefore = push.mock.calls.length
-  await other[0].find('.text-button').trigger('click')
-  await flushPromises()
-  expect(push.mock.calls.length).toBe(pushCallsBefore)
+  expect(performanceFocusGroupApi.overview).toHaveBeenCalledWith(1, { management_role: 'project_admin', project_id: 3 })
+  const other = panels[1].get('.auth-card')
+  expect(other.text()).toContain('人员组管理')
+  await other.get('.text-button').trigger('click')
+  await vi.waitFor(() => expect(members).toHaveBeenCalledWith(1, 1, expect.any(Object), { management_role: 'project_admin', project_id: 3 }))
+  expect(push).not.toHaveBeenCalled()
   wrapper.unmount()
+  members.mockRestore()
+})
+
+it('keeps 其他 hidden after a role switch even when the previous role returns eligible groups', async () => {
+  pinia = createPinia(); setActivePinia(pinia)
+  usePerformanceProjectContextStore().setNavigation(navigationOf(1))
+  route.query = { cycle_id: '1', management_role: 'project_admin', project_id: '3' }
+  vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+  let resolvePrevious!: (data: PerformanceFocusGroupOverview) => void
+  const groups = vi.mocked(performanceFocusGroupApi.overview).mockResolvedValue({ can_show: true, groups: [] })
+  groups.mockImplementationOnce(() => new Promise(resolve => { resolvePrevious = resolve }))
+  const wrapper = mountView()
+  await flushPromises()
+  expect(groups).toHaveBeenCalledWith(1, { management_role: 'project_admin', project_id: 3 })
+  route.query = { cycle_id: '1', management_role: 'hrbp' }
+  await flushPromises()
+  expect(groups).toHaveBeenLastCalledWith(1, { management_role: 'hrbp' })
+  resolvePrevious(manageableFocusGroups)
+  await flushPromises()
+  expect(wrapper.findAllComponents({ name: 'AuthorizationManagementPanel' })).toHaveLength(1)
+  expect(wrapper.text()).not.toContain('人员组管理')
 })
 
 

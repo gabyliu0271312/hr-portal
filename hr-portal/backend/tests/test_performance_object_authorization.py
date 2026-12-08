@@ -147,7 +147,7 @@ def test_audit_service_captures_reconstructable_before_and_after_states():
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor
 from app.performance.feature_authorization import PerformanceFeatureAuthorizationService
 from app.performance.authorization_service import PerformanceObjectAuthorizationService
@@ -274,6 +274,201 @@ def focus_auth(monkeypatch):
     service.snapshot_service.resolve_scopes = scopes
     facade = PerformanceFeatureAuthorizationService(db, object_authorization=service)
     return db, context, actor, facade
+
+
+class _NamedFocusDb(_FocusDb):
+    def __init__(self):
+        super().__init__()
+        self.people.append(self.person("C", "丙"))
+        self.people[2].organization_ref = "Admin/Team"
+        self.project_orgs = {person.employee_no: person.organization_ref for person in self.people}
+        self.permission = SimpleNamespace(hrbp_employee_no="actor", scope=["Org"], invisible_people=["actor"])
+        for role in self.roles[1:]:
+            role.function_permission_keys = ["performance.frontend.data-view"]
+        self.projects = [
+            SimpleNamespace(id=3, cycle_ref="C", project_ref="P3", status="STARTED", name="HR项目",
+                            administrators=[], settings={"data_managers": ["HRBP"]}),
+            SimpleNamespace(id=4, cycle_ref="C", project_ref="P4", status="STARTED", name="管理项目",
+                            administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
+            SimpleNamespace(id=5, cycle_ref="C", project_ref="P5", status="STARTED", name="他人项目",
+                            administrators=["其他人"], settings={"data_managers": ["PROJECT_ADMIN"]}),
+            SimpleNamespace(id=6, cycle_ref="OTHER", project_ref="P6", status="STARTED", name="其他周期",
+                            administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
+        ]
+        self.members = {3: {"A"}, 4: {"B", "MISSING"}, 5: {"C"}, 6: {"A"}}
+        self.group.roles_of_managing_scope = ["leader", "hrbp", "activity_manager"]
+        self.group.employee_nos = ["B", "A", "C", "MISSING"]
+        self.groups = {8: self.group}
+        for group_id, group in {
+            9: dict(tab="project", activity_ids=["3", "5", "6", "unknown"], project_ref="P4"),
+            10: dict(employee_nos=[], roles_of_managing_scope=["hrbp"]),
+            11: dict(scope_setting_mode=0),
+            12: dict(scope_setting_mode=2),
+            13: dict(roles_of_managing_scope=["leader"]),
+            14: dict(tab="project", activity_ids=["5"], project_ref=None),
+        }.items():
+            self.groups[group_id] = SimpleNamespace(**{**vars(self.group), "id": group_id, **group})
+        self.project_member_batches = 0
+
+    async def get(self, model, pk):
+        from app.performance.models import PerformanceFocusGroup, PerformanceProject
+
+        if model is PerformanceProject:
+            return next((project for project in self.projects if project.id == pk), None)
+        if model is PerformanceFocusGroup:
+            return self.groups.get(pk)
+        return await super().get(model, pk)
+
+    async def scalar(self, statement):
+        text = str(statement)
+        params = statement.compile().params
+        if "FROM performance_roles" in text:
+            return next((role for role in self.roles if role.code == params["code_1"] and role.is_active), None)
+        if "FROM performance_focus_groups" in text:
+            self.member_locks.append(("FOR UPDATE" in text, statement.get_execution_options().get("populate_existing")))
+            group = self.groups.get(params["id_1"])
+            return group if group and group.cycle_ref == params["cycle_ref_1"] else None
+        if "FROM performance_authorization_snapshots" in text and "status_1" in params:
+            return self.snapshot if self.snapshot and self.snapshot.status == params["status_1"] else None
+        return await super().scalar(statement)
+
+    async def execute(self, statement):
+        text = str(statement)
+        params = statement.compile().params
+        if "JOIN performance_project_members" in text:
+            self.project_member_batches += 1
+            assert "ORDER BY performance_project_member_snapshots.snapshot_version DESC" in text
+            assert params["cycle_ref_1"] == "C"
+            rows = [(project_id, no) for project_id in params["id_1"] for no in self.members[project_id]]
+        elif "FROM performance_focus_groups" in text:
+            rows = [group for group in sorted(self.groups.values(), key=lambda group: -group.id)
+                    if group.cycle_ref == params["cycle_ref_1"] and group.scope_setting_mode == params["scope_setting_mode_1"]]
+        elif "FROM performance_projects" in text:
+            rows = [project for project in self.projects if project.cycle_ref == params["cycle_ref_1"]
+                    and project.status == params["status_1"] and project.id == params.get("id_1", project.id)]
+        elif "FROM performance_project_members" in text and "project_id_1" in params:
+            rows = [SimpleNamespace(employee_no=no, organization_ref=self.project_orgs[no])
+                    for no in self.members[params["project_id_1"]] if no in self.project_orgs]
+        else:
+            return await super().execute(statement)
+        return SimpleNamespace(all=lambda: rows, scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+
+@pytest.fixture
+def named_focus_client(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.core.db import get_session
+    from app.performance import focus_group_members_router, focus_groups_router
+    from app.performance.auth_context import get_performance_access_context, management_request_context
+
+    db = _NamedFocusDb()
+    context = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
+    actor = AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor"))
+    monkeypatch.setattr("app.performance.management_scope.resolve_trusted_performance_actor", actor)
+    monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", AsyncMock(return_value=set()))
+    app = FastAPI()
+    app.include_router(focus_groups_router.router)
+    app.include_router(focus_group_members_router.router)
+    app.dependency_overrides[get_session] = lambda: db
+
+    def request_context(request: Request):
+        return management_request_context(request, context)
+
+    app.dependency_overrides[get_performance_access_context] = request_context
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test"), db, actor
+
+
+@pytest.mark.asyncio
+async def test_named_focus_overview_switches_roles_and_respects_project_bindings(named_focus_client):
+    client, db, actor = named_focus_client
+    url = "/performance/cycles/1/focus-groups/overview"
+    async with client:
+        hrbp = await client.get(url, params={"management_role": "hrbp"})
+        assert hrbp.status_code == 200, hrbp.text
+        assert hrbp.json()["can_show"] is True
+        assert [(g["id"], g["count"], g["activity_names"]) for g in hrbp.json()["groups"]] == [
+            (10, 0, []), (9, 1, ["HR项目"]), (8, 2, []),
+        ]
+        assert db.project_member_batches == 1
+        admin = await client.get(url, params={"management_role": "project_admin"})
+        assert admin.status_code == 200, admin.text
+        assert [(g["id"], g["count"], g["activity_names"]) for g in admin.json()["groups"]] == [
+            (9, 1, ["管理项目"]), (8, 1, []),
+        ]
+        assert db.project_member_batches == 2
+        hrbp_project = await client.get(url, params={"management_role": "hrbp", "project_id": 3})
+        assert [(g["id"], g["count"]) for g in hrbp_project.json()["groups"]] == [(10, 0), (9, 1), (8, 1)]
+        assert all(g["scope_setting_mode"] == 1 for g in hrbp_project.json()["groups"])
+        db.projects[2].administrators = ["管理员"]
+        admin_project = await client.get(url, params={"management_role": "project_admin", "project_id": 4})
+        assert [(g["id"], g["count"], g["activity_names"]) for g in admin_project.json()["groups"]] == [
+            (9, 1, ["管理项目"]), (8, 1, []),
+        ]
+        db.projects[2].administrators = ["其他人"]
+        db.members[4] = {"MISSING"}
+        no_candidates = await client.get(url, params={"management_role": "project_admin", "project_id": 4})
+        assert no_candidates.status_code == 200 and no_candidates.json() == {"can_show": False, "groups": []}
+        db.members[4].add("B")
+        for params, code in [
+            ({}, 403), ({"management_role": "leader"}, 422),
+            ({"management_role": "hrbp", "project_id": 0}, 422),
+            ({"management_role": "project_admin", "project_id": 6}, 404),
+            ({"management_role": "project_admin", "project_id": 5}, 403),
+        ]:
+            assert (await client.get(url, params=params)).status_code == code
+        db.roles[2].function_permission_keys = []
+        assert (await client.get(url, params={"management_role": "project_admin"})).status_code == 403
+        db.roles[2].function_permission_keys = ["performance.frontend.data-view"]
+        actor.return_value = TrustedPerformanceActor("PORTAL_USER", "9")
+        assert (await client.get(url, params={"management_role": "project_admin"})).status_code == 403
+        actor.return_value = TrustedPerformanceActor("EMPLOYEE", "actor")
+        db.snapshot.status = "SYNCED"
+        assert (await client.get(url, params={"management_role": "project_admin"})).status_code == 403
+        db.snapshot.status = "LOCKED"
+        db.groups = {g_id: db.groups[g_id] for g_id in (11, 12, 13, 14)}
+        empty = await client.get(url, params={"management_role": "project_admin"})
+        assert empty.status_code == 200 and empty.json() == {"can_show": False, "groups": []}
+
+
+@pytest.mark.asyncio
+async def test_named_focus_members_and_mutations_share_scope_and_do_not_bypass_for_admin(named_focus_client):
+    client, db, _ = named_focus_client
+    url = "/performance/cycles/1/focus-groups/8/members"
+    hrbp = {"management_role": "hrbp", "project_id": 3}
+    admin = {"management_role": "project_admin", "project_id": 4}
+    candidates = url.replace("/members", "/member-candidates")
+    async with client:
+        assert (await client.get(url, params=hrbp)).json()["employee_nos"] == ["A"]
+        assert (await client.get(url, params=admin)).json()["employee_nos"] == ["B"]
+        assert (await client.get(url.replace("/8/", "/999/"), params=hrbp)).status_code == 404
+        assert (await client.get(url.replace("/8/", "/13/"), params=hrbp)).status_code == 403
+        assert (await client.get(url.replace("/8/", "/14/"), params=admin)).status_code == 403
+        assert (await client.get(candidates, params={**hrbp, "keyword": "丙"})).json() == []
+        assert (await client.post(url, params=hrbp, json={"employee_nos": ["B"]})).status_code == 403
+        assert (await client.patch(url, params=hrbp, json={"employee_nos": ["A", "B"]})).status_code == 403
+        assert (await client.delete(url, params={**hrbp, "employee_no": "B"})).status_code == 403
+        assert (await client.patch(url.removesuffix("/members"), params=hrbp, json={"name": "绕过", "scope_setting_mode": 1})).status_code == 403
+        for group_id in (11, 12):
+            protected = url.replace("/8/", f"/{group_id}/")
+            assert (await client.get(protected, params=hrbp)).status_code == 403
+            assert (await client.post(protected, params=hrbp, json={"employee_nos": ["A"]})).status_code == 409
+            assert (await client.patch(protected, params=hrbp, json={"employee_nos": []})).status_code == 403
+            assert (await client.delete(protected, params={**hrbp, "employee_no": "A"})).status_code == 403
+        assert db.commits == 0 and db.events == []
+        patched = await client.patch(url, params=hrbp, json={"employee_nos": []})
+        assert patched.status_code == 200 and patched.json()["employee_nos"] == []
+        assert db.group.employee_nos == ["B", "C", "MISSING"]
+        response = await client.get(candidates, params={**hrbp, "keyword": "甲"})
+        assert response.status_code == 200 and [person["value"] for person in response.json()] == ["A"]
+        added = await client.post(url, params=hrbp, json={"employee_nos": ["A"]})
+        assert added.status_code == 200 and added.json()["employee_nos"] == ["A"]
+        assert (await client.delete(url, params={**hrbp, "employee_no": "A"})).status_code == 204
+        assert (await client.get(url, params=hrbp)).json()["employee_nos"] == []
+        assert (await client.get(url)).json()["employee_nos"] == ["B", "C", "MISSING"]
+        assert db.commits == len(db.events) == 3
+        assert all((e.actor_type, e.actor_ref) == ("EMPLOYEE", "actor") for e in db.events)
+        assert db.events[-1].after_state == {"employee_nos": ["B", "C", "MISSING"]}
 
 
 @pytest.mark.asyncio
@@ -604,34 +799,15 @@ async def test_focus_rule_semester_system_admin_retains_read_and_remove(focus_au
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tab", ["project", "semester"])
 @pytest.mark.parametrize("role, allowed, denied, project_id", [("hrbp", "A", "B", 3), ("project_admin", "B", "A", 4)])
-async def test_focus_named_view_uses_only_selected_role_and_project(focus_auth, monkeypatch, tab, role, allowed, denied, project_id):
-    from fastapi import FastAPI, Request
-    from httpx import ASGITransport, AsyncClient
-    from app.core.db import get_session
-    from app.performance.auth_context import get_performance_access_context, management_request_context
-    from app.performance.focus_group_members_router import router
-
-    db, _, actor, facade = focus_auth
+async def test_focus_named_view_uses_only_selected_role_and_project(named_focus_client, tab, role, allowed, denied, project_id):
+    client, db, actor = named_focus_client
     db.group.tab = tab
     db.group.activity_ids = ["3", "4"]
-    db.group.roles_of_managing_scope = ["leader", "hrbp", "activity_manager"]
     db.group.employee_nos = ["A", "LEGACY", "B"]
-    db.projects = [SimpleNamespace(id=3, project_ref="P3", administrators=[]), SimpleNamespace(id=4, project_ref="P4", administrators=[])]
     db.people[1].organization_ref = "New/Team"
-    if tab == "semester":
-        db.project_orgs["A"] = "Previous/Team"
+    db.project_orgs["A"] = "New/Team"
     db.permission = SimpleNamespace(hrbp_employee_no="actor", scope=["New"], invisible_people=[])
-    admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.admin",), (), ("performance.cycles.manage",))
-    monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda _: facade)
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[get_session] = lambda: db
-
-    def parse_context(request: Request):
-        return management_request_context(request, admin)
-
-    app.dependency_overrides[get_performance_access_context] = parse_context
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with client:
         url = "/performance/cycles/1/focus-groups/8/members"
         params = {"management_role": role}
         unscoped = await client.get(url)
