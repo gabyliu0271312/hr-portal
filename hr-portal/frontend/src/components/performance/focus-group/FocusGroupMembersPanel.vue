@@ -139,8 +139,7 @@ watch(() => [props.cycleId, props.groupId], () => {
       :empty-text="error || '暂无人员'"
       table-aria-label="人员组成员表格"
       pagination-aria-label="人员组成员分页"
-      scroll-mode="inner"
-      fit-available-height
+      scroll-mode="page"
       row-key="value"
       :show-pagination="false"
       selectable
