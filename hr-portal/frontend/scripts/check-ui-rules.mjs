@@ -42,7 +42,7 @@ const compact = (text) => text?.trim().replace(/\s+/g, ' ') ?? ''
 
 function hardcodedStyle(prop, value, numeric) {
   const unquoted = value.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(['"])(?:\\.|(?!\1)[^\\])*\1/g, ' ')
-  const units = /(?<![\w-])(-?(?:\d+\.?\d*|\.\d+))(px|rem|em|ch|ex|cap|lh|pt|pc|cm|mm|in|q|ms|s)\b/gi
+  const units = /(?<![\w-])([+-]?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?)(px|rem|em|ch|ex|cap|lh|pt|pc|cm|mm|in|q|ms|s)(?![\w\\\u0080-￿-])/gi
   const literals = unquoted.replace(/\burl\([^)]*\)/gi, ' ').replace(/\bvar\(\s*--[\w-]+\s*\)/gi, ' ').replace(/--[\w-]+/g, ' ')
   if (/(?:^|[^\w-])#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*[\da-z]/i.test(literals)) return true
   if ((prop.startsWith('--') || /(?:background|color|shadow|border|outline|fill|stroke|filter|text-decoration|caret)/.test(prop))

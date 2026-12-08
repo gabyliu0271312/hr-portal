@@ -50,7 +50,7 @@ def _export_rating_option(value, options):
         return None
 
     if isinstance(value, dict):
-        for key in ('id', 'option_id'):
+        for key in ('id', 'value', 'option_id'):
             if (option := exact('id', value.get(key))) is not None:
                 return option
         label = value.get('label')
@@ -58,7 +58,7 @@ def _export_rating_option(value, options):
             return exact('label', label) or (exact('label', label.strip()) if isinstance(label, str) else None)
         value = value.get('value')
     if isinstance(value, (str, int, float, bool)) and value != '':
-        return exact('id', value) or _matrix_rating_value(value, options)
+        return exact('id', value) or exact('label', value) or _matrix_rating_value(value, options)
     return None
 
 

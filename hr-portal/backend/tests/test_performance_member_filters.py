@@ -512,6 +512,8 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     ({"id": "卓越"}, None),
     ({"label": "grade-a"}, None),
     ({"value": "卓越"}, "卓越"),
+    ({"value": "A ", "label": "待改进"}, "卓越"),
+    ("B ", "B "),
 ])
 def test_workbook_distinguishes_rating_ids_and_labels(grade, expected):
     from app.performance.member_export_data import _text
@@ -520,6 +522,8 @@ def test_workbook_distinguishes_rating_ids_and_labels(grade, expected):
         {"id": "A ", "label": "卓越"},
         {"id": "A", "label": "待改进"},
         {"id": "grade-a", "label": "A"},
+        {"id": "grade-b", "label": "B "},
+        {"id": "B", "label": "良好"},
     ]}
     assert _text(grade, field) == expected
 
