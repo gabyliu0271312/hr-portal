@@ -100,6 +100,7 @@ PM-001-T02 + PM-001-T03 -> PM-001-T04 -> PM-001-T05
   - 最终复核修复两项：周期管理员成员字段按真实actor解析，不冒充每行成员本人；仅data-view无progress仍可从总览发现项目，completion_nodes为空防止进度泄漏。独立SQL/API专项增加管理员入职日期可见、仅数据权限项目可发现/进度不返回的断言后再次1通过；普通后端整合285通过4跳过。无其他指定读取路径的已确认越权/人员范围泄漏。
   - 2026-12-07 HRBP 来源增量：重点关注、人员组维护和对象授权只认周期设置；移除花名册/动态指派兜底，保留独立管理员、上级和任务权限。`test_performance_management_scope.py` 用隔离 SQLite 验证对象授权的组织、个人/全局排除、跨周期、多 HRBP 和下一请求撤权；`test_performance_object_authorization.py`、`test_performance_snapshot_service.py` 覆盖人员组、重点关注与保留的独立身份。本次未做 PostgreSQL、真实登录及生产验收。
   - 2026-12-08 人员组成员接口：GET／POST／PATCH 按对象授权返回名单，周期管理员保留完整历史名单；项目组 PATCH 对新增成员复用 POST 的关联项目最新成员快照校验，不清理存量成员。重放至 `5d0c0fbd` 后保留主线已有的新增、删除、画像和审计逻辑。对象授权及共享结果定向回归 70 项通过，覆盖撤权、范围内分页、限范围追加响应、项目外拒绝且不落审计。未做真实登录或 PostgreSQL 验收。
+  - PR #25 评审回归：无具名视角且具 `performance.cycles.manage` 的独立绩效管理员（`SYSTEM_ACCOUNT`）恢复规则型周期组 GET 和仅移除（DELETE／PATCH），维持系统账号不能写手动组、规则组不能追加、项目组受原写权限保护。手动组 PATCH 将明确提交的快照外存量成员按提交顺序保存，省略的范围外存量仍保留，新人仍须在原候选范围。具名 HRBP／项目管理员请求禁用后台旁路，只用已选角色和可信员工范围，指定项目时再收窄；拒绝不写入、不落审计。隔离后端定向回归（`python -m pytest tests/test_performance_object_authorization.py tests/test_performance_focus_groups.py tests/test_performance_auth_context.py tests/test_performance_management_scope.py -p no:cacheprovider -q --tb=short`）：134 通过，1 项需显式启用的 PostgreSQL 验收未运行。未做真实登录、部署或生产验收。
 
 ## PM-001-T09 指定用户角色授予/撤销与任务授权权限闭环（2026-11-04）
 

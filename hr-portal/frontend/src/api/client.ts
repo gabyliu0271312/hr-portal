@@ -49,7 +49,7 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (isPerformanceRequest) {
     const tracked = config as SwitchRequestConfig
     const management = managementRouteContext()
-    const scopedRequest = /^\/performance\/(project-management(?:\/|$)|projects(?:\/|$)|cycles\/\d+\/result-opening(?:\/|$)|tasks\/)/.test(config.url || '')
+    const scopedRequest = /^\/performance\/(project-management(?:\/|$)|projects(?:\/|$)|cycles\/\d+\/(?:result-opening(?:\/|$)|focus-groups\/\d+\/members$)|tasks\/)/.test(config.url || '')
     if (management && scopedRequest) {
       config.params = { ...management, ...config.params }
       tracked.managementContextKey = managementContextKey()

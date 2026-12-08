@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
 import { api } from './client'
-import { performanceFilterPresetApi, performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi, resultViewApi } from './performance'
+import { performanceFilterPresetApi, performanceFocusGroupApi, performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi, resultViewApi } from './performance'
 import { performanceCalibrationApi } from './performanceCalibration'
 import { getPerformanceFilterConditions } from './performanceFieldSettings'
 
@@ -20,6 +20,23 @@ afterEach(() => {
 })
 
 describe('management request scope', () => {
+  it('keeps the named role on focus group membership reads and writes, but not on backend requests', async () => {
+    const requests: Parameters<AxiosAdapter>[0][] = []
+    api.defaults.adapter = async config => { requests.push(config); return response(config) }
+    await performanceFocusGroupApi.members(9, 17, { current: 2, size: 20 })
+    await performanceFocusGroupApi.addMembers(9, 17, ['E001'])
+    await performanceFocusGroupApi.updateMembers(9, 17, ['E001'])
+    await performanceFocusGroupApi.removeMember(9, 17, 'E001')
+    expect(requests.map(request => request.method)).toEqual(['get', 'post', 'patch', 'delete'])
+    for (const request of requests) {
+      expect(request.params).toMatchObject({ management_role: 'hrbp', cycle_id: '9', project_id: '29' })
+    }
+    expect(requests[0].params).toMatchObject({ current: 2, size: 20 })
+    expect(requests[3].params).toMatchObject({ employee_no: 'E001' })
+    window.history.replaceState({}, '', '/performance-admin/cycles')
+    await performanceFocusGroupApi.members(9, 17)
+    expect(requests[4].params).toBeUndefined()
+  })
   it('serializes the matrix cell, shared filters and an explicitly empty BU', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []
     api.defaults.adapter = async config => { requests.push(config); return response(config) }
