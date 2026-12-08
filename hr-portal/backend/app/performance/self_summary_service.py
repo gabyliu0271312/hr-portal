@@ -440,11 +440,12 @@ def resolve_rating_option(value: object, options: list[dict], *, historical: boo
         ids = (("id", value.get("id")), ("id", value.get("option_id")))
         generic, label = value.get("value"), value.get("label")
         generic_ids = (("id", generic),)
-        labels = (("label", label), ("label", generic))
+        generic_label, explicit_label = ("label", generic), ("label", label)
+        groups = tuple(((candidate,), modes) for candidate in ids)
         if isinstance(generic, str) and isinstance(label, str) and generic.strip() == label.strip():
-            groups = ((ids, modes), (generic_ids, (False,)), (labels, modes), (generic_ids, (True,)))
+            groups += ((generic_ids, (False,)), ((explicit_label, generic_label), modes), (generic_ids, (True,)))
         else:
-            groups = ((ids, modes), (generic_ids, modes), (labels, modes))
+            groups += ((generic_ids, modes), ((generic_label, explicit_label), modes))
         groups += ((tuple(("label", candidate) for _, candidate in ids), modes),)
     else:
         groups = (((("id", value),), modes), ((("label", value),), modes))

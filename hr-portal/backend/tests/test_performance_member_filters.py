@@ -517,6 +517,8 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     ({"label": "grade-a"}, None),
     ({"value": "卓越"}, "卓越"),
     ({"value": "卓越", "label": "旧文案"}, "卓越"),
+    ({"value": "卓越", "label": "达标"}, "卓越"),
+    ({"id": " grade-a ", "option_id": "B"}, "A"),
     ({"value": "A ", "label": "待改进"}, "卓越"),
     ({"id": "old-a", "label": "卓越"}, "卓越"),
     ({"option_id": " grade-a ", "label": "待改进"}, "A"),
