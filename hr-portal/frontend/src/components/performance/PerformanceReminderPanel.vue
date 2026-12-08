@@ -593,6 +593,13 @@ async function confirmResults() {
       for (const [key, row] of openingPeopleMap.value) {
         if (openedEmployeeNos.value.has(row.employee_no)) openingPeopleMap.value.set(key, { ...row, selectable: false, status: 'unavailable', unavailable_reason: 'ALREADY_OPENED' })
       }
+      if (Object.values(result.skipped_reasons).includes('ORG_MANUAL_OPENING_DISABLED')) {
+        confirmOpen.value = false
+        clearSelection()
+        notice.value = accepted ? `实际开通 ${accepted} 人；本组织已不允许手动开通其余绩效结果` : '本组织已不允许手动开通绩效结果'
+        await load()
+        return
+      }
     }
     confirmOpen.value = false
     if (accepted) selectedKeys.value = []

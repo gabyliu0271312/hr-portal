@@ -2973,6 +2973,9 @@ async def _result_opening_candidates(
     states: dict | None = None,
 ) -> tuple[list[tuple[PerformanceProject, PerformanceProjectMember]], dict[tuple[int, str], str]]:
     """Resolve result-opening qualification once for GET, POST, and overview counts."""
+    if not rows:
+        return [], {}
+    manual_opening_enabled = await PerformanceProjectService.manual_result_opening_enabled(db)
     current = now or datetime.now(UTC)
     projects = {project.id: project for project, _member in rows}
     memberships = {}
@@ -2985,7 +2988,8 @@ async def _result_opening_candidates(
     ))).all()) if projects else set()
     statuses = await _result_opening_employment_statuses(rows, db)
     candidate_projects = {project.id: project for project, member in rows
-                          if (project.id, member.employee_no) not in opened
+                          if manual_opening_enabled
+                          and (project.id, member.employee_no) not in opened
                           and _result_opening_scope(None, grants, project, member)
                           and len(memberships[member.employee_no]) == 1
                           and (statuses.get((member.snapshot_id, member.employee_no)) or getattr(member, "employment_status", None)) == "在职"}
@@ -3007,6 +3011,9 @@ async def _result_opening_candidates(
             continue
         if (statuses.get((member.snapshot_id, member.employee_no)) or getattr(member, "employment_status", None)) != "在职":
             reasons[key] = "EMPLOYEE_NOT_ACTIVE"
+            continue
+        if not manual_opening_enabled:
+            reasons[key] = "ORG_MANUAL_OPENING_DISABLED"
             continue
         reason = _manual_openable(project, member, states[project.id], current)
         if reason:

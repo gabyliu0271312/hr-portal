@@ -71,17 +71,18 @@
   - Non-scope: 不自动取消第二、三项，不扩展逾期运行时策略，不修改历史周期/项目。
   - Definition of done: 主 agent 已核验代码、测试、构建和文档证据；未覆盖的真实浏览器/截图/部署项已明确标记 not-run。
 
-- [ ] PM-T007-T05 系统手动开通设置与项目流程选择联动
-  - Goal/Type: 已有设置增强，关闭 `manual_result_opening_enabled` 后阻止新项目选择手动开通；已有项目保留已选配置和实际开通能力。
-  - Prerequisites/reading: PM-T007-T03/T04；本功能 spec/ui-interaction、Spec 002 START_HERE、Spec 012 UI 守则和 N0001/N0002/N0004/N0005、N1102-N1104、execution-contract、acceptance-evidence、项目流程组件/API/后端校验。
-  - Allowed modifications: `frontend/src/views/performance/PerformanceProjectSettingsPage.vue`、`frontend/src/components/performance/PerformanceProjectFlowSettings.vue` 及其现有 spec；`backend/app/performance/project_service.py`、`backend/tests/test_performance_projects.py`；本功能 spec/ui-interaction/atomic-tasks。现有全局 checkbox、提示框和 token 只复用，不修改。
-  - Forbidden: 运行时结果开通、迁移/模型、权限表、其他设置保存 API、UCP/外部系统和通知设置并行改动。
-  - Input/output contract: 现有 GET `/performance/system-settings/other` 的 `manual_result_opening_enabled`（缺行默认 true）为唯一策略来源；项目 `flow_settings.node_settings[*].result_view.manual_enabled` 格式不变。配置为 false 时，只有原项目未启用手动开通却请求启用（含新建项目）的写入拒绝；原已启用项目不因系统配置切换被静默改写。无新迁移/API 字段；保留原项目更新权限和审计边界。
-  - UI: `/performance/settings/cycles/:cycleId/projects/create` 项目设置流程步骤；禁用未勾选的手动选项，悬停/键盘聚焦说明“组织内暂不允许手动开通绩效结果”。已选配置保留；设置读取失败时不放开选择并提供重试。复用 PerformanceCheckbox、PerformanceDisabledReason 的 token 化提示框和全局 disabled token。小范围既有页面调整，无新蓝图；截图证据如可用另行补齐，不复用其他任务 PNG。
-  - Test contract: Given 开关开/关、历史项目已选/未选、设置读取失败或中途关闭；When 页面选取/直接提交项目接口；Then 可选/禁选、原配置保留、无授权旁路，自动开通不受影响。文件：`PerformanceProjectFlowSettings.spec.ts`、`test_performance_projects.py`；命令：前端 Vitest + build、后端 pytest。实际浏览器、截图、真实数据库未执行时标记 not-run，不将单测等同端到端验收。
-  - Evidence: 后端 `python -m pytest tests/test_performance_projects.py -q`：149 passed、1 warning；前端 `npm.cmd run test -- src/components/performance/PerformanceProjectFlowSettings.spec.ts`：17 passed；`npm.cmd run build`：vue-tsc/Vite 通过，仅第三方 VueUse PURE 注释警告。2026-10-20 在 `hr-portal` 容器内执行 `docker compose build frontend backend` 与 `docker compose up -d --no-deps --force-recreate frontend backend`；迁移日志显示 up to date，前后端容器 running、restart false、exit 0，前端 HTTP 200、Nginx 配置检查通过，构建产物包含联动文案。无浏览器真实项目创建/数据库回读、独立截图、设置加载失败页面实测证据，因此保留 `[ ]`。首次 Vitest 因测试对 disabled input 使用 setValue 的 DOM 状态断言失败、首次 build 因测试类型错误未通过；修正测试后复跑通过。
-  - Non-scope: 禁止历史项目实际手动开通、强制取消历史已选项、变更结果开通权限或计分规则。
-  - Blockers: 真实浏览器与直接项目 API（含权限拒绝、全局开关竞争）的端到端验收尚未完成。
+- [ ] PM-T007-T05 系统手动开通设置与项目流程联动
+  - Goal/Type: 既有设置联动修复。按用户确认的口径，关闭组织开关后，已启动项目也不得手动开通新结果；保留历史结果、项目配置和自动开通。
+  - Prerequisites/reading: PM-T007-T03/T04；本功能 spec/ui-interaction、Spec 002 START_HERE、Spec 012 UI 守则和 N0001/N0002/N0004/N0005、N1102-N1104、execution-contract、acceptance-evidence、项目流程组件和开通接口。
+  - Allowed modifications: `backend/app/performance/project_service.py`、`backend/app/performance/projects_router.py`、`backend/tests/test_performance_projects.py`；`frontend/src/components/performance/PerformanceReminderPanel.vue`、`PerformanceReminderPanel.spec.ts`；本功能现有规格、交互和任务。只做局部修改，保留同文件已有改动；不新增文件。
+  - Input/output contract: 复用组织设置 `manual_result_opening_enabled`（缺行默认 true）和 `_result_opening_candidates`，不改项目配置格式。总览、人员列表和批量提交依据请求裁决时的设置；批量沿用跳过响应，组织禁用原因 `ORG_MANUAL_OPENING_DISABLED`；功能权限和数据范围先于业务禁用原因。
+  - UI: 原流程设置提示、总览“去开通”和人员面板；沿用现有条件渲染，旧页面提交被组织禁用时提示原因、清空选择并刷新；不需要新蓝图。
+  - Test/acceptance: 已启动项目从开→关→开；关闭时总览不可开通、列表不可选、旧选择提交不能写开通记录；已有开通仍可见，自动开通仍执行；开启后按原条件恢复。覆盖既有权限、配置保存和前端提示回归。使用既有 `test_performance_projects.py`、`PerformanceReminderPanel.spec.ts`、`CompletionRatePanel.spec.ts`、`PerformanceProjectFlowSettings.spec.ts` 和 `ProjectManagement.spec.ts`，未执行的浏览器、截图、实际 API/数据库验证不记为通过。
+  - 原工作区证据（2026-12-08）：后端 `test_performance_projects.py`、`test_performance_other_settings.py`、`test_performance_management_scope.py` 完整 pytest 1480 通过、6 跳过；同三文件定向 pytest（`-k 'result_opening or manual_opening or project_management_overview or other_settings'`）150 通过、1 跳过。前端上述四个 spec 共 235 通过；补齐成功列表夹具的 `unavailable_reason: null` 后，开通面板复跑 51 通过，vue-tsc 和 Vite 构建通过。旧选择提交拦截、重新加载、开关恢复、自动开通、已有记录的幂等分支有回归覆盖。
+  - 隔离发布基线 `fb1a4f3c`：上述三个后端 pytest 文件及 `test_performance_effective_results.py` 共 1547 通过、6 跳过，`test_performance_member_identity.py` 的结果开通身份补充用例 1 通过；前端上述四个 spec 共 235 通过。`check:ui-diff` 无新增违规，面板全文件扫描的 26 处存量违规在未修改基线上一致。无新结构或样式，N0001/N0002/N0004/N0005、N1102-N1104 适用。
+  - 未验收：真实登录浏览器走查、截图和运行库验证未执行；不把测试替身结果当作生产验证，因此保留 `[ ]`。无迁移，未部署。
+  - 历史证据（2026-10-20，原配置选择范围）：项目后端 149 项、流程设置组件 17 项及前端构建通过；本地容器构建替换与 HTTP 检查通过，未完成真实项目创建和数据库回读。不作为本次运行时修复证据。
+  - Non-scope: 数据迁移、历史结果/项目配置写回、自动开通规则、权限、外部系统或部署。
 
 - [ ] PM-T007-T02-A 授权提示中英文编辑与真实保存（T02授权子项）
   - Goal/Type: 用户2026-10-20要求按授权提示.txt复用组件开发，确认清空用默认、每种1000字；frontend/backend/API/migration。

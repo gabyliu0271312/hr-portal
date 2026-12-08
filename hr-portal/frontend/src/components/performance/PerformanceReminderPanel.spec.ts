@@ -204,6 +204,33 @@ describe('PerformanceReminderPanel', () => {
     expect(wrapper.find('tbody input[type="checkbox"]').attributes('disabled')).toBeUndefined()
   })
 
+  it('explains an organization shutdown after a stale selection and reloads non-selectable rows', async () => {
+    const api = await import('@/api/performance')
+    const reason = 'ORG_MANUAL_OPENING_DISABLED'
+    const opening = vi.spyOn(api.projectManagementApi, 'openResults').mockResolvedValue({
+      accepted_employee_nos: [], skipped_employee_nos: ['E001'], skipped_reasons: { E001: reason }, notification_status: 'pending_integration',
+    })
+    const people = vi.spyOn(api.projectManagementApi, 'openingPeople')
+    const person = { employee_no: 'E001', display_name: '张三', project_id: 3, project_name: '项目甲' }
+    people.mockResolvedValueOnce({ items: [{ ...person, can_open: true, unavailable_reason: null }], total: 1, page: 1, page_size: 50 })
+    people.mockResolvedValue({ items: [{ ...person, can_open: false, unavailable_reason: reason }], total: 1, page: 1, page_size: 50 })
+    const wrapper = mount(PerformanceReminderPanel, { props: { context, mode: 'open-result' } })
+    await flushPromises()
+    await wrapper.get('tbody input[type="checkbox"]').setValue(true)
+    await wrapper.get('.selection-bar .performance-button--primary').trigger('click')
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--danger')!.click()
+    await flushPromises()
+
+    expect(opening).toHaveBeenCalledWith(1, ['E001'])
+    expect(people).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('本组织已不允许手动开通绩效结果')
+    expect(wrapper.get('tbody input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('selectedKeys')).toEqual([])
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(wrapper.emitted('results-opened')).toBeUndefined()
+  })
+
   it('keeps the list mounted, clears selection and prevents reopening accepted members without reloading', async () => {
     const api = await import('@/api/performance')
     const opening = vi.spyOn(api.projectManagementApi, 'openResults').mockResolvedValue({ accepted_employee_nos: ['E001'], skipped_employee_nos: [], skipped_reasons: {}, notification_status: 'pending_integration' })
