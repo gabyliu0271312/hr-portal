@@ -480,6 +480,26 @@ def resolve_rating_option(value: object, options: list[dict], *, historical: boo
     return next(iter(found_by_id.values())) if len(found_by_id) == 1 else None
 
 
+def rating_answer_evidence(value, field):
+    if field is None:
+        return None
+    if isinstance(value, list):
+        value = next((item for item in value if not _rating_answer_empty(item)), None)
+    if _rating_answer_empty(value):
+        return None, None
+    option = resolve_rating_option(value, field.get("options") or [], label_options=field.get("snapshot_options"))
+    if option is not None:
+        return str(option["id"]), str(option.get("label") or option.get("code") or option["id"])
+    if field.get("allow_unknown") and rating_answer_is_unknown(value):
+        return "__unknown__", "不了解"
+    return None
+
+
+def rating_answer_slots(value, field):
+    values = value if (field or {}).get("allow_multiple") and isinstance(value, list) else [value]
+    return [rating_answer_evidence(item, field) for item in values]
+
+
 def _project_result_view_answer(field: dict, value: object, *, historical_ratings: bool = False) -> object:
     if field.get("type") == "rich_text":
         if isinstance(value, list):

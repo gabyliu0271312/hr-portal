@@ -5356,6 +5356,15 @@ async def test_result_communication_people_use_submitted_final_result_rating_wit
         project, [(communication_task, communication_node, SimpleNamespace())], Db(), for_filter=True)
     assert filter_values[(7, "E1")]["rating:grade"] == "good"
 
+    final_node.config["template"]["content"][0]["items"][0].pop("options")
+    rows = [(communication_task, communication_node, SimpleNamespace())]
+    for answer, expected in [({"id": "retired", "label": "优秀"}, None), ({"option_id": "good", "label": "旧评级"}, "good")]:
+        final_task.answers["grade"] = answer
+        _, display = await routes._communication_final_rating_values(project, rows, Db())
+        _, filters = await routes._communication_final_rating_values(project, rows, Db(), for_filter=True)
+        assert (display[(7, "E1")]["rating:grade"] or {}).get("label") == ("A" if expected else None)
+        assert filters[(7, "E1")]["rating:grade"] == expected
+
     async def available_rows(*args):
         return [(communication_task, communication_node, None)]
 
@@ -9057,15 +9066,23 @@ async def test_employee_result_regions_reference_scope_and_configured_order(monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["allowed", "no_binding", "legacy_mixed_snapshot", "missing_task", "mixed_snapshot", "wrong_project", "wrong_cycle", "wrong_employee", "wrong_final", "missing_member", "published_revoked"])
+@pytest.mark.parametrize("scenario", ["allowed", "legacy_verified_id", "legacy_unproven_label", "no_binding", "legacy_mixed_snapshot", "missing_task", "mixed_snapshot", "wrong_project", "wrong_cycle", "wrong_employee", "wrong_final", "missing_member", "published_revoked"])
 async def test_employee_results_bind_published_snapshot_and_visible_ratings(monkeypatch, scenario):
     from unittest.mock import AsyncMock
     from fastapi import HTTPException
     from app.performance import projects_router as routes
+    from app.performance.models import PerformanceReviewQuestion
     rating = {"content_id": "rating", "type": "rating", "items": [{"id": "grade"}], "options": [{"id": "a", "label": "Label", "description": "Not label"}]}
     final = SimpleNamespace(id=2, node_type="evaluation", node_order=1, config={"template": {"include_final_result": True, "content": [rating]}})
     view = SimpleNamespace(name="结果", config={"template": {"content": [{**rating, "content_slot": "view"}]}})
     task = SimpleNamespace(id=3, project_id=1, cycle_ref="cycle", task_kind="evaluation", member_snapshot_id=8, target_employee_no="E1", node_snapshot_id=2, status="completed", submitted_at="now", answers={"grade": "a"})
+    legacy_rule = scenario in {"legacy_verified_id", "legacy_unproven_label"}
+    if legacy_rule:
+        rating.pop("options")
+        rating["ratingOptionId"] = "123"
+        task.answers["grade"] = {"id": "retired", "label": "Label"}
+        if scenario == "legacy_verified_id":
+            task.answers["grade"]["option_id"] = "a"
     for case, key, value in [("wrong_project", "project_id", 99), ("wrong_cycle", "cycle_ref", "other"), ("wrong_employee", "target_employee_no", "E2"), ("wrong_final", "node_snapshot_id", 99)]:
         if scenario == case:
             setattr(task, key, value)
@@ -9079,21 +9096,30 @@ async def test_employee_results_bind_published_snapshot_and_visible_ratings(monk
         async def scalar(self, statement):
             return SimpleNamespace(result_version=version)
         async def execute(self, statement):
-            rows = [final] if statement.column_descriptions[0]["entity"] is routes.PerformanceProjectNodeSnapshot else tasks
+            entity = statement.column_descriptions[0]["entity"]
+            if entity is PerformanceReviewQuestion:
+                question = SimpleNamespace(id=123, display_mode=None, description=None)
+                rule = SimpleNamespace(config={"levels": [{"id": "a", "label": "Label"}]})
+                return SimpleNamespace(all=lambda: [(question, rule)])
+            rows = [final] if entity is routes.PerformanceProjectNodeSnapshot else tasks
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
     monkeypatch.setattr(routes, "_get_project", AsyncMock(return_value=SimpleNamespace(id=1, cycle_ref="cycle")))
     monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="E1")))
     if scenario == "published_revoked":
         task.revoked_at = "later"
-    state = AsyncMock(return_value=(view, final, None, [] if scenario == "missing_member" else [SimpleNamespace(employee_no="E1")], tasks, []))
+    db = Db()
+    schema = await routes._matrix_node_schema(final, SimpleNamespace(), db) if legacy_rule else []
+    if legacy_rule:
+        assert routes._result_ready(tasks, schema, snapshot_options=routes._snapshot_rating_options(final)) == (scenario == "legacy_verified_id")
+    state = AsyncMock(return_value=(view, final, None, [] if scenario == "missing_member" else [SimpleNamespace(employee_no="E1")], tasks, schema))
     monkeypatch.setattr(routes, "_opening_state", state)
-    if scenario not in {"allowed", "no_binding", "published_revoked"}:
+    if scenario not in {"allowed", "no_binding", "published_revoked", "legacy_verified_id", "legacy_unproven_label"}:
         with pytest.raises(HTTPException) as error:
             await routes.read_my_project_results(1, context(), Db())
         assert error.value.status_code == 404
         return
-    result = await routes.read_my_project_results(1, context(), Db())
-    assert result["results"] == ([] if scenario == "published_revoked" else [{"task_id": 3, "field_id": "grade", "option_id": "a", "label": "Label"}])
+    result = await routes.read_my_project_results(1, context(), db)
+    assert result["results"] == ([] if scenario in {"published_revoked", "legacy_unproven_label"} else [{"task_id": 3, "field_id": "grade", "option_id": "a", "label": "Label"}])
     assert state.call_args.kwargs == {"include_history": True, "member_snapshot_id": 8, "employee_no": "E1"}
     view.config["template"]["content"][0]["settings"] = {"allowView": False}
     result = await routes.read_my_project_results(1, context(), Db())

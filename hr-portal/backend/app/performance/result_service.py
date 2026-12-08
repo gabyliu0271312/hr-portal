@@ -2,12 +2,14 @@
 from copy import deepcopy
 from datetime import UTC, datetime
 from html import unescape
+from itertools import zip_longest
 
 from fastapi import HTTPException
 
 from app.performance.self_summary_service import (
     build_self_summary_schema,
     project_self_summary_answers,
+    rating_answer_slots,
     self_summary_value_empty,
 )
 
@@ -62,17 +64,11 @@ def _project(schema, answers, *, writable=False):
     return deepcopy(projected)
 
 
-def _unresolved_ratings(schema, raw, projected, keys):
+def _unresolved_ratings(schema, raw, keys):
     for key, (section, field) in _fields(schema).items():
-        if field.get("type") != "rating" or key not in keys:
-            continue
-        value = raw[key]
-        if section.get("allow_multiple") and isinstance(value, list):
-            resolved = projected.get(key) or [None] * len(value)
-            if any(item is not None and (not isinstance(item, str) or item.strip()) and found is None
-                   for item, found in zip(value, resolved)):
-                yield key
-        elif value is not None and (not isinstance(value, str) or value.strip()) and projected.get(key) is None:
+        if field.get("type") == "rating" and key in keys and any(
+            slot is None for slot in rating_answer_slots(raw[key], {**field, "allow_multiple": section.get("allow_multiple")})
+        ):
             yield key
 
 
@@ -131,6 +127,38 @@ def _final_result_schema(final):
     return build_self_summary_schema(template)
 
 
+def legacy_rating_baseline(nodes, tasks, source_id, submitted_at, *, exclude=()):
+    at = _calibration_time(submitted_at)
+    if at is None:
+        return None
+    prior = [task for task in tasks if str(_get(task, "id")) not in exclude and _submitted(task)
+             and (when := _calibration_time(_get(task, "submitted_at"))) is not None and when < at]
+    if source_id is not None and not any(str(_get(task, "id")) == str(source_id) for task in prior):
+        return None
+    try:
+        baseline = resolve_effective_result(nodes, prior)
+    except HTTPException as exc:
+        if exc.detail != "CALIBRATION_SOURCE_CONFLICT":
+            raise
+        return None
+    return baseline if source_id is None or str(_get(baseline["source_task"], "id")) == str(source_id) else None
+
+
+def _inherited_rating_evidence(nodes, tasks, source, final, answers):
+    source_node = next((node for node in nodes if _get(node, "id") == _get(source, "node_snapshot_id")), None)
+    if _get(source_node, "node_type") != "calibration":
+        return [], set()
+    fields = _fields(build_self_summary_schema((_get(source_node, "config") or {}).get("template") or {}))
+    inherited = {key for key, (_, field) in _fields(_final_result_schema(final)).items()
+                 if field.get("type") == "rating" and key in answers
+                 and (key not in fields or fields[key][1].get("readonly"))}
+    legacy = legacy_rating_baseline(nodes, tasks, None, _get(source, "submitted_at")) if inherited else None
+    if legacy is None:
+        return [], set()
+    unresolved = inherited.intersection(legacy.get("unresolved_rating_fields", ()))
+    return sorted(key for key in inherited - unresolved if key in legacy["answers"] and legacy["answers"][key] == answers[key]), unresolved
+
+
 def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=None, shared_state=None, unresolved_ratings=None) -> dict:
     nodes = sorted(nodes, key=lambda node: _get(node, "node_order", 0))
     tasks = [task for task in tasks if _get(task, "revoked_at") is None]
@@ -148,11 +176,21 @@ def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=No
         if before_calibration is not None:
             key = f"{before_calibration[0]}:{before_calibration[1]}"
             state = (state.get("checkpoints") or {}).get(key)
-        if state is not None:
+        if state is not None and (state.get("revision") != 0 or before_calibration is not None and shared_state.get("revision")):
             source = next((task for task in tasks if _get(task, "id") == state.get("source_task_id") and _submitted(task)), None)
-            return {"answers": deepcopy(state.get("answers") or {}), "calibrated": bool(state.get("calibrated")),
-                    "source_task": source, "source_kind": state.get("source_kind"),
-                    "source_tasks": [source] if source else [], "shared_state": deepcopy(state)}
+            answers = deepcopy(state.get("answers") or {})
+            result = {"answers": answers, "calibrated": bool(state.get("calibrated")),
+                      "source_task": source, "source_kind": state.get("source_kind"),
+                      "source_tasks": [source] if source else [], "shared_state": deepcopy(state)}
+            inherited, uncertain = _inherited_rating_evidence(nodes, tasks, source, final, answers) if source is not None else ([], set())
+            uncertain.update(state.get("unresolved_rating_fields", ()))
+            if uncertain:
+                result["unresolved_rating_fields"] = sorted(uncertain)
+            if inherited:
+                result["inherited_rating_fields"] = inherited
+            return result
+    if unresolved_ratings is None:
+        unresolved_ratings = set()
     frozen = snapshot.get("full_result_answers")
     has_frozen = isinstance(frozen, dict)
     sources = [task for task in tasks if _get(task, "node_snapshot_id") == _get(final, "id")
@@ -187,12 +225,11 @@ def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=No
                 answers.update(baseline)
                 patch = _merge_partial([_project(schema, _get(task, "answers"), writable=True) for task in submitted])
                 answers.update(patch)
-                if unresolved_ratings is not None:
-                    applied = baseline.keys() | patch.keys()
-                    unresolved_ratings.difference_update(applied)
-                    for task in submitted:
-                        raw = _get(task, "answers") or {}
-                        unresolved_ratings.update(_unresolved_ratings(schema, raw, answers, raw.keys() & applied))
+                applied = baseline.keys() | patch.keys()
+                unresolved_ratings.difference_update(applied)
+                for task in submitted:
+                    raw = _get(task, "answers") or {}
+                    unresolved_ratings.update(_unresolved_ratings(schema, raw, raw.keys() & applied))
             calibrated = True
             source_task, source_kind = submitted[0], "calibration"
             source_tasks.extend(submitted)
@@ -223,11 +260,18 @@ def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=No
                     _conflict()
                 patch = {**effective_patch, **patch}
             answers.update(patch)
+            unresolved_ratings.difference_update(patch)
+            for task in decisions:
+                raw = _get(task, "answers") or {}
+                unresolved_ratings.update(_unresolved_ratings(decision_schema, raw, raw.keys() & patch.keys()))
         source_tasks.extend(decisions)
         source_task = decisions[0] if decisions else (source_tasks[-1] if source_tasks else None)
         source_kind = "result_reconsideration"
-    return {"answers": deepcopy(answers), "calibrated": calibrated, "source_task": source_task,
-            "source_kind": source_kind, "source_tasks": _unique_tasks(source_tasks)}
+    result = {"answers": deepcopy(answers), "calibrated": calibrated, "source_task": source_task,
+              "source_kind": source_kind, "source_tasks": _unique_tasks(source_tasks)}
+    if unresolved_ratings:
+        result["unresolved_rating_fields"] = sorted(unresolved_ratings)
+    return result
 
 
 def _calibration_time(value):
@@ -239,7 +283,59 @@ def _calibration_time(value):
     return (value if value.tzinfo else value.replace(tzinfo=UTC)) if isinstance(value, datetime) else None
 
 
-def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signature, *, shared_state=None, appeal=None):
+def shared_rating_endpoints(nodes, tasks, events, fields_by_node):
+    task_ids = {str(_get(task, "id")): task for task in tasks if _submitted(task)}
+    task_fields = {ref: fields_by_node.get(_get(task, "node_snapshot_id"), {}) for ref, task in task_ids.items()}
+    timeline = []
+    for event, task in events:
+        state = (_get(event, "after_state") or {}).get("shared_result_state")
+        if isinstance(state, dict):
+            at = _calibration_time(state.get("submitted_at") or _get(event, "event_at"))
+            timeline.append((at, _get(event, "id") or 0, event, str(_get(task, "id")), state))
+    timeline.sort(key=lambda item: (item[0] or datetime.min.replace(tzinfo=UTC), item[1]))
+    shared_tasks = {item[3] for item in timeline}
+    revisions, endpoints = {}, {}
+
+    def exact_only(fields):
+        return {key: {**field, "snapshot_options": []} for key, field in fields.items() if field is not None}
+
+    for at, _event_id, event, task_id, state in timeline:
+        fields = task_fields.get(task_id, {})
+        before = _get(event, "before_state") or {}
+        before_ref, after_ref = before.get("source_task_id"), state.get("source_task_id")
+        previous = revisions.get((before.get("revision"), str(before_ref)))
+        old, new = before.get("answers"), state.get("answers")
+        source_fields = task_fields.get(str(before_ref), {}) if before_ref is not None else fields
+        if previous is not None:
+            before_fields = {key: field for key, field in previous[1].items()
+                             if isinstance(old, dict) and isinstance(previous[0], dict)
+                             and key in old and key in previous[0] and old[key] == previous[0][key]}
+            before_fields = {**exact_only(source_fields), **before_fields}
+        elif before.get("revision") or before_ref is None:
+            before_fields = exact_only(source_fields)
+        else:
+            before_fields = dict(source_fields)
+        after_fields = dict(fields if str(after_ref) == task_id else exact_only(fields) if after_ref is None else {})
+        if before.get("revision") == 0 and before_ref is not None and "unresolved_rating_fields" not in before:
+            baseline = legacy_rating_baseline(nodes, tasks, before_ref, at, exclude=shared_tasks)
+            if baseline is not None:
+                before_fields.update(dict.fromkeys(baseline.get("unresolved_rating_fields", ())))
+        before_fields.update(dict.fromkeys(before.get("unresolved_rating_fields") or ()))
+        if isinstance(old, dict) and isinstance(new, dict) and str(after_ref) == task_id:
+            for key, field in before_fields.items():
+                if key in new and key in old and old[key] == new[key] and (
+                    previous is not None or key not in fields or fields[key].get("readonly") or field is None
+                ):
+                    after_fields[key] = field
+        after_fields.update(dict.fromkeys(state.get("unresolved_rating_fields") or ()))
+        endpoints[id(event)] = before_fields, after_fields
+        if state.get("revision") is not None and str(after_ref) == task_id:
+            revisions[(state["revision"], str(after_ref))] = new, after_fields
+    return endpoints
+
+
+def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signature, *, shared_state=None, appeal=None,
+                             rating_fields_by_node=None, rating_fields=()):
     """Latest provable formal rating change; keep decisions and non-rating edits do not advance it."""
     final = next(node for node in nodes if ((_get(node, "config") or {}).get("template") or {}).get("include_final_result"))
     phases = [(_get(node, "id"), phase.get("phase_id")) for node in sorted(nodes, key=lambda node: _get(node, "node_order", 0))
@@ -266,6 +362,31 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
             decisions.append(event)
         else:
             submissions.setdefault(str(_get(event, "subject_ref")), []).append(event)
+    endpoints = shared_rating_endpoints(nodes, tasks, (
+        (event, task) for task in tasks for event in submissions.get(str(_get(task, "id")), ())
+    ), rating_fields_by_node) if rating_fields_by_node is not None else {}
+
+    def record_shared(event, at, before, after):
+        evidence = endpoints.get(id(event))
+        if evidence is None or not isinstance(before, dict) or not isinstance(after, dict):
+            record(at, before, after)
+            return isinstance(before, dict) and isinstance(after, dict) and rating_signature(before) == rating_signature(after)
+        has_unknown = False
+        for key in rating_fields:
+            prior = rating_answer_slots(before.get(key), evidence[0].get(key))
+            current = rating_answer_slots(after.get(key), evidence[1].get(key))
+            for left, right in zip_longest(prior, current, fillvalue=(None, None)):
+                if left is None or right is None:
+                    has_unknown = True
+                elif left[0] != right[0]:
+                    if at is None:
+                        unknown.append(at)
+                    else:
+                        changed.append(at)
+                    return False
+        if has_unknown:
+            unknown.append(at)
+        return not has_unknown
 
     legacy = {}
     shared_revisions = set()
@@ -294,10 +415,9 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
             task_times.add(submitted_at)
             before = _get(event, "before_state") or {}
             after = state.get("answers")
-            record(submitted_at, before.get("answers"), after)
+            unchanged = record_shared(event, submitted_at, before.get("answers"), after)
             shared_revisions.add(state.get("revision"))
-            if (before.get("revision") and isinstance(before.get("answers"), dict) and isinstance(after, dict)
-                    and rating_signature(before["answers"]) == rating_signature(after)):
+            if before.get("revision") and unchanged:
                 shared_noops.append((before["revision"], submitted_at))
         shared_times.update(task_times)
         if at not in task_times and (frozen is None or at is None or at <= frozen):

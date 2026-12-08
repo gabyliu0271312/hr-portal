@@ -641,7 +641,8 @@ def test_change_workbook_resolves_both_sides_from_their_source_snapshots(before_
         assert (detail["Z3"].value, detail["AA3"].value) == expected
 
 
-def test_change_workbook_preserves_rating_provenance_through_comment_only_revision():
+@pytest.mark.parametrize("legacy_manager", [False, True])
+def test_change_workbook_preserves_rating_provenance_through_comment_only_revision(legacy_manager):
     from app.performance.member_export_data import _changes_rows
 
     when = datetime(2026, 12, 6, 2, tzinfo=UTC)
@@ -657,13 +658,18 @@ def test_change_workbook_preserves_rating_provenance_through_comment_only_revisi
         {"revision": 2, "source_task_id": 2, "answers": {"grade": {"label": "优秀"}, "note": "新评语"}},
         {"revision": 3, "source_task_id": 3, "answers": {"grade": "B", "note": "新评语"}},
     ]
-    fields = {node: {"价值贡献": [{"id": "grade", "type": "rating", "options": [
-        {"id": "A", "label": "优秀"}, {"id": "B", "label": "良好"},
-    ]}]} for node in (1, 3)}
+    fields = {node: {"价值贡献": [{"id": "grade", "type": "rating", "readonly": node == 2, "options": [
+        {"id": "A", "label": "旧评级" if node == 2 else "优秀"}, {"id": "B", "label": "优秀" if node == 2 else "良好"},
+    ]}]} for node in (1, 2, 3)}
+    if legacy_manager:
+        tasks[0].answers = states[1]["answers"]
+        states[1]["revision"] = 0
+        states[2]["revision"] = 1
+        states[3]["revision"] = 2
     events = {("PERFORMANCE_NODE_TASK", node): [SimpleNamespace(
-        id=node, event_at=when, actor_type="EMPLOYEE", actor_ref="ADMIN", before_state=states[node - 1],
+        id=node, event_at=when.replace(hour=node), actor_type="EMPLOYEE", actor_ref="ADMIN", before_state=states[node - 1],
         after_state={"shared_result_state": states[node]},
-    )] for node in (1, 2, 3)}
+    )] for node in ((2, 3) if legacy_manager else (1, 2, 3))}
     data = {"overview": [], "detail": []}
     _changes_rows(data, ["员工"] + [None] * 18, nodes, tasks, None, events, fields, {}, 1)
     assert len(data["detail"]) == 1

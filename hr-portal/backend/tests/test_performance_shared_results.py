@@ -44,6 +44,24 @@ def test_formal_shared_result_preserves_readonly_hidden_unknown_and_repeated_val
     assert result["source_actor_ref"] == "real" and state == original
 
 
+@pytest.mark.parametrize(("incoming", "submitted", "unresolved"), [
+    ({"note": "new", "grade": None}, {"note"}, ["grade"]),
+    ({"grade": None}, {"grade"}, []),
+    ({"grade": "A"}, {"grade"}, []),
+    ({"grade": "旧标签"}, {"grade"}, ["grade"]),
+])
+def test_formal_shared_result_does_not_convert_uncertainty_into_a_clear(incoming, submitted, unresolved):
+    schema = [{"fields": [{"id": "grade", "type": "rating", "options": [{"id": "A", "label": "旧标签"}]},
+                          {"id": "note", "type": "rich_text"}]}]
+    state = shared.bootstrap({"answers": {"grade": None}, "unresolved_rating_fields": ["grade"]})
+    result = shared.submit_result(SimpleNamespace(), SimpleNamespace(id=2, task_kind="calibration"), None, schema,
+                                  incoming, SimpleNamespace(actor_type="EMPLOYEE", actor_ref="M1"), state,
+                                  submitted_keys=submitted)
+    assert result["unresolved_rating_fields"] == unresolved
+    assert result["answers"]["grade"] == ("A" if incoming.get("grade") == "A" else None)
+    assert state["unresolved_rating_fields"] == ["grade"]
+
+
 def test_current_shared_result_does_not_reapply_old_calibration_but_historical_checkpoint_remains():
     nodes = [SimpleNamespace(id=10, node_order=1, node_type="evaluation", config={"template": {"include_final_result": True}})]
     state = {"revision": 5, "answers": {"rating": "new-final"}, "source_task_id": 1, "source_kind": "evaluation", "checkpoints": {"20:p": {"answers": {"rating": "before"}}}}
