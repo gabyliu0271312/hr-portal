@@ -6170,9 +6170,16 @@ async def _project_member_detail(
         deadline = _task_window(representative, node, project)[1] if representative else _parse_time((_node_timing(project, node) or {}).get("end_at"))
         relation = relations.get(node.node_id, {})
         submissions = await _calibration_answer_submissions(representative, completed, db) if completed and not anonymous and content_loaded else []
-        if node is final_node and representative is not None and not anonymous and content_loaded and not isinstance(frozen_result, dict):
+        locked_management_final = (read_context is not None and view == "drawer" and content_loaded
+                                   and final_locked and node is final_node and node.node_type == "evaluation")
+        result_submitted = bool(completed or isinstance(frozen_result, dict)) if locked_management_final else None
+        if (node is final_node and not anonymous and content_loaded and not isinstance(frozen_result, dict)
+                and (representative is not None or result_submitted is False)):
             effective = await _effective_member_result(project.id, project.cycle_ref, snapshot_id, employee_no, db, nodes=all_nodes, tasks=all_tasks, member=member)
-            submissions = await _shared_answer_submissions(representative, effective, db)
+            if representative is not None:
+                submissions = await _shared_answer_submissions(representative, effective, db)
+            if result_submitted is not None:
+                result_submitted = bool(result_submitted or effective["source_tasks"] or (effective.get("shared_state") or {}).get("submitted_at"))
         history = []
         if node is final_node and content_loaded and not anonymous:
             history_schema, _ = project_reference_content(templates[node.id], relations.get(node.node_id, {}), {})
@@ -6199,6 +6206,7 @@ async def _project_member_detail(
             "task_id": representative.id if representative is not None and not anonymous else None,
             "task_kind": node.node_type, "employee_no": employee_no, "status": status,
             "is_final_evaluation": node is final_node and node.node_type == "evaluation",
+            **({"result_submitted": result_submitted} if result_submitted is not None else {}),
             "deadline_at": deadline, "submitted_at": representative.submitted_at if representative and not anonymous else None,
             "submitted_by": next((item["display_name"] for item in submissions if representative is not None and item["submitted_at"] == representative.submitted_at), None),
             "answer_submissions": submissions, "result_history": history,

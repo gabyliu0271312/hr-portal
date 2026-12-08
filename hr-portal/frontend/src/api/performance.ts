@@ -2010,6 +2010,7 @@ export type PerformanceReferenceTab = {
   status: 'not_started' | 'pending' | 'overdue' | 'completed'
   task_kind?: string
   is_final_evaluation?: boolean
+  result_submitted?: boolean
   deadline_at?: string | null
   submitted_by?: string | null
   submitted_at?: string | null
