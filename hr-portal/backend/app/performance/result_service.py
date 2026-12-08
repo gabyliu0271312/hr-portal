@@ -1,6 +1,7 @@
 """Resolve submitted performance results without database access or mutations."""
 from copy import deepcopy
 from datetime import UTC, datetime
+from html import unescape
 
 from fastapi import HTTPException
 
@@ -340,9 +341,16 @@ def _calibration_untyped_content(value):
     if isinstance(value, list):
         parts = [_calibration_untyped_content(item) for item in value]
         return [part for part, _ in parts], any(unknown for _, unknown in parts)
-    if isinstance(value, str) and self_summary_value_empty({}, value):
+    if isinstance(value, str) and self_summary_value_empty({}, unescape(value)):
         return None, bool(value.strip())
     return value, False
+
+
+def _calibration_without_blank_slots(value):
+    if not isinstance(value, list):
+        return value
+    parts = (_calibration_without_blank_slots(item) for item in value)
+    return [part for part in parts if not _calibration_answer_blank(part, {})]
 
 
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
@@ -428,7 +436,10 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
         if field is None and left != right:
             left, uncertain_left = _calibration_untyped_content(left)
             right, uncertain_right = _calibration_untyped_content(right)
-            uncertain |= uncertain_left or uncertain_right
+            if uncertain_left or uncertain_right:
+                uncertain = True
+                left = _calibration_without_blank_slots(left)
+                right = _calibration_without_blank_slots(right)
         if not _calibration_answer_blank(left, field or {}):
             before_content[key] = left
         if not _calibration_answer_blank(right, field or {}):

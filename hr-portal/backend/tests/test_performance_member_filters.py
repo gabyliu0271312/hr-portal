@@ -1615,6 +1615,7 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
     ({"grade": "B"}, {"grade": "C"}, ["VISIBLE2"]), ({}, {"grade": "C"}, ["VISIBLE2"]),
     (None, {"grade": "C"}, []), ({}, {"note": "<p><br></p>"}, []),
     ({"grade": "<B>"}, {"grade": "<A>"}, ["VISIBLE2"]),
+    ({"historical_note": ["同意"]}, {"historical_note": ["同意", "&lt;p&gt;&lt;br&gt;&lt;/p&gt;"]}, []),
 ])
 async def test_management_member_calibration_filters_net_formal_results(management_filter_api, baseline, end_answers, changed):
     api = management_filter_api
