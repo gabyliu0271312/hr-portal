@@ -33,7 +33,7 @@
                   <p v-else-if="!stableLoading && loadingDimensions[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
                   <div v-else-if="errors[section.key]" class="report-state" role="alert"><p>{{ errors[section.key] }}</p><button type="button" @click="loadDimension(section.key)">重新加载</button></div>
                   <template v-else-if="reports[section.key]">
-                    <ProjectReportMatrix :report="reports[section.key]!" :hide-empty-rows="hideEmptyClassificationRows && classificationDimensions.has(section.key)" @people="openStatisticsPeople(section.key, $event)" @indicator-change="changeIndicator(section.key, $event)" />
+                    <ProjectReportMatrix :report="reports[section.key]!" :hide-empty-rows="hideEmptyRows || (hideEmptyClassificationRows && classificationDimensions.has(section.key))" @people="openStatisticsPeople(section.key, $event)" @indicator-change="changeIndicator(section.key, $event)" />
                     <PerformanceLoadingIndicator v-if="stableLoading && loadingDimensions[section.key]" class="report-comparison-loading" :label="`正在加载${section.label}`" />
                   </template>
                   <p v-else class="report-placeholder report-placeholder--idle">统计数据尚未加载</p>
@@ -84,7 +84,7 @@ import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type
 import { useProjectReportNavigation } from './useProjectReportNavigation'
 
 const classificationDimensions = new Set<ProjectReportDimension>(['sequence', 'level', 'tenure'])
-const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; embedded?: boolean; stableLoading?: boolean; hideEmptyClassificationRows?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; embedded?: boolean; stableLoading?: boolean; hideEmptyRows?: boolean; hideEmptyClassificationRows?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const peopleColumnKeys = defineModel<string[] | null>('peopleColumnKeys', { default: null })
 const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
