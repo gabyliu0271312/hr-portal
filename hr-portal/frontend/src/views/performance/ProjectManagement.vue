@@ -612,7 +612,6 @@ function applyOverview(loaded: ProjectManagementOverview) {
 
 let overviewRequest = 0
 let pendingOverviewStatistics: number | null = null
-let refreshStatisticsOnReturn = false
 let disposed = false
 let contextReady = false
 let selectingCycle = false
@@ -632,11 +631,8 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
   const scope = { ...requestedScope.value }
   const includeStatistics = (statisticsOnly || background) && activeTab.value === 'overview'
   pendingOverviewStatistics = includeStatistics ? request : null
-  const bypassCache = includeStatistics && (freshStatistics || refreshStatisticsOnReturn)
-  if (includeStatistics) {
-    refreshStatisticsOnReturn = false
-    hideResultOpening()
-  }
+  const bypassCache = includeStatistics && (freshStatistics || hasResultOpeningNode(overview.value))
+  if (includeStatistics) hideResultOpening()
   loading.value = !statisticsOnly && !background
   statisticsLoading.value = statisticsOnly && !background
   if (!background) statisticsLoaded.value = false
@@ -645,13 +641,21 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
   error.value = ''
   const current = () => !disposed && request === overviewRequest && key === scopeKey.value && version === projectContext.cacheVersion
   try {
-    const resourceKey = ['management-overview', cycleId, scope, includeStatistics, ...(overviewRequestFilters.value ? [overviewFiltersKey.value] : [])]
-    const loadResource = () => overviewRequestFilters.value
-      ? projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics, overviewRequestFilters.value)
-      : projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics)
-    const loaded = bypassCache ? await loadResource()
+    const filters = overviewRequestFilters.value
+    const resourceKey = ['management-overview', cycleId, scope, includeStatistics, ...(filters ? [overviewFiltersKey.value] : [])]
+    let requestedHere = false
+    const loadResource = () => {
+      requestedHere = true
+      return filters ? projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics, filters)
+        : projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics)
+    }
+    let loaded = bypassCache ? await loadResource()
       : await projectContext.loadResource(JSON.stringify(resourceKey), loadResource, 15_000, value => !hasResultOpeningNode(value))
     if (!current()) return
+    if (!requestedHere && hasResultOpeningNode(loaded)) {
+      loaded = await loadResource()
+      if (!current()) return
+    }
     if (loaded.active_cycle && cycleId != null && loaded.active_cycle.cycle_id !== cycleId) throw new Error('INVALID_MANAGEMENT_CYCLE')
     if (!route.query.management_role && (loaded.active_role || !loaded.categories)) {
       const role = loaded.active_role || 'project_admin'
@@ -704,7 +708,6 @@ watch([activeTab, loading], () => {
     if (pendingOverviewStatistics === overviewRequest) {
       overviewRequest++
       pendingOverviewStatistics = null
-      refreshStatisticsOnReturn = true
       statisticsLoaded.value = false
     }
     if (hasResultOpeningNode(overview.value)) {
@@ -722,7 +725,6 @@ function clearScopeState() {
   closeDelegationToast()
   overviewRequest++
   pendingOverviewStatistics = null
-  refreshStatisticsOnReturn = false
   statisticsLoaded.value = false
   statisticsLoading.value = false
   statisticsError.value = ''

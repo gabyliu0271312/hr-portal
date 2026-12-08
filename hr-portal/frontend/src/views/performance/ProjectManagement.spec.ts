@@ -1262,6 +1262,32 @@ describe('ProjectManagement', () => {
     expect(wrapper.text()).toContain('50.00%')
   })
 
+  it('rechecks a result opening action from an older request after the page remounts', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'overview' })
+    const resultNode = { key: 'view-result', title: '查看绩效结果', status: 'active' as const, completed_count: 1, total_count: 2, completion_rate: 50, deadline_at: null, can_open_result: true, openable_count: 1 }
+    let finishOld!: (value: ProjectManagementOverview) => void
+    let finishFresh!: (value: ProjectManagementOverview) => void
+    const statistics = vi.fn()
+      .mockImplementationOnce(() => new Promise(done => { finishOld = done }))
+      .mockImplementationOnce(() => new Promise(done => { finishFresh = done }))
+    vi.mocked(mockedApi.overview).mockImplementation(async (_cycle, _scope, includesStatistics) => includesStatistics ? statistics() : overviewOf())
+    const first = mountView()
+    await flushPromises()
+    expect(finishOld).toBeTypeOf('function')
+    first.unmount()
+    const returned = mountView()
+    await flushPromises()
+    expect(returned.text()).not.toContain('去开通')
+    finishOld(overviewOf({ completion_nodes: [resultNode] }))
+    await flushPromises()
+    expect(finishFresh).toBeTypeOf('function')
+    expect(returned.text()).not.toContain('去开通')
+    finishFresh(overviewOf({ completion_nodes: [{ ...resultNode, can_open_result: false, openable_count: 0 }] }))
+    await flushPromises()
+    expect(returned.text()).not.toContain('去开通')
+    expect(returned.text()).toContain('50.00%')
+  })
+
   it('suppresses a stale opening action without interrupting the pending project timeline', async () => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', project_id: '3', tab: 'overview' })
     const timeline = [{ node_id: 'appeal', node_name: '结果复议处理', node_type: 'result_reconsideration', node_order: 8, start_at: null, end_at: null, status: 'in_progress' as const }]

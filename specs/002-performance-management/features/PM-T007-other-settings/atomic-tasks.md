@@ -80,6 +80,7 @@
   - Test/acceptance: 已启动项目从开→关→开；关闭时总览不可开通、列表不可选、旧选择提交不能写开通记录；已有开通仍可见，自动开通仍执行；开启后按原条件恢复。覆盖既有权限、配置保存和前端提示回归。使用既有 `test_performance_projects.py`、`PerformanceReminderPanel.spec.ts`、`CompletionRatePanel.spec.ts`、`PerformanceProjectFlowSettings.spec.ts` 和 `ProjectManagement.spec.ts`，未执行的浏览器、截图、实际 API/数据库验证不记为通过。
   - 原工作区证据（2026-12-08）：后端 `test_performance_projects.py`、`test_performance_other_settings.py`、`test_performance_management_scope.py` 完整 pytest 1480 通过、6 跳过；同三文件定向 pytest（`-k 'result_opening or manual_opening or project_management_overview or other_settings'`）150 通过、1 跳过。前端上述四个 spec 共 235 通过；补齐成功列表夹具的 `unavailable_reason: null` 后，开通面板复跑 51 通过，vue-tsc 和 Vite 构建通过。旧选择提交拦截、重新加载、开关恢复、自动开通、已有记录的幂等分支有回归覆盖。
   - 隔离发布基线 `fb1a4f3c`：上述三个后端 pytest 文件及 `test_performance_effective_results.py` 共 1547 通过、6 跳过，`test_performance_member_identity.py` 的结果开通身份补充用例 1 通过；前端上述四个 spec 共 235 通过。`check:ui-diff` 无新增违规，面板全文件扫描的 26 处存量违规在未修改基线上一致。无新结构或样式，N0001/N0002/N0004/N0005、N1102-N1104 适用。
+  - PR #30 复核回归（主线 `4004686f`）：6 个后端测试文件 1738 通过、6 跳过；另有 5 项身份测试在原未改动基线 `fb1a4f3c` 同样失败，隔离复跑时排除，不计为通过。回归覆盖空页开关、项目原拒绝原因、跨页清空以及总览重新挂载、旧请求隔离和时间线独立加载。
   - 未验收：真实登录浏览器走查、截图和运行库验证未执行；不把测试替身结果当作生产验证，因此保留 `[ ]`。无迁移，未部署。
   - 历史证据（2026-10-20，原配置选择范围）：项目后端 149 项、流程设置组件 17 项及前端构建通过；本地容器构建替换与 HTTP 检查通过，未完成真实项目创建和数据库回读。不作为本次运行时修复证据。
   - Non-scope: 数据迁移、历史结果/项目配置写回、自动开通规则、权限、外部系统或部署。
