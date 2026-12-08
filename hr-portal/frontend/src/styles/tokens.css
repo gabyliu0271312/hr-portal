@@ -11,6 +11,7 @@
   --performance-evaluation-loading-min-height: 320px;
   --performance-tab-loading-content-height: 440px;
   --performance-report-entry-loading-height: 370px;
+  --performance-matrix-level-column-width: 100px;
   --performance-report-stat-label-width: 240px;
   --performance-report-stat-rating-min-width: 86px;
   --performance-report-stat-total-width: 110px;
