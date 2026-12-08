@@ -2507,19 +2507,25 @@ def test_result_opening_requires_complete_tasks_and_configured_rating_answers():
 @pytest.mark.parametrize(("answer", "ready"), [
     ({"option_id": " A "}, True),
     ({"value": "优秀", "label": "旧文案"}, True),
+    ({"id": "retired-a", "label": "优秀"}, True),
     ({"label": "优秀"}, True),
     ({"id": "优秀"}, False),
     ({"label": "A"}, False),
+    ({"id": "retired-b", "label": "达标"}, False),
     (" ", False),
     ("__unknown__", False),
 ])
 def test_result_opening_requires_a_recognized_historical_rating(answer, ready):
     from datetime import UTC, datetime
     from app.performance.projects_router import _result_ready
+    from app.performance.self_summary_service import project_self_summary_answers
 
-    schema = [{"fields": [{"id": "grade", "type": "rating", "options": [{"id": "A", "label": "优秀"}]}]}]
+    schema = [{"fields": [{"id": "grade", "type": "rating", "options": [
+        {"id": "A", "label": "优秀"}, {"id": "B", "label": "达标"}, {"id": "C", "label": "达标"},
+    ]}]}]
     task = SimpleNamespace(status="completed", submitted_at=datetime(2026, 10, 19, tzinfo=UTC), answers={"grade": answer})
     assert _result_ready([task], schema) is ready
+    assert project_self_summary_answers(schema, task.answers) == ({"grade": "A"} if ready else {})
 
 
 def test_result_opening_batch_contract_is_bounded_and_forbids_unexpected_fields():

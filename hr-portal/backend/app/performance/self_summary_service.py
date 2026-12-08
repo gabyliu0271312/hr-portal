@@ -418,22 +418,46 @@ def project_reference_content(source_template: dict, relation: dict, answers: di
     return schema, project_self_summary_answers(schema, answers, include_readonly=True)
 
 
+def resolve_rating_option(value: object, options: list[dict]) -> dict | None:
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if isinstance(value, dict):
+        ids = (("id", value.get("id")), ("id", value.get("option_id")))
+        candidates = (("id", value.get("value")), ("label", value.get("label")), ("label", value.get("value")))
+        passes = ((False, ids), (True, ids), (False, candidates), (True, candidates))
+    else:
+        candidates = (("id", value), ("label", value))
+        passes = ((False, candidates), (True, candidates))
+    for normalize, candidates in passes:
+        for key, candidate in candidates:
+            if not isinstance(candidate, (str, int, float, bool)):
+                continue
+            raw = str(candidate)
+            if not raw.strip():
+                continue
+            text = raw.strip() if normalize else raw
+            matches = [option for option in options if option.get("id") is not None
+                       and option.get(key) is not None and str(option[key]) == text]
+            if matches:
+                return matches[0] if key == "id" or len(matches) == 1 else None
+    return None
+
+
 def _project_result_view_answer(field: dict, value: object) -> object:
     if field.get("type") == "rich_text":
         if isinstance(value, list):
             return [sanitize_rich_text(item) for item in value]
         return sanitize_rich_text(value) if value is not None else value
-    option_ids = {str(option.get("id")) for option in field.get("options") or []}
     if field.get("type") == "rating":
         candidate = value
         if isinstance(candidate, dict):
             candidate = candidate.get("id") or candidate.get("value") or candidate.get("option_id")
         if candidate == "__unknown__" and field.get("allow_unknown"):
             return candidate
-        if candidate is None or str(candidate) not in option_ids:
-            return None
-        return str(candidate)
+        option = resolve_rating_option(value, field.get("options") or [])
+        return str(option["id"]) if option is not None else None
     if field.get("type") == "tag_with_followup":
+        option_ids = {str(option.get("id")) for option in field.get("options") or []}
         if not isinstance(value, dict):
             if isinstance(value, list):
                 return {"tags": [str(item) for item in value if str(item) in option_ids]}

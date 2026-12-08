@@ -32,7 +32,7 @@ from app.integrations.feishu.models import FeishuNotificationLog
 from app.integrations.feishu.notification_service import send_notification
 from app.integrations.feishu.schemas import FixedUsersRule, MessageConfig, NotificationConfig
 from app.users.models import User
-from app.performance.self_summary_service import build_self_summary_schema, hydrate_self_summary_template, iter_self_summary_field_instances, project_reference_content, project_result_view_contents, result_view_content_sources, project_self_summary_answers, resolve_self_summary_content, sanitize_self_summary_answers, self_summary_field_requires_value, self_summary_instance_unknown, self_summary_value_empty
+from app.performance.self_summary_service import build_self_summary_schema, hydrate_self_summary_template, iter_self_summary_field_instances, project_reference_content, project_result_view_contents, result_view_content_sources, project_self_summary_answers, resolve_rating_option, resolve_self_summary_content, sanitize_self_summary_answers, self_summary_field_requires_value, self_summary_instance_unknown, self_summary_value_empty
 from app.performance.subject_visibility_service import load_subject_visibility_rules, mask_profile_values, resolve_subject_visibility_role, subject_profile_items, subject_read_batch
 from app.data.employee_roster_contract import ORGANIZATION_FIELDS, format_job_sequence, organization_leaf, organization_path
 from app.performance.executor_config import normalize_executor_config
@@ -2200,30 +2200,6 @@ def _matrix_level_sort_key(level: str) -> tuple[int, int, str]:
     return (1, 0, level)
 
 
-def _matrix_rating_value(value: object, options: list[dict]) -> dict | None:
-    if isinstance(value, list):
-        value = value[0] if value else None
-    if isinstance(value, dict):
-        candidates = (
-            ("id", value.get("id")), ("id", value.get("value")), ("id", value.get("option_id")),
-            ("label", value.get("label")), ("label", value.get("value")),
-        )
-    else:
-        candidates = (("id", value), ("label", value))
-    for normalize in (False, True):
-        for key, candidate in candidates:
-            if not isinstance(candidate, (str, int, float, bool)):
-                continue
-            raw = str(candidate)
-            if not raw.strip():
-                continue
-            text = raw.strip() if normalize else raw
-            for option in options:
-                if option.get(key) is not None and str(option[key]) == text:
-                    return option
-    return None
-
-
 def _task_rating_metadata(schema: list[dict], *, include_readonly=False) -> list[dict]:
     metadata = []
     seen_keys: set[str] = set()
@@ -2250,7 +2226,7 @@ def _task_rating_metadata(schema: list[dict], *, include_readonly=False) -> list
 def _rating_values_from_answers(answers: dict, metadata: list[dict]) -> dict[str, dict | None]:
     values = {}
     for item in metadata:
-        option = _matrix_rating_value(answers.get(item["answer_key"]), item["options"])
+        option = resolve_rating_option(answers.get(item["answer_key"]), item["options"])
         values[item["key"]] = None if option is None else {
             "label": str(option.get("code") or option.get("label") or option.get("id")),
             "color": option.get("color"),
@@ -2467,7 +2443,7 @@ async def _project_final_ratings(project, employee_nos, db, *, member_snapshot_i
             task = effective["source_task"]
             if task is None or employee_no not in employee_nos:
                 continue
-            option = _matrix_rating_value(effective["answers"].get(field.get("id")), options)
+            option = resolve_rating_option(effective["answers"].get(field.get("id")), options)
             if option is None:
                 continue
             normalized = {"key": str(option.get("id")), "label": str(option.get("code") or option.get("label") or option.get("id")), "color": option.get("color")}
@@ -2532,7 +2508,7 @@ async def _project_self_ratings(project, employee_nos, db, *, member_snapshot_id
                     or getattr(task, "status", None) != "completed" or task.target_employee_no not in employee_nos
                     or str(getattr(task, "handler_ref", task.target_employee_no)) != str(task.target_employee_no)):
                 continue
-            option = _matrix_rating_value((task.answers or {}).get(field.get("id")), options)
+            option = resolve_rating_option((task.answers or {}).get(field.get("id")), options)
             if option is None:
                 continue
             normalized = {"key": str(option.get("id")), "label": str(option.get("code") or option.get("label") or option.get("id")), "color": option.get("color")}
@@ -2660,7 +2636,7 @@ def _result_ready(tasks: list[PerformanceNodeTask], schema: list[dict]) -> bool:
         for field in fields:
             options = field.get("options") or []
             answer = (task.answers or {}).get(field["id"])
-            if not options or _matrix_rating_value(answer, options) is None:
+            if not options or resolve_rating_option(answer, options) is None:
                 return False
     return True
 
@@ -3446,7 +3422,7 @@ async def _published_employee_result(project, employee_no, context, db, *, lock=
             for field in section.get("fields") or []:
                 if field.get("type") != "rating":
                     continue
-                option = _matrix_rating_value(content["answers"].get(field["id"]), field.get("options") or [])
+                option = resolve_rating_option(content["answers"].get(field["id"]), field.get("options") or [])
                 if option is not None:
                     results.append({"task_id": content["task_id"], "field_id": field["id"], "option_id": str(option["id"]), "label": str(option.get("label") or "")})
     regions = await _employee_result_regions(project, view, final_tasks, contents, employee_no, context, db)
@@ -3666,7 +3642,7 @@ async def _performance_reference_records(cycle_ref, employee_no, db, *, opening_
             for section in content["form_schema"]:
                 for field in section.get("fields") or []:
                     if field.get("type") == "rating":
-                        option = _matrix_rating_value(content["answers"].get(field["id"]), field.get("options") or [])
+                        option = resolve_rating_option(content["answers"].get(field["id"]), field.get("options") or [])
                         if option is not None and option.get("label"):
                             ratings.append({"name": field["label"], "value": str(option["label"]),
                                             **{key: option[key] for key in ("code", "color")
@@ -5475,7 +5451,7 @@ async def _report_rating_modified_times(project, nodes, members, tasks, effectiv
 
     def rating_signature(answers):
         return tuple((option or {}).get("id") for rating in metadata
-                     for option in [_matrix_rating_value(answers.get(rating["answer_key"]), rating["options"])])
+                     for option in [resolve_rating_option(answers.get(rating["answer_key"]), rating["options"])])
 
     return {key: final_rating_modified_at(
         nodes, tasks_by_key.get(key, ()), effective_results[key], grouped.get(key, ()), rating_signature,
@@ -5669,7 +5645,7 @@ async def _project_member_rows(project, scope, keyword, sort_by, sort_order, con
         for rating in metadata:
             if rating["key"] not in item["column_values"]:
                 continue
-            option = _matrix_rating_value(answers.get(rating["answer_key"]), rating["options"])
+            option = resolve_rating_option(answers.get(rating["answer_key"]), rating["options"])
             filter_values[rating["key"]] = None if option is None or option.get("id") is None else {
                 "value": str(option["id"]), "label": str(option.get("code") or option.get("label") or option["id"]),
                 "color": option.get("color"),
@@ -10675,7 +10651,7 @@ async def _communication_final_rating_values(project, rows, db, *, for_filter=Fa
         return metadata, {key: {
             item["key"]: str(option["id"]) if option is not None and option.get("id") is not None else None
             for item in metadata
-            for option in [_matrix_rating_value(result["answers"].get(item["answer_key"]), item["options"])]
+            for option in [resolve_rating_option(result["answers"].get(item["answer_key"]), item["options"])]
         } for key, result in results.items()}
     return metadata, {key: _rating_values_from_answers(result["answers"], metadata) for key, result in results.items()}
 

@@ -12,7 +12,7 @@ from app.performance.models import (
     PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot,
     PerformanceResultReconsideration,
 )
-from app.performance.self_summary_service import hydrate_self_summary_template, project_reference_content
+from app.performance.self_summary_service import hydrate_self_summary_template, project_reference_content, resolve_rating_option
 
 _ID_HEADERS = ('工号', '邮箱', '飞书用户 ID', 'User ID')
 _STAGES = ('manager', 'calibration', 'appeal')
@@ -45,9 +45,7 @@ def _text(value, field):
     if isinstance(value, list):
         return '\n'.join(text for item in value if (text := _text(item, field)) is not None) or None
     if field['type'] == 'rating':
-        from app.performance.projects_router import _matrix_rating_value
-
-        option = _matrix_rating_value(value, field.get('options') or [])
+        option = resolve_rating_option(value, field.get('options') or [])
         return (option.get('label') or option.get('code')) if option else None
     if field['type'] != 'rich_text' or not isinstance(value, (str, int, float, bool)) or value == '':
         return None
