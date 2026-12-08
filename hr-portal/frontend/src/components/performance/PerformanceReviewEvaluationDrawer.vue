@@ -21,20 +21,21 @@
         <section v-else-if="task?.management_tabs && !loading && !error && managementTab" class="performance-review-evaluation-drawer__tab-content">
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ managementTab.node_name }}</span><PerformanceChangeHistory v-if="managementTab.reconsideration?.history.length || managementTab.result_history?.length" :key="managementTab.key" :history="managementTab.reconsideration?.history || managementTab.result_history || []" :sections="managementTab.reconsideration?.form_schema || managementTab.form_schema" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" /></div>
-            <PerformancePromptNotice v-if="clock > unsubmittedStageDeadline" type="warning" multiline role="status" class="performance-review-evaluation-drawer__stage-deadline">
+            <PerformancePromptNotice v-if="stageDeadlinePassed" type="warning" multiline role="status" class="performance-review-evaluation-drawer__stage-deadline">
               <template #icon><PerformanceWarningFilledIcon inline /></template>
               该环节已于 {{ formatDate(managementTab.deadline_at) }} 截止；如有疑问，请联系你的 HRBP。
             </PerformancePromptNotice>
             <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" :readonly="referencePage" @edit="editReconsideration" @remind="remindReconsideration" />
-            <PerformanceLockedEvaluationContent v-else-if="managementTabLocked" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="managementTabAnonymous" :completion-message="lockedFinalCompletionMessage" />
+            <PerformanceLockedEvaluationContent v-else-if="managementTabLocked && !lockedEmptyFinal" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="managementTabAnonymous" :completion-message="lockedFinalCompletionMessage" />
             <template v-else>
+            <PerformanceReviewCompletionNotice v-if="lockedEmptyFinal && !stageDeadlinePassed" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
             <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" compact-action :message="message" @edit="edit" />
-            <PerformanceReferenceContent v-if="!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
+            <PerformanceReferenceContent v-if="!lockedEmptyFinal && (!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed')" :reference="managementTab" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
             <div v-else class="performance-stage-empty">
-              <img v-if="managementTab.status === 'not_started'" src="/performance-not-started.svg" alt="" width="120" height="121">
+              <img v-if="managementStageNotStarted" src="/performance-not-started.svg" alt="" width="120" height="121">
               <img v-else src="/performance-no-submit.svg" alt="" width="120" height="120">
-              <p>{{ managementTab.status === 'not_started' ? '未开始' : '暂未提交' }}</p>
-              <div v-if="!referencePage && managementTab.status !== 'not_started'" class="performance-stage-empty__actions">
+              <p>{{ managementStageNotStarted ? '未开始' : '暂未提交' }}</p>
+              <div v-if="!referencePage && !managementStageNotStarted && !managementTabLocked" class="performance-stage-empty__actions">
                 <button v-if="stageView?.can_fill" type="button" class="performance-stage-empty__fill" @click="fillStage">填写评估</button>
                 <PerformanceReminderButton v-else-if="stageView?.can_remind" @click="openRemind" />
               </div>
@@ -92,7 +93,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { ElMessage } from 'element-plus'
-import { performanceReviewApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
+import { FINAL_RESULT_LOCKED_MESSAGE, performanceReviewApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
 import UiSurface from '../ui/UiSurface.vue'
 import PerformanceLineTabs, { type PerformanceLineTab } from './PerformanceLineTabs.vue'
@@ -120,6 +121,7 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   referencePage?: boolean
   memberManagement?: boolean
+  memberListEntry?: boolean
   showResultNotices?: boolean
   lockedFinalNoticeScope?: 'current' | 'team'
   taskId?: number | string | null
@@ -174,6 +176,8 @@ const historyReference = computed(() => {
 const currentManagementTab = computed(() => Boolean(task.value?.task_id != null && managementTab.value && (task.value.node_id ? managementTab.value.node_id === task.value.node_id : managementTab.value.task_id === task.value.task_id)))
 const managementTabEditable = computed(() => currentManagementTab.value && !managementTabLocked.value && taskEditable.value)
 const managementTabLocked = computed(() => Boolean(managementTab.value?.final_result_locked || currentManagementTab.value && task.value?.final_result_locked || task.value?.stage_views?.some(view => view.node_id === managementTab.value?.node_id && view.final_result_locked)))
+const lockedEmptyFinal = computed(() => props.memberListEntry && managementTabLocked.value && managementTab.value?.is_final_evaluation === true && managementTab.value.result_submitted === false)
+const managementStageNotStarted = computed(() => !lockedEmptyFinal.value && managementTab.value?.status === 'not_started')
 const stageView = computed(() => {
   const tab = managementTab.value
   if (!tab || tab.status === 'completed') return null
@@ -215,9 +219,11 @@ const unsubmittedCalibrationResult = computed(() => {
 const calibrationDeadline = computed(() => task.value?.task_kind === 'calibration' ? Date.parse(task.value.deadline_at || '') : NaN)
 const unsubmittedStageDeadline = computed(() => {
   const tab = managementTab.value
-  if (!props.showResultNotices || !tab?.task_id || tab.kind === 'reviewer_360'
+  if (!props.showResultNotices || !tab) return NaN
+  if (!lockedEmptyFinal.value && (!tab.task_id || tab.kind === 'reviewer_360'
     || !(tab.task_kind === 'result_communication' || tab.is_final_evaluation)
-    || tab.status === 'completed' || tab.submitted_at || tab.answer_submissions?.length) return NaN
+    || (props.memberListEntry && tab.result_submitted === true)
+    || tab.status === 'completed' || tab.submitted_at || tab.answer_submissions?.length)) return NaN
   return Date.parse(tab.deadline_at || '')
 })
 const lockedFinalDeadline = computed(() => {
@@ -228,6 +234,7 @@ const lockedFinalDeadline = computed(() => {
   return Date.parse(tab.deadline_at || '')
 })
 const clock = ref(Date.now())
+const stageDeadlinePassed = computed(() => clock.value > unsubmittedStageDeadline.value)
 const lockedFinalCompletionMessage = computed<PerformanceCompletionMessage | undefined>(() => {
   const tab = managementTab.value
   if (!tab || !(clock.value > lockedFinalDeadline.value)) return

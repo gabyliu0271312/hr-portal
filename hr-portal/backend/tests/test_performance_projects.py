@@ -14536,6 +14536,45 @@ async def test_management_main_tab_uses_actual_audit_submitter_not_handler(manag
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", [None, "evaluation", "calibration", "shared", "no_final_task"])
+async def test_locked_management_drawer_distinguishes_formal_result_from_calibration_completion(management_member_data, source):
+    from datetime import UTC, datetime
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    data = management_member_data
+    data.project.status = "STARTED"
+    data.nodes.append(data.node(25, "calibration"))
+    data.nodes[-1].config["calibration"] = {"phases": [{"phase_id": "first"}]}
+    final = data.task(2, submitted=source == "evaluation")
+    final.due_at = datetime(2020, 1, 1, tzinfo=UTC)
+    final.answers = {}
+    calibration = data.task(7, 25, submitted=source == "calibration")
+    calibration.phase_id = "first"
+    calibration.calibration_completed_at = datetime.now(UTC)
+    calibration.answers = {}
+    data.tasks[:] = [calibration] if source == "no_final_task" else [final, calibration]
+    if source == "shared":
+        data.members[0].shared_result_state = {"answers": {}, "submitted_at": "2026-01-07T00:00:00Z", "source_actor_type": "PORTAL_USER", "source_actor_ref": "42"}
+
+    app = FastAPI()
+    app.include_router(data.routes.router, prefix="/api/v1")
+    app.dependency_overrides[data.routes.get_session] = lambda: data.db
+    app.dependency_overrides[data.routes.get_performance_access_context] = lambda: context()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        path = "/api/v1/performance/projects/1/members/E1/detail?root_review_id=1&view=drawer&tab=management-node-20"
+        response = await client.get(path)
+        assert response.status_code == 200, response.text
+        detail = response.json()
+    tab = next(tab for tab in detail["management_tabs"] if tab["node_id"] == "node-20")
+    stage = next(stage for stage in detail["stage_views"] if stage["node_id"] == tab["node_id"])
+    assert tab["final_result_locked"] and tab["answers"] == {}
+    assert tab["result_submitted"] is (source in {"evaluation", "calibration", "shared"})
+    assert not stage["can_fill"] and not stage["can_remind"]
+    if source == "shared":
+        assert not tab["submitted_at"] and not tab["answer_submissions"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("submitted", [False, True])
 async def test_explicit_calibration_completion_locks_final_without_rewriting_task(management_member_data, monkeypatch, submitted):
     from copy import deepcopy
