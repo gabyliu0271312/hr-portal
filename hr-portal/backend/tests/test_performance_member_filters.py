@@ -505,6 +505,25 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     assert _question_values(fields, {"grade": grade}, ("价值贡献",)) == ["优秀"]
 
 
+@pytest.mark.parametrize(("grade", "expected"), [
+    ("A ", "卓越"),
+    ({"option_id": "A "}, "卓越"),
+    ({"label": "A"}, "A"),
+    ({"id": "卓越"}, None),
+    ({"label": "grade-a"}, None),
+    ({"value": "卓越"}, "卓越"),
+])
+def test_workbook_distinguishes_rating_ids_and_labels(grade, expected):
+    from app.performance.member_export_data import _text
+
+    field = {"type": "rating", "options": [
+        {"id": "A ", "label": "卓越"},
+        {"id": "A", "label": "待改进"},
+        {"id": "grade-a", "label": "A"},
+    ]}
+    assert _text(grade, field) == expected
+
+
 def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula():
     from openpyxl import load_workbook
     from app.performance.member_export_data import _changes_rows

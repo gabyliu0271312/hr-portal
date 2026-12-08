@@ -41,13 +41,32 @@ class _PlainText(HTMLParser):
         self.parts.append(data)
 
 
+def _export_rating_option(value, options):
+    from app.performance.projects_router import _matrix_rating_value
+
+    def exact(key, candidate):
+        if isinstance(candidate, (str, int, float, bool)) and candidate != '':
+            return next((option for option in options if str(option.get(key, '')) == str(candidate)), None)
+        return None
+
+    if isinstance(value, dict):
+        for key in ('id', 'option_id'):
+            if (option := exact('id', value.get(key))) is not None:
+                return option
+        label = value.get('label')
+        if label not in (None, ''):
+            return exact('label', label) or (exact('label', label.strip()) if isinstance(label, str) else None)
+        value = value.get('value')
+    if isinstance(value, (str, int, float, bool)) and value != '':
+        return exact('id', value) or _matrix_rating_value(value, options)
+    return None
+
+
 def _text(value, field):
     if isinstance(value, list):
         return '\n'.join(text for item in value if (text := _text(item, field)) is not None) or None
     if field['type'] == 'rating':
-        from app.performance.projects_router import _matrix_rating_value
-
-        option = _matrix_rating_value(value, field.get('options') or [])
+        option = _export_rating_option(value, field.get('options') or [])
         return (option.get('label') or option.get('code')) if option else None
     if field['type'] != 'rich_text' or not isinstance(value, (str, int, float, bool)) or value == '':
         return None
