@@ -113,6 +113,22 @@ def test_historical_calibration_does_not_restore_an_older_rating_when_unresolved
     assert result["answers"]["rating"] == expected
 
 
+@pytest.mark.parametrize(("answer", "proven"), [({"label": "达标"}, False), (None, True), ("B", True)])
+def test_rating_change_time_does_not_treat_ambiguous_calibration_as_clearing(answer, proven):
+    from app.performance.result_service import final_rating_modified_at
+
+    nodes = _nodes()
+    nodes[1].config["template"]["content"][0]["items"][0]["options"] = [
+        {"id": "A", "label": "达标"}, {"id": "B", "label": "达标"},
+    ]
+    calibration_at = NOW.replace(hour=2)
+    tasks = [_task(), _calibration(answers={"rating": answer}, submitted_at=calibration_at)]
+    effective = resolve_effective_result(nodes, tasks)
+    assert final_rating_modified_at(nodes, tasks, effective, [], lambda answers: (answers.get("rating"),)) == (
+        calibration_at.isoformat() if proven else None
+    )
+
+
 def test_multiple_equal_final_tasks_do_not_lose_submission_metadata():
     first, second = _task(), _task(2)
     result = resolve_effective_result(_nodes(), [first, second])

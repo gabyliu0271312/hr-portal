@@ -1,6 +1,7 @@
 from collections import defaultdict
 from datetime import UTC
 from html.parser import HTMLParser
+from itertools import zip_longest
 import re
 from zoneinfo import ZoneInfo
 
@@ -12,7 +13,7 @@ from app.performance.models import (
     PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot,
     PerformanceResultReconsideration,
 )
-from app.performance.self_summary_service import hydrate_self_summary_template, project_reference_content, resolve_rating_option
+from app.performance.self_summary_service import hydrate_self_summary_template, project_reference_content, rating_answer_is_unknown, resolve_rating_option
 
 _ID_HEADERS = ('工号', '邮箱', '飞书用户 ID', 'User ID')
 _STAGES = ('manager', 'calibration', 'appeal')
@@ -45,8 +46,8 @@ def _text(value, field):
     if isinstance(value, list) and (field['type'] != 'rating' or field.get('allow_multiple')):
         return '\n'.join(text for item in value if (text := _text(item, field)) is not None) or None
     if field['type'] == 'rating':
-        option = resolve_rating_option(value, field.get('options') or [])
-        return (option.get('label') or option.get('code')) if option else None
+        option = _rating_text(value, field)
+        return option[1] if option is not None else None
     if field['type'] != 'rich_text' or not isinstance(value, (str, int, float, bool)) or value == '':
         return None
     value = str(value)
@@ -71,7 +72,7 @@ def _question_fields(schema, snapshot_options):
                 label = group + '评语'
             if label in (*_QUESTIONS, '重点工作', '最终反馈'):
                 if field['type'] == 'rating':
-                    field = {**field, 'allow_multiple': section.get('allow_multiple'), 'options': snapshot_options.get(field['id'], [])}
+                    field = {**field, 'allow_multiple': section.get('allow_multiple'), 'snapshot_options': snapshot_options.get(field['id'], [])}
                 result[label].append(field)
     return result
 
@@ -306,24 +307,28 @@ def _assessment_rows(data, base, project, nodes, tasks, events, fields, people, 
                            + _question_values(fields.get(latest.node_snapshot_id, {}), answers, labels))
 
 
-def _audit_rating(value, field):
+def _rating_text(value, field):
+    if field is None:
+        return None
+    option = resolve_rating_option(value, field.get('options') or [], label_options=field.get('snapshot_options'))
+    if option is not None:
+        return str(option['id']), str(option.get('label') or option.get('code') or option['id'])
+    if field.get('allow_unknown') and rating_answer_is_unknown(value):
+        return '__unknown__', '不了解'
+    return None
+
+
+def _audit_ratings(value, field):
     values = value if isinstance(value, list) else [value]
+    def blank(item):
+        return item is None or isinstance(item, str) and not item.strip()
+
     if not field or not field.get('allow_multiple'):
-        values = [next((item for item in values if item is not None and (not isinstance(item, str) or item.strip())), None)]
-    ids, labels = [], []
-    for item in values:
-        if item is None or isinstance(item, str) and not item.strip():
-            ids.append(None)
-            continue
-        option = resolve_rating_option(item, field.get('options') or []) if field else None
-        if option is None:
-            return None
-        ids.append(str(option['id']))
-        labels.append(option.get('label') or option.get('code') or str(option['id']))
-    return (tuple(ids) if labels else (), '\n'.join(labels) or None)
+        values = [next((item for item in values if not blank(item)), None)]
+    return [(None, None) if blank(item) else _rating_text(item, field) for item in values]
 
 
-def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, source):
+def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, source, *, source_ratings=None):
     from app.performance.projects_router import _final_result_snapshot
 
     final = _final_result_snapshot([node for node in nodes if node.node_type == 'evaluation'])
@@ -334,24 +339,42 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
     latest = {}
     details = []
     node_by_id = {node.id: node for node in nodes}
-    node_ratings = {node_id: {field['id']: field for group in columns.values() for field in group if field['type'] == 'rating'}
-                    for node_id, columns in fields.items()}
+    node_ratings = source_ratings if source_ratings is not None else {
+        node_id: {field['id']: field for group in columns.values() for field in group if field['type'] == 'rating'}
+        for node_id, columns in fields.items()
+    }
     task_ratings = {str(task.id): node_ratings.get(task.node_snapshot_id, {}) for task in tasks}
-
-    def event_ratings(event, ratings, task):
+    revisions, event_sources = {}, {}
+    chronology = sorted(((event, task) for task in tasks for event in events.get(('PERFORMANCE_NODE_TASK', task.id), ())),
+                        key=lambda pair: (pair[0].event_at.isoformat(), pair[0].id))
+    for event, task in chronology:
+        ratings = task_ratings[str(task.id)]
         shared = (event.after_state or {}).get('shared_result_state')
         if not isinstance(shared, dict):
-            return ratings, ratings
-        before_ref = (event.before_state or {}).get('source_task_id')
-        after_ref = shared.get('source_task_id')
-        return task_ratings.get(str(before_ref), {}), ratings if str(after_ref) == str(task.id) else {}
+            event_sources[event.id] = ratings, ratings
+            continue
+        before = event.before_state or {}
+        before_ref, after_ref = before.get('source_task_id'), shared.get('source_task_id')
+        exact_ids = {key: {**field, 'snapshot_options': []} for key, field in ratings.items()}
+        previous = revisions.get((before.get('revision'), str(before_ref))) if before.get('revision') is not None else None
+        before_ratings = previous if previous is not None else exact_ids if before_ref is None else task_ratings.get(str(before_ref), {})
+        after_ratings = dict(exact_ids if after_ref is None else ratings if str(after_ref) == str(task.id) else {})
+        old, new = _event_answers(event)
+        if previous is not None and isinstance(old, dict) and isinstance(new, dict):
+            for key, field in before_ratings.items():
+                if key in new and key in old and old[key] == new[key]:
+                    after_ratings[key] = field
+        event_sources[event.id] = before_ratings, after_ratings
+        if shared.get('revision') is not None and str(after_ref) == str(task.id):
+            revisions[(shared['revision'], str(after_ref))] = after_ratings
 
     def remember(stage, time, identity, answers, ref, ratings):
         key = (time.isoformat(), identity)
         if stage not in latest or key > latest[stage][0]:
             name = _person_name(people, source, ref)
-            display_fields = {label: [ratings.get(field['id'], {**field, 'options': []}) if field['type'] == 'rating' else field
-                                      for field in group] for label, group in question_fields.items()}
+            display_fields = {label: [ratings.get(field['id'], {**field, 'options': [], 'snapshot_options': [], 'allow_unknown': False})
+                                      if field['type'] == 'rating' else field for field in group]
+                              for label, group in question_fields.items()}
             latest[stage] = key, [name, None, None, None, _time(time)], _question_values(display_fields, answers)
 
     def audit_pair(field, old, new, before_ratings, after_ratings):
@@ -359,26 +382,24 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
         if field['type'] != 'rating':
             before, after = _text(old.get(key), field), _text(new.get(key), field)
             return before, after, before != after
-        before = _audit_rating(old.get(key), before_ratings.get(key))
-        after = _audit_rating(new.get(key), after_ratings.get(key))
-        if before is None or after is None:
-            return None, None, False
-        before_ids, before_text = before
-        after_ids, after_text = after
-        changed_rating = before_ids != after_ids
-        if changed_rating and old.get(key) == new.get(key):
-            return None, None, False
-        if changed_rating and before_text == after_text and before_text is not None:
-            before_text = f'{before_text} ({", ".join(key or "—" for key in before_ids)})'
-            after_text = f'{after_text} ({", ".join(key or "—" for key in after_ids)})'
-        return before_text, after_text, changed_rating
+        before = _audit_ratings(old.get(key), before_ratings.get(key))
+        after = _audit_ratings(new.get(key), after_ratings.get(key))
+        differences = [(left, right) for left, right in zip_longest(before, after, fillvalue=(None, None))
+                       if left is not None and right is not None and left[0] != right[0]]
+        if not differences:
+            return _text(old.get(key), before_ratings[key]) if key in before_ratings else None, _text(new.get(key), after_ratings[key]) if key in after_ratings else None, False
+        texts = [(f'{left[1]} ({left[0]})', f'{right[1]} ({right[0]})') if left[1] == right[1] else (left[1], right[1])
+                 for left, right in differences]
+        if len(texts) == 1:
+            return *texts[0], True
+        return *('\n'.join(label if label is not None else '（空白）' for label in side) for side in zip(*texts)), True
 
     def changed(stage, event, old, new, before_ratings, after_ratings):
         if not isinstance(old, dict) or not isinstance(new, dict):
             return
         before_state = event.before_state or {}
         shared = isinstance((event.after_state or {}).get('shared_result_state'), dict)
-        if shared and not before_state.get('source_task_id'):
+        if shared and not before_state.get('source_task_id') and not old:
             return
         complete = shared or (stage == 'appeal' and isinstance(before_state.get('result'), dict))
         audited_fields = ((old.keys() | new.keys()) if complete else (old.keys() & new.keys())) & allowed_fields
@@ -411,10 +432,10 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
         if _submitted(task):
             recorded = _event_answers(timeline[-1])[1] if timeline else None
             answers = recorded if isinstance(recorded, dict) else task.answers or {}
-            effective_ratings = event_ratings(timeline[-1], ratings, task)[1] if isinstance(recorded, dict) else ratings
+            effective_ratings = event_sources[timeline[-1].id][1] if isinstance(recorded, dict) else ratings
             remember(stage, task.submitted_at, task.id, answers, _actor(timeline[-1]) if timeline else str(task.handler_ref), effective_ratings)
         for event in timeline:
-            changed(stage, event, *_event_answers(event), *event_ratings(event, ratings, task))
+            changed(stage, event, *_event_answers(event), *event_sources[event.id])
     if appeal is not None:
         ratings = _rating_fields((getattr(appeal, 'result_snapshot', None) or {}).get('form_schema') or [])
         for event in events.get(('PERFORMANCE_RECONSIDERATION', appeal.id), ()):
@@ -458,8 +479,8 @@ async def member_export_data(db, projects, items, schema, kind, column_keys):
             content = ((selected.config or {}).get('template') or {}).get('content') or []
             relations = {str(entry.get('reference_value')): entry for entry in content
                          if entry.get('content_slot') == 'reference' and entry.get('reference_kind') == 'node'}
-        fields = {}
-        for node in related:
+        fields, source_ratings = {}, {}
+        for node in related + [node for node in project_nodes if kind == 'changes' and node.node_type == 'calibration']:
             snapshot = (node.config or {}).get('template') or {}
             if node.id not in templates:
                 templates[node.id] = await hydrate_self_summary_template(snapshot, db)
@@ -468,8 +489,12 @@ async def member_export_data(db, projects, items, schema, kind, column_keys):
             snapshot_schema, _ = project_reference_content(snapshot, relation, {})
             snapshot_options = {key: field.get('options') or [] for key, field in _rating_fields(snapshot_schema).items()}
             fields[node.id] = _question_fields(allowed, snapshot_options)
+            if kind == 'changes':
+                source_ratings[node.id] = {key: {**field, 'snapshot_options': snapshot_options.get(key, [])}
+                                           for key, field in _rating_fields(allowed).items()}
         if kind == 'assessment':
             _assessment_rows(data, base, project, project_nodes, member_tasks, events, fields, people, source)
         else:
-            _changes_rows(data, base, project_nodes, member_tasks, appeals.get(key), events, fields, people, source)
+            _changes_rows(data, base, project_nodes, member_tasks, appeals.get(key), events, fields, people, source,
+                          source_ratings=source_ratings)
     return dict(data)

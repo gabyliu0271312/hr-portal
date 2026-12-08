@@ -431,7 +431,9 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     for node_id, node_type, name, config in (
         (1, "evaluation", "自评", {"executor_role_code": "assessment.reviewee", "content": form}),
         (2, "evaluation", "上级评估", {"executor_role_code": "assessment.line_manager", "content": form, "include_final_result": True}),
-        (3, "calibration", "绩效校准", {}),
+        (3, "calibration", "绩效校准", {"content": [{**form[0], "items": [
+            {**form[0]["items"][0], "options": [{"id": "good", "label": "良好"}, {"id": "better", "label": "卓越"}]},
+        ]}]}),
     ):
         api.db.insert(PerformanceProjectNodeSnapshot, id=node_id, project_id=1, node_id=str(node_id), node_type=node_type,
                       node_order=node_id, name=name, config={"template": config})
@@ -451,6 +453,8 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
         (3, 2, {"answers": {"note": "跨项目"}}, {"answers": {"note": "不能导出"}}),
         (4, 1, {"answers": {}, "source_task_id": 13}, {"shared_result_state": {"answers": {"note": "从空白新增"}}}),
         (5, 1, {"answers": {"hidden": "未导出的值"}}, {"answers": {"note": "沿用旧评语", "hidden": "未导出的值"}}),
+        (6, 1, {"answers": {"grade": {"label": "优秀"}}, "source_task_id": 13},
+         {"shared_result_state": {"answers": {"grade": {"label": "卓越"}}, "source_task_id": 14}}),
     ):
         api.db.session.execute(event_table.insert().values(id=event_id, event_at=when, cycle_ref="C1", employee_no="VISIBLE1",
             actor_type="EMPLOYEE", actor_ref="ADMIN", subject_type="PERFORMANCE_NODE_TASK", subject_ref="14",
@@ -493,11 +497,13 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     assert changes.sheetnames == ["绩效结果变更总览", "绩效结果变更明细"]
     overview, detail = changes.worksheets
     assert (overview.max_column, detail.max_column) == (55, 39)
-    assert detail.max_row == 4
-    assert (detail["X3"].value, detail["AB3"].value, detail["AC3"].value) == ("绩效校准", None, "从空白新增")
-    assert (detail["X4"].value, detail["AB4"].value, detail["AC4"].value) == ("绩效校准", "原始上级评估", "校准结果")
+    assert detail.max_row == 5
+    assert (detail["X3"].value, detail["Z3"].value, detail["AA3"].value) == ("绩效校准", "优秀", "卓越")
+    assert (detail["X4"].value, detail["AB4"].value, detail["AC4"].value) == ("绩效校准", None, "从空白新增")
+    assert (detail["X5"].value, detail["AB5"].value, detail["AC5"].value) == ("绩效校准", "原始上级评估", "校准结果")
+    assert overview["AJ3"].value == "卓越"
     assert overview["AL3"].value == "原始上级评估"
-    assert detail["AD4"].value is None
+    assert detail["AD5"].value is None
 
 
 @pytest.mark.parametrize("grade", ["good", "优秀", {"option_id": "good"}, {"label": "优秀"}])
@@ -594,14 +600,20 @@ def test_workbook_records_manager_changes_without_overview_and_writes_text_not_f
             assert detail["AC3"].data_type == "s"
 
 
-@pytest.mark.parametrize(("before_source", "old", "new", "expected"), [
-    (4, {"label": "良好"}, {"option_id": "A", "label": "合格"}, ("良好 (B)", "良好 (A)")),
-    (4, {"label": "优秀"}, "A", None),
-    (4, {"label": "优秀"}, None, ("优秀", None)),
-    (99, {"label": "良好"}, "A", None),
-    (4, {"id": "良好", "label": "优秀"}, "A", None),
+@pytest.mark.parametrize(("before_source", "old", "new", "repeatable", "expected"), [
+    (4, {"label": "良好"}, {"option_id": "A", "label": "合格"}, False, ("良好 (B)", "良好 (A)")),
+    (4, {"label": "良好"}, {"label": "良好"}, False, ("良好 (B)", "良好 (A)")),
+    (4, {"label": "优秀"}, "A", False, None),
+    (4, {"label": "优秀"}, None, False, ("优秀", None)),
+    (4, "A", "__unknown__", False, ("优秀", "不了解")),
+    (99, {"label": "良好"}, "A", False, None),
+    (4, {"id": "良好", "label": "优秀"}, "A", False, None),
+    (None, "A", "B", False, ("良好", "合格")),
+    (None, {"label": "良好"}, "B", False, None),
+    (4, ["A", "retired"], ["B", "retired"], True, ("优秀", "合格")),
+    (4, ["A"], ["A", None], True, None),
 ])
-def test_change_workbook_resolves_both_sides_from_their_source_snapshots(before_source, old, new, expected):
+def test_change_workbook_resolves_both_sides_from_their_source_snapshots(before_source, old, new, repeatable, expected):
     from openpyxl import load_workbook
     from app.performance.member_export_data import _changes_rows
     from app.performance.member_export_workbook import build_member_export_workbook
@@ -616,7 +628,8 @@ def test_change_workbook_resolves_both_sides_from_their_source_snapshots(before_
     event = SimpleNamespace(id=1, event_at=when, actor_type="EMPLOYEE", actor_ref="ADMIN",
                             before_state={"answers": {"grade": old}, "source_task_id": before_source},
                             after_state={"shared_result_state": {"answers": {"grade": new}, "source_task_id": 5}})
-    fields = {node: {"价值贡献": [{"id": "grade", "type": "rating", "options": [
+    fields = {node: {"价值贡献": [{"id": "grade", "type": "rating", "allow_unknown": True,
+                                 "allow_multiple": repeatable, "options": [
         {"id": "A", "label": labels[0]}, {"id": "B", "label": labels[1]},
     ]}]} for node, labels in ((1, ("优秀", "良好")), (2, ("良好", "合格")))}
     data = {"overview": [], "detail": []}
@@ -626,6 +639,35 @@ def test_change_workbook_resolves_both_sides_from_their_source_snapshots(before_
     assert detail.max_row == (2 if expected is None else 3)
     if expected is not None:
         assert (detail["Z3"].value, detail["AA3"].value) == expected
+
+
+def test_change_workbook_preserves_rating_provenance_through_comment_only_revision():
+    from app.performance.member_export_data import _changes_rows
+
+    when = datetime(2026, 12, 6, 2, tzinfo=UTC)
+    final = SimpleNamespace(id=1, node_type="evaluation", config={"template": {
+        "include_final_result": True, "executor_role_code": "assessment.line_manager",
+    }})
+    nodes = [final, *(SimpleNamespace(id=node, node_type="calibration", config={}) for node in (2, 3))]
+    tasks = [SimpleNamespace(id=node, node_snapshot_id=node, status="completed", submitted_at=when, answers={}, handler_ref="ADMIN")
+             for node in (1, 2, 3)]
+    states = [
+        {"revision": 0, "answers": {}},
+        {"revision": 1, "source_task_id": 1, "answers": {"grade": {"label": "优秀"}}},
+        {"revision": 2, "source_task_id": 2, "answers": {"grade": {"label": "优秀"}, "note": "新评语"}},
+        {"revision": 3, "source_task_id": 3, "answers": {"grade": "B", "note": "新评语"}},
+    ]
+    fields = {node: {"价值贡献": [{"id": "grade", "type": "rating", "options": [
+        {"id": "A", "label": "优秀"}, {"id": "B", "label": "良好"},
+    ]}]} for node in (1, 3)}
+    events = {("PERFORMANCE_NODE_TASK", node): [SimpleNamespace(
+        id=node, event_at=when, actor_type="EMPLOYEE", actor_ref="ADMIN", before_state=states[node - 1],
+        after_state={"shared_result_state": states[node]},
+    )] for node in (1, 2, 3)}
+    data = {"overview": [], "detail": []}
+    _changes_rows(data, ["员工"] + [None] * 18, nodes, tasks, None, events, fields, {}, 1)
+    assert len(data["detail"]) == 1
+    assert data["detail"][0][25:27] == ["优秀", "良好"]
 
 
 @pytest.mark.asyncio

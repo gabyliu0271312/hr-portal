@@ -62,6 +62,20 @@ def _project(schema, answers, *, writable=False):
     return deepcopy(projected)
 
 
+def _unresolved_ratings(schema, raw, projected, keys):
+    for key, (section, field) in _fields(schema).items():
+        if field.get("type") != "rating" or key not in keys:
+            continue
+        value = raw[key]
+        if section.get("allow_multiple") and isinstance(value, list):
+            resolved = projected.get(key) or [None] * len(value)
+            if any(item is not None and (not isinstance(item, str) or item.strip()) and found is None
+                   for item, found in zip(value, resolved)):
+                yield key
+        elif value is not None and (not isinstance(value, str) or value.strip()) and projected.get(key) is None:
+            yield key
+
+
 def _consensus(values):
     if not values:
         return {}
@@ -117,7 +131,7 @@ def _final_result_schema(final):
     return build_self_summary_schema(template)
 
 
-def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=None, shared_state=None) -> dict:
+def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=None, shared_state=None, unresolved_ratings=None) -> dict:
     nodes = sorted(nodes, key=lambda node: _get(node, "node_order", 0))
     tasks = [task for task in tasks if _get(task, "revoked_at") is None]
     finals = _final_result_nodes(nodes)
@@ -171,7 +185,14 @@ def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=No
                 readonly = {key for key, (_, field) in _fields(schema).items() if field.get("readonly") and key not in answers}
                 baseline = _merge_partial([{key: value for key, value in _project(schema, _get(task, "answers")).items() if key in readonly} for task in submitted])
                 answers.update(baseline)
-                answers.update(_merge_partial([_project(schema, _get(task, "answers"), writable=True) for task in submitted]))
+                patch = _merge_partial([_project(schema, _get(task, "answers"), writable=True) for task in submitted])
+                answers.update(patch)
+                if unresolved_ratings is not None:
+                    applied = baseline.keys() | patch.keys()
+                    unresolved_ratings.difference_update(applied)
+                    for task in submitted:
+                        raw = _get(task, "answers") or {}
+                        unresolved_ratings.update(_unresolved_ratings(schema, raw, answers, raw.keys() & applied))
             calibrated = True
             source_task, source_kind = submitted[0], "calibration"
             source_tasks.extend(submitted)
@@ -231,7 +252,11 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
     def record(at, before, after):
         if at is None or not isinstance(before, dict) or not isinstance(after, dict):
             unknown.append(at)
-        elif rating_signature(before) != rating_signature(after):
+            return
+        previous, current = rating_signature(before), rating_signature(after)
+        if previous is None or current is None:
+            unknown.append(at)
+        elif previous != current:
             changed.append(at)
 
     submissions = {}
@@ -286,6 +311,7 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
     # A single legacy submission per phase can be compared using the same effective-result resolver.
     prefix = []
     baseline = {}
+    baseline_unresolved = set()
     previous_at = None
     incomplete = False
     for phase in (None, *phases):
@@ -300,16 +326,20 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
             incomplete = True
             continue
         prefix.append(task)
+        unresolved = set()
         try:
-            after = resolve_effective_result(nodes, prefix)["answers"]
+            after = resolve_effective_result(nodes, prefix, unresolved_ratings=unresolved)["answers"]
         except HTTPException as exc:
             if exc.detail != "CALIBRATION_SOURCE_CONFLICT":
                 raise
             unknown.append(at)
             incomplete = True
             continue
-        record(at, baseline, after)
-        baseline, previous_at = after, at
+        if baseline_unresolved or unresolved:
+            unknown.append(at)
+        else:
+            record(at, baseline, after)
+        baseline, baseline_unresolved, previous_at = after, unresolved, at
     if not shared_times and not frozen and rating_signature(baseline) != rating_signature(effective["answers"]):
         unknown.append(None)
 

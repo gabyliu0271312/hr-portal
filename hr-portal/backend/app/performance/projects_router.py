@@ -2312,6 +2312,12 @@ def _tenure_sort_key(value: str) -> tuple[int, str]:
     return (_TENURE_BUCKET_ORDER.get(value, 6), value)
 
 
+def _snapshot_rating_options(node):
+    schema = build_self_summary_schema((node.config or {}).get("template") or {})
+    return {field["id"]: field.get("options") or [] for section in schema for field in section.get("fields", [])
+            if field.get("type") == "rating"}
+
+
 async def _matrix_node_schema(node: PerformanceProjectNodeSnapshot, project: PerformanceProject, db: AsyncSession) -> list[dict]:
     template = (node.config or {}).get("template") or {}
     if not template.get("content"):
@@ -2469,13 +2475,16 @@ async def _project_final_ratings(project, employee_nos, db, *, member_snapshot_i
             normalized = {"key": str(option.get("id")), "label": str(option.get("code") or option.get("label") or option.get("id")), "color": option.get("color")}
             if not any(item["key"] == normalized["key"] for item in ratings):
                 ratings.append(normalized)
+        snapshot_options = _snapshot_rating_options(node).get(field["id"], [])
         for (_snapshot_id, employee_no), effective in effective_results.items():
             task = effective["source_task"]
             if task is None or employee_no not in employee_nos:
                 continue
-            option = resolve_rating_option(effective["answers"].get(field.get("id")), options)
+            option = resolve_rating_option(effective["answers"].get(field["id"]), options, label_options=snapshot_options,
+                                           label_fallback=not (effective.get("shared_state") or {}).get("revision"))
             if option is None:
                 continue
+            option = next((item for item in options if str(item.get("id")) == str(option["id"])), option)
             normalized = {"key": str(option.get("id")), "label": str(option.get("code") or option.get("label") or option.get("id")), "color": option.get("color")}
             if not any(item["key"] == normalized["key"] for item in ratings):
                 ratings.append(normalized)
@@ -2547,14 +2556,16 @@ async def _project_self_ratings(project, employee_nos, db, *, member_snapshot_id
             normalized = {"key": str(option.get("id")), "label": str(option.get("code") or option.get("label") or option.get("id")), "color": option.get("color")}
             if not any(item["key"] == normalized["key"] for item in self_ratings):
                 self_ratings.append(normalized)
+        snapshot_options = _snapshot_rating_options(node).get(field["id"], [])
         for task in tasks_by_node.get(node.id, []):
             if (task.submitted_at is None or getattr(task, "revoked_at", None) is not None
                     or getattr(task, "status", None) != "completed" or task.target_employee_no not in employee_nos
                     or str(getattr(task, "handler_ref", task.target_employee_no)) != str(task.target_employee_no)):
                 continue
-            option = resolve_rating_option((task.answers or {}).get(field.get("id")), options)
+            option = resolve_rating_option((task.answers or {}).get(field["id"]), options, label_options=snapshot_options)
             if option is None:
                 continue
+            option = next((item for item in options if str(item.get("id")) == str(option["id"])), option)
             normalized = {"key": str(option.get("id")), "label": str(option.get("code") or option.get("label") or option.get("id")), "color": option.get("color")}
             if not any(item["key"] == normalized["key"] for item in self_ratings):
                 self_ratings.append(normalized)
@@ -2670,7 +2681,7 @@ def _result_opening_config(project: PerformanceProject, view: PerformanceProject
     return (((project.settings or {}).get("flow_settings") or {}).get("node_settings") or {}).get(view.node_id, {}).get("result_view") or {}
 
 
-def _result_ready(tasks: list[PerformanceNodeTask], schema: list[dict], *, label_fallback: bool = True) -> bool:
+def _result_ready(tasks: list[PerformanceNodeTask], schema: list[dict], *, label_fallback: bool = True, snapshot_options=None) -> bool:
     if not tasks or not all(task.status == "completed" and task.submitted_at is not None for task in tasks):
         return False
     fields = [(field, section.get("allow_multiple")) for section in schema for field in section.get("fields", [])
@@ -2682,7 +2693,8 @@ def _result_ready(tasks: list[PerformanceNodeTask], schema: list[dict], *, label
             options = field.get("options") or []
             answer = (task.answers or {}).get(field["id"])
             values = answer if repeatable and isinstance(answer, list) else [answer]
-            if not values or any(resolve_rating_option(value, options, label_fallback=label_fallback) is None for value in values):
+            labels = snapshot_options.get(field["id"], []) if snapshot_options is not None else None
+            if not values or any(resolve_rating_option(value, options, label_fallback=label_fallback, label_options=labels) is None for value in values):
                 return False
     return True
 
@@ -2715,14 +2727,14 @@ async def _opening_state(project: PerformanceProject, db: AsyncSession, *, inclu
     previous_index = nodes.index(view) - 1
     previous = nodes[previous_index] if previous_index >= 0 else None
     schema = await _matrix_node_schema(final, project, db)
-    final._opening_rating_schema = build_self_summary_schema((final.config or {}).get("template") or {})
+    final._opening_rating_options = _snapshot_rating_options(final)
     final._effective_results = await _effective_project_results(project, nodes, tasks, db, members=members)
     final._effective_results_by_employee = {employee: result for (_snapshot, employee), result in final._effective_results.items()}
     return view, final, previous, members, tasks, schema
 
 
 def _member_result_ready(employee_no: str, final: PerformanceProjectNodeSnapshot, tasks: list[PerformanceNodeTask], schema: list[dict]) -> bool:
-    schema = getattr(final, "_opening_rating_schema", schema)
+    snapshot_options = getattr(final, "_opening_rating_options", None)
     effective_results = getattr(final, "_effective_results", None)
     if effective_results is not None:
         indexed = getattr(final, "_effective_results_by_employee", None)
@@ -2732,8 +2744,10 @@ def _member_result_ready(employee_no: str, final: PerformanceProjectNodeSnapshot
         result = results[0]
         source = result["source_task"]
         task = SimpleNamespace(status="completed", submitted_at=source.submitted_at, answers=result["answers"])
-        return _result_ready([task], schema, label_fallback=result.get("shared_state") is None)
-    return _result_ready([task for task in tasks if task.target_employee_no == employee_no and task.node_snapshot_id == final.id], schema)
+        return _result_ready([task], schema, snapshot_options=snapshot_options,
+                             label_fallback=not (result.get("shared_state") or {}).get("revision"))
+    return _result_ready([task for task in tasks if task.target_employee_no == employee_no and task.node_snapshot_id == final.id],
+                         schema, snapshot_options=snapshot_options)
 
 
 def _calibration_completed(task, node=None):
@@ -5505,9 +5519,21 @@ async def _report_rating_modified_times(project, nodes, members, tasks, effectiv
         if key is not None and event.employee_no == key[1] and (event.after_state or {}).get("project_id") == project.id:
             grouped.setdefault(key, []).append(event)
 
+    snapshot_options = _snapshot_rating_options(final_node)
+
     def rating_signature(answers):
-        return tuple((option or {}).get("id") for rating in metadata
-                     for option in [resolve_rating_option(answers.get(rating["answer_key"]), rating["options"])])
+        signature = []
+        for rating in metadata:
+            key = rating["answer_key"]
+            value = answers.get(key)
+            if value in (None, ""):
+                signature.append(None)
+                continue
+            option = resolve_rating_option(value, rating["options"], label_options=snapshot_options.get(key, []))
+            if option is None:
+                return None
+            signature.append(str(option["id"]))
+        return tuple(signature)
 
     return {key: final_rating_modified_at(
         nodes, tasks_by_key.get(key, ()), effective_results[key], grouped.get(key, ()), rating_signature,

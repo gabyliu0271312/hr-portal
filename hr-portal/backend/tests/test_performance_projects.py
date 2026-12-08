@@ -2641,19 +2641,26 @@ def test_result_opening_does_not_infer_labels_without_rating_provenance():
     from datetime import UTC, datetime
     from app.performance.projects_router import _member_result_ready
 
-    options = [{"id": "A", "label": "优秀"}]
+    options = [{"id": "A", "label": "优秀"}, {"id": "__unknown__", "label": "旧不了解"}]
     schema = [{"fields": [{"id": "grade", "type": "rating", "options": options}]}]
-    snapshot = [{"fields": [{"id": "grade", "type": "rating", "options": []}]}]
     source = SimpleNamespace(submitted_at=datetime(2026, 10, 19, tzinfo=UTC))
     result = {"source_task": source, "answers": {"grade": {"label": "优秀"}}}
-    final = SimpleNamespace(_opening_rating_schema=snapshot, _effective_results={}, _effective_results_by_employee={"E1": result})
+    final = SimpleNamespace(_opening_rating_options={}, _effective_results={}, _effective_results_by_employee={"E1": result})
     assert not _member_result_ready("E1", final, [], schema)
-    final._opening_rating_schema = schema
+    result["answers"]["grade"] = "A"
+    assert _member_result_ready("E1", final, [], schema)
+    result["answers"]["grade"] = {"label": "优秀"}
+    final._opening_rating_options = {"grade": options}
+    assert _member_result_ready("E1", final, [], schema)
+    result["shared_state"] = {"revision": 0}
     assert _member_result_ready("E1", final, [], schema)
     result["shared_state"] = {"revision": 1}
     assert not _member_result_ready("E1", final, [], schema)
     result["answers"]["grade"] = {"option_id": "A", "label": "旧文案"}
     assert _member_result_ready("E1", final, [], schema)
+    result["shared_state"] = None
+    result["answers"]["grade"] = {"id": "retired", "label": "旧不了解"}
+    assert not _member_result_ready("E1", final, [], schema)
 
 
 def test_result_view_keeps_unknown_distinct_from_a_formal_rating():
@@ -14575,6 +14582,32 @@ async def test_explicit_calibration_completion_locks_final_without_rewriting_tas
             refused = await method(path + suffix, json={"answers": {"text": "试图覆盖"}, "version": 1})
             assert refused.status_code == 409 and refused.json()["detail"] == "FINAL_RESULT_CALIBRATED"
     assert vars(final_task) == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "expected"), [({"label": "当前评级"}, None), ("five", "five")])
+async def test_matrix_verifies_legacy_ids_without_using_live_labels(statistics_db, monkeypatch, value, expected):
+    from app.performance import projects_router as routes
+    from app.performance.models import PerformanceReviewQuestion
+
+    db = statistics_db
+    content = db.nodes[0].config["template"]["content"][0]
+    del content["options"]
+    content["ratingOptionId"] = "123"
+    db.tasks[0].answers["rating-field"] = value
+    execute = db.execute
+
+    async def with_current_rule(query):
+        if query.column_descriptions[0]["entity"] is PerformanceReviewQuestion:
+            question = SimpleNamespace(id=123, display_mode=None, description=None)
+            rule = SimpleNamespace(config={"levels": [{"id": "five", "label": "当前评级"}]})
+            return SimpleNamespace(all=lambda: [(question, rule)])
+        return await execute(query)
+
+    monkeypatch.setattr(db, "execute", with_current_rule)
+    ratings, values, _ = await routes._project_final_ratings(db.projects[0], {"E001"}, db, member_snapshot_id=21)
+    assert ratings[0]["key"] == "five"
+    assert (values["E001"][3]["key"] if "E001" in values else None) == expected
 
 
 @pytest.mark.asyncio

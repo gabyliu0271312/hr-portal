@@ -432,7 +432,15 @@ def _rating_answer_empty(value: object) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
-def resolve_rating_option(value: object, options: list[dict], *, historical: bool = True, label_fallback: bool = True) -> dict | None:
+def rating_answer_is_unknown(value: object) -> bool:
+    if isinstance(value, list):
+        value = next((item for item in value if not _rating_answer_empty(item)), None)
+    candidates = (value.get(key) for key in ("option_id", "id", "value")) if isinstance(value, dict) else (value,)
+    return any(isinstance(candidate, str) and candidate.strip() == "__unknown__" for candidate in candidates)
+
+
+def resolve_rating_option(value: object, options: list[dict], *, historical: bool = True,
+                          label_fallback: bool = True, label_options: list[dict] | None = None) -> dict | None:
     if not historical:
         if not isinstance(value, (str, int, float, bool)) or value == "":
             return None
@@ -445,26 +453,30 @@ def resolve_rating_option(value: object, options: list[dict], *, historical: boo
     else:
         ids = labels = (value,)
 
-    def matches(key, candidate):
+    def matches(key, candidate, choices, *, trim=True):
         if not isinstance(candidate, (str, int, float, bool)):
             return []
         raw = str(candidate)
         trimmed = raw.strip()
         if not trimmed or trimmed == "__unknown__":
             return []
-        for text in (raw, trimmed) if raw != trimmed else (raw,):
-            found = [option for option in options if option.get("id") is not None
+        for text in (raw, trimmed) if trim and raw != trimmed else (raw,):
+            found = [option for option in choices if option.get("id") not in (None, "__unknown__")
                      and option.get(key) is not None and str(option[key]) == text]
             if found:
                 return found
         return []
 
+    snapshot = options if label_options is None else label_options
     for candidate in ids:
-        if found := matches("id", candidate):
+        found = matches("id", candidate, snapshot)
+        if not found and label_options is not None:
+            found = matches("id", candidate, options, trim=False)
+        if found:
             return found[0] if len(found) == 1 else None
-    if not label_fallback or any(isinstance(candidate, str) and candidate.strip() == "__unknown__" for candidate in ids):
+    if not label_fallback or rating_answer_is_unknown(value):
         return None
-    found_by_id = {str(option["id"]): option for candidate in labels for option in matches("label", candidate)}
+    found_by_id = {str(option["id"]): option for candidate in labels for option in matches("label", candidate, snapshot)}
     return next(iter(found_by_id.values())) if len(found_by_id) == 1 else None
 
 
@@ -480,8 +492,8 @@ def _project_result_view_answer(field: dict, value: object, *, historical_rating
         candidate = value
         if isinstance(candidate, dict):
             candidate = candidate.get("id") or candidate.get("value") or candidate.get("option_id")
-        if candidate == "__unknown__" and field.get("allow_unknown"):
-            return candidate
+        if candidate == "__unknown__" or historical_ratings and rating_answer_is_unknown(value):
+            return "__unknown__" if field.get("allow_unknown") else None
         if not historical_ratings and (option := resolve_rating_option(candidate, options, historical=False)) is not None:
             return str(option["id"])
         return None
