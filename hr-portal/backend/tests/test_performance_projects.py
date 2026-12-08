@@ -2695,6 +2695,88 @@ def test_result_opening_requires_complete_tasks_and_configured_rating_answers():
     assert not _result_opening_scope(context(), [(role, grant)], project, SimpleNamespace(organization_ref="分部/研发"))
 
 
+@pytest.mark.parametrize(("answer", "ready"), [
+    ("A", True),
+    ({"id": "A"}, True),
+    ({"option_id": " A "}, True),
+    ({"value": " A ", "label": "达标"}, True),
+    ({"value": "__unknown__", "option_id": "A"}, True),
+    ({"value": "优秀", "label": "旧文案"}, True),
+    ({"id": "retired-a", "label": "优秀"}, True),
+    ({"label": "优秀"}, True),
+    ({"id": "优秀"}, True),
+    ({"id": "retired-a", "option_id": "A", "label": "达标"}, True),
+    ({"id": "优秀", "label": "达标"}, False),
+    ({"label": "A"}, False),
+    ({"id": "retired-b", "label": "达标"}, False),
+    (" ", False),
+    ("__unknown__", False),
+])
+def test_result_opening_requires_a_recognized_historical_rating(answer, ready):
+    from datetime import UTC, datetime
+    from app.performance.projects_router import _result_ready
+    from app.performance.self_summary_service import project_self_summary_answers
+    from app.performance.shared_result_service import merge_writable
+
+    schema = [{"fields": [{"id": "grade", "type": "rating", "options": [
+        {"id": "A", "label": "优秀"}, {"id": "B", "label": "达标"}, {"id": "C", "label": "达标"},
+    ]}]}]
+    task = SimpleNamespace(status="completed", submitted_at=datetime(2026, 10, 19, tzinfo=UTC), answers={"grade": answer})
+    assert _result_ready([task], schema) is ready
+    assert project_self_summary_answers(schema, task.answers, historical_ratings=True) == ({"grade": "A"} if ready else {})
+    assert merge_writable(schema, {}, task.answers) == ({"grade": "A"} if answer in ("A", {"id": "A"}) else {})
+
+
+def test_result_opening_checks_every_repeated_rating():
+    from datetime import UTC, datetime
+    from app.performance.projects_router import _result_ready
+
+    schema = [{"allow_multiple": True, "fields": [{"id": "grade", "type": "rating", "options": [
+        {"id": "A", "label": "优秀"}, {"id": "B", "label": "达标"}, {"id": "C", "label": "达标"},
+    ]}]}]
+    task = SimpleNamespace(status="completed", submitted_at=datetime(2026, 10, 19, tzinfo=UTC),
+                           answers={"grade": ["A", {"label": "达标"}]})
+    assert not _result_ready([task], schema)
+    task.answers["grade"][1] = {"option_id": "B", "label": "达标"}
+    assert _result_ready([task], schema)
+
+
+def test_result_opening_does_not_infer_labels_without_rating_provenance():
+    from datetime import UTC, datetime
+    from app.performance.projects_router import _member_result_ready
+
+    options = [{"id": "A", "label": "优秀"}, {"id": "__unknown__", "label": "旧不了解"}]
+    schema = [{"fields": [{"id": "grade", "type": "rating", "options": options}]}]
+    source = SimpleNamespace(submitted_at=datetime(2026, 10, 19, tzinfo=UTC))
+    result = {"source_task": source, "answers": {"grade": {"label": "优秀"}}}
+    final = SimpleNamespace(_opening_rating_options={}, _effective_results={}, _effective_results_by_employee={"E1": result})
+    assert not _member_result_ready("E1", final, [], schema)
+    result["answers"]["grade"] = "A"
+    assert _member_result_ready("E1", final, [], schema)
+    result["answers"]["grade"] = {"label": "优秀"}
+    final._opening_rating_options = {"grade": options}
+    assert _member_result_ready("E1", final, [], schema)
+    result["shared_state"] = {"revision": 0}
+    assert _member_result_ready("E1", final, [], schema)
+    result["shared_state"] = {"revision": 1}
+    assert not _member_result_ready("E1", final, [], schema)
+    result["answers"]["grade"] = {"option_id": "A", "label": "旧文案"}
+    assert _member_result_ready("E1", final, [], schema)
+    result["shared_state"] = None
+    result["answers"]["grade"] = {"id": "retired", "label": "旧不了解"}
+    assert not _member_result_ready("E1", final, [], schema)
+
+
+def test_result_view_keeps_unknown_distinct_from_a_formal_rating():
+    from app.performance.self_summary_service import project_self_summary_answers
+
+    schema = [{"fields": [{"id": "grade", "type": "rating", "allow_unknown": True,
+                           "options": [{"id": "A", "label": "__unknown__"}]}]}]
+    assert project_self_summary_answers(schema, {"grade": "__unknown__"}, historical_ratings=True) == {"grade": "__unknown__"}
+    assert project_self_summary_answers(schema, {"grade": {"value": "__unknown__", "option_id": "A"}},
+                                        historical_ratings=True) == {"grade": "A"}
+
+
 def test_result_opening_batch_contract_is_bounded_and_forbids_unexpected_fields():
     from app.performance.projects_router import ResultOpeningBatchPayload
 
@@ -5374,6 +5456,15 @@ async def test_result_communication_people_use_submitted_final_result_rating_wit
     _, filter_values = await routes._communication_final_rating_values(
         project, [(communication_task, communication_node, SimpleNamespace())], Db(), for_filter=True)
     assert filter_values[(7, "E1")]["rating:grade"] == "good"
+
+    final_node.config["template"]["content"][0]["items"][0].pop("options")
+    rows = [(communication_task, communication_node, SimpleNamespace())]
+    for answer, expected in [({"id": "retired", "label": "优秀"}, None), ({"option_id": "good", "label": "旧评级"}, "good")]:
+        final_task.answers["grade"] = answer
+        _, display = await routes._communication_final_rating_values(project, rows, Db())
+        _, filters = await routes._communication_final_rating_values(project, rows, Db(), for_filter=True)
+        assert (display[(7, "E1")]["rating:grade"] or {}).get("label") == ("A" if expected else None)
+        assert filters[(7, "E1")]["rating:grade"] == expected
 
     async def available_rows(*args):
         return [(communication_task, communication_node, None)]
@@ -8627,7 +8718,8 @@ def test_result_view_projection_uses_final_snapshot_whitelist_and_sanitizes_answ
     assert contents[0]["answers"] == {"visible": {"tags": ["good"], "notes": {"good": "<b>安全</b>"}}}
 
 
-def test_result_view_projection_supports_rich_text_tag_and_rating_metadata():
+@pytest.mark.parametrize("rating", ["a", {"id": "retired-a", "label": "优秀"}])
+def test_result_view_projection_supports_rich_text_tag_and_rating_metadata(rating):
     from datetime import UTC, datetime
     from app.performance.self_summary_service import project_result_view_contents
 
@@ -8663,7 +8755,7 @@ def test_result_view_projection_supports_rich_text_tag_and_rating_metadata():
             "summary-text": "<p>总结内容</p>",
             "custom-text-item": "<b>自定义内容</b>",
             "tag": {"tags": ["good", "unknown"], "notes": {"good": "<p>标签说明</p>", "unknown": "不应泄漏"}},
-            "rating-item": "a",
+            "rating-item": rating,
         },
     )
 
@@ -9075,15 +9167,23 @@ async def test_employee_result_regions_reference_scope_and_configured_order(monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["allowed", "no_binding", "legacy_mixed_snapshot", "missing_task", "mixed_snapshot", "wrong_project", "wrong_cycle", "wrong_employee", "wrong_final", "missing_member", "published_revoked"])
+@pytest.mark.parametrize("scenario", ["allowed", "legacy_verified_id", "legacy_unproven_label", "no_binding", "legacy_mixed_snapshot", "missing_task", "mixed_snapshot", "wrong_project", "wrong_cycle", "wrong_employee", "wrong_final", "missing_member", "published_revoked"])
 async def test_employee_results_bind_published_snapshot_and_visible_ratings(monkeypatch, scenario):
     from unittest.mock import AsyncMock
     from fastapi import HTTPException
     from app.performance import projects_router as routes
+    from app.performance.models import PerformanceReviewQuestion
     rating = {"content_id": "rating", "type": "rating", "items": [{"id": "grade"}], "options": [{"id": "a", "label": "Label", "description": "Not label"}]}
     final = SimpleNamespace(id=2, node_type="evaluation", node_order=1, config={"template": {"include_final_result": True, "content": [rating]}})
     view = SimpleNamespace(name="结果", config={"template": {"content": [{**rating, "content_slot": "view"}]}})
     task = SimpleNamespace(id=3, project_id=1, cycle_ref="cycle", task_kind="evaluation", member_snapshot_id=8, target_employee_no="E1", node_snapshot_id=2, status="completed", submitted_at="now", answers={"grade": "a"})
+    legacy_rule = scenario in {"legacy_verified_id", "legacy_unproven_label"}
+    if legacy_rule:
+        rating.pop("options")
+        rating["ratingOptionId"] = "123"
+        task.answers["grade"] = {"id": "retired", "label": "Label"}
+        if scenario == "legacy_verified_id":
+            task.answers["grade"]["option_id"] = "a"
     for case, key, value in [("wrong_project", "project_id", 99), ("wrong_cycle", "cycle_ref", "other"), ("wrong_employee", "target_employee_no", "E2"), ("wrong_final", "node_snapshot_id", 99)]:
         if scenario == case:
             setattr(task, key, value)
@@ -9097,21 +9197,30 @@ async def test_employee_results_bind_published_snapshot_and_visible_ratings(monk
         async def scalar(self, statement):
             return SimpleNamespace(result_version=version)
         async def execute(self, statement):
-            rows = [final] if statement.column_descriptions[0]["entity"] is routes.PerformanceProjectNodeSnapshot else tasks
+            entity = statement.column_descriptions[0]["entity"]
+            if entity is PerformanceReviewQuestion:
+                question = SimpleNamespace(id=123, display_mode=None, description=None)
+                rule = SimpleNamespace(config={"levels": [{"id": "a", "label": "Label"}]})
+                return SimpleNamespace(all=lambda: [(question, rule)])
+            rows = [final] if entity is routes.PerformanceProjectNodeSnapshot else tasks
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
     monkeypatch.setattr(routes, "_get_project", AsyncMock(return_value=SimpleNamespace(id=1, cycle_ref="cycle")))
     monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="E1")))
     if scenario == "published_revoked":
         task.revoked_at = "later"
-    state = AsyncMock(return_value=(view, final, None, [] if scenario == "missing_member" else [SimpleNamespace(employee_no="E1")], tasks, []))
+    db = Db()
+    schema = await routes._matrix_node_schema(final, SimpleNamespace(), db) if legacy_rule else []
+    if legacy_rule:
+        assert routes._result_ready(tasks, schema, snapshot_options=routes._snapshot_rating_options(final)) == (scenario == "legacy_verified_id")
+    state = AsyncMock(return_value=(view, final, None, [] if scenario == "missing_member" else [SimpleNamespace(employee_no="E1")], tasks, schema))
     monkeypatch.setattr(routes, "_opening_state", state)
-    if scenario not in {"allowed", "no_binding", "published_revoked"}:
+    if scenario not in {"allowed", "no_binding", "published_revoked", "legacy_verified_id", "legacy_unproven_label"}:
         with pytest.raises(HTTPException) as error:
             await routes.read_my_project_results(1, context(), Db())
         assert error.value.status_code == 404
         return
-    result = await routes.read_my_project_results(1, context(), Db())
-    assert result["results"] == ([] if scenario == "published_revoked" else [{"task_id": 3, "field_id": "grade", "option_id": "a", "label": "Label"}])
+    result = await routes.read_my_project_results(1, context(), db)
+    assert result["results"] == ([] if scenario in {"published_revoked", "legacy_unproven_label"} else [{"task_id": 3, "field_id": "grade", "option_id": "a", "label": "Label"}])
     assert state.call_args.kwargs == {"include_history": True, "member_snapshot_id": 8, "employee_no": "E1"}
     view.config["template"]["content"][0]["settings"] = {"allowView": False}
     result = await routes.read_my_project_results(1, context(), Db())
@@ -14600,6 +14709,32 @@ async def test_explicit_calibration_completion_locks_final_without_rewriting_tas
             refused = await method(path + suffix, json={"answers": {"text": "试图覆盖"}, "version": 1})
             assert refused.status_code == 409 and refused.json()["detail"] == "FINAL_RESULT_CALIBRATED"
     assert vars(final_task) == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "expected"), [({"label": "当前评级"}, None), ("five", "five")])
+async def test_matrix_verifies_legacy_ids_without_using_live_labels(statistics_db, monkeypatch, value, expected):
+    from app.performance import projects_router as routes
+    from app.performance.models import PerformanceReviewQuestion
+
+    db = statistics_db
+    content = db.nodes[0].config["template"]["content"][0]
+    del content["options"]
+    content["ratingOptionId"] = "123"
+    db.tasks[0].answers["rating-field"] = value
+    execute = db.execute
+
+    async def with_current_rule(query):
+        if query.column_descriptions[0]["entity"] is PerformanceReviewQuestion:
+            question = SimpleNamespace(id=123, display_mode=None, description=None)
+            rule = SimpleNamespace(config={"levels": [{"id": "five", "label": "当前评级"}]})
+            return SimpleNamespace(all=lambda: [(question, rule)])
+        return await execute(query)
+
+    monkeypatch.setattr(db, "execute", with_current_rule)
+    ratings, values, _ = await routes._project_final_ratings(db.projects[0], {"E001"}, db, member_snapshot_id=21)
+    assert ratings[0]["key"] == "five"
+    assert (values["E001"][3]["key"] if "E001" in values else None) == expected
 
 
 @pytest.mark.asyncio

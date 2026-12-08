@@ -101,6 +101,126 @@ def test_final_preserves_internal_fields_but_discards_unknown_keys():
     assert nodes[0].config["template"]["content"][0]["items"][-1]["settings"]["mode"] == "hidden"
 
 
+@pytest.mark.parametrize(("answer", "expected"), [
+    ({"label": "达标"}, None),
+    ({"option_id": "B", "label": "达标"}, "B"),
+])
+def test_historical_calibration_does_not_restore_an_older_rating_when_unresolved(answer, expected):
+    nodes = _nodes()
+    fields = nodes[1].config["template"]["content"][0]["items"]
+    fields[0]["options"] = [{"id": "A", "label": "达标"}, {"id": "B", "label": "达标"}]
+    result = resolve_effective_result(nodes, [_task(), _calibration(answers={"rating": answer})])
+    assert result["answers"]["rating"] == expected
+
+
+@pytest.mark.parametrize(("answer", "proven"), [({"label": "达标"}, False), (None, True), ("B", True)])
+def test_rating_change_time_does_not_treat_ambiguous_calibration_as_clearing(answer, proven):
+    from app.performance.result_service import final_rating_modified_at
+
+    nodes = _nodes()
+    nodes[1].config["template"]["content"][0]["items"][0]["options"] = [
+        {"id": "A", "label": "达标"}, {"id": "B", "label": "达标"},
+    ]
+    calibration_at = NOW.replace(hour=2)
+    tasks = [_task(), _calibration(answers={"rating": answer}, submitted_at=calibration_at)]
+    effective = resolve_effective_result(nodes, tasks)
+    assert final_rating_modified_at(nodes, tasks, effective, [], lambda answers: (answers.get("rating"),)) == (
+        calibration_at.isoformat() if proven else None
+    )
+
+
+def test_legacy_draft_cache_cannot_open_an_ambiguous_rating():
+    from app.performance import projects_router as routes
+
+    nodes = _nodes()
+    nodes[1].config["template"]["content"][0]["items"][0]["options"] = [
+        {"id": "A", "label": "达标"}, {"id": "B", "label": "达标"},
+    ]
+    final = nodes[0]
+    tasks = [_task(), _calibration(answers={"rating": {"label": "达标"}})]
+    cached = {"revision": 0, "answers": {"rating": "A"}, "source_task_id": 2, "calibrated": True}
+    final._opening_rating_options = routes._snapshot_rating_options(final)
+    final._effective_results = {}
+    schema = build_self_summary_schema(final.config["template"])
+    for state in (None, cached):
+        result = resolve_effective_result(nodes, tasks, shared_state=state)
+        assert result["unresolved_rating_fields"] == ["rating"]
+        final._effective_results_by_employee = {"E1": result}
+        assert not routes._member_result_ready("E1", final, [], schema)
+
+
+def test_comment_only_first_formal_calibration_preserves_verified_legacy_rating():
+    from app.performance import projects_router as routes
+
+    nodes = _nodes()
+    final, calibration, *_ = nodes
+    final.config["template"]["content"][0]["items"][0]["options"][0]["label"] = "优秀"
+    rating = calibration.config["template"]["content"][0]["items"][0]
+    rating["options"][1]["label"] = "优秀"
+    rating["settings"] = {"mode": "view"}
+    legacy = {"rating": {"label": "优秀"}}
+    calibrated = {**legacy, "text": "仅改评语"}
+    tasks = [_task(answers=legacy), _calibration(answers=calibrated, submitted_at=NOW.replace(hour=2))]
+    final._opening_rating_options = routes._snapshot_rating_options(final)
+    final._effective_results = {}
+    schema = build_self_summary_schema(final.config["template"])
+    state = {"revision": 1, "source_task_id": 2, "answers": calibrated}
+    result = resolve_effective_result(nodes, tasks, shared_state=state)
+    final._effective_results_by_employee = {"E1": result}
+    assert routes._member_result_ready("E1", final, [], schema)
+    assert routes._published_rating_answers(result, schema, final._opening_rating_options)["rating"] == "A"
+
+
+@pytest.mark.parametrize(("legacy_value", "before", "after", "proven"), [
+    ({"label": "达标"}, None, "B", False),
+    ({"label": "达标"}, "B", "A", False),
+    (None, None, "B", True),
+    ("A", "A", "__unknown__", True),
+])
+def test_shared_rating_audit_distinguishes_uncertainty_clear_and_unknown(legacy_value, before, after, proven):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from app.performance.member_export_data import _changes_rows, _rating_fields
+    from app.performance.member_export_workbook import build_member_export_workbook
+    from app.performance.result_service import final_rating_modified_at
+    from app.performance.self_summary_service import rating_answer_slots
+
+    nodes = _nodes()
+    nodes[0].config["template"]["executor_role_code"] = "assessment.line_manager"
+    for node in nodes:
+        content = node.config["template"]["content"][0]
+        content["settings"] = {"allowUnknown": True}
+        content["items"][0]["options"] = [{"id": "A", "label": "达标"}, {"id": "B", "label": "达标"}]
+    fields = {node.id: _rating_fields(build_self_summary_schema(node.config["template"])) for node in nodes}
+    at = NOW.replace(hour=3)
+    tasks = [_task(answers={"rating": "B"}),
+             _calibration(answers={"rating": legacy_value}, submitted_at=NOW.replace(hour=2)),
+             _calibration(3, "last", node=30, answers={"rating": after}, submitted_at=at)]
+    for task in tasks:
+        task.handler_ref = "ADMIN"
+    state = {"revision": 1, "source_task_id": 3, "calibrated": True,
+             "submitted_at": at.isoformat(), "answers": {"rating": after}}
+    event = SimpleNamespace(id=1, event_at=at, subject_type="PERFORMANCE_NODE_TASK", subject_ref="3",
+        actor_type="EMPLOYEE", actor_ref="ADMIN",
+        before_state={"revision": 0, "source_task_id": 2, "answers": {"rating": before}},
+        after_state={"shared_result_state": state})
+    effective = resolve_effective_result(nodes, tasks, shared_state=state)
+
+    def signature(answers):
+        slot = rating_answer_slots(answers.get("rating"), fields[10]["rating"])[0]
+        return (slot[0],) if slot is not None else None
+
+    assert final_rating_modified_at(nodes, tasks, effective, [event], signature, shared_state=state,
+        rating_fields_by_node=fields, rating_fields=["rating"]) == (at.isoformat() if proven else None)
+    data = {"overview": [], "detail": []}
+    _changes_rows(data, ["员工"] + [None] * 18, nodes, tasks, None, {("PERFORMANCE_NODE_TASK", 3): [event]},
+                  {10: {"价值贡献": [fields[10]["rating"]]}}, {}, 1, source_ratings=fields)
+    detail = load_workbook(BytesIO(build_member_export_workbook("changes", data))).worksheets[1]
+    assert detail.max_row == (3 if proven else 2)
+    if proven and after == "__unknown__":
+        assert detail["AA3"].value == "不了解"
+
+
 def test_multiple_equal_final_tasks_do_not_lose_submission_metadata():
     first, second = _task(), _task(2)
     result = resolve_effective_result(_nodes(), [first, second])

@@ -428,22 +428,97 @@ def project_reference_content(source_template: dict, relation: dict, answers: di
     return schema, project_self_summary_answers(schema, answers, include_readonly=True)
 
 
-def _project_result_view_answer(field: dict, value: object) -> object:
+def _rating_answer_empty(value: object) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def rating_answer_is_unknown(value: object) -> bool:
+    if isinstance(value, list):
+        value = next((item for item in value if not _rating_answer_empty(item)), None)
+    candidates = (value.get(key) for key in ("option_id", "id", "value")) if isinstance(value, dict) else (value,)
+    return any(isinstance(candidate, str) and candidate.strip() == "__unknown__" for candidate in candidates)
+
+
+def resolve_rating_option(value: object, options: list[dict], *, historical: bool = True,
+                          label_fallback: bool = True, label_options: list[dict] | None = None) -> dict | None:
+    if not historical:
+        if not isinstance(value, (str, int, float, bool)) or value == "":
+            return None
+        return next((option for option in options if option.get("id") is not None and str(option["id"]) == str(value)), None)
+    if isinstance(value, list):
+        value = next((item for item in value if not _rating_answer_empty(item)), None)
+    if isinstance(value, dict):
+        ids = tuple(value.get(key) for key in ("option_id", "id", "value"))
+        labels = (value.get("label"), *ids)
+    else:
+        ids = labels = (value,)
+
+    def matches(key, candidate, choices, *, trim=True):
+        if not isinstance(candidate, (str, int, float, bool)):
+            return []
+        raw = str(candidate)
+        trimmed = raw.strip()
+        if not trimmed or trimmed == "__unknown__":
+            return []
+        for text in (raw, trimmed) if trim and raw != trimmed else (raw,):
+            found = [option for option in choices if option.get("id") not in (None, "__unknown__")
+                     and option.get(key) is not None and str(option[key]) == text]
+            if found:
+                return found
+        return []
+
+    snapshot = options if label_options is None else label_options
+    for candidate in ids:
+        found = matches("id", candidate, snapshot)
+        if not found and label_options is not None:
+            found = matches("id", candidate, options, trim=False)
+        if found:
+            return found[0] if len(found) == 1 else None
+    if not label_fallback or rating_answer_is_unknown(value):
+        return None
+    found_by_id = {str(option["id"]): option for candidate in labels for option in matches("label", candidate, snapshot)}
+    return next(iter(found_by_id.values())) if len(found_by_id) == 1 else None
+
+
+def rating_answer_evidence(value, field):
+    if field is None:
+        return None
+    if isinstance(value, list):
+        value = next((item for item in value if not _rating_answer_empty(item)), None)
+    if _rating_answer_empty(value):
+        return None, None
+    option = resolve_rating_option(value, field.get("options") or [], label_options=field.get("snapshot_options"))
+    if option is not None:
+        return str(option["id"]), str(option.get("label") or option.get("code") or option["id"])
+    if field.get("allow_unknown") and rating_answer_is_unknown(value):
+        return "__unknown__", "不了解"
+    return None
+
+
+def rating_answer_slots(value, field):
+    values = value if (field or {}).get("allow_multiple") and isinstance(value, list) else [value]
+    return [rating_answer_evidence(item, field) for item in values]
+
+
+def _project_result_view_answer(field: dict, value: object, *, historical_ratings: bool = False) -> object:
     if field.get("type") == "rich_text":
         if isinstance(value, list):
             return [sanitize_rich_text(item) for item in value]
         return sanitize_rich_text(value) if value is not None else value
-    option_ids = {str(option.get("id")) for option in field.get("options") or []}
     if field.get("type") == "rating":
+        options = field.get("options") or []
+        if historical_ratings and (option := resolve_rating_option(value, options)) is not None:
+            return str(option["id"])
         candidate = value
         if isinstance(candidate, dict):
             candidate = candidate.get("id") or candidate.get("value") or candidate.get("option_id")
-        if candidate == "__unknown__" and field.get("allow_unknown"):
-            return candidate
-        if candidate is None or str(candidate) not in option_ids:
-            return None
-        return str(candidate)
+        if candidate == "__unknown__" or historical_ratings and rating_answer_is_unknown(value):
+            return "__unknown__" if field.get("allow_unknown") else None
+        if not historical_ratings and (option := resolve_rating_option(candidate, options, historical=False)) is not None:
+            return str(option["id"])
+        return None
     if field.get("type") == "tag_with_followup":
+        option_ids = {str(option.get("id")) for option in field.get("options") or []}
         if not isinstance(value, dict):
             if isinstance(value, list):
                 return {"tags": [str(item) for item in value if str(item) in option_ids]}
@@ -554,7 +629,8 @@ def project_result_view_contents(
             if field_ids & ids:
                 raise HTTPException(409, "CALIBRATION_SOURCE_CONFLICT")
             field_ids.update(ids)
-            values = [project_self_summary_answers([section], _task_attribute(task, "answers") or {}) for task in candidates]
+            values = [project_self_summary_answers([section], _task_attribute(task, "answers") or {}, historical_ratings=True)
+                      for task in candidates]
             if any(value != values[0] for value in values[1:]):
                 raise HTTPException(409, "CALIBRATION_SOURCE_CONFLICT")
             merged_schema.append(section)
@@ -570,7 +646,7 @@ def project_result_view_contents(
         if not submitted(task):
             continue
         raw_answers = _task_attribute(task, "answers") or {}
-        answers = project_self_summary_answers(schema, raw_answers)
+        answers = project_self_summary_answers(schema, raw_answers, historical_ratings=True)
         for section in schema:
             for field in section.get("fields") or []:
                 if not section.get("allow_multiple") and field.get("type") == "tag_with_followup" and isinstance(answers.get(field["id"]), list):
@@ -709,7 +785,7 @@ def sanitize_self_summary_answers(schema: list[dict], answers: dict) -> dict:
     return sanitized
 
 
-def project_self_summary_answers(schema: list[dict], answers: dict, *, include_readonly: bool = False) -> dict:
+def project_self_summary_answers(schema: list[dict], answers: dict, *, include_readonly: bool = False, historical_ratings: bool = False) -> dict:
     projected = {}
     for section in schema:
         for field in section.get("fields") or []:
@@ -721,9 +797,9 @@ def project_self_summary_answers(schema: list[dict], answers: dict, *, include_r
                 option_ids = {str(option.get("id")) for option in field.get("options") or []}
                 projected[field_id] = [item for item in value if item in option_ids]
             elif section.get("allow_multiple") and isinstance(value, list):
-                projected[field_id] = [_project_result_view_answer(field, item) for item in value]
+                projected[field_id] = [_project_result_view_answer(field, item, historical_ratings=historical_ratings) for item in value]
             else:
-                result = _project_result_view_answer(field, value)
+                result = _project_result_view_answer(field, value, historical_ratings=historical_ratings)
                 if result is not None:
                     projected[field_id] = result
     return projected

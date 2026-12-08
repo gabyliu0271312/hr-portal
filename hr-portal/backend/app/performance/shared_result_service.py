@@ -54,11 +54,14 @@ def require_revision(expected, revision):
 
 def bootstrap(result, checkpoints=None):
     source = result.get("source_task")
-    return {"revision": 0, "answers": deepcopy(result["answers"]),
-            "source_task_id": source.id if source else None,
-            "source_kind": result.get("source_kind"),
-            "calibrated": bool(result.get("calibrated")),
-            "checkpoints": deepcopy(checkpoints or {})}
+    state = {"revision": 0, "answers": deepcopy(result["answers"]),
+             "source_task_id": source.id if source else None,
+             "source_kind": result.get("source_kind"),
+             "calibrated": bool(result.get("calibrated")),
+             "checkpoints": deepcopy(checkpoints or {})}
+    if result.get("unresolved_rating_fields"):
+        state["unresolved_rating_fields"] = list(result["unresolved_rating_fields"])
+    return state
 
 
 def merge_writable(schema, baseline, incoming):
@@ -70,9 +73,14 @@ def merge_writable(schema, baseline, incoming):
     return {**deepcopy(baseline), **deepcopy(projected)}
 
 
-def submit_result(member, task, node, schema, incoming, actor, state):
+def submit_result(member, task, node, schema, incoming, actor, state, *, submitted_keys=()):
     state = deepcopy(state)
-    state["answers"] = merge_writable(schema, state["answers"], incoming)
+    before = state["answers"]
+    state["answers"] = merge_writable(schema, before, incoming)
+    if "unresolved_rating_fields" in state:
+        submitted = merge_writable(schema, {}, {key: incoming[key] for key in submitted_keys if key in incoming})
+        state["unresolved_rating_fields"] = [key for key in state["unresolved_rating_fields"]
+                                             if key not in submitted and before.get(key) == state["answers"].get(key)]
     state["revision"] += 1
     state.update(source_task_id=task.id, source_kind=task.task_kind,
                  source_actor_type=actor.actor_type, source_actor_ref=str(actor.actor_ref),
