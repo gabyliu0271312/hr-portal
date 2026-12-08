@@ -15,6 +15,7 @@ import FocusGroupPeopleDialog from './focus-group/FocusGroupPeopleDialog.vue'
  */
 const props = defineProps<{
   cycleId: number | null
+  memberGroupId?: number | null
   groups: PerformanceAudienceGroup[]
   /** 规则完整才触发计数（如 hasCompleteScopeRule） */
   enabled: boolean
@@ -41,7 +42,8 @@ let requestVersion = 0
 
 async function refresh() {
   const version = ++requestVersion
-  if (!props.cycleId || !props.enabled) {
+  const { cycleId, memberGroupId } = props
+  if (!cycleId || !props.enabled) {
     loading.value = false
     totalCount.value = 0
     groupCounts.value = []
@@ -52,17 +54,20 @@ async function refresh() {
   loading.value = true
   error.value = ''
   try {
-    const payload = { scopes: toFeishuScopes(props.groups), user_group_id: '' }
-    const created = await performanceFocusGroupApi.resolveScope(props.cycleId, payload, '-1')
+    const payload = {
+      scopes: toFeishuScopes(props.groups), user_group_id: '',
+      ...(memberGroupId != null ? { member_group_id: memberGroupId } : {}),
+    }
+    const created = await performanceFocusGroupApi.resolveScope(cycleId, payload, '-1')
     if (version !== requestVersion || !created.task_id) return
     const poll = async () => {
       if (version !== requestVersion) return
       try {
-        const result = await performanceFocusGroupApi.resolveScope(props.cycleId!, payload, created.task_id!)
+        const result = await performanceFocusGroupApi.resolveScope(cycleId, payload, created.task_id!)
         if (version !== requestVersion) return
-        if (result.status === 3 || result.status === 4) throw new Error('人员范围统计失败，请重试')
+        if (result.status !== 1 && result.status !== 2) throw new Error(result.error || '人员范围统计失败，请重试')
         const selected = result.selected ?? result.scopes?.[0]?.selected
-        if (result.selected_count != null || selected != null || result.group_counts) {
+        if (result.status === 2) {
           totalCount.value = result.selected_count ?? selected?.length ?? 0
           groupCounts.value = result.group_counts || []
           groupPeoples.value = result.group_peoples || []
@@ -86,7 +91,7 @@ async function refresh() {
   }
 }
 
-watch(() => [props.groups, props.cycleId, props.enabled], () => {
+watch(() => [props.groups, props.cycleId, props.memberGroupId, props.enabled], () => {
   requestVersion += 1
   if (debounceTimer) clearTimeout(debounceTimer)
   if (pollTimer) clearTimeout(pollTimer)
@@ -169,7 +174,7 @@ onBeforeUnmount(() => {
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
-  font: 400 var(--font-size-md)/22px var(--font-sans);
+  font: var(--font-weight-normal) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans);
   cursor: default;
 }
 .performance-scope-count__num {

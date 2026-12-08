@@ -7099,6 +7099,33 @@ async def test_rating_code_survives_hydration_and_schema_without_changing_form_l
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_rating_color_refresh_distinguishes_metadata_and_reserved_rule_levels(refresh):
+    from app.performance.self_summary_service import hydrate_self_summary_template
+
+    levels = [
+        {"id": "one", "code": "A", "description": "可读说明", "color": "#ff0000"},
+        {"id": "two", "code": "A", "description": "可读说明", "color": "#0000ff"},
+        {"id": "three", "code": "B", "color": "#00ff00"},
+    ]
+
+    class Db:
+        async def execute(self, _statement):
+            question = SimpleNamespace(id=101, description="", display_mode="标签样式")
+            return SimpleNamespace(all=lambda: [(question, SimpleNamespace(config={"levels": levels}))])
+
+    options = [
+        {"id": "legacy", "code": "A", "color": "#aaaaaa"},
+        {"id": "three", "color": "#bbbbbb"},
+        {"id": "local", "code": "B", "color": "#cccccc"},
+    ]
+    template = {"content": [{"type": "rating", "ratingOptionId": "101", "options": options}]}
+    resolved = (await hydrate_self_summary_template(template, Db(), refresh_rating_colors=refresh))["content"][0]["options"]
+    assert resolved[0]["description"] == "可读说明"
+    assert [option["color"] for option in resolved] == ["#aaaaaa", "#00ff00" if refresh else "#bbbbbb", "#cccccc"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["one", "不合格", {"label": "不合格"}, {"id": "one"}])
 async def test_rating_headers_use_rule_code_color_without_changing_answer_counts(statistics_db, answer):
     from app.performance.projects_router import project_management_statistics, project_matrix
@@ -7120,7 +7147,8 @@ async def test_rating_headers_use_rule_code_color_without_changing_answer_counts
 
 
 @pytest.mark.asyncio
-async def test_project_start_freezes_rating_colors_changed_before_start(statistics_db, monkeypatch):
+@pytest.mark.parametrize("match", ["by-id", "by-code", "ambiguous-code"])
+async def test_project_start_freezes_rating_colors_changed_before_start(statistics_db, monkeypatch, match):
     from copy import deepcopy
     from unittest.mock import AsyncMock
     from app.performance import models, projects_router, review_router
@@ -7129,10 +7157,15 @@ async def test_project_start_freezes_rating_colors_changed_before_start(statisti
     new_colors = ["rgb(183, 237, 177)", "rgb(169, 239, 230)", "rgb(205, 178, 250)"]
     old_levels = [{"id": f"review-level-{i}", "code": code, "name": code, "color": color}
                   for i, (code, color) in enumerate(zip("IME", old_colors), 1)]
+    if match == "ambiguous-code":
+        old_levels[0]["code"] = old_levels[1]["code"]
     local_level = {"id": "local", "code": "L", "name": "本地档位", "color": "#666666"}
-    block = {"type": "rating", "name": "价值观评估", "ratingOptionId": "5", "options": deepcopy(old_levels), "items": [
+    template_levels = deepcopy(old_levels)
+    if match != "by-id":
+        template_levels[1]["id"] = "legacy-level-2"
+    block = {"type": "rating", "name": "价值观评估", "ratingOptionId": "5", "options": deepcopy(template_levels), "items": [
         {"id": "rating-field", "kind": "rating", "ratingOptionId": "5", "label": "价值观评估",
-         "options": [*deepcopy(old_levels), local_level]},
+         "options": [*deepcopy(template_levels), local_level]},
     ]}
     workflow = SimpleNamespace(content_library=[], nodes=[
         {"node_id": "review", "node_type": "evaluation", "name": "上级评估", "executor_role_code": "assessment.line_manager",
@@ -7191,24 +7224,27 @@ async def test_project_start_freezes_rating_colors_changed_before_start(statisti
     assert target.status == "STARTED"
     snapshot = next(obj for obj in added if isinstance(obj, models.PerformanceProjectNodeSnapshot) and obj.node_id == "review")
     frozen = snapshot.config["template"]["content"][0]
-    assert [option["color"] for option in frozen["options"]] == new_colors
-    assert [option["color"] for option in frozen["items"][0]["options"]] == [*new_colors, local_level["color"]]
-    assert block["options"] == old_levels and block["items"][0]["options"] == [*old_levels, local_level]
+    expected_colors = [new_colors[0], old_colors[1], new_colors[2]] if match == "ambiguous-code" else new_colors
+    assert [option["color"] for option in frozen["options"]] == expected_colors
+    assert [option["color"] for option in frozen["items"][0]["options"]] == [*expected_colors, local_level["color"]]
+    assert block["options"] == template_levels and block["items"][0]["options"] == [*template_levels, local_level]
 
     statistics_db.projects = [target]
     statistics_db.nodes = [snapshot]
     statistics_db.members = [obj for obj in added if isinstance(obj, models.PerformanceProjectMember)]
     statistics_db.snapshots = {target.id: statistics_db.members[0].snapshot_id}
     task = next(obj for obj in added if isinstance(obj, models.PerformanceNodeTask))
-    task.status, task.submitted_at, task.answers = "completed", timestamp, {"rating-field": "review-level-2"}
+    answer_id = template_levels[1]["id"]
+    task.status, task.submitted_at, task.answers = "completed", timestamp, {"rating-field": answer_id}
     statistics_db.tasks = [task]
     execute_report = statistics_db.execute
     monkeypatch.setattr(statistics_db, "execute", lambda stmt: db.execute(stmt) if stmt.column_descriptions[0]["entity"] is models.PerformanceReviewQuestion else execute_report(stmt))
     report = await projects_router.project_management_statistics(1, "level", account, statistics_db, indicator_key="rating:rating-field")
     assert [(rating.key, rating.label, rating.color) for rating in report.ratings] == [
-        *((level["id"], level["code"], level["color"]) for level in new_levels), ("local", "L", local_level["color"]),
+        *((level["id"], level["code"], color) for level, color in zip(template_levels, expected_colors)),
+        ("local", "L", local_level["color"]),
     ]
-    assert report.distribution == {"review-level-1": 0, "review-level-2": 1, "review-level-3": 0, "local": 0}
+    assert report.distribution == {level["id"]: int(level["id"] == answer_id) for level in [*template_levels, local_level]}
     rule.config = {"levels": old_levels}
     refreshed = await projects_router.project_management_statistics(1, "level", account, statistics_db, indicator_key="rating:rating-field")
     assert refreshed.ratings == report.ratings

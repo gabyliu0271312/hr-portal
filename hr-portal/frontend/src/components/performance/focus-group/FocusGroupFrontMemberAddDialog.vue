@@ -51,11 +51,7 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    const next = [...props.currentEmployeeNos]
-    for (const employeeNo of selected.value) {
-      if (!next.includes(employeeNo)) next.push(employeeNo)
-    }
-    await performanceFocusGroupApi.updateMembers(props.cycleId, props.groupId, next)
+    await performanceFocusGroupApi.addMembers(props.cycleId, props.groupId, selected.value)
     emit('added')
     emit('update:modelValue', false)
     ElMessage.success('添加成功')

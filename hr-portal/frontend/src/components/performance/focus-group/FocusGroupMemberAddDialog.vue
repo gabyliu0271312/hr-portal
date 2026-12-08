@@ -13,14 +13,11 @@ const props = defineProps<{
   modelValue: boolean
   cycleId: number | null
   groupId: number | null
-  currentEmployeeNos: string[]
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   added: []
 }>()
-
-const open = computed(() => props.modelValue)
 
 const allowedScopeFields = ['department', 'employee', 'employee_type', 'directLeader', 'superior', 'hire_date', 'employment_status', 'departure_date', 'job_family', 'position_level'] as const
 
@@ -32,46 +29,58 @@ const highlightInvalid = ref(false)
 const scopeGroups = ref<PerformanceAudienceGroup[]>([{ conditions: [{ field: 'department', operator: 'include', values: [] }] }])
 const rulePersonOptions = ref<PerformanceSearchSelectOption[]>([])
 const saving = ref(false)
+let optionsVersion = 0
 let peopleSearchVersion = 0
+let submitVersion = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 const organizationTree = computed<PerformanceHrbpOrganizationNode[]>(() => options.value?.organization_tree || [])
 const employeeTypeOptions = computed(() => options.value?.employee_types || [])
-/** 提交校验：所有已添加条件组的所有条件都须选字段且值非空；不完整时确定点击触发行内必填红框 */
-const valid = computed(() => scopeGroups.value.every(group => group.conditions.every(condition => condition.field && condition.values.length > 0)))
 /** 统计触发：只要至少一组规则完整就计数（中间态空组不阻断，组 1 计数仍显示） */
 const scopeCountEnabled = computed(() => hasCompleteScopeRule(scopeGroups.value))
+const valid = computed(() => scopeCountEnabled.value && scopeGroups.value.every(group => group.conditions.length > 0 && group.conditions.every(condition => condition.field && condition.values.length > 0)))
 
-watch(() => props.modelValue, visible => {
+watch([() => props.modelValue, () => props.cycleId, () => props.groupId], ([visible, cycleId], previous) => {
+  submitVersion += 1
+  optionsVersion += 1
+  peopleSearchVersion += 1
+  if (searchTimer) clearTimeout(searchTimer)
+  saving.value = false
+  loadingOptions.value = false
+  rulePersonOptions.value = []
+  if (cycleId !== previous?.[1]) options.value = null
   if (!visible) return
   scopeGroups.value = [{ conditions: [{ field: 'department', operator: 'include', values: [] }] }]
   scopeError.value = ''
   highlightInvalid.value = false
-  peopleSearchVersion += 1
-  if (!props.cycleId) return
-  void loadOptions()
-})
+  if (cycleId) void loadOptions()
+}, { immediate: true })
 
 async function loadOptions() {
-  if (!props.cycleId || options.value) return
+  const { cycleId } = props
+  if (!props.modelValue || !cycleId || options.value || loadingOptions.value) return
+  const version = ++optionsVersion
   loadingOptions.value = true
+  scopeError.value = ''
   try {
-    options.value = await performanceFocusGroupApi.options(props.cycleId)
+    const result = await performanceFocusGroupApi.options(cycleId)
+    if (version === optionsVersion) options.value = result
   } catch (error: any) {
-    scopeError.value = error?.response?.data?.detail || '人员范围选项加载失败'
+    if (version === optionsVersion) scopeError.value = error?.response?.data?.detail || '人员范围选项加载失败'
   } finally {
-    loadingOptions.value = false
+    if (version === optionsVersion) loadingOptions.value = false
   }
 }
 
-let searchTimer: ReturnType<typeof setTimeout> | undefined
 function searchPeople(keyword: string) {
   const query = keyword.trim()
-  if (!query || !props.cycleId) { rulePersonOptions.value = []; return }
+  const { cycleId } = props
   const version = ++peopleSearchVersion
   if (searchTimer) clearTimeout(searchTimer)
+  if (!query || !cycleId) { rulePersonOptions.value = []; return }
   searchTimer = setTimeout(async () => {
     try {
-      const result = await performanceFocusGroupApi.searchPeople(props.cycleId!, query)
+      const result = await performanceFocusGroupApi.searchPeople(cycleId, query)
       if (version !== peopleSearchVersion) return
       rulePersonOptions.value = result.map(person => ({ value: person.value, label: person.label, subLabel: person.sub_label || undefined }))
     } catch {
@@ -81,40 +90,58 @@ function searchPeople(keyword: string) {
 }
 
 async function submit() {
-  if (!props.cycleId || !props.groupId || saving.value) return
+  const { cycleId, groupId } = props
+  if (!cycleId || !groupId || saving.value) return
   if (!valid.value) {
     highlightInvalid.value = true
     return
   }
+  const version = ++submitVersion
+  const isCurrent = () => version === submitVersion && props.modelValue && props.cycleId === cycleId && props.groupId === groupId
+  const payload = { scopes: toFeishuScopes(scopeGroups.value), user_group_id: '', member_group_id: groupId }
   saving.value = true
   try {
-    const result = await performanceFocusGroupApi.resolveScope(props.cycleId, { scopes: toFeishuScopes(scopeGroups.value), user_group_id: '' }, '-1')
-    if (result.status === 3 || result.status === 4 || !result.task_id) throw new Error('人员范围统计失败，请重试')
-    const resolved = await performanceFocusGroupApi.resolveScope(props.cycleId, { scopes: toFeishuScopes(scopeGroups.value), user_group_id: '' }, result.task_id)
-    const selected = resolved.selected ?? resolved.scopes?.[0]?.selected
-    const next = [...props.currentEmployeeNos]
-    for (const employeeNo of selected || []) {
-      if (!next.includes(employeeNo)) next.push(employeeNo)
+    let result = await performanceFocusGroupApi.resolveScope(cycleId, payload, '-1')
+    const taskId = result.task_id
+    for (let attempt = 0; taskId && result.status === 1 && attempt < 40 && isCurrent(); attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      if (!isCurrent()) return
+      result = await performanceFocusGroupApi.resolveScope(cycleId, payload, taskId)
     }
-    await performanceFocusGroupApi.updateMembers(props.cycleId, props.groupId, next)
+    if (!isCurrent()) return
+    if (result.status !== 2) throw new Error(result.error || (taskId && result.status === 1 ? '人员范围解析超时，请重试' : '人员范围解析失败，请重试'))
+    const selected = result.selected ?? result.scopes?.[0]?.selected
+    if (!selected) throw new Error('未取得人员范围解析结果，请重试')
+    if (!selected.length) {
+      ElMessage.warning('没有符合条件的人员')
+      return
+    }
+    const { added_count } = await performanceFocusGroupApi.addMembers(cycleId, groupId, selected)
+    if (!isCurrent()) return
+    if (!added_count) {
+      ElMessage.warning('符合条件的人员已在组内，无需重复添加')
+      return
+    }
     emit('added')
     emit('update:modelValue', false)
     ElMessage.success('添加成功')
   } catch (error: any) {
-    ElMessage.error(error?.response?.data?.detail || '添加失败，请稍后重试')
+    if (isCurrent()) ElMessage.error(error?.response?.data?.detail || error?.message || '添加失败，请稍后重试')
   } finally {
-    saving.value = false
+    if (version === submitVersion) saving.value = false
   }
 }
 
 onBeforeUnmount(() => {
+  submitVersion += 1
+  optionsVersion += 1
   peopleSearchVersion += 1
   if (searchTimer) clearTimeout(searchTimer)
 })
 </script>
 
 <template>
-  <PerformanceDialogShell v-model="open" title="添加人员范围" width="var(--performance-dialog-md-width)" :loading="saving" @close="emit('update:modelValue', false)">
+  <PerformanceDialogShell :model-value="modelValue" title="添加人员范围" width="var(--performance-dialog-md-width)" :loading="saving" @update:model-value="emit('update:modelValue', $event)">
     <template #description>按规则选择用户添加到人员组中，人员范围不支持动态更新。</template>
 
     <div class="focus-group-member-add-scope">
@@ -122,7 +149,7 @@ onBeforeUnmount(() => {
         适用范围<span class="focus-group-member-add-required">*</span>
       </p>
       <p v-if="scopeError" class="focus-group-member-add-error" role="alert">{{ scopeError }}</p>
-      <PerformanceScopeCount :cycle-id="props.cycleId" :groups="scopeGroups" :enabled="scopeCountEnabled" title="人员列表">
+      <PerformanceScopeCount :cycle-id="cycleId" :member-group-id="groupId" :groups="scopeGroups" :enabled="scopeCountEnabled" title="人员列表">
         <template #default="{ counts, open }">
           <PerformanceAudienceRuleEditor
             v-model="scopeGroups"
@@ -136,6 +163,7 @@ onBeforeUnmount(() => {
             :snapshot-options="options || undefined"
             group-title-pattern="条件组 {index}"
             :loading="loadingOptions"
+            :disabled="saving"
             @open-options="loadOptions"
             @search-people="searchPeople"
           >
@@ -163,16 +191,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.focus-group-member-add-scope { display: flex; flex-direction: column; gap: 8px; }
-.focus-group-member-add-label { margin: 0; color: var(--color-text-primary); font: 400 var(--font-size-md)/22px var(--font-sans); }
-.focus-group-member-add-required { margin-left: 2px; color: var(--performance-field-error-color); }
+.focus-group-member-add-scope { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.focus-group-member-add-label { margin: 0; color: var(--color-text-primary); font: var(--font-weight-normal) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
+.focus-group-member-add-required { margin-left: calc(var(--spacing-1) / 2); color: var(--performance-field-error-color); }
 .focus-group-member-add-error { margin: 0; color: var(--performance-field-error-color); font-size: var(--performance-field-error-font-size); line-height: var(--performance-field-error-line-height); }
 .focus-group-member-add-group-count {
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
-  font: 400 var(--font-size-sm)/22px var(--font-sans);
+  font: var(--font-weight-normal) var(--font-size-sm)/var(--performance-input-line-height) var(--font-sans);
   cursor: default;
 }
 .focus-group-member-add-group-count__num {

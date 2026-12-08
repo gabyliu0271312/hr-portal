@@ -29,7 +29,7 @@ const confirmDialogStub = {
   template: '<div v-if="modelValue" class="confirm-dialog-stub" :data-message="message"><slot name="check" /><button class="confirm-ok" @click="$emit(\'confirm\')">确认</button></div>',
 }
 const addDialogStub = {
-  props: ['modelValue', 'cycleId', 'groupId', 'currentEmployeeNos'],
+  props: ['modelValue', 'cycleId', 'groupId'],
   emits: ['update:modelValue', 'added'],
   template: '<div v-if="modelValue" class="add-dialog-stub"><button class="add-ok" @click="$emit(\'added\'); $emit(\'update:modelValue\', false)">确定</button></div>',
 }
@@ -44,7 +44,7 @@ function member(overrides: Partial<PerformanceFocusGroupMember> = {}): Performan
     direct_supervisor_employee_no: null,
     direct_supervisor_name: null,
     department_2: '二级',
-    department_5: '末级',
+    leaf_department: '末级',
     job_family: '序列',
     job_category: '研发',
     job_sequence: '序列-研发',
@@ -61,7 +61,7 @@ describe('FocusGroupMembersPanel', () => {
 
   it('loads members, renders remove confirm with exact copy, removes on confirm', async () => {
     const membersSpy = vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 8, employee_nos: ['E001'], people: [member()] })
-    const updateSpy = vi.spyOn(performanceFocusGroupApi, 'updateMembers').mockResolvedValue({ group_id: 8, employee_nos: [], people: [] })
+    const removeSpy = vi.spyOn(performanceFocusGroupApi, 'removeMember').mockResolvedValue(undefined)
 
     const wrapper = mount(FocusGroupMembersPanel, {
       props: { cycleId: 1, groupId: 8, groupName: '重点人员', maintainable: true, removable: true },
@@ -79,6 +79,9 @@ describe('FocusGroupMembersPanel', () => {
 
     expect(membersSpy).toHaveBeenCalledWith(1, 8)
     expect(wrapper.text()).toContain('甲')
+    expect(wrapper.text()).toContain('末级')
+    expect(wrapper.text()).toContain('序列-研发')
+    expect(wrapper.findComponent(managementTableStub).props('scrollMode')).toBe('inner')
 
     // 移除确认弹窗：用户指定文案「确定要将 {displayname} 从人员组移除嘛」
     await wrapper.find('.focus-group-members-row-action').trigger('click')
@@ -88,7 +91,24 @@ describe('FocusGroupMembersPanel', () => {
 
     await dialog.find('.confirm-ok').trigger('click')
     await flushPromises()
-    expect(updateSpy).toHaveBeenCalledWith(1, 8, [])
+    expect(removeSpy).toHaveBeenCalledWith(1, 8, 'E001')
+  })
+
+  it('opens the add dialog for manual groups and displays refreshed fields after adding', async () => {
+    const membersSpy = vi.spyOn(performanceFocusGroupApi, 'members')
+      .mockResolvedValueOnce({ group_id: 8, employee_nos: [], people: [] })
+      .mockResolvedValueOnce({ group_id: 8, employee_nos: ['E001'], people: [member({ added_by: '测试管理员', added_at: '2026-12-08T04:30:00Z' })] })
+    const wrapper = mount(FocusGroupMembersPanel, {
+      props: { cycleId: 1, groupId: 8, groupName: '手动组', maintainable: true },
+      global: { stubs: { PerformanceManagementTable: managementTableStub, PerformanceSearchInput: searchInputStub, PerformanceConfirmDialog: confirmDialogStub, FocusGroupMemberAddDialog: addDialogStub, UiButton: { template: '<button class="ui-button"><slot /></button>' } } },
+    })
+    await flushPromises()
+    await wrapper.findAll('.ui-button').find(button => button.text() === '添加')!.trigger('click')
+    await wrapper.get('.add-ok').trigger('click')
+    await flushPromises()
+    expect(membersSpy).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('测试管理员')
+    expect(wrapper.text()).toContain('2026-12-08')
   })
 
   it('allows remove but not add for semester rule groups', async () => {
