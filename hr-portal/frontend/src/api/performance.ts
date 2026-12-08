@@ -1924,6 +1924,7 @@ export type PerformanceReferenceTab = {
   employee_no: string
   status: 'not_started' | 'pending' | 'overdue' | 'completed'
   task_kind?: string
+  result_submitted?: boolean
   deadline_at?: string | null
   submitted_by?: string | null
   submitted_at?: string | null

@@ -42,6 +42,50 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(structuredClone(task))
   })
 
+  it('keeps the locked member-list empty state and replaces the green notice with the deadline warning', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-08-21T15:58:59Z'))
+    const tab: PerformanceReferenceTab = {
+      key: 'final', node_id: 'final', node_name: '上级评估', task_id: 12, task_kind: 'evaluation', employee_no: 'E001',
+      status: 'pending', result_submitted: false, final_result_locked: true,
+      deadline_at: '2026-08-21T15:59:00Z', form_schema: task.form_schema, answers: {}, can_remind: false,
+    }
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), management_tabs: [tab], stage_views: [{ node_id: 'final', can_fill: true, can_remind: true }] })
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, memberListEntry: true, readonly: true, detailLoader } })
+    await flushPromises()
+    const notices = () => [...document.body.querySelectorAll('.performance-review-evaluation-drawer__card [role="status"]')].map(node => node.textContent?.trim())
+    expect(notices()).toEqual(['当前结果已完成校准，你无法再次修改'])
+    expect(document.body.querySelector('.performance-review-completion-notice')).not.toBeNull()
+    const expectEmpty = () => {
+      expect(document.body.querySelector('.performance-stage-empty img')?.getAttribute('src')).toBe('/performance-no-submit.svg')
+      expect(document.body.querySelector('.performance-stage-empty')?.textContent).toContain('暂未提交')
+      expect(document.body.querySelector('.performance-stage-empty button')).toBeNull()
+    }
+    expectEmpty()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(notices()).toEqual(['该环节已于 2026-08-21 23:59（GMT+8） 截止；如有疑问，请联系你的 HRBP。'])
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__stage-deadline')).not.toBeNull()
+    expectEmpty()
+  })
+
+  it.each([
+    { memberListEntry: true, result_submitted: true },
+    { memberListEntry: false, result_submitted: false },
+  ])('preserves the locked readonly form for a formal result or another entry: %j', async ({ memberListEntry, result_submitted }) => {
+    const tab: PerformanceReferenceTab = {
+      key: 'final', node_id: 'final', node_name: '上级评估', task_id: 12, task_kind: 'evaluation', employee_no: 'E001',
+      status: 'overdue', result_submitted, final_result_locked: true,
+      deadline_at: '2000-08-21T15:59:00Z', form_schema: task.form_schema, answers: {}, can_remind: false,
+    }
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), management_tabs: [tab] })
+    mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, memberListEntry, readonly: true, detailLoader } })
+    await flushPromises()
+    expect(document.body.querySelector('.performance-review-completion-notice')?.textContent).toContain('当前结果已完成校准，你无法再次修改')
+    expect(document.body.textContent).toContain('做得好的')
+    expect(document.body.querySelector('.performance-stage-empty, .performance-review-evaluation-drawer__stage-deadline')).toBeNull()
+  })
+
   it.each([true, false])('renders reference task actions from server capability and forwards the real target with can_fill=%s', async allowed => {
     const reference: PerformanceReferenceTab = { key: 'reference-work', node_id: 'work', node_name: '工作总结', task_id: 77, task_kind: 'work_summary', project_id: 3, phase_id: 'phase-a', employee_no: 'E001', status: 'pending', form_schema: [], answers: {}, can_fill: allowed, can_remind: true }
     const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), reference_tabs: [reference] })

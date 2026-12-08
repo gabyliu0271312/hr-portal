@@ -15,18 +15,21 @@
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ managementTab.node_name }}</span><PerformanceChangeHistory v-if="managementTab.reconsideration?.history.length || managementTab.result_history?.length" :key="managementTab.key" :history="managementTab.reconsideration?.history || managementTab.result_history || []" :sections="managementTab.reconsideration?.form_schema || managementTab.form_schema" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" /></div>
             <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" @edit="editReconsideration" @remind="remindReconsideration" />
+            <PerformancePromptNotice v-else-if="lockedEmptyFinalOverdue" type="warning" multiline role="status" class="performance-review-evaluation-drawer__stage-deadline">
+              该环节已于 {{ formatDate(managementTab.deadline_at) }} 截止；如有疑问，请联系你的 HRBP。
+            </PerformancePromptNotice>
             <PerformanceReviewCompletionNotice v-else-if="managementTabLocked" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
             <template v-if="!managementTab.reconsideration">
             <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" :message="message" @edit="edit" />
-            <PerformanceComparisonNotice v-if="managementTabLocked" :comparison="managementTab.comparison" :task-id="managementTab.task_id" readonly />
-            <PerformanceTemplateRenderer v-if="managementTabLocked" mode="readonly" :sections="managementTab.form_schema" :answers="managementTab.answers" />
-            <PerformanceReferenceContent v-else-if="managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" @fill="fillReference" @remind="forwardReminder" />
-            <div v-else-if="stageView" class="performance-stage-empty">
+            <PerformanceComparisonNotice v-if="managementTabLocked && !lockedEmptyFinal" :comparison="managementTab.comparison" :task-id="managementTab.task_id" readonly />
+            <PerformanceTemplateRenderer v-if="managementTabLocked && !lockedEmptyFinal" mode="readonly" :sections="managementTab.form_schema" :answers="managementTab.answers" />
+            <PerformanceReferenceContent v-else-if="!lockedEmptyFinal && (managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed')" :reference="managementTab" @fill="fillReference" @remind="forwardReminder" />
+            <div v-else-if="lockedEmptyFinal || stageView" class="performance-stage-empty">
               <img src="/performance-no-submit.svg" alt="" width="120" height="120">
               <p>暂未提交</p>
-              <div class="performance-stage-empty__actions">
-                <button v-if="stageView.can_fill" type="button" class="performance-stage-empty__fill" @click="fillStage">填写评估</button>
-                <PerformanceReminderButton v-else-if="stageView.can_remind" @click="openRemind" />
+              <div v-if="!managementTabLocked" class="performance-stage-empty__actions">
+                <button v-if="stageView?.can_fill" type="button" class="performance-stage-empty__fill" @click="fillStage">填写评估</button>
+                <PerformanceReminderButton v-else-if="stageView?.can_remind" @click="openRemind" />
               </div>
             </div>
             </template>
@@ -90,6 +93,7 @@ const props = withDefaults(defineProps<{
   modelValue: boolean
   readonly?: boolean
   memberManagement?: boolean
+  memberListEntry?: boolean
   showResultOpeningNotice?: boolean
   taskId?: number | string | null
   employeeNo?: string
@@ -137,6 +141,20 @@ const historyReference = computed(() => {
 const currentManagementTab = computed(() => Boolean(task.value?.task_id != null && managementTab.value && (task.value.node_id ? managementTab.value.node_id === task.value.node_id : managementTab.value.task_id === task.value.task_id)))
 const managementTabEditable = computed(() => currentManagementTab.value && !managementTabLocked.value && taskEditable.value)
 const managementTabLocked = computed(() => Boolean(managementTab.value?.final_result_locked || currentManagementTab.value && task.value?.final_result_locked || task.value?.stage_views?.some(view => view.node_id === managementTab.value?.node_id && view.final_result_locked)))
+const lockedEmptyFinal = computed(() => props.memberListEntry && managementTabLocked.value && managementTab.value?.result_submitted === false)
+const lockedEmptyFinalDeadline = computed(() => lockedEmptyFinal.value && managementTab.value?.task_id
+  ? Date.parse(managementTab.value.deadline_at || '') : NaN)
+const lockedEmptyFinalOverdue = ref(false)
+watch(lockedEmptyFinalDeadline, (deadline, _, onCleanup) => {
+  lockedEmptyFinalOverdue.value = Date.now() > deadline
+  if (!Number.isFinite(deadline) || lockedEmptyFinalOverdue.value) return
+  const timer = window.setInterval(() => {
+    if (Date.now() <= deadline) return
+    lockedEmptyFinalOverdue.value = true
+    window.clearInterval(timer)
+  }, 1000)
+  onCleanup(() => window.clearInterval(timer))
+})
 const stageView = computed(() => {
   const tab = managementTab.value
   if (!tab || tab.status === 'completed') return null
