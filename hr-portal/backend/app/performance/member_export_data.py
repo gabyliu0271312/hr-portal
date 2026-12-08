@@ -320,14 +320,30 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
     def changed(stage, event, old, new):
         if not isinstance(old, dict) or not isinstance(new, dict):
             return
-        paired = old.keys() & new.keys() & allowed_fields
-        before = _question_values(question_fields, {key: old[key] for key in paired})
-        after = _question_values(question_fields, {key: new[key] for key in paired})
-        if before == after:
+        before_state = event.before_state or {}
+        shared = isinstance((event.after_state or {}).get('shared_result_state'), dict)
+        if shared and not before_state.get('source_task_id'):
+            return
+        complete = shared or (stage == 'appeal' and isinstance(before_state.get('result'), dict))
+        audited_fields = ((old.keys() | new.keys()) if complete else (old.keys() & new.keys())) & allowed_fields
+        cells = []
+        has_changes = False
+        for label in _QUESTIONS:
+            pairs = {field['id']: (_text(old.get(field['id']), field), _text(new.get(field['id']), field))
+                     for field in question_fields.get(label, ()) if field['id'] in audited_fields}
+            differences = [pair for pair in pairs.values() if pair[0] != pair[1]]
+            if len(differences) > 1:
+                cells.extend('\n'.join(f'{index}. {value if value is not None else "（空白）"}'
+                                       for index, value in enumerate(side, 1)) for side in zip(*differences))
+            else:
+                choices = differences or set(pairs.values())
+                cells.extend(next(iter(choices)) if len(choices) == 1 else (None, None))
+            has_changes |= bool(differences)
+        if not has_changes:
             return
         name = _person_name(people, source, _actor(event))
         details.append(((event.event_at.isoformat(), event.id), base + [name, None, None, None,
-                        _STAGE_LABELS[stage], _time(event.event_at)] + [value for pair in zip(before, after) for value in pair]))
+                        _STAGE_LABELS[stage], _time(event.event_at)] + cells))
 
     for task in tasks:
         node = node_by_id[task.node_snapshot_id]
