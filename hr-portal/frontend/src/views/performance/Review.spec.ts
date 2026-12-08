@@ -625,7 +625,7 @@ describe('PerformanceReview', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('工作总结环节')
     expect(wrapper.text()).not.toContain('正在加载绩效评估')
-    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-filter', 2)
+    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-cycle', '2')
     await flushPromises()
     resolveOld({ projects, overviews: [{ ...structuredClone(overview), projects, active_project: projects[1], categories: [{ key: 'mine', label: '我的绩效', nodes: [{ ...overview.categories[0].nodes[0], node_name: '旧周期敏感节点' }] }] }] })
     await flushPromises()
@@ -1910,7 +1910,7 @@ describe('PerformanceReview', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-filter', 2)
+    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-cycle', '2')
     await flushPromises()
 
     expect(context.activeCycleId).toBe(2)

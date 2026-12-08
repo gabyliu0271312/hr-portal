@@ -170,6 +170,7 @@ class _FocusDb:
         self.permission = None
         self.events = []
         self.commits = 0
+        self.member_locks = []
 
     @staticmethod
     def person(no, name):
@@ -198,6 +199,9 @@ class _FocusDb:
             rows = self.people
         elif "FROM performance_roles" in text:
             rows = self.roles
+        elif "FROM performance_hrbp_permissions" in text:
+            params = statement.compile().params
+            rows = [self.permission] if self.permission and params.get("cycle_ref_1") == "C" and params.get("hrbp_employee_no_1") == "actor" else []
         elif "FROM performance_projects" in text:
             rows = self.projects
         elif "FROM performance_project_members" in text:
@@ -223,6 +227,14 @@ class _FocusDb:
 
     def add(self, event):
         self.events.append(event)
+
+    async def flush(self):
+        from datetime import UTC, datetime
+
+        for index, event in enumerate(self.events, 1):
+            if event.event_at is None:
+                event.id = index
+                event.event_at = datetime(2026, 8, 7, tzinfo=UTC)
 
     async def commit(self):
         self.commits += 1
@@ -350,17 +362,19 @@ async def test_focus_members_partial_replace_preserves_others_audits_and_rejects
     db, context, _, facade = focus_auth
     monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda db: facade)
     result = await get_focus_group_members(1, 8, context, db)
-    assert result["employee_nos"] == ["B", "A"]
-    assert [person["value"] for person in result["people"]] == ["B", "A"]
+    assert result["employee_nos"] == ["A"]
+    assert [person["value"] for person in result["people"]] == ["A"]
+    assert result["total"] == 1
     with pytest.raises(HTTPException) as error:
         await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=["B"]), context, db)
     assert error.value.status_code == 403 and db.commits == 0
     assert db.group.employee_nos == ["B", "A"] and not db.events
     result = await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=[]), context, db)
-    assert result["employee_nos"] == ["B"] and db.group.employee_nos == ["B"]
+    assert result["employee_nos"] == result["people"] == []
+    assert db.group.employee_nos == ["B"]
     assert db.commits == 1 and db.events[0].before_state == {"employee_nos": ["B", "A"]}
     assert db.events[0].after_state == {"employee_nos": ["B"]}
-    assert (await get_focus_group_members(1, 8, context, db))["employee_nos"] == ["B"]
+    assert (await get_focus_group_members(1, 8, context, db))["employee_nos"] == []
     with pytest.raises(HTTPException) as error:
         await get_focus_group_members(2, 8, context, db)
     assert error.value.status_code == 404
@@ -382,10 +396,10 @@ async def test_focus_members_partial_replace_preserves_others_audits_and_rejects
 
 
 @pytest.mark.asyncio
-async def test_focus_members_keeps_group_nos_not_in_snapshot(focus_auth, monkeypatch):
-    """组内成员不在授权快照时仍返回该成员（列表人数与详情页一致，问题 1 场景）。"""
-    db, context, _, facade = focus_auth
-    monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda db: facade)
+async def test_focus_members_keeps_group_nos_not_in_snapshot(focus_auth):
+    """后台管理员查看时保留历史成员的最小画像。"""
+    db, _, _, _ = focus_auth
+    context = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
     db.group.employee_nos = ["B", "A", "ZZ"]
     result = await get_focus_group_members(1, 8, context, db)
     assert result["employee_nos"] == ["B", "A", "ZZ"]
@@ -421,24 +435,27 @@ async def test_focus_http_contract_uses_real_facade_and_rejects_extra_actor(focu
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         url = "/api/v1/performance/cycles/1/focus-groups/8/members"
         response = await client.get(url)
-        assert response.status_code == 200 and response.json()["employee_nos"] == ["B", "A"]
+        assert response.status_code == 200 and response.json()["employee_nos"] == ["A"]
+        assert [person["value"] for person in response.json()["people"]] == ["A"]
         # 分页：缺省 size=0 全量；显式 size=1 截断且 total 为全量（前端弹窗 emp_list 语义）
         response = await client.get(url, params={"current": 1, "size": 1})
-        assert response.status_code == 200 and [person["value"] for person in response.json()["people"]] == ["B"]
-        assert response.json()["total"] == 2
+        assert response.status_code == 200 and [person["value"] for person in response.json()["people"]] == ["A"]
+        assert response.json()["total"] == 1
         # keyword 过滤（姓名/工号/部门/序列模糊）
         response = await client.get(url, params={"keyword": "甲"})
         assert response.status_code == 200 and [person["value"] for person in response.json()["people"]] == ["A"]
         assert response.json()["total"] == 1
+        hidden = await client.get(url, params={"keyword": "乙"})
+        assert hidden.json()["employee_nos"] == ["A"] and hidden.json()["people"] == []
+        assert hidden.json()["total"] == 0
         assert (await client.patch(url, json={"employee_nos": ["A"], "actor_ref": "other"})).status_code == 422
         assert (await client.patch(url, json={"employee_nos": ["unknown"]})).status_code == 403
         response = await client.patch(url, json={"employee_nos": []})
-        assert response.status_code == 200 and response.json()["employee_nos"] == ["B"]
+        assert response.status_code == 200 and response.json()["employee_nos"] == response.json()["people"] == []
         assert db.group.employee_nos == ["B"] and db.commits == 1
         assert (await client.get(url.replace("cycles/1", "cycles/2"))).status_code == 404
         db.roles[0].is_active = False
-        # 查看成员不受维护范围角色影响（管理端查看）；手动维护才受角色门禁
-        assert (await client.get(url)).status_code == 200
+        assert (await client.get(url)).status_code == 403
         assert (await client.patch(url, json={"employee_nos": []})).status_code == 403
 
 

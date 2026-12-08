@@ -1,5 +1,5 @@
 <template>
-  <h1 class="reference-cycle-heading">
+  <component :is="variant === 'sidebar' ? 'div' : 'h1'" class="reference-cycle-heading">
     <el-dropdown
       ref="dropdown"
       class="reference-cycle-dropdown"
@@ -12,8 +12,8 @@
       @visible-change="onVisibleChange"
       @command="$emit('update:modelValue', $event)"
     >
-      <UiButton ref="trigger" class="reference-cycle-trigger" variant="link" :aria-label="`切换绩效周期：${title}`" :aria-expanded="expanded" @keydown.esc="close">
-        <span class="reference-cycle-title">{{ title }}</span>
+      <UiButton ref="trigger" class="reference-cycle-trigger" :class="{ 'cycle-picker': variant === 'sidebar' }" variant="link" :aria-label="`切换绩效周期：${title}`" :aria-expanded="expanded" @keydown.esc="close">
+        <span class="reference-cycle-title" :class="{ 'cycle-picker-text': variant === 'sidebar' }">{{ title }}</span>
         <DownOutlinedIcon class="reference-cycle-arrow" :class="{ expanded }" />
       </UiButton>
       <template #dropdown>
@@ -23,41 +23,54 @@
               {{ loading ? '正在加载周期…' : failed ? '周期加载失败，请关闭后重试' : '暂无可查看的历史周期' }}
             </el-dropdown-item>
             <el-dropdown-item
-              v-for="cycle in cycles"
-              :key="cycle.opening_id"
+              v-for="option in options"
+              :key="option.id"
               class="reference-cycle-option"
-              :class="{ selected: String(cycle.opening_id) === modelValue }"
-              :command="String(cycle.opening_id)"
-              :aria-current="String(cycle.opening_id) === modelValue ? 'true' : undefined"
+              :class="{ selected: option.id === String(modelValue) }"
+              :command="option.id"
+              :aria-current="option.id === String(modelValue) ? 'true' : undefined"
             >
               <span class="reference-cycle-option__text">
-                <span class="reference-cycle-option__name">{{ cycle.cycle_name }}<span v-if="cycle.status_label" class="reference-cycle-option__status">{{ cycle.status_label }}</span></span>
-                <span class="reference-cycle-option__dates">起止时间：{{ date(cycle.start_at) }} - {{ date(cycle.end_at) }}</span>
+                <span class="reference-cycle-option__name">{{ option.name }}<span v-if="option.status" class="reference-cycle-option__status">{{ option.status }}</span></span>
+                <span class="reference-cycle-option__dates">起止时间：{{ option.start }} - {{ option.end }}</span>
               </span>
-              <Check v-if="String(cycle.opening_id) === modelValue" class="reference-cycle-option__check" aria-hidden="true" />
+              <Check v-if="option.id === String(modelValue)" class="reference-cycle-option__check" aria-hidden="true" />
             </el-dropdown-item>
           </el-dropdown-menu>
         </div>
       </template>
     </el-dropdown>
-  </h1>
+  </component>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Check } from '@element-plus/icons-vue'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
+import type { PerformanceCycleNavigationItem } from '@/api/performance'
 import type { PerformanceReferenceCycle } from '@/api/performanceReferenceDetail'
 import DownOutlinedIcon from './DownOutlinedIcon.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 
-defineProps<{ modelValue: string; title: string; cycles: PerformanceReferenceCycle[]; loading: boolean; failed: boolean }>()
+const props = withDefaults(defineProps<{
+  modelValue: string | number | null
+  title: string
+  cycles: Array<PerformanceReferenceCycle | PerformanceCycleNavigationItem>
+  variant?: 'reference' | 'sidebar'
+  loading?: boolean
+  failed?: boolean
+}>(), { variant: 'reference' })
 const emit = defineEmits<{ 'update:modelValue': [openingId: string]; open: [] }>()
 const expanded = ref(false)
 const dropdown = ref<InstanceType<typeof ElDropdown>>()
 const trigger = ref<InstanceType<typeof UiButton>>()
 const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
-const date = (value: string) => value ? formatter.format(new Date(value)) : '—'
+const date = (value: string | null) => value ? formatter.format(new Date(value)) : '—'
+const options = computed(() => props.cycles.map(cycle => 'opening_id' in cycle ? {
+  id: String(cycle.opening_id), name: cycle.cycle_name, start: date(cycle.start_at), end: date(cycle.end_at), status: cycle.status_label,
+} : {
+  id: String(cycle.cycle_id), name: cycle.cycle_name, start: date(cycle.cycle_start_at), end: date(cycle.cycle_end_at),
+}))
 function onVisibleChange(visible: boolean) {
   expanded.value = visible
   if (visible) emit('open')

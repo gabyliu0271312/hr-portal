@@ -12,9 +12,9 @@ import json
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
@@ -29,6 +29,10 @@ from app.performance.models import (
     PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle,
     PerformanceFocusGroup,
+    PerformanceProject,
+    PerformanceProjectMember,
+    PerformanceProjectMemberSnapshot,
+    SUBJECT_TYPE_PORTAL_USER,
 )
 
 router = APIRouter(prefix="/performance/cycles", tags=["performance-focus-group-members"])
@@ -84,7 +88,11 @@ async def _scope(db, context, cycle, group):
         raise HTTPException(403, str(exc)) from exc
 
 
-def _members(group, people, name_source=None):
+def _is_cycle_admin(context):
+    return context.subject_type == SUBJECT_TYPE_PORTAL_USER and "performance.cycles.manage" in context.permission_codes
+
+
+def _members(group, people, name_source=None, *, visible_employee_nos=None):
     """成员列表 payload：按组内 employee_nos 逐人返回。
 
     people 为快照全量人（name_source 同用于直属上级姓名解析）；快照有画像的成员给完整画像，
@@ -94,6 +102,8 @@ def _members(group, people, name_source=None):
     member_nos = []
     member_rows = []
     for value in group.employee_nos or []:
+        if visible_employee_nos is not None and value not in visible_employee_nos:
+            continue
         member_nos.append(value)
         person = people_by_no.get(value)
         member_rows.append({
@@ -383,13 +393,17 @@ async def get_focus_group_members(
 
     - 缺省 size=0 = 全量返回（兼容后台详情页既有调用，行为不变）
     - keyword 对姓名 / 工号 / 直属上级 / 部门 / 序列 模糊过滤（与变更记录展开同语义）
-    - employee_nos 始终为组内全量（更新接口传全量维护成员，不随分页截断）
+    - employee_nos 为权限范围内的组内成员，不随搜索或分页截断
     """
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
+    visible_employee_nos = None
+    if not _is_cycle_admin(context):
+        _, scoped_people = await _scope(db, context, cycle, group)
+        visible_employee_nos = {person.employee_no for person in scoped_people}
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     added_by = await _member_added_by(db, cycle, group)
-    result = _members(group, snapshot_people, name_source=snapshot_people)
+    result = _members(group, snapshot_people, name_source=snapshot_people, visible_employee_nos=visible_employee_nos)
     for person in result["people"]:
         info = added_by.get(person["value"])
         person["added_by"] = info["added_by"] if info else None
@@ -445,18 +459,132 @@ async def get_focus_group_members(
     result["total"] = len(result["people"])
     if size:
         result["people"] = result["people"][(current - 1) * size: current * size]
-    if "performance.cycles.manage" in context.permission_codes:
-        eligible = {person.employee_no for person in snapshot_people}
-    else:
-        try:
-            _, scoped_people = await _scope(db, context, cycle, group)
-        except HTTPException as exc:
-            if exc.status_code != 403:
-                raise
-            scoped_people = []
-        eligible = {person.employee_no for person in scoped_people}
+    eligible = visible_employee_nos if visible_employee_nos is not None else {person.employee_no for person in snapshot_people}
     await hydrate_avatar_rows(db, (person for person in result["people"] if person["value"] in eligible), id_field="value")
     return result
+
+
+def _audit_member_update(db, cycle, group, before, actor_type, actor_ref):
+    group.updated_by_type = actor_type
+    group.updated_by_ref = actor_ref
+    PerformanceAuditService(db).append_event(AuditEventInput(
+        event_type=MEMBERS_UPDATED_EVENT, cycle_ref=cycle.cycle_ref,
+        actor_type=actor_type, actor_ref=actor_ref,
+        subject_type="PERFORMANCE_FOCUS_GROUP", subject_ref=str(group.id),
+        before_state={"employee_nos": before}, after_state={"employee_nos": group.employee_nos},
+    ))
+
+
+async def _project_member_candidates(db, group, requested):
+    bound = {str(value) for value in (group.activity_ids or [])}
+    if group.project_ref:
+        bound.add(str(group.project_ref))
+    if not bound:
+        return set()
+    project = PerformanceProject
+    snapshot = PerformanceProjectMemberSnapshot
+    member = PerformanceProjectMember
+    latest = select(snapshot.id).where(
+        snapshot.project_id == project.id, snapshot.cycle_ref == project.cycle_ref,
+    ).order_by(snapshot.snapshot_version.desc()).limit(1).correlate(project).scalar_subquery()
+    snapshots = select(latest).where(
+        project.cycle_ref == group.cycle_ref,
+        or_(cast(project.id, String).in_(bound), project.project_ref.in_(bound)),
+    )
+    return set((await db.execute(select(member.employee_no).where(
+        member.snapshot_id.in_(snapshots), member.employee_no.in_(requested),
+    ))).scalars().all())
+
+
+async def _restrict_append_candidates(db, group, actor, candidates):
+    if candidates and group.tab == "project" and actor.actor_type == SUBJECT_TYPE_PORTAL_USER:
+        return await _project_member_candidates(db, group, candidates)
+    return candidates
+
+
+async def search_focus_group_member_candidates(
+    cycle_id: int, group_id: int,
+    keyword: Annotated[str, Query(min_length=1, max_length=100)],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id)
+    actor, people = await _scope(db, context, cycle, group)
+    query = keyword.strip().casefold()
+    if not query:
+        return []
+    existing = set(group.employee_nos or [])
+    matches = [person for person in people if person.employee_no not in existing and (
+        query in person.display_name.casefold() or query in person.employee_no.casefold()
+    )]
+    eligible = await _restrict_append_candidates(db, group, actor, {person.employee_no for person in matches})
+    result = [{
+        "value": person.employee_no,
+        "label": person.display_name,
+        "sub_label": " · ".join(filter(None, (person.employee_no, person.organization_ref or person.department))),
+    } for person in matches if person.employee_no in eligible][:50]
+    await hydrate_avatar_rows(db, result, id_field="value")
+    return result
+
+
+async def append_focus_group_members(
+    cycle_id: int, group_id: int, payload: FocusGroupMembersPayload,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id, lock=True)
+    actor, people = await _scope(db, context, cycle, group)
+    requested = list(dict.fromkeys(value.strip() for value in payload.employee_nos))
+    allowed = await _restrict_append_candidates(db, group, actor, {person.employee_no for person in people}.intersection(requested))
+    if any(value not in allowed for value in requested):
+        raise HTTPException(403, "包含无权维护的成员")
+
+    before = list(group.employee_nos or [])
+    existing = set(before)
+    added = [value for value in requested if value not in existing]
+    if added:
+        group.employee_nos = before + added
+        _audit_member_update(db, cycle, group, before, actor.actor_type, actor.actor_ref)
+        await db.flush()
+    snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
+    added_by = await _member_added_by(db, cycle, group)
+    visible_employee_nos = None if _is_cycle_admin(context) else {person.employee_no for person in people}
+    result = _members(group, snapshot_people, visible_employee_nos=visible_employee_nos)
+    for person in result["people"]:
+        info = added_by.get(person["value"])
+        person["added_by"] = info["added_by"] if info else None
+        person["added_at"] = info["added_at"] if info else None
+    if added:
+        await db.commit()
+    return {**result, "added_count": len(added)}
+
+
+async def remove_focus_group_member(
+    cycle_id: int, group_id: int,
+    employee_no: Annotated[str, Query(pattern=r"\S")],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id, lock=True, require_manual=False)
+    employee_no = employee_no.strip()
+    if group.scope_setting_mode == 1:
+        actor, people = await _scope(db, context, cycle, group)
+        if not any(person.employee_no == employee_no for person in people):
+            raise HTTPException(403, "包含无权维护的成员")
+        actor_type, actor_ref = actor.actor_type, actor.actor_ref
+    else:
+        if group.tab != "semester" or not _is_cycle_admin(context):
+            raise HTTPException(403, "该人员组不允许手动维护成员")
+        actor_type, actor_ref = context.subject_type, str(context.subject_id)
+    before = list(group.employee_nos or [])
+    if employee_no in before:
+        group.employee_nos = [value for value in before if value != employee_no]
+        _audit_member_update(db, cycle, group, before, actor_type, actor_ref)
+        await db.commit()
+    return Response(status_code=204)
 
 
 @router.patch("/{cycle_id}/focus-groups/{group_id}/members")
@@ -469,15 +597,19 @@ async def update_focus_group_members(
     group = await _group(db, cycle, group_id, lock=True, require_manual=False)
     requested = list(dict.fromkeys(value.strip() for value in payload.employee_nos))
     before = list(group.employee_nos or [])
+    admin = _is_cycle_admin(context)
+    visible_employee_nos = None
     if group.scope_setting_mode == 1:
         actor, people = await _scope(db, context, cycle, group)
         allowed = {person.employee_no for person in people}
         if any(value not in allowed for value in requested):
             raise HTTPException(403, "包含无权维护的成员")
         group.employee_nos = list(dict.fromkeys([value for value in before if value not in allowed] + requested))
+        if not admin:
+            visible_employee_nos = allowed
         actor_type, actor_ref = actor.actor_type, actor.actor_ref
     else:
-        if group.tab != "semester" or "performance.cycles.manage" not in context.permission_codes:
+        if group.tab != "semester" or not admin:
             raise HTTPException(403, "该人员组不允许手动维护成员")
         if any(value not in before for value in requested):
             raise HTTPException(403, "规则维护的周期级人员组仅允许移除成员")
@@ -493,7 +625,7 @@ async def update_focus_group_members(
     ))
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     added_by = await _member_added_by(db, cycle, group)
-    result = _members(group, snapshot_people, name_source=snapshot_people)
+    result = _members(group, snapshot_people, name_source=snapshot_people, visible_employee_nos=visible_employee_nos)
     for person in result["people"]:
         info = added_by.get(person["value"])
         person["added_by"] = info["added_by"] if info else None

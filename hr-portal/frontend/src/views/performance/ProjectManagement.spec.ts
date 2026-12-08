@@ -803,13 +803,10 @@ describe('ProjectManagement', () => {
     await flushPromises()
 
     const sidebar = wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' })
-    expect(sidebar.props('filterOptions')).toEqual([
-      { value: 1, label: '2026上半年' },
-      { value: 2, label: '2026下半年' },
-    ])
-    expect(sidebar.props('activeFilterValue')).toBe(1)
+    expect(sidebar.props('cycles')).toEqual(overviewOf().cycles)
+    expect(sidebar.props('activeCycleId')).toBe(1)
     expect(sidebar.props('showNodeStatus')).toBe(false)
-    sidebar.vm.$emit('select-filter', 2)
+    sidebar.vm.$emit('select-cycle', '2')
     await flushPromises()
 
     expect(mockedApi.overview).toHaveBeenLastCalledWith(2, { management_role: 'project_admin' }, true)
@@ -838,7 +835,7 @@ describe('ProjectManagement', () => {
     }))
     const wrapper = mountView()
     await flushPromises()
-    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-filter', 2)
+    wrapper.findComponent({ name: 'PerformanceReviewCategorySidebar' }).vm.$emit('select-cycle', '2')
     await flushPromises()
 
     expect(context.activeCycleId).toBe(2)

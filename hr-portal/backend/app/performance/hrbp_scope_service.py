@@ -15,7 +15,7 @@ from app.data.employee_roster_contract import (
     require_employee_roster_columns,
 )
 from app.data.models import OrgNode
-from app.performance.models import PerformanceOtherPermissionSetting
+from app.performance.models import PerformanceHrbpPermission, PerformanceOtherPermissionSetting
 from app.performance.snapshot_service import RosterAuthorizationInput, build_snapshot_people
 
 
@@ -104,6 +104,39 @@ def scope_department_managers(scopes, nodes, people) -> set[str]:
         elif len(by_name.get(key, [])) == 1:
             result.add(by_name[key][0])
     return result
+
+
+def member_in_hrbp_scope(member, permission):
+    organization = str(member.organization_ref or "").strip()
+    return (
+        bool(organization)
+        and member.employee_no not in (permission.invisible_people or [])
+        and any(organization == scope or organization.startswith(f"{scope}/") for scope in permission.scope or [])
+    )
+
+
+async def load_cycle_hrbp_scopes(db, cycle_ref, employee_no=None):
+    statement = select(PerformanceHrbpPermission).where(PerformanceHrbpPermission.cycle_ref == cycle_ref)
+    if employee_no is not None:
+        statement = statement.where(PerformanceHrbpPermission.hrbp_employee_no == employee_no)
+    permissions = (await db.execute(statement)).scalars().all()
+    hidden_by_scope = {}
+    result = []
+    for permission in permissions:
+        scopes = tuple(sorted(set(permission.scope or [])))
+        if not scopes:
+            continue
+        if scopes not in hidden_by_scope:
+            hidden_by_scope[scopes] = await global_hrbp_invisible_people(db, scopes=scopes)
+        result.append((permission, hidden_by_scope[scopes]))
+    return result
+
+
+def matching_hrbp_employee_nos(member, scopes):
+    return {
+        permission.hrbp_employee_no for permission, hidden in scopes
+        if member.employee_no not in hidden and member_in_hrbp_scope(member, permission)
+    }
 
 
 async def global_hrbp_invisible_people(db: AsyncSession, *, scopes=()) -> set[str]:

@@ -2,14 +2,11 @@
   <div class="review-page">
     <PerformanceReviewCategorySidebar
       :categories="sidebarCategories"
-      :filter-options="cycleOptions"
-      :active-filter-value="projectContext.activeCycleId ?? undefined"
-      @select-filter="selectCycle"
-      :projects="reviewProjects"
-      :active-project="overview?.active_project || null"
+      :cycles="projectContext.cycles"
+      :active-cycle-id="projectContext.activeCycleId"
+      @select-cycle="selectCycle"
       :selected-node-id="resultScopeKind ? selectedNodeId : calibrationSelected ? '__calibration__' : isReviewer360Node(selectedNode || {}) ? '__reviewer-360__' : `${activeProjectId}:${selectedNodeId}`"
       :loading="loading"
-      @select-project="selectProject"
       @select-node="selectNode"
     >
       <template v-if="reviewNavigationError" #cycle-actions>
@@ -578,12 +575,12 @@ onMounted(async () => {
 <style scoped>
 .review-results{min-width:0;width:100%;color:var(--color-text-primary)}
 .result-region{min-width:0}.result-region + .result-region{margin-top:var(--spacing-4)}
-.result-region > h3{margin:0 0 16px;font-size:16px;line-height:24px;font-weight:600}
+.result-region > h3{margin:0 0 var(--spacing-4);font-size:var(--font-size-lg);line-height:var(--spacing-6);font-weight:var(--font-weight-semibold)}
 .result-region > .performance-template-renderer + .performance-template-renderer{margin-top:var(--spacing-4)}
 .result-region > p{color:var(--color-text-secondary)}
-.result-reconsideration-action{margin-top:24px;padding-top:16px;border-top:1px solid var(--color-border)}
-.result-reconsideration-action p{margin:0 0 12px;line-height:22px;color:var(--color-text-secondary)}
-.result-reconsideration-action span{color:var(--color-text-secondary);font-size:14px}
+.result-reconsideration-action{margin-top:var(--spacing-6);padding-top:var(--spacing-4);border-top:var(--ui-control-border-width) solid var(--color-border)}
+.result-reconsideration-action p{margin:0 0 var(--spacing-3);line-height:var(--ui-page-desc-line-height);color:var(--color-text-secondary)}
+.result-reconsideration-action span{color:var(--color-text-secondary);font-size:var(--font-size-md)}
 .review-page { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--performance-page-surface); }
-@media (max-width: 720px) { .review-page { display: block; } }
+@media (max-width: 45em) { .review-page { display: block; } }
 </style>

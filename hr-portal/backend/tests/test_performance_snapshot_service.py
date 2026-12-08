@@ -528,6 +528,61 @@ async def test_resolve_scopes_batch_loads_snapshot_rows_once_and_keeps_identity_
 
 
 @pytest.mark.asyncio
+async def test_result_view_scopes_share_reads_without_widening_team_or_focus(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.performance import result_view_scope as scopes
+
+    cycle = SimpleNamespace(id=1, cycle_ref="C1")
+    team, focus = scopes.TEAM_RESULT_KIND, scopes.FOCUS_RESULT_KIND
+    member = lambda ref: SimpleNamespace(target_ref=ref, target_type=DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE)
+    trusted = AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="M1"))
+    assignments = AsyncMock(return_value={
+        DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER: [member("E1")],
+        DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [member("E2")],
+        DYNAMIC_IDENTITY_TYPE_HRBP: [member("E3")],
+    })
+    monkeypatch.setattr(scopes, "resolve_trusted_performance_actor", trusted)
+    monkeypatch.setattr(scopes.PerformanceAuthorizationSnapshotService, "resolve_scopes_batch", assignments)
+    projects = [SimpleNamespace(id=i, project_ref=f"P{i}") for i in (1, 2)]
+    groups = [SimpleNamespace(view_permission=1, tab="activity", project_ref="P1", activity_ids=[], employee_nos=["E2", "E3", "E4"])]
+    values = {scopes.PerformanceFocusGroup: groups, scopes.PerformanceProject: projects,
+              scopes.PerformanceProjectMemberSnapshot: [
+                  (1, SimpleNamespace(employee_no="E1", organization_ref="B")),
+                  (1, SimpleNamespace(employee_no="E2", organization_ref="B")),
+                  (1, SimpleNamespace(employee_no="E3", organization_ref="A/子部门", hrbp_employee_no="M1")),
+                  (1, SimpleNamespace(employee_no="E4", organization_ref="A")),
+                  (2, SimpleNamespace(employee_no="E3", organization_ref="A")),
+              ]}
+    reads = []
+
+    async def execute(statement):
+        entity = statement.column_descriptions[0]["entity"]
+        reads.append(entity)
+        return SimpleNamespace(all=lambda: values[entity], scalars=lambda: SimpleNamespace(all=lambda: values[entity]))
+
+    db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, pk: cycle if model is scopes.PerformanceCycle else None),
+                         scalar=AsyncMock(return_value=object()), execute=execute)
+    result = await scopes.resolve_result_view_scopes(db, object(), cycle_id=1, kinds=(team, focus))
+    assert result[team].scopes == {1: {"E1"}}
+    assert result[focus].scopes == {1: {"E2", "E3"}}
+    assert reads == list(values)
+    db.get.assert_awaited_once()
+    db.scalar.assert_awaited_once()
+    trusted.assert_awaited_once()
+    assignments.assert_awaited_once()
+
+    reads.clear()
+    result = await scopes.resolve_result_view_scope(db, object(), cycle_id=1, kind=focus)
+    assert result.scopes == {1: {"E2", "E3"}}
+
+    reads.clear()
+    result = await scopes.resolve_result_view_scope(db, object(), cycle_id=1, kind=team)
+    assert result.scopes == {1: {"E1"}}
+    assert reads == [scopes.PerformanceProject, scopes.PerformanceProjectMemberSnapshot]
+
+
+@pytest.mark.asyncio
 async def test_live_status_isolated_postgres_migration_upgrade_downgrade():
     import os
     if os.getenv("RUN_PERFORMANCE_DB_TEST") != "1":
