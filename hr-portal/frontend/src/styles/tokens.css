@@ -757,6 +757,12 @@
   --performance-member-scope-shadow: 0 4px 16px 4px rgba(31,35,41,.03), 0 4px 8px rgba(31,35,41,.02), 0 2px 4px -4px rgba(31,35,41,.02);
   --performance-member-scope-shadow-hover: 0 6px 18px 6px rgba(31,35,41,.03), 0 3px 6px -6px rgba(31,35,41,.05), 0 4px 8px rgba(31,35,41,.03);
 
+  --performance-cycle-stage-comparison-column-min: 280px;
+  --performance-cycle-stage-comparison-line-height: 20px;
+  --performance-cycle-stage-figure-width: 460px;
+  --performance-cycle-stage-figure-ratio: 460 / 308;
+  --performance-cycle-stage-figure-font-size: clamp(var(--spacing-2), 2cqi, var(--font-size-xs));
+
   --performance-cycle-item-width: 208px;
   --performance-cycle-item-height: 40px;
   --performance-cycle-item-padding: 8px 12px;
@@ -897,7 +903,6 @@
   --performance-comparison-delete-offset: 2px;
   --performance-comparison-card-min-height: 83px;
   --performance-comparison-card-padding-y: 6px;
-  --performance-cycle-stage-help-column-min: 24em;
   --performance-number-addon-input-padding-y: 4px;
   --performance-number-addon-input-padding-x: 11px;
   --performance-number-addon-input-controls-padding: 32px;

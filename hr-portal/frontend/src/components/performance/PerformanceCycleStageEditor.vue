@@ -6,8 +6,8 @@
     <p v-else-if="!model.length" class="stage-editor__status" role="status">所选绩效模板暂无可配置的环节。</p>
     <template v-if="model.length">
       <PerformancePromptNotice type="info" multiline>
-        <div>{{ editable ? '系统已按规则对评估任务进行了自动分类。你可以按需调整周期环节的名称和分组。' : '已保存的周期环节会保留，仍可查看分组详情。' }}</div>
-        <UiButton variant="link" class="stage-editor__help-link" aria-haspopup="dialog" @click="openHelp">查看周期环节在绩效评估单使用场景</UiButton>
+        <span>{{ editable ? '由于你选择了多个模板，为了确保绩效活动中各模板的评估任务能正确显示，系统已按规则对评估任务进行了自动分类。你可以按需对周期环节名称和分类进行调整。' : '已保存的周期环节会保留，仍可查看分组详情。' }}</span>
+        <UiButton variant="link" class="stage-editor__help-link" aria-haspopup="dialog" @click="openHelp">查看周期环节在绩效评估的使用场景</UiButton>
       </PerformancePromptNotice>
       <div class="stage-editor__title">
         <h3>周期环节配置</h3>
@@ -114,7 +114,8 @@ defineExpose({ validate })
 .cycle-stage-editor { margin-bottom: var(--spacing-4); font: var(--font-weight-normal) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
 .stage-editor__title { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); margin: var(--spacing-3) 0 var(--spacing-2); }
 .stage-editor__title h3 { margin: 0; font-size: inherit; }
-.stage-editor__help-link { height: auto; text-align: start; text-decoration: underline; white-space: normal; }
+.stage-editor__help-link { display: inline; height: auto; max-width: 100%; color: var(--color-link); font: inherit; text-align: start; white-space: normal; }
+.stage-editor__help-link :deep(.performance-button__content) { display: inline; }
 .stage-editor__status, .stage-editor__error { margin: var(--spacing-2) 0; color: var(--color-text-secondary); }
 .stage-editor__error { color: var(--performance-field-error-color); }
 </style>
