@@ -53,6 +53,7 @@ export type ReminderListResult = {
   items: ReminderPerson[]
   total: number
   selectableCount?: number
+  manualOpeningEnabled?: boolean
   columns: ReminderColumn[]
   capabilities: ReminderCapabilities
 }

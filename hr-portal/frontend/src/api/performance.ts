@@ -1522,6 +1522,7 @@ export interface PerformanceResultOpeningPerson {
 }
 
 export interface PerformanceResultOpeningPage {
+  manual_opening_enabled?: boolean
   rating_columns?: Array<{ key: string; label: string }>
   items: PerformanceResultOpeningPerson[]
   total: number
@@ -1530,6 +1531,7 @@ export interface PerformanceResultOpeningPage {
 }
 
 export interface PerformanceResultOpeningResponse {
+  manual_opening_enabled?: boolean
   accepted_employee_nos: string[]
   skipped_employee_nos: string[]
   skipped_reasons: Record<string, string>

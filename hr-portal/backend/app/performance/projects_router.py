@@ -187,6 +187,7 @@ class ResultOpeningPeoplePage(BaseModel):
     page: int
     page_size: int
     rating_columns: list[ProjectRatingColumn] = Field(default_factory=list)
+    manual_opening_enabled: bool = True
 
 
 class ResultOpeningBatchResponse(BaseModel):
@@ -194,6 +195,7 @@ class ResultOpeningBatchResponse(BaseModel):
     skipped_employee_nos: list[str]
     skipped_reasons: dict[str, str]
     notification_status: Literal["pending_integration"] = "pending_integration"
+    manual_opening_enabled: bool = True
 
 
 class ReminderTasksPayload(BaseModel):
@@ -2971,8 +2973,13 @@ async def _result_opening_candidates(
     *,
     now: datetime | None = None,
     states: dict | None = None,
+    manual_opening_enabled: bool | None = None,
 ) -> tuple[list[tuple[PerformanceProject, PerformanceProjectMember]], dict[tuple[int, str], str]]:
     """Resolve result-opening qualification once for GET, POST, and overview counts."""
+    if not rows:
+        return [], {}
+    if manual_opening_enabled is None:
+        manual_opening_enabled = await PerformanceProjectService.manual_result_opening_enabled(db)
     current = now or datetime.now(UTC)
     projects = {project.id: project for project, _member in rows}
     memberships = {}
@@ -3011,6 +3018,9 @@ async def _result_opening_candidates(
         reason = _manual_openable(project, member, states[project.id], current)
         if reason:
             reasons[key] = reason
+            continue
+        if not manual_opening_enabled:
+            reasons[key] = "ORG_MANUAL_OPENING_DISABLED"
             continue
         eligible.append((project, member))
     return eligible, reasons
@@ -3099,7 +3109,8 @@ async def result_opening_people(
     if not any(role.is_active and "performance.frontend.result-open" in (role.function_permission_keys or []) for role, _ in grants):
         raise HTTPException(status_code=403, detail="RESULT_OPEN_FORBIDDEN")
     states = {}
-    _eligible, reasons = await _result_opening_candidates(rows, grants, db, states=states)
+    manual_opening_enabled = await PerformanceProjectService.manual_result_opening_enabled(db)
+    _eligible, reasons = await _result_opening_candidates(rows, grants, db, states=states, manual_opening_enabled=manual_opening_enabled)
     filtered = [(project, member) for project, member in rows
                 if reasons.get((project.id, member.employee_no)) not in {"ALREADY_OPENED", "RESULT_OPEN_FORBIDDEN"}
                 and (not keyword or keyword.casefold() in f"{member.display_name} {member.employee_no}".casefold())]
@@ -3124,7 +3135,8 @@ async def result_opening_people(
         item.unavailable_reason = reasons.get((item.project_id, item.employee_no))
         item.can_open = item.unavailable_reason is None
     items.sort(key=lambda item: (item.display_name, item.employee_no))
-    return ResultOpeningPeoplePage(items=items, total=total, page=page, page_size=page_size, rating_columns=rating_columns)
+    return ResultOpeningPeoplePage(items=items, total=total, page=page, page_size=page_size, rating_columns=rating_columns,
+                                   manual_opening_enabled=manual_opening_enabled)
 
 
 @router.post("/cycles/{cycle_id}/result-opening/open", response_model=ResultOpeningBatchResponse)
@@ -3145,7 +3157,8 @@ async def open_cycle_results(
     grants = await _opening_access_grants(db, context, projects)
     if not any(role.is_active and "performance.frontend.result-open" in (role.function_permission_keys or []) for role, _ in grants):
         raise HTTPException(status_code=403, detail="RESULT_OPEN_FORBIDDEN")
-    eligible, reasons = await _result_opening_candidates(rows, grants, db)
+    manual_opening_enabled = await PerformanceProjectService.manual_result_opening_enabled(db)
+    eligible, reasons = await _result_opening_candidates(rows, grants, db, manual_opening_enabled=manual_opening_enabled)
     eligible_keys = {(project.id, member.employee_no) for project, member in eligible}
     selected = list(dict.fromkeys(payload.employee_nos))
     matched: dict[str, tuple[PerformanceProject, PerformanceProjectMember]] = {}
@@ -3189,7 +3202,8 @@ async def open_cycle_results(
         else:
             skipped[employee_no] = "ALREADY_OPENED"
     await db.commit()
-    return ResultOpeningBatchResponse(accepted_employee_nos=accepted, skipped_employee_nos=[employee_no for employee_no in selected if employee_no in skipped], skipped_reasons=skipped)
+    return ResultOpeningBatchResponse(accepted_employee_nos=accepted, skipped_employee_nos=[employee_no for employee_no in selected if employee_no in skipped],
+                                      skipped_reasons=skipped, manual_opening_enabled=manual_opening_enabled)
 
 
 def _result_reference_kind(source):
