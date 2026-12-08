@@ -2469,6 +2469,20 @@ async def _project_final_ratings(project, employee_nos, db, *, member_snapshot_i
     return ratings, final_values, rating_scales
 
 
+def _rating_scale_without_colors(scale):
+    return [(option_id, label, code) for option_id, label, _color, code in scale]
+
+
+def _merge_project_rating_scales(previous_scale, scales, *, ignore_cross_project_color=False):
+    for index, scale in enumerate(scales):
+        if previous_scale is not None and scale != previous_scale:
+            if (not ignore_cross_project_color or index != 0
+                    or _rating_scale_without_colors(scale) != _rating_scale_without_colors(previous_scale)):
+                raise HTTPException(409, "RATING_SCALE_CONFLICT")
+        previous_scale = scale
+    return previous_scale
+
+
 async def _project_self_ratings(project, employee_nos, db, *, member_snapshot_id=None, indicator_key=None):
     """采集自评环节（work_summary 节点）的评级：每成员取本人最新已提交的自评评级值。
 
@@ -4628,7 +4642,10 @@ async def result_view_matrix(
     return await _aggregate_project_matrix(projects, scopes, context, db, indicator_key=indicator_key)
 
 
-async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_conflicts=False, indicator_key=None, hydrate_people=True, calibration_default=False):
+async def _aggregate_project_matrix(
+    projects, scopes, context, db, *, reject_conflicts=False, indicator_key=None, hydrate_people=True,
+    calibration_default=False, ignore_cross_project_color=False,
+):
     nodes_by_project = {project.id: [] for project in projects}
     if nodes_by_project:
         nodes = (await db.execute(select(PerformanceProjectNodeSnapshot).where(
@@ -4662,10 +4679,8 @@ async def _aggregate_project_matrix(projects, scopes, context, db, *, reject_con
             project, set(people), db, member_snapshot_id=snapshot_id, nodes=nodes_by_project[project.id],
             indicator_key=calculation_key, frozen_indicator=indicator_key is not None,
         )
-        for scale in scales:
-            if reject_conflicts and rating_scale is not None and scale != rating_scale:
-                raise HTTPException(409, "RATING_SCALE_CONFLICT")
-            rating_scale = scale
+        if reject_conflicts:
+            rating_scale = _merge_project_rating_scales(rating_scale, scales, ignore_cross_project_color=ignore_cross_project_color)
         for rating in project_ratings:
             if not any(item["key"] == rating["key"] for item in ratings):
                 ratings.append(rating)
@@ -4741,7 +4756,9 @@ async def project_management_matrix(
     indicator_key: str | None = None,
 ):
     projects, scopes = await _management_matrix_scope(cycle_id, project_id, context, db, filters)
-    return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key)
+    return await _aggregate_project_matrix(
+        projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key, ignore_cross_project_color=True,
+    )
 
 
 def _matrix_cell_scope(rows, level, rating_key, bu):
@@ -4772,7 +4789,10 @@ async def project_management_matrix_members(
     indicator_key: str | None = None,
 ):
     projects, scopes = await _management_matrix_scope(cycle_id, project_id, context, db, filters)
-    matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key, hydrate_people=False)
+    matrix = await _aggregate_project_matrix(
+        projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key, hydrate_people=False,
+        ignore_cross_project_color=True,
+    )
     if matrix_level not in {row.level for row in matrix.completed_rows + matrix.pending_rows}:
         raise HTTPException(422, "INVALID_MATRIX_LEVEL")
     if matrix_rating not in {rating.key for rating in matrix.ratings}:
@@ -9546,6 +9566,7 @@ async def _report_statistics_data(
         rows = {(bucket,): {} for bucket in _TENURE_BUCKET_LABELS}
     ratings: list[dict] = []
     rating_scale = None
+    ignore_cross_project_color = authorized_scope is None and result_kind not in ("team", "focus")
     employee_nos = set()
     for project in projects:
         snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
@@ -9565,10 +9586,7 @@ async def _report_statistics_data(
             project, project_employee_nos, db, member_snapshot_id=snapshot_id,
             indicator_key=selected_indicator["key"] if selected_indicator else None,
         )
-        for scale in scales:
-            if rating_scale is not None and scale != rating_scale:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="RATING_SCALE_CONFLICT")
-            rating_scale = scale
+        rating_scale = _merge_project_rating_scales(rating_scale, scales, ignore_cross_project_color=ignore_cross_project_color)
         if project_ratings and not ratings:
             ratings = project_ratings
         members_by_employee = {member.employee_no: member for member in members}
@@ -9681,7 +9699,7 @@ async def project_management_statistics(
     return report
 
 
-async def _report_comparison_axis(projects, scopes, db, *, self_only=False, legacy=False):
+async def _report_comparison_axis(projects, scopes, db, *, self_only=False, legacy=False, ignore_cross_project_color=False):
     options = []
     for project in projects:
         _merge_report_indicators(options, await _project_report_indicators(project, db, self_only=self_only))
@@ -9706,10 +9724,7 @@ async def _report_comparison_axis(projects, scopes, db, *, self_only=False, lega
             if key is None:
                 continue
             axis = axes[key]
-            for scale in scales:
-                if axis["scale"] is not None and axis["scale"] != scale:
-                    raise HTTPException(409, "RATING_SCALE_CONFLICT")
-                axis["scale"] = scale
+            axis["scale"] = _merge_project_rating_scales(axis["scale"], scales, ignore_cross_project_color=ignore_cross_project_color)
             if ratings and not axis["ratings"]:
                 axis["ratings"] = ratings
             axis["values"].update({employee: selected[3]["key"] for employee, selected in values.items() if employee in project_employees})
@@ -9763,7 +9778,8 @@ async def _report_comparison_data(
         cycle, projects, scopes = await _report_filtered_scope((cycle, projects, scopes), context, db, filters,
             readonly=readonly, history_scope_loader=filter_history_loader,
             management_mode="members" if authorized_scope is None and not readonly else None)
-    y_options, y_axes = await _report_comparison_axis(projects, scopes, db)
+    scale_options = {"ignore_cross_project_color": authorized_scope is None and result_kind not in ("team", "focus")}
+    y_options, y_axes = await _report_comparison_axis(projects, scopes, db, **scale_options)
 
     def finish(x, y, x_options, y_options, **kwargs):
         return _report_comparison_response(x, y, x_options, y_options, **kwargs), projects, scopes, x, y
@@ -9778,7 +9794,7 @@ async def _report_comparison_data(
         )
     y = _report_choose_axis(y_options, y_axes, y_key)
     if kind == "self-final":
-        x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True)
+        x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True, **scale_options)
         return finish(_report_choose_axis(x_options, x_axes, x_key), y, x_options, y_options)
     historical_context = context if history_scope_loader is not None else replace(context, management_project_id=None, management_cycle_id=None)
     candidates = list((await db.execute(select(PerformanceCycle).where(
@@ -9804,7 +9820,7 @@ async def _report_comparison_data(
             raise HTTPException(422, "INVALID_COMPARISON_KEY")
         return finish(None, y, [], y_options, empty_reason="NO_HISTORY")
     previous_projects, previous_scopes = permitted[selected_history]
-    x_options, x_axes = await _report_comparison_axis(previous_projects, previous_scopes, db)
+    x_options, x_axes = await _report_comparison_axis(previous_projects, previous_scopes, db, **scale_options)
     return finish(
         _report_choose_axis(x_options, x_axes, x_key), y, x_options, y_options,
         history_cycles=history, history_id=selected_history,
@@ -9940,8 +9956,9 @@ async def project_management_self_final_comparison(
         _cycle, projects, scopes = await _report_filtered_scope((_cycle, projects, scopes), context, db, filters,
             readonly=readonly, history_scope_loader=_result_view_history_loader(result_kind, context, db) if readonly else None,
             management_mode=None if readonly else "members")
-    x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True, legacy=True)
-    y_options, y_axes = await _report_comparison_axis(projects, scopes, db, legacy=True)
+    scale_options = {"ignore_cross_project_color": result_kind not in ("team", "focus")}
+    x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True, legacy=True, **scale_options)
+    y_options, y_axes = await _report_comparison_axis(projects, scopes, db, legacy=True, **scale_options)
     return _report_comparison_response(
         _report_choose_axis(x_options, x_axes, None), _report_choose_axis(y_options, y_axes, None), x_options, y_options,
     )
