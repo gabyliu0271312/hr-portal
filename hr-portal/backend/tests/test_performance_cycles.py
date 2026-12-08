@@ -108,9 +108,12 @@ async def test_cycle_stage_preview_http_requires_cycle_management(monkeypatch):
     from fastapi import FastAPI
     from app.performance import cycles_router
     from app.performance.auth_context import PerformanceAccessContext
-    from app.performance.cycle_stage_service import auto_group_stages
+    from app.performance.cycle_stage_service import _node_option, auto_group_stages
 
-    nodes = [_manager_stage_node(1, "a"), _manager_stage_node(2, "b")]
+    summary = _node_option(SimpleNamespace(id=1, name="模板 1"), {
+        "node_id": "summary", "name": "填写总结", "node_type": "work_summary", "executor_label": "被评估人",
+    })
+    nodes = [_manager_stage_node(1, "a"), _manager_stage_node(2, "b"), summary]
     preview = AsyncMock(return_value={"stages": auto_group_stages(nodes), "nodes": nodes})
     monkeypatch.setattr(PerformanceCycleService, "stage_options", preview)
     permissions = ("performance.projects.manage",)
@@ -128,6 +131,8 @@ async def test_cycle_stage_preview_http_requires_cycle_management(monkeypatch):
         allowed = await client.post("/performance/cycles/stage-options", json={"template_ids": [1, 2], "cycle_id": 11})
     assert allowed.status_code == 200
     assert len(allowed.json()["stages"][0]["members"]) == 2
+    assert [node["node_type"] for node in allowed.json()["nodes"]] == ["evaluation", "evaluation", "work_summary"]
+    assert allowed.json()["stages"][1]["members"] == [{"template_id": 1, "node_id": "summary"}]
     preview.assert_awaited_once_with([1, 2], 11)
 
 

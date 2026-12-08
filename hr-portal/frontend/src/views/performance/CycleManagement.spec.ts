@@ -388,7 +388,7 @@ describe('CycleManagement', () => {
     mocks.listEvaluatorOptions.mockResolvedValue({ organization_tree: [{ value: '集团/研发', label: '研发', level: 2, children: [] }], people: [{ value: 'E001', label: '员工（E001）' }], employee_types: [] })
   })
 
-  const stageNodes = [101, 102].map(template_id => ({ template_id, node_id: `manager-${template_id}`, name: '原上级评估', template_name: `模板${template_id}`, executor_label: '实线上级', compatibility_key: 'line-manager' }))
+  const stageNodes = [101, 102].map(template_id => ({ template_id, node_id: `manager-${template_id}`, node_type: 'evaluation', name: '原上级评估', template_name: `模板${template_id}`, executor_label: '实线上级', compatibility_key: 'line-manager' }))
   const stageGroups = [{ id: 'manager-stage', name: '自动上级评估', members: stageNodes.map(({ template_id, node_id }) => ({ template_id, node_id })) }]
 
   it('shows the stage help only after multiple templates are selected in the create form', async () => {
@@ -454,6 +454,38 @@ describe('CycleManagement', () => {
     wrapper.unmount()
   })
 
+  it('uses the shared stage icon, toggle and keyboard sortable handle on multi-template cards', async () => {
+    const summary = { ...stageNodes[0]!, node_id: 'summary', node_type: 'work_summary', name: '填写总结', executor_label: '被评估人', compatibility_key: 'summary' }
+    const groups = [...stageGroups, { id: 'summary-stage', name: summary.name, members: [{ template_id: summary.template_id, node_id: summary.node_id }] }]
+    mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], semester_stages: groups, semester_stages_revision: 1, semester_stages_editable: true })
+    mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
+    mocks.stageOptions.mockResolvedValue({ stages: groups, nodes: [...stageNodes, summary] })
+    mocks.update.mockResolvedValue(cycle)
+    const wrapper = await mountView('/performance/settings/cycles/1/edit', document.body)
+    const card = wrapper.get('[data-stage-id="summary-stage"]')
+    expect(card.getComponent({ name: 'PerformanceWorkflowStageIcon' }).props('type')).toBe('work_summary')
+    expect(card.get('.stage-card__meta').text()).toBe('工作总结环节执行人：被评估人')
+    expect(card.get('.stage-card__divider').attributes('aria-hidden')).toBe('true')
+    expect(card.get('.stage-card__sources tbody').text()).toContain('填写总结')
+    const toggle = card.get('[data-stage-toggle]')
+    expect(card.getComponent({ name: 'PerformanceExpandButton' }).props('variant')).toBe('neutral')
+    await card.get('.stage-card__heading strong').trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(card.get('.stage-card__details').isVisible()).toBe(false)
+    const handle = () => wrapper.get('[data-stage-id="summary-stage"] [data-drag-handle]')
+    expect(card.findComponent({ name: 'PerformanceHorizontalDragHandle' }).exists()).toBe(true)
+    await handle().trigger('keydown', { key: ' ' })
+    await handle().trigger('keydown', { key: 'ArrowUp' })
+    await handle().trigger('keydown', { key: 'Enter' })
+    expect(wrapper.findAll('[data-stage-id]').map(item => item.attributes('data-stage-id'))).toEqual(['summary-stage', 'manager-stage'])
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(1, expect.objectContaining({ semester_stages: [groups[1], groups[0]], semester_stages_revision: 1 }))
+    wrapper.unmount()
+  })
+
   it.each([true, false])('protects existing stage mappings during template edits (editable %s)', async editable => {
     mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], semester_stages: stageGroups, semester_stages_revision: 1, semester_stages_editable: editable })
     mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
@@ -463,6 +495,12 @@ describe('CycleManagement', () => {
     const editor = wrapper.get('[aria-label="周期环节配置"]')
     const shell = wrapper.getComponent(PerformanceSelectShell)
     expect(editor.find('.stage-card__name').exists()).toBe(editable)
+    if (!editable) {
+      expect(editor.find('[data-drag-handle]').exists()).toBe(false)
+      expect(editor.text()).toContain('评估型环节')
+      await editor.get('[data-stage-toggle]').trigger('click')
+      expect(editor.get('[data-stage-toggle]').attributes('aria-expanded')).toBe('false')
+    }
     shell.vm.$emit('update:modelValue', ['101'])
     await flushPromises()
     expect(shell.props('modelValue')).toEqual(['101', '102'])

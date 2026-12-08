@@ -2,7 +2,7 @@
   <component
     :is="renderTag"
     class="performance-icon-button performance-expand-button"
-    :class="{ 'is-active': expanded, 'is-navigation': variant === 'navigation', 'is-hover-only': hoverOnly, 'is-table': variant === 'table' }"
+    :class="{ 'is-active': expanded, 'is-navigation': variant === 'navigation', 'is-hover-only': hoverOnly, 'is-table': variant === 'table', 'is-neutral': variant === 'neutral' }"
     :type="renderTag === 'button' ? 'button' : undefined"
     :aria-label="label"
     :aria-expanded="expanded"
@@ -24,7 +24,7 @@ const props = withDefaults(defineProps<{
   label: string
   disabled?: boolean
   iconVariant?: 'bold' | 'regular'
-  variant?: 'button' | 'navigation' | 'table'
+  variant?: 'button' | 'navigation' | 'table' | 'neutral'
   hoverOnly?: boolean
 }>(), {
   disabled: false,
@@ -66,4 +66,7 @@ function handleClick() {
 .performance-expand-button.is-table { width: var(--performance-calibration-expand-size); height: var(--performance-calibration-expand-size); padding: var(--performance-calibration-expand-padding); margin: var(--performance-calibration-expand-padding) var(--spacing-1) 0 0; border-radius: var(--radius-sm); background: transparent; color: var(--performance-icon-button-color); box-shadow: none; }
 .performance-expand-button.is-table svg { width: var(--performance-calibration-expand-icon-size); height: var(--performance-calibration-expand-icon-size); }
 .performance-expand-button.is-table:hover, .performance-expand-button.is-table:focus-visible { background: var(--performance-icon-button-hover-background); color: var(--performance-icon-button-color); }
+.performance-expand-button.is-neutral { background: transparent; color: var(--perf-n-900); box-shadow: none; }
+.performance-expand-button.is-neutral:hover:not(:disabled), .performance-expand-button.is-neutral:focus-visible { background: var(--performance-icon-button-hover-background); }
+.performance-expand-button.is-neutral:focus-visible { box-shadow: var(--performance-button-focus-ring); }
 </style>

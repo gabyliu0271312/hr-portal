@@ -212,6 +212,8 @@
 - 当前已实现“添加需对比的环节”右侧抽屉：复用统一 `PerformanceDrawerShell` 与 `PerformanceDrawerFooter`；支持选择两个不同评估环节、动态添加/删除评估项差异规则、阈值输入、三种提示方式多选、字段校验和提交回写周期草稿。
 - 规则数据仅在周期表单草稿中维护，周期最终保存仍由页面底部“保存”统一提交；模板接口未接入时使用默认评估环节选项，正式接入后由页面传入真实选项。
 - 规则卡片使用全局 `--performance-evaluation-rule-surface`（`#F8F9FA`），圆角与间距复用全局设计 token；标题复用全局正文色与 14px 字号，说明复用 `--performance-count-badge-text`，加号和文案复用 `--performance-button-text-color`。
+- PM-T003-I17 卡片校准：横向手柄位于卡框顶部正中，复用 `PerformanceHorizontalDragHandle` 和 `UiSortableList`；标题不触发折叠，右侧共享 `PerformanceExpandButton` 单独悬停灰底，支持键盘操作。只读时不显示手柄，仍可展开详情。
+- 标题左侧复用模板流程的 `PerformanceWorkflowStageIcon`（40px 底座、22px 图标），下方显示环节类型和执行人，用 1×12px 竖线隔开。预览节点从 `stage-options` 读取 `node_type`，使用模板流程同一类型文案；缺类型时不伪造图标或分隔线，不拆分既有评估型图标。包含的模板环节标题不着底色，标题下 `UiTable` 表头和表体共用 `#F5F6F7` 灰底。
 
 
 周期详情页在基础信息下展示“项目设置”区域，属于本期 UI 信息架构范围，但不实现项目业务配置。

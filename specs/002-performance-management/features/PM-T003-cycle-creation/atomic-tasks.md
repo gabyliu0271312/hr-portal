@@ -14,6 +14,7 @@
   - 前端：最初三页回归 327 项通过、2 项失败；隔离副本去掉 I17 改动后仍复现。共享控件改为原生单选框，旧用例仍查按钮；仅修正既有用例的选择器，完整复跑 CycleManagement／Review／Workbench 329 项通过、0 失败。此前 I17 定向 7 项通过，`npm run build`（vue-tsc＋Vite）、6 个 Vue 文件 UI 规范检查（0 违规）和本卡路径差异空白检查通过。
   - 浏览器（真实 Vue 页面＋隔离内存 API）：验证整体和单卡折叠、键盘排序、兼容转移、拆组改名→一次 PATCH（版本 1→2）→重开回显，全屏说明可点击关闭或按 Escape，均恢复触发项焦点；完成轮次无未捕获页面错误。初次保存夹具漏返回离职日期的 `null`，修正后复验通过。已查看[编辑器实测图](../../ui-blueprints/PM-T003-I17-cycle-stage-editor-implemented.png)及[说明实测图](../../ui-blueprints/PM-T003-I17-cycle-stage-help-implemented.png)。工作台和评估页仅做自动化验证，未做浏览器端到端验收。
   - 数据库／发布：Alembic 唯一 head `0334_performance_cycle_stages` 接 `0333_people_avatar_cache`，双向离线 SQL 生成通过。无可用隔离 PostgreSQL，真实升降级、API→SQL→重开及启动并发未验；不以离线 SQL 或夹具替代。未提交、推送、部署或操作生产，整卡保持未勾选。
+  - 卡片校准（2026-12-08）：按原采 DOM 与补核调整顶部居中手柄、独立折叠按钮、模板环节图标、类型／执行人竖线、灰色表头与表体。`stage-options.nodes` 新增只读 `node_type`，不改变持久化结构或权限。Chrome 隔离夹具验证鼠标排序、折叠、悬停、灰底及 390px 无页面横向溢出；[卡片实测局部图](../../ui-blueprints/PM-T003-I17-cycle-stage-card-aligned.png)。开发工作区周期页与共享手柄 Vitest 共 78 项通过，`npm run build` 通过。独立发布分支 `python -m pytest tests/test_performance_cycles.py -q` 105 项通过、1 项隔离 PostgreSQL 用例跳过；未带入并行的周期启动状态测试。模板流程扩展回归的独立使用情况入口用例在未修改的 I17 基线和当前工作区均复现：原视图无 `.usage-banner`，原测试仍查此选择器，不纳入本次卡片修复。未部署，原 I17 整卡验收状态不变。
 
 - [ ] PM-T003-I07-F05 重复被评估人提示、独立名单和自动排除（2026-11-24）
   - Authority/reading：用户明确授权完成REA交互及全局token统一；已读Spec002基线/ADR-001/PM-T003、执行/验收契约、Spec012通用UI门禁N000/N00/N11。既有页面局部增强无新信息架构，采用本轮确认DOM和交互，不建独立报告/脚本/测试文档。

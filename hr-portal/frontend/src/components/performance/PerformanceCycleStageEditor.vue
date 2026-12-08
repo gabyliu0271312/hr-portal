@@ -13,10 +13,10 @@
         <h3>周期环节配置</h3>
         <UiButton variant="link" @click="toggleAll">{{ allCollapsed ? '展开详情' : '收起详情' }}</UiButton>
       </div>
-      <UiSortableList :items="model" item-key="id" :disabled="!editable || disabled" @reorder="reorder" v-slot="{ item, index, itemStyle }">
+      <UiSortableList :items="model" item-key="id" :disabled="!editable || disabled" @reorder="reorder" v-slot="{ item, index, dragging, itemStyle }">
         <PerformanceCycleStageCard
           :stage="item" :nodes="nodeMap" :templates="templateMap" :targets="compatibleTargets"
-          :editable="editable" :sortable="editable && model.length > 1" :disabled="disabled"
+          :editable="editable" :sortable="editable && model.length > 1" :dragging="dragging" :disabled="disabled"
           :expanded="!collapsed.has(item.id)" :style="itemStyle" :data-sortable-index="index" :data-stage-id="item.id"
           @toggle="toggleStage(item.id)" @rename="rename(item.id, $event)" @move="(member, targetId) => move(item, member, targetId)"
         />

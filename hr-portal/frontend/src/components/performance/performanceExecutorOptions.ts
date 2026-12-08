@@ -15,6 +15,21 @@ export const ASSESSMENT_ROLE_CODES = {
   CALIBRATOR: 'assessment.calibrator',
 } as const
 
+const WORKFLOW_STAGE_LABELS = new Map([
+  ['evaluation', '评估型环节'],
+  ['result_view', '绩效结果查看环节'],
+  ['result_reconsideration', '结果复议处理'],
+  ['work_summary', '工作总结环节'],
+  ['reviewer_360_invite', '360°邀请环节'],
+  ['reviewer_360_confirm', '360°确认环节'],
+  ['calibration', '校准环节'],
+  ['result_communication', '结果沟通环节'],
+])
+
+export function performanceWorkflowStageLabel(type: string): string {
+  return WORKFLOW_STAGE_LABELS.get(type) ?? '流程环节'
+}
+
 export function isReviewer360Node(node: { executor_role_code?: string | null }): boolean {
   return node.executor_role_code === ASSESSMENT_ROLE_CODES.REVIEWER_360
 }

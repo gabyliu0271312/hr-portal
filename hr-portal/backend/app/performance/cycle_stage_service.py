@@ -47,6 +47,7 @@ class CycleStageOptionsPayload(BaseModel):
 class CycleStageNode(CycleStageMember):
     name: str
     template_name: str
+    node_type: str
     executor_label: str
     compatibility_key: str
 
@@ -113,7 +114,7 @@ def _node_option(template, node):
         identity = (kind, role, tiers, bool(final), evaluation)
     return CycleStageNode(
         template_id=template.id, node_id=node_id, name=(node.get("name") or "").strip() or node_id,
-        template_name=template.name,
+        template_name=template.name, node_type=kind,
         executor_label=node.get("executor_label") or (ROLE_BY_CODE[role][1] if role else ""),
         compatibility_key=json.dumps(identity, separators=(",", ":")),
     )
