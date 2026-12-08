@@ -134,7 +134,7 @@ def member_filter_fields(schema, items=()):
             field["label"] = "序列（筛选结果不含子序列）"
         if field["key"] == "department" and schema.get("_exact_department_path"):
             field["value_format"] = "department_path"
-        if field["key"] == "direct_supervisor" and schema.get("_resolve_filter_supervisors"):
+        if field["key"] in {"name", "direct_supervisor"} and schema.get("_resolve_filter_people"):
             field["resolve_selected"] = True
     if any(field["key"] == "job_sequence" for field in fields):
         fields.append({"key": "job_sequence_descendants", "label": "序列（筛选结果含子序列）", "kind": "sequence",
