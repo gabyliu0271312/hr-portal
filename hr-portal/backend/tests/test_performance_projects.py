@@ -2505,7 +2505,11 @@ def test_result_opening_requires_complete_tasks_and_configured_rating_answers():
 
 
 @pytest.mark.parametrize(("answer", "ready"), [
+    ("A", True),
+    ({"id": "A"}, True),
     ({"option_id": " A "}, True),
+    ({"value": " A ", "label": "达标"}, True),
+    ({"value": "__unknown__", "option_id": "A"}, True),
     ({"value": "优秀", "label": "旧文案"}, True),
     ({"id": "retired-a", "label": "优秀"}, True),
     ({"label": "优秀"}, True),
@@ -2519,13 +2523,15 @@ def test_result_opening_requires_a_recognized_historical_rating(answer, ready):
     from datetime import UTC, datetime
     from app.performance.projects_router import _result_ready
     from app.performance.self_summary_service import project_self_summary_answers
+    from app.performance.shared_result_service import merge_writable
 
     schema = [{"fields": [{"id": "grade", "type": "rating", "options": [
         {"id": "A", "label": "优秀"}, {"id": "B", "label": "达标"}, {"id": "C", "label": "达标"},
     ]}]}]
     task = SimpleNamespace(status="completed", submitted_at=datetime(2026, 10, 19, tzinfo=UTC), answers={"grade": answer})
     assert _result_ready([task], schema) is ready
-    assert project_self_summary_answers(schema, task.answers) == ({"grade": "A"} if ready else {})
+    assert project_self_summary_answers(schema, task.answers, historical_ratings=True) == ({"grade": "A"} if ready else {})
+    assert merge_writable(schema, {}, task.answers) == ({"grade": "A"} if answer in ("A", {"id": "A"}) else {})
 
 
 def test_result_opening_batch_contract_is_bounded_and_forbids_unexpected_fields():
@@ -8455,7 +8461,8 @@ def test_result_view_projection_uses_final_snapshot_whitelist_and_sanitizes_answ
     assert contents[0]["answers"] == {"visible": {"tags": ["good"], "notes": {"good": "<b>安全</b>"}}}
 
 
-def test_result_view_projection_supports_rich_text_tag_and_rating_metadata():
+@pytest.mark.parametrize("rating", ["a", {"id": "retired-a", "label": "优秀"}])
+def test_result_view_projection_supports_rich_text_tag_and_rating_metadata(rating):
     from datetime import UTC, datetime
     from app.performance.self_summary_service import project_result_view_contents
 
@@ -8491,7 +8498,7 @@ def test_result_view_projection_supports_rich_text_tag_and_rating_metadata():
             "summary-text": "<p>总结内容</p>",
             "custom-text-item": "<b>自定义内容</b>",
             "tag": {"tags": ["good", "unknown"], "notes": {"good": "<p>标签说明</p>", "unknown": "不应泄漏"}},
-            "rating-item": "a",
+            "rating-item": rating,
         },
     )
 

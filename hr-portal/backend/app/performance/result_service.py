@@ -46,7 +46,7 @@ def _compatible(schema, source_schema):
 
 def _project(schema, answers, *, writable=False):
     answers = answers or {}
-    projected = project_self_summary_answers(schema, answers, include_readonly=not writable)
+    projected = project_self_summary_answers(schema, answers, include_readonly=not writable, historical_ratings=True)
     for key, (_, field) in _fields(schema).items():
         if key in answers and (not writable or not field.get("readonly")) and answers[key] in (None, ""):
             projected[key] = answers[key]

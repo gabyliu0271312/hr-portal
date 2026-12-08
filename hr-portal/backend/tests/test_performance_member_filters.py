@@ -506,6 +506,7 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
 
     fields = {"价值贡献": [{"id": "grade", "type": "rating", "options": [{"id": "good", "label": "优秀"}]}]}
     assert _question_values(fields, {"grade": grade}, ("价值贡献",)) == ["优秀"]
+    assert _question_values(fields, {"grade": grade}, ("价值贡献",), historical_ratings=False) == ["优秀" if grade == "good" else None]
 
 
 @pytest.mark.parametrize(("grade", "expected"), [

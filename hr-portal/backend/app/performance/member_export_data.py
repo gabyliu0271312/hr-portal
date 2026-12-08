@@ -41,11 +41,12 @@ class _PlainText(HTMLParser):
         self.parts.append(data)
 
 
-def _text(value, field):
+def _text(value, field, *, historical_ratings=True):
     if isinstance(value, list):
-        return '\n'.join(text for item in value if (text := _text(item, field)) is not None) or None
+        return '\n'.join(text for item in value
+                         if (text := _text(item, field, historical_ratings=historical_ratings)) is not None) or None
     if field['type'] == 'rating':
-        option = resolve_rating_option(value, field.get('options') or [])
+        option = resolve_rating_option(value, field.get('options') or [], historical=historical_ratings)
         return (option.get('label') or option.get('code')) if option else None
     if field['type'] != 'rich_text' or not isinstance(value, (str, int, float, bool)) or value == '':
         return None
@@ -74,11 +75,11 @@ def _question_fields(schema):
     return result
 
 
-def _question_values(fields, answers, labels=_QUESTIONS):
+def _question_values(fields, answers, labels=_QUESTIONS, *, historical_ratings=True):
     result = []
     for label in labels:
         values = {text for field in fields.get(label, ())
-                  if (text := _text(answers.get(field['id']), field)) is not None}
+                  if (text := _text(answers.get(field['id']), field, historical_ratings=historical_ratings)) is not None}
         result.append(next(iter(values)) if len(values) == 1 else None)
     return result
 
@@ -315,7 +316,7 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
         key = (time.isoformat(), identity)
         if stage not in latest or key > latest[stage][0]:
             name = _person_name(people, source, ref)
-            latest[stage] = key, [name, None, None, None, _time(time)], _question_values(question_fields, answers)
+            latest[stage] = key, [name, None, None, None, _time(time)], _question_values(question_fields, answers, historical_ratings=False)
 
     def changed(stage, event, old, new):
         if not isinstance(old, dict) or not isinstance(new, dict):
@@ -329,7 +330,7 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
         cells = []
         has_changes = False
         for label in _QUESTIONS:
-            pairs = {field['id']: (_text(old.get(field['id']), field), _text(new.get(field['id']), field))
+            pairs = {field['id']: tuple(_text(answers.get(field['id']), field, historical_ratings=False) for answers in (old, new))
                      for field in question_fields.get(label, ()) if field['id'] in audited_fields}
             differences = [pair for pair in pairs.values() if pair[0] != pair[1]]
             if len(differences) > 1:

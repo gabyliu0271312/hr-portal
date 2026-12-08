@@ -428,44 +428,51 @@ def project_reference_content(source_template: dict, relation: dict, answers: di
     return schema, project_self_summary_answers(schema, answers, include_readonly=True)
 
 
-def resolve_rating_option(value: object, options: list[dict]) -> dict | None:
+def resolve_rating_option(value: object, options: list[dict], *, historical: bool = True) -> dict | None:
+    if not historical:
+        if not isinstance(value, (str, int, float, bool)) or value == "":
+            return None
+        return next((option for option in options if option.get("id") is not None and str(option["id"]) == str(value)), None)
     if isinstance(value, list):
         value = value[0] if value else None
     if isinstance(value, dict):
         ids = (("id", value.get("id")), ("id", value.get("option_id")))
-        candidates = (("id", value.get("value")), ("label", value.get("label")), ("label", value.get("value")))
-        passes = ((False, ids), (True, ids), (False, candidates), (True, candidates))
+        groups = (ids, (("id", value.get("value")),), (("label", value.get("label")), ("label", value.get("value"))))
     else:
-        candidates = (("id", value), ("label", value))
-        passes = ((False, candidates), (True, candidates))
-    for normalize, candidates in passes:
-        for key, candidate in candidates:
-            if not isinstance(candidate, (str, int, float, bool)):
-                continue
-            raw = str(candidate)
-            if not raw.strip():
-                continue
-            text = raw.strip() if normalize else raw
-            matches = [option for option in options if option.get("id") is not None
-                       and option.get(key) is not None and str(option[key]) == text]
-            if matches:
-                return matches[0] if key == "id" or len(matches) == 1 else None
+        groups = ((("id", value), ("label", value)),)
+    for candidates in groups:
+        for normalize in (False, True):
+            for key, candidate in candidates:
+                if not isinstance(candidate, (str, int, float, bool)):
+                    continue
+                raw = str(candidate)
+                if not raw.strip():
+                    continue
+                text = raw.strip() if normalize else raw
+                matches = [option for option in options if option.get("id") is not None
+                           and option.get(key) is not None and str(option[key]) == text]
+                if matches:
+                    return matches[0] if key == "id" or len(matches) == 1 else None
     return None
 
 
-def _project_result_view_answer(field: dict, value: object) -> object:
+def _project_result_view_answer(field: dict, value: object, *, historical_ratings: bool = False) -> object:
     if field.get("type") == "rich_text":
         if isinstance(value, list):
             return [sanitize_rich_text(item) for item in value]
         return sanitize_rich_text(value) if value is not None else value
     if field.get("type") == "rating":
+        options = field.get("options") or []
+        if historical_ratings and (option := resolve_rating_option(value, options)) is not None:
+            return str(option["id"])
         candidate = value
         if isinstance(candidate, dict):
             candidate = candidate.get("id") or candidate.get("value") or candidate.get("option_id")
         if candidate == "__unknown__" and field.get("allow_unknown"):
             return candidate
-        option = resolve_rating_option(value, field.get("options") or [])
-        return str(option["id"]) if option is not None else None
+        if not historical_ratings and (option := resolve_rating_option(candidate, options, historical=False)) is not None:
+            return str(option["id"])
+        return None
     if field.get("type") == "tag_with_followup":
         option_ids = {str(option.get("id")) for option in field.get("options") or []}
         if not isinstance(value, dict):
@@ -578,7 +585,8 @@ def project_result_view_contents(
             if field_ids & ids:
                 raise HTTPException(409, "CALIBRATION_SOURCE_CONFLICT")
             field_ids.update(ids)
-            values = [project_self_summary_answers([section], _task_attribute(task, "answers") or {}) for task in candidates]
+            values = [project_self_summary_answers([section], _task_attribute(task, "answers") or {}, historical_ratings=True)
+                      for task in candidates]
             if any(value != values[0] for value in values[1:]):
                 raise HTTPException(409, "CALIBRATION_SOURCE_CONFLICT")
             merged_schema.append(section)
@@ -594,7 +602,7 @@ def project_result_view_contents(
         if not submitted(task):
             continue
         raw_answers = _task_attribute(task, "answers") or {}
-        answers = project_self_summary_answers(schema, raw_answers)
+        answers = project_self_summary_answers(schema, raw_answers, historical_ratings=True)
         for section in schema:
             for field in section.get("fields") or []:
                 if not section.get("allow_multiple") and field.get("type") == "tag_with_followup" and isinstance(answers.get(field["id"]), list):
@@ -733,7 +741,7 @@ def sanitize_self_summary_answers(schema: list[dict], answers: dict) -> dict:
     return sanitized
 
 
-def project_self_summary_answers(schema: list[dict], answers: dict, *, include_readonly: bool = False) -> dict:
+def project_self_summary_answers(schema: list[dict], answers: dict, *, include_readonly: bool = False, historical_ratings: bool = False) -> dict:
     projected = {}
     for section in schema:
         for field in section.get("fields") or []:
@@ -745,9 +753,9 @@ def project_self_summary_answers(schema: list[dict], answers: dict, *, include_r
                 option_ids = {str(option.get("id")) for option in field.get("options") or []}
                 projected[field_id] = [item for item in value if item in option_ids]
             elif section.get("allow_multiple") and isinstance(value, list):
-                projected[field_id] = [_project_result_view_answer(field, item) for item in value]
+                projected[field_id] = [_project_result_view_answer(field, item, historical_ratings=historical_ratings) for item in value]
             else:
-                result = _project_result_view_answer(field, value)
+                result = _project_result_view_answer(field, value, historical_ratings=historical_ratings)
                 if result is not None:
                     projected[field_id] = result
     return projected
