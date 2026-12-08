@@ -76,14 +76,15 @@ watch(groupId, () => {
         </template>
       </FocusGroupDetailInfo>
       <PerformanceLineTabs v-if="group" v-model="activeTab" :tabs="tabs" fill class="focus-group-detail-tabs">
-        <FocusGroupMembersPanel
-          v-if="activeTab === 'members'"
-          :cycle-id="cycleId"
-          :group-id="groupId"
-          :group-name="group.name"
-          :maintainable="group.scope_setting_mode === 1"
-          :removable="!isProject || group.scope_setting_mode === 1"
-        />
+        <div v-if="activeTab === 'members'" class="focus-group-detail-members-scroll">
+          <FocusGroupMembersPanel
+            :cycle-id="cycleId"
+            :group-id="groupId"
+            :group-name="group.name"
+            :maintainable="group.scope_setting_mode === 1"
+            :removable="!isProject || group.scope_setting_mode === 1"
+          />
+        </div>
         <FocusGroupChangeLogPanel v-else :cycle-id="cycleId" :group-id="groupId" />
       </PerformanceLineTabs>
     </div>
@@ -107,4 +108,5 @@ watch(groupId, () => {
 }
 .focus-group-detail-error { margin: 0; color: var(--performance-field-error-color); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .focus-group-detail-tabs { flex: 1 1 auto; min-height: 0; width: 100%; --performance-line-tabs-surface: transparent; }
+.focus-group-detail-members-scroll { flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 </style>

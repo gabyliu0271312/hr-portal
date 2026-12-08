@@ -81,7 +81,9 @@ describe('FocusGroupMembersPanel', () => {
     expect(wrapper.text()).toContain('甲')
     expect(wrapper.text()).toContain('末级')
     expect(wrapper.text()).toContain('序列-研发')
-    expect(wrapper.findComponent(managementTableStub).props('scrollMode')).toBe('inner')
+    const table = wrapper.getComponent(managementTableStub)
+    expect(table.props('scrollMode')).toBe('page')
+    expect(table.attributes('fit-available-height')).toBeUndefined()
 
     // 移除确认弹窗：用户指定文案「确定要将 {displayname} 从人员组移除嘛」
     await wrapper.find('.focus-group-members-row-action').trigger('click')
