@@ -51,11 +51,11 @@
             </label>
           </div>
         </div>
-        <div class="matrix-table-wrap completed-table-wrap" :class="{ 'is-count-mode': displayMode === 'count' }">
+        <div class="matrix-table-wrap completed-table-wrap" :style="displayMode === 'name' ? completedNameStyle : undefined">
           <table class="matrix-table completed-table completed-header-table">
             <colgroup>
               <col class="completed-level-col" />
-              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" />
+              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" :class="{ 'completed-rating-col--empty': displayMode === 'name' && !populatedRatings.has(rating.key) }" />
             </colgroup>
             <thead>
               <tr>
@@ -69,11 +69,10 @@
           <table class="matrix-table completed-table completed-body-table">
             <colgroup>
               <col class="completed-level-col" />
-              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" />
+              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" :class="{ 'completed-rating-col--empty': displayMode === 'name' && !populatedRatings.has(rating.key) }" />
             </colgroup>
             <tbody>
-              <tr aria-hidden="true" class="matrix-measure-row"><td></td><td v-for="rating in matrix.ratings" :key="rating.key"></td></tr>
-              <tr v-if="!matrix.completed_rows.length"><td :colspan="Math.max(matrix.ratings.length + 1, 2)" class="matrix-empty">{{ indicatorLabel ? `暂无${indicatorLabel}结果` : '暂无最终绩效评级' }}</td></tr>
+              <tr v-if="!matrix.completed_rows.length"><td :colspan="matrix.ratings.length + 1" class="matrix-empty">{{ indicatorLabel ? `暂无${indicatorLabel}结果` : '暂无最终绩效评级' }}</td></tr>
               <tr v-for="row in matrix.completed_rows" :key="`completed-${row.level}`">
                 <td class="level-cell sticky-level">{{ row.level }}</td>
                 <td v-for="rating in matrix.ratings" :key="rating.key" class="rating-cell" :class="{ 'count-cell': displayMode === 'count' }">
@@ -166,6 +165,16 @@ const matrix = computed(() => {
 const loading = ref(Boolean(props.stableLoading && (props.provider || props.projectId)))
 const error = ref('')
 const displayMode = ref<'name' | 'count'>('name')
+const populatedRatings = computed(() => new Set(matrix.value.ratings
+  .filter(({ key }) => matrix.value.completed_rows.some(row => (row.cells[key]?.count ?? 0) > 0))
+  .map(({ key }) => key)))
+const completedNameStyle = computed(() => {
+  const ratingCount = matrix.value.ratings.length
+  if (!ratingCount) return
+  const populated = populatedRatings.value.size
+  const minimum = `calc(var(--performance-matrix-level-column-width) + ${ratingCount - populated} * var(--performance-matrix-empty-rating-width) + ${populated} * var(--performance-matrix-occupied-rating-min-width))`
+  return { '--matrix-completed-name-width': populated ? `max(100%, ${minimum})` : minimum }
+})
 const expanded = ref(new Set<string>())
 const rootEl = ref<HTMLElement | null>(null)
 const peopleOpen = ref(false)
@@ -201,39 +210,25 @@ function onPersonSelect(person: ProjectMatrixPerson) {
   emit('open-member', { project_id: person.project_id ?? props.projectId, employee_no: person.employee_no, root_review_id: person.root_review_id, can_view_detail: true })
 }
 
-function syncColumnWidths(resetSection?: 'completed') {
-  // 表头表体分离后，两表各自按内容定宽会错位；用表体实测列宽回填两表 colgroup，保证对齐。
+function syncPendingColumnWidths() {
   const target = rootEl.value
   const root = target instanceof Element ? target : (target as { $el?: Element } | null)?.$el
-  if (!root) return
-  for (const section of resetSection ? [resetSection] : ['pending', 'completed']) {
-    const header = root.querySelector<HTMLTableElement>(`.${section}-header-table`)
-    const body = root.querySelector<HTMLTableElement>(`.${section}-body-table`)
-    if (!header || !body) continue
-    const headerCols = Array.from(header.querySelectorAll('col'))
-    const bodyCols = Array.from(body.querySelectorAll('col'))
-    if (!headerCols.length || headerCols.length !== bodyCols.length) continue
-    if (resetSection) {
-      for (const element of [header, body, ...headerCols, ...bodyCols]) element.style.removeProperty('width')
-    }
-    if (section === 'completed' && displayMode.value === 'count') continue
-    const colCount = headerCols.length
-    const firstRow = body.querySelector('tbody tr')
-    const widths: number[] = []
-    for (let i = 0; i < colCount; i++) {
-      const th = header.querySelectorAll('thead th')[i]
-      const td = firstRow?.querySelectorAll('td')[i]
-      const measured = Math.max(
-        th ? th.getBoundingClientRect().width : 0,
-        td ? td.getBoundingClientRect().width : 0,
-      )
-      widths.push(measured > 0 ? measured : (i === 0 ? 100 : 108))
-    }
-    headerCols.forEach((col, i) => { col.style.width = `${widths[i]}px` })
-    bodyCols.forEach((col, i) => { col.style.width = `${widths[i]}px` })
-    body.style.width = `${widths.reduce((a, b) => a + b, 0)}px`
-    header.style.width = body.style.width
-  }
+  const header = root?.querySelector<HTMLTableElement>('.pending-header-table')
+  const body = root?.querySelector<HTMLTableElement>('.pending-body-table')
+  if (!header || !body) return
+  const headerCols = Array.from(header.querySelectorAll('col'))
+  const bodyCols = Array.from(body.querySelectorAll('col'))
+  if (!headerCols.length || headerCols.length !== bodyCols.length) return
+  const headerCells = header.querySelectorAll('thead th')
+  const bodyCells = body.querySelector('tbody tr')?.querySelectorAll('td')
+  const widths = headerCols.map((_, i) => Math.max(
+    headerCells[i]?.getBoundingClientRect().width ?? 0,
+    bodyCells?.[i]?.getBoundingClientRect().width ?? 0,
+  ) || (i === 0 ? 100 : 108))
+  headerCols.forEach((col, i) => { col.style.width = `${widths[i]}px` })
+  bodyCols.forEach((col, i) => { col.style.width = `${widths[i]}px` })
+  body.style.width = `${widths.reduce((a, b) => a + b, 0)}px`
+  header.style.width = body.style.width
 }
 
 let requestId = 0
@@ -274,7 +269,7 @@ async function load(keepBu = false) {
   }
   if (request !== requestId) return
   await nextTick()
-  syncColumnWidths()
+  syncPendingColumnWidths()
 }
 
 function toggle(key: string) {
@@ -282,7 +277,7 @@ function toggle(key: string) {
   if (next.has(key)) next.delete(key)
   else next.add(key)
   expanded.value = next
-  nextTick(syncColumnWidths)
+  if (key.startsWith('pending-')) nextTick(syncPendingColumnWidths)
 }
 
 function isExpanded(key: string) {
@@ -342,7 +337,7 @@ watch(selectedBu, async () => {
   drilldown.value = null
   expanded.value = new Set()
   await nextTick()
-  syncColumnWidths()
+  syncPendingColumnWidths()
 })
 const dimensionScopeKey = computed(() => JSON.stringify([props.projectId, props.cycleId, props.filterContextKey ?? props.scopeKey]))
 onMounted(() => load())
@@ -351,7 +346,6 @@ watch([dimensionScopeKey, () => props.scopeKey, () => props.provider, () => JSON
   void load()
 })
 onBeforeUnmount(() => { requestId++ })
-watch(displayMode, () => nextTick(() => syncColumnWidths('completed')))
 </script>
 
 <script lang="ts">
@@ -404,7 +398,7 @@ export default { components: { PeopleCell } }
 .matrix-dimension-label { color: var(--color-text-primary); font-size: var(--font-size-md); }
 .matrix-table-wrap { overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 6px; }
 .matrix-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 14px; }
-.is-count-mode .completed-table { table-layout: fixed; min-width: 0; }
+.completed-table { width: var(--matrix-completed-name-width, 100%); min-width: 0; table-layout: fixed; }
 .matrix-table th, .matrix-table td { border-right: 1px solid var(--color-border-light); border-bottom: 1px solid var(--color-border-light); text-align: left; vertical-align: top; }
 .matrix-table th:last-child, .matrix-table td:last-child { border-right: 0; }
 .matrix-table tbody tr:last-child td { border-bottom: 0; }
@@ -413,6 +407,7 @@ export default { components: { PeopleCell } }
 .pending-level-col, .completed-level-col { width: var(--performance-matrix-level-column-width); }
 .pending-people-col { width: auto; }
 .completed-rating-col { width: auto; }
+.completed-rating-col--empty { width: var(--performance-matrix-empty-rating-width); }
 .completed-rating-col .rating-chip { white-space: nowrap; }
 .matrix-measure-row td { height: 0; padding: 0; border-width: 0 0 1px 0; overflow: hidden; visibility: hidden; }
 .sticky-level { position: sticky; left: 0; z-index: 2; background: var(--ui-page-background); box-shadow: 1px 0 0 var(--color-border-light); }

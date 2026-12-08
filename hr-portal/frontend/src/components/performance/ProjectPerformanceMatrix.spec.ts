@@ -143,36 +143,48 @@ describe('ProjectPerformanceMatrix', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('restores the fixed count layout without carrying over measured name widths', async () => {
-    const provider = vi.fn().mockResolvedValue(matrixOf())
+  it('uses current BU counts for name widths and clears those constraints in count mode', async () => {
+    const data = matrixOf()
+    data.ratings.unshift({ key: 'empty', label: '空评级', color: null })
+    data.completed_rows[0].cells.one.people[0].bu = 'BU 1'
+    data.completed_rows[0].cells.five.people[0].bu = 'BU 2'
+    const provider = vi.fn().mockResolvedValue(data)
     const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 7, provider } })
     const originalRect = HTMLElement.prototype.getBoundingClientRect
-    const measureCompletedCell = vi.fn((index: number) => new DOMRect(0, 0, [100, 550, 250][index], 0))
+    const measureCompletedCell = vi.fn(() => new DOMRect())
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this instanceof HTMLTableCellElement && this.closest('.completed-table')) return measureCompletedCell(this.cellIndex)
+      if (this instanceof HTMLTableCellElement && this.closest('.completed-table')) return measureCompletedCell()
       return originalRect.call(this)
     })
     try {
       await flushPromises()
       const select = wrapper.findAllComponents({ name: 'PerformanceSearchSelect' }).find(control => control.props('ariaLabel') === '展示方式')!
       const setMode = async (mode: 'count' | 'name') => {
-        measureCompletedCell.mockClear()
         select.vm.$emit('update:modelValue', mode)
         await flushPromises()
       }
-      const inlineWidths = () => wrapper.findAll<HTMLElement>('.completed-table, .completed-table col').map(node => node.element.style.width)
-      const assertCountLayout = () => {
-        expect(wrapper.get('.completed-table-wrap').classes()).toContain('is-count-mode')
-        expect(inlineWidths()).toEqual(Array(8).fill(''))
-        expect(measureCompletedCell).not.toHaveBeenCalled()
+      const width = () => wrapper.get<HTMLElement>('.completed-table-wrap').element.style.getPropertyValue('--matrix-completed-name-width')
+      const emptyColumns = () => ['header', 'body'].map(part => wrapper.get(`.completed-${part}-table`).findAll('.completed-rating-col').map(col => col.classes().includes('completed-rating-col--empty')))
+      const assertLayout = (expectedWidth: string, empty: boolean[]) => {
+        expect(width()).toBe(expectedWidth)
+        expect(emptyColumns()).toEqual([empty, empty])
       }
+      const minWidth = (empty: number, occupied: number) => `calc(var(--performance-matrix-level-column-width) + ${empty} * var(--performance-matrix-empty-rating-width) + ${occupied} * var(--performance-matrix-occupied-rating-min-width))`
+      assertLayout(`max(100%, ${minWidth(1, 2)})`, [true, false, false])
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('BU 1'))!.trigger('click')
+      await flushPromises()
+      const buWidth = `max(100%, ${minWidth(2, 1)})`
+      assertLayout(buWidth, [true, false, true])
       await setMode('count')
-      assertCountLayout()
+      assertLayout('', [false, false, false])
       await setMode('name')
-      expect(wrapper.get('.completed-table-wrap').classes()).not.toContain('is-count-mode')
-      expect(inlineWidths()).toEqual(['900px', '100px', '550px', '250px', '900px', '100px', '550px', '250px'])
+      assertLayout(buWidth, [true, false, true])
       await setMode('count')
-      assertCountLayout()
+      assertLayout('', [false, false, false])
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('--'))!.trigger('click')
+      await setMode('name')
+      assertLayout(minWidth(3, 0), [true, true, true])
+      expect(measureCompletedCell).not.toHaveBeenCalled()
       expect(provider).toHaveBeenCalledTimes(1)
     } finally {
       rect.mockRestore()
