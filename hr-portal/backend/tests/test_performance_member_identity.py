@@ -243,6 +243,7 @@ async def test_result_opening_hydrates_reviewee_after_permission_and_paging(monk
     async def opening_rows(rows, *args):
         return [routes.ResultOpeningPerson(employee_no=person.employee_no, display_name=person.display_name, project_id=project.id, project_name=project.name, can_open=True) for project, person in rows], []
     monkeypatch.setattr(routes, "_result_opening_rows", opening_rows)
+    identity_db.get = AsyncMock(return_value=None)
     result = await routes.result_opening_people(1, page=1, page_size=1, keyword=None, context=SimpleNamespace(management_role=None), db=identity_db)
     assert result.total == 1
     assert result.items[0].identity_status["live_employment_status"] == "离职"

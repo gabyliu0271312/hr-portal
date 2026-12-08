@@ -204,16 +204,18 @@ describe('PerformanceReminderPanel', () => {
     expect(wrapper.find('tbody input[type="checkbox"]').attributes('disabled')).toBeUndefined()
   })
 
-  it('explains an organization shutdown after a stale selection and reloads non-selectable rows', async () => {
+  it.each([
+    { reason: 'ORG_MANUAL_OPENING_DISABLED', enabled: undefined },
+    { reason: 'RESULT_NOT_READY', enabled: false },
+  ])('explains an organization shutdown after a stale selection ($reason)', async ({ reason, enabled }) => {
     const api = await import('@/api/performance')
-    const reason = 'ORG_MANUAL_OPENING_DISABLED'
     const opening = vi.spyOn(api.projectManagementApi, 'openResults').mockResolvedValue({
-      accepted_employee_nos: [], skipped_employee_nos: ['E001'], skipped_reasons: { E001: reason }, notification_status: 'pending_integration',
+      accepted_employee_nos: [], skipped_employee_nos: ['E001'], skipped_reasons: { E001: reason }, notification_status: 'pending_integration', manual_opening_enabled: enabled,
     })
     const people = vi.spyOn(api.projectManagementApi, 'openingPeople')
     const person = { employee_no: 'E001', display_name: '张三', project_id: 3, project_name: '项目甲' }
     people.mockResolvedValueOnce({ items: [{ ...person, can_open: true, unavailable_reason: null }], total: 1, page: 1, page_size: 50 })
-    people.mockResolvedValue({ items: [{ ...person, can_open: false, unavailable_reason: reason }], total: 1, page: 1, page_size: 50 })
+    people.mockResolvedValue({ items: [{ ...person, can_open: false, unavailable_reason: reason }], total: 1, page: 1, page_size: 50, manual_opening_enabled: enabled })
     const wrapper = mount(PerformanceReminderPanel, { props: { context, mode: 'open-result' } })
     await flushPromises()
     await wrapper.get('tbody input[type="checkbox"]').setValue(true)
@@ -229,6 +231,40 @@ describe('PerformanceReminderPanel', () => {
     expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('selectedKeys')).toEqual([])
     expect(document.querySelector('[role="alertdialog"]')).toBeNull()
     expect(wrapper.emitted('results-opened')).toBeUndefined()
+    expect(wrapper.emitted('opening-policy-disabled')).toHaveLength(1)
+  })
+
+  it('clears off-page opening selections when the next page independently reports shutdown', async () => {
+    const { projectManagementApi } = await import('@/api/performance')
+    const person = { employee_no: 'E001', display_name: '第一页成员', project_id: 3, project_name: '项目甲' }
+    const people = vi.spyOn(projectManagementApi, 'openingPeople')
+      .mockResolvedValueOnce({ manual_opening_enabled: true, items: [{ ...person, can_open: true, unavailable_reason: null }], total: 51, page: 1, page_size: 50 })
+      .mockResolvedValueOnce({ manual_opening_enabled: false, items: [{ ...person, employee_no: 'E051', display_name: '第二页成员', can_open: false, unavailable_reason: 'RESULT_NOT_READY' }], total: 51, page: 2, page_size: 50 })
+    const wrapper = mount(PerformanceReminderPanel, { props: { context, mode: 'open-result', selectAllAvailable: false } })
+    await flushPromises()
+    const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
+    await wrapper.get('tbody input[type="checkbox"]').setValue(true)
+    expect(table.props('selectedKeys')).toEqual(['E001'])
+    table.vm.$emit('page-change', 2)
+    await flushPromises()
+    expect(people).toHaveBeenLastCalledWith(1, '', 2, 50)
+    expect(wrapper.text()).toContain('第二页成员')
+    expect(table.props('selectedKeys')).toEqual([])
+    expect(table.props('selectionDisabled')).toBe(true)
+    expect(wrapper.emitted('opening-policy-disabled')).toHaveLength(1)
+  })
+
+  it('does not reuse earlier eligible rows when shutdown is learned during auto-selection', async () => {
+    const first = result()
+    const provider = vi.fn()
+      .mockResolvedValueOnce({ ...first, total: 101, manualOpeningEnabled: true })
+      .mockResolvedValueOnce({ ...first, total: 101, items: [], manualOpeningEnabled: false })
+    const wrapper = mount(PerformanceReminderPanel, { props: { context, mode: 'open-result', provider } })
+    await flushPromises()
+    expect(provider).toHaveBeenCalledTimes(2)
+    expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('selectedKeys')).toEqual([])
+    expect(wrapper.get('tbody input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('本组织已不允许手动开通绩效结果')
   })
 
   it('keeps the list mounted, clears selection and prevents reopening accepted members without reloading', async () => {

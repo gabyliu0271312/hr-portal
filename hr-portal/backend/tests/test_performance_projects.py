@@ -1253,19 +1253,25 @@ async def test_result_opening_obeys_current_organization_policy_for_started_proj
     async def overview():
         return (await router.project_management_overview(1, context(), db))["completion_nodes"][0]
 
-    async def people():
-        return (await router.result_opening_people(1, page=1, page_size=50, keyword=None, context=context(), db=db)).items
+    async def people(keyword=None):
+        return await router.result_opening_people(1, page=1, page_size=50, keyword=keyword, context=context(), db=db)
 
     assert (await overview())["can_open_result"] is True
-    assert [item.employee_no for item in await people() if item.can_open] == ["READY"]
+    enabled_page = await people()
+    assert enabled_page.manual_opening_enabled is True
+    assert [item.employee_no for item in enabled_page.items if item.can_open] == ["READY"]
     setting.manual_result_opening_enabled = False
     assert await overview() == {"key": "view-result", "completed_count": 1, "can_open_result": False, "openable_count": 0}
-    assert [(item.employee_no, item.can_open, item.unavailable_reason) for item in await people()] == [
+    disabled_page = await people()
+    assert disabled_page.manual_opening_enabled is False
+    assert [(item.employee_no, item.can_open, item.unavailable_reason) for item in disabled_page.items] == [
         ("READY", False, "ORG_MANUAL_OPENING_DISABLED"),
     ]
+    empty_page = await people("no-match")
+    assert empty_page.items == [] and empty_page.manual_opening_enabled is False
     payload = router.ResultOpeningBatchPayload(employee_nos=["READY", "OPENED"])
     blocked = await router.open_cycle_results(1, payload, context(), db)
-    assert blocked.accepted_employee_nos == []
+    assert blocked.manual_opening_enabled is False and blocked.accepted_employee_nos == []
     assert blocked.skipped_reasons == {"READY": "ORG_MANUAL_OPENING_DISABLED", "OPENED": "ALREADY_OPENED"}
     assert await router._sync_automatic_openings(db, project) == 0
     opening.assert_not_awaited()
@@ -1275,6 +1281,21 @@ async def test_result_opening_obeys_current_organization_policy_for_started_proj
     auto_project.settings["flow_settings"] = {"node_settings": {"view": {"result_view": {
         "automatic_enabled": True, "automatic_rule": "PREVIOUS_IMMEDIATE",
     }}}}
+    future_project = _pm_project(3, "未到开通时间的项目", 1)
+    future_project.settings["flow_settings"] = {"node_settings": {"view": {"result_view": {"manual_enabled": True}}},
+                                               "node_times": {"view": {"start_at": "2099-01-01T00:00:00Z"}}}
+    other_members = [SimpleNamespace(snapshot_id=10, employee_no=no, display_name=no, employment_status="在职")
+                     for no in ("AUTO", "FUTURE", "UNREADY")]
+    original_rows = [(project, member) for member in members]
+    mixed_rows = original_rows + list(zip([auto_project, future_project, project], other_members))
+    monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=mixed_rows))
+    expected = {"READY": "ORG_MANUAL_OPENING_DISABLED", "AUTO": "MANUAL_OPENING_DISABLED",
+                "FUTURE": "RESULT_VIEW_NOT_STARTED", "UNREADY": "RESULT_NOT_READY"}
+    assert {item.employee_no: item.unavailable_reason for item in (await people()).items} == expected
+    mixed = await router.open_cycle_results(1, router.ResultOpeningBatchPayload(employee_nos=list(expected)), context(), db)
+    assert not mixed.manual_opening_enabled and not mixed.accepted_employee_nos and mixed.skipped_reasons == expected
+    opening.assert_not_awaited()
+    monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=original_rows))
     monkeypatch.setattr(router, "_opening_state", AsyncMock(return_value=(view, final, None, members[:1], tasks[:1], schema)))
     assert await router._sync_automatic_openings(db, auto_project) == 1
     assert opening.await_args.kwargs["actor_type"] == "SYSTEM"

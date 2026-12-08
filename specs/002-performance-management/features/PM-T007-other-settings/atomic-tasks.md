@@ -74,9 +74,9 @@
 - [ ] PM-T007-T05 系统手动开通设置与项目流程联动
   - Goal/Type: 既有设置联动修复。按用户确认的口径，关闭组织开关后，已启动项目也不得手动开通新结果；保留历史结果、项目配置和自动开通。
   - Prerequisites/reading: PM-T007-T03/T04；本功能 spec/ui-interaction、Spec 002 START_HERE、Spec 012 UI 守则和 N0001/N0002/N0004/N0005、N1102-N1104、execution-contract、acceptance-evidence、项目流程组件和开通接口。
-  - Allowed modifications: `backend/app/performance/project_service.py`、`backend/app/performance/projects_router.py`、`backend/tests/test_performance_projects.py`；`frontend/src/components/performance/PerformanceReminderPanel.vue`、`PerformanceReminderPanel.spec.ts`；本功能现有规格、交互和任务。只做局部修改，保留同文件已有改动；不新增文件。
-  - Input/output contract: 复用组织设置 `manual_result_opening_enabled`（缺行默认 true）和 `_result_opening_candidates`，不改项目配置格式。总览、人员列表和批量提交依据请求裁决时的设置；批量沿用跳过响应，组织禁用原因 `ORG_MANUAL_OPENING_DISABLED`；功能权限和数据范围先于业务禁用原因。
-  - UI: 原流程设置提示、总览“去开通”和人员面板；沿用现有条件渲染，旧页面提交被组织禁用时提示原因、清空选择并刷新；不需要新蓝图。
+  - Allowed modifications: 绩效开通服务、路由、相关后端回归；前端人员面板、项目管理总览、对应 API 类型及总览缓存的写入策略和既有测试；本功能现有规格、交互和任务。只做局部修改，保留同文件已有改动；不新增文件。
+  - Input/output contract: 复用组织设置 `manual_result_opening_enabled`（缺行默认 true）和 `_result_opening_candidates`，不改项目配置格式。人员分页和批量响应补充 `manual_opening_enabled`；权限、数据范围及项目原有拒绝原因优先，只有原本可开通的人员才使用 `ORG_MANUAL_OPENING_DISABLED`。
+  - UI: 保留原流程提示、总览和人员面板。重进总览不复用旧开通资格；分页或批量响应表明组织禁用时清空跨页选择并关闭确认，通知总览即时隐藏入口及重查。无新蓝图。
   - Test/acceptance: 已启动项目从开→关→开；关闭时总览不可开通、列表不可选、旧选择提交不能写开通记录；已有开通仍可见，自动开通仍执行；开启后按原条件恢复。覆盖既有权限、配置保存和前端提示回归。使用既有 `test_performance_projects.py`、`PerformanceReminderPanel.spec.ts`、`CompletionRatePanel.spec.ts`、`PerformanceProjectFlowSettings.spec.ts` 和 `ProjectManagement.spec.ts`，未执行的浏览器、截图、实际 API/数据库验证不记为通过。
   - 原工作区证据（2026-12-08）：后端 `test_performance_projects.py`、`test_performance_other_settings.py`、`test_performance_management_scope.py` 完整 pytest 1480 通过、6 跳过；同三文件定向 pytest（`-k 'result_opening or manual_opening or project_management_overview or other_settings'`）150 通过、1 跳过。前端上述四个 spec 共 235 通过；补齐成功列表夹具的 `unavailable_reason: null` 后，开通面板复跑 51 通过，vue-tsc 和 Vite 构建通过。旧选择提交拦截、重新加载、开关恢复、自动开通、已有记录的幂等分支有回归覆盖。
   - 隔离发布基线 `fb1a4f3c`：上述三个后端 pytest 文件及 `test_performance_effective_results.py` 共 1547 通过、6 跳过，`test_performance_member_identity.py` 的结果开通身份补充用例 1 通过；前端上述四个 spec 共 235 通过。`check:ui-diff` 无新增违规，面板全文件扫描的 26 处存量违规在未修改基线上一致。无新结构或样式，N0001/N0002/N0004/N0005、N1102-N1104 适用。
