@@ -24,7 +24,7 @@
       </section>
       <aside class="config-panel">
         <template v-if="selectedNode">
-          <div class="panel-title">{{ standardNodeLabel(selectedNode.node_type) }}</div>
+          <div class="panel-title">{{ performanceWorkflowStageLabel(selectedNode.node_type) }}</div>
           <div class="panel-scroll">
             <div class="panel-form">
               <WorkflowNodeBasicFields :node="selectedNode" :locked="locked" />
@@ -223,6 +223,7 @@ import {
   CALIBRATION_EXECUTOR_OPTION,
   SUBJECT_EXECUTOR_OPTION,
   performanceExecutorDisplayLabel,
+  performanceWorkflowStageLabel,
 } from '@/components/performance/performanceExecutorOptions'
 import type { PerformanceExecutorOption } from '@/components/performance/performanceExecutorOptions'
 import type { PerformanceExecutorConfig, PerformanceExecutorPerson } from '@/api/performance'
@@ -360,16 +361,6 @@ const previousNodeCompletionInfo = '上一环节的执行人完成环节任务�
 const standardAddableOptions = [{ type: 'evaluation', label: '评估型环节' }, { type: 'work_summary', label: '工作总结环节' }, { type: 'reviewer_360_invite', label: '360°邀请环节' }, { type: 'reviewer_360_confirm', label: '360°确认环节' }, { type: 'calibration', label: '校准环节' }, { type: 'result_communication', label: '结果沟通环节' }]
 const resultReconsiderationOption = { type: 'result_reconsideration', label: '结果复议处理' }
 const addableOptions = [...standardAddableOptions, resultReconsiderationOption]
-const standardNodeLabels: Record<string, string> = {
-  evaluation: '评估型环节',
-  result_view: '绩效结果查看环节',
-  result_reconsideration: '结果复议处理',
-  work_summary: '工作总结环节',
-  reviewer_360_invite: '360°邀请环节',
-  reviewer_360_confirm: '360°确认环节',
-  calibration: '校准环节',
-  result_communication: '结果沟通环节',
-}
 const selectedExecutorModeOptions = computed(() => ['result_communication', 'reviewer_360_confirm'].includes(selectedNode.value?.node_type || '') ? resultCommunicationExecutorModeOptions : executorModeOptions)
 const selectedManagerLevelOptions = computed(() => selectedNode.value?.node_type === 'reviewer_360_confirm' ? reviewer360ConfirmExecutorOptions : executorOptions)
 const selectedExecutorOption = computed(() => {
@@ -528,7 +519,6 @@ function applyExecutorSelectionDefaults(node: PerformanceWorkflowNode) {
   }
 }
 function nodeBeforeConnector(index: number) { return index > 0 ? businessNodes.value[index - 1] : undefined }
-function standardNodeLabel(type: string) { return standardNodeLabels[type] ?? '流程环节' }
 function hasNodeType(type: string) { return businessNodes.value.some((node) => node.node_type === type) }
 function canAddAtConnector(index: number) { if (workflowLocked.value) return false; const previousType = nodeBeforeConnector(index)?.node_type; if (previousType === 'result_view') return !hasNodeType('result_reconsideration'); if (previousType === 'result_reconsideration') return false; return true }
 const availableAddableOptions = computed(() => { const index = popoverIndex.value; if (index === null) return []; const previousType = nodeBeforeConnector(index)?.node_type; if (previousType === 'result_view') return hasNodeType('result_reconsideration') ? [] : [resultReconsiderationOption]; if (previousType === 'result_reconsideration') return []; return standardAddableOptions.filter((option) => option.type === 'evaluation' || !hasNodeType(option.type)) })

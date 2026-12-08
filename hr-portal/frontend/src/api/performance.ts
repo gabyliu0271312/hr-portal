@@ -3226,6 +3226,7 @@ export interface PerformanceCycleStageOptions {
   nodes: Array<{
     template_id: number
     node_id: string
+    node_type?: string
     name: string
     template_name: string
     executor_label: string

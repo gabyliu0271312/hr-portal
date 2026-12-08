@@ -360,6 +360,8 @@
   --performance-reference-cycle-date-line-height: 20px;
   --performance-reference-tabs-ink-height: 3px;
   --performance-reference-header-z-index: 30;
+  --performance-cycle-stage-icon-tile-size: 40px;
+  --performance-cycle-stage-icon-size: 22px;
   --performance-icon-button-size: 24px;
   --performance-icon-size: 16px;
   --performance-info-icon-size: 16px;
