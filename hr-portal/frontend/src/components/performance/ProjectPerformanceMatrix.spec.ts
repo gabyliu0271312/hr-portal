@@ -148,6 +148,7 @@ describe('ProjectPerformanceMatrix', () => {
     data.ratings.unshift({ key: 'empty', label: '空评级', color: null })
     data.completed_rows[0].cells.one.people[0].bu = 'BU 1'
     data.completed_rows[0].cells.five.people[0].bu = 'BU 2'
+    data.pending_rows[0].level = data.completed_rows[0].level
     const provider = vi.fn().mockResolvedValue(data)
     const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 7, provider } })
     const originalRect = HTMLElement.prototype.getBoundingClientRect
@@ -182,8 +183,23 @@ describe('ProjectPerformanceMatrix', () => {
       await setMode('count')
       assertLayout('', [false, false, false])
       await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('--'))!.trigger('click')
+      const assertEmpty = () => {
+        assertLayout('', [false, false, false])
+        expect(wrapper.find('.pending-block').exists()).toBe(true)
+        expect(wrapper.findAll('.completed-body-table tbody td')).toHaveLength(1)
+        const empty = wrapper.get('.completed-body-table td.matrix-empty')
+        expect(empty.attributes('colspan')).toBe('4')
+        expect(empty.text()).toBe('暂无数据')
+        expect(empty.get('img').attributes()).toMatchObject({ src: '/performance-no-submit.svg', alt: '' })
+      }
+      assertEmpty()
       await setMode('name')
-      assertLayout(minWidth(3, 0), [true, true, true])
+      assertEmpty()
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('BU 1'))!.trigger('click')
+      await flushPromises()
+      assertLayout(buWidth, [true, false, true])
+      expect(wrapper.find('.completed-body-table .matrix-empty').exists()).toBe(false)
+      expect(wrapper.findAll('.completed-body-table .matrix-zero')).toHaveLength(2)
       expect(measureCompletedCell).not.toHaveBeenCalled()
       expect(provider).toHaveBeenCalledTimes(1)
     } finally {
@@ -308,9 +324,12 @@ describe('ProjectPerformanceMatrix', () => {
     // 吸附式 tabs 下，矩阵工具条（全部/筛选）锁定在 Tab 区高度之下（content padding-top 20 已抵消），作为标题完整 stick 不半漏
     expect(matrixSource).toMatch(/\.matrix-toolbar\s*\{[^}]*position:\s*sticky;[^}]*top:\s*calc\(var\(--performance-tab-area-height\) - var\(--performance-review-surface-inset\)\)/)
 
-    resolve(matrixOf({ total: 0, completed_count: 0, pending_count: 0, pending_rows: [], completed_rows: [] }))
+    resolve(matrixOf({ total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] }))
     await flushPromises()
     expect(wrapper.find('.pending-block').exists()).toBe(false)
+    const empty = wrapper.get('.completed-body-table td.matrix-empty')
+    expect(empty.attributes('colspan')).toBe('1')
+    expect(empty.text()).toBe('暂无数据')
     for (const selector of ['.matrix-toolbar', '.completed-heading', '.completed-table-wrap', '.matrix-empty']) {
       expect(surface.element.contains(wrapper.get(selector).element)).toBe(true)
     }

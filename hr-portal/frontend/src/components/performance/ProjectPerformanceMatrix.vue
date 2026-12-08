@@ -51,11 +51,11 @@
             </label>
           </div>
         </div>
-        <div class="matrix-table-wrap completed-table-wrap" :style="displayMode === 'name' ? completedNameStyle : undefined">
+        <div class="matrix-table-wrap completed-table-wrap" :style="completedNameStyle">
           <table class="matrix-table completed-table completed-header-table">
             <colgroup>
               <col class="completed-level-col" />
-              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" :class="{ 'completed-rating-col--empty': displayMode === 'name' && !populatedRatings.has(rating.key) }" />
+              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" :class="{ 'completed-rating-col--empty': displayMode === 'name' && populatedRatings.size > 0 && !populatedRatings.has(rating.key) }" />
             </colgroup>
             <thead>
               <tr>
@@ -69,11 +69,18 @@
           <table class="matrix-table completed-table completed-body-table">
             <colgroup>
               <col class="completed-level-col" />
-              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" :class="{ 'completed-rating-col--empty': displayMode === 'name' && !populatedRatings.has(rating.key) }" />
+              <col v-for="rating in matrix.ratings" :key="rating.key" class="completed-rating-col" :class="{ 'completed-rating-col--empty': displayMode === 'name' && populatedRatings.size > 0 && !populatedRatings.has(rating.key) }" />
             </colgroup>
             <tbody>
-              <tr v-if="!matrix.completed_rows.length"><td :colspan="matrix.ratings.length + 1" class="matrix-empty">{{ indicatorLabel ? `暂无${indicatorLabel}结果` : '暂无最终绩效评级' }}</td></tr>
-              <tr v-for="row in matrix.completed_rows" :key="`completed-${row.level}`">
+              <tr v-if="!populatedRatings.size">
+                <td :colspan="matrix.ratings.length + 1" class="matrix-empty completed-empty-cell">
+                  <div class="completed-empty-content">
+                    <img src="/performance-no-submit.svg" alt="" width="120" height="120" />
+                    <span>暂无数据</span>
+                  </div>
+                </td>
+              </tr>
+              <tr v-for="row in matrix.completed_rows" v-else :key="`completed-${row.level}`">
                 <td class="level-cell sticky-level">{{ row.level }}</td>
                 <td v-for="rating in matrix.ratings" :key="rating.key" class="rating-cell" :class="{ 'count-cell': displayMode === 'count' }">
                   <template v-if="row.cells[rating.key]?.count">
@@ -169,11 +176,11 @@ const populatedRatings = computed(() => new Set(matrix.value.ratings
   .filter(({ key }) => matrix.value.completed_rows.some(row => (row.cells[key]?.count ?? 0) > 0))
   .map(({ key }) => key)))
 const completedNameStyle = computed(() => {
-  const ratingCount = matrix.value.ratings.length
-  if (!ratingCount) return
   const populated = populatedRatings.value.size
-  const minimum = `calc(var(--performance-matrix-level-column-width) + ${ratingCount - populated} * var(--performance-matrix-empty-rating-width) + ${populated} * var(--performance-matrix-occupied-rating-min-width))`
-  return { '--matrix-completed-name-width': populated ? `max(100%, ${minimum})` : minimum }
+  if (displayMode.value !== 'name' || !populated) return
+  const empty = matrix.value.ratings.length - populated
+  const minimum = `calc(var(--performance-matrix-level-column-width) + ${empty} * var(--performance-matrix-empty-rating-width) + ${populated} * var(--performance-matrix-occupied-rating-min-width))`
+  return { '--matrix-completed-name-width': `max(100%, ${minimum})` }
 })
 const expanded = ref(new Set<string>())
 const rootEl = ref<HTMLElement | null>(null)
@@ -432,6 +439,8 @@ export default { components: { PeopleCell } }
 .count-number { display: block; font-size: 14px; line-height: 22px; }
 .matrix-zero, .matrix-empty { color: var(--color-text-placeholder); }
 .matrix-empty { padding: 20px !important; text-align: center !important; }
+.matrix-table td.completed-empty-cell { box-sizing: border-box; height: var(--performance-matrix-empty-height); vertical-align: middle; }
+.completed-empty-content { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-4); color: var(--color-text-secondary); }
 .matrix-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
 .matrix-state { display: grid; place-items: center; min-height: var(--performance-completion-state-min-height); color: var(--color-text-secondary); }
 .matrix-state-error { color: var(--color-danger); }
