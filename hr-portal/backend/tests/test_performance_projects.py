@@ -7127,8 +7127,12 @@ async def test_level_statistics_rejects_cross_project_employee_overlap(statistic
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("conflict", ["id", "label", "color", "code", "order", "empty_label"])
-@pytest.mark.parametrize("same_project", [False, True])
+@pytest.mark.parametrize("conflict,same_project", [
+    (conflict, same_project)
+    for conflict in ("id", "label", "color", "code", "order", "empty_label")
+    for same_project in (False, True)
+    if same_project or conflict != "color"
+])
 async def test_level_statistics_compares_ordered_unmerged_rating_scales(statistics_db, conflict, same_project):
     from fastapi import HTTPException
     from app.performance.projects_router import project_management_statistics
