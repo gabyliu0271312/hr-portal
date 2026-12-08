@@ -133,17 +133,26 @@ describe('CompletionRatePanel', () => {
     expect(wrapper.find('.card-progress').text()).toBe('未开始')
     expect(wrapper.find('.card-progress').classes()).toContain('no-start')
     expect(wrapper.findAll('.text-button')).toHaveLength(0)
-    expect(completionCardSource).toMatch(/\.card-progress\.no-start\s*\{[^}]*font-size:\s*20px;[^}]*font-weight:\s*600;[^}]*color:\s*#8f959e/s)
+    expect(completionCardSource).toMatch(/\.card-progress\.no-start\s*\{[^}]*font-size:\s*var\(--font-size-xl\);[^}]*font-weight:\s*var\(--font-weight-semibold\);[^}]*color:\s*var\(--color-text-placeholder\)/s)
   })
 
-  it('uses the captured geometry and typography (bar 2x16, progress DIN 28px, grid 3 cols)', () => {
+  it('keeps all node cards and actions inside the responsive scroll region', () => {
+    const wrapper = mountPanel()
+    const grid = wrapper.get('.node-grid-scroll > .node-grid')
+    expect(grid.findAll('.completion-node-card')).toHaveLength(nodes.length)
+    expect(grid.findAll('.card-bottom > .node-action').map(button => button.text())).toEqual(['去催办', '去开通'])
+    expect(panelSource).toMatch(/\.node-grid-scroll\s*\{[^}]*overflow-x:\s*auto/)
+    expect(panelSource).toMatch(/grid-template-columns:\s*repeat\(auto-fill,[^;]*var\(--performance-completion-card-min-width\)/)
+    expect(panelSource).toMatch(/\.node-grid\s*\.node-action\s*\{[^}]*flex:\s*none/)
+  })
+
+  it('uses the captured geometry and typography for the header and node cards', () => {
     expect(sectionCardHeaderSource).toMatch(/\.header-bar\s*\{[^}]*width:\s*2px;[^}]*height:\s*16px;[^}]*background:\s*#3370ff/s)
     expect(filterButtonSource).toMatch(/\.filter-button:hover\s*\{[^}]*background:\s*var\(--performance-button-secondary-hover-background\);/s)
     expect(filterButtonSource).toMatch(/\.filter-button:active\s*\{[^}]*background:\s*var\(--color-surface-disabled\);/s)
     expect(completionCardSource).toMatch(/font-family:\s*'DIN Alternate'/)
-    expect(completionCardSource).toMatch(/font-size:\s*28px;[^}]*color:\s*#3370ff/s)
+    expect(completionCardSource).toMatch(/font-size:\s*var\(--performance-completion-progress-font-size\);[^}]*color:\s*var\(--color-primary\)/s)
     expect(gridCardSource).toMatch(/border:\s*1px solid #dee0e3;[^}]*border-radius:\s*8px/s)
-    expect(panelSource).toMatch(/grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/)
     expect(panelSource).toMatch(/\.node-grid\s*\{[^}]*gap:\s*var\(--spacing-4\)/)
   })
 })

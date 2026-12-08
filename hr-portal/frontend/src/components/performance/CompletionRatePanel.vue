@@ -32,18 +32,20 @@
         </table>
       </div>
     </div>
-    <div v-else class="node-grid">
-      <CompletionNodeCard v-for="node in displayNodes" :key="node.key" :node="node">
-        <template v-if="node.key === 'view-result'" #header-extra>
-          <PerformanceSegmentedControl v-model="resultView" size="sm" :options="resultOptions" aria-label="结果查看维度" />
-        </template>
-        <template v-if="node.canRemind" #actions>
-          <PerformanceTextButton class="node-action" label="去催办" @click="emit('action', { action: 'remind', nodeKey: node.key, title: node.reminderTitle || node.title, description: reminderMetrics(node) })" />
-        </template>
-        <template v-else-if="node.key === 'view-result' && node.canOpenResult === true && (node.openableCount || 0) > 0" #actions>
-          <PerformanceTextButton class="node-action" label="去开通" @click="emit('action', { action: 'enable-result', nodeKey: node.key, title: node.title, description: '' })" />
-        </template>
-      </CompletionNodeCard>
+    <div v-else class="node-grid-scroll">
+      <div class="node-grid">
+        <CompletionNodeCard v-for="node in displayNodes" :key="node.key" :node="node">
+          <template v-if="node.key === 'view-result'" #header-extra>
+            <PerformanceSegmentedControl v-model="resultView" size="sm" :options="resultOptions" aria-label="结果查看维度" />
+          </template>
+          <template v-if="node.canRemind" #actions>
+            <PerformanceTextButton class="node-action" label="去催办" @click="emit('action', { action: 'remind', nodeKey: node.key, title: node.reminderTitle || node.title, description: reminderMetrics(node) })" />
+          </template>
+          <template v-else-if="node.key === 'view-result' && node.canOpenResult === true && (node.openableCount || 0) > 0" #actions>
+            <PerformanceTextButton class="node-action" label="去开通" @click="emit('action', { action: 'enable-result', nodeKey: node.key, title: node.title, description: '' })" />
+          </template>
+        </CompletionNodeCard>
+      </div>
     </div>
     </template>
   </PerformanceSurfaceCard>
@@ -137,8 +139,15 @@ onBeforeUnmount(() => { ++departmentRequest })
 
 <style scoped>
 .toolbar { display: flex; height: var(--performance-control-height); flex: none; justify-content: space-between; }
-.node-grid { display: grid; flex: 1; min-width: 0; min-height: 0; padding-top: var(--spacing-4); gap: var(--spacing-4); grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: start; }
-.node-action { margin: calc(var(--spacing-1) / -2) calc(-1 * var(--spacing-1)) calc(var(--spacing-1) / -2) var(--spacing-4); }
+.node-grid-scroll { flex: 1 0 auto; min-width: 0; overflow-x: auto; }
+.node-grid {
+  display: grid;
+  width: max(100%, calc(2 * var(--performance-completion-card-min-width) + var(--spacing-4)));
+  padding-top: var(--spacing-4);
+  gap: var(--spacing-4);
+  grid-template-columns: repeat(auto-fill, minmax(max(var(--performance-completion-card-min-width), calc((100% - 2 * var(--spacing-4)) / 3)), 1fr));
+}
+.node-grid .node-action { flex: none; line-height: var(--performance-button-line-height); margin: calc(var(--spacing-1) / -2) calc(-1 * var(--spacing-1)) calc(var(--spacing-1) / -2) var(--spacing-4); }
 .department-view { min-width: 0; padding-top: var(--spacing-4); }
 .department-table-wrap { overflow-x: auto; border-top: var(--ui-control-border-width) solid var(--ui-table-border-color); }
 .department-table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; color: var(--ui-table-text-color); font-size: var(--ui-table-font-size); table-layout: fixed; }
