@@ -499,6 +499,12 @@ def _reference_is_viewable(content):
     return content is not None and content.get("content_slot") == "reference" and (content.get("settings") or {}).get("allowView") is not False
 
 
+def _viewable_node_reference(template, node_id):
+    return next((item for item in template.get("content") or []
+                 if _reference_is_viewable(item) and item.get("reference_kind") == "node"
+                 and str(item.get("reference_value") or "").strip() == node_id), None)
+
+
 async def _reference_tabs(
     task: PerformanceNodeTask,
     node: PerformanceProjectNodeSnapshot,
@@ -792,12 +798,7 @@ async def _node_reference_tabs(
         source = next((item for item in source_task if _task_completed(item)), None) or (source_task[0] if source_task else None)
         status = _reference_status(source, reference_node, project)
         completed = status == "completed"
-        relation = next((
-            item for item in template.get("content") or []
-            if _reference_is_viewable(item)
-            and item.get("reference_kind") == "node"
-            and str(item.get("reference_value") or "").strip() == reference_node_id
-        ), {})
+        relation = _viewable_node_reference(template, reference_node_id) or {}
         content_loaded = view != "drawer" or tab == f"reference-{reference_node.node_id}"
         reference_template = (reference_node.config or {}).get("template") or {}
         if node_role_code(reference_template) == ROLE_REVIEWER_360 or reference_template.get("executor_label") == "360°评估人":
@@ -1341,11 +1342,9 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
                             if item.get("kind") == "reviewer_360" and item.get("evaluate_ratio") is not None]
         if visible_feedback:
             from app.performance.review_360_invites_router import authorize_manager_roster
-            from app.performance.reviewer_360_task_service import evaluation_node
 
             try:
-                await authorize_manager_roster(db, context, task, node, project)
-                roster_node = await evaluation_node(db, project, node)
+                roster_node = await authorize_manager_roster(db, context, task, node, project)
             except HTTPException as exc:
                 if exc.status_code not in {403, 404, 409}:
                     raise
@@ -9636,12 +9635,18 @@ async def _report_statistics_data(
             "counts": {key: rows[bucket].get(key, 0) for key in keys},
             "heatLevels": row_heat_levels(rows[bucket]),
         } for bucket in sorted(rows, key=lambda p: row_sort(p[0]))]
-    leaf_rows = []
-    parent_paths = {path[:-1] for path in rows}
-    for path in rows:
-        if path not in parent_paths:
-            leaf_rows.append((path, rows[path]))
-    distribution = {key: sum(counts.get(key, 0) for _path, counts in leaf_rows) for key in keys}
+    if dimension == "team":
+        summary_members = set(rated_members)
+        distribution = dict.fromkeys(keys, 0)
+        for employee_no in summary_members:
+            key = rated_members[employee_no]
+            if key in distribution:
+                distribution[key] += 1
+    else:
+        parent_paths = {path[:-1] for path in rows}
+        leaf_paths = rows.keys() - parent_paths
+        summary_members = set().union(*(row_members.get(f"{dimension}:" + "/".join(path), set()) for path in leaf_paths))
+        distribution = {key: sum(rows[path].get(key, 0) for path in leaf_paths) for key in keys}
     evaluated_total = sum(distribution.values())
     heat_levels = {
         key: _report_heat(distribution[key], evaluated_total)
@@ -9663,7 +9668,7 @@ async def _report_statistics_data(
     ), projects, scopes, rated_members, {
         f"{dimension}:" + "/".join(path): row_members.get(f"{dimension}:" + "/".join(path), set())
         for path in rows
-    }, set().union(*(row_members.get(f"{dimension}:" + "/".join(path), set()) for path, _counts in leaf_rows))
+    }, summary_members
 
 
 @router.get("/project-management/statistics", response_model=ProjectStatisticsReportResponse)

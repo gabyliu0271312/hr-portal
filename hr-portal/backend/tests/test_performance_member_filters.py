@@ -1593,13 +1593,16 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("baseline", "changed"), [({"grade": "B"}, ["VISIBLE2"]), ({}, ["VISIBLE2"]), (None, [])])
-async def test_management_member_calibration_filters_net_formal_results(management_filter_api, baseline, changed):
+@pytest.mark.parametrize(("baseline", "end_grade", "changed"), [
+    ({"grade": "B"}, "C", ["VISIBLE2"]), ({}, "C", ["VISIBLE2"]), (None, "C", []),
+    ({}, "<p><br></p>", []),
+])
+async def test_management_member_calibration_filters_net_formal_results(management_filter_api, baseline, end_grade, changed):
     api = management_filter_api
-    for project_id, employee, start, end_grade in (
-        (1, "VISIBLE1", {"grade": "B"}, "B"), (2, "VISIBLE2", baseline, "C"),
+    for project_id, employee, start, final_grade in (
+        (1, "VISIBLE1", {"grade": "B"}, "B"), (2, "VISIBLE2", baseline, end_grade),
     ):
-        for phase, before, after in ((1, start, "A"), (2, {"grade": "A"}, end_grade)):
+        for phase, before, after in ((1, start, "A"), (2, {"grade": "A"}, final_grade)):
             identity = project_id * 10 + phase
             timestamp = datetime(2026, 1, phase, tzinfo=UTC)
             api.db.insert(PerformanceProjectNodeSnapshot, id=identity, project_id=project_id, node_id=f"N{phase}",

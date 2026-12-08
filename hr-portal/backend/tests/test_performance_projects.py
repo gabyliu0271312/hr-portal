@@ -96,7 +96,13 @@ def manager_360_backend(reviewer_360_backend, monkeypatch):
 
     data = reviewer_360_backend
     data.task.task_kind = data.node.node_type = "evaluation"
-    data.node.config = {"template": {"executor_role_code": "assessment.line_manager"}}
+    data.node.config = {"template": {"executor_role_code": "assessment.line_manager", "content": [
+        {"content_slot": "reference", "reference_kind": "node", "reference_value": data.target.node_id},
+    ]}}
+    data.target.config["template"]["content"] = [
+        {"id": "feedback", "type": "custom", "items": [{"id": "note", "kind": "fill", "name": "反馈"}]},
+    ]
+    data.routes._self_summary_template.side_effect = lambda task, node, db: node.config["template"]
     data.task.handler_ref = "M1"
     monkeypatch.setattr(data.invites, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="M1")))
     monkeypatch.setattr(data.invites, "_latest_member_snapshot_id", AsyncMock(return_value=data.snapshot.id))
@@ -147,7 +153,11 @@ async def test_reviewer_360_manager_search_returns_only_unassigned_eligible_peop
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search", [False, True])
-@pytest.mark.parametrize("reason, status", [("other_handler", 404), ("reviewee", 404), ("wrong_role", 404), ("revoked", 404), ("future", 404), ("snapshot", 404), ("anonymous", 403), ("ambiguous", 409)])
+@pytest.mark.parametrize("reason, status", [
+    ("other_handler", 404), ("reviewee", 404), ("wrong_role", 404), ("revoked", 404),
+    ("future", 404), ("snapshot", 404), ("anonymous", 403), ("ambiguous", 409),
+    ("missing_reference", 403), ("hidden_reference", 403), ("different_reference", 403), ("hidden_content", 403),
+])
 async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rosters(manager_360_backend, reason, status, search):
     from fastapi import HTTPException
 
@@ -160,6 +170,16 @@ async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rost
     if reason == "snapshot": data.invites._latest_member_snapshot_id.return_value = 99
     if reason == "anonymous": data.project.settings = {"anonymous_360_snapshot": {"config": {"enable": True, "anonymous_object": "all"}}}
     if reason == "ambiguous": data.invites._project_nodes.return_value.append(SimpleNamespace(id=13, node_id="other", node_type="evaluation", config=data.target.config))
+    if reason.endswith("reference") or reason == "hidden_content":
+        references = data.node.config["template"]["content"]
+        if reason == "missing_reference": references.clear()
+        if reason == "hidden_reference": references[0]["settings"] = {"allowView": False}
+        if reason == "different_reference":
+            data.node.config["template"]["reviewer_360_node_id"] = data.target.node_id
+            data.invites._project_nodes.return_value.append(SimpleNamespace(id=13, node_id="other", node_type="evaluation", config=data.target.config))
+            references[0]["reference_value"] = "other"
+        if reason == "hidden_content":
+            references[0]["reference_settings"] = {"content_settings": {"feedback": {"root": {"allowView": False}}}}
     with pytest.raises(HTTPException) as error:
         if search:
             await data.invites.search_manager_invite_candidates(data.task.id, "测试", context(), data.db)
@@ -6852,8 +6872,12 @@ async def test_team_statistics_scoped_roots_preserve_subtrees_and_drilldown(repo
 
     previous = index(full_tree.departments)
     assert scoped.departments == [previous[name] for name in expected_roots]
-    assert scoped.distribution == full_tree.distribution
+    assert scoped.distribution == full_tree.distribution == {"one": 0, "five": len(visible)}
     assert scoped.totalParticipants == full_tree.totalParticipants == len(visible)
+    summary = await data.statistics(dimension="team", context=actor, result_kind=result_kind)
+    rated = await data.statistics(dimension="team", context=actor, result_kind=result_kind, rating_key="five")
+    assert summary.total == rated.total == scoped.distribution["five"]
+    assert {member.employee_no for member in summary.items} == {member.employee_no for member in rated.items} == visible
     leaf = index(scoped.departments)["M3"]
     members = await data.statistics(dimension="team", context=actor, result_kind=result_kind, row_key=leaf.id, rating_key="five")
     assert {member.employee_no for member in members.items} == {"E002"}

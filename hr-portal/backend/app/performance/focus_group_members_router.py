@@ -99,10 +99,15 @@ def _member_profile(person, names):
     }
 
 
-def _members(group, people, added_by):
+def _is_cycle_admin(context):
+    return context.subject_type == SUBJECT_TYPE_PORTAL_USER and "performance.cycles.manage" in context.permission_codes
+
+
+def _members(group, people, added_by, *, visible_employee_nos=None):
     people_by_no = {person.employee_no: person for person in people}
     names = {person.employee_no: person.display_name for person in people}
-    member_nos = list(group.employee_nos or [])
+    member_nos = [value for value in (group.employee_nos or [])
+                  if visible_employee_nos is None or value in visible_employee_nos]
     member_rows = []
     for value in member_nos:
         person = people_by_no.get(value)
@@ -364,13 +369,17 @@ async def get_focus_group_members(
 
     - 缺省 size=0 = 全量返回（兼容后台详情页既有调用，行为不变）
     - keyword 对姓名 / 工号 / 直属上级 / 部门 / 序列 模糊过滤（与变更记录展开同语义）
-    - employee_nos 始终为组内全量，不随搜索或分页截断
+    - employee_nos 为权限范围内的组内成员，不随搜索或分页截断
     """
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
+    visible_employee_nos = None
+    if not _is_cycle_admin(context):
+        _, scoped_people = await _scope(db, context, cycle, group)
+        visible_employee_nos = {person.employee_no for person in scoped_people}
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     added_by = await _member_added_by(db, cycle, group, snapshot_people)
-    result = _members(group, snapshot_people, added_by)
+    result = _members(group, snapshot_people, added_by, visible_employee_nos=visible_employee_nos)
     if keyword:
         keyword_cf = keyword.casefold()
         result["people"] = [person for person in result["people"] if keyword_cf in " ".join(
@@ -422,16 +431,7 @@ async def get_focus_group_members(
     result["total"] = len(result["people"])
     if size:
         result["people"] = result["people"][(current - 1) * size: current * size]
-    if "performance.cycles.manage" in context.permission_codes:
-        eligible = {person.employee_no for person in snapshot_people}
-    else:
-        try:
-            _, scoped_people = await _scope(db, context, cycle, group)
-        except HTTPException as exc:
-            if exc.status_code != 403:
-                raise
-            scoped_people = []
-        eligible = {person.employee_no for person in scoped_people}
+    eligible = {person.employee_no for person in snapshot_people}
     await hydrate_avatar_rows(db, (person for person in result["people"] if person["value"] in eligible), id_field="value")
     return result
 
@@ -490,7 +490,8 @@ async def append_focus_group_members(
     group = await _group(db, cycle, group_id, lock=True)
     actor, people = await _scope(db, context, cycle, group)
     requested = list(dict.fromkeys(value.strip() for value in payload.employee_nos))
-    allowed = await _restrict_append_candidates(db, group, actor, {person.employee_no for person in people}.intersection(requested))
+    scoped_employee_nos = {person.employee_no for person in people}
+    allowed = await _restrict_append_candidates(db, group, actor, scoped_employee_nos.intersection(requested))
     if any(value not in allowed for value in requested):
         raise HTTPException(403, "包含无权维护的成员")
 
@@ -503,7 +504,8 @@ async def append_focus_group_members(
         await db.flush()
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     added_by = await _member_added_by(db, cycle, group, snapshot_people)
-    result = _members(group, snapshot_people, added_by)
+    visible_employee_nos = None if _is_cycle_admin(context) else scoped_employee_nos
+    result = _members(group, snapshot_people, added_by, visible_employee_nos=visible_employee_nos)
     if added:
         await db.commit()
     return {**result, "added_count": len(added)}
@@ -525,7 +527,7 @@ async def remove_focus_group_member(
             raise HTTPException(403, "包含无权维护的成员")
         actor_type, actor_ref = actor.actor_type, actor.actor_ref
     else:
-        if group.tab != "semester" or "performance.cycles.manage" not in context.permission_codes:
+        if group.tab != "semester" or not _is_cycle_admin(context):
             raise HTTPException(403, "该人员组不允许手动维护成员")
         actor_type, actor_ref = context.subject_type, str(context.subject_id)
     before = list(group.employee_nos or [])
@@ -546,23 +548,32 @@ async def update_focus_group_members(
     group = await _group(db, cycle, group_id, lock=True, require_manual=False)
     requested = list(dict.fromkeys(value.strip() for value in payload.employee_nos))
     before = list(group.employee_nos or [])
+    existing = set(before)
+    admin = _is_cycle_admin(context)
+    visible_employee_nos = None
     if group.scope_setting_mode == 1:
         actor, people = await _scope(db, context, cycle, group)
         allowed = {person.employee_no for person in people}
-        if any(value not in allowed for value in requested):
+        if set(requested) - (allowed | existing if admin else allowed):
+            raise HTTPException(403, "包含无权维护的成员")
+        added = set(requested) - existing
+        if added != await _restrict_append_candidates(db, group, actor, added):
             raise HTTPException(403, "包含无权维护的成员")
         group.employee_nos = list(dict.fromkeys([value for value in before if value not in allowed] + requested))
+        if not admin:
+            visible_employee_nos = allowed
         actor_type, actor_ref = actor.actor_type, actor.actor_ref
     else:
-        if group.tab != "semester" or "performance.cycles.manage" not in context.permission_codes:
+        if group.tab != "semester" or not admin:
             raise HTTPException(403, "该人员组不允许手动维护成员")
-        if any(value not in before for value in requested):
+        if set(requested) - existing:
             raise HTTPException(403, "规则维护的周期级人员组仅允许移除成员")
         group.employee_nos = requested
         actor_type, actor_ref = context.subject_type, str(context.subject_id)
     _audit_member_update(db, cycle, group, before, actor_type, actor_ref)
+    await db.flush()
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     added_by = await _member_added_by(db, cycle, group, snapshot_people)
-    result = _members(group, snapshot_people, added_by)
+    result = _members(group, snapshot_people, added_by, visible_employee_nos=visible_employee_nos)
     await db.commit()
     return result

@@ -4,7 +4,11 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
-from app.performance.self_summary_service import build_self_summary_schema, project_self_summary_answers, self_summary_value_empty
+from app.performance.self_summary_service import (
+    build_self_summary_schema,
+    project_self_summary_answers,
+    self_summary_value_empty,
+)
 
 
 def _get(value, key, default=None):
@@ -393,15 +397,16 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
                 raise
             return None
 
-    if not isinstance(before, dict) or not isinstance(after, dict) or not after:
+    if not isinstance(before, dict) or (not before and not exact_before) or not isinstance(after, dict) or not after:
         return None
-    if not before:
-        if not exact_before:
+    before_content = {key: value for key, value in before.items() if not _calibration_answer_blank(value)}
+    after_content = {key: value for key, value in after.items() if not _calibration_answer_blank(value)}
+    if not before_content:
+        if not exact_before or not after_content:
             return None
         last_at = _calibration_time(last_state.get("submitted_at"))
         task_times = {key: _calibration_time(_get(task, "submitted_at")) for key, task in formal.items()}
         if (last_at is None or task_times[str(_get(last, "subject_ref"))] != last_at
                 or any(at is None or at > last_at for at in task_times.values())):
             return None
-        return "no" if all(_calibration_answer_blank(value) for value in after.values()) else "yes"
-    return "yes" if before != after else "no"
+    return "yes" if before_content != after_content else "no"
