@@ -28,7 +28,7 @@
                   <div v-else-if="errors[section.key]" class="report-state" role="alert"><p>{{ errors[section.key] }}</p><button type="button" @click="loadDimension(section.key)">重新加载</button></div>
                   <template v-else-if="reports[section.key]">
                     <p v-if="section.key === 'tenure'" class="report-source-notice">数据来源：统计 API（入职日期，按当前日期计算）</p>
-                    <ProjectReportMatrix :report="reports[section.key]!" @people="openStatisticsPeople(section.key, $event)" @indicator-change="changeIndicator(section.key, $event)" />
+                    <ProjectReportMatrix :report="reports[section.key]!" :hide-empty-rows="hideEmptyRows" @people="openStatisticsPeople(section.key, $event)" @indicator-change="changeIndicator(section.key, $event)" />
                   </template>
                   <p v-else class="report-placeholder">统计数据尚未加载</p>
                 </template>
@@ -70,7 +70,7 @@ import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
 import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type ProjectReportComparisonKind, type ProjectReportComparisonProvider, type ProjectReportComparisonQuery, type ProjectReportDimension, type ProjectReportProvider, type ProjectStatisticsReport } from './projectStatisticsReport'
 import { useProjectReportNavigation } from './useProjectReportNavigation'
 
-const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; filterEnabled?: boolean; filterActive?: boolean; embedded?: boolean; hideEmptyRows?: boolean; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
 const reportStore = usePerformanceProjectContextStore()

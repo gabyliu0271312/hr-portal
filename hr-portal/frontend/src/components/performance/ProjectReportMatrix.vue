@@ -46,7 +46,7 @@ import MetricTemplateEmptyIllustration from './MetricTemplateEmptyIllustration.v
 import PerformanceSortHeader from './PerformanceSortHeader.vue'
 import { getProjectReportMatrixConfig, reportPercent, reportTotal, type ProjectReportMatrixConfig, type ProjectStatisticsReport, type ReportDepartment } from './projectStatisticsReport'
 
-const props = defineProps<{ report: ProjectStatisticsReport; config?: ProjectReportMatrixConfig }>()
+const props = defineProps<{ report: ProjectStatisticsReport; config?: ProjectReportMatrixConfig; hideEmptyRows?: boolean }>()
 const emit = defineEmits<{ 'indicator-change': [key: string]; people: [selection: { rowKey?: string; rowLabel: string; ratingKey?: string; ratingLabel?: string; count: number }] }>()
 const root = ref<HTMLElement | null>(null)
 const table = ref<TableInstance>()
@@ -62,7 +62,11 @@ function updateExpanded(id: string, expanded: unknown) {
 }
 const sort = ref<{ prop: string; order: 'ascending' | 'descending' | null }>({ prop: 'total', order: 'descending' })
 function sorted(departments: ReportDepartment[], depth = 0): MatrixRow[] {
-  const rows = departments.map(department => ({ ...department, depth, total: reportTotal(department.counts), children: allowTree.value && department.children ? sorted(department.children, depth + 1) : undefined }))
+  const rows = departments.flatMap(department => {
+    const total = reportTotal(department.counts)
+    if (props.hideEmptyRows && total === 0) return []
+    return [{ ...department, depth, total, children: allowTree.value && department.children ? sorted(department.children, depth + 1) : undefined }]
+  })
   if (!sort.value.order) return rows
   const value = (row: MatrixRow) => sort.value.prop === 'total' ? row.total : (row.counts[sort.value.prop] ?? 0) / (row.total || 1)
   return rows.sort((a, b) => (value(a) - value(b)) * (sort.value.order === 'ascending' ? 1 : -1))
