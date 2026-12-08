@@ -32,6 +32,12 @@ const preparation = usePerformanceFilterPreparation(() => props.optionsProvider)
 const preparedFields = computed(() => preparation.value?.fields.value)
 const localFields = ref<MemberFilterField[] | null>(null)
 const candidateCache = shallowReactive(new Map<string, PerformanceMemberFilterOption[]>())
+const selectedPeopleCache = shallowReactive(new Map<string, Map<string, PerformanceMemberFilterOption>>())
+function rememberPeople(key: string, options: PerformanceMemberFilterOption[]) {
+  const people = new Map(selectedPeopleCache.get(key))
+  for (const option of options) people.set(option.value, option)
+  selectedPeopleCache.set(key, people)
+}
 const localSettings = ref<PerformanceFilterCondition[] | null>(null)
 const authorizedFields = computed(() => preparedFields.value ? (preparedFields.value.status === 'ready' ? preparedFields.value.value : null) : localFields.value)
 const filterSettings = computed(() => preparation.value ? preparation.value.defaults.value : localSettings.value)
@@ -118,6 +124,7 @@ watch([() => props.cycleId, () => props.contextKey, () => props.optionsProvider,
   denied.value = false
   error.value = ''
   candidateCache.clear()
+  selectedPeopleCache.clear()
   presetsMounted.value = props.visible
   resetDraft()
   void load()
@@ -127,6 +134,7 @@ watch([authorizedFields, filterSettings], ([current], [previous]) => {
   if (current !== previous) {
     ++sequence
     candidateCache.clear()
+    selectedPeopleCache.clear()
   }
   if (props.visible) fillDefaults()
 })
@@ -193,7 +201,7 @@ function apply() {
         <div v-for="(condition, index) in draft.conditions" :key="index" class="member-filter__row">
           <PerformanceMemberFilterField ref="fieldControls" :model-value="condition.key" :fields="fields" :loading="loading" :error="error" :ariaLabel="`条件${index + 1}字段`" @retry="load" @update:model-value="changeField(index, $event)" />
           <PerformanceSearchSelect :model-value="condition.key ? condition.op : null" :options="fieldFor(condition)?.operators || []" :disabled="!fieldFor(condition)" :aria-label="`条件${index + 1}操作符`" selection-style="plain" @update:model-value="draftEdited = true; condition.op = $event as PerformanceMemberFilterCondition['op']" />
-          <PerformanceMemberFilterValue v-if="fieldFor(condition)" :key="`${sequence}:${condition.key}:${index}`" :model-value="condition.values" :field="fieldFor(condition)!" :cycle-id="cycleId" :options-provider="optionsProvider" :loaded-options="candidateCache.get(condition.key)" :quiet-loading="preparation?.quietCandidates" :refresh-options="preparation?.quietCandidates && memberListWarmFields.has(condition.key)" @update:model-value="draftEdited = true; condition.values = $event" @options-loaded="candidateCache.set(condition.key, $event)" />
+          <PerformanceMemberFilterValue v-if="fieldFor(condition)" :key="`${sequence}:${condition.key}:${index}`" :model-value="condition.values" :field="fieldFor(condition)!" :cycle-id="cycleId" :options-provider="optionsProvider" :loaded-options="candidateCache.get(condition.key)" :cached-people="selectedPeopleCache.get(condition.key)" :quiet-loading="preparation?.quietCandidates" :refresh-options="preparation?.quietCandidates && memberListWarmFields.has(condition.key)" @update:model-value="draftEdited = true; condition.values = $event" @options-loaded="candidateCache.set(condition.key, $event)" @people-resolved="rememberPeople(condition.key, $event)" />
           <PerformanceSearchSelect v-else :model-value="null" disabled :aria-label="`条件${index + 1}取值`" />
           <PerformanceIconButton icon="DeleteTrashOutlined" :label="`删除条件${index + 1}`" @click="draftEdited = true; draft.conditions.splice(index, 1)" />
         </div>

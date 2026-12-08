@@ -307,7 +307,7 @@ describe('shared performance selectors', () => {
     expect(wrapper.find('[type="checkbox"]').exists()).toBe(false)
     expect(wrapper.get('[role="listbox"]').attributes('aria-multiselectable')).toBe('true')
     const checked = wrapper.findAll('[role="option"][aria-selected="true"]')
-    expect(checked.map(option => option.element.lastElementChild?.lastElementChild?.getAttribute('data-icon'))).toEqual(['ListCheckBoldOutlined', 'ListCheckBoldOutlined'])
+    expect(checked.map(option => option.get('.performance-button__content').element.lastElementChild?.querySelector('svg')?.getAttribute('data-icon'))).toEqual(['ListCheckBoldOutlined', 'ListCheckBoldOutlined'])
     expect(checked.every(option => option.get('svg[data-icon="ListCheckBoldOutlined"]').attributes('aria-hidden') === 'true')).toBe(true)
     expect(wrapper.findAll('.performance-flat-option-list__checkmark')).toHaveLength(2)
     await wrapper.findAll('[role="option"]')[4].trigger('click')

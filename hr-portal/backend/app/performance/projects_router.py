@@ -4077,7 +4077,7 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
     schema = column_schema(rating_columns, fields, nodes, "management", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"})
     if not readonly:
         schema["_exact_department_path"] = True
-        schema["_resolve_filter_supervisors"] = True
+        schema["_resolve_filter_people"] = True
     from app.performance.member_filters_service import stage_filter_field, rating_filter_field, CURRENT_EMPLOYMENT_FIELD
     if "employment_status" in fields:
         schema["_filter_fields"] = [deepcopy(CURRENT_EMPLOYMENT_FIELD)]
@@ -4117,7 +4117,7 @@ async def _management_member_schema(context, db, *, project=None, scope=None, cy
                 authorized.append((candidate, candidate_scope))
     merged = {key: [] for key in (*SCHEMA_KEYS, "_filter_fields")}
     if not readonly:
-        merged.update(_exact_department_path=True, _resolve_filter_supervisors=True)
+        merged.update(_exact_department_path=True, _resolve_filter_people=True)
     for candidate, candidate_scope in authorized:
         schema = await _project_member_column_schema(candidate, candidate_scope, context, db, readonly=readonly)
         for key in (*SCHEMA_KEYS, "_filter_fields"):
@@ -5019,11 +5019,11 @@ async def _member_filter_options_with_avatars(db, items, schema, *, key, keyword
     return payload
 
 
-def _supervisor_filter_selection(key, keyword, fields_only, selected_values):
+def _person_filter_selection(key, keyword, fields_only, selected_values):
     from app.performance.member_filters_service import invalid_filter
 
     if selected_values is not None and (
-        key not in {"direct_supervisor", "hrbp", "supervisors"} or keyword is not None or fields_only or len(selected_values) > 50
+        key not in {"name", "direct_supervisor", "hrbp", "supervisors"} or keyword is not None or fields_only or len(selected_values) > 50
         or any(not value.strip() or len(value) > 128 for value in selected_values)
     ):
         invalid_filter()
@@ -5044,7 +5044,7 @@ async def cycle_member_filter_options(
 
     if key is not None and (not key.strip() or len(key) > 256):
         invalid_filter()
-    selected = _supervisor_filter_selection(key, keyword, fields_only, selected_values)
+    selected = _person_filter_selection(key, keyword, fields_only, selected_values)
     authorized = await _cycle_member_scope(cycle_id, context, db)
     schema = await _management_member_schema(context, db, authorized=authorized)
     schema = await _management_filter_schema(schema, authorized, context, db, mode="members", keys={key} if key else None)
@@ -5275,7 +5275,7 @@ async def project_management_filter_options(
         invalid_filter()
     if warm_candidates and (not member_list or overview or fields_only or key is not None or keyword is not None or selected_values is not None):
         invalid_filter()
-    selected = _supervisor_filter_selection(key, keyword, fields_only or (overview and key != "hrbp"), selected_values)
+    selected = _person_filter_selection(key, keyword, fields_only or (overview and key != "hrbp"), selected_values)
     items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=project_id,
         fields_only=fields_only, overview=overview, options_key=key, warm_candidates=warm_candidates)
     if warm_candidates:

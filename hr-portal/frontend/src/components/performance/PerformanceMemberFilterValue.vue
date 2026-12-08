@@ -11,17 +11,31 @@ import PerformanceSymbol from './PerformanceSymbol.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 
-const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number; optionsProvider?: (key?: string, keyword?: string, selectedValues?: string[]) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>; loadedOptions?: PerformanceMemberFilterOption[]; quietLoading?: boolean; refreshOptions?: boolean }>()
-const emit = defineEmits<{ 'update:modelValue': [values: string[]]; 'options-loaded': [options: PerformanceMemberFilterOption[]] }>()
+const props = defineProps<{ modelValue: string[]; field: PerformanceMemberFilterField; cycleId: number; optionsProvider?: (key?: string, keyword?: string, selectedValues?: string[]) => ReturnType<typeof projectManagementApi.cycleMemberFilterOptions>; loadedOptions?: PerformanceMemberFilterOption[]; cachedPeople?: ReadonlyMap<string, PerformanceMemberFilterOption>; quietLoading?: boolean; refreshOptions?: boolean }>()
+const emit = defineEmits<{ 'update:modelValue': [values: string[]]; 'options-loaded': [options: PerformanceMemberFilterOption[]]; 'people-resolved': [options: PerformanceMemberFilterOption[]] }>()
 const options = computed(() => props.loadedOptions ?? props.field.options)
 const peopleOptions = ref<PerformanceMemberFilterOption[]>([])
 const resolvedPeople = ref<PerformanceMemberFilterOption[]>([])
-const personDisplayOptions = computed(() => {
-  if (!props.field.resolve_selected) return peopleOptions.value
-  const items = new Map([...resolvedPeople.value, ...peopleOptions.value].map(option => [option.value, option]))
-  for (const value of props.modelValue) if (!items.has(value)) items.set(value, { value, label: '人员信息不可用' })
-  return [...items.values()].map(option => ({ ...option, searchText: `${option.label} ${option.value} ${option.subLabel || ''}` }))
+const unavailablePeople = ref(new Set<string>())
+const resolutionFailed = ref(false)
+const retryResolution = ref(0)
+const unavailableLabel = '人员信息不可用'
+const hasPersonLabel = ({ value, label }: PerformanceMemberFilterOption) => Boolean(label.trim() && label.trim() !== value && label.trim() !== unavailableLabel)
+const knownPeople = computed(() => {
+  const people = new Map(props.cachedPeople)
+  for (const option of [...peopleOptions.value, ...resolvedPeople.value]) {
+    if (hasPersonLabel(option)) people.set(option.value, option)
+  }
+  return people
 })
+const unresolvedValues = computed(() => [...new Set(props.modelValue)].filter(value => !knownPeople.value.has(value)))
+const selectedPeopleOptions = computed(() => props.field.resolve_selected ? props.modelValue.map(value => knownPeople.value.get(value) ?? {
+  value,
+  label: unavailablePeople.value.has(value) ? unavailableLabel : resolutionFailed.value ? '姓名获取失败' : '正在获取姓名…',
+}) : undefined)
+const personSearchOptions = computed(() => props.field.resolve_selected
+  ? peopleOptions.value.map(option => ({ ...option, searchText: `${option.label} ${option.value} ${option.subLabel || ''}` }))
+  : peopleOptions.value)
 const loading = ref(false)
 const pending = ref(false)
 const showSpinner = ref(false)
@@ -41,11 +55,11 @@ function fetchOptions(query?: string, selectedValues?: string[]) {
   if (props.optionsProvider) return selectedValues ? props.optionsProvider(props.field.key, query, selectedValues) : props.optionsProvider(props.field.key, query)
   return selectedValues ? projectManagementApi.cycleMemberFilterOptions(props.cycleId, props.field.key, query, selectedValues) : projectManagementApi.cycleMemberFilterOptions(props.cycleId, props.field.key, query)
 }
-watch([() => props.field, () => props.cycleId, () => props.optionsProvider, () => [...props.modelValue]], async (_, __, onCleanup) => {
-  if (!props.field.resolve_selected) return
-  const known = new Set([...peopleOptions.value, ...resolvedPeople.value].map(option => option.value))
-  const values = [...new Set(props.modelValue)].filter(value => !known.has(value))
-  if (!values.length) return
+watch([() => props.field, () => props.cycleId, () => props.optionsProvider, () => [...props.modelValue], retryResolution], async (_, __, onCleanup) => {
+  resolutionFailed.value = false
+  unavailablePeople.value = new Set()
+  if (!props.field.resolve_selected || !unresolvedValues.value.length) return
+  const values = unresolvedValues.value
   let active = true
   onCleanup(() => { active = false })
   try {
@@ -53,10 +67,13 @@ watch([() => props.field, () => props.cycleId, () => props.optionsProvider, () =
     for (let i = 0; i < values.length; i += 50) requests.push(fetchOptions(undefined, values.slice(i, i + 50)))
     const results = await Promise.all(requests)
     if (!active) return
-    const loaded = results.flatMap(result => result.fields.find(field => field.key === props.field.key)?.options || [])
     const requested = new Set(values)
-    resolvedPeople.value = [...resolvedPeople.value.filter(option => !requested.has(option.value)), ...loaded.filter(option => requested.has(option.value))]
-  } catch { /* 未获授权或请求失败时保持不可用占位，不展示工号。 */ }
+    const loaded = results.flatMap(result => result.fields.find(field => field.key === props.field.key)?.options || [])
+      .filter(option => requested.has(option.value) && hasPersonLabel(option))
+    resolvedPeople.value = [...resolvedPeople.value, ...loaded]
+    unavailablePeople.value = new Set(values.filter(value => !knownPeople.value.has(value)))
+    if (loaded.length) emit('people-resolved', loaded)
+  } catch { if (active) resolutionFailed.value = true }
 }, { immediate: true })
 async function loadOptions() {
   if (loading.value || (!props.refreshOptions && props.loadedOptions !== undefined) || props.field.options.length) return
@@ -83,7 +100,11 @@ function search(query: string) {
       if (request !== sequence) return
       const incoming = result.fields.find(field => field.key === props.field.key)?.options || []
       const retained = peopleOptions.value.filter(option => props.modelValue.includes(option.value))
-      peopleOptions.value = [...retained, ...incoming.filter(option => !retained.some(item => item.value === option.value))]
+      const candidates = new Map(retained.map(option => [option.value, option]))
+      for (const option of incoming) {
+        if (!candidates.has(option.value) || hasPersonLabel(option)) candidates.set(option.value, option)
+      }
+      peopleOptions.value = [...candidates.values()]
       emit('options-loaded', peopleOptions.value)
     } catch { if (request === sequence) error.value = '人员搜索失败' }
     finally { if (request === sequence) loading.value = pending.value = false }
@@ -128,7 +149,7 @@ function toggle(value: string) {
         <p v-else class="member-filter-value__empty">暂无内容</p>
       </template>
     </PerformanceOrganizationSelect>
-    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personDisplayOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
+    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personSearchOptions" :selected-options="selectedPeopleOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
       <template v-if="quietLoading" #loading>
         <div class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在搜索人员" /></div>
       </template>
@@ -153,6 +174,7 @@ function toggle(value: string) {
       </template>
     </PerformanceSelectShell>
     <p v-if="field.kind === 'person' && error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="search(lastQuery)">重试</UiButton></p>
+    <p v-if="resolutionFailed && unresolvedValues.length" role="alert" class="member-filter-value__error">已选人员姓名加载失败 <UiButton variant="text" @click="retryResolution++">重试</UiButton></p>
   </div>
 </template>
 

@@ -1249,7 +1249,7 @@ async def test_management_supervisor_options_use_role_and_exact_selected_ids(man
         single = await client.get(path, params={**params, **select, "selected_values": ["M1"]})
         assert single.status_code == 200
         assert [option["value"] for option in single.json()["fields"][0]["options"]] == ["M1"]
-        for invalid in ({"key": "name"}, {"keyword": ""}, {"fields_only": True},
+        for invalid in ({"key": "department"}, {"keyword": ""}, {"fields_only": True},
                         {"selected_values": [" "]}, {"selected_values": ["M" * 129]},
                         {"selected_values": ["M1"] * 51}):
             rejected = await client.get(path, params={**params, **select, **invalid})
@@ -1260,6 +1260,31 @@ async def test_management_supervisor_options_use_role_and_exact_selected_ids(man
         api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context("project_admin")
         denied = await client.get(path, params={**params, **select})
         assert denied.status_code == 422 and denied.json()["detail"] == "INVALID_MEMBER_FILTER"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["project-management/filter-options", "project-management/cycles/1/members/filter-options"])
+async def test_management_name_options_resolve_only_exact_ids_in_member_scope(management_filter_api, path):
+    api = management_filter_api
+    for member_id in (10, 20):
+        api.db.session.get(PerformanceProjectMember, member_id).display_name = "同名成员"
+    api.db.session.commit()
+    params = {"cycle_id": 1, "member_list": True} if path == "project-management/filter-options" else {}
+    selection = {"key": "name", "selected_values": ["VISIBLE1", "VISIBLE", "OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN", "VISIBLE3"]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        metadata = await client.get(path, params={**params, "fields_only": True})
+        assert metadata.status_code == 200, metadata.text
+        person = next(field for field in metadata.json()["fields"] if field["key"] == "name")
+        assert person["resolve_selected"] is True and person["options"] == []
+        exact = await client.get(path, params={**params, **selection})
+        assert exact.status_code == 200, exact.text
+        assert [(option["value"], option["label"]) for option in exact.json()["fields"][0]["options"]] == [("VISIBLE1", "同名成员")]
+        if params:
+            selected_project = await client.get(path, params={**params, **selection, "project_id": 2})
+            assert selected_project.status_code == 200, selected_project.text
+            assert selected_project.json()["fields"][0]["options"] == []
+            overview = await client.get(path, params={**params, **selection, "overview": True})
+            assert overview.status_code == 422 and overview.json()["detail"] == "INVALID_MEMBER_FILTER"
 
 
 @pytest.fixture
@@ -1511,6 +1536,9 @@ async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(m
         ancestor = await client.get("project-management/filter-options", params={**params, "member_list": True, "key": "supervisors", "keyword": "隔级"})
         assert ancestor.status_code == 200, ancestor.text
         assert [option["value"] for option in ancestor.json()["fields"][0]["options"]] == ["TOP"]
+        selected_ancestor = await client.get("project-management/filter-options", params={**params, "member_list": True, "key": "supervisors", "selected_values": ["TOP", "TO", "SECRET"]})
+        assert selected_ancestor.status_code == 200, selected_ancestor.text
+        assert [(option["value"], option["label"]) for option in selected_ancestor.json()["fields"][0]["options"]] == [("TOP", "隔级")]
         for key, op, values, expected in (
             ("hrbp", "in", ["HR1", "HR3"], ["VISIBLE1"]),
             ("hrbp", "in", ["HR2"], ["VISIBLE1"]),

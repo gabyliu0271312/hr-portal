@@ -228,16 +228,75 @@ describe('cycle member advanced filters', () => {
     await clear.trigger('click')
     expect(wrapper.getComponent(PerformanceDateRangeField).props('modelValue')).toEqual([])
   })
-  it('rehydrates saved supervisor display names by exact IDs without replacing the filter value', async () => {
-    const supervisor: MemberFilterField = { ...field, key: 'direct_supervisor', label: '直属上级', kind: 'person', resolve_selected: true, options: [] }
-    const provider = vi.fn().mockResolvedValue({ fields: [{ ...supervisor, options: [{ value: 'E10', label: '周期快照上级' }] }] })
-    const wrapper = mount(PerformanceMemberFilterValue, { props: { modelValue: ['E10', 'E99'], field: supervisor, cycleId: 1, optionsProvider: provider } })
+  it.each([['direct_supervisor', '直属上级'], ['supervisors', '上级'], ['hrbp', 'HRBP'], ['name', '人员']])('rehydrates saved %s without interaction and caches confirmed names on reopen', async (key, label) => {
+    const person: MemberFilterField = { ...field, key, label, kind: 'person', resolve_selected: true, options: [] }
+    const response = (options: MemberFilterField['options']) => ({ fields: [{ ...person, options }] })
+    let resolve!: (value: ReturnType<typeof response>) => void
+    const api = vi.mocked(projectManagementApi.cycleMemberFilterOptions)
+    api.mockResolvedValueOnce(response([])).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const saved = { logic: 'and' as const, conditions: [{ key, op: 'in' as const, values: ['E10', 'E99'] }] }
+    const wrapper = mountFilter(saved)
     await flushPromises()
-    expect(provider).toHaveBeenCalledWith('direct_supervisor', undefined, ['E10', 'E99'])
-    expect(wrapper.text()).toContain('周期快照上级')
+    expect(api).toHaveBeenCalledWith(1, key, undefined, ['E10', 'E99'])
+    const value = () => wrapper.findAllComponents(PerformanceMemberFilterValue).find(item => item.props('field').key === key)!
+    expect(value().text()).toContain('正在获取姓名')
+    expect(value().text()).not.toMatch(/人员信息不可用|E10|E99/)
+    expect(value().getComponent(PerformanceSearchSelect).props('options')).toEqual([])
+    resolve(response([{ value: 'E10', label: '周期快照姓名' }, { value: 'E99', label: '人员信息不可用' }]))
+    await flushPromises()
+    expect(value().text()).toContain('周期快照姓名')
+    expect(value().text()).toContain('人员信息不可用')
+    expect(value().text()).not.toMatch(/E10|E99/)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('apply')?.[0]).toEqual([saved])
+    await wrapper.setProps({ visible: false })
+    api.mockResolvedValueOnce(response([]))
+    await wrapper.setProps({ visible: true })
+    expect(value().text()).toContain('周期快照姓名')
+    expect(api).toHaveBeenLastCalledWith(1, key, undefined, ['E99'])
+    await flushPromises()
+  })
+
+  it('retries failed name lookups without treating unknown IDs as unavailable', async () => {
+    const person: MemberFilterField = { ...field, key: 'name', label: '人员', kind: 'person', resolve_selected: true, options: [] }
+    const provider = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ fields: [{ ...person, options: [{ value: 'E10', label: '重试后姓名' }] }] })
+    const wrapper = mount(PerformanceMemberFilterValue, { props: {
+      modelValue: ['E10'], field: person, cycleId: 1, optionsProvider: provider,
+      loadedOptions: [{ value: 'E10', label: '人员信息不可用' }],
+    } })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('已选人员姓名加载失败')
+    expect(wrapper.text()).not.toMatch(/人员信息不可用|E10/)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(provider.mock.calls).toEqual([['name', undefined, ['E10']], ['name', undefined, ['E10']]])
+    expect(wrapper.text()).toContain('重试后姓名')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  })
+  it('rehydrates a loaded preset and drops cached names when the scope changes', async () => {
+    const person: MemberFilterField = { ...field, key: 'name', label: '人员', kind: 'person', resolve_selected: true, options: [] }
+    const saved = { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E10'] }] }
+    const api = vi.mocked(projectManagementApi.cycleMemberFilterOptions)
+    api.mockResolvedValue({ fields: [person] })
+    vi.mocked(projectManagementApi.cycleMemberFilterPresets).mockResolvedValue({ items: [{ id: 1, name: '人员预设', filters: saved }] })
+    const wrapper = mountFilter({ logic: 'and', conditions: [] })
+    await flushPromises()
+    const selectPreset = async () => {
+      await wrapper.findAll('button').find(button => button.text().includes('已存条件'))!.trigger('click')
+      await wrapper.findAll('button').find(button => button.text() === '人员预设')!.trigger('click')
+    }
+    api.mockResolvedValueOnce({ fields: [{ ...person, options: [{ value: 'E10', label: '原范围姓名' }] }] })
+    await selectPreset()
+    await flushPromises()
+    expect(wrapper.text()).toContain('原范围姓名')
+    await wrapper.setProps({ contextKey: 'another-role' })
+    await flushPromises()
+    await selectPreset()
+    await flushPromises()
+    expect(api.mock.calls.filter(([, key]) => key === 'name')).toEqual([[1, 'name', undefined, ['E10']], [1, 'name', undefined, ['E10']]])
+    expect(wrapper.text()).not.toContain('原范围姓名')
     expect(wrapper.text()).toContain('人员信息不可用')
-    expect(wrapper.text()).not.toMatch(/E10|E99/)
-    expect(wrapper.getComponent(PerformanceSearchSelect).props('modelValue')).toEqual(['E10', 'E99'])
   })
   it('shows department names before the organization tree has loaded', () => {
     const department: MemberFilterField = { ...field, key: 'department', label: '所属部门', kind: 'organization', value_format: 'department_path', options: [] }

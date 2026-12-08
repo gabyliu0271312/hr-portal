@@ -28,7 +28,7 @@
   >
     <template #default="{ query, close, focus }">
       <div ref="optionList" class="performance-flat-option-list" :class="{ 'performance-flat-option-list--checkmark': optionStyle === 'checkmark', 'performance-flat-option-list--detailed': optionLayout === 'detailed' }" role="listbox" :aria-label="`${ariaLabel}选项`" :aria-multiselectable="multiple || undefined">
-        <button
+        <UiButton
           v-for="option in visibleOptions"
           :key="option.value"
           :data-active="activeValue === option.value || undefined"
@@ -37,7 +37,7 @@
             { 'is-selected': selectedValues.includes(option.value), 'is-active': highlightActiveOption && activeValue === option.value, 'is-disabled': option.disabled, 'has-avatar': option.showAvatar, 'has-sublabel': Boolean(option.subLabel) },
             option.optionClass,
           ]"
-          type="button"
+          variant="text"
           role="option"
           :aria-selected="selectedValues.includes(option.value)"
           :disabled="option.disabled"
@@ -60,7 +60,7 @@
           </span>
           <span v-if="option.disabled && option.disabledText" class="performance-flat-option-list__disabled-reason">{{ option.disabledText }}</span>
           <span v-if="optionStyle === 'checkmark'" class="performance-flat-option-list__check" aria-hidden="true"><PerformanceSymbol v-if="selectedValues.includes(option.value)" name="ListCheckBoldOutlined" selection class="performance-flat-option-list__checkmark" /></span>
-        </button>
+        </UiButton>
         <slot v-if="loading && $slots.loading" name="loading" />
         <div v-else-if="!visibleOptions.length" class="performance-flat-option-list__empty">{{ loading ? loadingText : emptyText }}</div>
       </div>
@@ -70,6 +70,7 @@
 </template>
 
 <script setup lang="ts">
+import UiButton from '@/components/ui/UiButton.vue'
 import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 import { personAvatarProps } from '@/components/ui/personAvatar'
 import { computed, nextTick, ref, useSlots, watch } from 'vue'
@@ -93,6 +94,7 @@ type SelectValue = string | string[] | null
 const props = withDefaults(defineProps<{
   modelValue: SelectValue
   options?: PerformanceSearchSelectOption[]
+  selectedOptions?: PerformanceSearchSelectOption[]
   placeholder?: string
   emptyText?: string
   /** 远程搜索请求进行中（结果未返回时列表显示 loadingText 而非空态） */
@@ -152,7 +154,7 @@ const optionList = ref<HTMLElement | null>(null)
 const searchQuery = ref('')
 const selectedValues = computed(() => props.multiple ? (Array.isArray(props.modelValue) ? props.modelValue : []) : (typeof props.modelValue === 'string' && props.modelValue ? [props.modelValue] : []))
 const selectedItems = computed(() => selectedValues.value.map(value => {
-  const option = props.options.find(item => item.value === value)
+  const option = (props.selectedOptions ?? props.options).find(item => item.value === value)
   return option?.selectedLabel ? { ...option, label: option.selectedLabel } : option || { value, label: value }
 }))
 
@@ -254,8 +256,10 @@ function select(value: string, close: () => void, focus: () => void) {
 </script>
 
 <style scoped>
-.performance-flat-option-list { display: flex; flex-direction: column; min-width: 0; max-height: var(--performance-select-popup-max-height); overflow: auto; padding: 2px 0; }
-.performance-flat-option-list__option { position: relative; display: flex; flex-shrink: 0; align-items: center; gap: var(--spacing-2); width: calc(100% - 6px); min-height: var(--performance-select-option-height); margin: 1px 3px; padding: 4px var(--performance-select-option-padding-x); box-sizing: border-box; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font: 400 var(--font-size-md)/22px var(--font-sans); text-align: left; cursor: pointer; }
+.performance-flat-option-list { display: flex; flex-direction: column; min-width: 0; max-height: var(--performance-select-popup-max-height); overflow: auto; padding: calc(var(--spacing-1) / 2) 0; }
+.performance-flat-option-list__option { position: relative; display: flex; flex-shrink: 0; align-items: center; gap: var(--spacing-2); width: calc(100% - 2 * var(--performance-select-option-margin-inline)); min-height: var(--performance-select-option-height); margin: var(--performance-select-option-margin-block) var(--performance-select-option-margin-inline); padding: var(--performance-select-option-padding-block) var(--performance-select-option-padding-x); box-sizing: border-box; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font: 400 var(--font-size-md)/var(--performance-popover-line-height) var(--font-sans); text-align: left; cursor: pointer; }
+.performance-flat-option-list__option.performance-button { height: auto; justify-content: flex-start; white-space: normal; }
+.performance-flat-option-list__option :deep(.performance-button__content) { display: contents; }
 .performance-flat-option-list__option.is-selected { color: var(--performance-select-check-color); }
 .performance-flat-option-list__option.is-active { background: var(--performance-select-option-hover); }
 .performance-flat-option-list__option:hover:not(:disabled) { background: var(--performance-select-option-hover); }
@@ -270,7 +274,7 @@ function select(value: string, close: () => void, focus: () => void) {
 .performance-flat-option-list__sub { overflow: hidden; color: var(--performance-scope-search-dept-color); font-size: var(--font-size-xs); line-height: var(--performance-scope-search-dept-line-height); text-overflow: ellipsis; white-space: nowrap; }
 .performance-flat-option-list__check { display: flex; align-items: center; flex: 0 0 var(--performance-select-check-size); margin-inline-start: auto; }
 .performance-flat-option-list__disabled-reason { flex: none; margin-left: auto; color: var(--performance-scope-search-dept-color); font-size: var(--font-size-md); line-height: var(--performance-scope-search-name-line-height); white-space: nowrap; }
-.performance-flat-option-list__empty { padding: var(--spacing-2) var(--performance-select-option-padding-x); color: var(--color-text-placeholder); line-height: 22px; }
+.performance-flat-option-list__empty { padding: var(--spacing-2) var(--performance-select-option-padding-x); color: var(--color-text-placeholder); line-height: var(--performance-popover-line-height); }
 .performance-flat-option-list--detailed { flex: 0 1 auto; padding-block: var(--performance-select-option-margin-block); }
 .performance-flat-option-list--detailed .performance-flat-option-list__option { box-sizing: border-box; width: calc(100% - var(--performance-select-option-margin-inline) * 2); min-height: var(--performance-select-option-detailed-height); margin: var(--performance-select-option-margin-block) var(--performance-select-option-margin-inline); padding: var(--performance-select-option-padding-block) var(--performance-select-option-detailed-padding-inline); border-radius: var(--radius-sm); }
 .performance-flat-option-list--detailed .performance-flat-option-list__option.is-active { background: var(--performance-select-option-active-background); }
