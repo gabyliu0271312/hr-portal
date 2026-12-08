@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { performanceFocusGroupApi, type PerformanceFocusGroupMember, type PerformanceFocusGroupMemberFilters, type PerformanceFocusGroupOptions } from '@/api/performance'
-import type { PerformanceFocusGroupOverviewItem } from '@/api/performance'
+import type { PerformanceFocusGroupOverviewItem, PerformanceManagementScope } from '@/api/performance'
 import PerformanceFilterDrawer, { type PerformanceFilterDrawerField, type PerformanceFilterDrawerValues } from '@/components/performance/PerformanceFilterDrawer.vue'
 import type { PerformanceSearchSelectOption } from '@/components/performance/PerformanceSearchSelect.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -20,11 +20,13 @@ import FocusGroupFrontMemberAddDialog from './FocusGroupFrontMemberAddDialog.vue
 const props = defineProps<{
   modelValue: boolean
   cycleId: number | null
+  scope: PerformanceManagementScope
   /** 测试可关闭 Teleport（内容原地渲染便于查询）；生产默认 teleport 到 body */
   teleport?: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
+  unavailable: []
 }>()
 
 /* ---- 人员组 Tab（overview 一次全量，切换不发组列表请求） ---- */
@@ -41,26 +43,28 @@ async function loadOverview() {
   if (!props.cycleId || loaded.value) return
   overviewError.value = ''
   try {
-    const overview = await performanceFocusGroupApi.overview(props.cycleId)
-    groups.value = overview.groups
-    if (!overview.can_show) {
+    const overview = await performanceFocusGroupApi.overview(props.cycleId, props.scope)
+    if (!overview.can_show || !overview.groups.length) {
       emit('update:modelValue', false)
+      emit('unavailable')
       return
     }
-    if (overview.groups.length) {
-      activeGroupId.value = overview.groups[0].id
-      void loadMembers()
-    }
+    groups.value = overview.groups
+    activeGroupId.value = overview.groups[0].id
+    void loadMembers()
     loaded.value = true
   } catch (e: any) {
-    overviewError.value = e?.response?.data?.detail || '人员组加载失败，请稍后重试'
+    if ([403, 404].includes(e?.response?.status)) {
+      emit('update:modelValue', false)
+      emit('unavailable')
+    } else {
+      overviewError.value = e?.response?.data?.detail || '人员组加载失败，请稍后重试'
+    }
   }
 }
 
 /* ---- 成员表格（分页 + 搜索，切换 tab 重置 total） ---- */
 const rows = ref<PerformanceFocusGroupMember[]>([])
-/** 组内全量成员（不随分页/筛选变化；移除成员时用它计算新名单，避免误删） */
-const memberEmployeeNos = ref<string[]>([])
 const total = ref(0)
 const loading = ref(false)
 const memberError = ref('')
@@ -153,9 +157,7 @@ const columns = computed<PerformanceTableColumn[]>(() => [
   { key: 'action', label: '操作', width: 102, fixed: 'right' },
 ])
 
-/** 添加/移除能力：规则维护组（scope_setting_mode 0）仅周期级可移除；手动组（1）可添加移除 */
 const maintainable = computed(() => activeGroup.value?.scope_setting_mode === 1)
-const removable = computed(() => !isProject.value || maintainable.value)
 
 async function loadMembers() {
   if (!props.cycleId || activeGroupId.value == null) return
@@ -167,13 +169,11 @@ async function loadMembers() {
       size: pageSize.value,
       keyword: keyword.value.trim() || undefined,
       filters: Object.keys(appliedFilters.value).length ? appliedFilters.value : undefined,
-    })
+    }, props.scope)
     rows.value = result.people
-    memberEmployeeNos.value = result.employee_nos || result.people.map(person => person.value)
     total.value = result.total ?? result.people.length
   } catch (e: any) {
     rows.value = []
-    memberEmployeeNos.value = []
     total.value = 0
     memberError.value = e?.response?.data?.detail || '成员加载失败，请稍后重试'
   } finally {
@@ -188,7 +188,6 @@ function selectGroup(groupId: string) {
   keyword.value = ''
   resetFilters()
   rows.value = []
-  memberEmployeeNos.value = []
   total.value = 0
   void loadMembers()
 }
@@ -207,7 +206,6 @@ watch(() => props.cycleId, () => {
   filterOptionsError.value = null
   resetFilters()
   rows.value = []
-  memberEmployeeNos.value = []
   total.value = 0
 })
 
@@ -229,13 +227,18 @@ const removeOpen = ref(false)
 const removeTarget = ref<PerformanceFocusGroupMember | null>(null)
 const removing = ref(false)
 
+watch([() => props.cycleId, activeGroupId], () => {
+  addOpen.value = false
+  removeOpen.value = false
+  removeTarget.value = null
+})
+
 async function confirmRemove() {
   const target = removeTarget.value
   if (!props.cycleId || activeGroupId.value == null || !target || removing.value) return
   removing.value = true
   try {
-    const next = memberEmployeeNos.value.filter(value => value !== target.value)
-    await performanceFocusGroupApi.updateMembers(props.cycleId, activeGroupId.value, next)
+    await performanceFocusGroupApi.removeMember(props.cycleId, activeGroupId.value, target.value, props.scope)
     removeOpen.value = false
     removeTarget.value = null
     await loadMembers()
@@ -307,7 +310,7 @@ function formatDateTime(value: string | null | undefined) {
                   <template #pagination-prefix><span class="front-fg-dialog__total">共 {{ total }} 条</span></template>
                   <template #cell="{ row, column }">
                     <template v-if="column.key === 'action'">
-                      <UiButton v-if="removable" variant="link" :disabled="loading" @click="removeOpen = true; removeTarget = row as PerformanceFocusGroupMember">移除</UiButton>
+                      <UiButton v-if="maintainable" variant="link" :disabled="loading" @click="removeOpen = true; removeTarget = row as PerformanceFocusGroupMember">移除</UiButton>
                     </template>
                     <span v-else-if="column.key === 'added_at'">{{ formatDateTime((row as PerformanceFocusGroupMember).added_at) }}</span>
                     <span v-else-if="column.key === 'added_by'">{{ (row as PerformanceFocusGroupMember).added_by || '--' }}</span>
@@ -328,7 +331,7 @@ function formatDateTime(value: string | null | undefined) {
               v-model="addOpen"
               :cycle-id="cycleId"
               :group-id="activeGroupId"
-              :current-employee-nos="memberEmployeeNos"
+              :scope="scope"
               @added="onAdded"
             />
 
@@ -390,8 +393,8 @@ function formatDateTime(value: string | null | undefined) {
   --performance-line-tabs-surface: transparent;
   --performance-line-tabs-text: var(--color-text-primary);
   --performance-table-tabs-gap: var(--ui-page-tabs-content-gap);
-  --ui-tabs-holder-padding-top: 0px;
-  --ui-tabs-overflow-bottom-gap: 0px;
+  --ui-tabs-holder-padding-top: 0;
+  --ui-tabs-overflow-bottom-gap: 0;
   --ui-tabs-font-size: var(--ui-tabs-compact-font-size);
   --ui-tabs-line-height: var(--ui-tabs-compact-line-height);
   --ui-tabs-tab-padding: var(--ui-tabs-compact-padding);
@@ -405,10 +408,10 @@ function formatDateTime(value: string | null | undefined) {
   flex-direction: column;
   min-height: 0;
 }
-.front-fg-dialog__hint { --ui-notice-text-bottom-gap: 0px; flex-shrink: 0; margin-bottom: var(--page-gap-toolbar-table); }
+.front-fg-dialog__hint { --ui-notice-text-bottom-gap: 0; flex-shrink: 0; margin-bottom: var(--page-gap-toolbar-table); }
 .front-fg-dialog__hint p { margin: 0; }
 .front-fg-dialog__hint-title { font-weight: var(--ui-tabs-compact-active-weight); }
-.front-fg-dialog__hint-desc { color: var(--color-text-secondary); font-size: var(--font-size-sm); line-height: 18px; }
+.front-fg-dialog__hint-desc { color: var(--color-text-secondary); font-size: var(--font-size-sm); line-height: var(--performance-select-option-description-line-height); }
 .front-fg-dialog__table-wrap { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; }
 .front-fg-dialog__table {
   flex: 1 1 0;

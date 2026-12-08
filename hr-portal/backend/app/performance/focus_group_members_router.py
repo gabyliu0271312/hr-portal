@@ -21,7 +21,9 @@ from app.core.db import get_session
 from app.performance.member_identity_service import hydrate_avatar_rows
 from app.data.employee_roster_contract import format_job_sequence
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
-from app.performance.authorization_service import AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied
+from app.performance.authorization_service import (
+    AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService,
+)
 from app.performance.feature_authorization import PerformanceFeatureAuthorizationService
 from app.performance.models import (
     PerformanceAuditEvent,
@@ -81,6 +83,13 @@ async def _cycle(db, cycle_id):
 
 async def _scope(db, context, cycle, group):
     try:
+        if context.management_role:
+            actor, people, scopes = await PerformanceObjectAuthorizationService(db).resolve_managed_focus_group_scopes(
+                context, cycle=cycle, groups=[group],
+            )
+            if group.id not in scopes:
+                raise PerformanceObjectAuthorizationDenied("无权维护该人员组成员")
+            return actor, [person for no, person in people.items() if no in scopes[group.id].employee_nos]
         return await PerformanceFeatureAuthorizationService(db).resolve_focus_group_member_scope(
             context, cycle_ref=cycle.cycle_ref, group=group,
         )
@@ -89,7 +98,10 @@ async def _scope(db, context, cycle, group):
 
 
 def _is_cycle_admin(context):
-    return context.subject_type == SUBJECT_TYPE_PORTAL_USER and "performance.cycles.manage" in context.permission_codes
+    return (
+        not context.management_role and context.subject_type == SUBJECT_TYPE_PORTAL_USER
+        and "performance.cycles.manage" in context.permission_codes
+    )
 
 
 def _members(group, people, name_source=None, *, visible_employee_nos=None):
@@ -502,6 +514,7 @@ async def _restrict_append_candidates(db, group, actor, candidates):
     return candidates
 
 
+@router.get("/{cycle_id}/focus-groups/{group_id}/member-candidates")
 async def search_focus_group_member_candidates(
     cycle_id: int, group_id: int,
     keyword: Annotated[str, Query(min_length=1, max_length=100)],
@@ -528,6 +541,7 @@ async def search_focus_group_member_candidates(
     return result
 
 
+@router.post("/{cycle_id}/focus-groups/{group_id}/members")
 async def append_focus_group_members(
     cycle_id: int, group_id: int, payload: FocusGroupMembersPayload,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
@@ -561,6 +575,7 @@ async def append_focus_group_members(
     return {**result, "added_count": len(added)}
 
 
+@router.delete("/{cycle_id}/focus-groups/{group_id}/members", status_code=204)
 async def remove_focus_group_member(
     cycle_id: int, group_id: int,
     employee_no: Annotated[str, Query(pattern=r"\S")],

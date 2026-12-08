@@ -45,7 +45,7 @@
               </div>
               <CompletionRatePanel v-else ref="completionPanel" :loading="statisticsLoading || !statisticsLoaded" :initial-state="returnCompletion" :key="scopeKey" :nodes="completionNodes" :cycle-id="activeCycle.cycle_id" v-model:view-mode="overviewViewMode" v-model:filters="overviewFilters" :filter-context-key="`${scopeKey}:overview`" :filter-options-provider="overviewFilterOptionsProvider" :filter-preset-provider="overviewFilterPresetProvider" :department-provider="overviewDepartmentProvider" @action="handleCompletionAction" />
               <AuthorizationManagementPanel :authorizations="authorizations" @view="handleAuthorizationView" />
-              <AuthorizationManagementPanel title="其他" :authorizations="otherModules" @view="handleOtherView" />
+              <AuthorizationManagementPanel v-if="canManageFocusGroups" title="其他" :authorizations="otherModules" @view="handleOtherView" />
             </template>
             <ProjectMemberListPanel v-else-if="activeTab === 'members'" ref="memberList" :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
             <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" :key="contentKey" v-model:filters="analysisFilters" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
@@ -88,7 +88,7 @@
       :projects="revieweeAddProjects"
       @added="onRevieweeAdded"
     />
-    <FrontFocusGroupManagementDialog v-if="focusGroupDialogOpen" v-model="focusGroupDialogOpen" :cycle-id="activeCycleId" />
+    <FrontFocusGroupManagementDialog v-if="focusGroupDialogOpen && canManageFocusGroups" :key="scopeKey" v-model="focusGroupDialogOpen" :cycle-id="activeCycleId" :scope="managementScope" @unavailable="canManageFocusGroups = false" />
   </div>
 </template>
 
@@ -107,6 +107,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   projectManagementApi,
   performanceFilterPresetApi,
+  performanceFocusGroupApi,
   type PerformanceMemberFilters,
   type PerformanceReviewCategory,
   type PerformanceReviewNode,
@@ -440,10 +441,9 @@ const authorizations = ref<AuthorizationItem[]>([
   { key: 'calibration-auth', title: '校准任务授权', description: '可协助校准人将任务授权他人校准' },
 ])
 
-// 「其他」分组：可新增其他管理类模块卡片；查看跳转后续开发
-const otherModules = ref<AuthorizationItem[]>([
+const otherModules: AuthorizationItem[] = [
   { key: 'focus-people', title: '人员组管理', description: '可将管理范围内的人员，添加进对应的人员组中' },
-])
+]
 
 
 const managementCategories = computed(() => overview.value?.categories ?? [{
@@ -824,9 +824,24 @@ async function handleAuthorizationView(item: AuthorizationItem) {
 }
 
 const focusGroupDialogOpen = ref(false)
+const canManageFocusGroups = ref(false)
+watch([scopeKey, employeeSwitchEpoch, activeTab, loading, error, () => activeCycle.value?.cycle_id], async (_, _previous, onCleanup) => {
+  canManageFocusGroups.value = false
+  focusGroupDialogOpen.value = false
+  const cycleId = activeCycleId.value
+  if (!cycleId || cycleId !== activeCycle.value?.cycle_id || activeTab.value !== 'overview' || loading.value || error.value) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const result = await performanceFocusGroupApi.overview(cycleId, managementScope.value)
+    if (current) canManageFocusGroups.value = result.can_show && result.groups.length > 0
+  } catch {
+    if (current) canManageFocusGroups.value = false
+  }
+}, { immediate: true })
 
 function handleOtherView(item: AuthorizationItem) {
-  if (item.key !== 'focus-people') return
+  if (item.key !== 'focus-people' || !canManageFocusGroups.value) return
   focusGroupDialogOpen.value = true
 }
 
@@ -873,7 +888,7 @@ onBeforeUnmount(() => { disposed = true; closeDelegationToast(); overviewRequest
 .state-message.error-state { color: var(--performance-completion-error-color); }
 .state-message button { justify-self: center; padding: var(--ui-tag-padding-x) var(--spacing-5); border: 0; border-radius: var(--radius-md); background: var(--color-primary); color: var(--performance-button-primary-text); cursor: pointer; }
 .panel-hint { margin: var(--spacing-1) 0 0; color: var(--color-text-placeholder); font-size: var(--font-size-sm); }
-.reviewee-add-trigger { margin-left: var(--spacing-3); min-width: 125px; }
+.reviewee-add-trigger { margin-left: var(--spacing-3); min-width: var(--performance-project-reviewee-add-min-width); }
 .reviewee-add-trigger__icon { flex: none; font-size: var(--font-size-md); margin-right: var(--spacing-1); color: var(--performance-button-secondary-text); }
-@media (max-width: 720px) { .project-management-page { display: block; overflow: visible; } }
+@media (max-width: 45em) { .project-management-page { display: block; overflow: visible; } }
 </style>

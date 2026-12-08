@@ -427,6 +427,7 @@
   --performance-workbench-debug-text: #8a5a00;
   --performance-workbench-todo-overdue-text: #c02a26;
   --performance-workbench-todo-action-border: #bacefd;
+  --performance-project-reviewee-add-min-width: 125px;
   --performance-project-status-wait-config: #ed6d0c;
   --performance-project-status-wait-start: #8f959e;
   --performance-project-status-started: #32a645;

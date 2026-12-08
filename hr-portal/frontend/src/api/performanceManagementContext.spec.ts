@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
 import { api } from './client'
-import { performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi } from './performance'
+import { performanceFocusGroupApi, performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi } from './performance'
 
 vi.mock('element-plus', () => ({ ElMessage: { error: vi.fn() } }))
 
@@ -18,6 +18,25 @@ afterEach(() => {
 })
 
 describe('management request scope', () => {
+  it('keeps focus group reads and writes in the selected role and project without changing backend management calls', async () => {
+    const requests: Parameters<AxiosAdapter>[0][] = []
+    api.defaults.adapter = async config => { requests.push(config); return response(config) }
+    const scope = { management_role: 'project_admin', project_id: 31 } as const
+    await performanceFocusGroupApi.overview(9, scope)
+    await performanceFocusGroupApi.members(9, 7, { current: 2, size: 10, filters: { leaderIds: ['E1'] } }, scope)
+    await performanceFocusGroupApi.searchMemberCandidates(9, 7, '甲', scope)
+    await performanceFocusGroupApi.addMembers(9, 7, ['E2'], scope)
+    await performanceFocusGroupApi.removeMember(9, 7, 'E2', scope)
+    await performanceFocusGroupApi.members(9, 7)
+    expect(requests.map(request => request.method)).toEqual(['get', 'get', 'get', 'post', 'delete', 'get'])
+    expect(requests[0].url).toBe('/performance/cycles/9/focus-groups/overview')
+    for (const request of requests.slice(0, 5)) expect(request.params).toMatchObject(scope)
+    expect(requests[1].params).toMatchObject({ current: 2, size: 10, filters: '{"leaderIds":["E1"]}' })
+    expect(requests[2].params.keyword).toBe('甲')
+    expect(JSON.parse(requests[3].data)).toEqual({ employee_nos: ['E2'] })
+    expect(requests[4].params.employee_no).toBe('E2')
+    expect(requests[5].params).toBeUndefined()
+  })
   it('serializes statistics and historical drilldown keys without losing entry permissions', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []
     api.defaults.adapter = async config => { requests.push(config); return response(config) }
