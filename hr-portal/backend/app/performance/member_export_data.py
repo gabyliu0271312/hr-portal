@@ -322,16 +322,26 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
     def changed(stage, event, old, new):
         if not isinstance(old, dict) or not isinstance(new, dict):
             return
-        if stage == 'calibration' and not old and not isinstance((event.after_state or {}).get('shared_result_state'), dict):
+        before_state = event.before_state or {}
+        shared = isinstance((event.after_state or {}).get('shared_result_state'), dict)
+        if shared and not before_state.get('source_task_id'):
             return
-        audited_fields = (old.keys() | new.keys()) & allowed_fields
-        before = _question_values(question_fields, {key: old.get(key) for key in audited_fields})
-        after = _question_values(question_fields, {key: new.get(key) for key in audited_fields})
-        if before == after:
+        complete = shared or (stage == 'appeal' and isinstance(before_state.get('result'), dict))
+        audited_fields = ((old.keys() | new.keys()) if complete else (old.keys() & new.keys())) & allowed_fields
+        cells = []
+        has_changes = False
+        for label in _QUESTIONS:
+            pairs = {(_text(old.get(field['id']), field), _text(new.get(field['id']), field))
+                     for field in question_fields.get(label, ()) if field['id'] in audited_fields}
+            differences = {pair for pair in pairs if pair[0] != pair[1]}
+            choices = differences or pairs
+            cells.extend(next(iter(choices)) if len(choices) == 1 else (None, None))
+            has_changes |= len(differences) == 1
+        if not has_changes:
             return
         name = _person_name(people, source, _actor(event))
         details.append(((event.event_at.isoformat(), event.id), base + [name, None, None, None,
-                        _STAGE_LABELS[stage], _time(event.event_at)] + [value for pair in zip(before, after) for value in pair]))
+                        _STAGE_LABELS[stage], _time(event.event_at)] + cells))
 
     for task in tasks:
         node = node_by_id[task.node_snapshot_id]

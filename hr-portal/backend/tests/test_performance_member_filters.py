@@ -444,16 +444,17 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
                       target_employee_no="VISIBLE1", node_snapshot_id=node, task_kind=kind, status=status,
                       answers=answers, draft_answers={"note": "不可导出的草稿"}, submitted_at=submitted,
                       handler_ref="ADMIN", phase_id="")
-    for event_id, project_id, old, new in (
-        (1, 1, {"note": "原始上级评估", "hidden": "不可见"}, {"answers": {"note": "校准结果", "hidden": "也不可见"}}),
-        (2, 1, {}, {"answers": {"note": "无历史基线"}}),
-        (3, 2, {"note": "跨项目"}, {"answers": {"note": "不能导出"}}),
-        (4, 1, {}, {"shared_result_state": {"answers": {"note": "从空白新增"}}}),
+    for event_id, project_id, before, after in (
+        (1, 1, {"answers": {"note": "原始上级评估", "hidden": "不可见"}}, {"answers": {"note": "校准结果", "hidden": "也不可见"}}),
+        (2, 1, {"answers": {}}, {"answers": {"note": "无历史基线"}}),
+        (3, 2, {"answers": {"note": "跨项目"}}, {"answers": {"note": "不能导出"}}),
+        (4, 1, {"answers": {}, "source_task_id": 13}, {"shared_result_state": {"answers": {"note": "从空白新增"}}}),
+        (5, 1, {"answers": {"hidden": "未导出的值"}}, {"answers": {"note": "沿用旧评语", "hidden": "未导出的值"}}),
     ):
         api.db.session.execute(event_table.insert().values(id=event_id, event_at=when, cycle_ref="C1", employee_no="VISIBLE1",
             actor_type="EMPLOYEE", actor_ref="ADMIN", subject_type="PERFORMANCE_NODE_TASK", subject_ref="14",
-            event_type="CALIBRATION_ADJUSTED", before_state={"answers": old},
-            after_state={"project_id": project_id, "node_id": "3", **new}))
+            event_type="CALIBRATION_ADJUSTED", before_state=before,
+            after_state={"project_id": project_id, "node_id": "3", **after}))
     api.db.session.flush()
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
@@ -497,15 +498,18 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     assert detail["AD4"].value is None
 
 
-@pytest.mark.parametrize(("old", "new", "expected"), [
-    ({"note": "旧值"}, {"note": "=1+1"}, ("旧值", "=1+1")),
-    ({}, {"note": "=1+1"}, (None, "=1+1")),
-    ({"note": "旧值"}, {}, ("旧值", None)),
-    (None, {"note": "不推断"}, None),
-    ({"note": "不推断"}, None, None),
-    ({}, {"hidden": "不可导出"}, None),
-], ids=["edit", "add", "clear", "missing-before", "missing-after", "hidden"])
-def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula(old, new, expected):
+@pytest.mark.parametrize(("source_task_id", "old", "new", "expected"), [
+    pytest.param(4, {"note": "旧值"}, {"note": "=1+1"}, ("旧值", "=1+1"), id="edit"),
+    pytest.param(4, {}, {"note": "=1+1"}, (None, "=1+1"), id="add"),
+    pytest.param(4, {"note": "旧值"}, {}, ("旧值", None), id="clear"),
+    pytest.param(None, {}, {"note": "首次终评"}, None, id="first-submission"),
+    pytest.param(4, None, {"note": "不推断"}, None, id="missing-before"),
+    pytest.param(4, {"note": "不推断"}, None, None, id="missing-after"),
+    pytest.param(4, {}, {"hidden": "不可导出"}, None, id="hidden"),
+    pytest.param(4, {"note": "按期交付"}, {"note": "按期交付", "other": "主动协作"}, (None, "主动协作"), id="same-label-add"),
+    pytest.param(4, {"note": "原文"}, {"note": "修订", "other": "主动协作"}, None, id="same-label-ambiguous"),
+])
+def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula(source_task_id, old, new, expected):
     from openpyxl import load_workbook
     from app.performance.member_export_data import _changes_rows
     from app.performance.member_export_workbook import build_member_export_workbook
@@ -515,9 +519,10 @@ def test_workbook_records_manager_changes_without_overview_and_writes_text_not_f
         "include_final_result": True, "executor_role_code": "assessment.line_manager",
     }})
     task = SimpleNamespace(id=5, node_snapshot_id=1, status="completed", submitted_at=when, answers={}, handler_ref="ADMIN")
-    event = SimpleNamespace(id=1, event_at=when, before_state={"answers": old},
-                            after_state={"answers": new}, actor_type="EMPLOYEE", actor_ref="ADMIN")
-    fields = {1: {"做得好的": [{"id": "note", "type": "rich_text"}]}}
+    event = SimpleNamespace(id=1, event_at=when, before_state={"answers": old, "source_task_id": source_task_id},
+                            after_state={"shared_result_state": {"answers": new, "source_task_id": 5}},
+                            actor_type="EMPLOYEE", actor_ref="ADMIN")
+    fields = {1: {"做得好的": [{"id": field, "type": "rich_text"} for field in ("note", "other")]}}
     data = {"overview": [], "detail": []}
     _changes_rows(data, ["员工"] + [None] * 18, [node], [task], None,
                   {("PERFORMANCE_NODE_TASK", 5): [event]}, fields, {}, 1)

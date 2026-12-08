@@ -127,9 +127,11 @@ async def hydrate_self_summary_template(template: dict, db: AsyncSession, *, ref
                 levels_by_id = {
                     str(level["id"]): level for level in levels if level.get("id") is not None
                 }
-                levels_by_code = {
-                    str(level["code"]): level for level in levels if level.get("code") is not None
-                }
+                levels_by_code = {}
+                for level in levels:
+                    if level.get("code") is not None:
+                        code = str(level["code"])
+                        levels_by_code[code] = None if code in levels_by_code else level
                 for option in target["options"]:
                     level = levels_by_id.get(str(option.get("id")))
                     if level is None and option.get("code") is not None:
