@@ -201,22 +201,21 @@ function onPersonSelect(person: ProjectMatrixPerson) {
   emit('open-member', { project_id: person.project_id ?? props.projectId, employee_no: person.employee_no, root_review_id: person.root_review_id, can_view_detail: true })
 }
 
-function syncColumnWidths() {
+function syncColumnWidths(resetSection?: 'completed') {
   // 表头表体分离后，两表各自按内容定宽会错位；用表体实测列宽回填两表 colgroup，保证对齐。
   const target = rootEl.value
   const root = target instanceof Element ? target : (target as { $el?: Element } | null)?.$el
   if (!root) return
-  const pairs = [
-    ['.pending-header-table', '.pending-body-table'],
-    ['.completed-header-table', '.completed-body-table'],
-  ] as const
-  for (const [headerSel, bodySel] of pairs) {
-    const header = root.querySelector<HTMLTableElement>(headerSel)
-    const body = root.querySelector<HTMLTableElement>(bodySel)
+  for (const section of resetSection ? [resetSection] : ['pending', 'completed']) {
+    const header = root.querySelector<HTMLTableElement>(`.${section}-header-table`)
+    const body = root.querySelector<HTMLTableElement>(`.${section}-body-table`)
     if (!header || !body) continue
     const headerCols = Array.from(header.querySelectorAll('col'))
     const bodyCols = Array.from(body.querySelectorAll('col'))
     if (!headerCols.length || headerCols.length !== bodyCols.length) continue
+    if (resetSection) {
+      for (const element of [header, body, ...headerCols, ...bodyCols]) element.style.removeProperty('width')
+    }
     const colCount = headerCols.length
     const firstRow = body.querySelector('tbody tr')
     const widths: number[] = []
@@ -351,7 +350,7 @@ watch([dimensionScopeKey, () => props.scopeKey, () => props.provider, () => JSON
   void load()
 })
 onBeforeUnmount(() => { requestId++ })
-watch(displayMode, () => nextTick(syncColumnWidths))
+watch(displayMode, () => nextTick(() => syncColumnWidths('completed')))
 </script>
 
 <script lang="ts">

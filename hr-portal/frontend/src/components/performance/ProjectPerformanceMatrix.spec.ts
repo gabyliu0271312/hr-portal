@@ -142,6 +142,47 @@ describe('ProjectPerformanceMatrix', () => {
       expect(nextProvider).toHaveBeenCalledOnce()
     } finally { wrapper.unmount() }
   })
+
+  it('restores completed matrix column widths when returning to the count view', async () => {
+    const provider = vi.fn().mockResolvedValue(matrixOf())
+    const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 7, provider } })
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const table = this.closest<HTMLTableElement>('.completed-table')
+      if (!(this instanceof HTMLTableCellElement) || !table) return originalRect.call(this)
+      const col = table.querySelectorAll('col')[this.cellIndex]
+      const showingCounts = wrapper.find('.count-cell').exists()
+      const contentWidth = this.cellIndex === 0 ? 100 : showingCounts ? 330 : 400
+      const tableWidth = parseFloat(table.style.width) || 0
+      const allocatedWidth = this.cellIndex === 0 ? 0 : (tableWidth - 100) / 2
+      return new DOMRect(0, 0, Math.max(contentWidth, parseFloat(col.style.width) || 0, allocatedWidth), 0)
+    })
+    try {
+      await flushPromises()
+      const select = wrapper.findAllComponents({ name: 'PerformanceSearchSelect' }).find(control => control.props('ariaLabel') === '展示方式')!
+      const setMode = async (mode: 'count' | 'name') => {
+        select.vm.$emit('update:modelValue', mode)
+        await flushPromises()
+      }
+      const widths = (part: 'header' | 'body') => {
+        const table = wrapper.get<HTMLTableElement>(`.completed-${part}-table`)
+        return [table.element.style.width, ...table.findAll<HTMLTableColElement>('col').map(col => col.element.style.width)]
+      }
+      const countWidths = ['760px', '100px', '330px', '330px']
+      await setMode('count')
+      expect(widths('body')).toEqual(countWidths)
+      await setMode('name')
+      expect(widths('body')).toEqual(['900px', '100px', '400px', '400px'])
+      await setMode('count')
+      expect(widths('body')).toEqual(countWidths)
+      expect(widths('header')).toEqual(countWidths)
+      expect(provider).toHaveBeenCalledTimes(1)
+    } finally {
+      rect.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('ignores stale people-provider replies and keeps query state after member selection', async () => {
     let resolve!: (value: any) => void
     const first = vi.fn(() => new Promise<any>(done => { resolve = done }))
