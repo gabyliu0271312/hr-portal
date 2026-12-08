@@ -2057,6 +2057,46 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it.each(['manager', 'team', 'focus'] as const)('limits the overdue locked final notice to the manager and team member lists: %s', async entry => {
+    const manager = entry === 'manager'
+    const member = { id: 91, task_id: 22, employee_no: 'E091', display_name: '范围内成员', project_id: 1, root_review_id: 91, can_view_detail: true, status: 'completed' as const }
+    const form_schema = [{ id: 'result', name: '评估内容', fields: [{ id: 'answer', type: 'rich_text' as const, label: '内容' }] }]
+    const finalTab = {
+      key: 'management-final', node_id: 'final', node_name: '上级评估', task_id: 22, task_kind: 'evaluation', employee_no: member.employee_no,
+      status: 'completed' as const, is_final_evaluation: true, final_result_locked: true, deadline_at: '2000-12-03T15:59:00Z',
+      answer_submissions: [{ display_name: '真实提交人', submitted_at: '2000-12-04T12:36:00Z' }], form_schema, answers: { answer: '只读校准结果' }, can_remind: false,
+    }
+    const detail = {
+      task_id: 22, node_id: 'final', task_kind: 'evaluation', node_name: '上级评估', entry_mode: 'template_task' as const,
+      editable: false, submit_allowed: false, person: member, form_schema, answers: finalTab.answers, management_tabs: [finalTab], default_active_tab: finalTab.key,
+    }
+    vi.spyOn(api, 'get').mockImplementation(async url => ({ data: url === '/performance/column-preferences' ? { column_keys: null } : { fields: [] } }))
+    if (manager) {
+      const evaluation = structuredClone(overview)
+      Object.assign(evaluation.categories[2].nodes[0], { node_id: 'final', node_name: '上级评估', task_id: 22, node_type: 'evaluation', task_kind: 'evaluation', executor_role_code: 'assessment.line_manager', status: 'completed' })
+      vi.mocked(performanceReviewApi.overview).mockResolvedValue(evaluation)
+      vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(detail)
+      routeQuery = { cycle_id: '1', project_id: '1', node: 'final' }
+    } else {
+      usePerformanceProjectContextStore().setNavigation(navigationOf(1, { can_view_team_results: true, can_view_focus_results: true }))
+      vi.spyOn(resultViewApi, 'members').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 })
+      vi.spyOn(resultViewApi, 'detail').mockResolvedValue(detail)
+      routeQuery = { cycle_id: '1', node: entry === 'team' ? '__team-results__' : '__focus-results__', tab: 'members' }
+    }
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      wrapper.getComponent(ProjectMemberListPanel).vm.$emit('select-member', member)
+      await flushPromises()
+      const drawer = wrapper.getComponent(PerformanceReviewEvaluationDrawer)
+      expect(drawer.props('lockedFinalNoticeScope')).toBe(manager ? 'current' : entry === 'team' ? 'team' : undefined)
+      expect(document.body.querySelector('.performance-review-completion-notice__description')?.textContent).toBe(entry === 'focus'
+        ? '当前结果已完成校准，你无法再次修改'
+        : '以下内容由 真实提交人 在 2000-12-04 20:36（GMT+8） 提交，该环节已在 2000-12-03 23:59（GMT+8） 截止')
+      expect(document.body.querySelector('.performance-review-completion-notice__edit')).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
   it('opens a completed evaluation member in the readonly drawer and keeps pending members on task entry', async () => {
     vi.spyOn(api, 'get').mockImplementation(async url => ({ data: url === '/performance/column-preferences' ? { column_keys: null } : { fields: [] } }))
     const evaluationOverview = structuredClone(overview)

@@ -888,6 +888,50 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each(['current', 'team', undefined] as const)('switches the submitted locked final notice at its own deadline only for opted-in entries: %s', async scope => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-12-03T15:58:59Z'))
+    const tab: PerformanceReferenceTab = {
+      key: 'management-final', node_id: 'final', node_name: '上级评估', task_id: task.task_id, task_kind: 'evaluation', employee_no: 'E001',
+      status: 'completed', is_final_evaluation: true, final_result_locked: true,
+      deadline_at: '2026-12-03T15:59:00Z', form_schema: task.form_schema, answers: { good: '校准后的结果' }, can_remind: false,
+      answer_submissions: [{ display_name: '早期提交人', submitted_at: '2026-12-02T12:00:00Z' }, { display_name: '最新提交人', submitted_at: '2026-12-03T12:36:00Z' }],
+    }
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), node_id: scope === 'team' ? 'communication' : 'final', management_tabs: [tab] })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, lockedFinalNoticeScope: scope, detailLoader } })
+    try {
+      await flushPromises()
+      const notices = () => [...document.body.querySelectorAll('.performance-review-completion-notice__description')].map(node => node.textContent)
+      const lock = '当前结果已完成校准，你无法再次修改'
+      expect(notices()).toEqual([lock])
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(notices()).toEqual([lock])
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(notices()).toEqual([scope ? '以下内容由 最新提交人 在 2026-12-03 20:36（GMT+8） 提交，该环节已在 2026-12-03 23:59（GMT+8） 截止' : lock])
+      expect(Boolean(document.body.querySelector('.locked-evaluation-submission'))).toBe(!scope)
+      expect(document.body.querySelector('.performance-template-renderer--readonly')?.textContent).toContain('校准后的结果')
+      expect(document.body.querySelector('.performance-review-completion-notice__edit, .performance-stage-empty, [contenteditable="true"]')).toBeNull()
+      expect(detailLoader).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('keeps the locked team final empty notice unchanged when the stage is overdue', async () => {
+    const tab: PerformanceReferenceTab = {
+      key: 'management-final', node_id: 'final', node_name: '上级评估', task_id: task.task_id, task_kind: 'evaluation', employee_no: 'E001',
+      status: 'overdue', is_final_evaluation: true, final_result_locked: true,
+      deadline_at: '2000-09-20T15:59:00Z', form_schema: task.form_schema, answers: {}, can_remind: false,
+    }
+    const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), management_tabs: [tab] })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, showResultNotices: true, lockedFinalNoticeScope: 'team', detailLoader } })
+    try {
+      await flushPromises()
+      expect(document.body.querySelector('.performance-locked-evaluation-content')?.textContent).toContain('当前结果已完成校准，你无法再次修改')
+      expect(document.body.querySelector('.performance-review-evaluation-drawer__stage-deadline')).not.toBeNull()
+      expect(document.body.textContent).not.toContain('该评估内容已提交')
+    } finally { wrapper.unmount() }
+  })
+
   it.each(['pending', 'completed'] as const)('renders a %s locked management tab schema instead of an empty or fill state', async status => {
     const detailLoader = vi.fn().mockResolvedValue({
       ...structuredClone(task), task_id: null, final_result_locked: false,

@@ -19,6 +19,7 @@
       :active-tab="drawerTab"
       :member="drawerMember"
       :show-result-notices="kind === 'team'"
+      :locked-final-notice-scope="kind === 'team' && activeTab === 'members' ? 'team' : undefined"
       readonly
       @update:active-tab="updateDrawerTab"
       @close="closeDrawer"

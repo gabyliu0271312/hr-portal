@@ -1,9 +1,9 @@
 <template>
   <section class="performance-locked-evaluation-content">
-    <PerformanceReviewCompletionNotice :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
+    <PerformanceReviewCompletionNotice :editable="false" variant="evaluation-drawer" :compact-action="Boolean(completionMessage)" :message="completionMessage ?? FINAL_RESULT_LOCKED_MESSAGE" />
     <h2 v-if="title" class="locked-evaluation-title">{{ title }}</h2>
     <slot name="after-title" />
-    <p v-if="submissionMessage" class="locked-evaluation-submission">{{ submissionMessage }}</p>
+    <p v-if="!completionMessage && submissionMessage" class="locked-evaluation-submission">{{ submissionMessage }}</p>
     <PerformanceComparisonNotice :comparison="comparison" :task-id="taskId" readonly />
     <PerformanceTemplateRenderer mode="readonly" :sections="sections" :answers="answers" />
   </section>
@@ -14,7 +14,7 @@ import { computed } from 'vue'
 import { FINAL_RESULT_LOCKED_MESSAGE, type PerformanceTemplateTask } from '@/api/performance'
 import { formatDisplayDateTime } from '@/utils/datetime'
 import PerformanceComparisonNotice from './PerformanceComparisonNotice.vue'
-import PerformanceReviewCompletionNotice from './PerformanceReviewCompletionNotice.vue'
+import PerformanceReviewCompletionNotice, { type PerformanceCompletionMessage } from './PerformanceReviewCompletionNotice.vue'
 import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 
 const props = defineProps<{
@@ -25,6 +25,7 @@ const props = defineProps<{
   comparison?: PerformanceTemplateTask['comparison']
   submissions?: PerformanceTemplateTask['answer_submissions']
   anonymous?: boolean
+  completionMessage?: PerformanceCompletionMessage
 }>()
 
 const submissionMessage = computed(() => {

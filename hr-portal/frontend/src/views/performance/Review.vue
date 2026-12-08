@@ -79,6 +79,7 @@
       :person="drawerMember.member"
       :active-tab="drawerMember.active_tab"
       :readonly="Boolean(performanceReviewDisplay(drawerMember.node.node_type)?.completedReadonly)"
+      :locked-final-notice-scope="drawerMember.memberListEntry && drawerMember.node.node_type === 'evaluation' && teamNodeSelected ? 'current' : undefined"
       @update:active-tab="updateDrawerTab"
       @close="closeDrawer"
       @closed="finishClosingDrawer"
@@ -283,7 +284,7 @@ const teamNodeSelected = computed(() => projectCategories.value.some(category =>
 const calibrationSelected = computed(() => selectedNode.value?.node_type === 'calibration' && selectedNode.value.status !== 'not_started' || route.query.calibration_open === '1')
 const entryLoading = computed(() => loading.value && !projectContext.navigationReady && !(calibrationSelected.value && projectContext.activeCycleId))
 watch([activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
-const drawerMember = ref<{ node: PerformanceReviewNode; member: PerformanceReviewMemberContext; task_id: number; active_tab: string } | null>(null)
+const drawerMember = ref<{ node: PerformanceReviewNode; member: PerformanceReviewMemberContext; task_id: number; active_tab: string; memberListEntry?: boolean } | null>(null)
 const drawerOpen = ref(false)
 const drawerDetailLoader = computed(() => {
   const member = drawerMember.value
@@ -512,7 +513,7 @@ function restoreManagerReturn(projectId: number | undefined) {
   const value = projectContext.takeManagerEvaluationReturn([projectId, node.node_id, task_id, employee_no])
   if (value?.phaseId === (node.phase_id || '') && projectContext.navigation?.can_review && projectContext.navigation.review_projects.some(project => project.project_id === projectId)) return value
 }
-async function openMember(payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }) {
+async function openMember(payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; memberListEntry?: boolean }) {
   const taskId = payload.member.task_id || payload.member.aggregate_task_id || payload.node.task_id
   if (!taskId) return
   const memberProjectId = payload.member.project_id || payload.node.project_id || activeProjectId.value
@@ -529,7 +530,7 @@ async function openMember(payload: { node: PerformanceReviewNode; member: Perfor
     selectedNodeId.value = source.node_id
   }
   if (payload.node.node_type === 'calibration' || payload.member.status === 'completed' && ((payload.node.task_kind === 'evaluation' && !isSelfEvaluationNode(payload.node)) || performanceReviewDisplay(payload.node.node_type)?.completedView === 'drawer')) {
-    drawerMember.value = { node: payload.node, member: payload.member, task_id: taskId, active_tab: 'evaluation' }
+    drawerMember.value = { node: payload.node, member: payload.member, task_id: taskId, active_tab: 'evaluation', memberListEntry: payload.memberListEntry }
     drawerOpen.value = true
     await router.replace({ query: drawerQuery() })
     return

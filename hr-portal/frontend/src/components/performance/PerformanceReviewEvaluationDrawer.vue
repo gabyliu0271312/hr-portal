@@ -26,7 +26,7 @@
               该环节已于 {{ formatDate(managementTab.deadline_at) }} 截止；如有疑问，请联系你的 HRBP。
             </PerformancePromptNotice>
             <PerformanceReconsiderationDetail :key="managementTab.key" v-if="managementTab.reconsideration" :detail="managementTab.reconsideration" :employee-no="displayPerson.employee_no" :node-name="managementTab.node_name" :readonly="referencePage" @edit="editReconsideration" @remind="remindReconsideration" />
-            <PerformanceLockedEvaluationContent v-else-if="managementTabLocked" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="task.stage_views?.some(view => view.node_id === managementTab?.node_id && view.anonymous)" />
+            <PerformanceLockedEvaluationContent v-else-if="managementTabLocked" :sections="managementTab.form_schema" :answers="managementTab.answers" :comparison="managementTab.comparison" :task-id="managementTab.task_id" :submissions="managementTab.answer_submissions" :anonymous="managementTabAnonymous" :completion-message="lockedFinalCompletionMessage" />
             <template v-else>
             <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" compact-action :message="message" @edit="edit" />
             <PerformanceReferenceContent v-if="!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed'" :reference="managementTab" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
@@ -121,6 +121,7 @@ const props = withDefaults(defineProps<{
   referencePage?: boolean
   memberManagement?: boolean
   showResultNotices?: boolean
+  lockedFinalNoticeScope?: 'current' | 'team'
   taskId?: number | string | null
   employeeNo?: string
   projectId?: number | string
@@ -184,16 +185,20 @@ const tabs = computed<PerformanceLineTab[]>(() => task.value?.management_tabs
     { key: 'evaluation', label: title.value },
     ...referenceTabs.value.map(reference => ({ key: reference.key, label: reference.node_name })),
   ])
+const managementTabAnonymous = computed(() => task.value?.stage_views?.some(view => view.node_id === managementTab.value?.node_id && view.anonymous))
+function managementSubmissionMessage(submission: { display_name: string; submitted_at: string }, suffix: string): PerformanceCompletionMessage {
+  return { before: '以下内容由 ', displayName: submission.display_name, after: ` 在 ${formatDate(submission.submitted_at)} 提交${suffix}` }
+}
 const managementCompletionMessages = computed<PerformanceCompletionMessage[]>(() => {
   const tab = managementTab.value
   if (!tab || managementTabLocked.value) return []
-  const anonymous = task.value?.stage_views?.some(view => view.node_id === tab.node_id && view.anonymous)
-  if (anonymous) return tab.submitted_at ? ['该评估内容已提交'] : []
-  if (tab.answer_submissions?.length) {
+  if (managementTabAnonymous.value) return tab.submitted_at ? ['该评估内容已提交'] : []
+  const submission = tab.answer_submissions?.at(-1)
+  if (submission) {
     const deadlineAt = currentManagementTab.value ? task.value?.deadline_at : tab.deadline_at
     const deadline = formatDate(deadlineAt)
     const suffix = deadline && Date.parse(deadlineAt || '') < Date.now() ? `，该环节已在 ${deadline} 截止` : deadline && managementTabEditable.value ? `，你可在 ${deadline} 前继续编辑` : ''
-    return tab.answer_submissions.slice(-1).map(item => ({ before: '以下内容由 ', displayName: item.display_name, after: ` 在 ${formatDate(item.submitted_at)} 提交${suffix}` }))
+    return [managementSubmissionMessage(submission, suffix)]
   }
   if (currentManagementTab.value && task.value?.submitted_at) return completionMessages.value
   return tab.submitted_at ? [`以下内容由 评估人 在 ${formatDate(tab.submitted_at)} 提交`] : []
@@ -215,9 +220,25 @@ const unsubmittedStageDeadline = computed(() => {
     || tab.status === 'completed' || tab.submitted_at || tab.answer_submissions?.length) return NaN
   return Date.parse(tab.deadline_at || '')
 })
+const lockedFinalDeadline = computed(() => {
+  const tab = managementTab.value
+  if (!props.lockedFinalNoticeScope || (props.lockedFinalNoticeScope === 'current' && !currentManagementTab.value)
+    || !managementTabLocked.value || !tab?.is_final_evaluation
+    || !(tab.status === 'completed' || tab.submitted_at || tab.answer_submissions?.length)) return NaN
+  return Date.parse(tab.deadline_at || '')
+})
 const clock = ref(Date.now())
+const lockedFinalCompletionMessage = computed<PerformanceCompletionMessage | undefined>(() => {
+  const tab = managementTab.value
+  if (!tab || !(clock.value > lockedFinalDeadline.value)) return
+  const suffix = `，该环节已在 ${formatDate(tab.deadline_at)} 截止`
+  if (managementTabAnonymous.value) return `该评估内容已提交${suffix}`
+  const submission = tab.answer_submissions?.at(-1)
+  if (submission) return managementSubmissionMessage(submission, suffix)
+  return tab.submitted_at ? `以下内容由 评估人 在 ${formatDate(tab.submitted_at)} 提交${suffix}` : `该评估内容已提交${suffix}`
+})
 const calibrationDeadlinePassed = computed(() => clock.value > calibrationDeadline.value)
-watch([calibrationDeadline, unsubmittedStageDeadline], (deadlines, _, onCleanup) => {
+watch([calibrationDeadline, unsubmittedStageDeadline, lockedFinalDeadline], (deadlines, _, onCleanup) => {
   const hasUpcomingDeadline = () => deadlines.some(deadline => deadline >= clock.value)
   clock.value = Date.now()
   if (!hasUpcomingDeadline()) return
