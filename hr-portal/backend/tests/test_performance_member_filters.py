@@ -424,6 +424,7 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     ])
     event_table.create(api.db.session.connection())
     form = [{"id": "rating", "type": "custom", "name": "价值贡献", "items": [
+        {"id": "grade", "kind": "rating", "label": "评级", "options": [{"id": "good", "label": "优秀"}]},
         {"id": "note", "kind": "fill", "label": "做得好的"},
         {"id": "hidden", "kind": "fill", "label": "待改进的", "settings": {"allowView": False}},
     ]}]
@@ -437,7 +438,7 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     when = datetime(2026, 12, 6, 2, tzinfo=UTC)
     for task_id, node, kind, status, answers, submitted in (
         (12, 1, "evaluation", "pending", {}, None),
-        (13, 2, "evaluation", "completed", {"note": "<p>原始上级评估</p>", "hidden": "不可见"}, when),
+        (13, 2, "evaluation", "completed", {"grade": {"label": "优秀"}, "note": "<p>原始上级评估</p>", "hidden": "不可见"}, when),
         (14, 3, "calibration", "completed", {"note": "校准结果"}, when),
     ):
         api.db.insert(PerformanceNodeTask, id=task_id, project_id=1, cycle_ref="C1", member_snapshot_id=10,
@@ -483,6 +484,7 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     assert [sheet.max_column for sheet in evaluation] == [27, 33, 33, 27]
     assert evaluation["自评"]["T3"].value == "待完成"
     assert evaluation["自评"]["AB3"].value is None
+    assert evaluation["上级评估"]["AA3"].value == "优秀"
     assert evaluation["上级评估"]["AB3"].value == "原始上级评估"
     assert evaluation["上级评估"]["AC3"].value is None
     changes = responses["changes"]
@@ -493,6 +495,14 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     assert (detail["X3"].value, detail["AB3"].value, detail["AC3"].value) == ("绩效校准", "原始上级评估", "校准结果")
     assert overview["AL3"].value == "原始上级评估"
     assert detail["AD3"].value is None
+
+
+@pytest.mark.parametrize("grade", ["good", "优秀", {"option_id": "good"}, {"label": "优秀"}])
+def test_workbook_normalizes_legacy_rating_answers(grade):
+    from app.performance.member_export_data import _question_values
+
+    fields = {"价值贡献": [{"id": "grade", "type": "rating", "options": [{"id": "good", "label": "优秀"}]}]}
+    assert _question_values(fields, {"grade": grade}, ("价值贡献",)) == ["优秀"]
 
 
 def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula():

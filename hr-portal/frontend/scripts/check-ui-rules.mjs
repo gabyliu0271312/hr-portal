@@ -42,12 +42,12 @@ const compact = (text) => text?.trim().replace(/\s+/g, ' ') ?? ''
 
 function hardcodedStyle(prop, value, numeric) {
   const unquoted = value.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(['"])(?:\\.|(?!\1)[^\\])*\1/g, ' ')
-  const units = /(?<![\w-])(-?(?:\d+\.?\d*|\.\d+))(?:px|rem|em|ch|ex|cap|lh|pt|pc|cm|mm|in|q|ms|s)\b/gi
+  const units = /(?<![\w-])(-?(?:\d+\.?\d*|\.\d+))(px|rem|em|ch|ex|cap|lh|pt|pc|cm|mm|in|q|ms|s)\b/gi
   const literals = unquoted.replace(/\burl\([^)]*\)/gi, ' ').replace(/\bvar\(\s*--[\w-]+\s*\)/gi, ' ').replace(/--[\w-]+/g, ' ')
   if (/(?:^|[^\w-])#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*[\da-z]/i.test(literals)) return true
   if ((prop.startsWith('--') || /(?:background|color|shadow|border|outline|fill|stroke|filter|text-decoration|caret)/.test(prop))
     && (literals.toLowerCase().match(/[\w-]+/g) ?? []).some(word => Object.hasOwn(colorNames, word))) return true
-  if (Array.from(literals.matchAll(units)).some(([, value]) => Number(value) !== 0)) return true
+  if (Array.from(literals.matchAll(units)).some(([, value, unit]) => unit.toLowerCase() === 'px' || Number(value) !== 0)) return true
   if (/^(?:opacity|z-index|font-weight|line-height)$/.test(prop) && /[1-9]/.test(literals)) return true
   if (prop === 'font-family' && value && !/^\s*(?:var\(--[\w-]+\)|inherit|initial|unset|revert(?:-layer)?)\s*$/.test(value)) return true
   return numeric && Number(value) !== 0 && /^(?:--|font-size|letter-spacing|word-spacing|(?:min-|max-)?(?:width|height)|line-height|(?:margin|padding|gap|row-gap|column-gap|inset|border-width|border-radius|top|left|right|bottom)(?:-|$))/.test(prop)

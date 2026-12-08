@@ -44,12 +44,12 @@ class _PlainText(HTMLParser):
 def _text(value, field):
     if isinstance(value, list):
         return '\n'.join(text for item in value if (text := _text(item, field)) is not None) or None
-    if not isinstance(value, (str, int, float, bool)) or value == '':
-        return None
     if field['type'] == 'rating':
-        option = next((o for o in field.get('options') or () if str(o['id']) == str(value)), None)
+        from app.performance.projects_router import _matrix_rating_value
+
+        option = _matrix_rating_value(value, field.get('options') or [])
         return (option.get('label') or option.get('code')) if option else None
-    if field['type'] != 'rich_text':
+    if field['type'] != 'rich_text' or not isinstance(value, (str, int, float, bool)) or value == '':
         return None
     value = str(value)
     if not re.search(r'<[a-zA-Z/]|&(?:#\d+|\w+);', value):
