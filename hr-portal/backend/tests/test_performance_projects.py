@@ -1182,7 +1182,7 @@ async def test_result_opening_candidates_filter_before_pagination_and_post(monke
     monkeypatch.setattr(router, "_open_result", opening)
     async def execute(query):
         return SimpleNamespace(all=lambda: [(1, "OPENED")] if query.column_descriptions[0]["entity"] is router.PerformanceResultOpening else [])
-    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), commit=AsyncMock())
+    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), get=AsyncMock(return_value=None), commit=AsyncMock())
     page = await router.result_opening_people(1, page=1, page_size=1, keyword=None, context=context(), db=db)
     assert page.total == 5 and [item.employee_no for item in page.items] == ["DUP"]
     assert not page.items[0].can_open and page.items[0].unavailable_reason == "MULTIPLE_PROJECT_MEMBERSHIPS"
@@ -1202,6 +1202,110 @@ async def test_result_opening_candidates_filter_before_pagination_and_post(monke
     grants.clear()
     eligible, _ = await router._result_opening_candidates(rows, grants, db, now=datetime.now(UTC))
     assert eligible == []
+
+
+@pytest.mark.asyncio
+async def test_result_opening_obeys_current_organization_policy_for_started_project(monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+    from app.performance import projects_router as router
+    from app.performance.models import PerformanceOtherSetting
+
+    cycle = _pm_cycle(1)
+    project = _pm_project(1, "仅手动开通项目", 1)
+    view = SimpleNamespace(node_id="view", config={})
+    final = SimpleNamespace(id=11)
+    opening_config = {"manual_enabled": True, "automatic_enabled": False}
+    project.settings["flow_settings"] = {"node_settings": {"view": {"result_view": opening_config}},
+                                        "node_times": {"view": {"start_at": "2020-01-01T00:00:00Z"}}}
+    members = [SimpleNamespace(snapshot_id=10, employee_no=no, display_name=no, employment_status="在职")
+               for no in ("READY", "OPENED")]
+    tasks = [SimpleNamespace(target_employee_no=member.employee_no, node_snapshot_id=final.id, status="completed",
+                             submitted_at=datetime.now(UTC), answers={"grade": "A"}) for member in members]
+    schema = [{"fields": [{"id": "grade", "type": "rating", "options": [{"id": "A", "label": "A"}]}]}]
+    setting = PerformanceOtherSetting(id=1, manual_result_opening_enabled=True)
+    db = SimpleNamespace(get=AsyncMock(return_value=setting), commit=AsyncMock(),
+                         execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [(project.id, "OPENED")])))
+    grants = [(SimpleNamespace(is_active=True, function_permission_keys=["performance.frontend.result-open"]), SimpleNamespace(scope_type="GLOBAL"))]
+    access = _frontend_access(cycles=[cycle], manage_projects=[(project, cycle)], scopes={1: None},
+                              features={1: {"performance.frontend.progress"}}, manageable={cycle.cycle_ref})
+    monkeypatch.setattr(router, "resolve_frontend_access", AsyncMock(return_value=access))
+    monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=[(project, member) for member in members]))
+    monkeypatch.setattr(router, "_opening_access_grants", AsyncMock(return_value=grants))
+    monkeypatch.setattr(router, "_result_opening_employment_statuses", AsyncMock(return_value={}))
+    monkeypatch.setattr(router, "_opening_state", AsyncMock(return_value=(view, final, None, members, tasks, schema)))
+    opening = AsyncMock(return_value=True)
+    monkeypatch.setattr(router, "_open_result", opening)
+    monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ADMIN")))
+
+    async def people_rows(rows, *_):
+        return [router.ResultOpeningPerson(employee_no=member.employee_no, display_name=member.display_name,
+                project_id=project.id, project_name=project.name, can_open=True) for project, member in rows], []
+
+    async def result_node(*_, **__):
+        return [{"key": "view-result", "completed_count": 1}]
+
+    monkeypatch.setattr(router, "_result_opening_rows", people_rows)
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
+    monkeypatch.setattr(router, "_project_completion_nodes", result_node)
+
+    async def overview():
+        return (await router.project_management_overview(1, context(), db))["completion_nodes"][0]
+
+    async def people(keyword=None):
+        return await router.result_opening_people(1, page=1, page_size=50, keyword=keyword, context=context(), db=db)
+
+    assert (await overview())["can_open_result"] is True
+    enabled_page = await people()
+    assert enabled_page.manual_opening_enabled is True
+    assert [item.employee_no for item in enabled_page.items if item.can_open] == ["READY"]
+    setting.manual_result_opening_enabled = False
+    assert await overview() == {"key": "view-result", "completed_count": 1, "can_open_result": False, "openable_count": 0}
+    disabled_page = await people()
+    assert disabled_page.manual_opening_enabled is False
+    assert [(item.employee_no, item.can_open, item.unavailable_reason) for item in disabled_page.items] == [
+        ("READY", False, "ORG_MANUAL_OPENING_DISABLED"),
+    ]
+    empty_page = await people("no-match")
+    assert empty_page.items == [] and empty_page.manual_opening_enabled is False
+    payload = router.ResultOpeningBatchPayload(employee_nos=["READY", "OPENED"])
+    blocked = await router.open_cycle_results(1, payload, context(), db)
+    assert blocked.manual_opening_enabled is False and blocked.accepted_employee_nos == []
+    assert blocked.skipped_reasons == {"READY": "ORG_MANUAL_OPENING_DISABLED", "OPENED": "ALREADY_OPENED"}
+    assert await router._sync_automatic_openings(db, project) == 0
+    opening.assert_not_awaited()
+    assert opening_config == {"manual_enabled": True, "automatic_enabled": False}
+
+    auto_project = _pm_project(2, "自动开通项目", 1)
+    auto_project.settings["flow_settings"] = {"node_settings": {"view": {"result_view": {
+        "automatic_enabled": True, "automatic_rule": "PREVIOUS_IMMEDIATE",
+    }}}}
+    future_project = _pm_project(3, "未到开通时间的项目", 1)
+    future_project.settings["flow_settings"] = {"node_settings": {"view": {"result_view": {"manual_enabled": True}}},
+                                               "node_times": {"view": {"start_at": "2099-01-01T00:00:00Z"}}}
+    other_members = [SimpleNamespace(snapshot_id=10, employee_no=no, display_name=no, employment_status="在职")
+                     for no in ("AUTO", "FUTURE", "UNREADY")]
+    original_rows = [(project, member) for member in members]
+    mixed_rows = original_rows + list(zip([auto_project, future_project, project], other_members))
+    monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=mixed_rows))
+    expected = {"READY": "ORG_MANUAL_OPENING_DISABLED", "AUTO": "MANUAL_OPENING_DISABLED",
+                "FUTURE": "RESULT_VIEW_NOT_STARTED", "UNREADY": "RESULT_NOT_READY"}
+    assert {item.employee_no: item.unavailable_reason for item in (await people()).items} == expected
+    mixed = await router.open_cycle_results(1, router.ResultOpeningBatchPayload(employee_nos=list(expected)), context(), db)
+    assert not mixed.manual_opening_enabled and not mixed.accepted_employee_nos and mixed.skipped_reasons == expected
+    opening.assert_not_awaited()
+    monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=original_rows))
+    monkeypatch.setattr(router, "_opening_state", AsyncMock(return_value=(view, final, None, members[:1], tasks[:1], schema)))
+    assert await router._sync_automatic_openings(db, auto_project) == 1
+    assert opening.await_args.kwargs["actor_type"] == "SYSTEM"
+
+    setting.manual_result_opening_enabled = True
+    assert (await overview())["openable_count"] == 1
+    reopened = await router.open_cycle_results(1, payload, context(), db)
+    assert reopened.accepted_employee_nos == ["READY"] and reopened.skipped_reasons == {"OPENED": "ALREADY_OPENED"}
+    assert opening.await_count == 2
+    assert opening.await_args.kwargs["actor_type"] == "EMPLOYEE"
 
 
 @pytest.mark.asyncio
@@ -1248,7 +1352,7 @@ async def test_result_opening_live_employment_controls_get_post_and_overview(mon
         assert "source_snapshot_id" in sql and "live_employment_status" in sql
         values = [(1, 10, "E1", live, frozen)] if "performance_projects" in sql else [(10, "E1", live, frozen)]
         return SimpleNamespace(all=lambda: values)
-    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), commit=AsyncMock())
+    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), get=AsyncMock(return_value=None), commit=AsyncMock())
     page = await router.result_opening_people(1, page=1, page_size=50, keyword=None, context=context(), db=db)
     assert page.total == 1 and page.items[0].can_open is can_open
     assert page.items[0].unavailable_reason == (None if can_open else "EMPLOYEE_NOT_ACTIVE")
@@ -1283,7 +1387,7 @@ async def test_result_opening_people_without_final_result_keeps_masked_snapshot_
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="OPENER")))
     monkeypatch.setattr(router, "_communication_progress", AsyncMock(return_value={"E1": "1/2"}))
     monkeypatch.setattr(router, "_previous_published_position_levels", AsyncMock(return_value={"E1": "P5"}))
-    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])), scalar=AsyncMock(return_value=None))
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])), scalar=AsyncMock(return_value=None), get=AsyncMock(return_value=None))
     result = await router.result_opening_people(1, page=1, page_size=50, keyword=None, context=context(), db=db)
     assert result.total == 1 and result.rating_columns == []
     person = result.items[0]
@@ -1375,7 +1479,7 @@ async def test_result_opening_people_returns_snapshot_profiles_and_multiple_rati
         assert "performance_authorization_snapshot_people" in str(query)
         assert "source_snapshot_id" in str(query)
         return SimpleNamespace(all=lambda: [(10, "M1", "快照上级"), (10, "H1", "快照HRBP")])
-    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), scalar=AsyncMock(return_value=None))
+    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), scalar=AsyncMock(return_value=None), get=AsyncMock(return_value=None))
     result = await router.result_opening_people(1, page=1, page_size=50, keyword=None, context=context("performance.cycles.manage"), db=db)
     assert result.total == 2 and all(item.can_open for item in result.items)
     assert [column.model_dump() for column in result.rating_columns] == [{"key": "rating:grade", "label": "年度绩效"}, {"key": "rating:value", "label": "价值贡献"}]
@@ -1431,7 +1535,7 @@ async def test_result_opening_people_rating_columns_stable_across_pages_and_keyw
     previous = AsyncMock(return_value={})
     monkeypatch.setattr(router, "_communication_progress", progress)
     monkeypatch.setattr(router, "_previous_published_position_levels", previous)
-    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])), get=AsyncMock(return_value=None))
     pages = [await router.result_opening_people(1, page=page, page_size=1, keyword=None, context=context(), db=db) for page in [1, 2, 3]]
     expected = [{"key": f"rating:grade{i}", "label": f"评级{i}"} for i in [1, 2, 3]]
     assert all([column.model_dump() for column in page.rating_columns] == expected for page in pages)
@@ -1468,7 +1572,7 @@ async def test_result_opening_empty_list_skips_profile_queries(monkeypatch, keyw
     async def execute(query):
         return SimpleNamespace(all=lambda: [(1, "E1")] if has_rows and not keyword and query.column_descriptions[0]["entity"] is router.PerformanceResultOpening else [])
     result = await router.result_opening_people(1, page=1, page_size=50, keyword=keyword, context=context(),
-        db=SimpleNamespace(execute=AsyncMock(side_effect=execute)))
+        db=SimpleNamespace(execute=AsyncMock(side_effect=execute), get=AsyncMock(return_value=None)))
     assert result.items == [] and result.total == 0 and result.rating_columns == []
     unused.assert_not_awaited()
 
@@ -3444,12 +3548,9 @@ def test_project_result_view_modes_round_trip_and_reject_invalid_rule():
 
 
 @pytest.mark.asyncio
-async def test_new_project_manual_opening_follows_global_setting_but_existing_selection_is_preserved(monkeypatch):
-    async def disabled(_cls, _db):
-        return False
-
-    monkeypatch.setattr(PerformanceProjectService, "_manual_opening_allowed_for_new_project", classmethod(disabled))
-    service = PerformanceProjectService(object())
+async def test_new_project_manual_opening_follows_global_setting_but_existing_selection_is_preserved():
+    from unittest.mock import AsyncMock
+    service = PerformanceProjectService(SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(manual_result_opening_enabled=False))))
     flow = {"node_settings": {"view-1": {"result_view": {"automatic_enabled": False, "manual_enabled": True}}}}
     with pytest.raises(ProjectValidationError, match="组织内暂不允许手动开通绩效结果"):
         await service._validate_manual_opening_policy(flow)

@@ -35,7 +35,7 @@
         :selected-keys="tableSelectedKeys"
         :selection-count="rangeMode ? selectedCount : undefined"
         :scope-selection="rangeMode ? { all: allMatching && !excludedKeys.length, some: selectedCount > 0 && (!allMatching || excludedKeys.length > 0) } : undefined"
-        :selection-disabled="loading || actionLoading"
+        :selection-disabled="loading || actionLoading || openingDisabled"
         @update:selected-keys="updateSelection"
         @select-all="selectMatching"
         @clear-selection="clearSelection"
@@ -57,7 +57,7 @@
         :show-selection-bar="mode !== 'preview'"
         :selection-bar-animated="false"
         :selection-bar-target="selectionBarTarget"
-        :is-row-selectable="row => !loading && !actionLoading && row.selectable !== false"
+        :is-row-selectable="row => !loading && !actionLoading && !openingDisabled && row.selectable !== false"
         selection-key="task_id"
         row-key="task_id"
         @page-change="changePage"
@@ -80,14 +80,14 @@
           <div v-else class="table-state">{{ emptyText }}</div>
         </template>
         <template #selection-actions>
-          <UiButton v-if="mode === 'open-result'" variant="primary" :disabled="!selectedKeys.length || actionLoading" @click="handleAction('open-result')">开通结果</UiButton>
+          <UiButton v-if="mode === 'open-result'" variant="primary" :disabled="!selectedKeys.length || actionLoading || loading || openingDisabled" @click="handleAction('open-result')">开通结果</UiButton>
           <UiButton v-else-if="rangeMode" variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')">催办</UiButton>
           <PerformanceReminderButton v-else variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')" />
           <UiButton v-if="capabilities.canAuthorize" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('authorize')">授权他人处理</UiButton>
           <UiButton v-if="capabilities.canTransfer" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('transfer')">转交他人处理</UiButton>
         </template>
       </PerformanceManagementTable>
-      <div v-if="notice" class="performance-reminder-notice" role="status">{{ notice }}</div>
+      <div v-if="notice || openingDisabled" class="performance-reminder-notice" role="status">{{ notice || '本组织已不允许手动开通绩效结果' }}</div>
     </div>
     <PerformanceColumnVisibilityDrawer v-model="columnDrawerOpen" :columns="columns" :selected-keys="selectedColumnKeys" @confirm="applyColumns" />
     <PerformanceTaskDelegationDialog v-model="delegationOpen" :action="delegationAction" :tasks="delegationTasks" @completed="delegationCompleted" @refresh="load()" />
@@ -151,7 +151,7 @@ import { createReminderRequestId, defaultReminderColumns, reminderCellValue as d
 import { REMINDER_DELEGATION_HIDDEN_NODE_KEYS } from './performanceReminderDelegation'
 
 const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; useMemberPicker?: boolean }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
-const emit = defineEmits<{ filter: []; loaded: [total: number]; action: [action: 'authorize' | 'transfer'] }>()
+const emit = defineEmits<{ filter: []; loaded: [total: number]; action: [action: 'authorize' | 'transfer']; 'opening-policy-disabled': [] }>()
 const emptyFilters: PerformanceMemberFilters = { logic: 'and', conditions: [] }
 const filters = ref<PerformanceMemberFilters>()
 const filterAnchor = ref<HTMLElement | null>(null)
@@ -181,6 +181,7 @@ let reminderRequestKey = ''
 function clearSelection() { allMatching.value = false; excludedKeys.value = []; selectedKeys.value = []; reminderRequestId = '' }
 function selectMatching(checked: boolean) { clearSelection(); allMatching.value = checked }
 function updateSelection(keys: string[]) {
+  if (openingDisabled.value) return
   reminderRequestId = ''
   if (rangeMode.value && allMatching.value) {
     const next = new Set(excludedKeys.value)
@@ -229,6 +230,22 @@ const columnDrawerOpen = ref(false)
 const confirmOpen = ref(false)
 const remindConfirmOpen = ref(false)
 const openingForbidden = ref(false)
+const openingDisabled = ref(false)
+function setOpeningDisabled(disabled: boolean) {
+  const changed = openingDisabled.value !== disabled
+  openingDisabled.value = disabled
+  if (!disabled) return
+  clearSelection()
+  confirmOpen.value = false
+  if (changed) {
+    notice.value = ''
+    emit('opening-policy-disabled')
+  }
+}
+function applyOpeningPolicy(result: ReminderListResult) {
+  setOpeningDisabled(props.mode === 'open-result' && (result.manualOpeningEnabled === false
+    || result.items.some(item => item.unavailable_reason === 'ORG_MANUAL_OPENING_DISABLED')))
+}
 const emptyText = computed(() => props.mode === 'open-result' ? '暂无未开通绩效结果的人员' : props.mode === 'preview' ? '暂无符合条件的员工' : '暂无未完成的被评估人')
 const skipRecentlyReminded = ref(true)
 let requestSequence = 0
@@ -321,6 +338,7 @@ async function defaultProvider(query: Parameters<ReminderProvider>[0], silent = 
     return {
       items,
       total: result.total,
+      manualOpeningEnabled: result.manual_opening_enabled,
       columns: openingColumns(items, result.rating_columns),
       capabilities: { canRemind: false, canAuthorize: false, canTransfer: false, canExport: true },
     }
@@ -347,6 +365,7 @@ async function load({ silent = false } = {}) {
   try {
     const result = await (props.provider ? props.provider(query) : defaultProvider(query, silent))
     if (sequence !== requestSequence) return
+    applyOpeningPolicy(result)
     loadedKeyword.value = query.keyword
     loadedEmployeeNo.value = requestedEmployeeNo
     rows.value = cacheOpeningPeople(result.items)
@@ -388,6 +407,7 @@ async function initialize() {
     const provider = props.provider || defaultProvider
     const result = await provider(query)
     if (sequence !== requestSequence) return
+    applyOpeningPolicy(result)
     rows.value = cacheOpeningPeople(result.items)
     for (const row of result.items) taskMap.value.set(String(row.task_id), { task_id: Number(row.task_id), project_id: row.project_id || props.context.projectId, employee_no: row.employee_no, display_name: row.display_name, avatar_url: row.avatar_url, avatar_fallback_text: row.avatar_fallback_text, task_map: row.task_map || [], can_authorize: row.can_authorize })
     total.value = result.total
@@ -402,19 +422,21 @@ async function initialize() {
     if (rangeMode.value) {
       allMatching.value = selectAllEligible.value
       excludedKeys.value = []
-    } else if (selectAllEligible.value && props.mode === 'open-result') {
+    } else if (selectAllEligible.value && props.mode === 'open-result' && !openingDisabled.value) {
       let nextTotal = result.total
       if (nextTotal > result.items.length) {
         for (let nextPage = 1; (nextPage - 1) * 100 < nextTotal; nextPage++) {
           const next = await provider({ ...query, page: nextPage, pageSize: 100 })
           if (sequence !== requestSequence) return
+          applyOpeningPolicy(next)
+          if (openingDisabled.value) break
           if (!next.items.length && (nextPage - 1) * 100 < next.total) throw new Error('人员名单已变化，请刷新后重试')
           cacheOpeningPeople(next.items)
           nextTotal = next.total
         }
       }
-      selectedKeys.value = [...openingPeopleMap.value].filter(([, row]) => row.selectable !== false).map(([key]) => key)
-    } else if (selectAllEligible.value) {
+      if (!openingDisabled.value) selectedKeys.value = [...openingPeopleMap.value].filter(([, row]) => row.selectable !== false).map(([key]) => key)
+    } else if (selectAllEligible.value && props.mode !== 'open-result') {
       const selection: string[] = []
       for (let nextPage = 1; (nextPage - 1) * 100 < result.total; nextPage++) {
         const next = await provider({ ...query, page: nextPage, pageSize: 100 })
@@ -502,7 +524,7 @@ async function exportPreviewRows() {
 
 async function handleAction(action: 'remind' | 'authorize' | 'transfer' | 'open-result') {
   if (action === 'open-result') {
-    if (selectedKeys.value.length) confirmOpen.value = true
+    if (selectedKeys.value.length && !openingDisabled.value && !loading.value) confirmOpen.value = true
     return
   }
   if (action !== 'remind') {
@@ -573,7 +595,7 @@ async function confirmRemind() {
 }
 
 async function confirmResults() {
-  if (!selectedKeys.value.length || actionLoading.value || loading.value || error.value) return
+  if (!selectedKeys.value.length || actionLoading.value || loading.value || error.value || openingDisabled.value) return
   const submittedKeys = [...selectedKeys.value]
   const selected = [...new Set(submittedKeys.map(key => openingPeopleMap.value.get(key)).filter(row => row && row.selectable !== false && !openedEmployeeNos.value.has(row.employee_no)).map(row => row!.employee_no))]
   if (!selected.length) { confirmOpen.value = false; return }
@@ -592,6 +614,12 @@ async function confirmResults() {
       rows.value = cacheOpeningPeople(rows.value)
       for (const [key, row] of openingPeopleMap.value) {
         if (openedEmployeeNos.value.has(row.employee_no)) openingPeopleMap.value.set(key, { ...row, selectable: false, status: 'unavailable', unavailable_reason: 'ALREADY_OPENED' })
+      }
+      if (result.manual_opening_enabled === false || Object.values(result.skipped_reasons).includes('ORG_MANUAL_OPENING_DISABLED')) {
+        setOpeningDisabled(true)
+        notice.value = accepted ? `实际开通 ${accepted} 人；本组织已不允许手动开通其余绩效结果` : ''
+        await load()
+        return
       }
     }
     confirmOpen.value = false

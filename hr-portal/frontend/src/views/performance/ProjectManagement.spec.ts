@@ -1207,6 +1207,122 @@ describe('ProjectManagement', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true])('revalidates result opening on re-entry without showing a stale action (reminder return: %s)', async fromReminder => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'overview' })
+    const resultNode = { key: 'view-result', title: '查看绩效结果', status: 'active' as const, completed_count: 1, total_count: 2, completion_rate: 50, deadline_at: null, can_open_result: true, openable_count: 1 }
+    const enabled = overviewOf({ completion_nodes: [resultNode] })
+    vi.mocked(mockedApi.overview).mockResolvedValue(enabled)
+    const first = mountView()
+    await flushPromises()
+    expect(first.text()).toContain('去开通')
+    first.unmount()
+    if (fromReminder) {
+      routeQuery.from_reminder = '1'
+      usePerformanceProjectContextStore().saveManagementReturn(1, 'project_admin', undefined, {
+        overview: enabled, viewMode: 'by-person', scrollTop: 0, timeline: [], completion: { department: null, expanded: [], sortKey: '', sortOrder: '', resultView: 'opened' },
+      })
+    }
+    let finish!: (value: ProjectManagementOverview) => void
+    vi.mocked(mockedApi.overview).mockImplementation(async (_cycle, _scope, statistics) => statistics
+      ? new Promise(done => { finish = done }) : enabled)
+    const returned = mountView()
+    await flushPromises()
+    expect(finish).toBeTypeOf('function')
+    expect(returned.text()).not.toContain('去开通')
+    finish(overviewOf({ completion_nodes: [{ ...resultNode, can_open_result: false, openable_count: 0 }] }))
+    await flushPromises()
+    expect(returned.text()).not.toContain('去开通')
+    expect(returned.text()).toContain('50.00%')
+  })
+
+  it.each([false, true])('does not reuse an overview response from before a tab switch (late response: %s)', async late => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'overview', from_reminder: '1' })
+    const resultNode = { key: 'view-result', title: '查看绩效结果', status: 'active' as const, completed_count: 1, total_count: 2, completion_rate: 50, deadline_at: null, can_open_result: true, openable_count: 1 }
+    const enabled = overviewOf({ completion_nodes: [resultNode] })
+    usePerformanceProjectContextStore().saveManagementReturn(1, 'project_admin', undefined, {
+      overview: enabled, viewMode: 'by-person', scrollTop: 0, timeline: [], completion: { department: null, expanded: [], sortKey: '', sortOrder: '', resultView: 'opened' },
+    })
+    let finishOld!: (value: ProjectManagementOverview) => void
+    let finishFresh!: (value: ProjectManagementOverview) => void
+    vi.mocked(mockedApi.overview).mockImplementationOnce(() => new Promise(done => { finishOld = done }))
+      .mockImplementationOnce(() => new Promise(done => { finishFresh = done }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('.line-tab')[1].trigger('click')
+    await flushPromises()
+    if (!late) { finishOld(enabled); await flushPromises() }
+    await wrapper.findAll('.line-tab')[0].trigger('click')
+    await flushPromises()
+    expect(finishFresh).toBeTypeOf('function')
+    expect(wrapper.text()).not.toContain('去开通')
+    finishFresh(overviewOf({ completion_nodes: [{ ...resultNode, can_open_result: false, openable_count: 0 }] }))
+    if (late) finishOld(enabled)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('去开通')
+    expect(wrapper.text()).toContain('50.00%')
+  })
+
+  it('rechecks a result opening action from an older request after the page remounts', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'overview' })
+    const resultNode = { key: 'view-result', title: '查看绩效结果', status: 'active' as const, completed_count: 1, total_count: 2, completion_rate: 50, deadline_at: null, can_open_result: true, openable_count: 1 }
+    let finishOld!: (value: ProjectManagementOverview) => void
+    let finishFresh!: (value: ProjectManagementOverview) => void
+    const statistics = vi.fn()
+      .mockImplementationOnce(() => new Promise(done => { finishOld = done }))
+      .mockImplementationOnce(() => new Promise(done => { finishFresh = done }))
+    vi.mocked(mockedApi.overview).mockImplementation(async (_cycle, _scope, includesStatistics) => includesStatistics ? statistics() : overviewOf())
+    const first = mountView()
+    await flushPromises()
+    expect(finishOld).toBeTypeOf('function')
+    first.unmount()
+    const returned = mountView()
+    await flushPromises()
+    expect(returned.text()).not.toContain('去开通')
+    finishOld(overviewOf({ completion_nodes: [resultNode] }))
+    await flushPromises()
+    expect(finishFresh).toBeTypeOf('function')
+    expect(returned.text()).not.toContain('去开通')
+    finishFresh(overviewOf({ completion_nodes: [{ ...resultNode, can_open_result: false, openable_count: 0 }] }))
+    await flushPromises()
+    expect(returned.text()).not.toContain('去开通')
+    expect(returned.text()).toContain('50.00%')
+  })
+
+  it('suppresses a stale opening action without interrupting the pending project timeline', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', project_id: '3', tab: 'overview' })
+    const timeline = [{ node_id: 'appeal', node_name: '结果复议处理', node_type: 'result_reconsideration', node_order: 8, start_at: null, end_at: null, status: 'in_progress' as const }]
+    let finishTimeline!: (nodes: typeof timeline) => void
+    vi.mocked(mockedApi.timeline).mockImplementation(() => new Promise(done => { finishTimeline = done }))
+    const resultNode = { key: 'view-result', title: '查看绩效结果', status: 'active' as const, completed_count: 0, total_count: 1, completion_rate: 0, deadline_at: null, can_open_result: true, openable_count: 1 }
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({ completion_nodes: [resultNode] }))
+    const person = { employee_no: 'E001', display_name: '开通成员', project_id: 3, project_name: '项目' }
+    vi.spyOn(projectManagementApi, 'openingPeople')
+      .mockResolvedValueOnce({ manual_opening_enabled: true, items: [{ ...person, can_open: true, unavailable_reason: null }], total: 1, page: 1, page_size: 50 })
+      .mockResolvedValueOnce({ manual_opening_enabled: false, items: [{ ...person, can_open: false, unavailable_reason: 'RESULT_NOT_READY' }], total: 1, page: 1, page_size: 50 })
+    const opening = vi.spyOn(projectManagementApi, 'openResults').mockResolvedValue({ manual_opening_enabled: false, accepted_employee_nos: [], skipped_employee_nos: ['E001'], skipped_reasons: { E001: 'RESULT_NOT_READY' }, notification_status: 'pending_integration' })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.completion-node-card .node-action').trigger('click')
+    await flushPromises()
+    let finish!: (value: ProjectManagementOverview) => void
+    vi.mocked(mockedApi.overview).mockImplementationOnce(() => new Promise(done => { finish = done }))
+    await wrapper.getComponent({ name: 'PerformanceReminderPanel' }).get('.selection-bar .performance-button--primary').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--danger')!.click()
+    await flushPromises()
+    expect(opening).toHaveBeenCalledWith(1, ['E001'])
+    expect(finish).toBeTypeOf('function')
+    wrapper.getComponent({ name: 'PerformanceTaskOverlay' }).vm.$emit('close')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('去开通')
+    finish(overviewOf({ completion_nodes: [{ ...resultNode, can_open_result: false, openable_count: 0 }] }))
+    finishTimeline(timeline)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('去开通')
+    expect(wrapper.get('.management-timeline').text()).toContain('结果复议处理')
+    expect(mockedApi.timeline).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the opening list mounted after confirmation without refreshing the overview', async () => {
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({ completion_nodes: [
       { key: 'view-result', title: '查看绩效结果', status: 'active', completed_count: 0, total_count: 1, completion_rate: 0, deadline_at: null, can_open_result: true, openable_count: 1 },

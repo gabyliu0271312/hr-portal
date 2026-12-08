@@ -1175,13 +1175,13 @@ class PerformanceProjectService:
             raise ProjectValidationError("项目截止时间必须晚于开始时间")
         return name, description, normalized, settings
 
-    @classmethod
-    async def _manual_opening_allowed_for_new_project(cls, db: AsyncSession) -> bool:
+    @staticmethod
+    async def manual_result_opening_enabled(db: AsyncSession) -> bool:
         setting = await db.get(PerformanceOtherSetting, 1)
         return setting is None or bool(setting.manual_result_opening_enabled)
 
     async def _validate_manual_opening_policy(self, flow_settings: dict[str, Any], existing_settings: dict[str, Any] | None = None) -> None:
-        if await self._manual_opening_allowed_for_new_project(self.db):
+        if await self.manual_result_opening_enabled(self.db):
             return
         previous_nodes = (existing_settings or {}).get("flow_settings", {}).get("node_settings", {})
         for node_id, node_settings in flow_settings.get("node_settings", {}).items():

@@ -56,7 +56,7 @@
     </section>
     <PerformanceMemberReminderDialog v-if="memberReminderOpen" v-model="memberReminderOpen" :context="memberReminderContext" />
     <PerformanceTaskOverlay v-model="reminderOpen" :title="reminderContext?.title || '上级评估'" :description="reminderContext?.description" @close="closeReminder">
-      <PerformanceReminderPanel v-if="reminderContext" :context="reminderContext" :mode="reminderMode" :description="reminderContext.description" @filter="handleReminderFilter" />
+      <PerformanceReminderPanel v-if="reminderContext" :context="reminderContext" :mode="reminderMode" :description="reminderContext.description" @filter="handleReminderFilter" @opening-policy-disabled="handleOpeningPolicyDisabled" />
     </PerformanceTaskOverlay>
     <PerformanceReviewEvaluationDrawer
       v-if="drawerMember"
@@ -594,6 +594,16 @@ function onRevieweeAdded() {
   void loadOverview(currentCycleId)
 }
 
+function hasResultOpeningNode(loaded: ProjectManagementOverview | null) {
+  return loaded?.completion_nodes?.some(node => node.key === 'view-result' && node.configured !== false && node.status !== 'unavailable') ?? false
+}
+function hideResultOpening() {
+  const current = overview.value
+  const nodes = current?.completion_nodes
+  if (!current || !nodes?.some(node => node.key === 'view-result' && node.can_open_result)) return
+  overview.value = { ...current, completion_nodes: nodes.map(node =>
+    node.key === 'view-result' ? { ...node, can_open_result: false, openable_count: 0 } : node) }
+}
 function applyOverview(loaded: ProjectManagementOverview) {
   if (route.query.project_id && !loaded.projects.some(project => project.project_id === Number(route.query.project_id))) throw new Error('INVALID_MANAGEMENT_PROJECT')
   overview.value = loaded
@@ -601,6 +611,7 @@ function applyOverview(loaded: ProjectManagementOverview) {
 }
 
 let overviewRequest = 0
+let pendingOverviewStatistics: number | null = null
 let disposed = false
 let contextReady = false
 let selectingCycle = false
@@ -613,12 +624,15 @@ function retryOverview(statisticsOnly = false, background = false) {
   projectContext.invalidate()
   void loadOverview(activeCycleId.value, statisticsOnly, background)
 }
-async function loadOverview(cycleId?: number | null, statisticsOnly = false, background = false) {
+async function loadOverview(cycleId?: number | null, statisticsOnly = false, background = false, freshStatistics = false) {
   const request = ++overviewRequest
   let key = scopeKey.value
   const version = projectContext.cacheVersion
   const scope = { ...requestedScope.value }
   const includeStatistics = (statisticsOnly || background) && activeTab.value === 'overview'
+  pendingOverviewStatistics = includeStatistics ? request : null
+  const bypassCache = includeStatistics && (freshStatistics || hasResultOpeningNode(overview.value))
+  if (includeStatistics) hideResultOpening()
   loading.value = !statisticsOnly && !background
   statisticsLoading.value = statisticsOnly && !background
   if (!background) statisticsLoaded.value = false
@@ -627,12 +641,21 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
   error.value = ''
   const current = () => !disposed && request === overviewRequest && key === scopeKey.value && version === projectContext.cacheVersion
   try {
-    const resourceKey = ['management-overview', cycleId, scope, includeStatistics, ...(overviewRequestFilters.value ? [overviewFiltersKey.value] : [])]
-    const loadResource = () => overviewRequestFilters.value
-      ? projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics, overviewRequestFilters.value)
-      : projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics)
-    const loaded = await projectContext.loadResource(JSON.stringify(resourceKey), loadResource, 15_000)
+    const filters = overviewRequestFilters.value
+    const resourceKey = ['management-overview', cycleId, scope, includeStatistics, ...(filters ? [overviewFiltersKey.value] : [])]
+    let requestedHere = false
+    const loadResource = () => {
+      requestedHere = true
+      return filters ? projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics, filters)
+        : projectManagementApi.overview(cycleId ?? undefined, scope, includeStatistics)
+    }
+    let loaded = bypassCache ? await loadResource()
+      : await projectContext.loadResource(JSON.stringify(resourceKey), loadResource, 15_000, value => !hasResultOpeningNode(value))
     if (!current()) return
+    if (!requestedHere && hasResultOpeningNode(loaded)) {
+      loaded = await loadResource()
+      if (!current()) return
+    }
     if (loaded.active_cycle && cycleId != null && loaded.active_cycle.cycle_id !== cycleId) throw new Error('INVALID_MANAGEMENT_CYCLE')
     if (!route.query.management_role && (loaded.active_role || !loaded.categories)) {
       const role = loaded.active_role || 'project_admin'
@@ -669,6 +692,7 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
       }
     }
   } finally {
+    if (pendingOverviewStatistics === request) pendingOverviewStatistics = null
     if (!disposed && request === overviewRequest) {
       loading.value = false
       statisticsLoading.value = false
@@ -681,17 +705,26 @@ watch(overviewFiltersKey, () => {
 })
 watch([activeTab, loading], () => {
   if (activeTab.value !== 'overview') {
-    if (statisticsLoading.value) overviewRequest++
+    if (pendingOverviewStatistics === overviewRequest) {
+      overviewRequest++
+      pendingOverviewStatistics = null
+      statisticsLoaded.value = false
+    }
+    if (hasResultOpeningNode(overview.value)) {
+      statisticsLoaded.value = false
+      hideResultOpening()
+    }
     statisticsLoading.value = false
     statisticsError.value = ''
     return
   }
-  if (!loading.value && activeCycle.value && !statisticsLoaded.value && !statisticsLoading.value && !error.value && !statisticsError.value) void loadOverview(activeCycleId.value, true)
+  if (!loading.value && activeCycle.value && !statisticsLoaded.value && pendingOverviewStatistics !== overviewRequest && !error.value && !statisticsError.value) void loadOverview(activeCycleId.value, true)
 })
 
 function clearScopeState() {
   closeDelegationToast()
   overviewRequest++
+  pendingOverviewStatistics = null
   statisticsLoaded.value = false
   statisticsLoading.value = false
   statisticsError.value = ''
@@ -776,6 +809,7 @@ const timelineLoading = ref(false)
 const timelineError = ref('')
 if (returnSnapshot) {
   applyOverview(returnSnapshot.overview)
+  hideResultOpening()
   overviewViewMode.value = returnSnapshot.viewMode
   returnCompletion.value = returnSnapshot.completion
   timelineNodes.value = returnSnapshot.timeline
@@ -881,6 +915,10 @@ function handleOtherView(item: AuthorizationItem) {
   focusGroupDialogOpen.value = true
 }
 
+function handleOpeningPolicyDisabled() {
+  hideResultOpening()
+  if (activeTab.value === 'overview' && activeCycle.value) void loadOverview(activeCycleId.value, false, true, true)
+}
 function closeReminder() {
   reminderOpen.value = false
   reminderContext.value = null

@@ -146,7 +146,7 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
   function resourceScope(key: string) {
     return `${JSON.stringify([getToken(), employeeSwitchEpoch.value, activeCycleId.value, cacheVersion.value])}:${key}`
   }
-  async function loadResource<T>(key: string, loader: () => Promise<T>, ttlMs = 15_000): Promise<T> {
+  async function loadResource<T>(key: string, loader: () => Promise<T>, ttlMs = 15_000, shouldCache?: (value: T) => boolean): Promise<T> {
     const scopedKey = resourceScope(key)
     const now = Date.now()
     const cached = resources.get(scopedKey)
@@ -157,7 +157,7 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
     const pending = resourceRequests.get(scopedKey)
     if (pending) return pending as Promise<T>
     const request = loader().then(value => {
-      if (ttlMs > 0 && resourceRequests.get(scopedKey) === request && scopedKey === resourceScope(key)) {
+      if (ttlMs > 0 && resourceRequests.get(scopedKey) === request && scopedKey === resourceScope(key) && (!shouldCache || shouldCache(value))) {
         resources.set(scopedKey, { value, expiresAt: Date.now() + ttlMs })
       }
       return value
