@@ -2513,7 +2513,7 @@ def test_result_opening_requires_complete_tasks_and_configured_rating_answers():
     ({"value": "优秀", "label": "旧文案"}, True),
     ({"id": "retired-a", "label": "优秀"}, True),
     ({"label": "优秀"}, True),
-    ({"id": "优秀"}, False),
+    ({"id": "优秀"}, True),
     ({"label": "A"}, False),
     ({"id": "retired-b", "label": "达标"}, False),
     (" ", False),

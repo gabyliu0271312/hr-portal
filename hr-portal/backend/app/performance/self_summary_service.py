@@ -435,13 +435,21 @@ def resolve_rating_option(value: object, options: list[dict], *, historical: boo
         return next((option for option in options if option.get("id") is not None and str(option["id"]) == str(value)), None)
     if isinstance(value, list):
         value = value[0] if value else None
+    modes = (False, True)
     if isinstance(value, dict):
         ids = (("id", value.get("id")), ("id", value.get("option_id")))
-        groups = (ids, (("id", value.get("value")),), (("label", value.get("label")), ("label", value.get("value"))))
+        generic, label = value.get("value"), value.get("label")
+        generic_ids = (("id", generic),)
+        labels = (("label", label), ("label", generic))
+        if isinstance(generic, str) and isinstance(label, str) and generic.strip() == label.strip():
+            groups = ((ids, modes), (generic_ids, (False,)), (labels, modes), (generic_ids, (True,)))
+        else:
+            groups = ((ids, modes), (generic_ids, modes), (labels, modes))
+        groups += ((tuple(("label", candidate) for _, candidate in ids), modes),)
     else:
-        groups = ((("id", value),), (("label", value),))
-    for candidates in groups:
-        for normalize in (False, True):
+        groups = (((("id", value),), modes), ((("label", value),), modes))
+    for candidates, normalizations in groups:
+        for normalize in normalizations:
             for key, candidate in candidates:
                 if not isinstance(candidate, (str, int, float, bool)):
                     continue
