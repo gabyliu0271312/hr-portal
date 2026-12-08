@@ -140,6 +140,8 @@ def test_calibration_result_changed_counts_first_formal_result_against_empty_aud
     ({"grade": "<A>"}, {"grade": "<A>", "note": "<p><br></p>"}, "no"),
     ({}, {"grade": "<A>"}, "yes"),
     ({}, {"historical_note": "<p><br></p>"}, None),
+    ({"historical_note": ["同意", "<p><br></p>"]}, {"historical_note": ["不同意", "<p><br></p>"]}, "yes"),
+    ({"historical_note": ["同意", None]}, {"historical_note": ["同意", "<p><br></p>"]}, None),
     ({"grade": "A"}, {"grade": "A", "historical_note": "<p><br></p>"}, None),
     ({"grade": "A"}, {"grade": "B", "historical_note": "<p><br></p>"}, "yes"),
     ({"grade": "A", "note": None}, {"grade": "A", "note": "<p><br></p>"}, "no"),

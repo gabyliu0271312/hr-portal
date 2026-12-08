@@ -191,7 +191,7 @@ async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rost
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["visible", "empty", "frozen_empty", "frozen_empty_without_tasks", "prompt_only", "hidden_answer"])
+@pytest.mark.parametrize("scenario", ["visible", "empty", "legacy_without_content", "frozen_empty", "frozen_empty_without_tasks", "prompt_only", "hidden_answer"])
 async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_360_backend, monkeypatch, scenario):
     from fastapi import HTTPException
     from app.performance.models import PerformanceNodeTask, PerformanceTemplateWorkflow
@@ -216,8 +216,10 @@ async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_
 
     monkeypatch.setattr(data.db, "get", get_with_workflow)
     monkeypatch.setattr(data.db, "execute", execute)
-    if scenario == "empty":
+    if scenario in {"empty", "legacy_without_content"}:
         data.evaluations.clear()
+        if scenario == "legacy_without_content":
+            del template["content"]
     elif scenario in {"frozen_empty", "frozen_empty_without_tasks"}:
         template["content"] = []
         if scenario == "frozen_empty_without_tasks":
@@ -233,7 +235,7 @@ async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_
     feedback = await data.routes._reviewer_360_reference(
         data.project, data.snapshot.id, data.task.target_employee_no, data.target, data.evaluations, relation, data.db, viewer_ref="M1",
     )
-    if scenario in {"visible", "empty"}:
+    if scenario in {"visible", "empty", "legacy_without_content"}:
         roster = await data.invites.manager_invite_preview(data.task.id, context(), data.db)
         assert roster.total == feedback["expected_count"] == (2 if scenario == "visible" else 0)
         assert feedback["evaluate_ratio"]["completion"] == ("0/2" if scenario == "visible" else "0/0")

@@ -670,7 +670,7 @@ async def _reviewer_360_reference_projection(project, node, source_task, relatio
     if not _reference_is_viewable(relation):
         return {}, []
     frozen = (node.config or {}).get("template")
-    if source_task is None and isinstance(frozen, dict) and not frozen.get("content"):
+    if source_task is None and isinstance(frozen, dict) and "content" in frozen and not frozen["content"]:
         return frozen, []
     load_template = _reference_template if content_loaded else _reference_template_metadata
     template = await load_template(source_task, node, project, db)

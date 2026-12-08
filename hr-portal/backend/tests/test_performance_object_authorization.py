@@ -169,6 +169,7 @@ class _FocusDb:
             roles_of_managing_scope=["leader"], activity_ids=[], project_ref=None, employee_nos=["B", "A"])
         self.projects = []
         self.members = {3: {"A"}, 4: {"B"}}
+        self.project_orgs = {"A": "New/Team", "B": "Org/Team"}
         self.permission = None
         self.events = []
         self.pending_events = []
@@ -220,7 +221,7 @@ class _FocusDb:
         elif "FROM performance_project_members" in text:
             rows = list(self.members[statement.compile().params["snapshot_id_1"]])
             if statement.column_descriptions[0]["name"] == "PerformanceProjectMember":
-                rows = [SimpleNamespace(employee_no=no, organization_ref="New/Team" if no == "A" else "Org/Team") for no in rows]
+                rows = [SimpleNamespace(employee_no=no, organization_ref=self.project_orgs.get(no, "Org/Team")) for no in rows]
         elif "FROM performance_audit_events" in text:
             rows = self.events
         elif "FROM users" in text:
@@ -617,6 +618,8 @@ async def test_focus_named_view_uses_only_selected_role_and_project(focus_auth, 
     db.group.employee_nos = ["A", "LEGACY", "B"]
     db.projects = [SimpleNamespace(id=3, project_ref="P3", administrators=[]), SimpleNamespace(id=4, project_ref="P4", administrators=[])]
     db.people[1].organization_ref = "New/Team"
+    if tab == "semester":
+        db.project_orgs["A"] = "Previous/Team"
     db.permission = SimpleNamespace(hrbp_employee_no="actor", scope=["New"], invisible_people=[])
     admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.admin",), (), ("performance.cycles.manage",))
     monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda _: facade)

@@ -336,10 +336,13 @@ def _calibration_answer_blank(value, field):
     return value is None
 
 
-def _untyped_calibration_markup(value):
-    if isinstance(value, str):
-        return bool(value.strip()) and self_summary_value_empty({}, value)
-    return isinstance(value, list) and any(_untyped_calibration_markup(item) for item in value)
+def _calibration_untyped_content(value):
+    if isinstance(value, list):
+        parts = [_calibration_untyped_content(item) for item in value]
+        return [part for part, _ in parts], any(unknown for _, unknown in parts)
+    if isinstance(value, str) and self_summary_value_empty({}, value):
+        return None, bool(value.strip())
+    return value, False
 
 
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
@@ -417,10 +420,19 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
     finals = _final_result_nodes(nodes)
     schema = _final_result_schema(finals[0]) if len(finals) == 1 else []
     fields = {field["id"]: field for section in schema for field in section.get("fields") or []}
-    uncertain = {key for key in before.keys() | after.keys() if key not in fields and before.get(key) != after.get(key)
-                 and (_untyped_calibration_markup(before.get(key)) or _untyped_calibration_markup(after.get(key)))}
-    before_content = {key: value for key, value in before.items() if key not in uncertain and not _calibration_answer_blank(value, fields.get(key, {}))}
-    after_content = {key: value for key, value in after.items() if key not in uncertain and not _calibration_answer_blank(value, fields.get(key, {}))}
+    uncertain = False
+    before_content, after_content = {}, {}
+    for key in before.keys() | after.keys():
+        field = fields.get(key)
+        left, right = before.get(key), after.get(key)
+        if field is None and left != right:
+            left, uncertain_left = _calibration_untyped_content(left)
+            right, uncertain_right = _calibration_untyped_content(right)
+            uncertain |= uncertain_left or uncertain_right
+        if not _calibration_answer_blank(left, field or {}):
+            before_content[key] = left
+        if not _calibration_answer_blank(right, field or {}):
+            after_content[key] = right
     if not before_content:
         if not exact_before or not after_content:
             return None

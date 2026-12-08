@@ -345,7 +345,7 @@ class PerformanceObjectAuthorizationService:
                 PerformanceProjectMemberSnapshot.project_id == project.id,
                 PerformanceProjectMemberSnapshot.cycle_ref == cycle_ref,
             ).order_by(PerformanceProjectMemberSnapshot.snapshot_version.desc()).limit(1))
-            use_project_hrbp = project_scope and configured
+            use_project_hrbp = group.tab == "project" and configured
             members = (await self.db.execute(select(PerformanceProjectMember if use_project_hrbp else PerformanceProjectMember.employee_no).where(
                 PerformanceProjectMember.snapshot_id == member_snapshot.id,
             ))).scalars().all() if member_snapshot else []
@@ -369,11 +369,7 @@ class PerformanceObjectAuthorizationService:
                 leader_scope &= inner
             scope |= leader_scope
         if configured and group.tab != "project":
-            cycle_hrbp_scope = {person.employee_no for person in people if matching_hrbp_employee_nos(person, configured)}
-            if project_scope:
-                scope &= cycle_hrbp_scope
-            else:
-                scope |= cycle_hrbp_scope
+            scope.update(person.employee_no for person in people if matching_hrbp_employee_nos(person, configured))
         if "activity_manager" in selected and PERFORMANCE_PROJECT_ADMIN_ROLE_CODE in enabled:
             resolved = await self.snapshot_service.resolve_scopes(
                 cycle_ref, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
