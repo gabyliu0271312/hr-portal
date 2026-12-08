@@ -7099,6 +7099,33 @@ async def test_rating_code_survives_hydration_and_schema_without_changing_form_l
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_rating_color_refresh_distinguishes_metadata_and_reserved_rule_levels(refresh):
+    from app.performance.self_summary_service import hydrate_self_summary_template
+
+    levels = [
+        {"id": "one", "code": "A", "description": "可读说明", "color": "#ff0000"},
+        {"id": "two", "code": "A", "description": "可读说明", "color": "#0000ff"},
+        {"id": "three", "code": "B", "color": "#00ff00"},
+    ]
+
+    class Db:
+        async def execute(self, _statement):
+            question = SimpleNamespace(id=101, description="", display_mode="标签样式")
+            return SimpleNamespace(all=lambda: [(question, SimpleNamespace(config={"levels": levels}))])
+
+    options = [
+        {"id": "legacy", "code": "A", "color": "#aaaaaa"},
+        {"id": "three", "color": "#bbbbbb"},
+        {"id": "local", "code": "B", "color": "#cccccc"},
+    ]
+    template = {"content": [{"type": "rating", "ratingOptionId": "101", "options": options}]}
+    resolved = (await hydrate_self_summary_template(template, Db(), refresh_rating_colors=refresh))["content"][0]["options"]
+    assert resolved[0]["description"] == "可读说明"
+    assert [option["color"] for option in resolved] == ["#aaaaaa", "#00ff00" if refresh else "#bbbbbb", "#cccccc"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["one", "不合格", {"label": "不合格"}, {"id": "one"}])
 async def test_rating_headers_use_rule_code_color_without_changing_answer_counts(statistics_db, answer):
     from app.performance.projects_router import project_management_statistics, project_matrix

@@ -507,7 +507,7 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     pytest.param(4, {"note": "不推断"}, None, None, id="missing-after"),
     pytest.param(4, {}, {"hidden": "不可导出"}, None, id="hidden"),
     pytest.param(4, {"note": "按期交付"}, {"note": "按期交付", "other": "主动协作"}, (None, "主动协作"), id="same-label-add"),
-    pytest.param(4, {"note": "原文"}, {"note": "修订", "other": "主动协作"}, None, id="same-label-ambiguous"),
+    pytest.param(4, {"note": "原文"}, {"note": "修订", "other": "主动协作"}, ("1. 原文\n2. （空白）", "1. 修订\n2. 主动协作"), id="same-label-multiple-changes"),
 ])
 def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula(source_task_id, old, new, expected):
     from openpyxl import load_workbook

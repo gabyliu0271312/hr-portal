@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from html import escape, unescape
 from html.parser import HTMLParser
@@ -127,20 +128,27 @@ async def hydrate_self_summary_template(template: dict, db: AsyncSession, *, ref
                 levels_by_id = {
                     str(level["id"]): level for level in levels if level.get("id") is not None
                 }
-                levels_by_code = {}
-                for level in levels:
-                    if level.get("code") is not None:
-                        code = str(level["code"])
-                        levels_by_code[code] = None if code in levels_by_code else level
-                for option in target["options"]:
-                    level = levels_by_id.get(str(option.get("id")))
-                    if level is None and option.get("code") is not None:
-                        level = levels_by_code.get(str(option["code"]))
+                levels_by_code = {
+                    str(level["code"]): level for level in levels if level.get("code") is not None
+                }
+                options = target["options"]
+                if refresh_rating_colors:
+                    rule_codes = Counter(str(level["code"]) for level in levels if level.get("code") is not None)
+                    template_codes = Counter(str(option["code"]) for option in options if option.get("code") is not None)
+                    template_ids = {str(option["id"]) for option in options if option.get("id") is not None}
+                for option in options:
+                    exact_match = levels_by_id.get(str(option.get("id")))
+                    code = str(option["code"]) if option.get("code") is not None else None
+                    level = exact_match or levels_by_code.get(code)
                     if not level:
                         continue
-                    if refresh_rating_colors and "color" in level:
-                        option["color"] = level["color"]
                     defaults = _option(level, 0)
+                    if refresh_rating_colors:
+                        if exact_match or (rule_codes[code] == template_codes[code] == 1 and str(level.get("id")) not in template_ids):
+                            if "color" in level:
+                                option["color"] = level["color"]
+                        else:
+                            defaults.pop("color", None)
                     if "level_description" in option and "description" not in option:
                         defaults["description"] = option["level_description"]
                     for key, value in defaults.items():

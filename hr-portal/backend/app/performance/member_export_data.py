@@ -331,12 +331,16 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
         cells = []
         has_changes = False
         for label in _QUESTIONS:
-            pairs = {(_text(old.get(field['id']), field), _text(new.get(field['id']), field))
+            pairs = {field['id']: (_text(old.get(field['id']), field), _text(new.get(field['id']), field))
                      for field in question_fields.get(label, ()) if field['id'] in audited_fields}
-            differences = {pair for pair in pairs if pair[0] != pair[1]}
-            choices = differences or pairs
-            cells.extend(next(iter(choices)) if len(choices) == 1 else (None, None))
-            has_changes |= len(differences) == 1
+            differences = [pair for pair in pairs.values() if pair[0] != pair[1]]
+            if len(differences) > 1:
+                cells.extend('\n'.join(f'{index}. {value if value is not None else "（空白）"}'
+                                       for index, value in enumerate(side, 1)) for side in zip(*differences))
+            else:
+                choices = differences or set(pairs.values())
+                cells.extend(next(iter(choices)) if len(choices) == 1 else (None, None))
+            has_changes |= bool(differences)
         if not has_changes:
             return
         name = _person_name(people, source, _actor(event))
