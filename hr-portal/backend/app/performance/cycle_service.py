@@ -23,6 +23,10 @@ from app.data.employee_roster_contract import (
     require_employee_roster_columns,
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.performance.cycle_stage_service import (
+    CycleStageOptions, auto_group_stages, check_stage_update, cycle_stage_project_states,
+    stage_error, stage_node_options, validate_stages,
+)
 from app.performance.models import (
     AUTHORIZATION_SNAPSHOT_STATUS_LOCKED,
     CYCLE_LEAVER_MODE_CREATE_TASK,
@@ -46,7 +50,7 @@ from app.performance.models import (
 )
 from app.performance.reviewer_360_policy_service import Anonymous360Config, InvitationOutOfRangeTipsConfig, validate_cycle_360_configs
 from app.performance.snapshot_service import PerformanceAuthorizationSnapshotService, RosterAuthorizationInput
-from app.performance.comparison_config_service import PerformanceComparisonConfigService, started_project_condition
+from app.performance.comparison_config_service import PerformanceComparisonConfigService
 
 
 class CycleValidationError(ValueError):
@@ -271,11 +275,11 @@ class PerformanceCycleService:
         summaries = {cycle_ref: (0, 0, []) for cycle_ref in cycle_refs}
         if not cycle_refs:
             return summaries
-        started_refs = set((await self.db.execute(select(PerformanceProject.cycle_ref).where(
-            PerformanceProject.cycle_ref.in_(cycle_refs), started_project_condition(),
-        ))).scalars().all())
+        project_states = await cycle_stage_project_states(self.db, cycle_refs)
         for cycle in cycles:
-            cycle._comparison_rules_editable = cycle.cycle_ref not in started_refs
+            states = project_states.get(cycle.cycle_ref, ())
+            cycle._comparison_rules_editable = PROJECT_STATUS_STARTED not in states
+            cycle._semester_stages_editable = not states
 
         counts = (
             await self.db.execute(
@@ -342,27 +346,42 @@ class PerformanceCycleService:
             return list(values)
         return [cycle.template_id] if getattr(cycle, "template_id", None) else []
 
-    async def validate_templates(self, payload: dict, cycle=None) -> None:
+    async def validate_templates(self, payload: dict, cycle=None, *, lock: bool = True) -> list[PerformanceTemplate]:
         ids = payload.get("template_ids")
         if ids is None:
-            return
-        if cycle is not None:
-            cycle = (await self.db.execute(select(PerformanceCycle).where(PerformanceCycle.id == cycle.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
+            return []
         previous = self.template_ids(cycle) if cycle is not None else []
+        templates = {}
         for template_id in sorted(set(ids)):
-            template = (await self.db.execute(select(PerformanceTemplate).where(PerformanceTemplate.id == template_id).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+            statement = select(PerformanceTemplate).where(PerformanceTemplate.id == template_id)
+            if lock:
+                statement = statement.with_for_update().execution_options(populate_existing=True)
+            template = (await self.db.execute(statement)).scalar_one_or_none()
             if template is None or template.template_kind != "performance" or (template.status != "active" and template_id not in previous):
                 raise CycleValidationError("只能选择已启用的绩效模板")
+            templates[template_id] = template
         removed = set(previous) - set(ids)
-        if removed:
+        if lock and removed:
             projects = (await self.db.execute(select(PerformanceProject).where(PerformanceProject.cycle_ref == cycle.cycle_ref))).scalars().all()
             if any((project.settings or {}).get("template_id") in removed for project in projects):
                 raise CycleValidationError("模板已被项目使用，不能从周期中移除")
+        return [templates[template_id] for template_id in dict.fromkeys(ids)]
+
+    async def stage_options(self, template_ids, cycle_id=None) -> CycleStageOptions:
+        cycle = await self.get_cycle(cycle_id) if cycle_id is not None else None
+        templates = await self.validate_templates({"template_ids": template_ids}, cycle, lock=False)
+        nodes = await stage_node_options(self.db, templates)
+        return CycleStageOptions(stages=auto_group_stages(nodes), nodes=nodes)
 
     async def create_cycle(self, payload: dict[str, Any], *, actor_type: str, actor_id: int) -> PerformanceCycle:
         payload = self._normalize_payload(payload)
         self._validate_payload(payload)
-        await self.validate_templates(payload)
+        templates = await self.validate_templates(payload)
+        stages = payload.get("semester_stages", [])
+        if payload.get("semester_stages_revision", 0) != 0:
+            stage_error("CYCLE_STAGES_VERSION_CONFLICT", "新建周期环节版本必须为0", 409)
+        if "semester_stages" in payload:
+            validate_stages(stages, await stage_node_options(self.db, templates))
         comparison_rules = await PerformanceComparisonConfigService(self.db).normalize_rules(payload.get("semester_diff_rules", []), payload.get("template_ids") or [])
         if payload.get("comparison_rules_revision", 0) != 0:
             from app.performance.comparison_config_service import comparison_error
@@ -376,6 +395,8 @@ class PerformanceCycleService:
             period_subtype=payload.get("period_subtype"),
             template_id=payload.get("template_id"),
             template_ids=payload.get("template_ids") or [],
+            semester_stages=stages,
+            semester_stages_revision=1 if stages else 0,
             semester_diff_rules=comparison_rules,
             comparison_rules_revision=1 if comparison_rules else 0,
             start_at=payload["start_at"],
@@ -416,6 +437,15 @@ class PerformanceCycleService:
         if forbidden:
             raise CycleValidationError("周期创建后不支持修改锁定规则")
         cycle = (await self.db.execute(select(PerformanceCycle).where(PerformanceCycle.id == cycle.id).with_for_update().execution_options(populate_existing=True))).scalar_one()
+        current_stages = getattr(cycle, "semester_stages", None) or []
+        previous_ids = self.template_ids(cycle)
+        template_ids = payload.get("template_ids", previous_ids)
+        stages = current_stages
+        stage_revision = 0
+        states = ()
+        if "semester_stages" in payload or "semester_stages_revision" in payload or (current_stages and set(template_ids) != set(previous_ids)):
+            states = (await cycle_stage_project_states(self.db, [cycle.cycle_ref])).get(cycle.cycle_ref, ())
+            stages, stage_revision = check_stage_update(cycle, payload, template_ids, previous_ids, states)
         if isinstance(cycle, PerformanceCycle) and await self.db.scalar(select(PerformanceProject.id).where(PerformanceProject.cycle_ref == cycle.cycle_ref, PerformanceProject.status == PROJECT_STATUS_STARTING).limit(1)):
             raise CycleValidationError("周期内有项目启动中，暂不能修改周期设置")
         try:
@@ -427,9 +457,15 @@ class PerformanceCycleService:
             setting = await self.db.get(PerformanceOtherSetting, 1)
             if setting is None or not setting.overdue_single_submission_enabled or not setting.cycle_overdue_submission_override_enabled:
                 raise CycleValidationError("未开启按周期关闭逾期任务提交机会")
-        await self.validate_templates(payload, cycle)
+        stage_write = "semester_stages" in payload and not states
+        templates = await self.validate_templates({"template_ids": template_ids} if stage_write else payload, cycle)
+        if stage_write:
+            validate_stages(stages, await stage_node_options(self.db, templates))
         before = self.serialize(cycle)
-        await PerformanceComparisonConfigService(self.db).update_rules(cycle, payload, payload.get("template_ids", self.template_ids(cycle)))
+        if stages != current_stages:
+            cycle.semester_stages = stages
+            cycle.semester_stages_revision = stage_revision + 1
+        await PerformanceComparisonConfigService(self.db).update_rules(cycle, payload, template_ids)
         changed_leaver_fields = any(field in payload and payload[field] != getattr(cycle, field) for field in ("leaver_enabled", "leaver_start_date", "leaver_end_date"))
         if changed_leaver_fields and datetime.now(UTC) >= normalize_cycle_datetime(cycle.start_at):
             raise CycleValidationError("绩效环节已开始，不能修改离职人员参评范围")
@@ -892,6 +928,14 @@ class PerformanceCycleService:
 
     @staticmethod
     def serialize(cycle: PerformanceCycle) -> dict[str, Any]:
+        return {
+            "semester_stages": getattr(cycle, "semester_stages", None) or [],
+            "semester_stages_revision": getattr(cycle, "semester_stages_revision", 0) or 0,
+            **PerformanceCycleService._serialize_base(cycle),
+        }
+
+    @staticmethod
+    def _serialize_base(cycle: PerformanceCycle) -> dict[str, Any]:
         return {"semester_diff_rules": getattr(cycle, "semester_diff_rules", None) or [], "comparison_rules_revision": getattr(cycle, "comparison_rules_revision", 0) or 0, "comparison_rules_editable": getattr(cycle, "_comparison_rules_editable", True), "comparison_rules_editable_reason": None if getattr(cycle, "_comparison_rules_editable", True) else "已有启动项目，暂不支持修改", "id": cycle.id, "cycle_ref": cycle.cycle_ref, "name": cycle.name, "language": cycle.language, "period_year": cycle.period_year, "period_type": cycle.period_type, "period_subtype": getattr(cycle, "period_subtype", None), "template_id": getattr(cycle, "template_id", None), "template_ids": PerformanceCycleService.template_ids(cycle), "start_at": cycle.start_at.isoformat(), "end_at": cycle.end_at.isoformat(), "created_at": cycle.created_at.isoformat() if getattr(cycle, "created_at", None) else None, "lock_rule": cycle.lock_rule, "lock_at": cycle.lock_at.isoformat() if cycle.lock_at else None, "pre_lock_sync_mode": cycle.pre_lock_sync_mode, "pre_lock_adjust_until": cycle.pre_lock_adjust_until.isoformat() if getattr(cycle, "pre_lock_adjust_until", None) else None, "leaver_enabled": cycle.leaver_enabled, "leaver_start_date": cycle.leaver_start_date.isoformat() if cycle.leaver_start_date else None, "leaver_end_date": cycle.leaver_end_date.isoformat() if cycle.leaver_end_date else None, "leaver_participation_mode": cycle.leaver_participation_mode, "allow_delete_360": bool(getattr(cycle, "allow_delete_360", False)), "anonymous_360_config": getattr(cycle, "anonymous_360_config", None) or Anonymous360Config().model_dump(), "invitation_out_of_range_tips_config": getattr(cycle, "invitation_out_of_range_tips_config", None) or InvitationOutOfRangeTipsConfig().model_dump(), "overdue_submission_enabled": getattr(cycle, "overdue_submission_enabled", True), "overdue_submission_scope": getattr(cycle, "overdue_submission_scope", "EVALUATION"), "status": cycle.status}
 
     @staticmethod

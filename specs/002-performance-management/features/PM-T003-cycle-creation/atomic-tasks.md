@@ -6,6 +6,15 @@
 
 ## 任务清单
 
+- [ ] PM-T003-I17 双模板周期环节配置与评估入口
+  - 范围已确认（2026-12-07）：评估设置内按真实模板流程归组、调整、保存回显；工作台待办与绩效评估左侧消费同一分组。周期概览、催办、专用 360°／校准入口、任务填写与权限模型不改。
+  - 用户于 2026-12-07 确认[蓝图 v1](../../ui-blueprints/PM-T003-cycle-creation.md#7-pm-t003-i17-双模板周期环节配置与评估入口--v1)及[独立预览图](../../ui-blueprints/PM-T003-I17-cycle-stage-blueprint-v1.png)。新建／编辑沿用原路由；说明使用绩效共享全屏弹窗。项目启动中暂锁分组，首个项目成功启动后锁定，旧周期不回填。
+  - 契约：`POST /performance/cycles/stage-options` 只读真实模板流程，沿用周期管理权限（403）；原周期 POST/PATCH/GET 持久化并回读 `semester_stages`，编辑随 `semester_stages_revision` 校验；兼容或覆盖校验拒绝 422，启动锁或版本冲突拒绝 409，旧客户端省略字段时不覆盖已有分组。工作台待办和评估导航只在原权限裁剪后输出 `{id, name}`，选项目后仍走原项目／节点／任务入口。
+  - 后端：最初周期／项目套件 1421 项通过、4 项失败、6 项跳过。隔离对照确认未由 I17 引入：评级配色用例在当前上级快照夹具下已通过；其余 3 项只修测试，360° 邀请／确认总览按实际配置验证逾期限制开关，管理抽屉夹具补项目启动状态。定向 13 项通过；完整复跑 1425 项通过、0 失败、6 项隔离数据库验收跳过，1 项既有 `python_multipart` 弃用警告。此前 I17 定向 9 项通过，覆盖归组、回读、版本冲突、启动锁、预览权限和运行期分组投影；不等于真实落库验收。
+  - 前端：最初三页回归 327 项通过、2 项失败；隔离副本去掉 I17 改动后仍复现。共享控件改为原生单选框，旧用例仍查按钮；仅修正既有用例的选择器，完整复跑 CycleManagement／Review／Workbench 329 项通过、0 失败。此前 I17 定向 7 项通过，`npm run build`（vue-tsc＋Vite）、6 个 Vue 文件 UI 规范检查（0 违规）和本卡路径差异空白检查通过。
+  - 浏览器（真实 Vue 页面＋隔离内存 API）：验证整体和单卡折叠、键盘排序、兼容转移、拆组改名→一次 PATCH（版本 1→2）→重开回显，全屏说明可点击关闭或按 Escape，均恢复触发项焦点；完成轮次无未捕获页面错误。初次保存夹具漏返回离职日期的 `null`，修正后复验通过。已查看[编辑器实测图](../../ui-blueprints/PM-T003-I17-cycle-stage-editor-implemented.png)及[说明实测图](../../ui-blueprints/PM-T003-I17-cycle-stage-help-implemented.png)。工作台和评估页仅做自动化验证，未做浏览器端到端验收。
+  - 数据库／发布：Alembic 唯一 head `0334_performance_cycle_stages` 接 `0333_people_avatar_cache`，双向离线 SQL 生成通过。无可用隔离 PostgreSQL，真实升降级、API→SQL→重开及启动并发未验；不以离线 SQL 或夹具替代。未提交、推送、部署或操作生产，整卡保持未勾选。
+
 - [ ] PM-T003-I07-F05 重复被评估人提示、独立名单和自动排除（2026-11-24）
   - Authority/reading：用户明确授权完成REA交互及全局token统一；已读Spec002基线/ADR-001/PM-T003、执行/验收契约、Spec012通用UI门禁N000/N00/N11。既有页面局部增强无新信息架构，采用本轮确认DOM和交互，不建独立报告/脚本/测试文档。
   - Scope：前端ProjectSettingsPage、共享ConflictNotice组合及conflict composable、TextButton aria-label优先级、api/performance.ts、tokens.css及既有页面测试；后端project_service/projects_router/member_service及既有projects测试；本功能规格/交互/任务及open-questions。前后端按文件独占，不覆盖其他变更。

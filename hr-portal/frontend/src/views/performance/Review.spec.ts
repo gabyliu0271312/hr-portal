@@ -27,6 +27,7 @@ import SelfSummaryTask from './SelfSummaryTask.vue'
 import PerformanceDialogShell from '@/components/performance/PerformanceDialogShell.vue'
 import PerformanceResultScopeView from '@/components/performance/PerformanceResultScopeView.vue'
 import PerformanceReviewContent from '@/components/performance/PerformanceReviewContent.vue'
+import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformanceTabbedSurface, { performanceAnalysisTabs } from '@/components/performance/PerformanceTabbedSurface.vue'
 import PerformanceLineTabs from '@/components/performance/PerformanceLineTabs.vue'
 import PerformanceReviewScopeAnalysis from '@/components/performance/PerformanceReviewScopeAnalysis.vue'
@@ -950,6 +951,50 @@ describe('PerformanceReview', () => {
     vi.spyOn(projectManagementApi, 'memberReminderTasks').mockResolvedValue({ items: [], total: 0, can_remind: true })
     vi.spyOn(performanceWorkbenchApi, 'taskPeople').mockResolvedValue([])
     vi.spyOn(performanceWorkbenchApi, 'taskDistributionTips').mockResolvedValue({ enabled: false, total_people: 0, rated_people: 0, rules: [], lines: [] })
+  })
+
+  it('opens a cycle stage from the workbench and switches projects without changing the original task entry', async () => {
+    routeQuery = reactive({ cycle_id: '1', cycle_stage: 'summary-stage' })
+    replace.mockImplementation(async ({ query }: { query: Record<string, string> }) => {
+      for (const key of Object.keys(routeQuery)) if (!(key in query)) delete routeQuery[key]
+      Object.assign(routeQuery, query)
+    })
+    const group = { id: 'summary-stage', name: '统一工作总结' }
+    const projects = [overview.projects[0]!, { ...overview.projects[0]!, project_id: 2, project_name: '项目 B' }]
+    const overviews = projects.map((project, index) => ({ ...overview, projects, active_project: project, categories: [{
+      ...overview.categories[0]!, nodes: [{ ...overview.categories[0]!.nodes[0]!, cycle_stage: group, node_id: `summary-${index + 1}`, task_id: 11 + index }],
+    }] }))
+    usePerformanceProjectContextStore().setNavigation(navigationOf(1, { review_projects: projects }))
+    vi.mocked(performanceReviewApi.navigation).mockResolvedValue({ projects, overviews })
+    vi.mocked(performanceReviewApi.overview).mockImplementation(async projectId => overviews[projectId === 2 ? 1 : 0]!)
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.review-node').map(item => item.text())).toHaveLength(1)
+    expect(wrapper.get('.review-node.active').text()).toContain(group.name)
+    expect(wrapper.get('.review-heading h2').text()).toBe(group.name)
+    expect(replace).toHaveBeenLastCalledWith({ query: { cycle_id: '1', project_id: '1', node: 'summary-1' } })
+    const selector = wrapper.getComponent(PerformanceSearchSelect)
+    expect(selector.props('options')).toEqual(projects.map(p => ({ value: String(p.project_id), label: p.project_name })))
+    selector.vm.$emit('update:modelValue', '2')
+    await flushPromises()
+    expect(replace).toHaveBeenLastCalledWith({ query: { cycle_id: '1', project_id: '2', node: 'summary-2' } })
+    expect(wrapper.findAll('.review-node')).toHaveLength(1)
+    const content = wrapper.getComponent(PerformanceReviewContent)
+    expect(content.props('node')?.task_id).toBe(12)
+    content.vm.$emit('open-node', content.props('node')!)
+    await flushPromises()
+    expect(push).toHaveBeenLastCalledWith('/performance/review/self-summary?task_id=12&project_id=2&node=summary-2')
+    wrapper.unmount()
+  })
+
+  it('rejects a group absent from authorized navigation without requesting any project task', async () => {
+    routeQuery = { cycle_id: '1', cycle_stage: 'not-visible' }
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('.error-state').text()).toContain('当前周期环节不存在或无权查看')
+    expect(performanceReviewApi.overview).not.toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it.each(['evaluation', 'calibration', 'result_communication', 'reviewer_360_confirm'])('passes the real %s source and 360 scope to the member dialog', async taskKind => {

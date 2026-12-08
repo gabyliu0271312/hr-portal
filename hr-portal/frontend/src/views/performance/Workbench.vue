@@ -97,7 +97,21 @@ const timelineProject = computed(() => projects.value.reduce<PerformanceWorkbenc
   return earliest
 }, null))
 const projectTodos = (state: 'pending' | 'completed') => projects.value.flatMap(project => (snapshots.value[project.project_id]?.[state] || []).map(todo => ({ ...todo, project_id: project.project_id })))
-const pendingTodos = computed(() => projectTodos('pending'))
+const pendingTodos = computed(() => {
+  const groups: ReturnType<typeof projectTodos>[] = []
+  const byStage = new Map<string, ReturnType<typeof projectTodos>>()
+  for (const todo of projectTodos('pending')) {
+    const stage = todo.cycle_stage?.id
+    const existing = stage ? byStage.get(stage) : undefined
+    if (existing) existing.push(todo)
+    else {
+      const group = [todo]
+      if (stage) byStage.set(stage, group)
+      groups.push(group)
+    }
+  }
+  return groups
+})
 const completedTodos = computed(() => projectTodos('completed'))
 const loading = ref(true)
 const error = ref('')
@@ -105,19 +119,22 @@ const devAdminDebug = ref(false)
 const activeCycle = computed(() => projectContext.cycles.find(cycle => cycle.cycle_id === projectContext.activeCycleId))
 const visibleTodos = computed<WorkbenchTodoItem[]>(() => {
   const pending = todoTab.value === 'pending'
-  return (pending ? pendingTodos.value : completedTodos.value).map(todo => {
-    const dueAt = todo.due_at || snapshots.value[todo.project_id]?.timeline.find(node => node.node_id === todo.node_id)?.end_at
+  return (pending ? pendingTodos.value : completedTodos.value.map(todo => [todo])).map(group => {
+    const todo = group[0]!
+    const stage = pending ? todo.cycle_stage : undefined
+    const grouped = group.length > 1
+    const dueAt = grouped ? undefined : todo.due_at || snapshots.value[todo.project_id]?.timeline.find(node => node.node_id === todo.node_id)?.end_at
     const formatted = formatDisplayDateTime(dueAt, '')
-    const showCount = (todo.node_type === 'evaluation' && !isSelfEvaluationNode(todo)) || todo.node_type === 'result_communication'
-    const overdue = pending && todo.overdue_count > 0
+    const showCount = !grouped && ((todo.node_type === 'evaluation' && !isSelfEvaluationNode(todo)) || todo.node_type === 'result_communication')
+    const overdue = pending && !grouped && todo.overdue_count > 0
     return {
-      key: `${todo.project_id}-${todo.node_id}-${todo.task_id ?? ''}`,
-      name: todo.node_name,
-      href: todoHref(todo),
+      key: stage ? `cycle-stage:${stage.id}` : `${todo.project_id}-${todo.node_id}-${todo.task_id ?? ''}`,
+      name: stage?.name || todo.node_name,
+      href: stage ? `/performance/review?${new URLSearchParams({ cycle_id: String(activeCycleId.value || ''), cycle_stage: stage.id })}` : todoHref(todo),
       icon: resolveTodoIcon(todo),
       deadlineLabel: overdue ? `逾期 ${todo.overdue_count} 人` : pending ? resolveDeadlineLabel(dueAt) : '',
       overdue,
-      dueAt: formatted ? `${formatted}（GMT+8）` : '未配置',
+      dueAt: grouped ? '按项目查看' : formatted ? `${formatted}（GMT+8）` : '未配置',
       pendingCount: showCount ? todo.pending_count : undefined,
     }
   })

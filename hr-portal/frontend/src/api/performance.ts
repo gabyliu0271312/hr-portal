@@ -105,6 +105,7 @@ export interface PerformanceWorkbenchTimelineNode {
 }
 
 export interface PerformanceWorkbenchTaskGroup {
+  cycle_stage?: Pick<PerformanceCycleStage, 'id' | 'name'>
   task_id?: number
   node_id: string
   node_type: string
@@ -395,6 +396,7 @@ export type PerformanceReviewMemberContext = PersonAvatarFields & {
 }
 
 export interface PerformanceReviewNode {
+  cycle_stage?: Pick<PerformanceCycleStage, 'id' | 'name'>
   project_id?: number
   scope_key?: string
   comparison?: PerformanceComparisonResult | null
@@ -3212,7 +3214,28 @@ export interface PerformanceInvitationOutOfRangeTipsConfig {
   tips: Partial<Record<'zh-CN' | 'en-US', string>>
 }
 
+export interface PerformanceCycleStage {
+  id: string
+  name: string
+  members: Array<{ template_id: number; node_id: string }>
+}
+
+export interface PerformanceCycleStageOptions {
+  stages: PerformanceCycleStage[]
+  nodes: Array<{
+    template_id: number
+    node_id: string
+    name: string
+    template_name: string
+    executor_label: string
+    compatibility_key: string
+  }>
+}
+
 export interface PerformanceCycle {
+  semester_stages?: PerformanceCycleStage[]
+  semester_stages_revision?: number
+  semester_stages_editable?: boolean
   anonymous_360_config?: PerformanceAnonymous360Config | null
   invitation_out_of_range_tips_config?: PerformanceInvitationOutOfRangeTipsConfig | null
   semester_diff_rules?: PerformanceComparisonRule[]
@@ -3259,9 +3282,13 @@ export interface PerformanceCyclePage {
   page_size: number
 }
 
-export type PerformanceCyclePayload = Omit<PerformanceCycle, 'id' | 'cycle_ref' | 'created_at' | 'status' | 'people_count' | 'department_count' | 'project_count' | 'projects' | 'comparison_rules_editable' | 'comparison_rules_editable_reason'>
+export type PerformanceCyclePayload = Omit<PerformanceCycle, 'id' | 'cycle_ref' | 'created_at' | 'status' | 'people_count' | 'department_count' | 'project_count' | 'projects' | 'comparison_rules_editable' | 'comparison_rules_editable_reason' | 'semester_stages_editable'>
 
 export const performanceCycleApi = {
+  async stageOptions(payload: { template_ids: number[]; cycle_id?: number }): Promise<PerformanceCycleStageOptions> {
+    const { data } = await api.post<PerformanceCycleStageOptions>('/performance/cycles/stage-options', payload)
+    return data
+  },
   async comparisonOptions(payload: PerformanceComparisonCandidatesPayload): Promise<PerformanceComparisonCandidates> {
     const { data } = await api.post<PerformanceComparisonCandidates>('/performance/cycles/comparison-options', payload)
     return data

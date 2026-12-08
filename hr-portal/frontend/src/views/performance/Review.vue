@@ -6,7 +6,7 @@
       :categories="sidebarCategories"
       :cycles="projectContext.cycles"
       :active-cycle-id="projectContext.activeCycleId"
-      :selected-node-id="resultScopeKind ? selectedNodeId : calibrationSelected ? '__calibration__' : isReviewer360Node(selectedNode || {}) ? '__reviewer-360__' : `${activeProjectId}:${selectedNodeId}`"
+      :selected-node-id="sidebarNodeId"
       :loading="loading"
       @select-cycle="selectCycle"
       @select-node="selectNode"
@@ -42,13 +42,16 @@
       :project-id="activeProjectId"
       :member-preference-scope="activeProjectId && projectContext.activeCycleId && selectedNodeId ? { cycle_ref: projectContext.activeCycleId, scene: 'evaluation', project_id: activeProjectId, node_id: selectedNodeId } : undefined"
       :result-unavailable="resultUnavailable"
-      :content-title="selectedNode?.node_type === 'result_view' ? resultPageTitle : undefined"
-      @retry="loadOverview(activeProjectId)"
+      :content-title="selectedNode?.node_type === 'result_view' ? resultPageTitle : selectedNode?.cycle_stage?.name"
+      @retry="retryReview"
       @open-node="openNode"
       @open-member="openMember"
       @remind-evaluate="openEvaluateReminder"
     >
-      <template #heading-actions><PerformanceResultReconsiderationMenu v-if="selectedNode?.node_type === 'result_view' && !resultLoading && !resultError && !reconsiderationError" :status="reconsideration" :expired="reconsiderationExpired" :busy="reconsiderationBusy" @start="reconsiderationPanel?.open()" /></template>
+      <template #heading-actions>
+        <PerformanceSearchSelect v-if="stageProjectOptions.length > 1" class="review-stage-project" aria-label="切换项目" selection-style="plain" :clearable="false" :options="stageProjectOptions" :model-value="String(activeProjectId)" @update:model-value="selectStageProject" />
+        <PerformanceResultReconsiderationMenu v-if="selectedNode?.node_type === 'result_view' && !resultLoading && !resultError && !reconsiderationError" :status="reconsideration" :expired="reconsiderationExpired" :busy="reconsiderationBusy" @start="reconsiderationPanel?.open()" />
+      </template>
       <div v-if="selectedNode?.node_type === 'result_view'" class="review-results" aria-label="我的绩效结果">
         <div v-if="resultLoading" role="status">正在加载绩效结果…</div>
         <div v-else-if="resultError" role="alert">{{ resultError }} <button type="button" @click="loadMyResults">重新加载</button></div>
@@ -107,6 +110,7 @@ import {
   type PerformanceResultRegion,
 } from '@/api/performance'
 import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
+import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformanceMemberReminderDialog from '@/components/performance/PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
 import PerformanceResultReconsideration from '@/components/performance/PerformanceResultReconsideration.vue'
@@ -253,6 +257,28 @@ const projectCategories = computed(() => {
   const order = ['mine', 'others', 'team', 'other']
   return categories.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
 })
+const stageNavigationId = (category: string, stage: string) => `cycle-stage:${category}:${stage}`
+const stageSources = computed(() => {
+  const sources = new Map<string, ReviewNavigationNode[]>()
+  for (const category of projectCategories.value) {
+    for (const node of category.nodes) {
+      if (!node.cycle_stage || !node.project_id) continue
+      const key = stageNavigationId(category.key, node.cycle_stage.id)
+      const group = sources.get(key)
+      if (group) group.push(node)
+      else sources.set(key, [node])
+    }
+  }
+  return sources
+})
+const selectedStageKey = computed(() => Array.from(stageSources.value).find(([, nodes]) => nodes.some(node =>
+  node.project_id === activeProjectId.value && node.node_id === selectedNodeId.value,
+))?.[0])
+const stageProjectOptions = computed(() => {
+  const sources = stageSources.value.get(selectedStageKey.value || '') || []
+  return reviewProjects.value.filter(project => sources.some(node => node.project_id === project.project_id))
+    .map(project => ({ value: String(project.project_id), label: project.project_name }))
+})
 const reviewer360Nodes = computed(() => projectCategories.value.flatMap(category => category.nodes)
   .filter(node => node.project_id && isReviewer360Node(node)))
 const reviewer360NotStarted = computed(() => reviewer360Nodes.value.length > 0 && reviewer360Nodes.value.every(node => node.status === 'not_started'))
@@ -269,7 +295,16 @@ const visibleCategories = computed(() => projectCategories.value.map(category =>
       nodes.push({ ...node, navigation_id: '__calibration__', status })
       continue
     }
-    if (!isReviewer360Node(node)) { nodes.push(node); continue }
+    if (!isReviewer360Node(node)) {
+      if (!node.cycle_stage) { nodes.push(node); continue }
+      const key = stageNavigationId(category.key, node.cycle_stage.id)
+      if (nodes.some(item => item.navigation_id === key)) continue
+      const sources = stageSources.value.get(key) || [node]
+      const preferred = sources.find(item => item.project_id === activeProjectId.value) || sources[0]!
+      const status = (['overdue', 'pending', 'not_started', 'completed'] as const).find(value => sources.some(item => item.status === value)) || preferred.status
+      nodes.push({ ...preferred, navigation_id: key, node_name: node.cycle_stage.name, status })
+      continue
+    }
     if (nodes.some(isReviewer360Node)) continue
     const status = ['overdue', 'pending', 'not_started', 'completed'].find(value => feedback.some(item => item.show_status !== false && item.status === value)) as PerformanceReviewNode['status'] || 'completed'
     nodes.push({ ...node, navigation_id: '__reviewer-360__', status, show_status: feedback.some(item => item.show_status !== false) })
@@ -282,6 +317,8 @@ const allNodes = computed(() => projectCategories.value.flatMap(category => cate
 const selectedNode = computed(() => resultScopeKind.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : overview.value?.active_project?.project_id === activeProjectId.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : null)
 const teamNodeSelected = computed(() => projectCategories.value.some(category => category.key === 'team' && category.nodes.some(node => node.project_id === activeProjectId.value && node.node_id === selectedNodeId.value)))
 const calibrationSelected = computed(() => selectedNode.value?.node_type === 'calibration' && selectedNode.value.status !== 'not_started' || route.query.calibration_open === '1')
+const sidebarNodeId = computed(() => resultScopeKind.value ? selectedNodeId.value : calibrationSelected.value ? '__calibration__'
+  : isReviewer360Node(selectedNode.value || {}) ? '__reviewer-360__' : selectedStageKey.value || `${activeProjectId.value}:${selectedNodeId.value}`)
 const entryLoading = computed(() => loading.value && !projectContext.navigationReady && !(calibrationSelected.value && projectContext.activeCycleId))
 watch([activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
 const drawerMember = ref<{ node: PerformanceReviewNode; member: PerformanceReviewMemberContext; task_id: number; active_tab: string; memberListEntry?: boolean } | null>(null)
@@ -318,7 +355,8 @@ async function copyDrawerLink() {
 }
 function restoreDrawer() {
   const taskId = Number(route.query.rootReviewId)
-  const node = projectCategories.value.flatMap(category => category.nodes).find(item => item.node_id === String(route.query.node || '') && (!route.query.member_project_id || item.project_id === Number(route.query.member_project_id)))
+  const projectId = Number(route.query.member_project_id) || activeProjectId.value
+  const node = projectCategories.value.flatMap(category => category.nodes).find(item => item.node_id === String(route.query.node || '') && item.project_id === projectId)
   if (!Number.isSafeInteger(taskId) || taskId <= 0 || !node || !(node.task_kind === 'evaluation' || performanceReviewDisplay(node.node_type)?.completedView === 'drawer')) return
   if (drawerMember.value?.task_id === taskId && drawerMember.value.node.node_id === node.node_id) {
     drawerMember.value.active_tab = !route.query.activeTab || route.query.activeTab === node.node_id ? 'evaluation' : String(route.query.activeTab)
@@ -470,7 +508,55 @@ async function selectProject(rawProjectId: number | string) {
     await loadOverview(projectId, true)
   } else await loadOverview(projectId)
 }
+async function openCycleStage(stageId: string) {
+  const cycleId = projectContext.activeCycleId
+  loading.value = true
+  error.value = ''
+  await loadReviewNavigation(cycleId)
+  if (disposed || cycleId !== projectContext.activeCycleId || route.query.cycle_stage !== stageId) return
+  const sources = Array.from(stageSources.value.values()).flat().filter(node => node.cycle_stage?.id === stageId)
+  const actionable = sources.filter(node => node.status === 'pending' || node.status === 'overdue')
+  const candidates = actionable.length ? actionable : sources
+  const source = candidates.find(node => node.project_id === activeProjectId.value) || candidates[0]
+  if (reviewNavigationError.value || !source) {
+    error.value = reviewNavigationError.value || '当前周期环节不存在或无权查看'
+    loading.value = false
+    return
+  }
+  await selectStageSource(source)
+}
+function retryReview() {
+  if (typeof route.query.cycle_stage === 'string') void openCycleStage(route.query.cycle_stage)
+  else void loadOverview(activeProjectId.value)
+}
+async function selectStageSource(node: ReviewNavigationNode) {
+  const projectId = node.project_id
+  const cycleId = projectContext.activeCycleId
+  if (!projectId || !cycleId) return
+  const reload = overview.value?.active_project?.project_id !== projectId || Boolean(routeTaskId())
+  if (reload) loading.value = true
+  resultsEntry.value = false
+  error.value = ''
+  drawerOpen.value = false
+  drawerMember.value = null
+  projectContext.setActiveProjectId(projectId)
+  projectContext.setSelectedReviewNode(projectId, node.node_id)
+  selectedNodeId.value = node.node_id
+  await router.replace({ query: { cycle_id: String(cycleId), project_id: String(projectId), node: node.node_id } })
+  if (disposed || activeProjectId.value !== projectId || projectContext.activeCycleId !== cycleId || selectedNodeId.value !== node.node_id) return
+  if (reload) await loadOverview(projectId)
+  else loading.value = false
+}
+function selectStageProject(value: string | string[] | null) {
+  const node = stageSources.value.get(selectedStageKey.value || '')?.find(item => String(item.project_id) === value)
+  if (node && node.project_id !== activeProjectId.value) void selectStageSource(node)
+}
 async function selectNode(node: ReviewNavigationNode) {
+  if (node.navigation_id && stageSources.value.has(node.navigation_id)) {
+    const sources = stageSources.value.get(node.navigation_id)!
+    await selectStageSource(sources.find(source => source.project_id === node.project_id) || sources[0]!)
+    return
+  }
   const cycleId = projectContext.activeCycleId
   resultsEntry.value = false
   if (node.project_id && node.project_id !== activeProjectId.value) {
@@ -601,6 +687,10 @@ onMounted(async () => {
       ...(route.query.member_project_id ? { member_project_id: route.query.member_project_id, employee_no: route.query.employee_no, rootReviewId: route.query.rootReviewId, activeTab: route.query.activeTab } : {}),
     } })
   }
+  if (!scopeRoute() && typeof route.query.cycle_stage === 'string') {
+    await openCycleStage(route.query.cycle_stage)
+    return
+  }
   if (projectContext.navigation && !projectContext.navigation.review_projects.some(project => project.project_id === activeProjectId.value)) {
     if (routeProjectId > 0 && !scopeRoute()) { error.value = '当前项目不存在或无权查看'; loading.value = false; return }
     projectContext.setActiveProjectId(projectContext.navigation.review_projects[0]?.project_id ?? null)
@@ -629,6 +719,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.review-stage-project { inline-size: min(35vw, var(--performance-project-search-width)); }
 .review-pane-loading { flex: 1; min-block-size: var(--performance-tab-loading-content-height); }
 .review-results{min-width:0;width:100%;color:var(--color-text-primary)}
 .result-region{min-width:0}.result-region + .result-region{margin-top:var(--spacing-4)}
