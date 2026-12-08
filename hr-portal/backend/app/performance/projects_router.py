@@ -10782,6 +10782,17 @@ def _is_review_analysis_node(node):
             and ((node.config or {}).get("template") or {}).get("executor_role_code") != "assessment.reviewer_360")
 
 
+async def _latest_review_member_rows(rows, project, db):
+    if getattr(project, "status", None) != PROJECT_STATUS_STARTED or not any(
+        _is_review_analysis_node(node) for _, node, _ in rows
+    ):
+        return rows
+    snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
+    return [row for row in rows if not _is_review_analysis_node(row[1]) or (
+        row[0].member_snapshot_id == snapshot_id and row[0].cycle_ref == project.cycle_ref
+    )]
+
+
 async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node_id=None, phase_id=None):
     if context.management_role:
         raise HTTPException(422, "MANAGEMENT_REVIEW_SCOPE_CONFLICT")
@@ -11058,13 +11069,8 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
         scope += (PerformanceNodeTask.id.in_([task.id for task in business_scope["tasks"]]),)
     schema_rows = await _workbench_task_member_rows(db, scope, handler)
     project = await db.get(PerformanceProject, project_id)
-    if state == "all" and getattr(project, "status", None) == PROJECT_STATUS_STARTED and any(
-        _is_review_analysis_node(node) for _, node, _ in schema_rows
-    ):
-        snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project_id)))
-        schema_rows = [row for row in schema_rows if not _is_review_analysis_node(row[1]) or (
-            row[0].member_snapshot_id == snapshot_id and row[0].cycle_ref == project.cycle_ref
-        )]
+    if state == "all":
+        schema_rows = await _latest_review_member_rows(schema_rows, project, db)
     rows = [row for row in schema_rows if state == "all" or row[0].status == state]
     if state == "pending":
         rows = [row for row in rows if _task_is_available(row[0], row[1], project)]

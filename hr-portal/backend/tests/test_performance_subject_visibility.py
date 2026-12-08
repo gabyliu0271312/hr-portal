@@ -313,33 +313,39 @@ async def test_column_preferences_builds_cycle_schema_without_loading_member_pag
 
 
 @pytest.mark.asyncio
-async def test_evaluation_column_preferences_uses_handler_scope_without_row_hydration(monkeypatch):
+@pytest.mark.parametrize("node_type", ["result_communication", "evaluation"])
+async def test_evaluation_column_preferences_uses_handler_scope_without_row_hydration(monkeypatch, node_type):
     from unittest.mock import AsyncMock
     from app.performance import column_preferences_router as routes, projects_router
 
     cycle = SimpleNamespace(id=7, cycle_ref="C7")
-    project = SimpleNamespace(cycle_ref="C7")
-    node = SimpleNamespace(id=12, node_type="result_communication", config={})
-    db = SimpleNamespace(scalar=AsyncMock(side_effect=[cycle, node]))
+    project = SimpleNamespace(id=3, cycle_ref="C7", status="STARTED")
+    node = SimpleNamespace(id=12, node_type=node_type, config={"template": {"executor_role_code": "assessment.line_manager"}})
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=[cycle, node, 20]))
     account = context()
-    rows = [(SimpleNamespace(id=1), node, None)]
+    rows = [(SimpleNamespace(member_snapshot_id=snapshot, cycle_ref=cycle_ref), node, None)
+            for snapshot, cycle_ref in [(20, "C7"), (10, "C7"), (20, "C6")]]
+    expected_rows = rows if node_type == "result_communication" else rows[:1]
     scope = AsyncMock(return_value=rows)
+    ratings = AsyncMock(return_value=({}, {}))
     metadata = AsyncMock(return_value=([], {}))
     schema = column_schema([], ["department"], scene="evaluation")
     monkeypatch.setattr(projects_router, "_get_project", AsyncMock(return_value=project))
     monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="E1")))
     monkeypatch.setattr(projects_router, "_workbench_task_member_rows", scope)
-    monkeypatch.setattr(projects_router, "_workbench_rating_metadata", AsyncMock(return_value=({}, {})))
+    monkeypatch.setattr(projects_router, "_workbench_rating_metadata", ratings)
     monkeypatch.setattr(projects_router, "_communication_final_rating_values", metadata)
     build = AsyncMock(return_value=(schema, [], {}, {}))
     monkeypatch.setattr(projects_router, "_workbench_member_column_schema", build)
     read_page = AsyncMock(side_effect=AssertionError("column settings must not hydrate evaluation rows"))
     monkeypatch.setattr(projects_router, "workbench_task_people", read_page)
 
-    assert await routes._schema_for(db, account, "C7", "evaluation", 3, "communicate", None) == schema
+    assert await routes._schema_for(db, account, "C7", "evaluation", 3, "review", None) == schema
     assert scope.await_args.args[2] == "E1"
-    metadata.assert_awaited_once_with(project, [], db, include_schema=True)
-    build.assert_awaited_once_with(rows, project, account, "E1", db, {}, [])
+    ratings.assert_awaited_once_with(expected_rows, db)
+    metadata.assert_awaited_once_with(project, [], db, include_schema=node_type == "result_communication")
+    build.assert_awaited_once_with(expected_rows, project, account, "E1", db, {}, [])
+    assert db.scalar.await_count == (2 if node_type == "result_communication" else 3)
     read_page.assert_not_awaited()
 
 
