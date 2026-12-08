@@ -495,6 +495,32 @@ async def resolve_focus_group_append_candidates(db, context, cycle, group_id, ca
     return await _restrict_append_candidates(db, group, actor, candidates.intersection(person.employee_no for person in people))
 
 
+async def search_focus_group_member_candidates(
+    cycle_id: int, group_id: int,
+    keyword: Annotated[str, Query(min_length=1, max_length=100)],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id)
+    actor, people = await _scope(db, context, cycle, group)
+    query = keyword.strip().casefold()
+    if not query:
+        return []
+    existing = set(group.employee_nos or [])
+    matches = [person for person in people if person.employee_no not in existing and (
+        query in person.display_name.casefold() or query in person.employee_no.casefold()
+    )]
+    eligible = await _restrict_append_candidates(db, group, actor, {person.employee_no for person in matches})
+    result = [{
+        "value": person.employee_no,
+        "label": person.display_name,
+        "sub_label": " · ".join(filter(None, (person.employee_no, person.organization_ref or person.department))),
+    } for person in matches if person.employee_no in eligible][:50]
+    await hydrate_avatar_rows(db, result, id_field="value")
+    return result
+
+
 @router.post("/{cycle_id}/focus-groups/{group_id}/members")
 async def append_focus_group_members(
     cycle_id: int, group_id: int, payload: FocusGroupMembersPayload,
