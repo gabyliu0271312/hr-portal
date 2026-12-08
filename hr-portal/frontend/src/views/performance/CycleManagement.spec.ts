@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   templateWorkflow: vi.fn(),
   otherSettingsGet: vi.fn(),
   comparisonOptions: vi.fn(),
+  stageOptions: vi.fn(),
 }))
 
 vi.mock('@/api/performance', () => ({
@@ -53,6 +54,7 @@ vi.mock('@/api/performance', () => ({
     create: mocks.create,
     update: mocks.update,
     comparisonOptions: mocks.comparisonOptions,
+    stageOptions: mocks.stageOptions,
     listPeople: mocks.listPeople,
     listPeoplePage: mocks.listPeoplePage,
     listDepartmentsPage: mocks.listDepartmentsPage,
@@ -382,7 +384,69 @@ describe('CycleManagement', () => {
     mocks.templateList.mockResolvedValue([{ template_id: 101, name: '已启用模板', description: '模板说明', status: 'active' }])
     mocks.otherSettingsGet.mockResolvedValue({ overdue_single_submission_enabled: true, cycle_overdue_submission_override_enabled: true })
     mocks.comparisonOptions.mockResolvedValue({ templates: [{ template_id: 101, name: '年度模板', stages: [{ node_id: 'self', name: '员工自评' }, { node_id: 'manager', name: '上级评价' }] }], items: [{ content_id: 'content', item_id: 'rating', label: '绩效等级', option_ids: ['a', 'b'] }], warnings: [] })
+    mocks.stageOptions.mockResolvedValue({ stages: [], nodes: [] })
     mocks.listEvaluatorOptions.mockResolvedValue({ organization_tree: [{ value: '集团/研发', label: '研发', level: 2, children: [] }], people: [{ value: 'E001', label: '员工（E001）' }], employee_types: [] })
+  })
+
+  const stageNodes = [101, 102].map(template_id => ({ template_id, node_id: `manager-${template_id}`, name: '原上级评估', template_name: `模板${template_id}`, executor_label: '实线上级', compatibility_key: 'line-manager' }))
+  const stageGroups = [{ id: 'manager-stage', name: '自动上级评估', members: stageNodes.map(({ template_id, node_id }) => ({ template_id, node_id })) }]
+
+  it('loads stage options with retry and keeps the saved name and draft through a failed save', async () => {
+    const saved = [{ ...stageGroups[0], name: '已保存的环节名' }]
+    const source = { ...cycle, template_ids: [101, 102], semester_stages: saved, semester_stages_revision: 3, semester_stages_editable: true }
+    mocks.get.mockResolvedValue(source)
+    mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
+    mocks.stageOptions.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ stages: stageGroups, nodes: stageNodes })
+    mocks.update.mockRejectedValueOnce({ response: { data: { detail: { message: '周期环节版本已变更' } } } }).mockResolvedValue(source)
+    const wrapper = await mountView('/performance/settings/cycles/1/edit', document.body)
+    const editor = wrapper.get('[aria-label="周期环节配置"]')
+    expect(editor.text()).toContain('周期环节加载失败')
+    expect(wrapper.get('.cycle-save-button').attributes('disabled')).toBeDefined()
+    await editor.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(mocks.stageOptions).toHaveBeenLastCalledWith({ template_ids: [101, 102], cycle_id: 1 })
+    const name = editor.get<HTMLInputElement>('.stage-card__name')
+    expect(name.element.value).toBe('已保存的环节名')
+    await name.setValue('新环节名称')
+    await editor.get('.stage-editor__help-link').trigger('click')
+    await flushPromises()
+    const help = document.body.querySelector<HTMLElement>('.cycle-stage-help-dialog')!
+    expect(help.textContent).toContain('周期概览 · 仅示意，本期未接入')
+    help.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('.cycle-stage-help-dialog')).toBeNull()
+    expect(document.activeElement).toBe(editor.get('.stage-editor__help-link').element)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenLastCalledWith(1, expect.objectContaining({ semester_stages_revision: 3, semester_stages: [{ ...saved[0], name: '新环节名称' }] }))
+    expect(wrapper.get('.form-footer').text()).toContain('周期环节版本已变更')
+    expect(name.element.value).toBe('新环节名称')
+    wrapper.unmount()
+  })
+
+  it.each([true, false])('protects existing stage mappings during template edits (editable %s)', async editable => {
+    mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], semester_stages: stageGroups, semester_stages_revision: 1, semester_stages_editable: editable })
+    mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
+    mocks.stageOptions.mockResolvedValue({ stages: stageGroups, nodes: stageNodes })
+    mocks.update.mockResolvedValue(cycle)
+    const wrapper = await mountView('/performance/settings/cycles/1/edit')
+    const editor = wrapper.get('[aria-label="周期环节配置"]')
+    const shell = wrapper.getComponent(PerformanceSelectShell)
+    expect(editor.find('.stage-card__name').exists()).toBe(editable)
+    shell.vm.$emit('update:modelValue', ['101'])
+    await flushPromises()
+    expect(shell.props('modelValue')).toEqual(['101', '102'])
+    if (editable) {
+      const dialog = [...document.querySelectorAll<HTMLElement>('[role="alertdialog"]')].find(element => element.textContent?.includes('周期环节'))!
+      dialog.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--cancel')!.click()
+      await flushPromises()
+      expect(shell.props('modelValue')).toEqual(['101', '102'])
+    }
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledOnce()
+    expect(mocks.update.mock.calls[0]![1]).not.toHaveProperty('semester_stages')
+    wrapper.unmount()
   })
 
   it('按实际项目和模板节点显示启动说明，取消零命令，受理后只显示启动中并禁用编辑', async () => {

@@ -127,6 +127,15 @@
         />
 
       <PerformanceConfirmDialog
+        :model-value="Boolean(pendingStageTemplates)"
+        message="更改绩效模板并重置周期环节？"
+        description="现有的环节名称、顺序和分组调整将被清除。若仍选择多个模板，系统将按新的模板重新分类。"
+        cancel-text="取消"
+        confirm-text="重置环节"
+        @update:model-value="pendingStageTemplates = null"
+        @confirm="confirmStageTemplateChange"
+      />
+      <PerformanceConfirmDialog
         v-model="deleteConfirm"
         message="确定要删除周期吗？"
         description="删除后，周期内的所有项目将同步删除，请谨慎操作。"
@@ -237,6 +246,18 @@
               </div>
               <p v-if="workflowLoading" role="status" class="field-description">正在加载所选模板的评估流程...</p>
               <p v-if="workflowError" role="alert" class="error">{{ workflowError }} <button type="button" class="outline-button" @click="loadSelectedWorkflows">重试</button></p>
+              <PerformanceCycleStageEditor
+                v-if="canManageCycles && selectedStageTemplateIds.length >= 2 && ((!workflowLoading && !workflowError) || (!stageEditable && stageGroups.length))"
+                ref="cycleStageEditor"
+                v-model="stageGroups"
+                :nodes="stageOptions?.nodes ?? []"
+                :templates="selectedEvaluationTemplateItems"
+                :editable="stageEditable"
+                :loading="stageLoading"
+                :error="stageError"
+                :disabled="saving || stageLoading || !!stageError || !!pendingStageTemplates"
+                @retry="loadStageOptions"
+              />
               <PerformanceCycle360Settings v-if="has360Evaluation" ref="cycle360Settings" v-model:anonymous="form.anonymous_360_config" v-model:invitation="form.invitation_out_of_range_tips_config" v-model:allow-delete="form.allow_delete_360" :languages="['zh-CN']" :disabled="saving" />
               <PerformanceComparisonRuleSettings v-model="form.semester_diff_rules" :template-ids="form.evaluation_templates.map(Number)" :cycle-id="formMode === 'edit' ? editBaseline?.id : undefined" :editable="formMode === 'create' || editBaseline?.comparison_rules_editable === true" :editable-reason="editBaseline?.comparison_rules_editable_reason" :disabled="saving" :deleting="comparisonDeleting" :delete-error="comparisonDeleteError" @remove="removeComparisonRule" @clear-delete-error="comparisonDeleteError = ''" />
             </section>
@@ -249,7 +270,7 @@
             </section>
           </div>
         </div>
-        <footer class="form-footer"><button class="primary-button cycle-save-button" type="submit" :disabled="saving || comparisonDeleting || templateLoading || Boolean(templateError) || workflowLoading || Boolean(workflowError)">{{ saving ? '保存中...' : '保存' }}</button><p v-if="formError" class="error" role="alert">{{ formError }}</p></footer>
+        <footer class="form-footer"><button class="primary-button cycle-save-button" type="submit" :disabled="saving || comparisonDeleting || templateLoading || Boolean(templateError) || workflowLoading || Boolean(workflowError) || stagePreviewBlocked || !!pendingStageTemplates">{{ saving ? '保存中...' : '保存' }}</button><p v-if="formError" class="error" role="alert">{{ formError }}</p></footer>
       </form>
     </div>
   </section>
@@ -265,6 +286,8 @@ import PerformanceProjectDialog from '@/components/performance/PerformanceProjec
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import PerformanceProjectCopyDialog from '@/components/performance/PerformanceProjectCopyDialog.vue'
 import PerformanceCycle360Settings from '@/components/performance/PerformanceCycle360Settings.vue'
+import PerformanceCycleStageEditor from '@/components/performance/PerformanceCycleStageEditor.vue'
+import type { PerformanceCycleStage, PerformanceCycleStageOptions } from '@/api/performance'
 import { ASSESSMENT_ROLE_CODES, nodeRoleCode } from '@/components/performance/performanceExecutorOptions'
 import PerformanceComparisonRuleSettings from '@/components/performance/PerformanceComparisonRuleSettings.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
@@ -327,12 +350,102 @@ async function loadSelectedWorkflows() {
   }
 }
 const editBaseline = ref<PerformanceCycle | null>(null)
-const lockedTemplateValues = computed(() => formMode.value === 'edit' ? (editBaseline.value?.used_template_ids || []).map(String) : [])
+const cycleStageEditor = ref<InstanceType<typeof PerformanceCycleStageEditor> | null>(null)
+const stageOptions = ref<PerformanceCycleStageOptions | null>(null)
+const stageDraft = ref<PerformanceCycleStage[] | null>(null)
+const stageLoading = ref(false)
+const stageError = ref('')
+const stageReset = ref(false)
+const pendingStageTemplates = ref<string[] | null>(null)
+let stageRequestVersion = 0
+const stageEditable = computed(() => editBaseline.value?.semester_stages_editable !== false)
+const savedStageGroups = computed(() => editBaseline.value?.semester_stages ?? [])
+const selectedStageTemplateIds = computed(() => (form.evaluation_templates as string[]).map(Number))
+function sameTemplateSet(left: number[], right: number[]) {
+  return left.length === right.length && left.every(id => right.includes(id))
+}
+const stageTemplatesChanged = computed(() => {
+  const cycle = editBaseline.value
+  return !!cycle && !sameTemplateSet(selectedStageTemplateIds.value, cycle.template_ids ?? (cycle.template_id ? [cycle.template_id] : []))
+})
+const stageDefaults = computed(() => {
+  if (!stageEditable.value) return savedStageGroups.value
+  if (!stageTemplatesChanged.value && !stageReset.value && savedStageGroups.value.length) return savedStageGroups.value
+  return stageOptions.value?.stages ?? []
+})
+const stageGroups = computed({
+  get: () => stageDraft.value ?? stageDefaults.value,
+  set: (stages: PerformanceCycleStage[]) => {
+    if (!stageEditable.value || saving.value) return
+    stageDraft.value = JSON.stringify(stages) === JSON.stringify(stageDefaults.value) ? null : stages
+  },
+})
+const stagePreviewBlocked = computed(() => canManageCycles.value && stageEditable.value && selectedStageTemplateIds.value.length >= 2 && (stageLoading.value || !!stageError.value))
+const stagePayload = computed(() => {
+  if (!canManageCycles.value || !stageEditable.value) return undefined
+  const hasMultiple = selectedStageTemplateIds.value.length >= 2
+  const clearing = stageReset.value && savedStageGroups.value.length > 0
+  const writing = hasMultiple && (stageDraft.value !== null || ((!savedStageGroups.value.length || stageTemplatesChanged.value || stageReset.value) && stageGroups.value.length > 0))
+  if (!writing && !clearing) return undefined
+  const revision = editBaseline.value?.semester_stages_revision
+  return {
+    semester_stages: hasMultiple ? stageGroups.value.map(stage => ({ ...stage, name: stage.name.trim() })) : [],
+    ...(revision !== undefined ? { semester_stages_revision: revision } : {}),
+  }
+})
+async function loadStageOptions() {
+  const version = ++stageRequestVersion
+  const templateIds = selectedStageTemplateIds.value
+  stageError.value = ''
+  stageLoading.value = canManageCycles.value && templateIds.length >= 2 && (stageEditable.value || savedStageGroups.value.length > 0)
+  if (!stageLoading.value) return
+  try {
+    const cycleId = editBaseline.value?.id
+    const options = await performanceCycleApi.stageOptions({ template_ids: templateIds, ...(cycleId ? { cycle_id: cycleId } : {}) })
+    if (version === stageRequestVersion) stageOptions.value = options
+  } catch {
+    if (version === stageRequestVersion) stageError.value = '周期环节加载失败，请重试'
+  } finally {
+    if (version === stageRequestVersion) stageLoading.value = false
+  }
+}
+function resetStageState() {
+  ++stageRequestVersion
+  stageLoading.value = false
+  stageError.value = ''
+  stageOptions.value = null
+  stageDraft.value = null
+  stageReset.value = false
+  pendingStageTemplates.value = null
+}
+const lockedTemplateValues = computed(() => [...new Set([
+  ...(editBaseline.value?.used_template_ids || []),
+  ...(!stageEditable.value ? savedStageGroups.value.flatMap(stage => stage.members.map(member => member.template_id)) : []),
+])].map(String))
 const leaverRangeEditable = computed(() => formMode.value === 'create' || Boolean(editBaseline.value && (editBaseline.value.leaver_range_editable ?? Date.now() < new Date(editBaseline.value.start_at).getTime())))
 const evaluationTemplateValue = computed({
   get: () => form.evaluation_templates,
-  set: (value: string[]) => { if (lockedTemplateValues.value.some(id => !value.includes(id))) return; form.evaluation_templates = value },
+  set: (value: string[]) => {
+    if (saving.value || pendingStageTemplates.value || lockedTemplateValues.value.some(id => !value.includes(id))) return
+    if (sameTemplateSet(value.map(Number), selectedStageTemplateIds.value)) return
+    const hasSavedMapping = savedStageGroups.value.length > 0
+    if (!stageEditable.value && hasSavedMapping && value.length < 2) return
+    if (stageEditable.value && (stageDraft.value !== null || (hasSavedMapping && !stageReset.value))) {
+      pendingStageTemplates.value = [...value]
+      return
+    }
+    form.evaluation_templates = value
+  },
 })
+function confirmStageTemplateChange() {
+  const templates = pendingStageTemplates.value
+  if (!templates) return
+  pendingStageTemplates.value = null
+  formError.value = ''
+  stageDraft.value = null
+  stageReset.value = savedStageGroups.value.length > 0
+  form.evaluation_templates = templates
+}
 const selectedEvaluationTemplateItems = computed(() => form.evaluation_templates.map((id: string) => ({
   value: id, label: evaluationTemplates.value.find(item => String(item.template_id) === id)?.name || `模板 #${id}`,
 })))
@@ -353,8 +466,12 @@ const deadlineError = computed(() => {
 const yearPickerOpen = ref(false); const periodTypePickerOpen = ref(false); const yearPanelStyle = ref<CSSProperties>({}); const periodPanelStyle = ref<CSSProperties>({}); const periodTypes: { value: PerformanceCyclePeriodType; label: string }[] = [{ value: 'YEAR', label: '全年' }, { value: 'HALF_YEAR', label: '半年度' }, { value: 'QUARTER', label: '季度' }, { value: 'BIMONTH', label: '双月' }, { value: 'MONTH', label: '月度' }, { value: 'CUSTOM', label: '自定义' }];
 type PeriodTypeOption = { value: string; type: PerformanceCyclePeriodType; subtype: string | null; label: string }; const periodTypeGroups: { label: string; options: PeriodTypeOption[] }[] = [{ label: '年/半年度', options: [{ value: 'YEAR', type: 'YEAR', subtype: null, label: '全年' }, { value: 'H1', type: 'HALF_YEAR', subtype: 'H1', label: '上半年' }, { value: 'H2', type: 'HALF_YEAR', subtype: 'H2', label: '下半年' }] }, { label: '季度', options: [1, 2, 3, 4].map(index => ({ value: `Q${index}`, type: 'QUARTER', subtype: `Q${index}`, label: `第 ${index} 季度` })) }, { label: '双月', options: [1, 2, 3, 4, 5, 6].map(index => ({ value: `B${index}`, type: 'BIMONTH', subtype: `B${index}`, label: `${index * 2 - 1}-${index * 2} 双月` })) }, { label: '月度', options: Array.from({ length: 12 }, (_, index) => ({ value: `M${index + 1}`, type: 'MONTH', subtype: `M${index + 1}`, label: `${index + 1} 月份` })) }, { label: '非标准周期', options: [{ value: 'CUSTOM', type: 'CUSTOM', subtype: 'CUSTOM', label: '自定义' }] }];
 const selectedPeriodOption = computed(() => periodTypeGroups.flatMap(group => group.options).find(option => option.type === form.period_type && option.subtype === (form.period_subtype || null)) || periodTypeGroups.flatMap(group => group.options).find(option => option.type === form.period_type));
-const activeAnchor = ref('cycle-info'); const anchorItems = [{ id: 'cycle-info', label: '周期信息' }, { id: 'people-settings', label: '人员和部门信息设置' }, { id: 'evaluation-settings', label: '评估设置' }, { id: 'leaver-settings', label: '离职人员参评设置' }]; const yearPageSize = 20; const getDefaultYearPageStart = () => Math.floor(new Date().getFullYear() / yearPageSize) * yearPageSize; const yearPageStart = ref(Math.floor(new Date().getFullYear() / yearPageSize) * yearPageSize); const yearOptions = computed(() => Array.from({ length: yearPageSize }, (_, index) => yearPageStart.value + index).filter(year => year >= 1900 && year <= 2200)); const form = reactive<any>({ name: '', period_year: null, period_type: '', period_subtype: null, start_at: '', end_at: '', lock_rule: 'IMMEDIATE', lock_at: '', pre_lock_sync_mode: 'MANUAL', pre_lock_adjust_until: '', leaver_enabled: false, leaver_start_date: '', leaver_end_date: '', leaver_participation_mode: 'CREATE_TASK', allow_delete_360: false, anonymous_360_config: { enable: false, anonymous_object: '', anonymous_low_limit: 0, reviewer_tag_visibility_mode: 'visibleOverLowLimit' }, invitation_out_of_range_tips_config: { enable: false, range_count: 0, tips: { 'zh-CN': '', 'en-US': '' } }, overdue_submission_enabled: true, overdue_submission_scope: 'EVALUATION', evaluation_templates: [], semester_diff_rules: [], comparison_rules_revision: 0 }); const formSubmitted = ref(false); const isDirty = computed(() => editing.value && JSON.stringify(form) !== initialForm.value)
-watch(() => [...form.evaluation_templates], loadSelectedWorkflows, { flush: 'sync' })
+const activeAnchor = ref('cycle-info'); const anchorItems = [{ id: 'cycle-info', label: '周期信息' }, { id: 'people-settings', label: '人员和部门信息设置' }, { id: 'evaluation-settings', label: '评估设置' }, { id: 'leaver-settings', label: '离职人员参评设置' }]; const yearPageSize = 20; const getDefaultYearPageStart = () => Math.floor(new Date().getFullYear() / yearPageSize) * yearPageSize; const yearPageStart = ref(Math.floor(new Date().getFullYear() / yearPageSize) * yearPageSize); const yearOptions = computed(() => Array.from({ length: yearPageSize }, (_, index) => yearPageStart.value + index).filter(year => year >= 1900 && year <= 2200)); const form = reactive<any>({ name: '', period_year: null, period_type: '', period_subtype: null, start_at: '', end_at: '', lock_rule: 'IMMEDIATE', lock_at: '', pre_lock_sync_mode: 'MANUAL', pre_lock_adjust_until: '', leaver_enabled: false, leaver_start_date: '', leaver_end_date: '', leaver_participation_mode: 'CREATE_TASK', allow_delete_360: false, anonymous_360_config: { enable: false, anonymous_object: '', anonymous_low_limit: 0, reviewer_tag_visibility_mode: 'visibleOverLowLimit' }, invitation_out_of_range_tips_config: { enable: false, range_count: 0, tips: { 'zh-CN': '', 'en-US': '' } }, overdue_submission_enabled: true, overdue_submission_scope: 'EVALUATION', evaluation_templates: [], semester_diff_rules: [], comparison_rules_revision: 0 }); const formSubmitted = ref(false); const isDirty = computed(() => editing.value && (JSON.stringify(form) !== initialForm.value || stageDraft.value !== null || stageReset.value))
+watch(() => [...form.evaluation_templates], () => {
+  stageOptions.value = null
+  void loadSelectedWorkflows()
+  void loadStageOptions()
+}, { flush: 'sync' })
 const cycleListInfo = '如所在项目已启动，周期将按截止时间降序展示在绩效评估页面'
 const cycleFormRef = ref<HTMLFormElement | null>(null)
 const fieldErrors = reactive<Record<string, string>>({})
@@ -412,7 +529,7 @@ function updateInputValidity() {
 }
 watch(form, updateInputValidity, { flush: 'post' })
 function snapshotForm() { initialForm.value = JSON.stringify(form) }; function resetForm() { clearFormErrors(); comparisonDeleteError.value = ''; Object.assign(form, { name: '', period_year: null, period_type: '', period_subtype: null, start_at: '', end_at: '', lock_rule: 'IMMEDIATE', lock_at: '', pre_lock_sync_mode: 'MANUAL', pre_lock_adjust_until: '', leaver_enabled: false, leaver_start_date: '', leaver_end_date: '', leaver_participation_mode: 'CREATE_TASK', allow_delete_360: false, anonymous_360_config: { enable: false, anonymous_object: '', anonymous_low_limit: 0, reviewer_tag_visibility_mode: 'visibleOverLowLimit' }, invitation_out_of_range_tips_config: { enable: false, range_count: 0, tips: { 'zh-CN': '', 'en-US': '' } }, overdue_submission_enabled: true, overdue_submission_scope: 'EVALUATION', evaluation_templates: [], semester_diff_rules: [], comparison_rules_revision: 0 }); formSubmitted.value = false; yearPageStart.value = getDefaultYearPageStart(); yearPickerOpen.value = false; periodTypePickerOpen.value = false; yearPanelStyle.value = {}; periodPanelStyle.value = {}; snapshotForm() }; function changeYearPage(direction: number) { yearPageStart.value = Math.min(2200 - yearPageSize + 1, Math.max(1900, yearPageStart.value + direction * yearPageSize)) }; function positionPanel(trigger: HTMLElement | null, width: number, height: number): CSSProperties { if (!trigger) return { position: 'fixed', top: '0px', left: '0px' }; const rect = trigger.getBoundingClientRect(); const gap = 6; const margin = 16; const below = rect.bottom + gap; const top = below + height <= window.innerHeight - margin ? below : Math.max(margin, rect.top - height - gap); const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin)); return { position: 'fixed', top: top + 'px', left: left + 'px' } }; function updatePanelPosition(type: 'year' | 'period') { void nextTick(() => { const trigger = document.getElementById(type === 'year' ? 'cycle-year' : 'cycle-type'); const style = positionPanel(trigger, type === 'year' ? 279 : 385, type === 'year' ? 311 : 364); if (type === 'year') yearPanelStyle.value = style; else periodPanelStyle.value = style }) }; function toggleYearPicker() { periodTypePickerOpen.value = false; yearPickerOpen.value = !yearPickerOpen.value; yearPanelStyle.value = {}; if (yearPickerOpen.value) updatePanelPosition('year') }; function togglePeriodTypePicker() { yearPickerOpen.value = false; periodTypePickerOpen.value = !periodTypePickerOpen.value; periodPanelStyle.value = {}; if (periodTypePickerOpen.value) updatePanelPosition('period') }; function closePickers() { yearPickerOpen.value = false; periodTypePickerOpen.value = false; yearPanelStyle.value = {}; periodPanelStyle.value = {} }; function handlePickerOutsidePointerDown(event: PointerEvent) { if (!yearPickerOpen.value && !periodTypePickerOpen.value) return; const target = event.target; if (!(target instanceof Node)) return; const yearRoot = document.querySelector('.year-picker'); const periodRoot = document.querySelector('.period-type-picker'); if (yearPickerOpen.value && !yearRoot?.contains(target)) closePickers(); if (periodTypePickerOpen.value && !periodRoot?.contains(target)) closePickers() }; function selectYear(year: number) { form.period_year = year; applyPeriodDates() }; function selectPeriodOption(option: PeriodTypeOption) { form.period_type = option.type; form.period_subtype = option.subtype; periodTypePickerOpen.value = false; applyPeriodDates() }; function daysInMonth(year: number, month: number) { return new Date(year, month, 0).getDate() }; function applyPeriodDates() { const year = form.period_year; const subtype = form.period_subtype as string | null; if (!year || form.period_type === 'CUSTOM') return; let startMonth = 1; let endMonth = 12; if (form.period_type === 'HALF_YEAR') { startMonth = subtype === 'H2' ? 7 : 1; endMonth = subtype === 'H2' ? 12 : 6 } else if (form.period_type === 'QUARTER') { const quarter = Number(subtype?.slice(1) || 1); startMonth = (quarter - 1) * 3 + 1; endMonth = startMonth + 2 } else if (form.period_type === 'BIMONTH') { const bimonth = Number(subtype?.slice(1) || 1); startMonth = (bimonth - 1) * 2 + 1; endMonth = startMonth + 1 } else if (form.period_type === 'MONTH') { startMonth = Number(subtype?.slice(1) || 1); endMonth = startMonth } form.start_at = `${year}-${String(startMonth).padStart(2, '0')}-01T00:00`; form.end_at = `${year}-${String(endMonth).padStart(2, '0')}-${daysInMonth(year, endMonth)}T23:59` }; function toLocal(value: string | null) { return utcToShanghaiLocal(value) || '' }; function formatRange(start: string, end: string) { return `${utcToShanghaiLocal(start)?.slice(0, 10) || '--'} - ${utcToShanghaiLocal(end)?.slice(0, 10) || '--'}` }; function toIso(value: string) { return shanghaiLocalToUtcIso(value) || '' }
-function toPayload(): PerformanceCyclePayload | Partial<PerformanceCyclePayload> { const base = { name: form.name, language: 'zh-CN' as const, anonymous_360_config: { ...form.anonymous_360_config }, invitation_out_of_range_tips_config: { ...form.invitation_out_of_range_tips_config, tips: Object.fromEntries(Object.entries(form.invitation_out_of_range_tips_config.tips).map(([language, text]) => [language, String(text).trim()])) }, period_year: form.period_year, period_type: form.period_type, period_subtype: form.period_subtype, template_ids: form.evaluation_templates.map(Number), start_at: toIso(form.start_at), end_at: toIso(form.end_at), leaver_enabled: form.leaver_enabled, leaver_start_date: !leaverRangeEditable.value ? editBaseline.value?.leaver_start_date : form.leaver_enabled ? form.leaver_start_date : null, leaver_end_date: !leaverRangeEditable.value ? editBaseline.value?.leaver_end_date : form.leaver_enabled ? form.leaver_end_date : null, leaver_participation_mode: form.leaver_participation_mode, allow_delete_360: form.allow_delete_360, overdue_submission_enabled: form.overdue_submission_enabled, overdue_submission_scope: form.overdue_submission_scope, semester_diff_rules: form.semester_diff_rules, comparison_rules_revision: form.comparison_rules_revision }; return formMode.value === 'create' ? { ...base, lock_rule: form.lock_rule, lock_at: form.lock_rule === 'SCHEDULED' ? toIso(form.lock_at) : null, pre_lock_sync_mode: form.lock_rule === 'SCHEDULED' ? form.pre_lock_sync_mode : 'MANUAL', pre_lock_adjust_until: form.lock_rule === 'SCHEDULED' && form.pre_lock_sync_mode === 'AUTO_DAILY' ? toIso(form.pre_lock_adjust_until) : null } : base }
+function toPayload(): PerformanceCyclePayload | Partial<PerformanceCyclePayload> { const base = { name: form.name, language: 'zh-CN' as const, anonymous_360_config: { ...form.anonymous_360_config }, invitation_out_of_range_tips_config: { ...form.invitation_out_of_range_tips_config, tips: Object.fromEntries(Object.entries(form.invitation_out_of_range_tips_config.tips).map(([language, text]) => [language, String(text).trim()])) }, period_year: form.period_year, period_type: form.period_type, period_subtype: form.period_subtype, template_ids: form.evaluation_templates.map(Number), start_at: toIso(form.start_at), end_at: toIso(form.end_at), leaver_enabled: form.leaver_enabled, leaver_start_date: !leaverRangeEditable.value ? editBaseline.value?.leaver_start_date : form.leaver_enabled ? form.leaver_start_date : null, leaver_end_date: !leaverRangeEditable.value ? editBaseline.value?.leaver_end_date : form.leaver_enabled ? form.leaver_end_date : null, leaver_participation_mode: form.leaver_participation_mode, allow_delete_360: form.allow_delete_360, overdue_submission_enabled: form.overdue_submission_enabled, overdue_submission_scope: form.overdue_submission_scope, semester_diff_rules: form.semester_diff_rules, comparison_rules_revision: form.comparison_rules_revision, ...stagePayload.value }; return formMode.value === 'create' ? { ...base, lock_rule: form.lock_rule, lock_at: form.lock_rule === 'SCHEDULED' ? toIso(form.lock_at) : null, pre_lock_sync_mode: form.lock_rule === 'SCHEDULED' ? form.pre_lock_sync_mode : 'MANUAL', pre_lock_adjust_until: form.lock_rule === 'SCHEDULED' && form.pre_lock_sync_mode === 'AUTO_DAILY' ? toIso(form.pre_lock_adjust_until) : null } : base }
 async function loadCycles() { const version = ++requestVersion.value; loading.value = true; formError.value = ''; try { const [result, otherSettings] = await Promise.all([performanceCycleApi.list(keyword.value, page.value, pageSize.value), performanceOtherSettingsApi.get()]); if (version !== requestVersion.value) return; overdueSubmissionAllowed.value = otherSettings.overdue_single_submission_enabled && otherSettings.cycle_overdue_submission_override_enabled; cycles.value = result.items; total.value = result.total; if (page.value > totalPages.value) { page.value = totalPages.value; return loadCycles() }; if (!selected.value || !cycles.value.some(item => item.id === selected.value?.id)) selected.value = cycles.value[0] || null } catch (error: any) { formError.value = error?.response?.data?.detail || '周期加载失败' } finally { if (version === requestVersion.value) loading.value = false } }
 async function searchCycles() { page.value = 1; await loadCycles() }; function clearSearch() { keyword.value = ''; void searchCycles() }; async function changePage(nextPage: number) { page.value = Math.min(Math.max(1, nextPage), totalPages.value); await loadCycles() }; async function selectCycle(cycle: PerformanceCycle) { selected.value = cycle; if (showPeople.value) await loadPeople() }
 function openPeopleDepartment(activeKey: 'employee' | 'department') {
@@ -465,7 +582,7 @@ function removeCycleFromMenu(cycle: PerformanceCycle) {
   selected.value = cycle
   removeSelected()
 }
-function startCreate() { editBaseline.value = null; resetForm(); formMode.value = 'create'; formError.value = ''; saveSuccess.value = false; editing.value = true; if (route.name !== 'PerformanceCycleCreate') void router.push({ name: 'PerformanceCycleCreate' }) }; async function startEdit() { if (!selected.value) return; await enterEdit(selected.value.id); if (route.name !== 'PerformanceCycleEdit') void router.push({ name: 'PerformanceCycleEdit', params: { id: selected.value.id } }) }; async function enterEdit(id: number) { const cycle = await performanceCycleApi.get(id); editBaseline.value = structuredClone(cycle); selected.value = cycle; comparisonDeleteError.value = ''; clearFormErrors(); formSubmitted.value = false; Object.assign(form, { name: cycle.name, period_year: cycle.period_year, period_type: cycle.period_type, period_subtype: cycle.period_subtype || null, start_at: toLocal(cycle.start_at), end_at: toLocal(cycle.end_at), lock_rule: cycle.lock_rule, lock_at: toLocal(cycle.lock_at), pre_lock_sync_mode: cycle.pre_lock_sync_mode, pre_lock_adjust_until: toLocal(cycle.pre_lock_adjust_until || null), leaver_enabled: cycle.leaver_enabled, leaver_start_date: cycle.leaver_start_date || '', leaver_end_date: cycle.leaver_end_date || '', leaver_participation_mode: cycle.leaver_participation_mode, allow_delete_360: cycle.allow_delete_360 ?? false, anonymous_360_config: structuredClone(cycle.anonymous_360_config || { enable: false, anonymous_object: '', anonymous_low_limit: 0, reviewer_tag_visibility_mode: 'visibleOverLowLimit' }), invitation_out_of_range_tips_config: structuredClone(cycle.invitation_out_of_range_tips_config || { enable: false, range_count: 0, tips: { 'zh-CN': '', 'en-US': '' } }), overdue_submission_enabled: cycle.overdue_submission_enabled ?? true, overdue_submission_scope: cycle.overdue_submission_scope ?? 'EVALUATION', evaluation_templates: (cycle.template_ids ?? (cycle.template_id ? [cycle.template_id] : [])).map(String), semester_diff_rules: structuredClone(cycle.semester_diff_rules || []), comparison_rules_revision: cycle.comparison_rules_revision ?? 0 }); formMode.value = 'edit'; await loadEvaluationTemplates(); snapshotForm(); editing.value = true }
+function startCreate() { resetStageState(); editBaseline.value = null; resetForm(); formMode.value = 'create'; formError.value = ''; saveSuccess.value = false; editing.value = true; if (route.name !== 'PerformanceCycleCreate') void router.push({ name: 'PerformanceCycleCreate' }) }; async function startEdit() { if (!selected.value) return; await enterEdit(selected.value.id); if (route.name !== 'PerformanceCycleEdit') void router.push({ name: 'PerformanceCycleEdit', params: { id: selected.value.id } }) }; async function enterEdit(id: number) { const cycle = await performanceCycleApi.get(id); resetStageState(); editBaseline.value = structuredClone(cycle); selected.value = cycle; comparisonDeleteError.value = ''; clearFormErrors(); formSubmitted.value = false; Object.assign(form, { name: cycle.name, period_year: cycle.period_year, period_type: cycle.period_type, period_subtype: cycle.period_subtype || null, start_at: toLocal(cycle.start_at), end_at: toLocal(cycle.end_at), lock_rule: cycle.lock_rule, lock_at: toLocal(cycle.lock_at), pre_lock_sync_mode: cycle.pre_lock_sync_mode, pre_lock_adjust_until: toLocal(cycle.pre_lock_adjust_until || null), leaver_enabled: cycle.leaver_enabled, leaver_start_date: cycle.leaver_start_date || '', leaver_end_date: cycle.leaver_end_date || '', leaver_participation_mode: cycle.leaver_participation_mode, allow_delete_360: cycle.allow_delete_360 ?? false, anonymous_360_config: structuredClone(cycle.anonymous_360_config || { enable: false, anonymous_object: '', anonymous_low_limit: 0, reviewer_tag_visibility_mode: 'visibleOverLowLimit' }), invitation_out_of_range_tips_config: structuredClone(cycle.invitation_out_of_range_tips_config || { enable: false, range_count: 0, tips: { 'zh-CN': '', 'en-US': '' } }), overdue_submission_enabled: cycle.overdue_submission_enabled ?? true, overdue_submission_scope: cycle.overdue_submission_scope ?? 'EVALUATION', evaluation_templates: (cycle.template_ids ?? (cycle.template_id ? [cycle.template_id] : [])).map(String), semester_diff_rules: structuredClone(cycle.semester_diff_rules || []), comparison_rules_revision: cycle.comparison_rules_revision ?? 0 }); formMode.value = 'edit'; await loadEvaluationTemplates(); snapshotForm(); editing.value = true }
 async function removeComparisonRule(index = 0) {
   if (comparisonDeleting.value) return
   const target = form.semester_diff_rules[index]
@@ -491,9 +608,9 @@ async function removeComparisonRule(index = 0) {
     comparisonDeleteError.value = typeof detail === 'string' ? detail : detail?.message || '删除失败，请重试'
   } finally { comparisonDeleting.value = false }
 }
-function discardEdit() { comparisonDeleteError.value = ''; editing.value = false; formError.value = ''; clearFormErrors(); formSubmitted.value = false }; function cancelEdit() { if (!isDirty.value) { discardEdit(); void router.replace({ name: 'PerformanceCycles' }); return }; leaveConfirmOpen.value = true }
+function discardEdit() { resetStageState(); comparisonDeleteError.value = ''; editing.value = false; formError.value = ''; clearFormErrors(); formSubmitted.value = false }; function cancelEdit() { if (!isDirty.value) { discardEdit(); void router.replace({ name: 'PerformanceCycles' }); return }; leaveConfirmOpen.value = true }
 function confirmLeaveEdit() { leaveConfirmOpen.value = false; discardEdit(); void router.replace({ name: 'PerformanceCycles' }) }
-async function submitForm() { if (saving.value || comparisonDeleting.value) return; formClock.value = Date.now(); formError.value = ''; if (templateLoading.value || workflowLoading.value || templateError.value || workflowError.value) { formError.value = workflowError.value || templateError.value || '请等待绩效模板流程加载完成'; return }; const settingsError = has360Evaluation.value ? cycle360Settings.value?.validate() : ''; if (settingsError) { formError.value = settingsError; return }; saveSuccess.value = false; formSubmitted.value = true; validateFields(); if (Object.keys(fieldErrors).length) { formError.value = '请完善必填信息'; return }; if (dateError.value) { formError.value = '需晚于开始时间'; return }; if (leaverDateError.value) { formError.value = '离职人员参评日期范围不合法'; return }; if (lockError.value) { formError.value = '定时锁定需晚于当前时间至少 6 小时'; return }; if (deadlineError.value) return; if (!form.evaluation_templates.length) { formError.value = '请选择绩效模板'; return }; if (form.evaluation_templates.some((id: string) => !evaluationTemplates.value.some(template => String(template.template_id) === id))) { formError.value = '只能选择已启用的绩效模板'; return }; if (lockedTemplateValues.value.some(id => !form.evaluation_templates.includes(id))) { formError.value = '模板已被项目使用，不能从周期中移除'; return }; if (!leaverRangeEditable.value && editBaseline.value && (form.leaver_enabled !== editBaseline.value.leaver_enabled || (form.leaver_start_date || null) !== editBaseline.value.leaver_start_date || (form.leaver_end_date || null) !== editBaseline.value.leaver_end_date)) { formError.value = '绩效环节已开始，不能修改离职人员参评范围'; return }; saving.value = true; try { const cycle = formMode.value === 'create' ? await performanceCycleApi.create(toPayload() as PerformanceCyclePayload) : await performanceCycleApi.update(selected.value!.id, toPayload()); snapshotForm(); discardEdit(); saveSuccess.value = true; await loadCycles(); selected.value = cycle; await router.replace({ name: 'PerformanceCycles' }) } catch (error: any) { formError.value = error?.response?.data?.detail || error?.response?.data?.message || '保存失败' } finally { saving.value = false } }
+async function submitForm() { if (saving.value || comparisonDeleting.value) return; formClock.value = Date.now(); formError.value = ''; if (templateLoading.value || workflowLoading.value || templateError.value || workflowError.value) { formError.value = workflowError.value || templateError.value || '请等待绩效模板流程加载完成'; return }; if (stagePreviewBlocked.value || pendingStageTemplates.value) { formError.value = stageError.value || '请完成周期环节配置后保存'; return }; if (cycleStageEditor.value?.validate() === false) { formError.value = '请填写周期环节名称'; return }; const settingsError = has360Evaluation.value ? cycle360Settings.value?.validate() : ''; if (settingsError) { formError.value = settingsError; return }; saveSuccess.value = false; formSubmitted.value = true; validateFields(); if (Object.keys(fieldErrors).length) { formError.value = '请完善必填信息'; return }; if (dateError.value) { formError.value = '需晚于开始时间'; return }; if (leaverDateError.value) { formError.value = '离职人员参评日期范围不合法'; return }; if (lockError.value) { formError.value = '定时锁定需晚于当前时间至少 6 小时'; return }; if (deadlineError.value) return; if (!form.evaluation_templates.length) { formError.value = '请选择绩效模板'; return }; if (form.evaluation_templates.some((id: string) => !evaluationTemplates.value.some(template => String(template.template_id) === id))) { formError.value = '只能选择已启用的绩效模板'; return }; if (lockedTemplateValues.value.some(id => !form.evaluation_templates.includes(id))) { formError.value = '模板已被项目使用，不能从周期中移除'; return }; if (!leaverRangeEditable.value && editBaseline.value && (form.leaver_enabled !== editBaseline.value.leaver_enabled || (form.leaver_start_date || null) !== editBaseline.value.leaver_start_date || (form.leaver_end_date || null) !== editBaseline.value.leaver_end_date)) { formError.value = '绩效环节已开始，不能修改离职人员参评范围'; return }; saving.value = true; try { const cycle = formMode.value === 'create' ? await performanceCycleApi.create(toPayload() as PerformanceCyclePayload) : await performanceCycleApi.update(selected.value!.id, toPayload()); snapshotForm(); discardEdit(); saveSuccess.value = true; await loadCycles(); selected.value = cycle; await router.replace({ name: 'PerformanceCycles' }) } catch (error: any) { const detail = error?.response?.data?.detail; formError.value = (typeof detail === 'string' ? detail : detail?.message) || error?.response?.data?.message || '保存失败' } finally { saving.value = false } }
 async function loadPeople() { if (!selected.value) return; peopleLoading.value = true; try { people.value = await performanceCycleApi.listPeople(selected.value.id) } catch (error: any) { formError.value = error?.response?.data?.detail || '人员快照加载失败' } finally { peopleLoading.value = false } }; async function togglePeople() { showPeople.value = !showPeople.value; if (showPeople.value) await loadPeople() }; async function refreshPeople() { if (!selected.value || !peopleReason.value) return; try { await performanceCycleApi.refreshPeople(selected.value.id, peopleReason.value); await loadPeople() } catch (error: any) { formError.value = error?.response?.data?.detail || '名单刷新失败' } }; async function savePerson(person: PerformanceCyclePerson) { if (!selected.value || !peopleReason.value) return; try { await performanceCycleApi.updatePerson(selected.value.id, { employee_no: person.employee_no, display_name: person.display_name, ...Object.fromEntries(organizationFields.map(field => [field.key, person[field.key]])), direct_supervisor_employee_no: person.direct_supervisor_employee_no, hrbp_employee_no: person.hrbp_employee_no }, peopleReason.value); await loadPeople() } catch (error: any) { formError.value = error?.response?.data?.detail || '人员维护失败' } }
 function removeSelected() { if (!selected.value || hasStartedProject.value) return; deleteConfirm.value = true }; async function confirmDelete() { if (!selected.value) return; deleting.value = true; try { await performanceCycleApi.remove(selected.value.id); deleteConfirm.value = false; selected.value = null; await loadCycles() } catch (error: any) { formError.value = error?.response?.data?.detail || '删除失败' } finally { deleting.value = false } }
 async function reloadSelectedCycle() { if (!selected.value) return; selected.value = await performanceCycleApi.get(selected.value.id); cycles.value = cycles.value.map(cycle => cycle.id === selected.value?.id ? selected.value! : cycle) }

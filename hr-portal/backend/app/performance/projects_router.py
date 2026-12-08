@@ -10240,8 +10240,25 @@ async def review_overview(
     return overview
 
 
+def _cycle_stage_index(cycle):
+    return {
+        (member["template_id"], member["node_id"]): {"id": stage["id"], "name": stage["name"]}
+        for stage in getattr(cycle, "semester_stages", None) or []
+        for member in stage["members"]
+    }
+
+
+def _entry_cycle_stage(stages, project, node, raw_node):
+    if not stages or node.node_type not in {"work_summary", "evaluation", "result_communication"}:
+        return None
+    if node_role_code({**raw_node, "node_type": node.node_type}) == ROLE_REVIEWER_360:
+        return None
+    return stages.get(((project.settings or {}).get("template_id"), node.node_id))
+
+
 async def _build_review_overview(project, cycle, projects, access, snapshots, tasks, template, workflow, context, db,
     *, task_id=None, include_content=True, overdue_policy=None):
+    stages = _cycle_stage_index(cycle)
     template_names = {str(item.get("node_id")): str(item.get("name")) for item in ((workflow.nodes if workflow else []) or []) if item.get("node_id") and item.get("name")}
     tasks_by_node = {}
     for task in tasks:
@@ -10307,6 +10324,8 @@ async def _build_review_overview(project, cycle, projects, access, snapshots, ta
                     node_payload["reviewer_360"] = node_payload["form_schema"][0]["elements"][0]["data"]
                     node_payload["answer_submissions"] = await reviewer_tasks.submissions(db, selected_task, node)
                 _, node_payload["comparison"] = await comparison_service.evaluate_task(db, selected_task, node, project, selected_task.answers or {}, include_history=True)
+        if node_tasks and (stage := _entry_cycle_stage(stages, project, node, raw_node)):
+            node_payload["cycle_stage"] = stage
         categories[category]["nodes"].append(node_payload)
 
     return {
@@ -10455,6 +10474,7 @@ async def workbench_summary(
         tasks_by_project.setdefault(node.project_id, []).append((node, task))
     snapshots = {}
     now = datetime.now(UTC)
+    stages = _cycle_stage_index(rows[0][1]) if rows else {}
     for project, _cycle in rows:
         workflow = workflows.get(int((project.settings or {}).get("template_id") or 0))
         names = _workflow_node_names(workflow)
@@ -10462,7 +10482,8 @@ async def workbench_summary(
         project_map = {project.id: project}
         snapshots[str(project.id)] = {
             "timeline": _timeline_payload(project, [node for node in nodes.get(project.id, []) if node.node_type != "result_reconsideration"], names, now),
-            "pending": _workbench_task_groups(project_tasks, "pending", project_map, names, now),
+            "pending": _workbench_task_groups(project_tasks, "pending", project_map, names, now, stages=stages,
+                review_task_ids=access.task_ids_by_project.get(project.id, set())),
             "completed": _workbench_task_groups(project_tasks, "completed", project_map, names, now),
         }
     for project in projects:
@@ -10494,7 +10515,7 @@ async def workbench_tasks(project_id: int | None = None, state: str = Query(defa
     return _workbench_task_groups(rows, state, projects, template_names, datetime.now(UTC))
 
 
-def _workbench_task_groups(rows, state, projects, template_names, now):
+def _workbench_task_groups(rows, state, projects, template_names, now, *, stages=None, review_task_ids=()):
     grouped: dict[int, tuple[PerformanceProjectNodeSnapshot, list[PerformanceNodeTask]]] = {}
     for node, task in rows:
         current_project = projects.get(node.project_id)
@@ -10517,7 +10538,12 @@ def _workbench_task_groups(rows, state, projects, template_names, now):
         first_task = visible_tasks[0]
         current_project = projects.get(node.project_id)
         available_at, due_at = _task_window(first_task, node, current_project)
-        result.append({"node_id": node.node_id, "node_type": node.node_type, "node_name": template_names.get(node.node_id, node.name), "executor_role_code": node_role_code((node.config or {}).get("template") or {}), "pending_count": len(pending_tasks), "completed_count": len(tasks) - len(pending_tasks), "overdue_count": 0, "task_id": first_task.id, "available_at": available_at, "due_at": due_at, "action_url": f"/performance/review?node={node.node_id}"})
+        raw_node = (node.config or {}).get("template") or {}
+        item = {"node_id": node.node_id, "node_type": node.node_type, "node_name": template_names.get(node.node_id, node.name), "executor_role_code": node_role_code(raw_node), "pending_count": len(pending_tasks), "completed_count": len(tasks) - len(pending_tasks), "overdue_count": 0, "task_id": first_task.id, "available_at": available_at, "due_at": due_at, "action_url": f"/performance/review?node={node.node_id}"}
+        if state == "pending" and stages and all(task.id in review_task_ids for task in visible_tasks):
+            if stage := _entry_cycle_stage(stages, current_project, node, raw_node):
+                item["cycle_stage"] = stage
+        result.append(item)
     return result
 
 

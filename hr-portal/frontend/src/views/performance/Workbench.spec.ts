@@ -155,6 +155,31 @@ describe('PerformanceWorkbench project context', () => {
     vi.spyOn(performanceWorkbenchApi, 'announcementImage').mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
   })
 
+  it('groups only pending sources with the same cycle stage and routes to review without a project or task', async () => {
+    const cycle_stage = { id: 'stage A', name: '统一上级评估' }
+    const assigned = { ...pending[0]!, cycle_stage }
+    const ungrouped = { ...pending[0]!, task_id: 13, node_id: 'legacy', node_name: '独立环节' }
+    vi.mocked(performanceWorkbenchApi.summary).mockResolvedValue({
+      projects: [projects[0]!, { ...projects[1]!, cycle_ref: projects[0]!.cycle_ref }],
+      snapshots: {
+        '1': { timeline, pending: [assigned, ungrouped], completed: [assigned] },
+        '2': { timeline, pending: [{ ...assigned, node_id: 'other-node' }], completed: [{ ...assigned, node_id: 'other-node' }] },
+      },
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.todo-name').map(item => item.text())).toEqual(['统一上级评估', '独立环节'])
+    expect(wrapper.get('.todo-tabs').text()).toContain('待完成 (2)')
+    const links = wrapper.findAll('.todo-action')
+    expect(links[0]!.attributes('href')).toBe('/performance/review?cycle_id=1&cycle_stage=stage+A')
+    expect(links[1]!.attributes('href')).toBe('/performance/review?cycle_id=1&project_id=1&node=legacy')
+    await links[0]!.trigger('click')
+    expect(push).toHaveBeenLastCalledWith('/performance/review?cycle_id=1&cycle_stage=stage+A')
+    await wrapper.findAll('.todo-tabs button')[1]!.trigger('click')
+    expect(wrapper.findAll('.todo-name').map(item => item.text())).toEqual(['工作总结', '工作总结'])
+    wrapper.unmount()
+  })
+
   it.each(['pending', 'completed'] as const)('routes every %s todo to its exact submenu without opening a task', async (state) => {
     const nodes = [
       ['summary', 'work_summary', 'assessment.reviewee'],

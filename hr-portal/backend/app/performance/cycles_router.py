@@ -23,6 +23,7 @@ from app.performance.member_identity_service import PersonAvatarFields, hydrate_
 from app.performance.scope_options import build_organization_tree
 from app.performance.comparison_schema import ComparisonCandidatesPayload, ComparisonRule
 from app.performance.comparison_config_service import PerformanceComparisonConfigService
+from app.performance.cycle_stage_service import CycleStage, CycleStageOptions, CycleStageOptionsPayload
 from app.performance.models import (
     CYCLE_LEAVER_MODE_CREATE_TASK,
     CYCLE_LEAVER_MODE_REPORT_ONLY,
@@ -54,6 +55,8 @@ class CyclePayload(BaseModel):
     template_ids: list[Annotated[int, Field(ge=1)]] | None = None
     semester_diff_rules: list[ComparisonRule] = Field(default_factory=list)
     comparison_rules_revision: int = Field(default=0, ge=0)
+    semester_stages: list[CycleStage] = Field(default_factory=list)
+    semester_stages_revision: int = Field(default=0, ge=0, strict=True)
 
     @model_validator(mode="before")
     @classmethod
@@ -110,6 +113,8 @@ class CyclePatch(BaseModel):
     template_ids: list[Annotated[int, Field(ge=1)]] | None = None
     semester_diff_rules: list[ComparisonRule] = Field(default_factory=list)
     comparison_rules_revision: int | None = Field(default=None, ge=0)
+    semester_stages: list[CycleStage] = Field(default_factory=list)
+    semester_stages_revision: int = Field(default=0, ge=0, strict=True)
     start_at: datetime | None = None
     end_at: datetime | None = None
     leaver_enabled: bool | None = None
@@ -395,6 +400,9 @@ class CycleSummary(BaseModel):
     comparison_rules_revision: int = 0
     comparison_rules_editable: bool = True
     comparison_rules_editable_reason: str | None = None
+    semester_stages: list[CycleStage] = Field(default_factory=list)
+    semester_stages_revision: int = 0
+    semester_stages_editable: bool = False
     leaver_range_editable: bool
     leaver_range_editable_reason: str | None = None
     start_at: datetime
@@ -501,10 +509,14 @@ async def _assert_people_permission(context: PerformanceAccessContext) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="\u65e0\u6743\u7ef4\u62a4\u5f53\u524d\u5468\u671f\u4eba\u5458\u548c\u90e8\u95e8\u4fe1\u606f")
 
 
-def _summary(cycle: PerformanceCycle, people_count: int, department_count: int, projects: list[dict[str, Any]]) -> CycleSummary:
+def _summary(cycle: PerformanceCycle, people_count: int, department_count: int, projects: list[dict[str, Any]], *, can_manage: bool = False) -> CycleSummary:
     leaver_range_editable = datetime.now(timezone.utc) < normalize_cycle_datetime(cycle.start_at)
+    data = PerformanceCycleService.serialize(cycle)
+    if not can_manage:
+        data.update(semester_stages=[], semester_stages_revision=0)
     return CycleSummary(
-        **PerformanceCycleService.serialize(cycle),
+        **data,
+        semester_stages_editable=can_manage and getattr(cycle, "_semester_stages_editable", False),
         used_template_ids=sorted({int(project["template_id"]) for project in projects if str(project.get("template_id") or "").isdigit()}),
         leaver_range_editable=leaver_range_editable,
         leaver_range_editable_reason=None if leaver_range_editable else "绩效环节已开始，不能修改离职人员参评范围",
@@ -522,9 +534,10 @@ def _summary_for_context(
     projects: list[dict[str, Any]],
     context: PerformanceAccessContext,
 ) -> CycleSummary:
-    if "performance.cycles.manage" not in context.permission_codes:
+    can_manage = "performance.cycles.manage" in context.permission_codes
+    if not can_manage:
         people_count, department_count = 0, 0
-    return _summary(cycle, people_count, department_count, projects)
+    return _summary(cycle, people_count, department_count, projects, can_manage=can_manage)
 
 
 @router.get("", response_model=CyclePage)
@@ -562,7 +575,8 @@ async def create_cycle(
     db: AsyncSession = Depends(get_session),
 ):
     try:
-        cycle = await PerformanceCycleService(db).create_cycle(payload.model_dump(), actor_type=context.subject_type, actor_id=context.subject_id)
+        exclude = {"semester_stages"} - payload.model_fields_set
+        cycle = await PerformanceCycleService(db).create_cycle(payload.model_dump(exclude=exclude), actor_type=context.subject_type, actor_id=context.subject_id)
     except CycleValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     service = PerformanceCycleService(db)
@@ -570,6 +584,18 @@ async def create_cycle(
     visible_refs = None if "performance.cycles.manage" in context.permission_codes else _project_scope_refs(context)
     projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
     return _summary_for_context(cycle, people, departments, projects, context)
+
+
+@router.post("/stage-options", response_model=CycleStageOptions)
+async def cycle_stage_options(
+    payload: CycleStageOptionsPayload,
+    _: PerformanceAccessContext = Depends(require_performance_permission("performance.cycles.manage")),
+    db: AsyncSession = Depends(get_session),
+):
+    try:
+        return await PerformanceCycleService(db).stage_options(payload.template_ids, payload.cycle_id)
+    except CycleValidationError as exc:
+        raise HTTPException(422, detail={"code": "CYCLE_STAGES_INVALID", "message": str(exc)}) from exc
 
 
 @router.post("/comparison-options")
@@ -737,9 +763,7 @@ async def get_cycle(
     people, departments = await service.snapshot_counts(cycle)
     visible_refs = None if is_cycle_manager else _project_scope_refs(context)
     projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
-    if not is_cycle_manager:
-        people, departments = 0, 0
-    return _summary(cycle, people, departments, projects)
+    return _summary_for_context(cycle, people, departments, projects, context)
 
 
 @router.get("/{cycle_id}/people", response_model=list[CyclePerson])

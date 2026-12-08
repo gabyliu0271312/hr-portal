@@ -5484,9 +5484,15 @@ async def test_review_navigation_batches_all_project_menus(monkeypatch):
     first.settings.update({"template_id": 101, "flow_settings": {}})
     second.settings.update({"template_id": 102, "flow_settings": {}})
     first_node = SimpleNamespace(id=11, project_id=1, node_id="review", node_type="evaluation", node_order=1, name="评估", config={"template": {"executor_role_code": "assessment.metric_evaluator"}})
-    second_node = SimpleNamespace(id=12, project_id=2, node_id="summary", node_type="work_summary", node_order=1, name="总结", config={})
+    group = {"id": "stage-1", "name": "统一指标评估"}
+    cycle.semester_stages = [
+        {**group, "members": [{"template_id": 101, "node_id": "review"}, {"template_id": 102, "node_id": "summary"}]},
+        {"id": "hidden-stage", "name": "未授权来源", "members": [{"template_id": 102, "node_id": "not-visible"}]},
+    ]
+    second_node = SimpleNamespace(id=12, project_id=2, node_id="summary", node_type="evaluation", node_order=1, name="评估二", config={"template": {"executor_role_code": "assessment.metric_evaluator"}})
+    hidden_node = SimpleNamespace(**(vars(second_node) | {"id": 13, "node_id": "not-visible"}))
     first_task = SimpleNamespace(id=21, project_id=1, node_snapshot_id=11, task_kind="evaluation", status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), phase_id=None, available_at=None, due_at=None)
-    second_task = SimpleNamespace(id=22, project_id=2, node_snapshot_id=12, task_kind="work_summary", status="pending", submitted_at=None, phase_id=None, available_at=None, due_at=None)
+    second_task = SimpleNamespace(id=22, project_id=2, node_snapshot_id=12, task_kind="evaluation", status="pending", submitted_at=None, phase_id=None, available_at=None, due_at=None)
     workflows = [SimpleNamespace(template_id=101, nodes=[]), SimpleNamespace(template_id=102, nodes=[])]
     templates = [SimpleNamespace(id=101, name="模板一"), SimpleNamespace(id=102, name="模板二")]
     access = _frontend_access(cycles=[cycle], review_projects=[(first, cycle), (second, cycle)], visible={1: {11}, 2: {12}}, tasks={1: {21}, 2: {22}})
@@ -5500,7 +5506,7 @@ async def test_review_navigation_batches_all_project_menus(monkeypatch):
             self.queries.append(statement)
             sql = str(statement)
             if "performance_project_node_snapshots" in sql:
-                values = [first_node, second_node]
+                values = [first_node, second_node, hidden_node]
             elif "performance_template_workflows" in sql:
                 values = workflows
             elif "performance_templates" in sql:
@@ -5516,7 +5522,9 @@ async def test_review_navigation_batches_all_project_menus(monkeypatch):
     response = await routes.review_navigation(1, context(), db)
     assert [item["project_id"] for item in response["projects"]] == [1, 2]
     assert [(item["active_project"]["project_id"], item["categories"][0]["nodes"][0]["status"]) for item in response["overviews"]] == [(1, "completed"), (2, "pending")]
-    assert all("answers" not in item["categories"][0]["nodes"][0] for item in response["overviews"])
+    visible = [node for item in response["overviews"] for category in item["categories"] for node in category["nodes"]]
+    assert [(node["node_id"], node["task_id"], node.get("cycle_stage")) for node in visible] == [("review", 21, group), ("summary", 22, group)]
+    assert all("answers" not in node for node in visible)
     assert len(db.queries) == 4
 
 
@@ -5542,7 +5550,8 @@ async def test_workbench_summary_empty_cycle_and_cycle_scope(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_workbench_summary_batches_projects_timelines_and_task_groups(monkeypatch):
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_workbench_summary_batches_projects_timelines_and_task_groups(monkeypatch, authorized):
     from datetime import UTC, datetime
     from unittest.mock import AsyncMock
     from app.performance import projects_router as routes
@@ -5558,7 +5567,9 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
     pending = SimpleNamespace(id=21, project_id=1, status="pending", submitted_at=None, task_kind="evaluation", phase_id=None, available_at=None, due_at=None)
     completed = SimpleNamespace(id=22, project_id=2, status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), task_kind="calibration", phase_id=None, available_at=None, due_at=None)
     workflows = [SimpleNamespace(template_id=101, nodes=[{"node_id": "review", "name": "上级评估"}]), SimpleNamespace(template_id=102, nodes=[])]
-    access = _frontend_access(cycles=[cycle], workbench_projects=[(first, cycle), (second, cycle)], visible={1: {11, 13}, 2: {12}})
+    group = {"id": "stage-1", "name": "统一评估"}
+    cycle.semester_stages = [{**group, "members": [{"template_id": 101, "node_id": "review"}]}]
+    access = _frontend_access(cycles=[cycle], workbench_projects=[(first, cycle), (second, cycle)], visible={1: {11, 13}, 2: {12}}, tasks={1: {21}} if authorized else {})
     access.member_project_ids.add(1)
     monkeypatch.setattr(routes, "resolve_frontend_access", AsyncMock(return_value=access))
 
@@ -5584,6 +5595,9 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
     assert [item["has_own_result_view"] for item in response["projects"]] == [True, False]
     assert response["snapshots"]["1"]["timeline"][0]["node_name"] == "上级评估"
     assert response["snapshots"]["1"]["pending"][0]["task_id"] == 21
+    assert response["snapshots"]["1"]["pending"][0].get("cycle_stage") == (group if authorized else None)
+    assert "cycle_stage" not in response["snapshots"]["1"]["timeline"][0]
+    assert "cycle_stage" not in response["snapshots"]["2"]["completed"][0]
     assert response["snapshots"]["2"]["completed"][0]["task_id"] == 22
     task_query = next(query for query in db.queries if "performance_node_tasks" in str(query))
     task_sql = str(task_query.compile(compile_kwargs={"literal_binds": True}))

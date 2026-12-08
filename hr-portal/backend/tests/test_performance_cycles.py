@@ -28,6 +28,109 @@ def _payload(**overrides):
     return value
 
 
+def _manager_stage_node(template_id, node_id, level="DIRECT_MANAGER", **fields):
+    from app.performance.cycle_stage_service import _node_option
+
+    template = SimpleNamespace(id=template_id, name=f"模板 {template_id}")
+    return _node_option(template, {"node_id": node_id, "name": "评估", "node_type": "evaluation",
+        "executor_role_code": "assessment.line_manager", "executor_types": [level], **fields})
+
+
+def test_cycle_stage_auto_group_uses_business_identity_and_keeps_repeated_nodes_separate():
+    from app.performance.cycle_stage_service import auto_group_stages, validate_stages
+
+    nodes = [_manager_stage_node(1, "first-a"), _manager_stage_node(1, "second-a"),
+        _manager_stage_node(2, "first-b", name="别名"), _manager_stage_node(2, "second-b"),
+        _manager_stage_node(2, "upper", "LEVEL_2_MANAGER"), _manager_stage_node(2, "final", include_final_result=True)]
+    stages = [stage.model_dump() for stage in auto_group_stages(nodes)]
+    assert [[member["node_id"] for member in stage["members"]] for stage in stages] == [
+        ["first-a", "first-b"], ["second-a", "second-b"], ["upper"], ["final"],
+    ]
+    assert [stage["id"] for stage in stages] == [stage.id for stage in auto_group_stages(nodes)]
+    validate_stages(stages, nodes)
+    stages[0]["members"][1], stages[2]["members"][0] = stages[2]["members"][0], stages[0]["members"][1]
+    with pytest.raises(HTTPException) as incompatible:
+        validate_stages(stages, nodes)
+    assert incompatible.value.status_code == 422
+    assert incompatible.value.detail["code"] == "CYCLE_STAGES_INVALID"
+
+
+@pytest.mark.asyncio
+async def test_cycle_stages_save_read_conflict_and_protect_started_cycles(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.performance import cycle_service
+    from app.performance.cycle_stage_service import auto_group_stages
+    from app.performance.cycles_router import _summary
+
+    nodes = [_manager_stage_node(1, "a"), _manager_stage_node(2, "b")]
+    stages = [stage.model_dump() for stage in auto_group_stages(nodes)]
+    events = []
+    state = []
+    db = SimpleNamespace(add=lambda row: setattr(row, "id", 11), flush=AsyncMock(), commit=AsyncMock(), refresh=AsyncMock(), scalar=AsyncMock(return_value=None))
+    service = PerformanceCycleService(db)
+    monkeypatch.setattr(service, "validate_templates", AsyncMock(return_value=[SimpleNamespace(id=i) for i in (1, 2)]))
+    monkeypatch.setattr(service, "_sync_snapshot", AsyncMock())
+    monkeypatch.setattr(service.snapshots, "lock_snapshot", AsyncMock())
+    monkeypatch.setattr(cycle_service, "stage_node_options", AsyncMock(return_value=nodes))
+    monkeypatch.setattr(service.audit, "append_event", events.append)
+    actual = await service.create_cycle(CyclePayload(**_payload(template_ids=[1, 2], semester_stages=stages)).model_dump(), actor_type="SYSTEM_ACCOUNT", actor_id=1)
+    assert (actual.semester_stages, actual.semester_stages_revision) == (stages, 1)
+    db.execute = AsyncMock(side_effect=lambda stmt: SimpleNamespace(all=lambda: state) if hasattr(stmt, "selects") else SimpleNamespace(scalar_one=lambda: actual))
+    changed = [{**stages[0], "name": "统一评估"}]
+    await service.update_cycle(actual, {"semester_stages": changed, "semester_stages_revision": 1}, actor_type="SYSTEM_ACCOUNT", actor_id=1)
+    result = _summary(actual, 0, 0, [], can_manage=True).model_dump()
+    assert (result["semester_stages"], result["semester_stages_revision"]) == (changed, 2)
+    assert _summary(actual, 0, 0, []).semester_stages == []
+    assert events[-1].before_state["semester_stages"] == stages
+    assert events[-1].after_state["semester_stages"] == changed
+    assert db.execute.call_args_list[0].args[0]._for_update_arg is not None
+    for state_value, revision, expected in [(None, 1, "CYCLE_STAGES_VERSION_CONFLICT"), ("STARTING", 2, "CYCLE_STAGES_LOCKED"), ("EVER_STARTED", 2, "CYCLE_STAGES_LOCKED")]:
+        state[:] = [(actual.cycle_ref, state_value)] if state_value else []
+        with pytest.raises(HTTPException) as denied:
+            await service.update_cycle(actual, {"semester_stages": stages, "semester_stages_revision": revision}, actor_type="SYSTEM_ACCOUNT", actor_id=1)
+        assert denied.value.status_code == 409
+        assert denied.value.detail["code"] == expected
+    await service.update_cycle(actual, {"name": "旧客户端修改其他设置"}, actor_type="SYSTEM_ACCOUNT", actor_id=1)
+    assert (actual.semester_stages, actual.semester_stages_revision) == (changed, 2)
+    assert db.commit.await_count == 3
+    actual.semester_stages = []
+    actual.semester_stages_revision = 0
+    with pytest.raises(HTTPException) as denied:
+        await service.update_cycle(actual, {"semester_stages": stages, "semester_stages_revision": 0}, actor_type="SYSTEM_ACCOUNT", actor_id=1)
+    assert denied.value.detail["code"] == "CYCLE_STAGES_LOCKED"
+    assert actual.semester_stages == []
+
+
+@pytest.mark.asyncio
+async def test_cycle_stage_preview_http_requires_cycle_management(monkeypatch):
+    from unittest.mock import AsyncMock
+    import httpx
+    from fastapi import FastAPI
+    from app.performance import cycles_router
+    from app.performance.auth_context import PerformanceAccessContext
+    from app.performance.cycle_stage_service import auto_group_stages
+
+    nodes = [_manager_stage_node(1, "a"), _manager_stage_node(2, "b")]
+    preview = AsyncMock(return_value={"stages": auto_group_stages(nodes), "nodes": nodes})
+    monkeypatch.setattr(PerformanceCycleService, "stage_options", preview)
+    permissions = ("performance.projects.manage",)
+    app = FastAPI()
+    app.include_router(cycles_router.router)
+    app.dependency_overrides[cycles_router.get_session] = lambda: SimpleNamespace()
+    app.dependency_overrides[cycles_router.get_performance_access_context] = lambda: PerformanceAccessContext(
+        subject_type="PORTAL_USER", subject_id=1, display_name="测试", account_type=None,
+        portal_entry_permissions=("performance.admin",), role_grants=(), permission_codes=permissions,
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post("/performance/cycles/stage-options", json={"template_ids": [1, 2]})).status_code == 403
+        preview.assert_not_awaited()
+        permissions = ("performance.cycles.manage",)
+        allowed = await client.post("/performance/cycles/stage-options", json={"template_ids": [1, 2], "cycle_id": 11})
+    assert allowed.status_code == 200
+    assert len(allowed.json()["stages"][0]["members"]) == 2
+    preview.assert_awaited_once_with([1, 2], 11)
+
+
 @pytest.mark.parametrize("mode,rule,offset,valid", [
     ("AUTO_DAILY", "SCHEDULED", 1, True),
     ("AUTO_DAILY", "SCHEDULED", 8, False),
@@ -645,8 +748,12 @@ class _CycleSummaryDb:
         query = statement.selects[0] if hasattr(statement, "selects") else statement
         entity = query.column_descriptions[0]["entity"]
         if entity is PerformanceProject:
+            if len(query.column_descriptions) == 2 and query.column_descriptions[0]["name"] == "cycle_ref":
+                states = {(project.cycle_ref, project.status) for project in self.projects
+                          if project.cycle_ref in params["cycle_ref_1"] and project.status in params["status_1"]}
+                return SimpleNamespace(all=lambda: list(states))
             if query.column_descriptions[0]["name"] == "cycle_ref":
-                refs = {project.cycle_ref for project in self.projects if project.cycle_ref in params["cycle_ref_1"] and (project.status in {"STARTED", "ARCHIVED"} or "comparison_rules_snapshot" in (project.settings or {}))}
+                refs = {project.cycle_ref for project in self.projects if project.cycle_ref in params["cycle_ref_1"] and project.status == "STARTED"}
                 return _PeopleResult(list(refs))
             cycle_refs = params["cycle_ref_1"]
             if isinstance(cycle_refs, str):
