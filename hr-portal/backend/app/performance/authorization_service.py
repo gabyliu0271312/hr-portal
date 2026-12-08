@@ -272,10 +272,87 @@ def is_unscoped_focus_group_cycle_admin(context: PerformanceAccessContext) -> bo
     )
 
 
+@dataclass(frozen=True)
+class ManagedFocusGroupScope:
+    employee_nos: set[str]
+    activity_names: list[str]
+
+
 class PerformanceObjectAuthorizationService:
     def __init__(self, db: AsyncSession):
         self.db = db
         self.snapshot_service = PerformanceAuthorizationSnapshotService(db)
+
+    async def resolve_managed_focus_group_scopes(self, context, *, cycle, groups):
+        from fastapi import HTTPException
+        from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
+        from app.performance.management_scope import management_projects, named_management_actor
+        from app.performance.models import PerformanceProjectMember, PerformanceProjectMemberSnapshot
+
+        role = context.management_role
+        role_keys = {"hrbp": "hrbp", "project_admin": "activity_manager"}
+        if role is None:
+            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        if role not in role_keys:
+            raise HTTPException(422, "INVALID_MANAGEMENT_ROLE")
+        projects = await management_projects(cycle.id, context, self.db)
+        actor = await named_management_actor(context, projects[0][0], self.db)
+        snapshot = await self.db.scalar(select(PerformanceAuthorizationSnapshot).where(
+            PerformanceAuthorizationSnapshot.cycle_ref == cycle.cycle_ref,
+            PerformanceAuthorizationSnapshot.status == AUTHORIZATION_SNAPSHOT_STATUS_LOCKED,
+        ))
+        if snapshot is None:
+            raise PerformanceObjectAuthorizationDenied("周期授权快照尚未锁定")
+        people = (await self.db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
+            PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.id,
+        ))).scalars().all()
+        people_by_no = {person.employee_no: person for person in people}
+        if actor.actor_ref not in people_by_no:
+            raise PerformanceObjectAuthorizationDenied("当前员工不在周期快照中")
+
+        eligible_groups = [group for group in groups if (
+            group.cycle_ref == cycle.cycle_ref and group.scope_setting_mode == 1
+            and role_keys[role] in (group.roles_of_managing_scope or [])
+        )]
+        if not eligible_groups:
+            return actor, people_by_no, {}
+
+        cycle_hrbp_scope = role == "hrbp" and context.management_project_id is None
+        members_by_project = {}
+        if not cycle_hrbp_scope or any(group.tab == "project" for group in eligible_groups):
+            allowed_by_project = {project.id: scope for project, scope in projects}
+            member = PerformanceProjectMember
+            snapshot = PerformanceProjectMemberSnapshot
+            latest = select(snapshot.id).where(
+                snapshot.project_id == PerformanceProject.id, snapshot.cycle_ref == cycle.cycle_ref,
+            ).order_by(snapshot.snapshot_version.desc()).limit(1).correlate(PerformanceProject).scalar_subquery()
+            rows = await self.db.execute(
+                select(PerformanceProject.id, member.employee_no)
+                .select_from(PerformanceProject)
+                .join(member, member.snapshot_id == latest)
+                .where(PerformanceProject.id.in_(allowed_by_project))
+            )
+            for project_id, employee_no in rows.all():
+                allowed = allowed_by_project[project_id]
+                if employee_no in people_by_no and (allowed is None or employee_no in allowed):
+                    members_by_project.setdefault(project_id, set()).add(employee_no)
+
+        if cycle_hrbp_scope and any(group.tab == "semester" for group in eligible_groups):
+            hrbp_scopes = await load_cycle_hrbp_scopes(self.db, cycle.cycle_ref, actor.actor_ref)
+            semester_people = {no for no, person in people_by_no.items() if matching_hrbp_employee_nos(person, hrbp_scopes)}
+        else:
+            semester_people = set().union(*members_by_project.values())
+
+        scopes = {}
+        for group in eligible_groups:
+            bound = {str(value) for value in (group.activity_ids or [])}
+            if group.project_ref:
+                bound.add(str(group.project_ref))
+            associated = [project for project, _ in projects if str(project.id) in bound or project.project_ref in bound]
+            employee_nos = set().union(*(members_by_project.get(project.id, set()) for project in associated)) if group.tab == "project" else semester_people
+            if employee_nos:
+                scopes[group.id] = ManagedFocusGroupScope(employee_nos, [project.name for project in associated])
+        return actor, people_by_no, scopes
 
     async def resolve_focus_group_member_scope(self, context, *, cycle_ref, group):
         from app.performance.assessment_roles import ROLE_LINE_MANAGER
@@ -287,6 +364,8 @@ class PerformanceObjectAuthorizationService:
         )
         from app.performance.seed import PERFORMANCE_HRBP_ROLE_CODE, PERFORMANCE_PROJECT_ADMIN_ROLE_CODE
 
+        if context.management_role is not None:
+            raise PerformanceObjectAuthorizationDenied("必须按所选管理身份校验人员组范围")
         if group.cycle_ref != cycle_ref or group.scope_setting_mode != 1:
             raise PerformanceObjectAuthorizationDenied("该人员组不允许手动维护成员")
         snapshot = await self.db.scalar(select(PerformanceAuthorizationSnapshot).where(
@@ -319,17 +398,11 @@ class PerformanceObjectAuthorizationService:
             role.role_type == "ASSESSMENT" if role.code == ROLE_LINE_MANAGER else role.role_type == "MANAGEMENT"
         )}
         selected = set(group.roles_of_managing_scope or [])
-        project_id = None
-        if context.management_role is not None:
-            selected &= {"hrbp": {"hrbp"}, "project_admin": {"activity_manager"}}.get(context.management_role, set())
-            project_id = context.management_project_id
-        project_scope = group.tab == "project" or project_id is not None
+        project_scope = group.tab == "project"
         scope = set()
         projects = []
         if project_scope or ("activity_manager" in selected and PERFORMANCE_PROJECT_ADMIN_ROLE_CODE in enabled):
             statement = select(PerformanceProject).where(PerformanceProject.cycle_ref == cycle_ref)
-            if project_id is not None:
-                statement = statement.where(PerformanceProject.id == project_id)
             projects = list((await self.db.execute(statement)).scalars().all())
         bound = set(str(value) for value in (group.activity_ids or []))
         if group.project_ref:

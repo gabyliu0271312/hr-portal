@@ -22,7 +22,8 @@ from app.data.employee_roster_contract import format_job_sequence, organization_
 from app.performance.member_identity_service import hydrate_avatar_rows
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.authorization_service import (
-    AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied, is_unscoped_focus_group_cycle_admin,
+    AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService,
+    is_unscoped_focus_group_cycle_admin,
 )
 from app.performance.feature_authorization import PerformanceFeatureAuthorizationService
 from app.performance.models import (
@@ -81,6 +82,14 @@ async def _cycle(db, cycle_id):
 
 async def _scope(db, context, cycle, group):
     try:
+        if context.management_role is not None:
+            actor, people, scopes = await PerformanceObjectAuthorizationService(db).resolve_managed_focus_group_scopes(
+                context, cycle=cycle, groups=[group],
+            )
+            scope = scopes.get(group.id)
+            if scope is None:
+                raise PerformanceObjectAuthorizationDenied("无权维护该人员组成员")
+            return actor, [person for no, person in people.items() if no in scope.employee_nos]
         return await PerformanceFeatureAuthorizationService(db).resolve_focus_group_member_scope(
             context, cycle_ref=cycle.cycle_ref, group=group,
         )
@@ -495,6 +504,7 @@ async def resolve_focus_group_append_candidates(db, context, cycle, group_id, ca
     return await _restrict_append_candidates(db, group, actor, candidates.intersection(person.employee_no for person in people))
 
 
+@router.get("/{cycle_id}/focus-groups/{group_id}/member-candidates")
 async def search_focus_group_member_candidates(
     cycle_id: int, group_id: int,
     keyword: Annotated[str, Query(min_length=1, max_length=100)],
