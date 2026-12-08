@@ -107,10 +107,10 @@
               v-for="(column, index) in columns"
               :key="column.key"
               class="ui-table__cell"
-              :class="cellClasses(column)"
+              :class="[cellClasses(column), { 'ui-table__cell--fit': column.fitContent }]"
               :style="fixedStyle(index)"
             >
-              <div class="ui-table__cell-content">
+              <div class="ui-table__cell-content" :data-fit-column="column.fitContent ? column.key : undefined">
                 <slot name="cell" :row="row" :column="column" :value="(row as any)[column.key]">
                   {{ displayValue((row as any)[column.key]) }}
                 </slot>
@@ -127,7 +127,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import UiCheckbox from './UiCheckbox.vue'
 
 /**
@@ -146,6 +146,7 @@ export interface UiTableColumn {
   label: string
   width?: number
   minWidth?: number
+  fitContent?: boolean
   align?: 'left' | 'right'
   fixed?: 'left' | 'right'
   sortable?: boolean
@@ -224,6 +225,8 @@ defineSlots<{
 
 const rootRef = ref<HTMLElement>()
 const measuredWidths = ref<number[]>([])
+const fitWidths = ref(new Map<string, number>())
+const hasFitColumns = computed(() => props.columns.some(column => column.fitContent))
 const viewportWidth = ref(0)
 const splitTable = computed(() => props.stickyHeaderTop !== undefined || props.maxHeight !== undefined)
 const sections = computed(() => splitTable.value ? ['header', 'body'] : ['all'])
@@ -232,6 +235,8 @@ const bodyStyle = computed(() => props.maxHeight === undefined ? undefined : {
   maxHeight: typeof props.maxHeight === 'number' ? `${props.maxHeight}px` : props.maxHeight,
 })
 const gridWidth = computed(() => Math.max(viewportWidth.value, parseFloat(tableMinWidth.value)))
+const fitColumnsCoverViewport = computed(() => hasFitColumns.value && viewportWidth.value > 0 &&
+  props.columns.reduce((total, column) => total + (column.fixed ? declaredWidth(column) : 0), props.selectable ? 40 : 0) >= viewportWidth.value)
 let observer: ResizeObserver | undefined
 
 function syncScroll(event: Event) {
@@ -242,7 +247,24 @@ function syncScroll(event: Event) {
 }
 
 function declaredWidth(column: UiTableColumn) {
-  return column.width ?? column.minWidth ?? 160
+  const width = column.width ?? column.minWidth ?? 160
+  return column.fitContent ? Math.max(width, fitWidths.value.get(column.key) ?? 0) : width
+}
+
+function measureFitWidths() {
+  const widths = new Map<string, number>()
+  rootRef.value?.querySelectorAll<HTMLElement>('[data-fit-column]').forEach(content => {
+    if (content.closest('.ui-table') !== rootRef.value) return
+    const key = content.dataset.fitColumn!
+    const style = getComputedStyle(content.parentElement!)
+    const width = Math.ceil(content.getBoundingClientRect().width
+      + (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+      + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0))
+    widths.set(key, Math.max(width, widths.get(key) ?? 0))
+  })
+  if (widths.size !== fitWidths.value.size || [...widths].some(([key, width]) => fitWidths.value.get(key) !== width)) {
+    fitWidths.value = widths
+  }
 }
 
 function offsetWidth(index: number, column: UiTableColumn) {
@@ -263,26 +285,26 @@ function measure() {
     rootRef.value?.querySelectorAll('thead th') ?? [],
     cell => cell.getBoundingClientRect().width,
   )
+  if (!props.loading && (hasFitColumns.value || fitWidths.value.size)) measureFitWidths()
 }
 
 function observeColumns() {
-  if (typeof ResizeObserver === 'undefined') return
   observer?.disconnect()
-  void nextTick(() => {
-    measure()
-    rootRef.value?.querySelectorAll('thead th, .ui-table__viewport').forEach(cell => observer?.observe(cell))
-    if (rootRef.value) observer?.observe(rootRef.value)
-  })
+  measure()
+  const selector = hasFitColumns.value ? 'thead th, .ui-table__viewport, [data-fit-column]' : 'thead th, .ui-table__viewport'
+  rootRef.value?.querySelectorAll(selector).forEach(cell => observer?.observe(cell))
+  if (rootRef.value) observer?.observe(rootRef.value)
 }
 
 onMounted(() => {
   window.addEventListener('resize', measure)
-  void nextTick(measure)
-  if (typeof ResizeObserver === 'undefined') return
-  observer = new ResizeObserver(measure)
+  if (typeof ResizeObserver !== 'undefined') observer = new ResizeObserver(measure)
   observeColumns()
 })
-watch(() => [props.columns, props.selectable, props.stickyHeaderTop, props.maxHeight], observeColumns, { deep: true })
+watch(() => [props.columns, props.selectable, props.stickyHeaderTop, props.maxHeight], observeColumns, { deep: true, flush: 'post' })
+watch(() => [props.rows, props.loading, props.rowVisible], () => {
+  if (hasFitColumns.value) observeColumns()
+}, { flush: 'post' })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', measure)
   observer?.disconnect()
@@ -299,23 +321,27 @@ function displayValue(value: unknown) {
   return value
 }
 
+function fixedSide(column: UiTableColumn) {
+  return column.fitContent && fitColumnsCoverViewport.value ? undefined : column.fixed
+}
+
 function cellClasses(column: UiTableColumn) {
+  const side = fixedSide(column)
   return {
     'is-align-right': column.align === 'right',
-    'is-fixed-left': column.fixed === 'left',
-    'is-fixed-right': column.fixed === 'right',
+    'is-fixed-left': side === 'left',
+    'is-fixed-right': side === 'right',
   }
 }
 
 /** 固定列偏移；多选列固定在最左（left:0），业务列偏移从多选列宽起算 */
 function fixedStyle(index: number) {
-  const column = props.columns[index]
-  if (!column?.fixed) return undefined
-  const side = column.fixed
+  const side = fixedSide(props.columns[index])
+  if (!side) return undefined
   let offset = props.selectable && side === 'left' ? (measuredWidths.value[0] || 40) : 0
   for (let position = 0; position < props.columns.length; position += 1) {
     const other = props.columns[position]
-    if (other.fixed !== side) continue
+    if (fixedSide(other) !== side) continue
     if (side === 'left' ? position >= index : position <= index) continue
     offset += offsetWidth(position, other)
   }
@@ -481,6 +507,8 @@ function onSort(key: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ui-table__cell--fit { overflow: hidden; }
+.ui-table__cell-content[data-fit-column] { inline-size: max-content; }
 /* 行 hover 仅作用于数据行；空态/加载态行（--state）不响应 hover */
 .ui-table__row:not(.ui-table__row--state):hover > .ui-table__cell { background: var(--ui-table-row-hover-background); }
 .ui-table__row.is-clickable { cursor: pointer; }

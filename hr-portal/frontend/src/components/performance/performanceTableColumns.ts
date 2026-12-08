@@ -22,6 +22,7 @@ export interface PerformanceTableColumn {
   key: string
   label: string
   width?: number
+  fitContent?: boolean
   fixed?: boolean | 'left' | 'right'
   sortable?: boolean
   align?: 'left' | 'right'

@@ -324,6 +324,7 @@ const tableColumns = computed<PerformanceTableColumn[]>(() => visibleColumns.val
   label: column.label,
   sortable: true,
   fixed: column.key === 'name',
+  fitContent: column.key === 'name',
 })))
 function onSortChange({ key, order }: { key: string; order: PerformanceSortOrder }) {
   sortKey.value = order ? key : ''
@@ -434,7 +435,7 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
     >
       <template #cell="{ row, column }">
         <div v-if="column.key === 'name'" class="feedback-member">
-          <PerformanceMemberIdentity v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" />
+          <PerformanceMemberIdentity table-cell v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" />
           <small v-if="aggregateMode">{{ sources?.find(source => source.project_id === row.project_id && source.node_id === row.node_id)?.project_name }} · {{ sources?.find(source => source.project_id === row.project_id && source.node_id === row.node_id)?.node_name }}</small>
         </div>
         <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" :allow-rejected="!taskPeopleMode" />
@@ -484,7 +485,7 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
 .feedback-panel--embedded .card-sticky-mask { margin-top: calc(-1 * var(--performance-review-surface-inset)); }
 .feedback-invitation-tip { margin-bottom: var(--spacing-3); white-space: pre-wrap; }
 .feedback-invitation-tip :deep(.prompt-notice__text) { white-space: pre-wrap; }
-.feedback-member { min-width: 0; }
+.feedback-member { min-width: 0; max-inline-size: var(--performance-member-list-content-max-width); }
 .feedback-member small { display: block; margin-top: 4px; overflow: hidden; color: var(--color-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .feedback-panel__completion { color: var(--color-primary); }
 .feedback-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-2); padding: 60px 0; color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: 22px; text-align: center; }

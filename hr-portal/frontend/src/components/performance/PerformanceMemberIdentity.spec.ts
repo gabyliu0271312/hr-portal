@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformanceAuthorizationReviewees from './PerformanceAuthorizationReviewees.vue'
 import type { PerformanceMemberDelegation } from '@/api/performance'
@@ -118,6 +118,39 @@ describe('PerformanceMemberIdentity', () => {
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('.member-status-tag--group').attributes('style')).toBeUndefined()
     wrapper.unmount()
+  })
+
+  it('单行名单折叠放不下的组标签，保留身份状态并通过 +N 查看完整组名', async () => {
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const width = this.classList.contains('member-group-tags') ? 150 : this.classList.contains('member-group-count--probe') ? 24 : 80
+      return { width } as DOMRect
+    })
+    const wrapper = mount(PerformanceMemberIdentity, { attachTo: document.body, props: {
+      displayName: '员工示例', tableCell: true,
+      identityStatus: { live_employment_status: '离职', delegations: [record()], group_tags: [
+        { group_id: 1, name: '第一个人员组', text_color: '', bg_color: '' },
+        { group_id: 2, name: '第二个人员组', text_color: '', bg_color: '' },
+        { group_id: 3, name: '第三个人员组', text_color: '', bg_color: '' },
+      ] },
+    } })
+    try {
+      await wrapper.vm.$nextTick()
+      expect(wrapper.classes()).toContain('member-identity--table')
+      expect(wrapper.get('.member-delegation button').text()).toBe('已授权')
+      expect(wrapper.get('.member-status-tag--departed').text()).toBe('已离职')
+      expect(wrapper.findAll('.member-status-tag--group[aria-hidden=true]').map(tag => tag.text())).toEqual(['第二个人员组', '第三个人员组'])
+      const more = wrapper.get('button.member-group-count')
+      expect(more.text()).toBe('+2')
+      await more.trigger('click')
+      expect([...document.querySelectorAll('.member-group-overflow li')].map(item => item.textContent)).toEqual(['第二个人员组', '第三个人员组'])
+      await more.trigger('keydown', { key: 'Escape' })
+      expect(document.querySelector('.member-group-overflow')).toBeNull()
+      await wrapper.setProps({ identityStatus: { live_employment_status: '在职', delegations: [], group_tags: [{ group_id: 1, name: '第一个人员组', text_color: '', bg_color: '' }] } })
+      expect(wrapper.find('button.member-group-count').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      measure.mockRestore()
+    }
   })
 
   it('暂停账号不当作离职', () => {

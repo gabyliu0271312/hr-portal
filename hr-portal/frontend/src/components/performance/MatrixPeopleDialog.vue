@@ -76,7 +76,7 @@ const selectedKeys = computed(() => {
 })
 const columns = computed<PerformanceTableColumn[]>(() => selectedKeys.value.flatMap(key => {
   const column = availableColumns.value.find(item => item.key === key)
-  return column ? [{ key, label: column.label, fixed: key === 'name', width: column.width == null ? undefined : Number(column.width), sortable: column.sortable }] : []
+  return column ? [{ key, label: column.label, fixed: key === 'name', fitContent: key === 'name', width: column.width == null ? undefined : Number(column.width), sortable: column.sortable }] : []
 }))
 const hiddenColumnCount = computed(() => availableColumns.value.length - selectedKeys.value.length)
 
@@ -231,7 +231,7 @@ onBeforeUnmount(() => { requestId++ })
         @sort-change="changeSort"
       >
         <template #cell="{ row, column }">
-          <PerformanceMemberIdentity v-if="column.key === 'name'" v-bind="personAvatarProps(row as ProjectMember)" :display-name="(row as ProjectMember).display_name" :identity-status="(row as ProjectMember).identity_status" :class="{ 'is-detail-link': (row as ProjectMember).can_view_detail }" />
+          <PerformanceMemberIdentity v-if="column.key === 'name'" table-cell v-bind="personAvatarProps(row as ProjectMember)" :display-name="(row as ProjectMember).display_name" :identity-status="(row as ProjectMember).identity_status" :class="{ 'is-detail-link': (row as ProjectMember).can_view_detail }" />
           <template v-else-if="column.key.startsWith('rating:')">
             <PerformanceRatingTag v-if="row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
             <span v-else>--</span>

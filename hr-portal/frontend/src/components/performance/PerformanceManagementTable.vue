@@ -104,6 +104,7 @@ const uiColumns = computed<UiTableColumn[]>(() => nativeColumns.value.map(column
   key: column.key,
   label: column.label,
   width: columnWidth(column),
+  fitContent: column.fitContent,
   fixed: column.fixed === true || column.fixed === 'left' ? 'left' : column.fixed === 'right' ? 'right' : undefined,
   sortable: column.sortable,
   align: column.align,
