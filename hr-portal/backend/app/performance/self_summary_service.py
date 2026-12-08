@@ -434,35 +434,33 @@ def resolve_rating_option(value: object, options: list[dict], *, historical: boo
             return None
         return next((option for option in options if option.get("id") is not None and str(option["id"]) == str(value)), None)
     if isinstance(value, list):
-        value = value[0] if value else None
-    modes = (False, True)
+        value = next((item for item in value if item not in (None, "")), None)
     if isinstance(value, dict):
-        ids = (("id", value.get("id")), ("id", value.get("option_id")))
-        generic, label = value.get("value"), value.get("label")
-        generic_ids = (("id", generic),)
-        generic_label, explicit_label = ("label", generic), ("label", label)
-        groups = tuple(((candidate,), modes) for candidate in ids)
-        if isinstance(generic, str) and isinstance(label, str) and generic.strip() == label.strip():
-            groups += ((generic_ids, (False,)), ((explicit_label, generic_label), modes), (generic_ids, (True,)))
+        primary, generic, alternate, label = (value.get(key) for key in ("id", "value", "option_id", "label"))
+        if "__unknown__" in (primary, generic, alternate):
+            attempts = tuple(("id", candidate, True) for candidate in (primary, generic, alternate))
         else:
-            groups += ((generic_ids, modes), ((generic_label, explicit_label), modes))
-        groups += ((tuple(("label", candidate) for _, candidate in ids), modes),)
+            if isinstance(generic, str) and isinstance(label, str) and generic.strip() == label.strip():
+                generic_attempts = (("id", generic, False), ("label", label, True),
+                                    ("label", generic, True), ("id", generic, True))
+            else:
+                generic_attempts = (("id", generic, True), ("label", generic, True))
+            attempts = (("id", primary, True), ("label", primary, True), *generic_attempts,
+                        ("id", alternate, True), ("label", alternate, True), ("label", label, True))
     else:
-        groups = (((("id", value),), modes), ((("label", value),), modes))
-    for candidates, normalizations in groups:
-        for normalize in normalizations:
-            for key, candidate in candidates:
-                if not isinstance(candidate, (str, int, float, bool)):
-                    continue
-                raw = str(candidate)
-                trimmed = raw.strip()
-                if not trimmed or trimmed == "__unknown__":
-                    continue
-                text = trimmed if normalize else raw
-                matches = [option for option in options if option.get("id") is not None
-                           and option.get(key) is not None and str(option[key]) == text]
-                if matches:
-                    return matches[0] if key == "id" or len(matches) == 1 else None
+        attempts = (("id", value, True), ("label", value, True))
+    for key, candidate, normalize in attempts:
+        if not isinstance(candidate, (str, int, float, bool)):
+            continue
+        raw = str(candidate)
+        trimmed = raw.strip()
+        if not trimmed or trimmed == "__unknown__":
+            continue
+        for text in (raw, trimmed) if normalize and raw != trimmed else (raw,):
+            matches = [option for option in options if option.get("id") is not None
+                       and option.get(key) is not None and str(option[key]) == text]
+            if matches:
+                return matches[0] if key == "id" or len(matches) == 1 else None
     return None
 
 

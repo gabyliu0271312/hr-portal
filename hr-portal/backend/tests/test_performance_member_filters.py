@@ -514,6 +514,7 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     ({"option_id": "A "}, "卓越"),
     ({"label": "A"}, "A"),
     ({"id": "卓越"}, "卓越"),
+    ({"id": "卓越", "label": "达标"}, "卓越"),
     ({"label": "grade-a"}, None),
     ({"value": "卓越"}, "卓越"),
     ({"value": "卓越", "label": "旧文案"}, "卓越"),
@@ -530,6 +531,8 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     ({"value": " B ", "label": "B "}, "B "),
     ({"value": " B ", "label": "旧文案"}, "良好"),
     ("__unknown__", None),
+    ({"id": "__unknown__", "label": "卓越"}, None),
+    ([None, {"label": "卓越"}], "卓越"),
 ])
 def test_workbook_and_matrix_distinguish_rating_ids_and_labels(grade, expected):
     from app.performance.member_export_data import _text
