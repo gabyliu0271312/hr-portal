@@ -14,6 +14,7 @@
   --performance-matrix-level-column-width: 100px;
   --performance-matrix-empty-rating-width: 108px;
   --performance-matrix-occupied-rating-min-width: 192px;
+  --performance-matrix-empty-height: 246px;
   --performance-report-stat-label-width: 240px;
   --performance-report-stat-rating-min-width: 86px;
   --performance-report-stat-total-width: 110px;
