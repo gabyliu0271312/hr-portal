@@ -51,7 +51,7 @@
             </label>
           </div>
         </div>
-        <div class="matrix-table-wrap completed-table-wrap">
+        <div class="matrix-table-wrap completed-table-wrap" :class="{ 'is-count-mode': displayMode === 'count' }">
           <table class="matrix-table completed-table completed-header-table">
             <colgroup>
               <col class="completed-level-col" />
@@ -216,6 +216,7 @@ function syncColumnWidths(resetSection?: 'completed') {
     if (resetSection) {
       for (const element of [header, body, ...headerCols, ...bodyCols]) element.style.removeProperty('width')
     }
+    if (section === 'completed' && displayMode.value === 'count') continue
     const colCount = headerCols.length
     const firstRow = body.querySelector('tbody tr')
     const widths: number[] = []
@@ -403,12 +404,13 @@ export default { components: { PeopleCell } }
 .matrix-dimension-label { color: var(--color-text-primary); font-size: var(--font-size-md); }
 .matrix-table-wrap { overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 6px; }
 .matrix-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.is-count-mode .completed-table { table-layout: fixed; min-width: 0; }
 .matrix-table th, .matrix-table td { border-right: 1px solid var(--color-border-light); border-bottom: 1px solid var(--color-border-light); text-align: left; vertical-align: top; }
 .matrix-table th:last-child, .matrix-table td:last-child { border-right: 0; }
 .matrix-table tbody tr:last-child td { border-bottom: 0; }
 .matrix-table th { height: 49px; padding: 0 12px; background: var(--ui-page-background); color: var(--color-text-secondary); font-weight: 500; vertical-align: middle; }
 .matrix-table td { min-height: 55px; padding: 12px; line-height: 22px; }
-.pending-level-col, .completed-level-col { width: 100px; }
+.pending-level-col, .completed-level-col { width: var(--performance-matrix-level-column-width); }
 .pending-people-col { width: auto; }
 .completed-rating-col { width: auto; }
 .completed-rating-col .rating-chip { white-space: nowrap; }

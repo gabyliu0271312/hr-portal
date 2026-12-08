@@ -143,39 +143,36 @@ describe('ProjectPerformanceMatrix', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('restores completed matrix column widths when returning to the count view', async () => {
+  it('restores the fixed count layout without carrying over measured name widths', async () => {
     const provider = vi.fn().mockResolvedValue(matrixOf())
     const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 7, provider } })
     const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const measureCompletedCell = vi.fn((index: number) => new DOMRect(0, 0, [100, 550, 250][index], 0))
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const table = this.closest<HTMLTableElement>('.completed-table')
-      if (!(this instanceof HTMLTableCellElement) || !table) return originalRect.call(this)
-      const col = table.querySelectorAll('col')[this.cellIndex]
-      const showingCounts = wrapper.find('.count-cell').exists()
-      const contentWidth = this.cellIndex === 0 ? 100 : showingCounts ? 330 : 400
-      const tableWidth = parseFloat(table.style.width) || 0
-      const allocatedWidth = this.cellIndex === 0 ? 0 : (tableWidth - 100) / 2
-      return new DOMRect(0, 0, Math.max(contentWidth, parseFloat(col.style.width) || 0, allocatedWidth), 0)
+      if (this instanceof HTMLTableCellElement && this.closest('.completed-table')) return measureCompletedCell(this.cellIndex)
+      return originalRect.call(this)
     })
     try {
       await flushPromises()
       const select = wrapper.findAllComponents({ name: 'PerformanceSearchSelect' }).find(control => control.props('ariaLabel') === '展示方式')!
       const setMode = async (mode: 'count' | 'name') => {
+        measureCompletedCell.mockClear()
         select.vm.$emit('update:modelValue', mode)
         await flushPromises()
       }
-      const widths = (part: 'header' | 'body') => {
-        const table = wrapper.get<HTMLTableElement>(`.completed-${part}-table`)
-        return [table.element.style.width, ...table.findAll<HTMLTableColElement>('col').map(col => col.element.style.width)]
+      const inlineWidths = () => wrapper.findAll<HTMLElement>('.completed-table, .completed-table col').map(node => node.element.style.width)
+      const assertCountLayout = () => {
+        expect(wrapper.get('.completed-table-wrap').classes()).toContain('is-count-mode')
+        expect(inlineWidths()).toEqual(Array(8).fill(''))
+        expect(measureCompletedCell).not.toHaveBeenCalled()
       }
-      const countWidths = ['760px', '100px', '330px', '330px']
       await setMode('count')
-      expect(widths('body')).toEqual(countWidths)
+      assertCountLayout()
       await setMode('name')
-      expect(widths('body')).toEqual(['900px', '100px', '400px', '400px'])
+      expect(wrapper.get('.completed-table-wrap').classes()).not.toContain('is-count-mode')
+      expect(inlineWidths()).toEqual(['900px', '100px', '550px', '250px', '900px', '100px', '550px', '250px'])
       await setMode('count')
-      expect(widths('body')).toEqual(countWidths)
-      expect(widths('header')).toEqual(countWidths)
+      assertCountLayout()
       expect(provider).toHaveBeenCalledTimes(1)
     } finally {
       rect.mockRestore()
