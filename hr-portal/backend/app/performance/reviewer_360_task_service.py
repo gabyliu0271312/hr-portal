@@ -294,7 +294,7 @@ async def can_revoke_effective(db, task, node, actor_ref, editable):
     return bool(getattr(cycle, "allow_delete_360", False))
 
 
-async def roster(db, task, node, project, *, editable=False, snapshot=False, actor_ref=None, manager_preview=False):
+async def roster(db, task, node, project, *, editable=False, snapshot=False, actor_ref=None, manager_preview=False, target=None):
     from app.performance import projects_router as shared
     from app.performance import review_360_invites_router as invites
 
@@ -303,7 +303,8 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
         if task.task_kind == "reviewer_360_confirm":
             payload["effective_limit"] = None
         return payload
-    target = await evaluation_node(db, project, node)
+    if target is None:
+        target = await evaluation_node(db, project, node)
     member_snapshot = await db.get(PerformanceProjectMemberSnapshot, task.member_snapshot_id)
     if member_snapshot is None or member_snapshot.project_id != project.id or member_snapshot.cycle_ref != task.cycle_ref:
         raise HTTPException(404, "PROJECT_MEMBER_NOT_FOUND")

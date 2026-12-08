@@ -55,7 +55,8 @@ def test_current_shared_result_does_not_reapply_old_calibration_but_historical_c
 @pytest.fixture
 def calibration_change_workflow():
     start = datetime(2026, 11, 11, tzinfo=UTC)
-    items = [{"id": "grade", "kind": "rating", "options": [{"id": "A"}, {"id": "B"}]}, {"id": "note", "kind": "fill"}]
+    items = [{"id": "grade", "kind": "rating", "options": [{"id": value} for value in ("A", "B", "<A>", "<B>")]},
+             {"id": "note", "kind": "fill"}, {"id": "repeated", "kind": "fill"}]
     nodes = [
         SimpleNamespace(id=10, node_type="evaluation", node_order=1, config={"template": {
             "include_final_result": True, "content": [{"id": "result", "type": "custom", "items": items}]}}),
@@ -105,7 +106,7 @@ def test_calibration_result_changed_uses_exact_audit_endpoints_across_workflow(c
     ({"score": 0}, 2, "yes"),
     ({"flag": False}, 2, "yes"),
     ({"tag": {"tags": ["selected"], "notes": {}}}, 2, "yes"),
-    ({"note": "", "repeated": [None, "<p>&nbsp;</p>"], "tag": {"tags": [], "notes": {}}}, 2, "no"),
+    ({"note": "", "repeated": [None, "<p>&nbsp;</p>"], "tag": {"tags": [], "notes": {}}}, 2, None),
     ({"note": ""}, 1, None),
     ({"note": ""}, None, None),
     ({}, 2, None),
@@ -127,7 +128,41 @@ def test_calibration_result_changed_counts_first_formal_result_against_empty_aud
     assert calibration_result_changed(nodes, [evaluation, calibration], [draft]) is None
 
 
-@pytest.mark.parametrize(("before", "after"), [([], {"grade": "A"}), ({"grade": "B"}, None), (None, {"grade": "B"})])
+@pytest.mark.parametrize(("before", "after", "expected"), [
+    ({}, {"grade": None, "note": ""}, None),
+    ({}, {"note": " <p>&nbsp;<br></p> "}, None),
+    ({}, {"note": [None, "<p><br></p>"], "empty": [], "tag": {"tags": [], "notes": {}}, "other": {}}, None),
+    ({"note": "<p><br></p>"}, {"note": ""}, None),
+    ({}, {"score": 0}, "yes"),
+    ({}, {"flag": False}, "yes"),
+    ({}, {"tag": {"tags": ["selected"], "notes": {}}}, "yes"),
+    ({"grade": "<B>"}, {"grade": "<A>"}, "yes"),
+    ({"grade": "<A>"}, {"grade": "<A>", "note": "<p><br></p>"}, "no"),
+    ({}, {"grade": "<A>"}, "yes"),
+    ({}, {"historical_note": "<p><br></p>"}, None),
+    ({"historical_note": ["同意", "<p><br></p>"]}, {"historical_note": ["不同意", "<p><br></p>"]}, "yes"),
+    ({"historical_note": ["同意", None]}, {"historical_note": ["同意", "<p><br></p>"]}, None),
+    ({"historical_note": ["同意"]}, {"historical_note": ["同意", "<p><br></p>"]}, None),
+    ({"historical_note": ["同意"]}, {"historical_note": ["同意", "&lt;p&gt;&lt;br&gt;&lt;/p&gt;"]}, None),
+    ({"historical_note": ["同意", "<p><br></p>", "复核"]}, {"historical_note": ["同意", "复核"]}, None),
+    ({"historical_note": ["同意"]}, {"historical_note": ["不同意", "<p><br></p>"]}, "yes"),
+    ({"historical_note": ["同意", None, "复核"]}, {"historical_note": ["同意", "复核", None]}, "yes"),
+    ({"grade": "A"}, {"grade": "A", "historical_note": "<p><br></p>"}, None),
+    ({"grade": "A"}, {"grade": "B", "historical_note": "<p><br></p>"}, "yes"),
+    ({"grade": "A", "note": None}, {"grade": "A", "note": "<p><br></p>"}, "no"),
+    ({"grade": "A", "note": "filled"}, {"grade": "A", "note": None}, "yes"),
+    ({"note": "filled"}, {"note": None}, "yes"),
+])
+def test_calibration_result_changed_compares_answer_content(calibration_change_workflow, before, after, expected):
+    nodes, task = calibration_change_workflow
+    calibration = task(21, 20, "A", minute=1, answers=after)
+    event = _change_event(1, 21, before, after)
+    event["after_state"]["shared_result_state"]["submitted_at"] = calibration.submitted_at.isoformat()
+    assert calibration_result_changed(nodes, [calibration], [event]) == expected
+
+
+@pytest.mark.parametrize(("before", "after"), [([], {"grade": "A"}), ({"grade": "B"}, None),
+                                               ({"grade": "B"}, {}), (None, {"grade": "B"})])
 def test_calibration_result_changed_does_not_skip_an_incomparable_audit_endpoint(calibration_change_workflow, before, after):
     nodes, task = calibration_change_workflow
     tasks = [task(21, 20, "A"), task(10, 10, "B", kind="evaluation")]

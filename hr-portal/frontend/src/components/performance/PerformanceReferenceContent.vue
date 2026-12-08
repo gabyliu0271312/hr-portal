@@ -13,6 +13,12 @@
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
     <p v-if="reference.kind === 'okr' && okrError" role="alert">OKR 加载失败 <button type="button" @click="loadOkr">重试</button></p>
     <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" />
+    <PerformanceTemplateRenderer
+      v-else-if="hasContent"
+      mode="readonly"
+      :sections="reference.form_schema"
+      :answers="reference.answers"
+    />
     <div v-else-if="reference.kind === 'reviewer_360' && (reference.status !== 'not_started' || reference.reviewers?.length)">
       <PerformanceReviewer360Preview
         :key="reference.key"
@@ -27,12 +33,6 @@
         @remind="emit('remind', reference)"
       />
     </div>
-    <PerformanceTemplateRenderer
-      v-else-if="hasContent"
-      mode="readonly"
-      :sections="reference.form_schema"
-      :answers="reference.answers"
-    />
     <div v-else-if="reference.kind !== 'okr'" class="performance-reference-empty">
       <img v-if="reference.status === 'not_started'" src="/performance-not-started.svg" alt="" width="120" height="121">
       <img v-else src="/performance-no-submit.svg" alt="" width="120" height="120">
@@ -59,7 +59,9 @@ import UiButton from '../ui/UiButton.vue'
 
 const props = defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean; readonly?: boolean }>()
 const hasContent = computed(() => props.reference.form_schema.length > 0 && (
-  props.reference.status === 'completed' || props.reference.final_result_locked || Object.keys(props.reference.answers).length > 0
+  props.reference.kind === 'reviewer_360'
+    ? props.reference.content_loaded !== false
+    : props.reference.status === 'completed' || props.reference.final_result_locked || Object.keys(props.reference.answers).length > 0
 ))
 const historySource = computed(() => props.reference.management_reference_source ?? props.reference.task_id)
 const moreReferenceUnits = computed(() => props.reference.more_reference_units ?? (historySource.value ? {

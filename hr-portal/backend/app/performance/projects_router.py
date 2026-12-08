@@ -499,6 +499,12 @@ def _reference_is_viewable(content):
     return content is not None and content.get("content_slot") == "reference" and (content.get("settings") or {}).get("allowView") is not False
 
 
+def _viewable_node_reference(template, node_id):
+    return next((item for item in template.get("content") or []
+                 if _reference_is_viewable(item) and item.get("reference_kind") == "node"
+                 and str(item.get("reference_value") or "").strip() == node_id), None)
+
+
 async def _reference_tabs(
     task: PerformanceNodeTask,
     node: PerformanceProjectNodeSnapshot,
@@ -625,17 +631,64 @@ def _reviewer_360_source(task, event, employee_no, people):
     return None
 
 
-async def _reviewer_360_reference(project, snapshot_id, employee_no, node, tasks, relation, db, *, content_loaded=True, template=None, names=None, viewer_ref=None):
-    payload = {"kind": "reviewer_360", "reviewers": [], "expected_count": 0}
-    if not relation or (relation.get("settings") or {}).get("allowView") is False:
-        return payload
-    tasks = [task for task in tasks if task.project_id == project.id
-             and task.cycle_ref == project.cycle_ref and task.member_snapshot_id == snapshot_id
-             and task.target_employee_no == employee_no and task.node_snapshot_id == node.id
-             and getattr(task, "revoked_at", None) is None]
-    template = template if template is not None else await _reference_template(next(iter(tasks), None), node, project, db)
+def _scoped_reference_tasks(project, snapshot_id, employee_no, node, tasks):
+    return [task for task in tasks if task.project_id == project.id
+            and task.cycle_ref == project.cycle_ref and task.member_snapshot_id == snapshot_id
+            and task.target_employee_no == employee_no and task.node_snapshot_id == node.id
+            and task.task_kind == node.node_type and getattr(task, "revoked_at", None) is None]
+
+
+def _reference_source_query(project, snapshot_id, employee_no, node):
+    return select(PerformanceNodeTask).where(
+        PerformanceNodeTask.project_id == project.id,
+        PerformanceNodeTask.cycle_ref == project.cycle_ref,
+        PerformanceNodeTask.member_snapshot_id == snapshot_id,
+        PerformanceNodeTask.target_employee_no == employee_no,
+        PerformanceNodeTask.node_snapshot_id == node.id,
+        PerformanceNodeTask.task_kind == node.node_type,
+        PerformanceNodeTask.revoked_at.is_(None),
+    ).order_by(PerformanceNodeTask.id)
+
+
+async def _reference_source_tasks(project, snapshot_id, employee_no, node, db):
+    rows = (await db.execute(_reference_source_query(project, snapshot_id, employee_no, node))).scalars().all()
+    return _scoped_reference_tasks(project, snapshot_id, employee_no, node, rows)
+
+
+async def _reference_source_task(project, snapshot_id, employee_no, node, db):
+    statement = _reference_source_query(project, snapshot_id, employee_no, node).with_only_columns(
+        PerformanceNodeTask.id, PerformanceNodeTask.project_id,
+    ).limit(1)
+    return (await db.execute(statement)).first()
+
+
+def _is_reviewer_360_reference(template):
+    return node_role_code(template) == ROLE_REVIEWER_360 or template.get("executor_label") == "360°评估人"
+
+
+async def _reviewer_360_reference_projection(project, node, source_task, relation, db, *, content_loaded=True):
+    if not _reference_is_viewable(relation):
+        return {}, []
+    frozen = (node.config or {}).get("template")
+    if source_task is None and isinstance(frozen, dict) and "content" in frozen and not frozen["content"]:
+        return frozen, []
+    load_template = _reference_template if content_loaded else _reference_template_metadata
+    template = await load_template(source_task, node, project, db)
     schema, _ = project_reference_content(template, relation, {})
-    if not schema:
+    return template, schema
+
+
+def _reference_has_answers(schema):
+    return any(section.get("fields") for section in schema)
+
+
+async def _reviewer_360_reference(project, snapshot_id, employee_no, node, tasks, relation, db, *, content_loaded=True, names=None, viewer_ref=None):
+    payload = {"kind": "reviewer_360", "reviewers": [], "expected_count": 0}
+    tasks = _scoped_reference_tasks(project, snapshot_id, employee_no, node, tasks)
+    template, schema = await _reviewer_360_reference_projection(project, node, next(iter(tasks), None), relation, db, content_loaded=content_loaded)
+    if not _reference_has_answers(schema):
+        if schema:
+            payload["form_schema"] = schema if content_loaded else []
         return payload
     payload["expected_count"] = len(tasks)
     completed = [task for task in tasks if task.status == "completed" and task.submitted_at is not None]
@@ -772,35 +825,14 @@ async def _node_reference_tabs(
         reference_node = nodes_by_id.get(reference_node_id)
         if reference_node is None:
             continue
-        source_task = (await db.execute(
-            select(PerformanceNodeTask)
-            .where(
-                PerformanceNodeTask.project_id == project.id,
-                PerformanceNodeTask.cycle_ref == project.cycle_ref,
-                PerformanceNodeTask.member_snapshot_id == task.member_snapshot_id,
-                PerformanceNodeTask.node_snapshot_id == reference_node.id,
-                PerformanceNodeTask.target_employee_no == task.target_employee_no,
-                PerformanceNodeTask.task_kind == reference_node.node_type,
-                PerformanceNodeTask.revoked_at.is_(None),
-            )
-            .order_by(PerformanceNodeTask.id)
-        )).scalars().all()
-        source_task = [item for item in source_task if item.project_id == project.id
-                       and item.cycle_ref == project.cycle_ref and item.member_snapshot_id == task.member_snapshot_id
-                       and item.node_snapshot_id == reference_node.id and item.target_employee_no == task.target_employee_no
-                       and item.task_kind == reference_node.node_type and getattr(item, "revoked_at", None) is None]
+        source_task = await _reference_source_tasks(project, task.member_snapshot_id, task.target_employee_no, reference_node, db)
         source = next((item for item in source_task if _task_completed(item)), None) or (source_task[0] if source_task else None)
         status = _reference_status(source, reference_node, project)
         completed = status == "completed"
-        relation = next((
-            item for item in template.get("content") or []
-            if _reference_is_viewable(item)
-            and item.get("reference_kind") == "node"
-            and str(item.get("reference_value") or "").strip() == reference_node_id
-        ), {})
+        relation = _viewable_node_reference(template, reference_node_id) or {}
         content_loaded = view != "drawer" or tab == f"reference-{reference_node.node_id}"
         reference_template = (reference_node.config or {}).get("template") or {}
-        if node_role_code(reference_template) == ROLE_REVIEWER_360 or reference_template.get("executor_label") == "360°评估人":
+        if _is_reviewer_360_reference(reference_template):
             deadline = _task_window(source, reference_node, project)[1] if source else _parse_time((_node_timing(project, reference_node) or {}).get("end_at"))
             feedback = await _reviewer_360_reference(project, task.member_snapshot_id, task.target_employee_no, reference_node, source_task, relation, db, content_loaded=content_loaded, viewer_ref=actor_ref)
             result.append({
@@ -1341,11 +1373,9 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
                             if item.get("kind") == "reviewer_360" and item.get("evaluate_ratio") is not None]
         if visible_feedback:
             from app.performance.review_360_invites_router import authorize_manager_roster
-            from app.performance.reviewer_360_task_service import evaluation_node
 
             try:
-                await authorize_manager_roster(db, context, task, node, project)
-                roster_node = await evaluation_node(db, project, node)
+                roster_node = await authorize_manager_roster(db, context, task, node, project)
             except HTTPException as exc:
                 if exc.status_code not in {403, 404, 409}:
                     raise
@@ -6011,6 +6041,10 @@ async def _project_member_detail(
         display_nodes = [selected_node]
     templates, raw_templates = {}, {}
     for node in nodes:
+        frozen_template = (node.config or {}).get("template") or {}
+        if _is_reviewer_360_reference(frozen_template):
+            raw_templates[node.id] = frozen_template
+            continue
         source = next(iter(by_node[node.id]), None)
         if view != "drawer" or (node in display_nodes and active_tab == f"management-{node.node_id}"):
             templates[node.id] = await _reference_template(source, node, project, db)
@@ -6021,6 +6055,9 @@ async def _project_member_detail(
     selected_template = template_metadata[selected_node.id]
     reference_template = template_metadata[reference_node.id]
     relations = {str(content.get("reference_value")): content for content in reference_template.get("content") or [] if content.get("content_slot") == "reference" and content.get("reference_kind") == "node"}
+    reviewer_360_ids = {node.node_id for node in nodes if _is_reviewer_360_reference(template_metadata[node.id])}
+    for node_id in reviewer_360_ids:
+        relations[node_id] = _viewable_node_reference(reference_template, node_id) or {}
     handler_refs = {str(task.handler_ref) for node in nodes for task in by_node[node.id] if task.handler_ref is not None}
     handler_names = {}
     if handler_refs:
@@ -6074,12 +6111,12 @@ async def _project_member_detail(
         if node is final_node and completed and getattr(member, "shared_result_state", None) is not None:
             completed = completed[:1]
         schema, answers = [], {}
-        anonymous = node_role_code(template_metadata[node.id]) == ROLE_REVIEWER_360 or template_metadata[node.id].get("executor_label") == "360°评估人"
+        anonymous = node.node_id in reviewer_360_ids
         if anonymous:
-            relation = relations.get(node.node_id)
-            feedback = await _reviewer_360_reference(project, snapshot_id, employee_no, node, related, relation, db, content_loaded=content_loaded, template=template_metadata[node.id], names=handler_names, viewer_ref=str(actor.actor_ref))
+            relation = relations[node.node_id]
+            feedback = await _reviewer_360_reference(project, snapshot_id, employee_no, node, related, relation, db, content_loaded=content_loaded, names=handler_names, viewer_ref=str(actor.actor_ref))
             if node is not selected_node and not (
-                _reference_is_viewable(relation) if keep_configured_360 else feedback.get("expected_count", len(related))
+                _reference_is_viewable(relation) if keep_configured_360 else "form_schema" in feedback or feedback.get("expected_count", len(related))
             ):
                 continue
         else:
@@ -9654,12 +9691,18 @@ async def _report_statistics_data(
             "counts": {key: rows[bucket].get(key, 0) for key in keys},
             "heatLevels": row_heat_levels(rows[bucket]),
         } for bucket in sorted(rows, key=lambda p: row_sort(p[0]))]
-    leaf_rows = []
-    parent_paths = {path[:-1] for path in rows}
-    for path in rows:
-        if path not in parent_paths:
-            leaf_rows.append((path, rows[path]))
-    distribution = {key: sum(counts.get(key, 0) for _path, counts in leaf_rows) for key in keys}
+    if dimension == "team":
+        summary_members = set(rated_members)
+        distribution = dict.fromkeys(keys, 0)
+        for employee_no in summary_members:
+            key = rated_members[employee_no]
+            if key in distribution:
+                distribution[key] += 1
+    else:
+        parent_paths = {path[:-1] for path in rows}
+        leaf_paths = rows.keys() - parent_paths
+        summary_members = set().union(*(row_members.get(f"{dimension}:" + "/".join(path), set()) for path in leaf_paths))
+        distribution = {key: sum(rows[path].get(key, 0) for path in leaf_paths) for key in keys}
     evaluated_total = sum(distribution.values())
     heat_levels = {
         key: _report_heat(distribution[key], evaluated_total)
@@ -9681,7 +9724,7 @@ async def _report_statistics_data(
     ), projects, scopes, rated_members, {
         f"{dimension}:" + "/".join(path): row_members.get(f"{dimension}:" + "/".join(path), set())
         for path in rows
-    }, set().union(*(row_members.get(f"{dimension}:" + "/".join(path), set()) for path, _counts in leaf_rows))
+    }, summary_members
 
 
 @router.get("/project-management/statistics", response_model=ProjectStatisticsReportResponse)

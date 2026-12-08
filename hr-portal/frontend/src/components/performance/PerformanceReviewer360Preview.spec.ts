@@ -195,6 +195,23 @@ describe('PerformanceReviewer360Preview', () => {
     expect(wrapper.get('.r360-runtime-card__details').isVisible()).toBe(true)
   })
 
+  it('shows loaded static prompts without roster, completion or reviewer controls', async () => {
+    const reference: PerformanceReferenceTab = {
+      key: 'feedback', kind: 'reviewer_360', node_id: 'feedback', node_name: '360°反馈', employee_no: 'E001',
+      status: 'completed', content_loaded: true, answers: {}, reviewers: [], expected_count: 0, can_remind: false,
+      form_schema: [{ id: 'notice', name: '', fields: [], elements: [
+        { kind: 'prompt', id: 'notice', prompt: { title: '', content: '公开提示', color: '', scope: 'all' } },
+      ] }],
+    }
+    const wrapper = mount(PerformanceReferenceContent, { props: { reference } })
+    mounted.push(wrapper)
+    expect(wrapper.text()).toContain('公开提示')
+    expect(wrapper.text()).not.toContain('暂无可查看内容')
+    expect(wrapper.findComponent(PerformanceReviewer360Preview).exists()).toBe(false)
+    await wrapper.setProps({ reference: { ...reference, content_loaded: false } })
+    expect(wrapper.text()).not.toContain('公开提示')
+  })
+
   it.each(['pending', 'completed'] as const)('uses the runtime branch for a %s reference and never invents an empty reviewer', async status => {
     const reference: PerformanceReferenceTab = { key: 'feedback', kind: 'reviewer_360', node_id: 'feedback', node_name: '360°反馈', employee_no: 'E001', status, form_schema: [], answers: {}, can_remind: false, reviewers: runtimeReviewers.slice(0, 1), expected_count: 3 }
     const wrapper = mount(PerformanceReferenceContent, { props: { reference } })

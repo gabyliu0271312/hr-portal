@@ -264,6 +264,14 @@ class PerformanceAuditService:
         ).scalars().all()
 
 
+def is_unscoped_focus_group_cycle_admin(context: PerformanceAccessContext) -> bool:
+    return (
+        context.subject_type == SUBJECT_TYPE_PORTAL_USER
+        and context.management_role is None
+        and "performance.cycles.manage" in context.permission_codes
+    )
+
+
 class PerformanceObjectAuthorizationService:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -289,12 +297,7 @@ class PerformanceObjectAuthorizationService:
         people = list((await self.db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
             PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.id,
         ))).scalars().all())
-        # 后台管理员（持有 performance.cycles.manage 的 Portal 用户）可维护该周期全部手动维护组，
-        # 不受组内角色（实线上级/HRBP/项目管理员）限制；非管理员仍需可信员工身份按角色圈定范围。
-        if (
-            context.subject_type == SUBJECT_TYPE_PORTAL_USER
-            and "performance.cycles.manage" in context.permission_codes
-        ):
+        if is_unscoped_focus_group_cycle_admin(context):
             return TrustedPerformanceActor(
                 actor_type=SUBJECT_TYPE_PORTAL_USER,
                 actor_ref=str(context.subject_id),
@@ -316,12 +319,18 @@ class PerformanceObjectAuthorizationService:
             role.role_type == "ASSESSMENT" if role.code == ROLE_LINE_MANAGER else role.role_type == "MANAGEMENT"
         )}
         selected = set(group.roles_of_managing_scope or [])
+        project_id = None
+        if context.management_role is not None:
+            selected &= {"hrbp": {"hrbp"}, "project_admin": {"activity_manager"}}.get(context.management_role, set())
+            project_id = context.management_project_id
+        project_scope = group.tab == "project" or project_id is not None
         scope = set()
         projects = []
-        if group.tab == "project" or ("activity_manager" in selected and PERFORMANCE_PROJECT_ADMIN_ROLE_CODE in enabled):
-            projects = list((await self.db.execute(select(PerformanceProject).where(
-                PerformanceProject.cycle_ref == cycle_ref,
-            ))).scalars().all())
+        if project_scope or ("activity_manager" in selected and PERFORMANCE_PROJECT_ADMIN_ROLE_CODE in enabled):
+            statement = select(PerformanceProject).where(PerformanceProject.cycle_ref == cycle_ref)
+            if project_id is not None:
+                statement = statement.where(PerformanceProject.id == project_id)
+            projects = list((await self.db.execute(statement)).scalars().all())
         bound = set(str(value) for value in (group.activity_ids or []))
         if group.project_ref:
             bound.add(str(group.project_ref))
@@ -374,7 +383,7 @@ class PerformanceObjectAuthorizationService:
                     unique_name and own.display_name in (project.administrators or [])
                 ):
                     scope |= project_members[project.id]
-        if group.tab == "project":
+        if project_scope:
             scope &= set().union(*project_members.values()) if project_members else set()
         scope &= {person.employee_no for person in people}
         if not scope:

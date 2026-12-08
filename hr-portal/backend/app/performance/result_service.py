@@ -1,10 +1,15 @@
 """Resolve submitted performance results without database access or mutations."""
 from copy import deepcopy
 from datetime import UTC, datetime
+from html import unescape
 
 from fastapi import HTTPException
 
-from app.performance.self_summary_service import build_self_summary_schema, project_self_summary_answers, self_summary_value_empty
+from app.performance.self_summary_service import (
+    build_self_summary_schema,
+    project_self_summary_answers,
+    self_summary_value_empty,
+)
 
 
 def _get(value, key, default=None):
@@ -96,18 +101,26 @@ def _unique_tasks(tasks):
     return result
 
 
+def _final_result_nodes(nodes):
+    return [node for node in nodes if ((_get(node, "config") or {}).get("template") or {}).get("include_final_result")]
+
+
+def _final_result_schema(final):
+    template = deepcopy((_get(final, "config") or {}).get("template") or {})
+    for content in template.get("content") or []:
+        for item in content.get("items") or []:
+            (item.get("settings") or {}).pop("mode", None)
+    return build_self_summary_schema(template)
+
+
 def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=None, shared_state=None) -> dict:
     nodes = sorted(nodes, key=lambda node: _get(node, "node_order", 0))
     tasks = [task for task in tasks if _get(task, "revoked_at") is None]
-    finals = [node for node in nodes if ((_get(node, "config") or {}).get("template") or {}).get("include_final_result")]
+    finals = _final_result_nodes(nodes)
     if len(finals) != 1:
         _conflict()
     final = finals[0]
-    full_template = deepcopy((_get(final, "config") or {}).get("template") or {})
-    for content in full_template.get("content") or []:
-        for item in content.get("items") or []:
-            (item.get("settings") or {}).pop("mode", None)
-    full_schema = build_self_summary_schema(full_template)
+    full_schema = _final_result_schema(final)
     final_fields = _fields(full_schema)
     closed = (before_calibration is None and appeal is not None and _get(appeal, "closed_at") is not None
               and _get(appeal, "withdrawn_at") is None)
@@ -314,17 +327,34 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
     return last.astimezone(UTC).isoformat()
 
 
-def _calibration_answer_blank(value):
+def _calibration_answer_blank(value, field):
     if isinstance(value, str):
-        return self_summary_value_empty({}, value)
+        return self_summary_value_empty(field, value) if field.get("type") == "rich_text" else not value.strip()
     if isinstance(value, list):
-        return all(_calibration_answer_blank(item) for item in value)
+        return all(_calibration_answer_blank(item, field) for item in value)
     if isinstance(value, dict):
         return not value or (value.get("tags") == [] and value.keys() <= {"tags", "note", "notes"})
     return value is None
 
 
+def _calibration_untyped_content(value):
+    if isinstance(value, list):
+        parts = [_calibration_untyped_content(item) for item in value]
+        return [part for part, _ in parts], any(unknown for _, unknown in parts)
+    if isinstance(value, str) and self_summary_value_empty({}, unescape(value)):
+        return None, bool(value.strip())
+    return value, False
+
+
+def _calibration_without_blank_slots(value):
+    if not isinstance(value, list):
+        return value
+    parts = (_calibration_without_blank_slots(item) for item in value)
+    return [part for part in parts if not _calibration_answer_blank(part, {})]
+
+
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
+    nodes = list(nodes)
     tasks = list(tasks)
     formal = {str(_get(task, "id")): task for task in tasks
               if _get(task, "task_kind") == "calibration" and _submitted(task) and _get(task, "id") is not None}
@@ -393,15 +423,33 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
                 raise
             return None
 
-    if not isinstance(before, dict) or not isinstance(after, dict) or not after:
+    if not isinstance(before, dict) or (not before and not exact_before) or not isinstance(after, dict) or not after:
         return None
-    if not before:
-        if not exact_before:
+    finals = _final_result_nodes(nodes)
+    schema = _final_result_schema(finals[0]) if len(finals) == 1 else []
+    fields = {field["id"]: field for section in schema for field in section.get("fields") or []}
+    uncertain = False
+    before_content, after_content = {}, {}
+    for key in before.keys() | after.keys():
+        field = fields.get(key)
+        left, right = before.get(key), after.get(key)
+        if field is None and left != right:
+            left, uncertain_left = _calibration_untyped_content(left)
+            right, uncertain_right = _calibration_untyped_content(right)
+            if uncertain_left or uncertain_right:
+                uncertain = True
+                left = _calibration_without_blank_slots(left)
+                right = _calibration_without_blank_slots(right)
+        if not _calibration_answer_blank(left, field or {}):
+            before_content[key] = left
+        if not _calibration_answer_blank(right, field or {}):
+            after_content[key] = right
+    if not before_content:
+        if not exact_before or not after_content:
             return None
         last_at = _calibration_time(last_state.get("submitted_at"))
         task_times = {key: _calibration_time(_get(task, "submitted_at")) for key, task in formal.items()}
         if (last_at is None or task_times[str(_get(last, "subject_ref"))] != last_at
                 or any(at is None or at > last_at for at in task_times.values())):
             return None
-        return "no" if all(_calibration_answer_blank(value) for value in after.values()) else "yes"
-    return "yes" if before != after else "no"
+    return "yes" if before_content != after_content else None if uncertain else "no"
