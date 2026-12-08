@@ -100,18 +100,26 @@ def _unique_tasks(tasks):
     return result
 
 
+def _final_result_nodes(nodes):
+    return [node for node in nodes if ((_get(node, "config") or {}).get("template") or {}).get("include_final_result")]
+
+
+def _final_result_schema(final):
+    template = deepcopy((_get(final, "config") or {}).get("template") or {})
+    for content in template.get("content") or []:
+        for item in content.get("items") or []:
+            (item.get("settings") or {}).pop("mode", None)
+    return build_self_summary_schema(template)
+
+
 def resolve_effective_result(nodes, tasks, appeal=None, *, before_calibration=None, shared_state=None) -> dict:
     nodes = sorted(nodes, key=lambda node: _get(node, "node_order", 0))
     tasks = [task for task in tasks if _get(task, "revoked_at") is None]
-    finals = [node for node in nodes if ((_get(node, "config") or {}).get("template") or {}).get("include_final_result")]
+    finals = _final_result_nodes(nodes)
     if len(finals) != 1:
         _conflict()
     final = finals[0]
-    full_template = deepcopy((_get(final, "config") or {}).get("template") or {})
-    for content in full_template.get("content") or []:
-        for item in content.get("items") or []:
-            (item.get("settings") or {}).pop("mode", None)
-    full_schema = build_self_summary_schema(full_template)
+    full_schema = _final_result_schema(final)
     final_fields = _fields(full_schema)
     closed = (before_calibration is None and appeal is not None and _get(appeal, "closed_at") is not None
               and _get(appeal, "withdrawn_at") is None)
@@ -318,17 +326,18 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
     return last.astimezone(UTC).isoformat()
 
 
-def _calibration_answer_blank(value):
+def _calibration_answer_blank(value, field):
     if isinstance(value, str):
-        return self_summary_value_empty({}, value)
+        return self_summary_value_empty(field, value) if field.get("type") == "rich_text" else not value.strip()
     if isinstance(value, list):
-        return all(_calibration_answer_blank(item) for item in value)
+        return all(_calibration_answer_blank(item, field) for item in value)
     if isinstance(value, dict):
         return not value or (value.get("tags") == [] and value.keys() <= {"tags", "note", "notes"})
     return value is None
 
 
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
+    nodes = list(nodes)
     tasks = list(tasks)
     formal = {str(_get(task, "id")): task for task in tasks
               if _get(task, "task_kind") == "calibration" and _submitted(task) and _get(task, "id") is not None}
@@ -399,8 +408,11 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
 
     if not isinstance(before, dict) or (not before and not exact_before) or not isinstance(after, dict) or not after:
         return None
-    before_content = {key: value for key, value in before.items() if not _calibration_answer_blank(value)}
-    after_content = {key: value for key, value in after.items() if not _calibration_answer_blank(value)}
+    finals = _final_result_nodes(nodes)
+    schema = _final_result_schema(finals[0]) if len(finals) == 1 else []
+    fields = {field["id"]: field for section in schema for field in section.get("fields") or []}
+    before_content = {key: value for key, value in before.items() if not _calibration_answer_blank(value, fields.get(key, {}))}
+    after_content = {key: value for key, value in after.items() if not _calibration_answer_blank(value, fields.get(key, {}))}
     if not before_content:
         if not exact_before or not after_content:
             return None

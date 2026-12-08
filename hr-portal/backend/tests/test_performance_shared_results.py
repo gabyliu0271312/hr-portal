@@ -55,7 +55,8 @@ def test_current_shared_result_does_not_reapply_old_calibration_but_historical_c
 @pytest.fixture
 def calibration_change_workflow():
     start = datetime(2026, 11, 11, tzinfo=UTC)
-    items = [{"id": "grade", "kind": "rating", "options": [{"id": "A"}, {"id": "B"}]}, {"id": "note", "kind": "fill"}]
+    items = [{"id": "grade", "kind": "rating", "options": [{"id": value} for value in ("A", "B", "<A>", "<B>")]},
+             {"id": "note", "kind": "fill"}, {"id": "repeated", "kind": "fill"}]
     nodes = [
         SimpleNamespace(id=10, node_type="evaluation", node_order=1, config={"template": {
             "include_final_result": True, "content": [{"id": "result", "type": "custom", "items": items}]}}),
@@ -135,6 +136,9 @@ def test_calibration_result_changed_counts_first_formal_result_against_empty_aud
     ({}, {"score": 0}, "yes"),
     ({}, {"flag": False}, "yes"),
     ({}, {"tag": {"tags": ["selected"], "notes": {}}}, "yes"),
+    ({"grade": "<B>"}, {"grade": "<A>"}, "yes"),
+    ({"grade": "<A>"}, {"grade": "<A>", "note": "<p><br></p>"}, "no"),
+    ({}, {"grade": "<A>"}, "yes"),
     ({"grade": "A", "note": None}, {"grade": "A", "note": "<p><br></p>"}, "no"),
     ({"grade": "A", "note": "filled"}, {"grade": "A", "note": None}, "yes"),
     ({"note": "filled"}, {"note": None}, "yes"),

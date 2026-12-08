@@ -1611,16 +1611,24 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("baseline", "end_grade", "changed"), [
-    ({"grade": "B"}, "C", ["VISIBLE2"]), ({}, "C", ["VISIBLE2"]), (None, "C", []),
-    ({}, "<p><br></p>", []),
+@pytest.mark.parametrize(("baseline", "end_answers", "changed"), [
+    ({"grade": "B"}, {"grade": "C"}, ["VISIBLE2"]), ({}, {"grade": "C"}, ["VISIBLE2"]),
+    (None, {"grade": "C"}, []), ({}, {"note": "<p><br></p>"}, []),
+    ({"grade": "<B>"}, {"grade": "<A>"}, ["VISIBLE2"]),
 ])
-async def test_management_member_calibration_filters_net_formal_results(management_filter_api, baseline, end_grade, changed):
+async def test_management_member_calibration_filters_net_formal_results(management_filter_api, baseline, end_answers, changed):
     api = management_filter_api
-    for project_id, employee, start, final_grade in (
-        (1, "VISIBLE1", {"grade": "B"}, "B"), (2, "VISIBLE2", baseline, end_grade),
+    for project_id, employee, start, final_answers in (
+        (1, "VISIBLE1", {"grade": "B"}, {"grade": "B"}), (2, "VISIBLE2", baseline, end_answers),
     ):
-        for phase, before, after in ((1, start, "A"), (2, {"grade": "A"}, final_grade)):
+        api.db.insert(PerformanceProjectNodeSnapshot, id=100 + project_id, project_id=project_id, node_id="final",
+                      name="终评", node_type="evaluation", node_order=0, config={"template": {
+                          "include_final_result": True, "content": [{"id": "result", "type": "custom", "items": [
+                              {"id": "grade", "kind": "rating", "options": [{"id": item} for item in ("A", "B", "C", "<A>", "<B>")]},
+                              {"id": "note", "kind": "fill"},
+                          ]}],
+                      }})
+        for phase, before, after in ((1, start, {"grade": "A"}), (2, {"grade": "A"}, final_answers)):
             identity = project_id * 10 + phase
             timestamp = datetime(2026, 1, phase, tzinfo=UTC)
             api.db.insert(PerformanceProjectNodeSnapshot, id=identity, project_id=project_id, node_id=f"N{phase}",
@@ -1631,7 +1639,7 @@ async def test_management_member_calibration_filters_net_formal_results(manageme
             api.db.session.add(PerformanceAuditEvent(id=identity, cycle_ref="C1", employee_no=employee, event_type="CALIBRATION_ADJUSTED",
                 subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(identity), actor_type="EMPLOYEE", actor_ref="ADMIN", event_at=timestamp,
                 before_state={"answers": before} if before is not None else {},
-                after_state={"shared_result_state": {"answers": {"grade": after}, "submitted_at": timestamp.isoformat()}}))
+                after_state={"shared_result_state": {"answers": after, "submitted_at": timestamp.isoformat()}}))
     api.db.session.commit()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
         for op, answer, expected in (("eq", "no", ["VISIBLE1"]), ("eq", "yes", changed), ("ne", "no", changed)):
