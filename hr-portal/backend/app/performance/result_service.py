@@ -314,11 +314,14 @@ def final_rating_modified_at(nodes, tasks, effective, audit_events, rating_signa
     return last.astimezone(UTC).isoformat()
 
 
-def _filled_calibration_answer(value):
+def _calibration_answer_blank(value):
+    if isinstance(value, str):
+        return self_summary_value_empty({}, value)
     if isinstance(value, list):
-        return any(_filled_calibration_answer(item) for item in value)
-    field = {"type": "tag_with_followup"} if isinstance(value, dict) else {}
-    return not self_summary_value_empty(field, value)
+        return all(_calibration_answer_blank(item) for item in value)
+    if isinstance(value, dict):
+        return not value or (value.get("tags") == [] and value.keys() <= {"tags", "note", "notes"})
+    return value is None
 
 
 def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
@@ -393,11 +396,12 @@ def calibration_result_changed(nodes, tasks, audit_events=()) -> str | None:
     if not isinstance(before, dict) or not isinstance(after, dict) or not after:
         return None
     if not before:
-        if not exact_before or not any(_filled_calibration_answer(value) for value in after.values()):
+        if not exact_before:
             return None
         last_at = _calibration_time(last_state.get("submitted_at"))
         task_times = {key: _calibration_time(_get(task, "submitted_at")) for key, task in formal.items()}
         if (last_at is None or task_times[str(_get(last, "subject_ref"))] != last_at
                 or any(at is None or at > last_at for at in task_times.values())):
             return None
+        return "no" if all(_calibration_answer_blank(value) for value in after.values()) else "yes"
     return "yes" if before != after else "no"

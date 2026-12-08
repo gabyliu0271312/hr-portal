@@ -67,7 +67,7 @@ watch(groupId, () => {
 </script>
 
 <template>
-  <UiFullScreenModal :title="`人员组管理`" :show-footer="false" @back="goBack">
+  <UiFullScreenModal title="人员组管理" :show-footer="false" :content-scroll="activeTab === 'members' ? 'inner' : 'page'" @back="goBack">
     <div class="focus-group-detail-page">
       <p v-if="error" class="focus-group-detail-error" role="alert">{{ error }}</p>
       <FocusGroupDetailInfo v-if="group" :cycle-id="cycleId" :group="group" :is-project="isProject">
@@ -105,6 +105,6 @@ watch(groupId, () => {
   padding: var(--spacing-5) var(--spacing-6);
   overflow: hidden;
 }
-.focus-group-detail-error { margin: 0; color: var(--performance-field-error-color); font-size: var(--font-size-md); line-height: 22px; }
+.focus-group-detail-error { margin: 0; color: var(--performance-field-error-color); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .focus-group-detail-tabs { flex: 1 1 auto; min-height: 0; width: 100%; --performance-line-tabs-surface: transparent; }
 </style>

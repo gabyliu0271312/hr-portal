@@ -3568,11 +3568,13 @@ export interface PerformanceFocusGroupMemberFilters {
 export interface PerformanceResolveScopePayload {
   scopes: Array<Array<Record<string, unknown>>>
   user_group_id?: string
+  member_group_id?: number
 }
 
 export interface PerformanceResolveScopeResult {
   task_id: string | null
   status: number | null
+  error?: string | null
   selected_count?: number | null
   selected?: string[] | null
   scopes?: Array<{ selected?: string[] | null }>
@@ -3624,7 +3626,7 @@ export interface PerformanceFocusGroupMember extends PersonAvatarFields {
   label: string
   sub_label?: string
   department?: string | null
-  /** 部门路径（/ 分隔），末级部门由前端 leaf_department 取末段 */
+  leaf_department?: string | null
   organization_ref?: string | null
   email?: string | null
   display_name?: string | null
@@ -3723,6 +3725,13 @@ export const performanceFocusGroupApi = {
   async overview(cycleId: number): Promise<PerformanceFocusGroupOverview> {
     const { data } = await api.get<PerformanceFocusGroupOverview>(`/performance/cycles/${cycleId}/focus-groups/overview`)
     return data
+  },
+  async addMembers(cycleId: number, groupId: number, employeeNos: string[]): Promise<PerformanceFocusGroupMembers & { added_count: number }> {
+    const { data } = await api.post<PerformanceFocusGroupMembers & { added_count: number }>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { employee_nos: employeeNos })
+    return data
+  },
+  async removeMember(cycleId: number, groupId: number, employeeNo: string): Promise<void> {
+    await api.delete(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { params: { employee_no: employeeNo } })
   },
   async updateMembers(cycleId: number, groupId: number, employeeNos: string[]): Promise<PerformanceFocusGroupMembers> {
     const { data } = await api.patch<PerformanceFocusGroupMembers>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, { employee_nos: employeeNos })

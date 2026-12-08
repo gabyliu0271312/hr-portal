@@ -25,6 +25,7 @@ from app.performance.auth_context import (
     require_performance_permission,
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.performance.focus_group_members_router import resolve_focus_group_append_candidates
 from app.performance.models import (
     PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle,
@@ -185,6 +186,7 @@ class ResolveScopePayload(BaseModel):
 
     scopes: list[list[dict[str, object]]] = Field(default_factory=list)
     user_group_id: str = ""
+    member_group_id: int | None = Field(default=None, gt=0)
 
 
 class ResolveScopeItemOut(BaseModel):
@@ -354,12 +356,15 @@ async def create_or_poll_resolve_scope(
         "cycle_id": cycle.id,
         "cycle_ref": cycle.cycle_ref,
         "user_group_id": payload.user_group_id,
+        "member_group_id": payload.member_group_id,
         "scopes": payload.scopes,
         "scope_groups": rules,
         "evaluator_rules": {"groups": rules},
         "owner": owner,
     }
     if task_id == "-1":
+        if payload.member_group_id is not None:
+            await resolve_focus_group_append_candidates(db, context, cycle, payload.member_group_id, set())
         from app.scheduler.engine import get_engine
         from app.scheduler.service import upsert_job
 
@@ -390,7 +395,9 @@ async def create_or_poll_resolve_scope(
         raise HTTPException(status_code=404, detail="范围解析任务不存在")
     if task_payload.get("owner") != owner:
         raise HTTPException(status_code=403, detail="无权读取该范围解析任务")
-    if task_payload.get("scopes") != payload.scopes or task_payload.get("user_group_id", "") != payload.user_group_id:
+    if (task_payload.get("scopes") != payload.scopes
+        or task_payload.get("user_group_id", "") != payload.user_group_id
+        or task_payload.get("member_group_id") != payload.member_group_id):
         raise HTTPException(status_code=409, detail="轮询参数与范围解析任务不一致")
     run = await _find_resolve_run(db, job.id)
     task_created_at = getattr(job, "created_at", None) or getattr(run, "started_at", None)
@@ -405,9 +412,14 @@ async def create_or_poll_resolve_scope(
         return ResolveScopeOut(task_id=task_id, status=1)
     if run.status == "failed":
         return ResolveScopeOut(task_id=task_id, status=3, error=run.message or "范围解析失败")
-    selected = list((job.payload or {}).get("selected") or [])
-    group_selected = (job.payload or {}).get("group_selected") or []
-    group_peoples = (job.payload or {}).get("group_peoples") or []
+    selected = list(task_payload.get("selected") or [])
+    group_selected = task_payload.get("group_selected") or []
+    group_peoples = task_payload.get("group_peoples") or []
+    if payload.member_group_id is not None:
+        allowed = await resolve_focus_group_append_candidates(db, context, cycle, payload.member_group_id, set(selected))
+        selected = [employee_no for employee_no in selected if employee_no in allowed]
+        group_selected = [[employee_no for employee_no in group if employee_no in allowed] for group in group_selected]
+        group_peoples = [[person for person in group if person["employee_no"] in allowed] for group in group_peoples]
     return ResolveScopeOut(
         task_id=task_id,
         status=2,

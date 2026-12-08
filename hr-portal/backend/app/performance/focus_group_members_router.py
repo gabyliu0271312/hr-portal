@@ -12,14 +12,14 @@ import json
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
+from app.data.employee_roster_contract import format_job_sequence, organization_leaf
 from app.performance.member_identity_service import hydrate_avatar_rows
-from app.data.employee_roster_contract import format_job_sequence
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied
 from app.performance.feature_authorization import PerformanceFeatureAuthorizationService
@@ -29,6 +29,10 @@ from app.performance.models import (
     PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle,
     PerformanceFocusGroup,
+    PerformanceProject,
+    PerformanceProjectMember,
+    PerformanceProjectMemberSnapshot,
+    SUBJECT_TYPE_PORTAL_USER,
 )
 
 router = APIRouter(prefix="/performance/cycles", tags=["performance-focus-group-members"])
@@ -47,19 +51,15 @@ async def _snapshot_people(db: AsyncSession, cycle_ref: str) -> list[Performance
     ))).scalars().all())
 
 
-async def _actor_names(db: AsyncSession, cycle_ref: str, refs: list[str]) -> dict[str, str]:
-    """操作人姓名解析：PORTAL_USER actor_ref 为 user id；EMPLOYEE 为 employee_no。"""
+async def _actor_names(db, events, snapshot_people):
     from app.users.models import User
 
-    names: dict[str, str] = {}
-    user_ids = [int(value) for value in refs if str(value).isdigit()]
+    names = {("EMPLOYEE", person.employee_no): person.display_name for person in snapshot_people}
+    user_ids = {int(event.actor_ref) for event in events if event.actor_type == SUBJECT_TYPE_PORTAL_USER
+                and event.actor_ref.isascii() and event.actor_ref.isdecimal()}
     if user_ids:
         users = (await db.execute(select(User).where(User.id.in_(user_ids)))).scalars().all()
-        names.update({str(user.id): user.display_name for user in users})
-    remaining = [value for value in refs if value not in names]
-    if remaining:
-        snapshot_people = await _snapshot_people(db, cycle_ref)
-        names.update({person.employee_no: person.display_name for person in snapshot_people if person.employee_no in remaining})
+        names.update({(SUBJECT_TYPE_PORTAL_USER, str(user.id)): user.display_name for user in users})
     return names
 
 
@@ -84,34 +84,40 @@ async def _scope(db, context, cycle, group):
         raise HTTPException(403, str(exc)) from exc
 
 
-def _members(group, people, name_source=None):
-    """成员列表 payload：按组内 employee_nos 逐人返回。
+def _member_profile(person, names):
+    organization_ref = person.organization_ref if person else None
+    path = [segment.strip() for segment in (organization_ref or "").split("/") if segment.strip()]
+    return {
+        "organization_ref": organization_ref,
+        "department": person.department if person else None,
+        "department_2": person.department_2 if person else None,
+        "leaf_department": path[-1] if path else organization_leaf(person),
+        "direct_supervisor_name": names.get(person.direct_supervisor_employee_no) if person else None,
+        "job_family": person.job_family if person else None,
+        "job_category": person.job_category if person else None,
+        "job_sequence": format_job_sequence(person.job_family, person.job_category) if person else None,
+    }
 
-    people 为快照全量人（name_source 同用于直属上级姓名解析）；快照有画像的成员给完整画像，
-    组内但不在快照的成员兜底最小画像（保证详情人数与列表 employee_nos.length 一致）。
-    """
-    people_by_no = {person.employee_no: person for person in (name_source or people)}
-    member_nos = []
+
+def _members(group, people, added_by):
+    people_by_no = {person.employee_no: person for person in people}
+    names = {person.employee_no: person.display_name for person in people}
+    member_nos = list(group.employee_nos or [])
     member_rows = []
-    for value in group.employee_nos or []:
-        member_nos.append(value)
+    for value in member_nos:
         person = people_by_no.get(value)
+        info = added_by.get(value, {})
         member_rows.append({
+            **_member_profile(person, names),
             "value": value,
             "label": person.display_name if person else value,
             "sub_label": " · ".join(item for item in (value, person.organization_ref or person.department) if item) if person else value,
-            "department": person.department if person else None,
-            "organization_ref": person.organization_ref if person else None,
             "email": None,
             "display_name": person.display_name if person else value,
             "direct_supervisor_employee_no": person.direct_supervisor_employee_no if person else None,
-            "direct_supervisor_name": (people_by_no[person.direct_supervisor_employee_no].display_name
-                if person and person.direct_supervisor_employee_no in people_by_no else None),
-            "department_2": person.department_2 if person else None,
             "department_5": person.department_5 if person else None,
-            "job_family": person.job_family if person else None,
-            "job_category": person.job_category if person else None,
-            "job_sequence": format_job_sequence(person.job_family, person.job_category) if person else None,
+            "added_by": info.get("added_by"),
+            "added_at": info.get("added_at"),
         })
     return {"group_id": group.id, "employee_nos": member_nos, "people": member_rows}
 
@@ -130,7 +136,7 @@ async def _group(db, cycle, group_id, *, lock=False, require_manual=True):
     return group
 
 
-async def _member_added_by(db: AsyncSession, cycle: PerformanceCycle, group: PerformanceFocusGroup) -> dict[str, dict[str, Any]]:
+async def _member_added_by(db, cycle, group, snapshot_people) -> dict[str, dict[str, Any]]:
     """成员最近一次「新增」的操作人/时间。老成员无事件 → 缺失（前端显示 --）。
 
     按事件倒序遍历，取每个成员最后一次出现在「新增集合」的事件；一次事件同批加入的成员共用一个
@@ -141,11 +147,10 @@ async def _member_added_by(db: AsyncSession, cycle: PerformanceCycle, group: Per
         PerformanceAuditEvent.event_type == MEMBERS_UPDATED_EVENT,
         PerformanceAuditEvent.subject_type == "PERFORMANCE_FOCUS_GROUP",
         PerformanceAuditEvent.subject_ref == str(group.id),
-    ).order_by(PerformanceAuditEvent.event_at.desc()))).scalars().all())
+    ).order_by(PerformanceAuditEvent.event_at.desc(), PerformanceAuditEvent.id.desc()))).scalars().all())
     if not events:
         return {}
-    actor_refs = list(dict.fromkeys(event.actor_ref for event in events))
-    actor_names = await _actor_names(db, cycle.cycle_ref, actor_refs)
+    actor_names = await _actor_names(db, events, snapshot_people)
     result: dict[str, dict[str, Any]] = {}
     for event in events:
         before = set(event.before_state.get("employee_nos") or [])
@@ -153,7 +158,7 @@ async def _member_added_by(db: AsyncSession, cycle: PerformanceCycle, group: Per
         added = after - before
         if not added:
             continue
-        actor_name = actor_names.get(event.actor_ref) or str(event.actor_ref)
+        actor_name = actor_names.get((event.actor_type, event.actor_ref)) or event.actor_ref
         for employee_no in added:
             if employee_no not in result:
                 result[employee_no] = {
@@ -197,14 +202,14 @@ async def get_focus_group_change_log(
     total, events = await _change_events(db, cycle, group, size, (current - 1) * size)
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     names = {person.employee_no: person.display_name for person in snapshot_people}
-    actor_names = await _actor_names(db, cycle.cycle_ref, [event.actor_ref for event in events])
+    actor_names = await _actor_names(db, events, snapshot_people)
     items = []
     for event in events:
         before = set(event.before_state.get("employee_nos") or [])
         after = set(event.after_state.get("employee_nos") or [])
         added = sorted(after - before)
         removed = sorted(before - after)
-        operator = actor_names.get(event.actor_ref) or str(event.actor_ref)
+        operator = actor_names.get((event.actor_type, event.actor_ref)) or event.actor_ref
         event_at = event.event_at.replace(tzinfo=UTC) if event.event_at.tzinfo is None else event.event_at
         changed_at = event_at.isoformat()
         if added:
@@ -233,31 +238,16 @@ async def get_focus_group_change_log(
 
 
 def _change_people_items(snapshot_people, employee_nos):
-    """快照画像 → 人员列表行（姓名 / 直属上级 / 一级部门 / 末级部门 / 序列）。
-
-    organization_ref 为部门路径（/ 分隔），前端 leaf_department 从末段计算末级部门，
-    与 PerformancePeopleListPanel 的取数实现复用同一字段；一级部门读 department 物理列，
-    序列复用 format_job_sequence（与绩效评估「上级评估」成员列表同逻辑，职位族-职位类）。
-    """
     by_no = {person.employee_no: person for person in snapshot_people}
     names = {person.employee_no: person.display_name for person in snapshot_people}
-    items = []
-    for employee_no in employee_nos:
-        person = by_no.get(employee_no)
-        if person is None:
-            continue
-        items.append({
+    return [
+        {
+            **_member_profile(person, names),
             "employee_no": person.employee_no,
             "display_name": person.display_name,
-            "direct_supervisor_name": names.get(person.direct_supervisor_employee_no) if person.direct_supervisor_employee_no else None,
-            "organization_ref": person.organization_ref,
-            "department": person.department,
-            "department_2": person.department_2,
-            "job_family": person.job_family,
-            "job_category": person.job_category,
-            "job_sequence": format_job_sequence(person.job_family, person.job_category),
-        })
-    return items
+        }
+        for employee_no in employee_nos if (person := by_no.get(employee_no)) is not None
+    ]
 
 
 @router.get("/{cycle_id}/focus-groups/{group_id}/change-log/{event_id}/people")
@@ -281,22 +271,13 @@ async def get_focus_group_change_people(
     """
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
-    employee_nos = [value for value in (user_ids.split(",") if user_ids else []) if value]
+    employee_nos = [value for value in (user_ids or "").split(",") if value]
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
-    by_no = {person.employee_no: person for person in snapshot_people}
-    names = {person.employee_no: person.display_name for person in snapshot_people}
-    people = []
-    for employee_no in employee_nos:
-        person = by_no.get(employee_no)
-        if person is None:
-            continue
-        fields = [person.employee_no, person.display_name, names.get(person.direct_supervisor_employee_no),
-                  person.organization_ref, person.department, person.department_2,
-                  format_job_sequence(person.job_family, person.job_category)]
-        if keyword and keyword not in " ".join(value for value in fields if value):
-            continue
-        people.append(person)
-    items = _change_people_items(snapshot_people, [person.employee_no for person in people])
+    items = _change_people_items(snapshot_people, employee_nos)
+    if keyword:
+        fields = ("employee_no", "display_name", "direct_supervisor_name", "organization_ref",
+                  "department", "department_2", "job_sequence", "leaf_department")
+        items = [item for item in items if keyword in " ".join(item[field] for field in fields if item[field])]
     return {"total": len(items), "items": items[(current - 1) * size: current * size]}
 
 
@@ -383,17 +364,13 @@ async def get_focus_group_members(
 
     - 缺省 size=0 = 全量返回（兼容后台详情页既有调用，行为不变）
     - keyword 对姓名 / 工号 / 直属上级 / 部门 / 序列 模糊过滤（与变更记录展开同语义）
-    - employee_nos 始终为组内全量（更新接口传全量维护成员，不随分页截断）
+    - employee_nos 始终为组内全量，不随搜索或分页截断
     """
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
-    added_by = await _member_added_by(db, cycle, group)
-    result = _members(group, snapshot_people, name_source=snapshot_people)
-    for person in result["people"]:
-        info = added_by.get(person["value"])
-        person["added_by"] = info["added_by"] if info else None
-        person["added_at"] = info["added_at"] if info else None
+    added_by = await _member_added_by(db, cycle, group, snapshot_people)
+    result = _members(group, snapshot_people, added_by)
     if keyword:
         keyword_cf = keyword.casefold()
         result["people"] = [person for person in result["people"] if keyword_cf in " ".join(
@@ -401,7 +378,7 @@ async def get_focus_group_members(
                 person.get("display_name"), person.get("value"),
                 person.get("direct_supervisor_name"), person.get("department"),
                 person.get("department_2"), person.get("department_5"),
-                person.get("job_sequence"),
+                person.get("job_sequence"), person.get("leaf_department"),
             ) if value
         ).casefold()]
     member_filters = _parse_member_filters(filters)
@@ -459,6 +436,106 @@ async def get_focus_group_members(
     return result
 
 
+def _audit_member_update(db, cycle, group, before, actor_type, actor_ref):
+    group.updated_by_type = actor_type
+    group.updated_by_ref = actor_ref
+    PerformanceAuditService(db).append_event(AuditEventInput(
+        event_type=MEMBERS_UPDATED_EVENT, cycle_ref=cycle.cycle_ref,
+        actor_type=actor_type, actor_ref=actor_ref,
+        subject_type="PERFORMANCE_FOCUS_GROUP", subject_ref=str(group.id),
+        before_state={"employee_nos": before}, after_state={"employee_nos": group.employee_nos},
+    ))
+
+
+async def _project_member_candidates(db, group, requested):
+    bound = {str(value) for value in (group.activity_ids or [])}
+    if group.project_ref:
+        bound.add(str(group.project_ref))
+    if not bound:
+        return set()
+    project = PerformanceProject
+    snapshot = PerformanceProjectMemberSnapshot
+    member = PerformanceProjectMember
+    latest = select(snapshot.id).where(
+        snapshot.project_id == project.id, snapshot.cycle_ref == project.cycle_ref,
+    ).order_by(snapshot.snapshot_version.desc()).limit(1).correlate(project).scalar_subquery()
+    snapshots = select(latest).where(
+        project.cycle_ref == group.cycle_ref,
+        or_(cast(project.id, String).in_(bound), project.project_ref.in_(bound)),
+    )
+    return set((await db.execute(select(member.employee_no).where(
+        member.snapshot_id.in_(snapshots), member.employee_no.in_(requested),
+    ))).scalars().all())
+
+
+async def _restrict_append_candidates(db, group, actor, candidates):
+    if candidates and group.tab == "project" and actor.actor_type == SUBJECT_TYPE_PORTAL_USER:
+        return await _project_member_candidates(db, group, candidates)
+    return candidates
+
+
+async def resolve_focus_group_append_candidates(db, context, cycle, group_id, candidates: set[str]) -> set[str]:
+    group = await _group(db, cycle, group_id)
+    actor, people = await _scope(db, context, cycle, group)
+    return await _restrict_append_candidates(db, group, actor, candidates.intersection(person.employee_no for person in people))
+
+
+@router.post("/{cycle_id}/focus-groups/{group_id}/members")
+async def append_focus_group_members(
+    cycle_id: int, group_id: int, payload: FocusGroupMembersPayload,
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id, lock=True)
+    actor, people = await _scope(db, context, cycle, group)
+    requested = list(dict.fromkeys(value.strip() for value in payload.employee_nos))
+    allowed = await _restrict_append_candidates(db, group, actor, {person.employee_no for person in people}.intersection(requested))
+    if any(value not in allowed for value in requested):
+        raise HTTPException(403, "包含无权维护的成员")
+
+    before = list(group.employee_nos or [])
+    existing = set(before)
+    added = [value for value in requested if value not in existing]
+    if added:
+        group.employee_nos = before + added
+        _audit_member_update(db, cycle, group, before, actor.actor_type, actor.actor_ref)
+        await db.flush()
+    snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
+    added_by = await _member_added_by(db, cycle, group, snapshot_people)
+    result = _members(group, snapshot_people, added_by)
+    if added:
+        await db.commit()
+    return {**result, "added_count": len(added)}
+
+
+@router.delete("/{cycle_id}/focus-groups/{group_id}/members", status_code=204)
+async def remove_focus_group_member(
+    cycle_id: int, group_id: int,
+    employee_no: Annotated[str, Query(pattern=r"\S")],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id, lock=True, require_manual=False)
+    employee_no = employee_no.strip()
+    if group.scope_setting_mode == 1:
+        actor, people = await _scope(db, context, cycle, group)
+        if not any(person.employee_no == employee_no for person in people):
+            raise HTTPException(403, "包含无权维护的成员")
+        actor_type, actor_ref = actor.actor_type, actor.actor_ref
+    else:
+        if group.tab != "semester" or "performance.cycles.manage" not in context.permission_codes:
+            raise HTTPException(403, "该人员组不允许手动维护成员")
+        actor_type, actor_ref = context.subject_type, str(context.subject_id)
+    before = list(group.employee_nos or [])
+    if employee_no in before:
+        group.employee_nos = [value for value in before if value != employee_no]
+        _audit_member_update(db, cycle, group, before, actor_type, actor_ref)
+        await db.commit()
+    return Response(status_code=204)
+
+
 @router.patch("/{cycle_id}/focus-groups/{group_id}/members")
 async def update_focus_group_members(
     cycle_id: int, group_id: int, payload: FocusGroupMembersPayload,
@@ -483,20 +560,9 @@ async def update_focus_group_members(
             raise HTTPException(403, "规则维护的周期级人员组仅允许移除成员")
         group.employee_nos = requested
         actor_type, actor_ref = context.subject_type, str(context.subject_id)
-    group.updated_by_type = actor_type
-    group.updated_by_ref = actor_ref
-    PerformanceAuditService(db).append_event(AuditEventInput(
-        event_type="PERFORMANCE_FOCUS_GROUP_MEMBERS_UPDATED", cycle_ref=cycle.cycle_ref,
-        actor_type=actor_type, actor_ref=actor_ref,
-        subject_type="PERFORMANCE_FOCUS_GROUP", subject_ref=str(group.id),
-        before_state={"employee_nos": before}, after_state={"employee_nos": group.employee_nos},
-    ))
+    _audit_member_update(db, cycle, group, before, actor_type, actor_ref)
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
-    added_by = await _member_added_by(db, cycle, group)
-    result = _members(group, snapshot_people, name_source=snapshot_people)
-    for person in result["people"]:
-        info = added_by.get(person["value"])
-        person["added_by"] = info["added_by"] if info else None
-        person["added_at"] = info["added_at"] if info else None
+    added_by = await _member_added_by(db, cycle, group, snapshot_people)
+    result = _members(group, snapshot_people, added_by)
     await db.commit()
     return result
