@@ -1618,12 +1618,15 @@ describe('ProjectManagement', () => {
     statistics.mockRestore()
   })
 
-  it('hides zero-person rows only in the sequence, level and tenure sections of the statistics report', async () => {
+  it('hides zero-person rows in all five statistics detail sections, including nested departments and teams', async () => {
     const statistics = vi.spyOn(projectManagementApi, 'levelStatistics').mockImplementation(async (_cycleId, dimension = 'department') => ({
-      source: 'api', dimension, rowLabel: '分类', showSummary: true, totalParticipants: 2,
+      source: 'api', dimension, rowLabel: '分类', showSummary: true, totalParticipants: 3,
       ratings: [{ key: 'B', label: 'B', color: null }], distribution: { B: 1 }, departments: [
         { id: `${dimension}:empty`, name: '零人分类', counts: { B: 0 } },
-        { id: `${dimension}:missing`, name: '--', counts: { B: 1 } },
+        { id: `${dimension}:missing`, name: '--', counts: { B: 1 }, children: [
+          { id: `${dimension}:child`, name: '有结果下级', counts: { B: 1 } },
+          { id: `${dimension}:empty-child`, name: '零人数下级', counts: { B: 0 } },
+        ] },
       ],
     }))
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
@@ -1636,10 +1639,13 @@ describe('ProjectManagement', () => {
       for (const dimension of ['sequence', 'level', 'tenure', 'department', 'team']) {
         await wrapper.get(`[data-key="${dimension}"]`).trigger('click')
         await flushPromises()
-        const names = wrapper.get(`[data-report-section="${dimension}"]`).findAll('.matrix-department-name').map(cell => cell.text())
-        expect(names).toContain('汇总')
-        expect(names).toContain('--')
-        expect(names.includes('零人分类')).toBe(dimension === 'department' || dimension === 'team')
+        const section = wrapper.get(`[data-report-section="${dimension}"]`)
+        const names = () => section.findAll('.matrix-department-name').map(cell => cell.text())
+        expect(names()).toEqual(['汇总', '--'])
+        if (dimension === 'department' || dimension === 'team') {
+          await section.get('[aria-label="展开--"]').trigger('click')
+          expect(names()).toEqual(['汇总', '--', '有结果下级'])
+        }
       }
     } finally { wrapper.unmount(); statistics.mockRestore() }
   })
