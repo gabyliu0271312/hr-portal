@@ -354,7 +354,7 @@ def _candidate_out(person: PerformanceAuthorizationSnapshotPerson) -> InviteCand
 
 
 async def authorize_manager_roster(db, context, task, node, project):
-    from app.performance import projects_router as shared
+    from app.performance import projects_router as shared, reviewer_360_task_service as service
 
     if (getattr(task, "revoked_at", None) is not None or task.task_kind != "evaluation" or node.node_type != "evaluation"
             or node_role_code((node.config or {}).get("template") or {}) != ROLE_LINE_MANAGER):
@@ -368,6 +368,16 @@ async def authorize_manager_roster(db, context, task, node, project):
     anonymous = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {}
     if anonymous.get("enable") and anonymous.get("anonymous_object") != "reviewee":
         raise HTTPException(403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
+    target = await service.evaluation_node(db, project, node)
+    template = await shared._self_summary_template(task, node, db)
+    relation = shared._viewable_node_reference(template, target.node_id)
+    if relation is None:
+        raise HTTPException(403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
+    source = await shared._reference_source_task(project, task.member_snapshot_id, task.target_employee_no, target, db)
+    _, schema = await shared._reviewer_360_reference_projection(project, target, source, relation, db)
+    if not shared._reference_has_answers(schema):
+        raise HTTPException(403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
+    return target
 
 
 @router.get("/manager-preview/{task_id}", response_model=ManagerInvitePreviewOut)
@@ -380,8 +390,8 @@ async def manager_invite_preview(
 
     task, node = await shared._self_summary_task(task_id, context, db, "evaluation")
     project = await _get_project(db, task.project_id)
-    await authorize_manager_roster(db, context, task, node, project)
-    data = await service.roster(db, task, node, project, manager_preview=True)
+    target = await authorize_manager_roster(db, context, task, node, project)
+    data = await service.roster(db, task, node, project, manager_preview=True, target=target)
     people = [*data["items"], *data["voluntary_items"]]
     await hydrate_member_identities(db, [(item, project.id, task.member_snapshot_id) for item in people], include_delegations=False)
     await hydrate_avatar_rows(db, people)
@@ -399,14 +409,13 @@ async def search_manager_invite_candidates(
 
     task, node = await shared._self_summary_task(task_id, context, db, "evaluation")
     project = await _get_project(db, task.project_id)
-    await authorize_manager_roster(db, context, task, node, project)
+    target = await authorize_manager_roster(db, context, task, node, project)
     keyword = keyword.strip()
     if not keyword:
         return []
     snapshot = await db.get(PerformanceProjectMemberSnapshot, task.member_snapshot_id)
     if snapshot is None or snapshot.project_id != project.id or snapshot.cycle_ref != task.cycle_ref:
         raise HTTPException(404, "PROJECT_MEMBER_NOT_FOUND")
-    target = await service.evaluation_node(db, project, node)
     assigned = {str(item.handler_ref) for item in await _invite_tasks(db, project.id, target.id, task.target_employee_no)
                 if item.revoked_at is None and item.member_snapshot_id == snapshot.id and item.cycle_ref == task.cycle_ref}
     candidates = await service.candidate_people(db, task, target, snapshot, keyword=keyword)

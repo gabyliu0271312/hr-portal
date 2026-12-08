@@ -42,7 +42,7 @@ def reviewer_360_backend(monkeypatch):
                 return cycle
             return SimpleNamespace(id=10, employee_no="E1", display_name="E1", snapshot_id=snapshot.id)
         async def execute(self, statement):
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []), first=lambda: None)
         def add(self, event):
             if isinstance(event, PerformanceNodeTask):
                 event.id = 800 + len(evaluations)
@@ -96,7 +96,13 @@ def manager_360_backend(reviewer_360_backend, monkeypatch):
 
     data = reviewer_360_backend
     data.task.task_kind = data.node.node_type = "evaluation"
-    data.node.config = {"template": {"executor_role_code": "assessment.line_manager"}}
+    data.node.config = {"template": {"executor_role_code": "assessment.line_manager", "content": [
+        {"content_slot": "reference", "reference_kind": "node", "reference_value": data.target.node_id},
+    ]}}
+    data.target.config["template"]["content"] = [
+        {"id": "feedback", "type": "custom", "items": [{"id": "note", "kind": "fill", "name": "反馈"}]},
+    ]
+    data.routes._self_summary_template.side_effect = lambda task, node, db: node.config["template"]
     data.task.handler_ref = "M1"
     monkeypatch.setattr(data.invites, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="M1")))
     monkeypatch.setattr(data.invites, "_latest_member_snapshot_id", AsyncMock(return_value=data.snapshot.id))
@@ -147,7 +153,11 @@ async def test_reviewer_360_manager_search_returns_only_unassigned_eligible_peop
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search", [False, True])
-@pytest.mark.parametrize("reason, status", [("other_handler", 404), ("reviewee", 404), ("wrong_role", 404), ("revoked", 404), ("future", 404), ("snapshot", 404), ("anonymous", 403), ("ambiguous", 409)])
+@pytest.mark.parametrize("reason, status", [
+    ("other_handler", 404), ("reviewee", 404), ("wrong_role", 404), ("revoked", 404),
+    ("future", 404), ("snapshot", 404), ("anonymous", 403), ("ambiguous", 409),
+    ("missing_reference", 403), ("hidden_reference", 403), ("different_reference", 403), ("hidden_content", 403),
+])
 async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rosters(manager_360_backend, reason, status, search):
     from fastapi import HTTPException
 
@@ -160,6 +170,16 @@ async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rost
     if reason == "snapshot": data.invites._latest_member_snapshot_id.return_value = 99
     if reason == "anonymous": data.project.settings = {"anonymous_360_snapshot": {"config": {"enable": True, "anonymous_object": "all"}}}
     if reason == "ambiguous": data.invites._project_nodes.return_value.append(SimpleNamespace(id=13, node_id="other", node_type="evaluation", config=data.target.config))
+    if reason.endswith("reference") or reason == "hidden_content":
+        references = data.node.config["template"]["content"]
+        if reason == "missing_reference": references.clear()
+        if reason == "hidden_reference": references[0]["settings"] = {"allowView": False}
+        if reason == "different_reference":
+            data.node.config["template"]["reviewer_360_node_id"] = data.target.node_id
+            data.invites._project_nodes.return_value.append(SimpleNamespace(id=13, node_id="other", node_type="evaluation", config=data.target.config))
+            references[0]["reference_value"] = "other"
+        if reason == "hidden_content":
+            references[0]["reference_settings"] = {"content_settings": {"feedback": {"root": {"allowView": False}}}}
     with pytest.raises(HTTPException) as error:
         if search:
             await data.invites.search_manager_invite_candidates(data.task.id, "测试", context(), data.db)
@@ -167,6 +187,73 @@ async def test_reviewer_360_manager_preview_denies_unavailable_or_ambiguous_rost
             await data.invites.manager_invite_preview(data.task.id, context(), data.db)
     assert error.value.status_code == status
     data.invites._invite_tasks.assert_not_awaited()
+    data.db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["visible", "empty", "legacy_without_content", "frozen_empty", "frozen_empty_without_tasks", "prompt_only", "hidden_answer"])
+async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_360_backend, monkeypatch, scenario):
+    from fastapi import HTTPException
+    from app.performance.models import PerformanceNodeTask, PerformanceTemplateWorkflow
+
+    data = manager_360_backend
+    relation = data.node.config["template"]["content"][0]
+    template = data.target.config["template"]
+    data.project.settings["template_id"] = 1
+    workflow = SimpleNamespace(nodes=[{"node_id": data.target.node_id, "content": template["content"]}], content_library=[])
+    get = data.db.get
+
+    async def get_with_workflow(model, key):
+        return workflow if model is PerformanceTemplateWorkflow else await get(model, key)
+
+    async def execute(query):
+        entity = query.column_descriptions[0]["entity"]
+        if entity is PerformanceNodeTask and "LIMIT" in str(query):
+            assert tuple(query.selected_columns.keys()) == ("id", "project_id")
+            return SimpleNamespace(first=lambda: next(iter(data.evaluations), None))
+        rows = data.evaluations if entity is PerformanceNodeTask else []
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+
+    monkeypatch.setattr(data.db, "get", get_with_workflow)
+    monkeypatch.setattr(data.db, "execute", execute)
+    if scenario in {"empty", "legacy_without_content"}:
+        data.evaluations.clear()
+        if scenario == "legacy_without_content":
+            del template["content"]
+    elif scenario in {"frozen_empty", "frozen_empty_without_tasks"}:
+        template["content"] = []
+        if scenario == "frozen_empty_without_tasks":
+            data.evaluations.clear()
+    elif scenario in {"prompt_only", "hidden_answer"}:
+        prompt = {"id": "notice", "type": "prompt", "prompt": {"content": "说明"}}
+        if scenario == "prompt_only":
+            template["content"] = [prompt]
+        else:
+            template["content"].append(prompt)
+            relation["reference_settings"] = {"content_settings": {"feedback": {"items": {"note": {"allowView": False}}}}}
+
+    feedback = await data.routes._reviewer_360_reference(
+        data.project, data.snapshot.id, data.task.target_employee_no, data.target, data.evaluations, relation, data.db, viewer_ref="M1",
+    )
+    if scenario in {"visible", "empty", "legacy_without_content"}:
+        roster = await data.invites.manager_invite_preview(data.task.id, context(), data.db)
+        assert roster.total == feedback["expected_count"] == (2 if scenario == "visible" else 0)
+        assert feedback["evaluate_ratio"]["completion"] == ("0/2" if scenario == "visible" else "0/0")
+        candidates = await data.invites.search_manager_invite_candidates(data.task.id, "测试", context(), data.db)
+        assert {item.employee_no for item in candidates}.isdisjoint({item.employee_no for item in roster.items})
+    else:
+        if scenario in {"prompt_only", "hidden_answer"}:
+            section, = feedback.pop("form_schema")
+            assert section["fields"] == [] and section["elements"][0]["kind"] == "prompt"
+        assert feedback == {"kind": "reviewer_360", "reviewers": [], "expected_count": 0}
+        with pytest.raises(HTTPException) as roster_error:
+            await data.invites.manager_invite_preview(data.task.id, context(), data.db)
+        with pytest.raises(HTTPException) as search_error:
+            await data.invites.search_manager_invite_candidates(data.task.id, "测试", context(), data.db)
+        for error in (roster_error, search_error):
+            assert (error.value.status_code, error.value.detail) == (403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
+        data.invites._invite_tasks.assert_not_awaited()
+        data.invites._snapshot_people.assert_not_awaited()
     data.db.commit.assert_not_awaited()
 
 
@@ -6927,8 +7014,12 @@ async def test_team_statistics_scoped_roots_preserve_subtrees_and_drilldown(repo
 
     previous = index(full_tree.departments)
     assert scoped.departments == [previous[name] for name in expected_roots]
-    assert scoped.distribution == full_tree.distribution
+    assert scoped.distribution == full_tree.distribution == {"one": 0, "five": len(visible)}
     assert scoped.totalParticipants == full_tree.totalParticipants == len(visible)
+    summary = await data.statistics(dimension="team", context=actor, result_kind=result_kind)
+    rated = await data.statistics(dimension="team", context=actor, result_kind=result_kind, rating_key="five")
+    assert summary.total == rated.total == scoped.distribution["five"]
+    assert {member.employee_no for member in summary.items} == {member.employee_no for member in rated.items} == visible
     leaf = index(scoped.departments)["M3"]
     members = await data.statistics(dimension="team", context=actor, result_kind=result_kind, row_key=leaf.id, rating_key="five")
     assert {member.employee_no for member in members.items} == {"E002"}
@@ -14603,7 +14694,10 @@ async def test_final_evaluation_drawer_uses_task_references_without_changing_man
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["no_tasks", "hidden_fields", "anonymous", "hidden_tab", "unconfigured"])
+@pytest.mark.parametrize("scenario", [
+    "no_tasks", "hidden_fields", "anonymous", "hidden_tab", "unconfigured",
+    "disabled_first", "disabled_last", "first_restricted", "prompt_only",
+])
 async def test_configured_360_reference_matches_task_drawer_in_member_views(management_member_data, monkeypatch, scenario):
     from unittest.mock import AsyncMock
     from fastapi import FastAPI
@@ -14625,12 +14719,22 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
     data.tasks[:] = [data.tasks[0], task] + ([feedback] if scenario != "no_tasks" else [])
     if scenario != "unconfigured":
         settings = {"page_name": "360°评估参考"}
-        if scenario == "hidden_fields":
+        if scenario in {"hidden_fields", "first_restricted"}:
             settings["content_settings"] = {"content": {"root": {"allowView": False}}}
-        communication.config["template"]["content"].append({
+        reference = {
             "content_slot": "reference", "reference_kind": "node", "reference_value": feedback_node.node_id,
             "reference_settings": settings, "settings": {"allowView": scenario != "hidden_tab"},
-        })
+        }
+        refs = communication.config["template"]["content"]
+        if scenario == "disabled_first":
+            refs.append({**reference, "settings": {"allowView": False}, "reference_settings": {"page_name": "停用参考"}})
+        refs.append(reference)
+        if scenario == "disabled_last":
+            refs.append({**reference, "settings": {"allowView": False}, "reference_settings": {"page_name": "停用参考"}})
+        if scenario == "first_restricted":
+            refs.append({**reference, "reference_settings": {"page_name": "第二个参考"}})
+        if scenario == "prompt_only":
+            feedback_node.config["template"]["content"] = [{"type": "prompt", "id": "notice", "prompt": {"content": "说明"}}]
     if scenario == "anonymous":
         data.project.settings["anonymous_360_snapshot"] = {"config": {"enable": True, "anonymous_object": "all", "anonymous_low_limit": 1}}
     monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(task, communication)))
@@ -14665,12 +14769,16 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
                 reviewer, = tab["reviewers"]
                 assert reviewer["reviewer"] == {"display_name": "匿名评估人"} and "task_id" not in reviewer
                 assert reviewer["answers"] == {"text": "已提交2"}
-            elif scenario == "named":
+            elif scenario in {"disabled_first", "disabled_last"}:
                 reviewer, = tab["reviewers"]
                 assert reviewer["reviewer"]["job_sequence"] == "专业族-研发类"
                 assert write_tab["reviewers"] == tab["reviewers"]
             else:
                 assert tab["reviewers"] == [] and tab["expected_count"] == 0
+                if scenario == "no_tasks":
+                    assert tab["evaluate_ratio"]["completion"] == "0/0"
+                else:
+                    assert "evaluate_ratio" not in tab and "evaluate_ratio" not in write_tab
         for member_path in (
             "/api/v1/performance/projects/1/members/E1/detail?root_review_id=1&view=drawer",
             "/api/v1/performance/result-views/team/projects/1/members/E1/detail?cycle_id=1&root_review_id=1&view=drawer",
@@ -14690,7 +14798,7 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["allowed", "other_handler", "other_node"])
+@pytest.mark.parametrize("scenario", ["allowed", "other_handler", "other_node", "prompt_only"])
 async def test_manager_task_360_empty_reference_keeps_tab_and_only_projects_authorized_roster_task(management_member_data, monkeypatch, scenario):
     from unittest.mock import AsyncMock
     from fastapi import FastAPI
@@ -14709,6 +14817,8 @@ async def test_manager_task_360_empty_reference_keeps_tab_and_only_projects_auth
         other = data.node(26, "evaluation", "assessment.reviewer_360")
         data.nodes.append(other)
         manager.config["template"]["reviewer_360_node_id"] = other.node_id
+    if scenario == "prompt_only":
+        feedback.config["template"]["content"] = [{"type": "prompt", "id": "notice", "prompt": {"content": "说明"}}]
     task = data.tasks[1]
     monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(task, manager)))
     monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="leader"))
@@ -14724,12 +14834,18 @@ async def test_manager_task_360_empty_reference_keeps_tab_and_only_projects_auth
         drawer = await client.get(path + "?view=drawer")
         assert drawer.status_code == 200, drawer.text
         unloaded = next(item for item in drawer.json()["management_tabs"] if item["node_id"] == feedback.node_id)
-        assert not unloaded["content_loaded"] and "manager_roster_task_id" not in unloaded
+        assert not unloaded["content_loaded"] and not unloaded["form_schema"] and "manager_roster_task_id" not in unloaded
         for query, collection in [("", "reference_tabs"), (f"?view=drawer&tab=management-{feedback.node_id}", "management_tabs")]:
             response = await client.get(path + query)
             assert response.status_code == 200, response.text
             tab = next(item for item in response.json()[collection] if item["node_id"] == feedback.node_id)
-            assert tab["content_loaded"] and tab["evaluate_ratio"]["completion"] == "0/0"
+            assert tab["content_loaded"]
+            if scenario == "prompt_only":
+                assert "evaluate_ratio" not in tab
+                section, = tab["form_schema"]
+                assert section["fields"] == [] and section["elements"][0]["kind"] == "prompt"
+            else:
+                assert tab["evaluate_ratio"]["completion"] == "0/0"
             assert tab["expected_count"] == 0 and tab["reviewers"] == []
             assert tab["deadline_at"].startswith("2026-12-02T15:59:00")
             if scenario == "allowed":
@@ -14742,7 +14858,10 @@ async def test_manager_task_360_empty_reference_keeps_tab_and_only_projects_auth
 async def test_management_detail_falls_back_to_final_and_respects_reference_projection(management_member_data):
     data = management_member_data
     data.tasks[:] = [task for task in data.tasks if task.node_snapshot_id != 30]
-    data.nodes[1].config["template"]["content"].append({"content_slot": "reference", "reference_kind": "node", "reference_value": "node-10", "reference_settings": {"page_name": "总结参考", "content_settings": {"content": {"root": {"allowView": False}}}}})
+    data.nodes[1].config["template"]["content"].extend([
+        {"content_slot": "reference", "reference_kind": "node", "reference_value": "node-10"},
+        {"content_slot": "reference", "reference_kind": "node", "reference_value": "node-10", "reference_settings": {"page_name": "总结参考", "content_settings": {"content": {"root": {"allowView": False}}}}},
+    ])
     detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1)
     assert detail["default_active_tab"] == "management-node-20"
     summary = next(tab for tab in detail["management_tabs"] if tab["node_id"] == "node-10")
@@ -14958,7 +15077,7 @@ async def test_360_reference_ratio_uses_scoped_tasks_and_frozen_people(managemen
     duplicate = copy(first)
     duplicate.status, duplicate.submitted_at = "pending", None
     tasks = [] if state == "empty" else [first, second, duplicate]
-    for field, value in [("project_id", 99), ("cycle_ref", "other"), ("member_snapshot_id", 99), ("target_employee_no", "other"), ("node_snapshot_id", 99), ("revoked_at", "revoked")]:
+    for field, value in [("project_id", 99), ("cycle_ref", "other"), ("member_snapshot_id", 99), ("target_employee_no", "other"), ("node_snapshot_id", 99), ("task_kind", "work_summary"), ("revoked_at", "revoked")]:
         invalid = copy(first)
         setattr(invalid, field, value)
         invalid.handler_ref = "SECRET"

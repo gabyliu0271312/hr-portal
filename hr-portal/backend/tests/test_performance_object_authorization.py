@@ -21,6 +21,7 @@ from app.performance.models import (
     DYNAMIC_IDENTITY_TYPE_HRBP,
     DYNAMIC_IDENTITY_TYPE_REVIEWER_360,
     DYNAMIC_IDENTITY_TYPE_SELF,
+    SYSTEM_ACCOUNT_TYPE_ADMIN,
 )
 
 
@@ -147,11 +148,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
-from app.performance.auth_context import PerformanceAccessContext, TrustedPerformanceActor
+from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor
 from app.performance.feature_authorization import PerformanceFeatureAuthorizationService
 from app.performance.authorization_service import PerformanceObjectAuthorizationService
 from app.performance.focus_group_members_router import (
-    FocusGroupMembersPayload, append_focus_group_members, get_focus_group_members, update_focus_group_members,
+    FocusGroupMembersPayload, append_focus_group_members, get_focus_group_members,
+    remove_focus_group_member, update_focus_group_members,
 )
 
 
@@ -167,8 +169,10 @@ class _FocusDb:
             roles_of_managing_scope=["leader"], activity_ids=[], project_ref=None, employee_nos=["B", "A"])
         self.projects = []
         self.members = {3: {"A"}, 4: {"B"}}
+        self.project_orgs = {"A": "New/Team", "B": "Org/Team"}
         self.permission = None
         self.events = []
+        self.pending_events = []
         self.commits = 0
         self.member_locks = []
 
@@ -206,16 +210,18 @@ class _FocusDb:
         elif "FROM performance_project_members" in text and "FROM performance_projects" in text:
             params = statement.compile().params
             assert "ORDER BY performance_project_member_snapshots.snapshot_version DESC" in text
+            assert "performance_project_member_snapshots.cycle_ref = performance_projects.cycle_ref" in text
             assert params["cycle_ref_1"] == "C"
             bound = set(params["project_ref_1"])
             rows = sorted({no for project in self.projects if str(project.id) in bound or project.project_ref in bound
                            for no in self.members.get(project.id, [])} & set(params["employee_no_1"]))
         elif "FROM performance_projects" in text:
-            rows = self.projects
+            project_id = statement.compile().params.get("id_1")
+            rows = [project for project in self.projects if project_id is None or project.id == project_id]
         elif "FROM performance_project_members" in text:
             rows = list(self.members[statement.compile().params["snapshot_id_1"]])
             if statement.column_descriptions[0]["name"] == "PerformanceProjectMember":
-                rows = [SimpleNamespace(employee_no=no, organization_ref="New/Team" if no == "A" else "Org/Team") for no in rows]
+                rows = [SimpleNamespace(employee_no=no, organization_ref=self.project_orgs.get(no, "Org/Team")) for no in rows]
         elif "FROM performance_audit_events" in text:
             rows = self.events
         elif "FROM users" in text:
@@ -236,17 +242,20 @@ class _FocusDb:
         return SimpleNamespace(id=pk, cycle_ref="C" if pk == 1 else "OTHER") if model is PerformanceCycle else None
 
     def add(self, event):
-        self.events.append(event)
+        self.pending_events.append(event)
 
     async def flush(self):
         from datetime import UTC, datetime
 
+        self.events.extend(self.pending_events)
+        self.pending_events.clear()
         for index, event in enumerate(self.events, 1):
             if event.event_at is None:
                 event.id = index
                 event.event_at = datetime(2026, 8, 7, tzinfo=UTC)
 
     async def commit(self):
+        await self.flush()
         self.commits += 1
 
 
@@ -386,17 +395,19 @@ async def test_focus_members_partial_replace_preserves_others_audits_and_rejects
     db, context, _, facade = focus_auth
     monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda db: facade)
     result = await get_focus_group_members(1, 8, context, db)
-    assert result["employee_nos"] == ["B", "A"]
-    assert [person["value"] for person in result["people"]] == ["B", "A"]
+    assert result["employee_nos"] == ["A"]
+    assert [person["value"] for person in result["people"]] == ["A"]
+    assert result["total"] == 1
     with pytest.raises(HTTPException) as error:
         await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=["B"]), context, db)
     assert error.value.status_code == 403 and db.commits == 0
     assert db.group.employee_nos == ["B", "A"] and not db.events
     result = await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=[]), context, db)
-    assert result["employee_nos"] == ["B"] and db.group.employee_nos == ["B"]
+    assert result["employee_nos"] == result["people"] == []
+    assert db.group.employee_nos == ["B"]
     assert db.commits == 1 and db.events[0].before_state == {"employee_nos": ["B", "A"]}
     assert db.events[0].after_state == {"employee_nos": ["B"]}
-    assert (await get_focus_group_members(1, 8, context, db))["employee_nos"] == ["B"]
+    assert (await get_focus_group_members(1, 8, context, db))["employee_nos"] == []
     with pytest.raises(HTTPException) as error:
         await get_focus_group_members(2, 8, context, db)
     assert error.value.status_code == 404
@@ -418,10 +429,9 @@ async def test_focus_members_partial_replace_preserves_others_audits_and_rejects
 
 
 @pytest.mark.asyncio
-async def test_focus_members_keeps_group_nos_not_in_snapshot(focus_auth, monkeypatch):
-    """组内成员不在授权快照时仍返回该成员（列表人数与详情页一致，问题 1 场景）。"""
-    db, context, _, facade = focus_auth
-    monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda db: facade)
+async def test_focus_members_keeps_group_nos_not_in_snapshot(focus_auth):
+    db, _, actor, _ = focus_auth
+    context = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
     db.group.employee_nos = ["B", "A", "ZZ"]
     result = await get_focus_group_members(1, 8, context, db)
     assert result["employee_nos"] == ["B", "A", "ZZ"]
@@ -436,9 +446,11 @@ async def test_focus_members_keeps_group_nos_not_in_snapshot(focus_auth, monkeyp
     # 规则组（scope_setting_mode=0，scope_mode='rule'）：详情页同样能查看成员（问题 1 生产数据形态）
     db.group.scope_setting_mode = 0
     db.group.scope_mode = "rule"
+    db.snapshot = None
     result = await get_focus_group_members(1, 8, context, db)
     assert result["employee_nos"] == ["B", "A", "ZZ"]
     assert [person["value"] for person in result["people"]] == ["B", "A", "ZZ"]
+    actor.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -462,12 +474,12 @@ async def test_focus_http_contract_uses_real_facade_and_rejects_extra_actor(focu
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         url = "/api/v1/performance/cycles/1/focus-groups/8/members"
         response = await client.get(url)
-        assert response.status_code == 200 and response.json()["employee_nos"] == ["B", "A"]
-        # 分页：缺省 size=0 全量；显式 size=1 截断且 total 为全量（前端弹窗 emp_list 语义）
+        assert response.status_code == 200 and response.json()["employee_nos"] == ["A"]
         response = await client.get(url, params={"current": 1, "size": 1})
-        assert response.status_code == 200 and [person["value"] for person in response.json()["people"]] == ["B"]
-        assert response.json()["total"] == 2
-        # keyword 过滤（姓名/工号/部门/序列模糊）
+        assert response.status_code == 200 and [person["value"] for person in response.json()["people"]] == ["A"]
+        assert response.json()["total"] == 1
+        response = await client.get(url, params={"current": 2, "size": 1})
+        assert response.json()["people"] == [] and response.json()["employee_nos"] == ["A"]
         response = await client.get(url, params={"keyword": "甲"})
         assert response.status_code == 200 and [person["value"] for person in response.json()["people"]] == ["A"]
         assert response.json()["total"] == 1
@@ -477,22 +489,23 @@ async def test_focus_http_contract_uses_real_facade_and_rejects_extra_actor(focu
         assert person["value"] == "A" and person["leaf_department"] == "Actual Team"
         assert person["job_family"] is person["job_category"] is person["job_sequence"] is None
         response = await client.get(url, params={"keyword": "Fallback Team"})
-        person, = response.json()["people"]
-        assert person["value"] == "B" and person["leaf_department"] == "Fallback Team"
+        assert response.json()["employee_nos"] == ["A"]
+        assert response.json()["total"] == 0 and response.json()["people"] == []
         assert (await client.patch(url, json={"employee_nos": ["A"], "actor_ref": "other"})).status_code == 422
         assert (await client.patch(url, json={"employee_nos": ["unknown"]})).status_code == 403
         response = await client.patch(url, json={"employee_nos": []})
-        assert response.status_code == 200 and response.json()["employee_nos"] == ["B"]
+        assert response.status_code == 200 and response.json()["employee_nos"] == response.json()["people"] == []
         assert db.group.employee_nos == ["B"] and db.commits == 1
+        assert (await client.get(url)).json()["employee_nos"] == []
         assert (await client.post(url, json={"employee_nos": ["A"], "actor_ref": "other"})).status_code == 422
         assert (await client.post(url, json={"employee_nos": ["A", "unknown"]})).status_code == 403
         assert db.group.employee_nos == ["B"] and len(db.events) == db.commits == 1
         response = await client.post(url, json={"employee_nos": [" A ", "A"]})
         assert response.status_code == 200
         data = response.json()
-        assert data["added_count"] == 1 and data["employee_nos"] == ["B", "A"]
-        assert data["people"][0]["added_by"] is data["people"][0]["added_at"] is None
-        assert data["people"][1]["added_by"] == "管理员" and data["people"][1]["added_at"]
+        assert data["added_count"] == 1 and data["employee_nos"] == ["A"]
+        person, = data["people"]
+        assert person["value"] == "A" and person["added_by"] == "管理员" and person["added_at"]
         event = db.events[-1]
         assert event.event_type == "PERFORMANCE_FOCUS_GROUP_MEMBERS_UPDATED"
         assert (event.actor_type, event.actor_ref) == ("EMPLOYEE", "actor")
@@ -504,12 +517,11 @@ async def test_focus_http_contract_uses_real_facade_and_rejects_extra_actor(focu
             assert response.status_code == 200 and response.json() == {**data, "added_count": 0}
         assert len(db.events) == db.commits == 2
         response = await client.get(url)
-        assert response.json()["people"][1]["added_at"] == data["people"][1]["added_at"]
+        assert response.json()["people"][0]["added_at"] == person["added_at"]
         assert (await client.get(url.replace("cycles/1", "cycles/2"))).status_code == 404
         assert (await client.post(url.replace("cycles/1", "cycles/2"), json={"employee_nos": ["A"]})).status_code == 404
         db.roles[0].is_active = False
-        # 查看成员不受维护范围角色影响（管理端查看）；手动维护才受角色门禁
-        assert (await client.get(url)).status_code == 200
+        assert (await client.get(url)).status_code == 403
         assert (await client.patch(url, json={"employee_nos": []})).status_code == 403
         assert (await client.post(url, json={"employee_nos": []})).status_code == 403
         assert len(db.events) == db.commits == 2
@@ -532,7 +544,7 @@ async def test_focus_remove_only_target_preserves_new_members_and_scope(focus_au
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         url = "/performance/cycles/1/focus-groups/8/members"
-        assert (await client.get(url)).json()["employee_nos"] == ["B", "A"]
+        assert (await client.get(url)).json()["employee_nos"] == ["A"]
         db.group.employee_nos.append("NEW")
         assert (await client.delete(url, params={"employee_no": "B"})).status_code == 403
         response = await client.delete(url, params={"employee_no": "A"})
@@ -543,6 +555,105 @@ async def test_focus_remove_only_target_preserves_new_members_and_scope(focus_au
         assert db.events[-1].after_state == {"employee_nos": ["B", "NEW"]}
         assert (await client.delete(url, params={"employee_no": "A"})).status_code == 204
         assert len(db.events) == db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_focus_rule_semester_system_admin_retains_read_and_remove(focus_auth):
+    from dataclasses import replace
+
+    db, _, actor, _ = focus_auth
+    actor.return_value = TrustedPerformanceActor("SYSTEM_ACCOUNT", "9")
+    db.group.scope_setting_mode = 0
+    db.group.employee_nos = ["A", "LEGACY"]
+    db.snapshot = None
+    admin = PerformanceAccessContext("SYSTEM_ACCOUNT", 9, "管理员", SYSTEM_ACCOUNT_TYPE_ADMIN, (), (), ("performance.cycles.manage",))
+
+    for denied in (replace(admin, permission_codes=()), replace(admin, management_role="hrbp")):
+        with pytest.raises(HTTPException) as error:
+            await get_focus_group_members(1, 8, denied, db)
+        assert error.value.status_code == 403
+        with pytest.raises(HTTPException) as error:
+            await remove_focus_group_member(1, 8, "LEGACY", denied, db)
+        assert error.value.status_code == 403
+    with pytest.raises(HTTPException) as error:
+        await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=["A", "NEW"]), admin, db)
+    assert error.value.status_code == 403
+    assert not db.events and db.commits == 0
+
+    assert (await get_focus_group_members(1, 8, admin, db))["employee_nos"] == ["A", "LEGACY"]
+    assert (await remove_focus_group_member(1, 8, "LEGACY", admin, db)).status_code == 204
+    assert (db.events[0].actor_type, db.events[0].actor_ref) == ("SYSTEM_ACCOUNT", "9")
+    assert (await get_focus_group_members(1, 8, admin, db))["employee_nos"] == ["A"]
+    assert (await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=[]), admin, db))["employee_nos"] == []
+    assert db.commits == 2
+
+    db.group.tab = "project"
+    db.group.employee_nos = ["LEGACY"]
+    assert (await get_focus_group_members(1, 8, admin, db))["employee_nos"] == ["LEGACY"]
+    with pytest.raises(HTTPException) as error:
+        await remove_focus_group_member(1, 8, "LEGACY", admin, db)
+    assert error.value.status_code == 403 and db.commits == 2
+    db.group.tab, db.group.scope_setting_mode = "semester", 1
+    db.snapshot = SimpleNamespace(id=1, status="LOCKED")
+    assert (await get_focus_group_members(1, 8, admin, db))["employee_nos"] == ["LEGACY"]
+    with pytest.raises(HTTPException) as error:
+        await append_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=["A"]), admin, db)
+    assert error.value.status_code == 403 and db.commits == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tab", ["project", "semester"])
+@pytest.mark.parametrize("role, allowed, denied, project_id", [("hrbp", "A", "B", 3), ("project_admin", "B", "A", 4)])
+async def test_focus_named_view_uses_only_selected_role_and_project(focus_auth, monkeypatch, tab, role, allowed, denied, project_id):
+    from fastapi import FastAPI, Request
+    from httpx import ASGITransport, AsyncClient
+    from app.core.db import get_session
+    from app.performance.auth_context import get_performance_access_context, management_request_context
+    from app.performance.focus_group_members_router import router
+
+    db, _, actor, facade = focus_auth
+    db.group.tab = tab
+    db.group.activity_ids = ["3", "4"]
+    db.group.roles_of_managing_scope = ["leader", "hrbp", "activity_manager"]
+    db.group.employee_nos = ["A", "LEGACY", "B"]
+    db.projects = [SimpleNamespace(id=3, project_ref="P3", administrators=[]), SimpleNamespace(id=4, project_ref="P4", administrators=[])]
+    db.people[1].organization_ref = "New/Team"
+    if tab == "semester":
+        db.project_orgs["A"] = "Previous/Team"
+    db.permission = SimpleNamespace(hrbp_employee_no="actor", scope=["New"], invisible_people=[])
+    admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.admin",), (), ("performance.cycles.manage",))
+    monkeypatch.setattr("app.performance.focus_group_members_router.PerformanceFeatureAuthorizationService", lambda _: facade)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_session] = lambda: db
+
+    def parse_context(request: Request):
+        return management_request_context(request, admin)
+
+    app.dependency_overrides[get_performance_access_context] = parse_context
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/performance/cycles/1/focus-groups/8/members"
+        params = {"management_role": role}
+        unscoped = await client.get(url)
+        assert unscoped.json()["employee_nos"] == ["A", "LEGACY", "B"]
+        for scope in (params, {**params, "project_id": project_id}):
+            response = await client.get(url, params=scope)
+            assert response.status_code == 200 and response.json()["employee_nos"] == [allowed]
+        assert (await client.get(url, params={**params, "project_id": 7 - project_id})).status_code == 403
+        assert (await client.get(url, params={**params, "cycle_id": 2})).status_code == 404
+        for method in (client.post, client.patch):
+            assert (await method(url, params=params, json={"employee_nos": [denied]})).status_code == 403
+            assert (await method(url, params=params, json={"employee_nos": ["LEGACY"]})).status_code == 403
+        assert (await client.delete(url, params={**params, "employee_no": denied})).status_code == 403
+        assert not db.events and db.commits == 0
+        assert (await client.post(url, params=params, json={"employee_nos": [allowed]})).json()["employee_nos"] == [allowed]
+        assert (await client.patch(url, params=params, json={"employee_nos": []})).json()["employee_nos"] == []
+        assert set(db.group.employee_nos) == {denied, "LEGACY"}
+        assert (db.events[0].actor_type, db.events[0].actor_ref) == ("EMPLOYEE", "actor")
+
+        actor.side_effect = PerformanceIdentityMappingNotFound("no trusted mapping")
+        assert (await client.get(url, params=params)).status_code == 403
+        assert db.commits == 1
 
 
 @pytest.mark.asyncio
@@ -627,6 +738,35 @@ async def test_project_focus_scope_preview_and_submit_share_eligible_members(foc
         db.group.scope_setting_mode = 0
         assert (await client.post(scope_url, json=body)).status_code == 409
         assert (await client.post(scope_url, params={"task_id": task_id}, json=body)).status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activity_ids, project_ref", [(["4"], None), ([], "P4")])
+async def test_focus_patch_limits_only_new_members_to_attached_project(focus_auth, activity_ids, project_ref):
+    db, _, _, _ = focus_auth
+    db.group.tab = "project"
+    db.group.activity_ids = activity_ids
+    db.group.project_ref = project_ref
+    db.group.employee_nos = ["HISTORICAL", "B", "LEGACY"]
+    db.projects = [SimpleNamespace(id=3, project_ref="P3"), SimpleNamespace(id=4, project_ref="P4")]
+    db.people.extend([db.person("HISTORICAL", "历史成员"), db.person("C", "丙")])
+    db.members[4].add("C")
+    admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
+    requested = ["HISTORICAL", "B", "LEGACY", "C"]
+
+    with pytest.raises(HTTPException) as error:
+        await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=[*requested, "A"]), admin, db)
+    assert error.value.status_code == 403
+    assert db.group.employee_nos == ["HISTORICAL", "B", "LEGACY"]
+    assert db.commits == 0 and not db.events and not db.pending_events
+
+    result = await update_focus_group_members(1, 8, FocusGroupMembersPayload(employee_nos=requested), admin, db)
+    assert result["employee_nos"] == db.group.employee_nos == requested
+    assert [person["value"] for person in result["people"]] == requested
+    assert result["people"][2]["display_name"] == "LEGACY"
+    assert (await get_focus_group_members(1, 8, admin, db))["employee_nos"] == requested
+    assert db.events[0].after_state == {"employee_nos": requested}
+    assert len(db.events) == db.commits == 1
 
 
 @pytest.mark.asyncio
@@ -778,7 +918,8 @@ async def test_focus_change_log_diff_add_remove_and_added_by(focus_auth, monkeyp
         _audit_event(3, "C", "9", ["A"], ["A", "B"], datetime(2026, 8, 4, 10, 54, tzinfo=UTC)),
         _audit_event(1, "C", "9", [], ["A", "B"], datetime(2026, 8, 3, 9, 0, tzinfo=UTC)),
     ]
-    result = await get_focus_group_members(1, 8, context, db)
+    admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
+    result = await get_focus_group_members(1, 8, admin, db)
     by_no = {person["value"]: person for person in result["people"]}
     assert by_no["B"]["added_by"] == "管理员" and by_no["B"]["added_at"].startswith("2026-08-04")
     assert by_no["A"]["added_at"].startswith("2026-08-03")
