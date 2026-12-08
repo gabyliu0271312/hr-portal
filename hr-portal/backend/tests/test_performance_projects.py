@@ -42,7 +42,7 @@ def reviewer_360_backend(monkeypatch):
                 return cycle
             return SimpleNamespace(id=10, employee_no="E1", display_name="E1", snapshot_id=snapshot.id)
         async def execute(self, statement):
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []), first=lambda: None)
         def add(self, event):
             if isinstance(event, PerformanceNodeTask):
                 event.id = 800 + len(evaluations)
@@ -208,6 +208,9 @@ async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_
 
     async def execute(query):
         entity = query.column_descriptions[0]["entity"]
+        if entity is PerformanceNodeTask and "LIMIT" in str(query):
+            assert tuple(query.selected_columns.keys()) == ("id", "project_id")
+            return SimpleNamespace(first=lambda: next(iter(data.evaluations), None))
         rows = data.evaluations if entity is PerformanceNodeTask else []
         return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
 
@@ -235,6 +238,9 @@ async def test_360_roster_and_feedback_share_visible_answer_requirement(manager_
         candidates = await data.invites.search_manager_invite_candidates(data.task.id, "测试", context(), data.db)
         assert {item.employee_no for item in candidates}.isdisjoint({item.employee_no for item in roster.items})
     else:
+        if scenario in {"prompt_only", "hidden_answer"}:
+            section, = feedback.pop("form_schema")
+            assert section["fields"] == [] and section["elements"][0]["kind"] == "prompt"
         assert feedback == {"kind": "reviewer_360", "reviewers": [], "expected_count": 0}
         with pytest.raises(HTTPException) as roster_error:
             await data.invites.manager_invite_preview(data.task.id, context(), data.db)
@@ -14744,7 +14750,7 @@ async def test_manager_task_360_empty_reference_keeps_tab_and_only_projects_auth
         drawer = await client.get(path + "?view=drawer")
         assert drawer.status_code == 200, drawer.text
         unloaded = next(item for item in drawer.json()["management_tabs"] if item["node_id"] == feedback.node_id)
-        assert not unloaded["content_loaded"] and "manager_roster_task_id" not in unloaded
+        assert not unloaded["content_loaded"] and not unloaded["form_schema"] and "manager_roster_task_id" not in unloaded
         for query, collection in [("", "reference_tabs"), (f"?view=drawer&tab=management-{feedback.node_id}", "management_tabs")]:
             response = await client.get(path + query)
             assert response.status_code == 200, response.text
@@ -14752,6 +14758,8 @@ async def test_manager_task_360_empty_reference_keeps_tab_and_only_projects_auth
             assert tab["content_loaded"]
             if scenario == "prompt_only":
                 assert "evaluate_ratio" not in tab
+                section, = tab["form_schema"]
+                assert section["fields"] == [] and section["elements"][0]["kind"] == "prompt"
             else:
                 assert tab["evaluate_ratio"]["completion"] == "0/0"
             assert tab["expected_count"] == 0 and tab["reviewers"] == []

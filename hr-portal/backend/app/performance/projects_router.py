@@ -638,40 +638,54 @@ def _scoped_reference_tasks(project, snapshot_id, employee_no, node, tasks):
             and task.task_kind == node.node_type and getattr(task, "revoked_at", None) is None]
 
 
+def _reference_source_query(project, snapshot_id, employee_no, node):
+    return select(PerformanceNodeTask).where(
+        PerformanceNodeTask.project_id == project.id,
+        PerformanceNodeTask.cycle_ref == project.cycle_ref,
+        PerformanceNodeTask.member_snapshot_id == snapshot_id,
+        PerformanceNodeTask.target_employee_no == employee_no,
+        PerformanceNodeTask.node_snapshot_id == node.id,
+        PerformanceNodeTask.task_kind == node.node_type,
+        PerformanceNodeTask.revoked_at.is_(None),
+    ).order_by(PerformanceNodeTask.id)
+
+
 async def _reference_source_tasks(project, snapshot_id, employee_no, node, db):
-    rows = (await db.execute(
-        select(PerformanceNodeTask).where(
-            PerformanceNodeTask.project_id == project.id,
-            PerformanceNodeTask.cycle_ref == project.cycle_ref,
-            PerformanceNodeTask.member_snapshot_id == snapshot_id,
-            PerformanceNodeTask.target_employee_no == employee_no,
-            PerformanceNodeTask.node_snapshot_id == node.id,
-            PerformanceNodeTask.task_kind == node.node_type,
-            PerformanceNodeTask.revoked_at.is_(None),
-        ).order_by(PerformanceNodeTask.id)
-    )).scalars().all()
+    rows = (await db.execute(_reference_source_query(project, snapshot_id, employee_no, node))).scalars().all()
     return _scoped_reference_tasks(project, snapshot_id, employee_no, node, rows)
+
+
+async def _reference_source_task(project, snapshot_id, employee_no, node, db):
+    statement = _reference_source_query(project, snapshot_id, employee_no, node).with_only_columns(
+        PerformanceNodeTask.id, PerformanceNodeTask.project_id,
+    ).limit(1)
+    return (await db.execute(statement)).first()
 
 
 def _is_reviewer_360_reference(template):
     return node_role_code(template) == ROLE_REVIEWER_360 or template.get("executor_label") == "360°评估人"
 
 
-async def _visible_reviewer_360_template(project, node, tasks, relation, db, *, content_loaded=True):
+async def _reviewer_360_reference_projection(project, node, source_task, relation, db, *, content_loaded=True):
     if not _reference_is_viewable(relation):
-        return None
-    source = next(iter(tasks), None)
+        return {}, []
     load_template = _reference_template if content_loaded else _reference_template_metadata
-    template = await load_template(source, node, project, db)
+    template = await load_template(source_task, node, project, db)
     schema, _ = project_reference_content(template, relation, {})
-    return template if any(section.get("fields") for section in schema) else None
+    return template, schema
+
+
+def _reference_has_answers(schema):
+    return any(section.get("fields") for section in schema)
 
 
 async def _reviewer_360_reference(project, snapshot_id, employee_no, node, tasks, relation, db, *, content_loaded=True, names=None, viewer_ref=None):
     payload = {"kind": "reviewer_360", "reviewers": [], "expected_count": 0}
     tasks = _scoped_reference_tasks(project, snapshot_id, employee_no, node, tasks)
-    template = await _visible_reviewer_360_template(project, node, tasks, relation, db, content_loaded=content_loaded)
-    if template is None:
+    template, schema = await _reviewer_360_reference_projection(project, node, next(iter(tasks), None), relation, db, content_loaded=content_loaded)
+    if not _reference_has_answers(schema):
+        if schema:
+            payload["form_schema"] = schema if content_loaded else []
         return payload
     payload["expected_count"] = len(tasks)
     completed = [task for task in tasks if task.status == "completed" and task.submitted_at is not None]
@@ -6079,7 +6093,7 @@ async def _project_member_detail(
             relation = relations[node.node_id]
             feedback = await _reviewer_360_reference(project, snapshot_id, employee_no, node, related, relation, db, content_loaded=content_loaded, names=handler_names, viewer_ref=str(actor.actor_ref))
             if node is not selected_node and not (
-                _reference_is_viewable(relation) if keep_configured_360 else feedback.get("expected_count", len(related))
+                _reference_is_viewable(relation) if keep_configured_360 else "form_schema" in feedback or feedback.get("expected_count", len(related))
             ):
                 continue
         else:

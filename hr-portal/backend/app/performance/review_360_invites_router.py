@@ -373,8 +373,9 @@ async def authorize_manager_roster(db, context, task, node, project):
     relation = shared._viewable_node_reference(template, target.node_id)
     if relation is None:
         raise HTTPException(403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
-    source_tasks = await shared._reference_source_tasks(project, task.member_snapshot_id, task.target_employee_no, target, db)
-    if await shared._visible_reviewer_360_template(project, target, source_tasks, relation, db) is None:
+    source = await shared._reference_source_task(project, task.member_snapshot_id, task.target_employee_no, target, db)
+    _, schema = await shared._reviewer_360_reference_projection(project, target, source, relation, db)
+    if not shared._reference_has_answers(schema):
         raise HTTPException(403, "REVIEWER_360_ROSTER_NOT_VISIBLE")
     return target
 
