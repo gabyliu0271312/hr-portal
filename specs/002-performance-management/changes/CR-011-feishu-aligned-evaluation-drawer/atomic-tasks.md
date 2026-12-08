@@ -147,6 +147,7 @@
 - 后端：`hr-portal/backend/.venv/Scripts/python.exe -m pytest hr-portal/backend/tests/test_performance_projects.py -k 'member_opening_metadata or team_detail_shared_response or management_detail_defaults_latest' -q --tb=short` → 6 通过；整文件 1299 通过、5 跳过、3 失败。内存对照移除本轮生产代码增量后，仍复现原有两项 360° 策略断言及一项「更多参考」`project.status` 夹具错误，未修改这些用例的业务口径。
 - 主分支基线 `425928dd` 隔离复验：前端定向 230 项、后端定向 6 项通过，UI 检查 0 违规。后端整文件仍为 1299 通过、5 跳过、3 失败；三项失败均在未修改的同一主分支上复现。未操作部署。
 - Chromium 桌面合成数据：姓名 `rgb(51, 112, 255)`、警示底色 `rgb(255, 243, 229)`，GMT+8 时间和双提示共存、黄条位于空态上方，页面异常 0。已检查独立截图 `%TEMP%/cr-011-t08-lNoZnW/CR-011-T08-implemented-result-notices.png`；非真实业务账号或生产证据。
+- AC5 终评锁定非空态修复：两个确认入口使用当前终评页签的截止时间切换锁定／提交提示，保留原只读正文、空态、其他入口和写入限制。主分支基线 `023a1b95` 上定向运行 `PerformanceReviewEvaluationDrawer.spec.ts`、`Review.spec.ts`：325 项通过；`npm run check:ui-diff -- HEAD` 新增违规 0 处。未作真实账号或生产验收。
 
 ## CR-011-T09 提示条姓名统一展示（2026-12-04）
 

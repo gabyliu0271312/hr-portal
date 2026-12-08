@@ -56,7 +56,7 @@
             member-picker
             :manager-review-ratio="node.node_type === 'evaluation' && node.executor_role_code === ASSESSMENT_ROLE_CODES.LINE_MANAGER"
             :show-export="false"
-            @select-member="emit('open-member', { node, member: $event })"
+            @select-member="emit('open-member', { node, member: $event, memberListEntry: true })"
             @remind-evaluate="emit('remind-evaluate', { node, ...$event })"
           />
           <slot v-else-if="evaluationTab === 'matrix' || evaluationTab === 'reports'" name="analysis" :key="analysisScopeKey" :tab="evaluationTab === 'matrix' ? 'matrix' : 'report'" :filters="analysisFilters" :set-filters="setAnalysisFilters" :filter-options-provider="reviewFilterOptionsProvider" :filter-preset-provider="analysisPresetProvider">
@@ -113,7 +113,7 @@
               :filter-preset-provider="analysisPresetProvider"
               variant="review"
               :show-export="false"
-              @select-member="emit('open-member', { node, member: $event })"
+              @select-member="emit('open-member', { node, member: $event, memberListEntry: true })"
               @remind-evaluate="emit('remind-evaluate', { node, ...$event })"
             />
           </div>
@@ -258,7 +258,7 @@ const emit = defineEmits<{
   retry: []
   'open-node': [node: PerformanceReviewNode]
   'remind-evaluate': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; pendingCount: number }]
-  'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext }]
+  'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; memberListEntry?: boolean }]
 }>()
 
 function openFeedbackTask(member: PerformanceReviewMemberContext & { project_id?: number; node_id?: string }) {
