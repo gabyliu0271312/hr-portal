@@ -391,6 +391,21 @@ describe('CycleManagement', () => {
   const stageNodes = [101, 102].map(template_id => ({ template_id, node_id: `manager-${template_id}`, name: '原上级评估', template_name: `模板${template_id}`, executor_label: '实线上级', compatibility_key: 'line-manager' }))
   const stageGroups = [{ id: 'manager-stage', name: '自动上级评估', members: stageNodes.map(({ template_id, node_id }) => ({ template_id, node_id })) }]
 
+  it('shows the stage help only after multiple templates are selected in the create form', async () => {
+    mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
+    mocks.stageOptions.mockResolvedValue({ stages: stageGroups, nodes: stageNodes })
+    const wrapper = await mountView('/performance/settings/cycles/new', document.body)
+    const select = wrapper.getComponent(PerformanceSelectShell)
+    expect(wrapper.find('.stage-editor__help-link').exists()).toBe(false)
+    select.vm.$emit('update:modelValue', ['101'])
+    await flushPromises()
+    expect(wrapper.find('.stage-editor__help-link').exists()).toBe(false)
+    select.vm.$emit('update:modelValue', ['101', '102'])
+    await flushPromises()
+    expect(wrapper.get('.stage-editor__help-link').text()).toBe('查看周期环节在绩效评估的使用场景')
+    wrapper.unmount()
+  })
+
   it('loads stage options with retry and keeps the saved name and draft through a failed save', async () => {
     const saved = [{ ...stageGroups[0], name: '已保存的环节名' }]
     const source = { ...cycle, template_ids: [101, 102], semester_stages: saved, semester_stages_revision: 3, semester_stages_editable: true }
@@ -408,14 +423,29 @@ describe('CycleManagement', () => {
     const name = editor.get<HTMLInputElement>('.stage-card__name')
     expect(name.element.value).toBe('已保存的环节名')
     await name.setValue('新环节名称')
-    await editor.get('.stage-editor__help-link').trigger('click')
+    const trigger = editor.get('.stage-editor__help-link')
+    await trigger.trigger('click')
     await flushPromises()
     const help = document.body.querySelector<HTMLElement>('.cycle-stage-help-dialog')!
-    expect(help.textContent).toContain('周期概览 · 仅示意，本期未接入')
-    help.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(help.querySelector('h2')?.textContent).toBe(trigger.text())
+    expect([...help.querySelectorAll('h3')].map(heading => heading.textContent)).toEqual(['周期环节配置前后对比', '其他受影响页面'])
+    expect(help.querySelectorAll('[role="img"]')).toHaveLength(6)
+    expect(help.textContent).toContain('有权处理的项目')
+    expect(help.textContent).toContain('周期概览仅作示意，本期未接入')
+    const close = help.querySelector<HTMLButtonElement>('.stage-help__close')!
+    expect(close.textContent?.trim()).toBe('关闭')
+    close.click()
     await flushPromises()
     expect(document.body.querySelector('.cycle-stage-help-dialog')).toBeNull()
-    expect(document.activeElement).toBe(editor.get('.stage-editor__help-link').element)
+    expect(document.activeElement).toBe(trigger.element)
+    expect(name.element.value).toBe('新环节名称')
+    await trigger.trigger('click')
+    await flushPromises()
+    document.body.querySelector('.cycle-stage-help-dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('.cycle-stage-help-dialog')).toBeNull()
+    expect(document.activeElement).toBe(trigger.element)
+    expect(mocks.update).not.toHaveBeenCalled()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.update).toHaveBeenLastCalledWith(1, expect.objectContaining({ semester_stages_revision: 3, semester_stages: [{ ...saved[0], name: '新环节名称' }] }))
