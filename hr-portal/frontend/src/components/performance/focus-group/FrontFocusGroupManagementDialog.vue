@@ -59,7 +59,6 @@ async function loadOverview() {
 
 /* ---- 成员表格（分页 + 搜索，切换 tab 重置 total） ---- */
 const rows = ref<PerformanceFocusGroupMember[]>([])
-/** 组内全量成员（不随分页/筛选变化；移除成员时用它计算新名单，避免误删） */
 const memberEmployeeNos = ref<string[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -229,13 +228,18 @@ const removeOpen = ref(false)
 const removeTarget = ref<PerformanceFocusGroupMember | null>(null)
 const removing = ref(false)
 
+watch([() => props.cycleId, activeGroupId], () => {
+  addOpen.value = false
+  removeOpen.value = false
+  removeTarget.value = null
+})
+
 async function confirmRemove() {
   const target = removeTarget.value
   if (!props.cycleId || activeGroupId.value == null || !target || removing.value) return
   removing.value = true
   try {
-    const next = memberEmployeeNos.value.filter(value => value !== target.value)
-    await performanceFocusGroupApi.updateMembers(props.cycleId, activeGroupId.value, next)
+    await performanceFocusGroupApi.removeMember(props.cycleId, activeGroupId.value, target.value)
     removeOpen.value = false
     removeTarget.value = null
     await loadMembers()

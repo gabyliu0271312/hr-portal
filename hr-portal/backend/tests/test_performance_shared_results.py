@@ -102,7 +102,13 @@ def test_calibration_result_changed_uses_exact_audit_endpoints_across_workflow(c
 
 @pytest.mark.parametrize(("after", "audit_minute", "expected"), [
     ({"grade": "A"}, 2, "yes"),
-    ({"note": "", "repeated": [None, "<p>&nbsp;</p>"]}, 2, None),
+    ({"score": 0}, 2, "yes"),
+    ({"flag": False}, 2, "yes"),
+    ({"tag": {"tags": ["selected"], "notes": {}}}, 2, "yes"),
+    ({"note": "", "repeated": [None, "<p>&nbsp;</p>"], "tag": {"tags": [], "notes": {}}}, 2, "no"),
+    ({"note": ""}, 1, None),
+    ({"note": ""}, None, None),
+    ({}, 2, None),
     ({"grade": "A"}, 1, None),
     ({"grade": "A"}, None, None),
 ])
@@ -111,7 +117,7 @@ def test_calibration_result_changed_counts_first_formal_result_against_empty_aud
 ):
     nodes, task = calibration_change_workflow
     evaluation = task(10, 10, "B", kind="evaluation", submitted_at=None, answers={})
-    calibration = task(21, 20, "A", minute=2)
+    calibration = task(21, 20, "A", minute=2, answers=after)
     draft = _change_event(1, 21, {}, {"grade": "A"}, event_type="CALIBRATION_DRAFT_SAVED")
     submitted = _change_event(2, 21, {}, after)
     if audit_minute is not None:

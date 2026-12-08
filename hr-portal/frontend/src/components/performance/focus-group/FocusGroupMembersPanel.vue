@@ -33,7 +33,7 @@ const columns = computed<PerformanceTableColumn[]>(() => [
   { key: 'display_name', label: '姓名', width: 195, fixed: 'left' },
   { key: 'direct_supervisor_name', label: '直属上级', width: 195 },
   { key: 'department', label: '一级部门', width: 240 },
-  { key: 'department_5', label: '末级部门', width: 240 },
+  { key: 'leaf_department', label: '末级部门', width: 240 },
   { key: 'job_sequence', label: '序列', width: 240 },
   { key: 'added_by', label: '添加人', width: 195 },
   { key: 'added_at', label: '添加时间', width: 195 },
@@ -44,7 +44,7 @@ const filteredRows = computed(() => {
   const query = keyword.value.trim()
   if (!query) return rows.value
   return rows.value.filter(person =>
-    [person.display_name, person.value, person.direct_supervisor_name, person.department, person.department_2, person.department_5, person.job_sequence]
+    [person.display_name, person.value, person.direct_supervisor_name, person.department, person.department_2, person.leaf_department, person.job_sequence]
       .filter(Boolean)
       .some(value => String(value).includes(query)))
 })
@@ -80,8 +80,7 @@ async function confirmRemove() {
   if (!props.cycleId || !props.groupId || !target || removing.value) return
   removing.value = true
   try {
-    const next = rows.value.filter(person => person.value !== target.value).map(person => person.value)
-    await performanceFocusGroupApi.updateMembers(props.cycleId, props.groupId, next)
+    await performanceFocusGroupApi.removeMember(props.cycleId, props.groupId, target.value)
     removeOpen.value = false
     removeTarget.value = null
     await load()
@@ -101,8 +100,16 @@ function formatDateTime(value: string | null | undefined) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+function refreshAfterAdd() {
+  keyword.value = ''
+  void load()
+}
+
 watch(() => [props.cycleId, props.groupId], () => {
   keyword.value = ''
+  addOpen.value = false
+  removeOpen.value = false
+  removeTarget.value = null
   rows.value = []
   void load()
 }, { immediate: true })
@@ -132,7 +139,8 @@ watch(() => [props.cycleId, props.groupId], () => {
       :empty-text="error || '暂无人员'"
       table-aria-label="人员组成员表格"
       pagination-aria-label="人员组成员分页"
-      scroll-mode="page"
+      scroll-mode="inner"
+      fit-available-height
       row-key="value"
       :show-pagination="false"
       selectable
@@ -156,11 +164,11 @@ watch(() => [props.cycleId, props.groupId], () => {
     </PerformanceManagementTable>
 
     <FocusGroupMemberAddDialog
+      v-if="maintainable"
       v-model="addOpen"
       :cycle-id="cycleId"
       :group-id="groupId"
-      :current-employee-nos="rows.map(person => person.value)"
-      @added="load"
+      @added="refreshAfterAdd"
     />
 
     <PerformanceConfirmDialog
@@ -189,16 +197,18 @@ watch(() => [props.cycleId, props.groupId], () => {
   align-items: center;
   justify-content: space-between;
   flex: none;
-  min-height: 32px;
+  min-height: var(--performance-button-height);
 }
 .focus-group-members-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--spacing-2);
+  min-width: 0;
 }
 .focus-group-members-tools :deep(.performance-search-input) {
-  flex: 0 0 292px;
-  width: 292px !important;
+  flex: 0 1 var(--search-input-width-wide);
+  width: var(--search-input-width-wide);
+  min-width: 0;
 }
 .focus-group-members-filter {
   min-width: var(--performance-button-min-width);
@@ -206,37 +216,37 @@ watch(() => [props.cycleId, props.groupId], () => {
 .focus-group-members-table {
   flex: 1 1 auto;
   min-height: 0;
-  --ui-table-header-background: #ffffff;
-  --ui-table-header-height: 47px;
+  --ui-table-header-background: var(--color-bg-card);
+  --ui-table-header-height: var(--performance-people-group-height);
 }
 .focus-group-members-table :deep(.ui-table__cell--head) {
-  color: #646a73;
-  font-weight: 500;
+  color: var(--ui-table-header-color);
+  font-weight: var(--font-weight-medium);
 }
 .focus-group-members-row-action {
-  padding: 2px 4px;
+  padding: calc(var(--spacing-1) / 2) var(--spacing-1);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: #1456f0;
+  color: var(--performance-button-text-color);
   font: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--font-size-md);
+  line-height: var(--performance-button-line-height);
   cursor: pointer;
 }
 .focus-group-members-row-action:hover {
-  background: #eff0f1;
+  background: var(--performance-button-text-neutral-hover-background);
 }
 .focus-group-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 20px 0;
+  gap: var(--spacing-2);
+  padding: var(--spacing-5) 0;
 }
 .focus-group-empty__text {
-  color: #646a73;
-  font-size: 14px;
-  line-height: 22px;
+  color: var(--ui-table-header-color);
+  font-size: var(--font-size-md);
+  line-height: var(--ui-table-line-height);
 }
 </style>
