@@ -506,7 +506,6 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
 
     fields = {"价值贡献": [{"id": "grade", "type": "rating", "options": [{"id": "good", "label": "优秀"}]}]}
     assert _question_values(fields, {"grade": grade}, ("价值贡献",)) == ["优秀"]
-    assert _question_values(fields, {"grade": grade}, ("价值贡献",), historical_ratings=False) == ["优秀" if grade == "good" else None]
 
 
 @pytest.mark.parametrize(("grade", "expected"), [
@@ -514,12 +513,13 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     ({"option_id": "A "}, "卓越"),
     ({"label": "A"}, "A"),
     ({"id": "卓越"}, "卓越"),
-    ({"id": "卓越", "label": "达标"}, "卓越"),
+    ({"id": "卓越", "label": "达标"}, None),
+    ({"id": "卓越", "option_id": "B"}, "良好"),
     ({"label": "grade-a"}, None),
     ({"value": "卓越"}, "卓越"),
     ({"value": "卓越", "label": "旧文案"}, "卓越"),
-    ({"value": "卓越", "label": "达标"}, "卓越"),
-    ({"id": " grade-a ", "option_id": "B"}, "A"),
+    ({"value": "卓越", "label": "达标"}, None),
+    ({"id": " grade-a ", "option_id": "B"}, "良好"),
     ({"value": "A ", "label": "待改进"}, "卓越"),
     ({"id": "old-a", "label": "卓越"}, "卓越"),
     ({"option_id": " grade-a ", "label": "待改进"}, "A"),
@@ -528,11 +528,12 @@ def test_workbook_normalizes_legacy_rating_answers(grade):
     ({"id": "grade-d", "label": "达标"}, "达标"),
     ("B ", "良好"),
     ({"label": "B "}, "B "),
-    ({"value": " B ", "label": "B "}, "B "),
+    ({"value": " B ", "label": "B "}, "良好"),
     ({"value": " B ", "label": "旧文案"}, "良好"),
     ("__unknown__", None),
     ({"id": "__unknown__", "label": "卓越"}, None),
     ([None, {"label": "卓越"}], "卓越"),
+    (["  ", {"label": "卓越"}], "卓越"),
 ])
 def test_workbook_and_matrix_distinguish_rating_ids_and_labels(grade, expected):
     from app.performance.member_export_data import _text
@@ -591,6 +592,40 @@ def test_workbook_records_manager_changes_without_overview_and_writes_text_not_f
         assert (detail["AB3"].value, detail["AC3"].value) == expected
         if expected[1] == "=1+1":
             assert detail["AC3"].data_type == "s"
+
+
+@pytest.mark.parametrize(("before_source", "old", "new", "expected"), [
+    (4, {"label": "良好"}, {"option_id": "A", "label": "合格"}, ("良好 (B)", "良好 (A)")),
+    (4, {"label": "优秀"}, "A", None),
+    (4, {"label": "优秀"}, None, ("优秀", None)),
+    (99, {"label": "良好"}, "A", None),
+    (4, {"id": "良好", "label": "优秀"}, "A", None),
+])
+def test_change_workbook_resolves_both_sides_from_their_source_snapshots(before_source, old, new, expected):
+    from openpyxl import load_workbook
+    from app.performance.member_export_data import _changes_rows
+    from app.performance.member_export_workbook import build_member_export_workbook
+
+    when = datetime(2026, 12, 6, 2, tzinfo=UTC)
+    final = SimpleNamespace(id=1, node_type="evaluation", config={"template": {
+        "include_final_result": True, "executor_role_code": "assessment.line_manager",
+    }})
+    calibration = SimpleNamespace(id=2, node_type="calibration", config={})
+    tasks = [SimpleNamespace(id=key, node_snapshot_id=node, status="completed", submitted_at=when, answers={}, handler_ref="ADMIN")
+             for key, node in ((4, 1), (5, 2))]
+    event = SimpleNamespace(id=1, event_at=when, actor_type="EMPLOYEE", actor_ref="ADMIN",
+                            before_state={"answers": {"grade": old}, "source_task_id": before_source},
+                            after_state={"shared_result_state": {"answers": {"grade": new}, "source_task_id": 5}})
+    fields = {node: {"价值贡献": [{"id": "grade", "type": "rating", "options": [
+        {"id": "A", "label": labels[0]}, {"id": "B", "label": labels[1]},
+    ]}]} for node, labels in ((1, ("优秀", "良好")), (2, ("良好", "合格")))}
+    data = {"overview": [], "detail": []}
+    _changes_rows(data, ["员工"] + [None] * 18, [final, calibration], tasks, None,
+                  {("PERFORMANCE_NODE_TASK", 5): [event]}, fields, {}, 1)
+    detail = load_workbook(BytesIO(build_member_export_workbook("changes", data))).worksheets[1]
+    assert detail.max_row == (2 if expected is None else 3)
+    if expected is not None:
+        assert (detail["Z3"].value, detail["AA3"].value) == expected
 
 
 @pytest.mark.asyncio

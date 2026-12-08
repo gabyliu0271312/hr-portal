@@ -101,6 +101,18 @@ def test_final_preserves_internal_fields_but_discards_unknown_keys():
     assert nodes[0].config["template"]["content"][0]["items"][-1]["settings"]["mode"] == "hidden"
 
 
+@pytest.mark.parametrize(("answer", "expected"), [
+    ({"label": "达标"}, None),
+    ({"option_id": "B", "label": "达标"}, "B"),
+])
+def test_historical_calibration_does_not_restore_an_older_rating_when_unresolved(answer, expected):
+    nodes = _nodes()
+    fields = nodes[1].config["template"]["content"][0]["items"]
+    fields[0]["options"] = [{"id": "A", "label": "达标"}, {"id": "B", "label": "达标"}]
+    result = resolve_effective_result(nodes, [_task(), _calibration(answers={"rating": answer})])
+    assert result["answers"]["rating"] == expected
+
+
 def test_multiple_equal_final_tasks_do_not_lose_submission_metadata():
     first, second = _task(), _task(2)
     result = resolve_effective_result(_nodes(), [first, second])

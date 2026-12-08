@@ -2514,6 +2514,8 @@ def test_result_opening_requires_complete_tasks_and_configured_rating_answers():
     ({"id": "retired-a", "label": "优秀"}, True),
     ({"label": "优秀"}, True),
     ({"id": "优秀"}, True),
+    ({"id": "retired-a", "option_id": "A", "label": "达标"}, True),
+    ({"id": "优秀", "label": "达标"}, False),
     ({"label": "A"}, False),
     ({"id": "retired-b", "label": "达标"}, False),
     (" ", False),
@@ -2532,6 +2534,39 @@ def test_result_opening_requires_a_recognized_historical_rating(answer, ready):
     assert _result_ready([task], schema) is ready
     assert project_self_summary_answers(schema, task.answers, historical_ratings=True) == ({"grade": "A"} if ready else {})
     assert merge_writable(schema, {}, task.answers) == ({"grade": "A"} if answer in ("A", {"id": "A"}) else {})
+
+
+def test_result_opening_checks_every_repeated_rating():
+    from datetime import UTC, datetime
+    from app.performance.projects_router import _result_ready
+
+    schema = [{"allow_multiple": True, "fields": [{"id": "grade", "type": "rating", "options": [
+        {"id": "A", "label": "优秀"}, {"id": "B", "label": "达标"}, {"id": "C", "label": "达标"},
+    ]}]}]
+    task = SimpleNamespace(status="completed", submitted_at=datetime(2026, 10, 19, tzinfo=UTC),
+                           answers={"grade": ["A", {"label": "达标"}]})
+    assert not _result_ready([task], schema)
+    task.answers["grade"][1] = {"option_id": "B", "label": "达标"}
+    assert _result_ready([task], schema)
+
+
+def test_result_opening_does_not_infer_labels_without_rating_provenance():
+    from datetime import UTC, datetime
+    from app.performance.projects_router import _member_result_ready
+
+    options = [{"id": "A", "label": "优秀"}]
+    schema = [{"fields": [{"id": "grade", "type": "rating", "options": options}]}]
+    snapshot = [{"fields": [{"id": "grade", "type": "rating", "options": []}]}]
+    source = SimpleNamespace(submitted_at=datetime(2026, 10, 19, tzinfo=UTC))
+    result = {"source_task": source, "answers": {"grade": {"label": "优秀"}}}
+    final = SimpleNamespace(_opening_rating_schema=snapshot, _effective_results={}, _effective_results_by_employee={"E1": result})
+    assert not _member_result_ready("E1", final, [], schema)
+    final._opening_rating_schema = schema
+    assert _member_result_ready("E1", final, [], schema)
+    result["shared_state"] = {"revision": 1}
+    assert not _member_result_ready("E1", final, [], schema)
+    result["answers"]["grade"] = {"option_id": "A", "label": "旧文案"}
+    assert _member_result_ready("E1", final, [], schema)
 
 
 def test_result_view_keeps_unknown_distinct_from_a_formal_rating():

@@ -2626,17 +2626,19 @@ def _result_opening_config(project: PerformanceProject, view: PerformanceProject
     return (((project.settings or {}).get("flow_settings") or {}).get("node_settings") or {}).get(view.node_id, {}).get("result_view") or {}
 
 
-def _result_ready(tasks: list[PerformanceNodeTask], schema: list[dict]) -> bool:
+def _result_ready(tasks: list[PerformanceNodeTask], schema: list[dict], *, label_fallback: bool = True) -> bool:
     if not tasks or not all(task.status == "completed" and task.submitted_at is not None for task in tasks):
         return False
-    fields = [field for section in schema for field in section.get("fields", []) if field.get("type") == "rating"]
+    fields = [(field, section.get("allow_multiple")) for section in schema for field in section.get("fields", [])
+              if field.get("type") == "rating"]
     if not fields:
         return False
     for task in tasks:
-        for field in fields:
+        for field, repeatable in fields:
             options = field.get("options") or []
             answer = (task.answers or {}).get(field["id"])
-            if not options or resolve_rating_option(answer, options) is None:
+            values = answer if repeatable and isinstance(answer, list) else [answer]
+            if not values or any(resolve_rating_option(value, options, label_fallback=label_fallback) is None for value in values):
                 return False
     return True
 
@@ -2669,20 +2671,24 @@ async def _opening_state(project: PerformanceProject, db: AsyncSession, *, inclu
     previous_index = nodes.index(view) - 1
     previous = nodes[previous_index] if previous_index >= 0 else None
     schema = await _matrix_node_schema(final, project, db)
+    final._opening_rating_schema = build_self_summary_schema((final.config or {}).get("template") or {})
     final._effective_results = await _effective_project_results(project, nodes, tasks, db, members=members)
     final._effective_results_by_employee = {employee: result for (_snapshot, employee), result in final._effective_results.items()}
     return view, final, previous, members, tasks, schema
 
 
 def _member_result_ready(employee_no: str, final: PerformanceProjectNodeSnapshot, tasks: list[PerformanceNodeTask], schema: list[dict]) -> bool:
+    schema = getattr(final, "_opening_rating_schema", schema)
     effective_results = getattr(final, "_effective_results", None)
     if effective_results is not None:
         indexed = getattr(final, "_effective_results_by_employee", None)
         results = ([indexed[employee_no]] if employee_no in indexed else []) if indexed is not None else [result for (snapshot_id, employee), result in effective_results.items() if employee == employee_no]
         if len(results) != 1 or results[0]["source_task"] is None:
             return False
-        source = results[0]["source_task"]
-        return _result_ready([SimpleNamespace(status="completed", submitted_at=source.submitted_at, answers=results[0]["answers"])], schema)
+        result = results[0]
+        source = result["source_task"]
+        task = SimpleNamespace(status="completed", submitted_at=source.submitted_at, answers=result["answers"])
+        return _result_ready([task], schema, label_fallback=result.get("shared_state") is None)
     return _result_ready([task for task in tasks if task.target_employee_no == employee_no and task.node_snapshot_id == final.id], schema)
 
 

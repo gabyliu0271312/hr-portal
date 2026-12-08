@@ -428,40 +428,44 @@ def project_reference_content(source_template: dict, relation: dict, answers: di
     return schema, project_self_summary_answers(schema, answers, include_readonly=True)
 
 
-def resolve_rating_option(value: object, options: list[dict], *, historical: bool = True) -> dict | None:
+def _rating_answer_empty(value: object) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def resolve_rating_option(value: object, options: list[dict], *, historical: bool = True, label_fallback: bool = True) -> dict | None:
     if not historical:
         if not isinstance(value, (str, int, float, bool)) or value == "":
             return None
         return next((option for option in options if option.get("id") is not None and str(option["id"]) == str(value)), None)
     if isinstance(value, list):
-        value = next((item for item in value if item not in (None, "")), None)
+        value = next((item for item in value if not _rating_answer_empty(item)), None)
     if isinstance(value, dict):
-        primary, generic, alternate, label = (value.get(key) for key in ("id", "value", "option_id", "label"))
-        if "__unknown__" in (primary, generic, alternate):
-            attempts = tuple(("id", candidate, True) for candidate in (primary, generic, alternate))
-        else:
-            if isinstance(generic, str) and isinstance(label, str) and generic.strip() == label.strip():
-                generic_attempts = (("id", generic, False), ("label", label, True),
-                                    ("label", generic, True), ("id", generic, True))
-            else:
-                generic_attempts = (("id", generic, True), ("label", generic, True))
-            attempts = (("id", primary, True), ("label", primary, True), *generic_attempts,
-                        ("id", alternate, True), ("label", alternate, True), ("label", label, True))
+        ids = tuple(value.get(key) for key in ("option_id", "id", "value"))
+        labels = (value.get("label"), *ids)
     else:
-        attempts = (("id", value, True), ("label", value, True))
-    for key, candidate, normalize in attempts:
+        ids = labels = (value,)
+
+    def matches(key, candidate):
         if not isinstance(candidate, (str, int, float, bool)):
-            continue
+            return []
         raw = str(candidate)
         trimmed = raw.strip()
         if not trimmed or trimmed == "__unknown__":
-            continue
-        for text in (raw, trimmed) if normalize and raw != trimmed else (raw,):
-            matches = [option for option in options if option.get("id") is not None
-                       and option.get(key) is not None and str(option[key]) == text]
-            if matches:
-                return matches[0] if key == "id" or len(matches) == 1 else None
-    return None
+            return []
+        for text in (raw, trimmed) if raw != trimmed else (raw,):
+            found = [option for option in options if option.get("id") is not None
+                     and option.get(key) is not None and str(option[key]) == text]
+            if found:
+                return found
+        return []
+
+    for candidate in ids:
+        if found := matches("id", candidate):
+            return found[0] if len(found) == 1 else None
+    if not label_fallback or any(isinstance(candidate, str) and candidate.strip() == "__unknown__" for candidate in ids):
+        return None
+    found_by_id = {str(option["id"]): option for candidate in labels for option in matches("label", candidate)}
+    return next(iter(found_by_id.values())) if len(found_by_id) == 1 else None
 
 
 def _project_result_view_answer(field: dict, value: object, *, historical_ratings: bool = False) -> object:
