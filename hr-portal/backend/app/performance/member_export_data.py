@@ -322,9 +322,11 @@ def _changes_rows(data, base, nodes, tasks, appeal, events, fields, people, sour
     def changed(stage, event, old, new):
         if not isinstance(old, dict) or not isinstance(new, dict):
             return
-        paired = old.keys() & new.keys() & allowed_fields
-        before = _question_values(question_fields, {key: old[key] for key in paired})
-        after = _question_values(question_fields, {key: new[key] for key in paired})
+        if stage == 'calibration' and not old and not isinstance((event.after_state or {}).get('shared_result_state'), dict):
+            return
+        audited_fields = (old.keys() | new.keys()) & allowed_fields
+        before = _question_values(question_fields, {key: old.get(key) for key in audited_fields})
+        after = _question_values(question_fields, {key: new.get(key) for key in audited_fields})
         if before == after:
             return
         name = _person_name(people, source, _actor(event))

@@ -89,6 +89,7 @@ async def _schema_for(
         handler = str((await resolve_trusted_performance_actor(db, context)).actor_ref)
         scope = routes._review_task_scope_conditions(project_id, node_id, None)
         rows = await routes._workbench_task_member_rows(db, scope, handler)
+        rows = await routes._latest_review_member_rows(rows, project, db)
         ratings, _ = await routes._workbench_rating_metadata(rows, db)
         communication, _ = await routes._communication_final_rating_values(
             project, [], db, include_schema=bool(rows and rows[0][1].node_type == "result_communication"),

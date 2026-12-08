@@ -7120,7 +7120,8 @@ async def test_rating_headers_use_rule_code_color_without_changing_answer_counts
 
 
 @pytest.mark.asyncio
-async def test_project_start_freezes_rating_colors_changed_before_start(statistics_db, monkeypatch):
+@pytest.mark.parametrize("legacy_id", [False, True], ids=["by-id", "by-code"])
+async def test_project_start_freezes_rating_colors_changed_before_start(statistics_db, monkeypatch, legacy_id):
     from copy import deepcopy
     from unittest.mock import AsyncMock
     from app.performance import models, projects_router, review_router
@@ -7130,9 +7131,12 @@ async def test_project_start_freezes_rating_colors_changed_before_start(statisti
     old_levels = [{"id": f"review-level-{i}", "code": code, "name": code, "color": color}
                   for i, (code, color) in enumerate(zip("IME", old_colors), 1)]
     local_level = {"id": "local", "code": "L", "name": "本地档位", "color": "#666666"}
-    block = {"type": "rating", "name": "价值观评估", "ratingOptionId": "5", "options": deepcopy(old_levels), "items": [
+    template_levels = deepcopy(old_levels)
+    if legacy_id:
+        template_levels[1]["id"] = "legacy-level-2"
+    block = {"type": "rating", "name": "价值观评估", "ratingOptionId": "5", "options": deepcopy(template_levels), "items": [
         {"id": "rating-field", "kind": "rating", "ratingOptionId": "5", "label": "价值观评估",
-         "options": [*deepcopy(old_levels), local_level]},
+         "options": [*deepcopy(template_levels), local_level]},
     ]}
     workflow = SimpleNamespace(content_library=[], nodes=[
         {"node_id": "review", "node_type": "evaluation", "name": "上级评估", "executor_role_code": "assessment.line_manager",
@@ -7193,22 +7197,24 @@ async def test_project_start_freezes_rating_colors_changed_before_start(statisti
     frozen = snapshot.config["template"]["content"][0]
     assert [option["color"] for option in frozen["options"]] == new_colors
     assert [option["color"] for option in frozen["items"][0]["options"]] == [*new_colors, local_level["color"]]
-    assert block["options"] == old_levels and block["items"][0]["options"] == [*old_levels, local_level]
+    assert block["options"] == template_levels and block["items"][0]["options"] == [*template_levels, local_level]
 
     statistics_db.projects = [target]
     statistics_db.nodes = [snapshot]
     statistics_db.members = [obj for obj in added if isinstance(obj, models.PerformanceProjectMember)]
     statistics_db.snapshots = {target.id: statistics_db.members[0].snapshot_id}
     task = next(obj for obj in added if isinstance(obj, models.PerformanceNodeTask))
-    task.status, task.submitted_at, task.answers = "completed", timestamp, {"rating-field": "review-level-2"}
+    answer_id = template_levels[1]["id"]
+    task.status, task.submitted_at, task.answers = "completed", timestamp, {"rating-field": answer_id}
     statistics_db.tasks = [task]
     execute_report = statistics_db.execute
     monkeypatch.setattr(statistics_db, "execute", lambda stmt: db.execute(stmt) if stmt.column_descriptions[0]["entity"] is models.PerformanceReviewQuestion else execute_report(stmt))
     report = await projects_router.project_management_statistics(1, "level", account, statistics_db, indicator_key="rating:rating-field")
     assert [(rating.key, rating.label, rating.color) for rating in report.ratings] == [
-        *((level["id"], level["code"], level["color"]) for level in new_levels), ("local", "L", local_level["color"]),
+        *((level["id"], level["code"], color) for level, color in zip(template_levels, new_colors)),
+        ("local", "L", local_level["color"]),
     ]
-    assert report.distribution == {"review-level-1": 0, "review-level-2": 1, "review-level-3": 0, "local": 0}
+    assert report.distribution == {level["id"]: int(level["id"] == answer_id) for level in [*template_levels, local_level]}
     rule.config = {"levels": old_levels}
     refreshed = await projects_router.project_management_statistics(1, "level", account, statistics_db, indicator_key="rating:rating-field")
     assert refreshed.ratings == report.ratings

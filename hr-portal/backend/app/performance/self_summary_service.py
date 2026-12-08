@@ -132,12 +132,12 @@ async def hydrate_self_summary_template(template: dict, db: AsyncSession, *, ref
                 }
                 for option in target["options"]:
                     level = levels_by_id.get(str(option.get("id")))
-                    if refresh_rating_colors and level is not None and "color" in level:
-                        option["color"] = level["color"]
                     if level is None and option.get("code") is not None:
                         level = levels_by_code.get(str(option["code"]))
                     if not level:
                         continue
+                    if refresh_rating_colors and "color" in level:
+                        option["color"] = level["color"]
                     defaults = _option(level, 0)
                     if "level_description" in option and "description" not in option:
                         defaults["description"] = option["level_description"]

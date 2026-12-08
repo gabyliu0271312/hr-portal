@@ -445,14 +445,15 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
                       answers=answers, draft_answers={"note": "不可导出的草稿"}, submitted_at=submitted,
                       handler_ref="ADMIN", phase_id="")
     for event_id, project_id, old, new in (
-        (1, 1, {"note": "原始上级评估", "hidden": "不可见"}, {"note": "校准结果", "hidden": "也不可见"}),
-        (2, 1, {}, {"note": "无历史基线"}),
-        (3, 2, {"note": "跨项目"}, {"note": "不能导出"}),
+        (1, 1, {"note": "原始上级评估", "hidden": "不可见"}, {"answers": {"note": "校准结果", "hidden": "也不可见"}}),
+        (2, 1, {}, {"answers": {"note": "无历史基线"}}),
+        (3, 2, {"note": "跨项目"}, {"answers": {"note": "不能导出"}}),
+        (4, 1, {}, {"shared_result_state": {"answers": {"note": "从空白新增"}}}),
     ):
         api.db.session.execute(event_table.insert().values(id=event_id, event_at=when, cycle_ref="C1", employee_no="VISIBLE1",
             actor_type="EMPLOYEE", actor_ref="ADMIN", subject_type="PERFORMANCE_NODE_TASK", subject_ref="14",
             event_type="CALIBRATION_ADJUSTED", before_state={"answers": old},
-            after_state={"project_id": project_id, "node_id": "3", "answers": new}))
+            after_state={"project_id": project_id, "node_id": "3", **new}))
     api.db.session.flush()
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
@@ -489,13 +490,22 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
     assert changes.sheetnames == ["绩效结果变更总览", "绩效结果变更明细"]
     overview, detail = changes.worksheets
     assert (overview.max_column, detail.max_column) == (55, 39)
-    assert detail.max_row == 3
-    assert (detail["X3"].value, detail["AB3"].value, detail["AC3"].value) == ("绩效校准", "原始上级评估", "校准结果")
+    assert detail.max_row == 4
+    assert (detail["X3"].value, detail["AB3"].value, detail["AC3"].value) == ("绩效校准", None, "从空白新增")
+    assert (detail["X4"].value, detail["AB4"].value, detail["AC4"].value) == ("绩效校准", "原始上级评估", "校准结果")
     assert overview["AL3"].value == "原始上级评估"
-    assert detail["AD3"].value is None
+    assert detail["AD4"].value is None
 
 
-def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula():
+@pytest.mark.parametrize(("old", "new", "expected"), [
+    ({"note": "旧值"}, {"note": "=1+1"}, ("旧值", "=1+1")),
+    ({}, {"note": "=1+1"}, (None, "=1+1")),
+    ({"note": "旧值"}, {}, ("旧值", None)),
+    (None, {"note": "不推断"}, None),
+    ({"note": "不推断"}, None, None),
+    ({}, {"hidden": "不可导出"}, None),
+], ids=["edit", "add", "clear", "missing-before", "missing-after", "hidden"])
+def test_workbook_records_manager_changes_without_overview_and_writes_text_not_formula(old, new, expected):
     from openpyxl import load_workbook
     from app.performance.member_export_data import _changes_rows
     from app.performance.member_export_workbook import build_member_export_workbook
@@ -505,18 +515,21 @@ def test_workbook_records_manager_changes_without_overview_and_writes_text_not_f
         "include_final_result": True, "executor_role_code": "assessment.line_manager",
     }})
     task = SimpleNamespace(id=5, node_snapshot_id=1, status="completed", submitted_at=when, answers={}, handler_ref="ADMIN")
-    event = SimpleNamespace(id=1, event_at=when, before_state={"answers": {"note": "旧值"}},
-                            after_state={"answers": {"note": "=1+1"}}, actor_type="EMPLOYEE", actor_ref="ADMIN")
+    event = SimpleNamespace(id=1, event_at=when, before_state={"answers": old},
+                            after_state={"answers": new}, actor_type="EMPLOYEE", actor_ref="ADMIN")
     fields = {1: {"做得好的": [{"id": "note", "type": "rich_text"}]}}
     data = {"overview": [], "detail": []}
     _changes_rows(data, ["员工"] + [None] * 18, [node], [task], None,
                   {("PERFORMANCE_NODE_TASK", 5): [event]}, fields, {}, 1)
     overview, detail = load_workbook(BytesIO(build_member_export_workbook("changes", data))).worksheets
     assert overview.max_row == 2
-    assert detail.max_row == 3
-    assert detail["AB3"].value == "旧值"
-    assert detail["AC3"].value == "=1+1"
-    assert detail["AC3"].data_type == "s"
+    if expected is None:
+        assert detail.max_row == 2
+    else:
+        assert detail.max_row == 3
+        assert (detail["AB3"].value, detail["AC3"].value) == expected
+        if expected[1] == "=1+1":
+            assert detail["AC3"].data_type == "s"
 
 
 @pytest.mark.asyncio
