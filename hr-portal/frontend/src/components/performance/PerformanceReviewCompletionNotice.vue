@@ -12,7 +12,7 @@
     <svg v-else class="performance-review-completion-notice__icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M11.996 22.98c-6.067 0-10.983-4.918-10.983-10.984S5.93 1.013 11.996 1.013c6.066 0 10.983 4.917 10.983 10.983 0 6.066-4.917 10.984-10.983 10.984Z" fill="currentColor"/><path d="M17.537 10.746a1.38 1.38 0 0 0-.005-1.95 1.378 1.378 0 0 0-1.95-.005l-4.89 4.89-2.285-2.285a1.375 1.375 0 0 0-1.942.012 1.373 1.373 0 0 0-.013 1.942c1.178 1.175 2.356 2.348 3.53 3.528.392.394 1.03.394 1.422 0 2.037-2.051 4.087-4.09 6.133-6.132Z" fill="#fff"/></svg>
     </template>
     <div class="performance-review-completion-notice__main">
-      <div class="performance-review-completion-notice__description"><slot><template v-if="typeof message === 'string'">{{ message }}</template><template v-else>{{ message.before }}<PerformanceMemberIdentity v-if="message.displayName" notice :display-name="message.displayName" />{{ message.after }}</template></slot></div>
+      <div class="performance-review-completion-notice__description"><slot><template v-if="typeof message === 'string'">{{ message }}</template><template v-else>{{ message.before }}<PerformanceMemberIdentity v-if="message.displayName" notice :display-name="message.displayName" />{{ message.after }}</template></slot><slot name="additional" /></div>
       <div v-if="editable" class="performance-review-completion-notice__action">
         <span ref="editAnchor" class="performance-review-completion-notice__anchor">
           <UiButton :variant="compactAction ? 'notice-action' : 'secondary'" :size="compactAction ? 'default' : 'small'" class="performance-review-completion-notice__edit" aria-label="编辑已提交内容" :loading="checking" @click="edit">

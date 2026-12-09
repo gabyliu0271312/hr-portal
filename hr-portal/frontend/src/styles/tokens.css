@@ -676,6 +676,7 @@
   --performance-popover-background: var(--color-bg-card);
   --performance-popover-border: #dee0e3;
   --performance-popover-border-width: 1px;
+  --performance-popover-arrow-overlap: 1px;
   --performance-popover-radius: var(--radius-lg);
   --performance-popover-padding-y: var(--spacing-3);
   --performance-popover-padding-x: var(--spacing-4);
@@ -810,6 +811,10 @@
   --performance-menu-item-padding-inline: 8px;
   --performance-menu-item-radius: var(--radius-sm);
   --performance-menu-item-line-height: 22px;
+  --performance-calibration-adjuster-status-completed: #2ea121;
+  --performance-calibration-adjuster-status-pending: #de7802;
+  --performance-calibration-adjuster-list-padding-block: calc(var(--spacing-1) / 2);
+  --performance-calibration-adjuster-date-line-height: var(--performance-reference-cycle-date-line-height);
   --performance-menu-trigger-padding-inline: 6px;
   --performance-menu-trigger-radius: var(--radius-sm);
   --performance-menu-item-hover-background: rgba(31, 35, 41, .08);
@@ -878,6 +883,7 @@
   --performance-reference-record-header-inset: 11px;
   --performance-reference-record-padding: var(--performance-reference-record-header-inset) var(--performance-reference-record-header-inset) 0 var(--spacing-4);
   --performance-evaluation-drawer-action-hover: #2a5fd8;
+  --performance-evaluation-placeholder-min-height: 360px;
   --performance-prompt-warning-background: #fff3e5;
   --performance-prompt-error-background: #fef0f0;
   --performance-prompt-success-background: #e4fae1;

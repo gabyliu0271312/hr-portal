@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { api } from '@/api/client'
@@ -40,6 +40,33 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     localStorage.clear()
     vi.stubGlobal('innerWidth', 1280)
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(structuredClone(task))
+  })
+
+  it('adds the eligible adjusters to the calibration notice and exposes completed dates on hover and focus', async () => {
+    const single = { adjuster_id: 'A', display_name: '校准甲', adjust_finished: true, finished_time: '2026-09-22T08:45:00Z' }
+    const second = { adjuster_id: 'B', display_name: '校准乙', adjust_finished: false, finished_time: '2026-09-22T09:00:00Z' }
+    const detailLoader = vi.fn().mockResolvedValue({ ...task, task_kind: 'calibration', phase_id: 'p1', calibration_adjusters: [single, second] })
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, taskId: 145, employeeNo: 'E001', detailLoader } })
+    await flushPromises()
+    const notice = () => new DOMWrapper(document.body).get('.performance-review-completion-notice')
+    expect(notice().text()).toContain('有2 人同时校准此员工，你可以在')
+    const trigger = notice().get('button.calibration-adjusters__trigger')
+    expect(trigger.text()).toBe('2')
+    expect(trigger.classes()).toContain('performance-button--link')
+    const rows = () => [...document.body.querySelectorAll('.calibration-adjusters__row')].map(row => row.textContent)
+    expect(rows()).toEqual([])
+    await trigger.trigger('mouseenter')
+    expect(rows()).toEqual(['校准甲已校准2026-09-22 16:45', '校准乙待校准'])
+    await trigger.trigger('keydown', { key: 'Escape' })
+    expect(rows()).toEqual([])
+    await trigger.trigger('focus')
+    expect(rows()).toHaveLength(2)
+    detailLoader.mockResolvedValue({ ...task, task_kind: 'calibration', phase_id: 'p2', calibration_adjusters: [single] })
+    await wrapper.setProps({ taskId: 146, employeeNo: 'E002' })
+    await flushPromises()
+    expect(rows()).toEqual([])
+    expect(document.body.querySelector('.calibration-adjusters__trigger')).toBeNull()
+    expect(notice().text()).toContain('以下为当前绩效结果，你可以在')
   })
 
   it('shows an accessible spinner in the open drawer, then replaces it with readonly content', async () => {
@@ -1296,7 +1323,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(source).toContain(':deep(.line-tabs){min-height:100%;flex:1 0 auto}')
     expect(source).toContain(':deep(.line-tabs-content),.performance-review-evaluation-drawer__scroll :deep(.line-tabs-pane){display:flex;min-height:0;flex:1 0 auto;flex-direction:column}')
     expect(source).toContain('__tab-content{display:flex;min-height:0;flex:1 0 auto;flex-direction:column;')
-    expect(source).toContain('__card{flex:1 0 auto;padding:12px 20px;')
+    expect(source).toContain('__card{flex:1 0 auto;padding:var(--spacing-3) var(--spacing-5);')
     expect(source).toContain('evaluation label="评估详情页签" sticky')
     expect(source).not.toContain(':deep(.line-tabs-holder)')
     expect(source).toContain(':deep(.performance-reference-content){min-height:0}')

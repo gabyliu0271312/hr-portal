@@ -26,7 +26,7 @@ const props = withDefaults(defineProps<{
   name?: string
   contentClass?: string
   arrowClass?: string
-  align?: 'center' | 'end'
+  align?: 'center' | 'start' | 'end'
   side?: 'auto' | 'bottom' | 'right' | 'left'
   showArrow?: boolean
   closeOnOutside?: boolean
@@ -90,7 +90,7 @@ function updatePosition() {
   content.style.maxHeight = `${capMaxHeight(top ? above : below)}px`
   const size = panel.getBoundingClientRect()
   const center = rect.left + rect.width / 2
-  const preferredLeft = props.align === 'end' ? rect.right - size.width : center - size.width / 2
+  const preferredLeft = props.align === 'start' ? rect.left : props.align === 'end' ? rect.right - size.width : center - size.width / 2
   const left = Math.max(margin, Math.min(preferredLeft, window.innerWidth - size.width - margin))
   position.value = { width, maxWidth, left: `${left}px`, top: `${Math.max(margin, top ? rect.top - size.height - gap : rect.bottom + gap)}px`, visibility: 'visible' }
   const inset = token('--performance-popover-arrow-inset', 16)
@@ -144,7 +144,7 @@ onBeforeUnmount(cleanup)
 .performance-popover[data-placement="right"]>.performance-popover__arrow{left:0;bottom:auto}
 .performance-popover[data-placement="left"]>.performance-popover__arrow{right:0;bottom:auto}
 .performance-popover[data-placement="right"]>.performance-popover__arrow svg,.performance-popover[data-placement="left"]>.performance-popover__arrow svg{width:var(--performance-popover-arrow-height);height:var(--performance-popover-arrow-width)}
-.performance-popover[data-placement="right"]>.performance-popover__arrow svg{transform:translate(calc(-100% + 1px),-50%) rotate(180deg)}
-.performance-popover[data-placement="left"]>.performance-popover__arrow svg{transform:translate(-1px,-50%)}
-.performance-popover.is-dark { --performance-popover-background: var(--color-text-primary); --performance-popover-border: var(--color-text-primary); --performance-popover-border-width: 0px; --performance-popover-radius: 4px; --performance-popover-padding-y: 4px; --performance-popover-padding-x: 8px; --performance-popover-shadow: none; --performance-popover-min-width: 0; color: var(--color-bg-card); }
+.performance-popover[data-placement="right"]>.performance-popover__arrow svg{transform:translate(calc(-100% + var(--performance-popover-arrow-overlap)),-50%) rotate(180deg)}
+.performance-popover[data-placement="left"]>.performance-popover__arrow svg{transform:translate(calc(-1 * var(--performance-popover-arrow-overlap)),-50%)}
+.performance-popover.is-dark { --performance-popover-background: var(--color-text-primary); --performance-popover-border: var(--color-text-primary); --performance-popover-border-width: 0; --performance-popover-radius: var(--radius-sm); --performance-popover-padding-y: var(--spacing-1); --performance-popover-padding-x: var(--spacing-2); --performance-popover-shadow: none; --performance-popover-min-width: 0; color: var(--color-bg-card); }
 </style>

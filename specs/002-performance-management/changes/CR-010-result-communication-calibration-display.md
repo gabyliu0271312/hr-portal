@@ -356,6 +356,13 @@
 - 契约：既有 template-task GET 只为校准补 `calibration_result`（终评节点/填写页名称、正式提交状态、催办资格）；不变更任务身份、阶段、保存 API、权限或数据库结构。校准上下文的同终评参考页签不提供直接终评写入口，不影响独立终评入口。催办走现有授权，不发送真实通知。
 - 验证：后端校准/共享正式结果/参考填写定向回归 245 通过、2 跳过；含 ASGI 详情—提交—重开及已截止写入拒绝。前端抽屉、填写、Review、公共确认框 4 文件 473 通过；vue-tsc + Vite 构建通过（既有 VueUse PURE 提示），UI 规则 0 违规。隔离 Chromium 在实际 Vue 路由用受控 API 验证逾期空态、开放填写导航和既有提交态，0 pageerror；已查看 894×631 实现截图 [CR-010-F14-calibration-empty-deadline.png](../ui-blueprints/CR-010-F14-calibration-empty-deadline.png)。未操作真实业务数据库、通知、生产或部署。
 
+### CR-010-F14-T03 同阶段多人校准提示与状态浮层（2026-12-09）
+
+- 范围：在既有「我团队的绩效 → 绩效校准 → 成员详情」侧栏补充提示；只读扩展，不改变结果、期限、编辑、保存、授权或数据库。复用原抽屉蓝图及 Spec 012 N00/N11 通用规范，不引入新页面、UCP 或外部依赖。
+- 读契约：既有 `template-task?view=drawer` 校准详情增加 `calibration_adjusters: [{adjuster_id, display_name, adjust_finished, finished_time}]`；不足两名可见人员时为空，不改变既有 API 权限或错误语义，不混用 `answer_submissions`。用当前项目、周期、节点、阶段和成员快照的有效冻结任务及授权链，按人员去重；无写责任的只读接收者不计入，完成状态按人员的全部有效责任聚合，不伪造历史完成时间；姓名从同一冻结快照解析。
+- 交互：两人及以上时在原提示中追加人数，复用 `UiButton(link)`、`PerformancePopover`、`PerformanceMemberIdentity`；支持悬停、聚焦和 Escape，状态纯文字，已校准且日期有效才显示北京时间到分钟，不显示时区尾缀。
+- [x] 本地验收：校准工作台／共享结果 pytest 59 项，既有详情／授权定向 pytest 23 项；抽屉／共享浮层／评估页 Vitest 354 项；类型检查＋Vite 构建、UI 扫描 0 违规。隔离 Chrome 实测人数蓝色、下方左对齐无箭头、混合状态、北京时间、Escape、390px 边界和切换单人后关闭，0 脚本异常。已查看 [实现截图](../ui-blueprints/CR-010-F14-T03-implemented-calibration-adjusters.png)。后端为 SQLite／ASGI 与自动化回归，浏览器使用隔离夹具；未验收真实 PostgreSQL 或生产，未部署。
+
 ## 21. CR-010-F15/F16 校准、复议统一结果与终评锁定（2026-11-11）
 
 > 以下 F15“首次正式校准提交即锁定终评”、F16“锁定提示替换提交记录”为历史实现口径，已被本文件第22节的用户最新确认覆盖；不得继续据此实现或验收。历史测试结果仅证明当时行为，不代表第22节已完成。
