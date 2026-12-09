@@ -34,7 +34,7 @@
         <PerformanceTemplateFieldRenderer class="content-renderer-view-preview" mode="readonly" :field="viewField(item)" :value="viewPreviewValue(item)" :label="item.label" :empty-answer-text="readonlyEmptyAnswerText" :hide-item-description="true" />
       </div>
       <PerformanceTemplateFieldRenderer v-else-if="isCustomSingleItem(item)" mode="edit" :editable="false" preview-only :field="singleField(item)" :value="singlePreviewValue(item)" :label="item.label" />
-      <PerformanceTemplateFieldRenderer v-else-if="isCustomTagItem(item)" mode="edit" :editable="false" preview-only :field="tagField(item)" :value="tagPreviewValue(item)" :label="item.label" />
+      <PerformanceTemplateFieldRenderer v-else-if="isCustomTagItem(item)" mode="edit" :editable="false" preview-only :assessment-tag-preview="variant === 'drawer-summary'" :field="tagField(item)" :value="tagPreviewValue(item)" :label="item.label" />
       <template v-else-if="isRatingItem(item)">
         <div v-if="itemState(item.id).mode === 'view'" class="content-renderer-rating__result" :style="{ '--rating-foreground': ratingResult(item).foreground }">
           <strong v-if="!itemState(item.id).hideName" class="performance-item-title content-renderer-rating__result-title">{{ item.label }}</strong>
@@ -45,15 +45,16 @@
           <div class="content-renderer-rating__header">
             <strong v-if="!itemState(item.id).hideName" class="performance-item-title">{{ item.label }}</strong><i v-if="!itemState(item.id).hideName && (!hasItemSettings(item.id) || itemState(item.id).required)">*</i>
           </div>
+          <p v-if="variant === 'drawer-summary' && item.hint" class="content-renderer-rating__description">{{ item.hint }}</p>
           <div class="content-renderer-rating__body">
-            <PerformanceRatingControl class="content-renderer-rating__levels performance-content-renderer__rating" :options="ratingOptionsFor(item)" :allow-unknown="content.settings?.allowUnknown === true" :display-mode="item.ratingDisplayMode || content.ratingDisplayMode" :interactive="false" preview-hover />
+            <PerformanceRatingControl class="content-renderer-rating__levels performance-content-renderer__rating" :options="ratingOptionsFor(item)" :allow-unknown="content.settings?.allowUnknown === true" :display-mode="item.ratingDisplayMode || content.ratingDisplayMode" :interactive="false" :preview-hover="variant !== 'drawer-summary'" />
           </div>
         </template>
       </template>
       <PerformanceAssessmentRichTextField v-else :label="item.label" :required="itemState(item.id).required && itemState(item.id).mode === 'fill'" :style="editorHeightStyle(item)">
         <PerformanceRichTextBox readonly>
-          <div v-if="item.richText" class="content-renderer-editor__body" v-html="item.richText" />
-          <div v-else class="content-renderer-editor__body">{{ item.hint || emptyText }}</div>
+          <div v-if="item.richText" class="content-renderer-editor__body" v-html="sanitizePerformanceRichTextHtml(item.richText)" />
+          <div v-else class="content-renderer-editor__body content-renderer-editor__body--placeholder">{{ item.hint || emptyText }}</div>
         </PerformanceRichTextBox>
       </PerformanceAssessmentRichTextField>
     </PerformanceContentSelectionFrame>
@@ -62,6 +63,7 @@
 <script setup lang="ts">
 import { toRefs } from 'vue'
 import { mergeRatingOptions } from './performanceRatingOptions'
+import { sanitizePerformanceRichTextHtml } from './performanceRichTextHtml'
 import { performanceLevelForeground } from './performanceColorOptions'
 import PerformanceRichTextBox from './PerformanceRichTextBox.vue'
 import PerformanceAssessmentRichTextField from './PerformanceAssessmentRichTextField.vue'
@@ -140,12 +142,19 @@ const ratingResult = (item: ContentItem) => {
 }
 </script>
 <style scoped>
-.performance-content-renderer{min-width:0;color:#1f2329}
-.performance-content-renderer--editor-preview{padding:0 34px 16px}
+.performance-content-renderer{min-width:0;color:var(--color-text-primary)}
+.performance-content-renderer--editor-preview{padding:0 var(--performance-content-editor-preview-inset-inline) var(--spacing-4)}
 .content-renderer-prompt{margin:0}
-.content-renderer-rating{position:relative;margin:16px 0 0}
-.content-renderer-rating__header{min-height:24px;line-height:24px}.content-renderer-rating__header>i{margin-left:3px;color:#f54a45;font-style:normal}.content-renderer-rating__body{margin-top:12px}
-.content-renderer-rating__result{display:flex;align-items:center;min-width:0;min-height:24px}.content-renderer-rating__result-title{flex:0 0 auto;margin-right:var(--performance-rating-result-gap,var(--spacing-2))}.content-renderer-rating__result-code{flex:0 0 auto;max-width:100%}.content-renderer-rating__result-name{flex:0 0 auto;margin-left:var(--performance-rating-result-gap,var(--spacing-2));overflow:hidden;color:var(--rating-foreground,#1f2329);font-size:14px;line-height:22px;white-space:nowrap;text-overflow:ellipsis}.content-renderer-rating--name-hidden .content-renderer-rating__header{display:none}.content-renderer-rating--name-hidden .content-renderer-rating__body{margin-top:0}
+.content-renderer-rating{position:relative;margin:var(--spacing-4) 0 0}
+.content-renderer-rating__header{min-height:var(--performance-header-title-line-height);line-height:var(--performance-header-title-line-height)}
+.content-renderer-rating__header>i{margin-left:var(--performance-content-label-gap);color:var(--performance-field-error-color);font-style:normal}
+.content-renderer-rating__body{margin-top:var(--spacing-3)}
+.content-renderer-rating__result{display:flex;align-items:center;min-width:0;min-height:var(--ui-tag-height)}
+.content-renderer-rating__result-title{flex:0 0 auto;margin-right:var(--performance-rating-result-gap,var(--spacing-2))}
+.content-renderer-rating__result-code{flex:0 0 auto;max-width:100%}
+.content-renderer-rating__result-name{flex:0 0 auto;margin-left:var(--performance-rating-result-gap,var(--spacing-2));overflow:hidden;color:var(--rating-foreground,var(--color-text-primary));font-size:var(--font-size-md);line-height:var(--performance-input-line-height);white-space:nowrap;text-overflow:ellipsis}
+.content-renderer-rating--name-hidden .content-renderer-rating__header{display:none}
+.content-renderer-rating--name-hidden .content-renderer-rating__body{margin-top:0}
 .content-renderer-item{position:relative}
 .content-renderer-item--view :deep(.readonly-tag-panel){background:var(--performance-review-readonly-surface)}.content-renderer-view-preview{pointer-events:none}
 .content-renderer-item--interactive{position:relative;padding:var(--spacing-2);border:var(--performance-content-item-border-width) solid transparent;border-radius:var(--radius-md);box-sizing:border-box;cursor:pointer}
@@ -153,16 +162,47 @@ const ratingResult = (item: ContentItem) => {
 .performance-content-renderer--configured-card .content-renderer-rating__header{min-height:var(--performance-item-title-line-height);line-height:var(--performance-item-title-line-height)}
 .content-renderer-item--configured.content-renderer-rating--name-hidden{padding-block:var(--spacing-2)}
 .content-renderer-rating--name-hidden .content-renderer-rating__levels{margin-top:0}
-.content-renderer-item.is-selected{border-color:#3370ff;box-shadow:none}
+.content-renderer-item.is-selected{border-color:var(--performance-content-hover-border);box-shadow:none}
 .content-renderer-item--configured :deep(.performance-assessment-rich-text-field){margin:0}
-.content-renderer-item--configured :deep(.performance-assessment-rich-text-field__label){margin-bottom:3px}
-.content-renderer-hidden-icon{position:absolute;top:4px;right:8px;z-index:2;display:grid;place-items:center;width:24px;height:24px;padding:4px;border:0;background:transparent;color:var(--performance-content-unavailable-icon);pointer-events:none}
-.content-renderer-hidden-icon svg{display:block;width:16px;height:16px;overflow:hidden}
+.content-renderer-item--configured :deep(.performance-assessment-rich-text-field__label){margin-bottom:var(--performance-content-label-gap)}
+.content-renderer-hidden-icon{position:absolute;top:var(--spacing-1);right:var(--spacing-2);z-index:2;display:grid;place-items:center;width:var(--performance-icon-button-size);height:var(--performance-icon-button-size);padding:var(--spacing-1);border:0;background:transparent;color:var(--performance-content-unavailable-icon);pointer-events:none}
+.content-renderer-hidden-icon svg{display:block;width:var(--performance-icon-size);height:var(--performance-icon-size);overflow:hidden}
 .content-renderer-item--hidden :deep(.performance-template-field){opacity:var(--performance-content-hidden-opacity);pointer-events:none}
 .content-renderer-item--hidden :deep(.performance-assessment-rich-text-field__label),.content-renderer-item--hidden :deep(.performance-rich-text-box),.content-renderer-item--hidden .content-renderer-editor__body{color:var(--performance-content-hidden-text)}
 .content-renderer-item--name-hidden :deep(.performance-assessment-rich-text-field__label){display:none}
 .content-renderer-item--hidden :deep(.performance-rich-text-box){border-color:var(--performance-content-hidden-border);background:var(--performance-content-hidden-background);pointer-events:none}
-.content-renderer-item--hidden :deep(.performance-rich-toolbar){color:#bbbfc4}
+.content-renderer-item--hidden :deep(.performance-rich-toolbar){color:var(--color-border)}
 .content-renderer-item--readonly-surface :deep(.performance-rich-text-box),.content-renderer-item--readonly-surface :deep(.tag-rich-text-input),.content-renderer-item--readonly-surface :deep(.tag-options){background:var(--performance-review-readonly-surface)}
-.content-renderer-editor__body{min-height:90px;padding:6px 10px;color:#646a73;font-size:14px;line-height:22px;white-space:pre-wrap}
+.content-renderer-editor__body{min-height:var(--performance-content-editor-body-min-height);padding:var(--performance-input-label-gap) var(--spacing-25);color:var(--perf-n-600);font-size:var(--font-size-md);line-height:var(--performance-input-line-height);white-space:pre-wrap}
+
+.performance-content-renderer--drawer-summary {
+  display: grid;
+  gap: var(--spacing-4);
+}
+.performance-content-renderer--drawer-summary > .content-renderer-item--interactive {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  cursor: default;
+}
+.performance-content-renderer--drawer-summary > .content-renderer-item--interactive::before { content: none; }
+.performance-content-renderer--drawer-summary :deep(.performance-assessment-rich-text-field) { margin: 0; }
+.performance-content-renderer--drawer-summary :deep(.performance-assessment-rich-text-field__label) { margin-block-end: var(--spacing-2); }
+.performance-content-renderer--drawer-summary :deep(.performance-rich-text-box) {
+  box-sizing: border-box;
+  min-height: var(--content-editor-height, var(--performance-assessment-drawer-rich-text-min-height));
+}
+.performance-content-renderer--drawer-summary .content-renderer-editor__body--placeholder { color: var(--color-text-placeholder); }
+.performance-content-renderer--drawer-summary .content-renderer-rating__header {
+  min-height: var(--performance-item-title-line-height);
+  line-height: var(--performance-item-title-line-height);
+}
+.content-renderer-rating__description {
+  margin: 0;
+  color: var(--perf-n-600);
+  line-height: var(--performance-item-title-line-height);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.performance-content-renderer--drawer-summary .content-renderer-rating__body { margin-block-start: var(--spacing-2); }
 </style>
