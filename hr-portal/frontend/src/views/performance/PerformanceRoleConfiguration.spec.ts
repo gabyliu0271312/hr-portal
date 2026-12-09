@@ -110,6 +110,19 @@ describe('PerformanceRoleDetail', () => {
     wrapper.unmount()
   })
 
+  it('uses the neutral icon action for basic information and keeps the edit route', async () => {
+    route.query = { listPage: '3', listPageSize: '20' }
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs } })
+    await flushPromises()
+    const edit = wrapper.get('button[aria-label="编辑基本信息"]')
+    expect(edit.classes()).toEqual(expect.arrayContaining(['other-settings-icon-action', 'is-neutral']))
+    expect(edit.get('svg').attributes('viewBox')).toBe('0 0 24 24')
+    expect(edit.get('svg path:last-child').attributes('d')).toMatch(/h18a1 1 0 1 0 0-2H3Z$/)
+    await edit.trigger('click')
+    expect(push).toHaveBeenCalledWith({ name: 'PerformancePermissionRoleEdit', params: { roleId: 8 }, query: { listPage: '3', listPageSize: '20', returnTo: 'detail' } })
+    wrapper.unmount()
+  })
+
   it('returns to the original list page', async () => {
     const wrapper = mount(PerformanceRoleDetail, { global: { stubs } })
     await flushPromises()
