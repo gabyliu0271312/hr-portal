@@ -8992,13 +8992,18 @@ async def project_management_authorization_records(
             if reviewee_name:
                 reviewees = [reviewee_name]
             batch_id = (getattr(persisted, "authorization_settings", None) or {}).get("batch_id")
+            actor_type, actor_ref = getattr(event, "actor_type", None), event.actor_ref
+            if "identity_switch" in state:
+                switch = state["identity_switch"]
+                switch = switch if isinstance(switch, dict) else {}
+                actor_type, actor_ref = switch.get("business_actor_type"), switch.get("business_actor_ref")
             result["transfer_records" if transfer else "authorization_records"].append({
                 **({"batch_id": batch_id} if batch_id else {}),
-                "id": str(event.id), "initiator": state.get("initiator_name") or event.actor_ref,
+                "id": str(event.id), "initiator": state.get("initiator_name") or actor_ref,
                 "status": "已撤销" if record_id in revoked or (persisted and persisted.status != "ACTIVE") else "已转交" if transfer else "已授权",
                 "authorized_person": state.get("recipient_name") or state.get("recipient_ref"),
-                "initiator_employee_no": event.actor_ref or "",
-                "initiator_avatar_key": creator_avatar_key(getattr(event, "actor_type", None), event.actor_ref),
+                "initiator_employee_no": (actor_ref or "") if actor_type == "EMPLOYEE" else "",
+                "initiator_avatar_key": creator_avatar_key(actor_type, actor_ref),
                 "authorized_person_employee_no": state.get("recipient_employee_no") or state.get("recipient_ref") or "",
                 "authorized_person_avatar_key": state.get("recipient_employee_no") or getattr(persisted, "recipient_employee_no", None),
                 "reviewee_employee_nos": [event.employee_no] if event.employee_no else [],
