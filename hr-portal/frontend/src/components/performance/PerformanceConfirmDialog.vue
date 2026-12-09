@@ -40,7 +40,12 @@
           <div v-if="$slots['footer-left']" class="performance-confirm-dialog__footer-left"><slot name="footer-left" /></div>
           <div class="performance-confirm-dialog__footer-actions">
             <button v-if="showCancel" ref="cancelRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--cancel" type="button" :disabled="loading" @click="cancel">{{ cancelText }}</button>
-            <UiButton v-if="appearance === 'calibration-completion'" ref="confirmRef" class="performance-confirm-dialog__button--danger" :variant="confirmVariant === 'primary' ? 'primary' : 'danger'" :disabled="!canConfirm" :loading="loading" @click="$emit('confirm')">{{ confirmText }}</UiButton>
+            <UiButton
+              v-if="appearance === 'workflow-template'" ref="confirmRef" variant="primary" :loading="loading"
+              :aria-disabled="!canConfirm || undefined" :title="!canConfirm ? '预设流程未配置，暂不可替换' : undefined"
+              @click="canConfirm && !loading && $emit('confirm')"
+            >{{ confirmText }}</UiButton>
+            <UiButton v-else-if="appearance === 'calibration-completion'" ref="confirmRef" class="performance-confirm-dialog__button--danger" :variant="confirmVariant === 'primary' ? 'primary' : 'danger'" :disabled="!canConfirm" :loading="loading" @click="$emit('confirm')">{{ confirmText }}</UiButton>
             <button v-else ref="confirmRef" class="performance-confirm-dialog__button performance-confirm-dialog__button--danger" type="button" :disabled="loading || !canConfirm" :aria-busy="loading" @click="$emit('confirm')">{{ confirmText }}</button>
           </div>
         </footer>
@@ -407,7 +412,7 @@ onBeforeUnmount(() => {
 .performance-confirm-dialog--workflow-template { box-shadow: none; }
 .performance-confirm-dialog--workflow-template .performance-confirm-dialog__header { min-height: 0; }
 .performance-confirm-dialog--workflow-template .performance-confirm-dialog__title { align-items: flex-start; }
-.performance-confirm-dialog--workflow-template .performance-confirm-dialog__icon { flex: none; color: var(--performance-prompt-info-icon); }
+.performance-confirm-dialog--workflow-template .performance-confirm-dialog__icon { flex: none; }
 .performance-confirm-dialog--workflow-template .performance-confirm-dialog__footer { padding-bottom: var(--performance-dialog-padding); }
-.performance-confirm-dialog--workflow-template .performance-confirm-dialog__button--danger { background: var(--performance-button-primary-background); border-color: var(--performance-button-primary-background); }
+.performance-confirm-dialog--workflow-template .performance-button--primary[aria-disabled='true'] { cursor: not-allowed; }
 </style>

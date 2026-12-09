@@ -18,7 +18,13 @@
     <div class="workflow-template-menu__heading">选择评估流程模板</div>
     <div :id="menuId" ref="menu" role="menu" aria-label="选择评估流程模板" @focusout="closeOnBlur" @keydown.esc.stop.prevent="closeAndFocusTrigger">
       <UiButton variant="text" class="workflow-template-menu__option" role="menuitem" tabindex="-1" @click="openConfirmation">
-        <template #icon><GroupOutlinedIcon class="workflow-template-menu__icon" /></template>
+        <template #icon>
+          <svg class="workflow-template-menu__icon" viewBox="0 0 32 32" fill="none" data-icon="WorkflowTemplateDocument" aria-hidden="true">
+            <path fill="var(--color-primary)" fill-rule="evenodd" clip-rule="evenodd" d="M5.334 3.333C5.334 2.597 5.93 2 6.667 2h13.148c.178 0 .35.072.475.2l6.186 6.293a.67.67 0 0 1 .19.467v19.707c0 .736-.596 1.333-1.332 1.333H6.666a1.333 1.333 0 0 1-1.333-1.333z" />
+            <path fill="var(--color-primary-active)" d="M20 2.026c.108.032.209.091.29.173l6.185 6.294q.076.077.123.174h-5.085a1.513 1.513 0 0 1-1.514-1.514z" />
+            <path fill="var(--color-bg-card)" d="M11 13.5a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5zM11 18.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-.5.5h-4a.5.5 0 0 1-.5-.5zM18.5 18a.5.5 0 0 0-.5.5v4a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 0-.5-.5z" />
+          </svg>
+        </template>
         360° 评估最佳实践模板
       </UiButton>
     </div>
@@ -26,16 +32,12 @@
   <PerformanceConfirmDialog
     v-model="confirmationOpen" appearance="workflow-template" confirm-variant="primary" confirm-disabled
     message="使用新模板后，现有评估流程将会被替换，确定使用吗？" cancel-text="取消" confirm-text="确定"
-  >
-    <template #icon><InfoFilledIcon /></template>
-  </PerformanceConfirmDialog>
+  />
 </template>
 
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
-import GroupOutlinedIcon from './GroupOutlinedIcon.vue'
-import InfoFilledIcon from './InfoFilledIcon.vue'
 import PerformanceConfirmDialog from './PerformanceConfirmDialog.vue'
 import PerformancePopover from './PerformancePopover.vue'
 import ReadinfoOutlinedIcon from './ReadinfoOutlinedIcon.vue'
@@ -99,5 +101,5 @@ onBeforeUnmount(cancelClose)
 .workflow-template-menu__option { display: flex; justify-content: flex-start; width: calc(100% - 2 * var(--performance-workflow-template-menu-inset)); height: var(--performance-workflow-template-menu-option-height); margin: var(--ui-control-border-width) var(--performance-workflow-template-menu-inset); padding: var(--spacing-1) var(--spacing-2); border: 0; border-radius: var(--radius-sm); color: var(--color-text-primary); }
 .workflow-template-menu__option :deep(.performance-button__content) { gap: var(--spacing-2); }
 .workflow-template-menu__option:hover:not(:disabled), .workflow-template-menu__option:focus-visible { background: var(--performance-menu-item-hover-background); }
-.workflow-template-menu__icon { display: block; width: var(--performance-workflow-template-menu-icon-width); height: var(--performance-popover-line-height); }
+.workflow-template-menu__icon { display: block; box-sizing: border-box; width: var(--performance-workflow-template-menu-icon-width); height: var(--performance-popover-line-height); padding-inline-start: var(--spacing-1); }
 </style>

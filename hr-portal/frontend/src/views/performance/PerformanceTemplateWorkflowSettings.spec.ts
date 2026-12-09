@@ -4,6 +4,7 @@ import { performanceTemplateApi, type PerformanceWorkflowNode } from '@/api/perf
 import PerformanceTemplateWorkflowSettings from './PerformanceTemplateWorkflowSettings.vue'
 import PerformanceWorkflowStageIcon from './PerformanceWorkflowStageIcon.vue'
 import PerformanceInfoPopover from '@/components/performance/PerformanceInfoPopover.vue'
+import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import workflowSource from './PerformanceTemplateWorkflowSettings.vue?raw'
 import infoPopoverSource from '@/components/performance/PerformanceInfoPopover.vue?raw'
 import executorFieldSource from '@/components/performance/WorkflowExecutorField.vue?raw'
@@ -26,12 +27,20 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.get('.performance-popover').trigger('mouseenter')
     const option = wrapper.get('[role="menuitem"]')
     expect(option.text()).toBe('360° 评估最佳实践模板')
+    expect(option.get('svg[data-icon="WorkflowTemplateDocument"]').findAll('path')).toHaveLength(3)
     await option.trigger('click')
     expect(entry.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('[role="menu"]').exists()).toBe(false)
     const dialog = wrapper.get('[role="alertdialog"]')
     expect(dialog.text()).toContain('使用新模板后，现有评估流程将会被替换，确定使用吗？')
-    expect(dialog.get('.performance-confirm-dialog__button--danger').attributes('disabled')).toBeDefined()
+    expect(dialog.get('.performance-confirm-dialog__title svg').attributes('data-icon')).toBe('WarningFilled')
+    const confirm = dialog.get('button.performance-button--primary')
+    expect(confirm.text()).toBe('确定')
+    expect(confirm.find('svg').exists()).toBe(false)
+    expect(confirm.attributes('aria-disabled')).toBe('true')
+    await confirm.trigger('click')
+    expect(wrapper.getComponent(PerformanceConfirmDialog).emitted('confirm')).toBeUndefined()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
     await dialog.get('.performance-confirm-dialog__button--cancel').trigger('click')
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
     expect(wrapper.findAll('.stage-node').map(node => node.text())).toEqual(initialNodes)
