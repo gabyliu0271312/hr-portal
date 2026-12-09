@@ -29,7 +29,7 @@ import { performanceContentKey, contentToSections } from './performanceContentTo
 import { isMoreReference, resolveCalibrationContents } from './performanceContentSettingsRules'
 import { isFieldRendered, isPromptVisible, resolveFieldSettings } from './performanceContentSettingsResolver'
 
-const props = defineProps<{ templateId?: number | null }>()
+const props = defineProps<{ templateId?: number | null; draftNodes?: PerformanceWorkflowNode[] }>()
 
 const loading = ref(false)
 const loadError = ref('')
@@ -40,6 +40,11 @@ const activeReferenceTab = ref(0)
 onMounted(load)
 
 async function load() {
+  if (props.draftNodes) {
+    nodes.value = props.draftNodes
+    selectedId.value = nodes.value[0]?.node_id || null
+    return
+  }
   if (!props.templateId) return
   loading.value = true
   loadError.value = ''

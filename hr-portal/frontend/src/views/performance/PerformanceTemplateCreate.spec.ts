@@ -147,6 +147,7 @@ describe('PerformanceTemplateCreate', () => {
     await flushPromises()
     expect(wrapper.get('.next-button').text()).toBe('下一步')
     await wrapper.get('.next-button').trigger('click')
+    await flushPromises()
     expect(wrapper.get('.next-button').text()).toBe('保存')
     update.mockRejectedValueOnce({ response: { data: { detail: { message: '模板保存失败' } } } })
     await wrapper.get('.next-button').trigger('click')
@@ -160,6 +161,57 @@ describe('PerformanceTemplateCreate', () => {
     expect(push).toHaveBeenCalledWith({ name: 'PerformanceTemplates' })
   })
 
+
+  it('previews a library deletion without writing, then saves removal from all bound stages', async () => {
+    routeState.query = { template_id: '42', step: 'content' }
+    const template = { template_id: 42, name: '待测试模板', description: '', language: 'zh-CN', english_enabled: false, calculation_enabled: false, selected_rules: [], status: 'DRAFT', created_at: '', updated_at: '' } as const
+    vi.spyOn(performanceTemplateApi, 'get').mockResolvedValue({ ...template, selected_rules: [] })
+    vi.spyOn(performanceTemplateApi, 'update').mockResolvedValue({ ...template, selected_rules: [] })
+    const item = { content_id: 'shared', type: 'custom' as const, name: '待删除评估内容', description: '', items: [{ id: 'q', label: '填写题', hint: '' }] }
+    const other = { ...item, content_id: 'other', name: '保留评估内容' }
+    const stage = { node_id: 'stage', node_type: 'evaluation', name: '评估', description: '', order: 1, executor_types: ['DIRECT_MANAGER'], executor_label: '实线上级', evaluation_type: 'SINGLE' as const, include_final_result: true, system: false, allow_invite_other_executors: false, invite_executor_scope: 'ALL' as const, invite_executor_types: [], require_previous_node_completion: false }
+    const workflow = {
+      template_id: 42,
+      usage_summary: { cycle_count: 0, project_count: 0 },
+      editable_scope: { workflow: true, data_write_settings: true, reference_and_prompt_content: true },
+      content_library: [item, other],
+      nodes: [
+        { ...stage, content: [item, other], content_bindings: { fill: ['shared', 'other'] } },
+        { ...stage, node_id: 'second', order: 2, include_final_result: false, content: [item], content_bindings: { fill: ['shared'] } },
+      ],
+    }
+    vi.mocked(performanceTemplateApi.getWorkflow).mockResolvedValue(workflow)
+    const updateWorkflow = vi.spyOn(performanceTemplateApi, 'updateWorkflow').mockImplementation(async (_, payload) => ({ ...workflow, ...payload }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.all-content-button').trigger('click')
+    document.body.querySelector<HTMLButtonElement>('button[aria-label="删除待删除评估内容"]')!.click()
+    await flushPromises()
+    const confirm = [...document.body.querySelectorAll<HTMLButtonElement>('.performance-anchored-confirm button')].find(button => button.textContent?.trim() === '删除')
+    expect(confirm).toBeDefined()
+    confirm!.click()
+    await flushPromises()
+    expect(document.body.querySelector('button[aria-label="删除待删除评估内容"]')).toBeNull()
+    expect(updateWorkflow).not.toHaveBeenCalled()
+
+    await wrapper.get('.next-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.next-button').text()).toBe('保存')
+    expect(wrapper.find('.full-screen-modal-content').text()).toContain('保留评估内容')
+    expect(wrapper.find('.full-screen-modal-content').text()).not.toContain('待删除评估内容')
+    expect(updateWorkflow).not.toHaveBeenCalled()
+
+    await wrapper.get('.next-button').trigger('click')
+    await flushPromises()
+    expect(updateWorkflow).toHaveBeenCalledTimes(1)
+    const payload = updateWorkflow.mock.calls[0][1]
+    expect(payload.deleted_content_ids).toEqual(['shared'])
+    expect(payload.content_library?.map(content => content.content_id)).toEqual(['other'])
+    expect(payload.nodes.map(node => node.content_bindings?.fill)).toEqual([['other'], []])
+    expect(payload.nodes.flatMap(node => node.content?.map(content => content.content_id))).toEqual(['other'])
+    expect(push).toHaveBeenCalledWith({ name: 'PerformanceTemplates' })
+    wrapper.unmount()
+  })
 
   it('leaves a new template unfinished when exiting after basic information', async () => {
     const update = vi.spyOn(performanceTemplateApi, 'update')

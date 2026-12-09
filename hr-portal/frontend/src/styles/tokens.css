@@ -770,6 +770,8 @@
   --performance-authorization-count-height: var(--spacing-6);
   --performance-authorization-count-background: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
   --performance-authorization-count-hover-background: color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+  --performance-assessment-content-confirm-width: 320px;
+  --performance-assessment-content-confirm-action-width: 48px;
   --performance-popover-background: var(--color-bg-card);
   --performance-popover-border: #dee0e3;
   --performance-popover-border-width: 1px;

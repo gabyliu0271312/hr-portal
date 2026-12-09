@@ -266,7 +266,7 @@
     </aside>
     <PerformancePromptModal v-model:open="promptModalOpen" :initial-value="editingPrompt?.prompt" @save="handlePromptSave" />
     <PerformanceReferenceContentDrawer v-model:open="referenceDrawerOpen" :node-candidates="referenceNodeCandidates" :more-options="referenceMoreOptions" :selected="referenceSelectedValues" @confirm="handleReferenceConfirm" />
-    <PerformanceAssessmentContentLayers :horizontal-handle="true" ref="contentLayerRef" :definition-editable="!displaySettingsLocked" :display-only="structureLocked" :open="contentDrawerOpen" :title="allContentDrawerOpen ? '全部评估内容' : '选择评估内容'" :initial-contents="allContentDrawerOpen ? [] : assessmentInitialContents" :available-contents="availableContentCandidates" :rating-options="ratingOptions" :tag-options="tagOptions" :allowed-types="allowedContentTypeList" :selectable-content-ids="isResultView ? resultViewContentIds : undefined" :selection-restriction="isResultView ? finalContentRestriction : ''" @update:open="handleContentDrawerVisibility" @confirm="handleContentConfirm" />
+    <PerformanceAssessmentContentLayers :horizontal-handle="true" ref="contentLayerRef" :definition-editable="!displaySettingsLocked" :display-only="structureLocked" :open="contentDrawerOpen" :library-mode="allContentDrawerOpen" :title="allContentDrawerOpen ? '全部评估内容' : '选择评估内容'" :initial-contents="allContentDrawerOpen ? [] : assessmentInitialContents" :available-contents="availableContentCandidates" :rating-options="ratingOptions" :tag-options="tagOptions" :allowed-types="allowedContentTypeList" :selectable-content-ids="!allContentDrawerOpen && isResultView ? resultViewContentIds : undefined" :selection-restriction="isResultView ? finalContentRestriction : ''" @update:open="handleContentDrawerVisibility" @confirm="handleContentConfirm" @delete-content="deleteLibraryContent" />
   </div>
 </template>
 
@@ -312,6 +312,8 @@ const displaySettingsLocked = ref(false)
 const pageNameLocked = computed(() => selectedReferenceRelation.value ? displaySettingsLocked.value : false)
 const pageNameError = ref('')
 const contentLibrary = ref<PerformanceTemplateContent[]>([])
+const deletedContentIds = new Set<string>()
+const hasPendingDeletion = () => deletedContentIds.size > 0
 const ratingOptions = ref<AssessmentOption[]>([])
 const tagOptions = ref<AssessmentTagOption[]>([])
 const iconByType: Record<string, string> = { reviewer_360_invite: '▤', reviewer_360_confirm: '▥', evaluation: '360', calibration: '⌁', result_communication: '▣', result_view: '⌑', result_reconsideration: '↻' }
@@ -730,7 +732,9 @@ const allowedContentTypeList = computed(() => [...allowedContentTypes.value])
 const availableContentCandidates = computed(() => {
   const pool = new Map(contentLibrary.value.map(content => [contentIdentity(content), content]))
   if (isResultView.value) resultViewContents.value.forEach(content => pool.set(contentIdentity(content), content))
-  return [...pool.values()].filter(content => allowedContentTypes.value.includes(content.type as AssessmentContentType)).map(content => {
+  return [...pool.values()].filter(content => allContentDrawerOpen.value
+    ? content.type !== 'prompt' && content.type !== 'reference'
+    : allowedContentTypes.value.includes(content.type as AssessmentContentType)).map(content => {
     const normalized = normalizeRatingContent(content)
     return { ...normalized, id: contentIdentity(normalized) }
   }) as Array<AssessmentContentDraft & { id: string }>
@@ -1046,6 +1050,29 @@ function selectStage(id: string) {
   selectedConfiguredId.value = null
   configuredHoverKey.value = null
 }
+function deleteLibraryContent(id: string) {
+  if (!allContentDrawerOpen.value || !contentDrawerOpen.value || structureLocked.value || displaySettingsLocked.value) return
+  if (!availableContentCandidates.value.some(content => contentIdentity(content) === id)) return
+  syncSelectedStageContents()
+  deletedContentIds.add(id)
+  const keepContent = (content: PerformanceTemplateContent) => content.type === 'reference' || contentIdentity(content) !== id
+  const pruneSource = (contents: PerformanceTemplateContent[]) => contents.filter(keepContent)
+  contentLibrary.value = pruneSource(contentLibrary.value)
+  resultViewSourceDefinitions.value = Object.fromEntries(Object.entries(resultViewSourceDefinitions.value).map(([nodeId, contents]) => [nodeId, pruneSource(contents)]))
+  for (const node of workflowNodes.value) {
+    if (node.content) node.content = pruneSource(node.content)
+    for (const [slot, ids] of Object.entries(node.content_bindings || {})) {
+      if (slot !== 'reference') node.content_bindings![slot] = ids.filter(contentId => contentId !== id)
+    }
+    if (node.calibration_settings) delete node.calibration_settings[id]
+    for (const content of node.content || []) {
+      if (content.reference_settings?.content_settings) delete content.reference_settings.content_settings[id]
+    }
+  }
+  if (selectedConfiguredId.value === id || (selectedConfiguredId.value && referenceContentMeta.value[selectedConfiguredId.value]?.sourceContentId === id)) clearContentSelection()
+  configuredHoverKey.value = null
+  loadSelectedStageContents()
+}
 function handleContentConfirm(contents: AssessmentContentDraft[]) {
   if (displaySettingsLocked.value) return
   if (structureLocked.value) {
@@ -1055,6 +1082,14 @@ function handleContentConfirm(contents: AssessmentContentDraft[]) {
       return updated ? displayContentUpdate({ ...current, id: contentIdentity(current) } as AssessmentContentDraft & { id: string }, { ...updated, id: contentIdentity(current) }) : current
     })
     contentLibrary.value = definitions
+    projectContentDefinitions(undefined, true)
+    loadSelectedStageContents()
+    contentDrawerOpen.value = false
+    return
+  }
+  if (allContentDrawerOpen.value) {
+    syncSelectedStageContents()
+    mergeContentLibrary(contents as PerformanceTemplateContent[])
     projectContentDefinitions(undefined, true)
     loadSelectedStageContents()
     contentDrawerOpen.value = false
@@ -1189,8 +1224,7 @@ function applyWorkflowNodes(nodes: PerformanceWorkflowNode[], library: Performan
   })
   stages.value = nodes.map((node, index) => ({ id: node.node_id || `${node.node_type}-${index}`, nodeType: node.node_type, icon: iconByType[node.node_type] || '▧', title: node.name, executor: performanceExecutorDisplayLabel(node), executorRoleCode: node.executor_role_code ?? null }))
 }
-async function save() {
-  if (!props.templateId) return
+async function prepareSave() {
   syncSelectedStageContents()
   const invalidPage = workflowNodes.value.find(node => node.content_page_name != null && (!node.content_page_name.trim() || node.content_page_name.trim().length > 100))
   if (invalidPage?.node_id) {
@@ -1246,7 +1280,21 @@ async function save() {
         : {}),
     })) : [],
   })))
-  const response = await performanceTemplateApi.updateWorkflow(props.templateId, { nodes, content_library: cloneContent(contentLibrary.value) })
+  return {
+    nodes,
+    content_library: cloneContent(contentLibrary.value),
+    ...(deletedContentIds.size ? { deleted_content_ids: [...deletedContentIds] } : {}),
+  }
+}
+async function preparePreview() {
+  const { nodes } = await prepareSave()
+  handleContentDrawerVisibility(false)
+  return nodes
+}
+async function save() {
+  if (!props.templateId) return
+  const response = await performanceTemplateApi.updateWorkflow(props.templateId, await prepareSave())
+  deletedContentIds.clear()
   applyWorkflowNodes(response.nodes || [], response.content_library || [])
   loadSelectedStageContents()
   updateEditableScope(response)
@@ -1257,7 +1305,7 @@ function updateEditableScope(data: { usage_summary?: { cycle_count?: number; pro
   writeSettingsLocked.value = structureLocked.value || data.editable_scope?.data_write_settings === false
   displaySettingsLocked.value = data.editable_scope?.reference_and_prompt_content === false
 }
-defineExpose({ save })
+defineExpose({ save, hasPendingDeletion, preparePreview })
 onMounted(async () => {
   if (!props.templateId) return
   void loadRatingOptions()

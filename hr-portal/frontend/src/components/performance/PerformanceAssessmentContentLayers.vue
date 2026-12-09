@@ -42,7 +42,7 @@
                 <template #actions>
                   <div class="created-item__actions">
                     <PerformanceIconButton class="created-item__edit" icon="EditOutlined" :label="`编辑${content.name}`" :disabled="!definitionEditable" @click="editCreated(content)" />
-                    <PerformanceIconButton v-if="displayOnly" icon="DeleteTrashOutlined" :label="`删除${content.name}`" disabled />
+                    <PerformanceIconButton v-if="libraryMode" class="created-item__delete" :class="{ 'is-delete-anchor': pendingDeletion?.id === content.id }" icon="DeleteTrashOutlined" :label="`删除${content.name}`" :disabled="displayOnly || !definitionEditable" @click="requestDeletion(content.id, $event)" />
                     <PerformanceExpandButton variant="neutral" :expanded="expandedIds.has(content.id)" :label="`${expandedIds.has(content.id) ? '收起' : '展开'}${content.name}`" @toggle="toggleExpanded(content.id)" />
                   </div>
                 </template>
@@ -63,6 +63,7 @@
         </footer>
     </div>
   </UiDrawerShell>
+  <PerformanceAnchoredConfirm :anchor="pendingDeletion?.anchor ?? null" title="所有环节中该评估项将一并删除，确定删除吗？" @cancel="pendingDeletion = null" @confirm="confirmDeletion" />
   <PerformanceAssessmentGroupDialog
     v-if="groupSettingsOpen && groupVisible && !displayOnly && definitionEditable"
     v-model:open="groupSettingsOpen"
@@ -157,6 +158,7 @@ import PerformanceInfoPopover from './PerformanceInfoPopover.vue'
 import PerformanceContentOptionCard from './PerformanceContentOptionCard.vue'
 import PerformanceContentRenderer from './PerformanceContentRenderer.vue'
 import PerformanceIconButton from './PerformanceIconButton.vue'
+import PerformanceAnchoredConfirm from './PerformanceAnchoredConfirm.vue'
 import PerformanceAssessmentSelect from './PerformanceAssessmentSelect.vue'
 import PerformanceTemplateOperateBar from './PerformanceTemplateOperateBar.vue'
 
@@ -168,8 +170,9 @@ export interface AssessmentContentDraft { type:AssessmentContentType|'prompt'; n
 interface WorkSummaryItem extends FillItem { richText:string }
 interface FillItem { id:string; label:string; hint:string; richText?:string; kind?:'rating'|'fill'|'prompt'; prompt?:PerformancePromptValue; ratingOptionId?:string; ratingDisplayMode?:'标签样式'|'下拉样式'; questionType?:'text'|'tag'|'single'; tagOptionId?:string; defaultAll?:boolean; options?:Array<{id:string;code?:string;label:string;name?:string;description?:string;placeholder?:string;color?:string}> }
 
-const props=withDefaults(defineProps<{open:boolean;displayOnly?:boolean;definitionEditable?:boolean;horizontalHandle?:boolean;title?:string;ratingOptions?:AssessmentOption[];tagOptions?:AssessmentTagOption[];initialContents?:Array<AssessmentContentDraft&{id:string}>;availableContents?:Array<AssessmentContentDraft&{id:string}>;allowedTypes?:AssessmentContentType[];selectableContentIds?:string[];selectionRestriction?:string}>(),{title:'选择评估内容',definitionEditable:true,ratingOptions:()=>[],tagOptions:()=>[],initialContents:()=>[],availableContents:()=>[],allowedTypes:()=>['work_summary','rating','custom'],selectionRestriction:''})
-const emit=defineEmits<{'update:open':[boolean];confirm:[AssessmentContentDraft[]]}>()
+const props=withDefaults(defineProps<{open:boolean;libraryMode?:boolean;displayOnly?:boolean;definitionEditable?:boolean;horizontalHandle?:boolean;title?:string;ratingOptions?:AssessmentOption[];tagOptions?:AssessmentTagOption[];initialContents?:Array<AssessmentContentDraft&{id:string}>;availableContents?:Array<AssessmentContentDraft&{id:string}>;allowedTypes?:AssessmentContentType[];selectableContentIds?:string[];selectionRestriction?:string}>(),{title:'选择评估内容',definitionEditable:true,ratingOptions:()=>[],tagOptions:()=>[],initialContents:()=>[],availableContents:()=>[],allowedTypes:()=>['work_summary','rating','custom'],selectionRestriction:''})
+const emit=defineEmits<{'update:open':[boolean];confirm:[AssessmentContentDraft[]];'delete-content':[string]}>()
+const pendingDeletion = ref<{ id: string; anchor: HTMLElement } | null>(null)
 const drawerRef=ref<HTMLElement|null>(null), modalRef=ref<HTMLElement|null>(null), modalCloseRef=ref<HTMLButtonElement|null>(null), createMenuRef=ref<{focus:()=>void}|null>(null)
 const groupVisible=ref(true), activeType=ref<AssessmentContentType|null>(null), submitted=ref(false), itemSubmitted=ref(false), success=ref(false), draggedIndex=ref<number|null>(null), dragAnnouncement=ref(''), editingCreatedId=ref<string|null>(null), expandedIds=ref<Set<string>>(new Set())
 const items=ref<FillItem[]>([]), created=ref<Array<AssessmentContentDraft&{id:string}>>([])
@@ -243,8 +246,24 @@ watch(() => props.open, open => {
   } else {
     activeType.value = null
     groupSettingsOpen.value = false
+    pendingDeletion.value = null
   }
 }, { immediate: true })
+const canDeleteContent = computed(() => props.open && props.libraryMode && !props.displayOnly && props.definitionEditable)
+watch(canDeleteContent, enabled => { if (!enabled) pendingDeletion.value = null })
+function requestDeletion(id: string, event: MouseEvent) {
+  if (canDeleteContent.value && event.currentTarget instanceof HTMLElement) pendingDeletion.value = { id, anchor: event.currentTarget }
+}
+function confirmDeletion() {
+  const id = pendingDeletion.value?.id
+  pendingDeletion.value = null
+  if (!id || !canDeleteContent.value) return
+  created.value = created.value.filter(content => contentKey(content) !== id)
+  expandedIds.value.delete(id)
+  assessmentGroups.value = assessmentGroups.value.map(group => ({ ...group, contentIds: group.contentIds.filter(contentId => contentId !== id) }))
+  emit('delete-content', id)
+  void nextTick(() => drawerRef.value?.focus())
+}
 watch(() => props.displayOnly || !props.definitionEditable, locked => { if (locked) groupSettingsOpen.value = false })
 watch(()=>draft.questionType,()=>{ itemSubmitted.value=false })
 watch([items,()=>props.tagOptions],syncTagSelections,{deep:true,immediate:true})
@@ -348,7 +367,7 @@ function confirmContent(){
 }
 function focusables(root:HTMLElement|null){return root?Array.from(root.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex]:not([tabindex="-1"])')).filter(e=>e.offsetParent!==null||import.meta.env.MODE==='test'):[]}
 function trapTab(event:KeyboardEvent,root:HTMLElement|null){const list=focusables(root);if(!list.length)return;const first=list[0],last=list[list.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}}
-function onDrawerKeydown(event:KeyboardEvent){if(activeType.value || groupSettingsOpen.value)return;if(event.key==='Escape'){event.preventDefault();closeDrawer()}else if(event.key==='Tab')trapTab(event,drawerRef.value)}
+function onDrawerKeydown(event:KeyboardEvent){if(activeType.value || groupSettingsOpen.value || pendingDeletion.value)return;if(event.key==='Escape'){event.preventDefault();closeDrawer()}else if(event.key==='Tab')trapTab(event,drawerRef.value)}
 function onModalKeydown(event:KeyboardEvent){if(event.key==='Escape'){event.preventDefault();closeModal()}else if(event.key==='Tab'){const active=document.activeElement;const root=event.currentTarget as HTMLElement|null;if(!event.shiftKey&&active?.classList.contains('button--primary')){event.preventDefault();(root?.querySelector<HTMLButtonElement>('.performance-editor-modal__close')||modalCloseRef.value)?.focus();return}trapTab(event,root)}}
 onBeforeUnmount(()=>{if(successTimer)clearTimeout(successTimer)})
 
@@ -482,9 +501,10 @@ const CreateMenu=defineComponent({props:{disabled:Boolean,allowedTypes:{type:Arr
   border-radius: var(--performance-button-radius);
   color: var(--performance-icon-button-color);
 }
-.created-item__edit { opacity: 0; pointer-events: none; }
-.created-item:hover .created-item__edit,
-.created-item:has(:focus-visible) .created-item__edit { opacity: initial; pointer-events: auto; }
+.created-item__edit, .created-item__delete { opacity: 0; pointer-events: none; }
+.created-item:hover :is(.created-item__edit, .created-item__delete),
+.created-item:has(:focus-visible) :is(.created-item__edit, .created-item__delete),
+.created-item__delete.is-delete-anchor { opacity: initial; pointer-events: auto; }
 .content-selection-restriction{margin:var(--spacing-3) 0 0;color:var(--color-text-secondary);font:400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans)}
 </style>
 
