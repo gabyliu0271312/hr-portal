@@ -12,7 +12,7 @@
           :columns="columns"
           :loading="loading"
           loading-text="正在加载记录…"
-          :empty-text="error || '暂无记录'"
+          empty-text="暂无记录"
           table-aria-label="授权及转交记录"
           pagination-aria-label="授权及转交记录分页"
           :page="page"
@@ -26,6 +26,14 @@
           @page-change="page = $event"
           @page-size-change="changePageSize"
         >
+          <template #empty="{ loading: isLoading, text }">
+            <span v-if="isLoading" role="status">{{ text }}</span>
+            <span v-else-if="error" role="alert">{{ error }}</span>
+            <div v-else class="records-empty">
+              <MetricTemplateEmptyIllustration />
+              <span>{{ text }}</span>
+            </div>
+          </template>
           <template #cell="{ row, column }">
             <span v-if="column.key === 'status'"><span class="status-dot" />{{ row.status }}</span>
             <span v-else-if="column.key === 'stages'"><span v-for="stage in row.stages" :key="stage" class="stage-tag">{{ stage }}</span></span>
@@ -65,6 +73,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { projectManagementApi, type AuthorizationRecordFilters, type ProjectAuthorizationRecord } from '@/api/performance'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
+import MetricTemplateEmptyIllustration from '@/components/performance/MetricTemplateEmptyIllustration.vue'
 import PerformanceLineTabs from '@/components/performance/PerformanceLineTabs.vue'
 import PerformanceManagementTable from '@/components/performance/PerformanceManagementTable.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
@@ -254,7 +263,8 @@ onMounted(() => void load())
 .record-tabs { flex:1; min-height:0; padding:calc(var(--layout-topbar-height) + var(--spacing-3)) var(--spacing-5) var(--spacing-5); }
 .record-tabs :deep(.line-tabs-content) { padding-top:0; }
 .records-surface { display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; margin-top:0; padding:0 var(--spacing-5) var(--spacing-5); border-radius:var(--radius-lg); background:var(--color-bg-card); }
-.records-toolbar { display:flex; height:var(--performance-authorization-toolbar-height); flex-shrink:0; align-items:center; justify-content:space-between; border-bottom:1px solid var(--performance-popover-border); font-size:var(--font-size-md); }
+.records-toolbar { display:flex; height:var(--performance-authorization-toolbar-height); flex-shrink:0; align-items:center; justify-content:space-between; border-bottom:var(--performance-popover-border-width) solid var(--performance-popover-border); font-size:var(--font-size-md); }
+.records-empty { display:flex; flex-direction:column; align-items:center; gap:var(--spacing-3); padding:var(--spacing-8) 0; color:var(--color-text-secondary); }
 .status-dot { display:inline-block; width:var(--performance-authorization-status-dot-size); height:var(--performance-authorization-status-dot-size); margin-right:var(--spacing-2); border-radius:50%; background:var(--color-primary); }
 .stage-tag { display:inline-block; margin-right:var(--spacing-2); padding:var(--spacing-1) var(--spacing-2); border-radius:var(--radius-sm); background:var(--color-surface-disabled); white-space:nowrap; }
 .text-action { border:0; background:transparent; color:var(--color-primary); font:inherit; cursor:pointer; }
