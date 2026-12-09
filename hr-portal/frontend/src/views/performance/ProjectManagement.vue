@@ -88,7 +88,7 @@
       :projects="revieweeAddProjects"
       @added="onRevieweeAdded"
     />
-    <FrontFocusGroupManagementDialog v-if="focusGroupDialogOpen && canManageFocusGroups" :key="`${scopeKey}:${employeeSwitchEpoch}`" v-model="focusGroupDialogOpen" :cycle-id="activeCycleId" :scope="managementScope" @unavailable="canManageFocusGroups = false" />
+    <FrontFocusGroupManagementDialog v-if="focusGroupDialogOpen && canManageFocusGroups" :key="`${scopeKey}:${employeeSwitchEpoch}`" v-model="focusGroupDialogOpen" :cycle-id="activeCycleId" :scope="managementScope" :initial-groups="focusGroups" @unavailable="focusGroups = []" />
   </div>
 </template>
 
@@ -98,7 +98,7 @@ import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted
 import { providePerformanceFilterPreparation, usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import { memberListWarmFields } from '@/components/performance/performanceFilterTypes'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
-import type { MatrixPeopleSelection, PeoplePageQuery, ReportPeopleQuery } from '@/api/performance'
+import type { MatrixPeopleSelection, PeoplePageQuery, PerformanceFocusGroupOverviewItem, ReportPeopleQuery } from '@/api/performance'
 import PerformanceManagementMemberScope from '@/components/performance/PerformanceManagementMemberScope.vue'
 import PerformanceWorkbenchTimeline, { type WorkbenchTimelineNode } from '@/components/performance/PerformanceWorkbenchTimeline.vue'
 import type { ProjectReportComparisonProvider, ProjectReportProvider } from '@/components/performance/projectStatisticsReport'
@@ -155,7 +155,7 @@ const managementContent = ref<HTMLElement | null>(null)
 const completionPanel = ref<InstanceType<typeof CompletionRatePanel> | null>(null)
 const memberList = ref<InstanceType<typeof ProjectMemberListPanel> | null>(null)
 const returnCompletion = ref<PerformanceManagementReturnSnapshot['completion']>()
-const returnSnapshot = route.query.from_reminder === '1'
+const returnSnapshot = route.query.from_reminder === '1' || route.query.from_authorization === '1'
   ? projectContext.takeManagementReturn(Number(route.query.cycle_id), String(route.query.management_role || ''), route.query.project_id ? Number(route.query.project_id) : undefined)
   : null
 const emit = defineEmits<{
@@ -636,7 +636,7 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
   const bypassCache = includeStatistics && (freshStatistics || hasResultOpeningNode(overview.value))
   if (includeStatistics) hideResultOpening()
   loading.value = !statisticsOnly && !background
-  statisticsLoading.value = statisticsOnly && !background
+  statisticsLoading.value = (statisticsOnly && !background) || (background && includeStatistics && !statisticsLoaded.value)
   if (!background) statisticsLoaded.value = false
   statisticsError.value = ''
   returnRefreshError.value = ''
@@ -687,7 +687,8 @@ async function loadOverview(cycleId?: number | null, statisticsOnly = false, bac
         error.value = message
       } else if (background) {
         projectContext.clearManagementReturn()
-        returnRefreshError.value = '总览刷新失败，当前显示返回前的数据'
+        if (!statisticsLoaded.value && includeStatistics) statisticsError.value = message
+        else returnRefreshError.value = '总览刷新失败，当前显示返回前的数据'
       } else {
         overview.value = null
         error.value = message
@@ -720,6 +721,7 @@ watch([activeTab, loading], () => {
     statisticsError.value = ''
     return
   }
+  if (returnSnapshot && !contextReady) return
   if (!loading.value && activeCycle.value && !statisticsLoaded.value && pendingOverviewStatistics !== overviewRequest && !error.value && !statisticsError.value) void loadOverview(activeCycleId.value, true)
 })
 
@@ -815,7 +817,7 @@ if (returnSnapshot) {
   overviewViewMode.value = returnSnapshot.viewMode
   returnCompletion.value = returnSnapshot.completion
   timelineNodes.value = returnSnapshot.timeline
-  statisticsLoaded.value = true
+  statisticsLoaded.value = returnSnapshot.statisticsLoaded ?? true
   loading.value = false
 }
 let timelineRequest = 0
@@ -854,6 +856,15 @@ async function loadTimeline() {
 }
 watch(() => [scopeKey.value, activeTab.value, loading.value, error.value], () => { void loadTimeline() })
 
+function saveOverviewReturn() {
+  if (!activeCycle.value || !overview.value || activeTab.value !== 'overview') return
+  projectContext.saveManagementReturn(activeCycle.value.cycle_id, managementRole.value, requestedProject.value, {
+    overview: overview.value, statisticsLoaded: statisticsLoaded.value, viewMode: overviewViewMode.value, scrollTop: managementContent.value?.scrollTop || 0,
+    timeline: timelineNodes.value,
+    completion: completionPanel.value?.returnState() || { department: null, expanded: [], sortKey: '', sortOrder: '', resultView: 'opened' },
+  })
+}
+
 async function handleCompletionAction(payload: { action: 'remind' | 'enable-result'; nodeKey: string; title: string; description?: string; departmentPath?: string }) {
   emit('completion-action', payload)
   if (payload.action === 'enable-result' && activeCycle.value) {
@@ -866,13 +877,7 @@ async function handleCompletionAction(payload: { action: 'remind' | 'enable-resu
     return
   }
   if (payload.action !== 'remind' || !activeCycle.value) return
-  if (overview.value && statisticsLoaded.value) {
-    projectContext.saveManagementReturn(activeCycle.value.cycle_id, managementRole.value, route.query.project_id ? Number(route.query.project_id) : undefined, {
-      overview: overview.value, viewMode: overviewViewMode.value, scrollTop: managementContent.value?.scrollTop || 0,
-      timeline: timelineNodes.value,
-      completion: completionPanel.value?.returnState() || { department: null, expanded: [], sortKey: '', sortOrder: '', resultView: 'opened' },
-    })
-  }
+  saveOverviewReturn()
   const match = payload.description?.match(/完成率：([\d.]+)%[　\s]*\|[　\s]*完成情况：(\d+)\/(\d+)/)
   await router.push({
     name: 'PerformanceProjectReminder',
@@ -890,13 +895,15 @@ async function handleCompletionAction(payload: { action: 'remind' | 'enable-resu
 
 async function handleAuthorizationView(item: AuthorizationItem) {
   if (!activeCycle.value) return
+  saveOverviewReturn()
   await router.push({ name: item.key === 'calibration-auth' ? 'PerformanceCalibrationAuthorization' : 'PerformanceAuthorizationRecords', query: { ...managementQuery() } })
 }
 
 const focusGroupDialogOpen = ref(false)
-const canManageFocusGroups = ref(false)
+const focusGroups = ref<PerformanceFocusGroupOverviewItem[]>([])
+const canManageFocusGroups = computed(() => focusGroups.value.length > 0)
 watch([scopeKey, employeeSwitchEpoch, activeTab, loading, error, () => activeCycle.value?.cycle_id], async ([key, epoch], _previous, onCleanup) => {
-  canManageFocusGroups.value = false
+  focusGroups.value = []
   focusGroupDialogOpen.value = false
   const cycleId = activeCycleId.value
   if (!cycleId || cycleId !== activeCycle.value?.cycle_id || activeTab.value !== 'overview' || loading.value || error.value) return
@@ -905,7 +912,7 @@ watch([scopeKey, employeeSwitchEpoch, activeTab, loading, error, () => activeCyc
   try {
     const result = await performanceFocusGroupApi.overview(cycleId, managementScope.value)
     if (current && key === scopeKey.value && epoch === employeeSwitchEpoch.value) {
-      canManageFocusGroups.value = result.can_show && result.groups.length > 0
+      focusGroups.value = result.can_show ? result.groups : []
     }
   } catch {
     // The entry stays hidden when its scope cannot be verified.

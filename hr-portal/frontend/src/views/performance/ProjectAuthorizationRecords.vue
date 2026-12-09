@@ -4,7 +4,7 @@
     <PerformanceLineTabs v-model="activeTab" :tabs="tabs" flush fill class="record-tabs">
       <section class="records-surface">
         <div class="records-toolbar">
-          <span>{{ rows.length }} 个记录</span>
+          <span><template v-if="!loading && !error">{{ rows.length }} 个记录</template></span>
           <PerformanceFilterButton ref="filterButton" :active="filterCount > 0" :count="filterCount" @click="toggleFilter" />
         </div>
         <PerformanceManagementTable
@@ -22,10 +22,14 @@
           scroll-mode="inner"
           fit-available-height
           row-key="id"
-          :show-pagination="true"
+          :show-pagination="!loading && !error"
           @page-change="page = $event"
           @page-size-change="changePageSize"
         >
+          <template #empty="{ loading: isLoading, text }">
+            <PerformanceLoadingIndicator v-if="isLoading" label="正在加载记录" />
+            <span v-else :role="error ? 'alert' : undefined">{{ text }}</span>
+          </template>
           <template #cell="{ row, column }">
             <span v-if="column.key === 'status'"><span class="status-dot" />{{ row.status }}</span>
             <span v-else-if="column.key === 'stages'"><span v-for="stage in row.stages" :key="stage" class="stage-tag">{{ stage }}</span></span>
@@ -68,6 +72,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { projectManagementApi, type AuthorizationRecordFilters, type ProjectAuthorizationRecord } from '@/api/performance'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import PerformanceLineTabs from '@/components/performance/PerformanceLineTabs.vue'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import PerformanceManagementTable from '@/components/performance/PerformanceManagementTable.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import PerformanceFilterButton from '@/components/performance/PerformanceFilterButton.vue'
@@ -99,7 +104,7 @@ const root = ref<HTMLElement | null>(null)
 const activeTab = ref('authorization')
 const tabs = [{ key: 'authorization', label: '授权记录' }, { key: 'transfer', label: '转交记录' }]
 const data = ref<{ authorization_records: ProjectAuthorizationRecord[]; transfer_records: ProjectAuthorizationRecord[] }>({ authorization_records: [], transfer_records: [] })
-const loading = ref(false)
+const loading = ref(true)
 const error = ref('')
 const notice = ref('')
 const confirmOpen = ref(false)
@@ -151,8 +156,8 @@ function filterParams(): AuthorizationRecordFilters | undefined {
   return Object.keys(params).length ? params : undefined
 }
 async function load() {
-  if (!cycleId.value) { error.value = '缺少绩效周期'; return }
   const current = ++sequence
+  if (!cycleId.value) { loading.value = false; error.value = '缺少绩效周期'; return }
   loading.value = true; error.value = ''; page.value = 1
   data.value = { authorization_records: [], transfer_records: [] }
   const filters = filterParams()
@@ -207,7 +212,7 @@ function changePageSize(value: number) {
   page.value = 1
   if (highlightKey.value) locateHighlight()
 }
-function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id } }) }
+function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id, from_authorization: '1' } }) }
 function formatDate(value: string) { return value ? new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) + '（GMT+8）' : '--' }
 function revoke(row: ProjectAuthorizationRecord) {
   if (!row.can_revoke || loading.value || (!row.batch_id && (!row.project_id || !row.task_id || !row.authorization_id))) return

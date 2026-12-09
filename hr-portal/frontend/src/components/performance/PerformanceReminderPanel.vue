@@ -30,8 +30,9 @@
         </PerformanceListToolbar>
         <PerformanceMemberFilter v-if="filterOptionsProvider" :visible="filterVisible" :anchor="filterAnchor" :cycle-id="context.cycleId" :context-key="reminderScopeKey" :model-value="filters || emptyFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterVisible = false" @apply="applyFilters" />
       </div>
-      <PerformanceTableSummary :total="total" :hidden-column-count="hiddenColumnCount" @columns="columnDrawerOpen = true" />
-      <PerformanceManagementTable
+      <PerformanceTableSummary v-if="!stableLoading || (!loading && !error)" :total="total" :hidden-column-count="hiddenColumnCount" @columns="columnDrawerOpen = true" />
+      <PerformanceLoadingIndicator v-if="stableLoading && loading && !tableColumns.length" class="table-state" label="正在加载成员" />
+      <PerformanceManagementTable v-else
         :selected-keys="tableSelectedKeys"
         :selection-count="rangeMode ? selectedCount : undefined"
         :scope-selection="rangeMode ? { all: allMatching && !excludedKeys.length, some: selectedCount > 0 && (!allMatching || excludedKeys.length > 0) } : undefined"
@@ -48,6 +49,7 @@
         :page="page"
         :page-size="pageSize"
         :total="total"
+        :show-pagination="!stableLoading || (!loading && !error)"
         scroll-mode="page"
         :columns="tableColumns"
         :sort-key="sortKey"
@@ -75,7 +77,8 @@
           <span v-else class="cell-text">{{ reminderCellValue(row, column.key) }}</span>
         </template>
         <template #empty="{ loading: tableLoading }">
-          <div v-if="tableLoading" class="table-state" role="status">正在加载成员…</div>
+          <PerformanceLoadingIndicator v-if="tableLoading && stableLoading" class="table-state" label="正在加载成员" />
+          <div v-else-if="tableLoading" class="table-state" role="status">正在加载成员…</div>
           <div v-else-if="error" class="table-state table-state--error" role="alert">{{ error }} <button v-if="!openingForbidden" type="button" @click="initialize">重新加载</button></div>
           <div v-else class="table-state">{{ emptyText }}</div>
         </template>
@@ -140,6 +143,7 @@ import PerformanceExportButton from './PerformanceExportButton.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
 import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import PerformanceTableSummary from './PerformanceTableSummary.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformanceCompactPeople from './PerformanceCompactPeople.vue'
@@ -150,7 +154,7 @@ import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTab
 import { createReminderRequestId, defaultReminderColumns, reminderCellValue as defaultReminderCellValue, reminderColumnsForVisibility, reminderPeople, type ReminderCapabilities, type ReminderColumn, type ReminderContext, type ReminderListResult, type ReminderProvider } from './performanceReminder'
 import { REMINDER_DELEGATION_HIDDEN_NODE_KEYS } from './performanceReminderDelegation'
 
-const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; useMemberPicker?: boolean }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
+const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; useMemberPicker?: boolean; stableLoading?: boolean }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
 const emit = defineEmits<{ filter: []; loaded: [total: number]; action: [action: 'authorize' | 'transfer']; 'opening-policy-disabled': [] }>()
 const emptyFilters: PerformanceMemberFilters = { logic: 'and', conditions: [] }
 const filters = ref<PerformanceMemberFilters>()

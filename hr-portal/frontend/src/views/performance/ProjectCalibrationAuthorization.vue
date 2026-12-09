@@ -1,10 +1,11 @@
 <template>
   <div class="calibration-authorization">
     <UiPageHeader title="校准任务授权" @back="goBack" />
-    <div class="calibration-toolbar">
+    <PerformanceLoadingIndicator v-if="initialLoading" class="calibration-entry-loading" label="正在加载校准授权" />
+    <div v-else class="calibration-toolbar">
       <div class="cycle-picker"><PerformanceSearchSelect class="cycle-select" selection-style="plain" :model-value="String(cycleId)" :options="cycleOptions" aria-label="选择绩效周期" placeholder="选择绩效周期" @update:model-value="selectCycle" /></div>
     </div>
-    <section class="calibration-surface">
+    <section v-if="!initialLoading" class="calibration-surface">
       <PerformancePromptNotice type="info" multiline class="info-banner">以下校准任务均在你的管理范围内，你可协助校准人再将相应任务授权他人校准。{{ stageWindow ? `本阶段起止时间：${stageWindow.start} – ${stageWindow.end}` : '校准任务阶段时间以当前周期流程配置为准。' }}</PerformancePromptNotice>
       <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill filter-disabled @search="load" @clear="load" />
       <PerformanceManagementTable
@@ -18,10 +19,15 @@
         :page="page"
         :page-size="50"
         :total="visibleRows.length"
+        :show-pagination="!loading && !error"
         scroll-mode="page"
         row-key="id"
         @page-change="page = $event"
       >
+        <template #empty="{ loading: isLoading, text }">
+          <PerformanceLoadingIndicator v-if="isLoading" label="正在加载校准授权" />
+          <span v-else :role="error ? 'alert' : undefined">{{ text }}</span>
+        </template>
         <template #cell="{ row, column }">
           <span v-if="column.key === 'calibrator'" class="authorization-person" :style="{ paddingLeft: `calc(${row.depth} * var(--performance-authorization-tree-indent))` }">
             <button v-if="row.hasChildren" class="authorization-expand" type="button" :aria-label="`${collapsed.has(row.id) ? '展开' : '收起'}${row.calibrator}的授权`" :aria-expanded="!collapsed.has(row.id)" @click="toggleAuthorization(row.id)"><svg :class="{ 'is-collapsed': collapsed.has(row.id) }" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.22 18.46a1 1 0 0 0 1.56 0l8.305-10.334a1 1 0 0 0-.78-1.626H3.696a1 1 0 0 0-.78 1.626L11.22 18.46Z" fill="currentColor" /></svg></button>
@@ -67,6 +73,7 @@ import PerformancePromptNotice from '@/components/performance/PerformancePromptN
 import PerformanceMemberIdentity from '@/components/performance/PerformanceMemberIdentity.vue'
 import PerformanceListToolbar from '@/components/performance/PerformanceListToolbar.vue'
 import PerformanceManagementTable from '@/components/performance/PerformanceManagementTable.vue'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import PerformanceTaskDelegationDialog from '@/components/performance/PerformanceTaskDelegationDialog.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import PerformanceInfoPopover from '@/components/performance/PerformanceInfoPopover.vue'
@@ -81,6 +88,7 @@ const cycleOptions = computed(() => cycleStore.cycles.map(item => ({ value: Stri
 const keyword = ref('')
 const rows = ref<Array<ProjectCalibrationAuthorization & { allow: string }>>([])
 const loading = ref(false)
+const initialLoading = ref(true)
 const error = ref('')
 const notice = ref('')
 const stageWindow = ref<{ start: string; end: string } | null>(null)
@@ -152,8 +160,8 @@ const columns = computed(() => [
   { key: 'authorized_at', label: '发起授权时间', width: 200 }, { key: 'action', label: '操作', width: 180, fixed: 'right' as const },
 ].filter(column => column.key !== 'distribution_rule' || rows.value.some(row => row.distribution_info?.force_distribution_enabled)))
 async function load() {
-  if (!cycleId.value) { error.value = '请选择绩效周期'; return }
   const current = ++sequence
+  if (!cycleId.value) { initialLoading.value = false; loading.value = false; error.value = '请选择绩效周期'; return }
   loading.value = true; error.value = ''; rows.value = []; page.value = 1
   try {
     const result = await projectManagementApi.calibrationAuthorization(cycleId.value)
@@ -161,7 +169,9 @@ async function load() {
     stageWindow.value = result.start_at && result.end_at ? { start: formatDate(result.start_at), end: formatDate(result.end_at) } : null
     collapsed.value = new Set()
     rows.value = result.items.filter(item => !keyword.value.trim() || item.calibrator.toLowerCase().includes(keyword.value.trim().toLowerCase())).map(item => ({ ...item, allow: item.allow_authorize ? '是' : '否' }))
-  } catch { if (current === sequence) error.value = '校准授权加载失败，请稍后重试' } finally { if (current === sequence) loading.value = false }
+  } catch { if (current === sequence) error.value = '校准授权加载失败，请稍后重试' } finally {
+    if (current === sequence) { loading.value = false; initialLoading.value = false }
+  }
 }
 function openAuthorization(row: ProjectCalibrationAuthorization) { if (!row.can_authorize || !row.allow_authorize || !row.task_ids.length || loading.value || saving.value) return; target.value = row; dialogOpen.value = true }
 function authorized(count: number, _notificationStatus?: string, _recordId?: number | string, skippedCount = 0) { notice.value = `已授权 ${count} 个任务${skippedCount ? `，跳过 ${skippedCount} 个无原处理人任务` : ''}`; void load() }
@@ -180,7 +190,7 @@ function selectCycle(value: string | string[] | null) {
   const { project_id: _project, ...query } = route.query
   void router.replace({ query: { ...query, cycle_id: String(cycleId.value) } })
 }
-function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id } }) }
+function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id, from_authorization: '1' } }) }
 watch(() => [route.query.cycle_id, route.query.management_role, route.query.project_id], () => {
   cycleId.value = Number(route.query.cycle_id || cycleStore.activeCycleId || 0)
   peopleOpen.value = false
@@ -193,7 +203,10 @@ watch(() => [route.query.cycle_id, route.query.management_role, route.query.proj
   notice.value = ''
   void load()
 })
-onMounted(async () => { try { if (!cycleStore.navigationReady) await cycleStore.ensureNavigation(cycleId.value); await load() } catch { error.value = '校准授权加载失败，请稍后重试' } })
+onMounted(async () => {
+  try { if (!cycleStore.navigationReady) await cycleStore.ensureNavigation(cycleId.value); await load() }
+  catch { error.value = '校准授权加载失败，请稍后重试'; initialLoading.value = false }
+})
 </script>
 
 <style scoped>
@@ -203,6 +216,7 @@ onMounted(async () => { try { if (!cycleStore.navigationReady) await cycleStore.
 :where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
 
 .calibration-authorization { position:relative; display:flex; width:100vw; height:100vh; min-width:0; min-height:0; flex-direction:column; overflow:auto; background:var(--ui-page-background); color:var(--color-text-primary); }
+.calibration-entry-loading { flex: 1; margin-top: var(--layout-topbar-height); background: transparent; }
 .calibration-toolbar { display:flex; justify-content:flex-end; padding:calc(var(--layout-topbar-height) + 20px) 24px 12px; }
 .cycle-picker { flex:0 0 186px; width:186px; margin-left:auto; }
 .cycle-picker :deep(.performance-select-shell) { width:100%; }

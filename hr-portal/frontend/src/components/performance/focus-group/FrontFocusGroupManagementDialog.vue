@@ -11,6 +11,7 @@ import UiFullScreenModal from '@/components/ui/UiFullScreenModal.vue'
 import PerformancePromptNotice from '@/components/performance/PerformancePromptNotice.vue'
 import PerformanceLineTabs, { type PerformanceLineTab } from '@/components/performance/PerformanceLineTabs.vue'
 import PerformanceManagementTable from '@/components/performance/PerformanceManagementTable.vue'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import type { PerformanceTableColumn } from '@/components/performance/performanceTableColumns'
 import PerformanceListToolbar from '@/components/performance/PerformanceListToolbar.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
@@ -21,6 +22,7 @@ const props = defineProps<{
   modelValue: boolean
   cycleId: number | null
   scope: PerformanceManagementScope
+  initialGroups?: PerformanceFocusGroupOverviewItem[]
   /** 测试可关闭 Teleport（内容原地渲染便于查询）；生产默认 teleport 到 body */
   teleport?: boolean
 }>()
@@ -35,11 +37,19 @@ const overviewError = ref('')
 const activeGroupId = ref<number | null>(null)
 const loaded = ref(false)
 let disposed = false
+let memberRequest = 0
 onBeforeUnmount(() => { disposed = true })
 
 const activeGroup = computed(() => groups.value.find(group => group.id === activeGroupId.value) || null)
 const isProject = computed(() => activeGroup.value?.tab === 'project')
 const tabs = computed<PerformanceLineTab[]>(() => groups.value.map(group => ({ key: String(group.id), label: group.name })))
+
+function receiveGroups(items: PerformanceFocusGroupOverviewItem[]) {
+  groups.value = items
+  activeGroupId.value = items[0].id
+  loaded.value = true
+  void loadMembers()
+}
 
 async function loadOverview() {
   const { cycleId, scope } = props
@@ -54,10 +64,7 @@ async function loadOverview() {
       emit('unavailable')
       return
     }
-    groups.value = overview.groups
-    activeGroupId.value = overview.groups[0].id
-    void loadMembers()
-    loaded.value = true
+    receiveGroups(overview.groups)
   } catch (e: any) {
     if (!current()) return
     if ([403, 404].includes(e?.response?.status)) {
@@ -167,6 +174,8 @@ const maintainable = computed(() => activeGroup.value?.scope_setting_mode === 1)
 
 async function loadMembers() {
   if (!props.cycleId || activeGroupId.value == null) return
+  const request = ++memberRequest
+  const current = () => !disposed && request === memberRequest
   loading.value = true
   memberError.value = ''
   try {
@@ -176,14 +185,21 @@ async function loadMembers() {
       keyword: keyword.value.trim() || undefined,
       filters: Object.keys(appliedFilters.value).length ? appliedFilters.value : undefined,
     }, props.scope)
+    if (!current()) return
     rows.value = result.people
     total.value = result.total ?? result.people.length
   } catch (e: any) {
+    if (!current()) return
+    if (props.initialGroups?.length && [403, 404].includes(e?.response?.status)) {
+      emit('update:modelValue', false)
+      emit('unavailable')
+      return
+    }
     rows.value = []
     total.value = 0
     memberError.value = e?.response?.data?.detail || '成员加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 
@@ -200,11 +216,14 @@ function selectGroup(groupId: string) {
 
 watch(() => props.modelValue, visible => {
   if (!visible) return
-  if (!loaded.value) void loadOverview()
-  if (activeGroupId.value != null) void loadMembers()
+  if (loaded.value) void loadMembers()
+  else if (props.initialGroups?.length) receiveGroups(props.initialGroups)
+  else void loadOverview()
 }, { immediate: true })
 
 watch(() => props.cycleId, () => {
+  memberRequest++
+  loading.value = false
   loaded.value = false
   groups.value = []
   activeGroupId.value = null
@@ -279,6 +298,7 @@ function formatDateTime(value: string | null | undefined) {
       <UiFullScreenModal :title="'人员组管理'" :show-footer="false" content-scroll="inner" class="front-fg-dialog" @back="emit('update:modelValue', false)">
         <div class="front-fg-dialog__body">
           <p v-if="overviewError" class="front-fg-dialog__error" role="alert">{{ overviewError }}</p>
+          <PerformanceLoadingIndicator v-else-if="!loaded" class="front-fg-dialog__loading" label="正在加载人员组" />
           <template v-else-if="groups.length">
             <PerformanceLineTabs :model-value="String(activeGroupId ?? '')" :tabs="tabs" fill flush class="front-fg-dialog__tabs" @update:model-value="selectGroup">
               <UiSurface class="front-fg-dialog__surface" radius="all" min-width="0" padding="var(--ui-surface-padding-spacious)">
@@ -305,7 +325,7 @@ function formatDateTime(value: string | null | undefined) {
                   :page="page"
                   :page-size="pageSize"
                   :total="total"
-                  :show-pagination="true"
+                  :show-pagination="!loading && !memberError"
                   class="front-fg-dialog__table"
                   @page-change="changePage"
                   @page-size-change="changePageSize"
@@ -327,7 +347,8 @@ function formatDateTime(value: string | null | undefined) {
                     <span v-else>{{ (row as any)[column.key] || '--' }}</span>
                   </template>
                   <template #empty="{ loading: isLoading, text }">
-                    <div v-if="!isLoading" class="front-fg-dialog__empty">
+                    <PerformanceLoadingIndicator v-if="isLoading" label="正在加载成员" />
+                    <div v-else class="front-fg-dialog__empty">
                       <MetricTemplateEmptyIllustration />
                       <span class="front-fg-dialog__empty-text">{{ text }}</span>
                     </div>
@@ -395,6 +416,7 @@ function formatDateTime(value: string | null | undefined) {
   padding: var(--ui-page-tabs-top-gap) var(--ui-page-content-inset) var(--ui-page-content-inset);
   overflow: hidden;
 }
+.front-fg-dialog__loading { flex: 1; }
 .front-fg-dialog__error { margin: 0; padding: var(--spacing-4) var(--ui-page-content-inset); color: var(--performance-field-error-color); font-size: var(--font-size-md); line-height: var(--ui-table-line-height); }
 /* tab：14px/500 激活（前端 v2 端覆盖 PerformanceLineTabs 16px 默认） */
 .front-fg-dialog__tabs {

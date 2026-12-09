@@ -9,6 +9,7 @@
         :filter-options-provider="filterOptionsProvider"
         :filter-preset-provider="filterPresetProvider"
         mode="cycle-remind"
+        :stable-loading="!resultKind"
         use-member-picker
         select-all-available
         selection-bar-target="body"
