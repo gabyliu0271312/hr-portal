@@ -613,6 +613,15 @@
   - Given/When/Then: Given四类题目完整卡片及字段显隐/只读/必填；When加载及修改全局token；Then正常标题全部一致且token同步生效、主标题/描述不变。5文件179/179、员工/结果/Checkbox另42/42，完整vue-tsc+vite及diff检查通过；无后端/数据库变更，相关验收不适用。
   - Evidence/DoD: 真Chromium完整卡片四类标题同fontFamily/14px/600/22px/#1F2329，临时五token覆盖后均monospace/18px/500/28px/#AA2266，主标题/描述不变；恢复后截图../../ui-blueprints/PM-T004-T05-F23-implemented-global-item-title-tokens.png已查看，无pageerror。纯样式归并以实际组件/计算样式验收，登录态业务页与数据库未运行；无部署、容器替换、commit/push，不勾T05整体。
 
+- [ ] PM-T004-T05-F44 「设置分组」弹窗 DOM 还原（2026-12-09 用户确认）
+  - 范围：模板管理员现有「内容设置 → 添加内容 → 评估内容分人群可见 → 设置分组」。只做编辑稿内的弹窗、必填组名、可搜索多选、增加和移除；两组不显示移除，三组及以上每组可移除。取消不应用改动；沿用既有抽屉锁定。
+  - 契约：候选复用 `PerformanceAssessmentContentLayers.drawerContents` 与既有选择限制，不单独请求；未确认新增组选项的预填算法，不固化采集样本；不改工作流保存契约、权限、项目分组、员工可见性、迁移、UCP 或生产。
+  - UI：延续 T05 现有入口，按本轮 REA 的说明区、表单、滚动及底栏局部还原；复用 `PerformanceDialogShell`、`PerformancePromptNotice`、`PerformanceFormItem`、`PerformanceTextField`、`PerformanceSearchSelect` 和公共按钮，布局和状态取自设计 token。Spec 012 N0001/N0002/N0004/N0005、N1102–N1104。
+  - 验收：既有组件用例覆盖最少两组、逐组删除、数据驱动多选、必填、确定/取消和只读；前端类型检查、构建与本地浏览器截图验收，未取得的证据单独标明。
+  - 分组测试：用真实 Teleport 挂载弹窗及选项浮层，从实际 DOM 操作添加、删除和底栏提交；专项 4 项通过。选择器 23 项、内容设置页 112 项通过；另一次三文件回归 145 通过、5 失败（4 项提示断言、1 项流程页的模板使用提示条，非本轮修改项）。
+  - 构建证据（2026-12-09）：`npm --prefix hr-portal/frontend run build` 退出码 `0`；`vue-tsc --noEmit` 类型检查与 `vite build` 生产打包均通过。Vite 处理 4082 个模块，打包耗时 1 分 26 秒；VueUse 的 Rollup `#__PURE__` 注释警告不阻断构建。未部署。
+  - 视觉证据：使用实际 Vue 组件及合成候选，在本地 Chromium `1280×673`、DPR 1.5 实测两组 `840×536`、说明区 `110px`、三组 `840×609`、下拉 `240px`；正文溢出时出现 `8px` 滚动槽和底栏分隔线，添加入口和底栏保持位置，删回两组后恢复。`390×760` 无横向溢出。已查看本机 PNG（`%LOCALAPPDATA%/Temp/PM-T004-T05-F44-aligned-group-settings-{two,three}.png`、`PM-T004-T05-F44-aligned-group-scrollbar.png`）；不是实连后端或全状态逐像素验收。弹窗组件 UI 检查 0 违规。
+
 - [ ] PM-T004-T05 内容设置整体架构与空态还原
   - Goal: 根据用户提供的 `screenshot-20260819-112335.png` 与 SnapSpec，实现内容设置三栏整体架构。
   - Type: frontend/UI
