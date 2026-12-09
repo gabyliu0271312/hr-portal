@@ -115,6 +115,7 @@
   --ui-control-disabled-opacity: .6;
   --ui-toolbar-control-height: var(--control-height);
   --ui-toolbar-gap: var(--spacing-5);
+  --ui-field-placeholder-text: var(--color-text-tertiary);
   --ui-search-height: var(--control-height);
   --ui-search-padding-y: var(--spacing-1);
   --ui-search-padding-right: var(--spacing-2);
@@ -436,6 +437,7 @@
   --performance-checkbox-disabled: var(--color-border);
   --performance-field-label-gap: 8px;
   --performance-textarea-min-height: 49.3333px;
+  --performance-textarea-tall-min-height: 116px;
   --performance-member-avatar-size: 32px;
   --performance-member-avatar-background: #e5eaf5;
   --performance-member-avatar-color: #3b5b92;
@@ -1060,7 +1062,7 @@
   --performance-field-error-line-height: 20px;
   --performance-field-error-gap: var(--spacing-1);
   --performance-field-help-color: var(--color-text-secondary);
-  --performance-field-disabled-background: var(--color-surface-page);
+  --performance-field-disabled-background: var(--color-surface-disabled);
   --performance-field-disabled-text: var(--color-text-placeholder);
 
   /* Shared container behavior: used by shells, not as a substitute for a shell. */
@@ -1126,6 +1128,7 @@
   --performance-scope-highlight-color: #1456f0;
   /* 部门树（REA 实测） */
   --performance-tree-node-height: 30px;
+  --performance-tree-row-gap: calc(var(--spacing-1) / 2);
   --performance-tree-expand-size: 16px;
   --performance-tree-expand-icon-size: 10px;
   --performance-tree-indent: 16px;

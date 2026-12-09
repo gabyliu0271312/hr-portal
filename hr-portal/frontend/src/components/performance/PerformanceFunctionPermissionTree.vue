@@ -1,5 +1,5 @@
 <template>
-  <section class="function-permission-card" aria-labelledby="function-permission-title">
+  <UiSurface class="function-permission-card" role="region" aria-labelledby="function-permission-title" radius="all" min-width="0" shadow>
     <h2 id="function-permission-title">功能权限</h2>
     <p class="function-permission-description">选择该角色在系统中看到的模块入口、菜单、列表等</p>
 
@@ -15,11 +15,12 @@
         @toggle-select="toggleSelect"
       />
     </div>
-  </section>
+  </UiSurface>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import UiSurface from '../ui/UiSurface.vue'
 import FunctionPermissionNode from './FunctionPermissionNode.vue'
 
 export interface FunctionPermissionTreeNode {
@@ -108,8 +109,8 @@ function toggleSelect(node: FunctionPermissionTreeNode) {
 </script>
 
 <style scoped>
-.function-permission-card { box-sizing: border-box; width: min(100%, 800px); margin-bottom: 16px; padding: 20px; border: 1px solid transparent; border-radius: 8px; background: #fff; box-shadow: rgba(31, 35, 41, .02) 0 1px 2px -2px, rgba(31, 35, 41, .02) 0 2px 4px, rgba(31, 35, 41, .02) 0 2px 8px 2px; color: #1f2329; }
-.function-permission-card h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 24px; }
-.function-permission-description { margin: 4px 0 16px; color: #646a73; font-size: 14px; line-height: 22px; }
-.function-tree { display: grid; gap: 2px; }
+.function-permission-card { width: min(100%, var(--performance-form-surface-width)); }
+.function-permission-card h2 { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); line-height: var(--performance-header-title-line-height); }
+.function-permission-description { margin: var(--spacing-1) 0 var(--spacing-4); color: var(--color-text-tertiary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
+.function-tree { display: grid; gap: var(--performance-tree-row-gap); }
 </style>
