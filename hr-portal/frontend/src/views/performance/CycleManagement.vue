@@ -166,14 +166,14 @@
               </div>
               <div class="field-group">
                 <label for="cycle-name"><PerformanceRequiredLabel label="周期名称" /></label>
-                <input id="cycle-name" v-model.trim="form.name" required maxlength="128" class="wide-input" :aria-invalid="Boolean(fieldErrors['cycle-name']) || undefined" :aria-describedby="fieldErrors['cycle-name'] ? 'cycle-name-error' : undefined" />
+                <input id="cycle-name" v-model.trim="form.name" required maxlength="128" class="wide-input ui-field-state" :aria-invalid="Boolean(fieldErrors['cycle-name']) || undefined" :aria-describedby="fieldErrors['cycle-name'] ? 'cycle-name-error' : undefined" />
                 <small v-if="fieldErrors['cycle-name']" id="cycle-name-error" class="error" role="alert">{{ fieldErrors['cycle-name'] }}</small>
               </div>
               <div class="two-col field-row cycle-info-period-row">
                 <div class="field-group">
                   <label for="cycle-year"><PerformanceRequiredLabel label="年份" /></label>
                   <div class="year-picker">
-                    <button id="cycle-year" type="button" class="selector-control" aria-label="选择年份" aria-required="true" :aria-invalid="Boolean(fieldErrors['cycle-year']) || undefined" :aria-describedby="fieldErrors['cycle-year'] ? 'cycle-year-error' : undefined" :aria-expanded="yearPickerOpen" @click="toggleYearPicker"><span :class="{ 'selector-placeholder': !form.period_year }">{{ form.period_year || '请选择年份' }}</span><span class="selector-icon calendar-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2.25" y="3.25" width="11.5" height="10.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25" /><path d="M5 2.25v2M11 2.25v2M2.75 6h10.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" /><path d="M5 8.5h1.25M8 8.5h1.25M11 8.5h.01M5 11h1.25M8 11h1.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" /></svg></span></button>
+                    <button id="cycle-year" type="button" class="selector-control ui-field-state" aria-label="选择年份" aria-required="true" :aria-invalid="Boolean(fieldErrors['cycle-year']) || undefined" :aria-describedby="fieldErrors['cycle-year'] ? 'cycle-year-error' : undefined" :aria-expanded="yearPickerOpen" @click="toggleYearPicker"><span :class="{ 'selector-placeholder': !form.period_year }">{{ form.period_year || '请选择年份' }}</span><span class="selector-icon calendar-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2.25" y="3.25" width="11.5" height="10.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.25" /><path d="M5 2.25v2M11 2.25v2M2.75 6h10.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" /><path d="M5 8.5h1.25M8 8.5h1.25M11 8.5h.01M5 11h1.25M8 11h1.25" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" /></svg></span></button>
                     <small v-if="fieldErrors['cycle-year']" id="cycle-year-error" class="error" role="alert">{{ fieldErrors['cycle-year'] }}</small>
                     <div v-if="yearPickerOpen" class="picker-panel year-panel" role="dialog" aria-label="年份选择器" :style="yearPanelStyle">
                       <div class="picker-panel-header"><strong>{{ yearPageStart }} - {{ yearPageStart + yearPageSize - 1 }}</strong><div><button type="button" aria-label="上一组年份" :disabled="yearPageStart <= 1900" @click="changeYearPage(-1)">‹</button><button type="button" aria-label="下一组年份" :disabled="yearPageStart + yearPageSize > 2200" @click="changeYearPage(1)">›</button></div></div>
@@ -184,7 +184,7 @@
                 <div class="field-group">
                   <label for="cycle-type"><PerformanceRequiredLabel label="周期类型" /></label>
                   <div class="period-type-picker">
-                    <button id="cycle-type" type="button" class="selector-control" aria-label="选择周期类型" aria-required="true" :aria-invalid="Boolean(fieldErrors['cycle-type']) || undefined" :aria-describedby="fieldErrors['cycle-type'] ? 'cycle-type-error' : undefined" :aria-expanded="periodTypePickerOpen" @click="togglePeriodTypePicker"><span :class="{ 'selector-placeholder': !selectedPeriodOption }">{{ selectedPeriodOption?.label || '请选择' }}</span><span class="selector-icon arrow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3.414 7.086-.707.707a1 1 0 0 0 0 1.414l7.778 7.778a2 2 0 0 0 2.829 0l7.778-7.778a1 1 0 0 0-1.414-1.414l-7.071 7.071-7.071-7.071a1 1 0 0 0-1.414 0Z" fill="currentColor" /></svg></span></button>
+                    <button id="cycle-type" type="button" class="selector-control ui-field-state" aria-label="选择周期类型" aria-required="true" :aria-invalid="Boolean(fieldErrors['cycle-type']) || undefined" :aria-describedby="fieldErrors['cycle-type'] ? 'cycle-type-error' : undefined" :aria-expanded="periodTypePickerOpen" @click="togglePeriodTypePicker"><span :class="{ 'selector-placeholder': !selectedPeriodOption }">{{ selectedPeriodOption?.label || '请选择' }}</span><span class="selector-icon arrow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3.414 7.086-.707.707a1 1 0 0 0 0 1.414l7.778 7.778a2 2 0 0 0 2.829 0l7.778-7.778a1 1 0 0 0-1.414-1.414l-7.071 7.071-7.071-7.071a1 1 0 0 0-1.414 0Z" fill="currentColor" /></svg></span></button>
                     <small v-if="fieldErrors['cycle-type']" id="cycle-type-error" class="error" role="alert">{{ fieldErrors['cycle-type'] }}</small>
                     <div v-if="periodTypePickerOpen" class="picker-panel period-panel" role="listbox" aria-label="周期类型选择器" :style="periodPanelStyle">
                       <div v-for="group in periodTypeGroups" :key="group.label" class="period-group"><div class="period-group-label">{{ group.label }}</div><div class="period-group-options"><button v-for="option in group.options" :key="option.value" type="button" role="option" :aria-selected="selectedPeriodOption?.value === option.value" :class="{ active: selectedPeriodOption?.value === option.value }" @click="selectPeriodOption(option)">{{ option.label }}</button></div></div>
@@ -266,7 +266,7 @@
               <div class="switch-field"><label for="leaver-enabled">离职人员可在本周期成为被评估人</label><input id="leaver-enabled" v-model="form.leaver_enabled" type="checkbox" role="switch" :disabled="!leaverRangeEditable" /></div>
               <p class="field-description">开启后，离职人员也可在本周期项目中被圈选为被评估人。</p>
               <PerformanceDisabledReason v-if="!leaverRangeEditable" disabled :reason="editBaseline?.leaver_range_editable_reason || '绩效环节已开始，不能修改离职人员参评范围'"><span class="field-description">{{ editBaseline?.leaver_range_editable_reason || '绩效环节已开始，不能修改离职人员参评范围' }}</span></PerformanceDisabledReason>
-              <div v-if="form.leaver_enabled" class="sub-card"><div class="field-group"><label><PerformanceRequiredLabel label="离职日期范围" /></label><div class="two-col field-row"><input id="leaver-start" v-model="form.leaver_start_date" type="date" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-start']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-start'] ? 'leaver-start-error' : leaverDateError ? 'leaver-date-error' : undefined" /><input id="leaver-end" v-model="form.leaver_end_date" type="date" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-end']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-end'] ? 'leaver-end-error' : leaverDateError ? 'leaver-date-error' : undefined" /></div><small v-if="fieldErrors['leaver-start']" id="leaver-start-error" class="error" role="alert">{{ fieldErrors['leaver-start'] }}</small><small v-if="fieldErrors['leaver-end']" id="leaver-end-error" class="error" role="alert">{{ fieldErrors['leaver-end'] }}</small><small v-if="leaverDateError" id="leaver-date-error" class="error" role="alert">离职人员参评日期范围不合法</small></div><div class="field-group"><label>离职人员参评方式</label><PerformanceRadioGroup v-model="form.leaver_participation_mode" :options="leaverParticipationOptions" gap="var(--spacing-2) var(--spacing-5)" aria-label="离职人员参评方式" /></div></div>
+              <div v-if="form.leaver_enabled" class="sub-card"><div class="field-group"><label><PerformanceRequiredLabel label="离职日期范围" /></label><div class="two-col field-row"><input id="leaver-start" v-model="form.leaver_start_date" type="date" class="ui-field-state" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-start']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-start'] ? 'leaver-start-error' : leaverDateError ? 'leaver-date-error' : undefined" /><input id="leaver-end" v-model="form.leaver_end_date" type="date" class="ui-field-state" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-end']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-end'] ? 'leaver-end-error' : leaverDateError ? 'leaver-date-error' : undefined" /></div><small v-if="fieldErrors['leaver-start']" id="leaver-start-error" class="error" role="alert">{{ fieldErrors['leaver-start'] }}</small><small v-if="fieldErrors['leaver-end']" id="leaver-end-error" class="error" role="alert">{{ fieldErrors['leaver-end'] }}</small><small v-if="leaverDateError" id="leaver-date-error" class="error" role="alert">离职人员参评日期范围不合法</small></div><div class="field-group"><label>离职人员参评方式</label><PerformanceRadioGroup v-model="form.leaver_participation_mode" :options="leaverParticipationOptions" gap="var(--spacing-2) var(--spacing-5)" aria-label="离职人员参评方式" /></div></div>
             </section>
           </div>
         </div>
@@ -853,37 +853,32 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   line-height: 22px;
 }
 
-.form-card input:not([type='radio']):not([type='checkbox']),
-.form-card select,
-.selector-control {
+.selector-control,
+.form-card input[type='date'] {
   width: 100%;
-  height: 32px;
+  height: var(--performance-control-height);
   box-sizing: border-box;
-  padding: 0 12px;
+  padding: 0 var(--spacing-3);
+  border-radius: var(--performance-control-radius);
+  font: inherit;
+  line-height: var(--performance-input-line-height);
+}
+
+.selector-control,
+.form-card input[type='date']:not(:disabled) {
   color: var(--color-text-primary);
   background: var(--color-surface-card);
-  border: 1px solid var(--performance-control-border);
-  border-radius: 6px;
-  font: inherit;
-  line-height: 22px;
 }
 
 #cycle-name {
-  height: 30px;
-  padding: 4px 8px 4px 11px;
-}
-
-.form-card input:not([type='radio']):not([type='checkbox']):focus,
-.form-card select:focus,
-.selector-control:focus {
-  outline: 2px solid rgba(51, 112, 255, 0.25);
-  border-color: var(--color-primary);
-}
-
-.selector-control[aria-invalid='true'],
-.form-card input[aria-invalid='true'],
-.form-card select[aria-invalid='true'] {
-  border-color: var(--performance-field-border-invalid);
+  width: 100%;
+  height: var(--performance-input-compact-height);
+  padding: var(--performance-input-padding-y) var(--spacing-2) var(--performance-input-padding-y) var(--performance-input-padding-x);
+  color: var(--color-text-primary);
+  background: var(--color-surface-card);
+  border-radius: var(--performance-control-radius);
+  font: inherit;
+  line-height: var(--performance-input-line-height);
 }
 
 .two-col {

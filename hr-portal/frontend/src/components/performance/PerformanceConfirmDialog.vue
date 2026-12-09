@@ -32,7 +32,7 @@
           <p v-if="errorMessage" class="performance-confirm-dialog__body performance-confirm-dialog__error" role="alert">{{ errorMessage }}</p>
           <div v-if="requireConfirm" class="performance-confirm-dialog__confirm-field">
             <label class="performance-confirm-dialog__confirm-label" :for="confirmInputId">{{ confirmLabel }}<span class="performance-confirm-dialog__required-mark" aria-hidden="true">*</span></label>
-            <input :id="confirmInputId" v-model="confirmInput" class="performance-confirm-dialog__confirm-input" type="text" autocomplete="off" :disabled="loading" />
+            <input :id="confirmInputId" v-model="confirmInput" class="performance-confirm-dialog__confirm-input ui-field-state" type="text" autocomplete="off" :disabled="loading" />
           </div>
           <div v-if="$slots.check" id="performance-confirm-check" class="performance-confirm-dialog__check-field"><slot name="check" /></div>
         </header>
@@ -276,17 +276,13 @@ onBeforeUnmount(() => {
   height: var(--performance-dialog-viewport-inset);
   padding: var(--spacing-1) var(--spacing-2) var(--spacing-1) var(--performance-button-padding-x);
   box-sizing: border-box;
-  border: var(--ui-control-border-width) solid var(--color-line-control);
   border-radius: var(--performance-control-radius);
   font: 400 var(--font-size-md)/var(--performance-button-line-height) var(--font-sans);
-  color: var(--color-text-primary);
-  background: var(--color-surface-card);
-  transition: border-color 0.1s linear;
 }
 
-.performance-confirm-dialog__confirm-input:focus {
-  outline: none;
-  border-color: var(--color-text-danger-strong);
+.performance-confirm-dialog__confirm-input:not(:disabled) {
+  color: var(--color-text-primary);
+  background: var(--color-surface-card);
 }
 
 .performance-confirm-dialog__footer {

@@ -38,6 +38,7 @@
         <div class="metric-dimension-weight">
           <input
             id="metric-dimension-weight"
+            class="ui-field-state"
             :value="form.weight ?? ''"
             type="number"
             min="0"
@@ -269,11 +270,9 @@ watch(() => props.initialValue, value => { if (props.modelValue && props.mode ==
 .metric-dimension-switch-row { display: flex; align-items: center; gap: var(--spacing-2); margin-bottom: var(--spacing-5); color: var(--color-text-primary); font-size: var(--font-size-md); font-weight: 600; line-height: var(--performance-input-line-height); }
 .metric-dimension-switch-row--spaced { margin-top: var(--spacing-2); }
 .metric-dimension-weight { display: flex; width: 184px; height: var(--performance-control-height); max-width: 100%; }
-.metric-dimension-weight input { width: 150px; min-width: 0; padding: var(--spacing-1) var(--performance-input-padding-x); border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius) 0 0 var(--performance-control-radius); outline: 0; color: var(--color-text-primary); background: var(--color-bg-card); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); appearance: textfield; }
+.metric-dimension-weight input { width: 150px; min-width: 0; padding: var(--spacing-1) var(--performance-input-padding-x); border-radius: var(--performance-control-radius) 0 0 var(--performance-control-radius); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); appearance: textfield; }
+.metric-dimension-weight input:not(:disabled) { color: var(--color-text-primary); background: var(--color-bg-card); }
 .metric-dimension-weight input::-webkit-inner-spin-button, .metric-dimension-weight input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.metric-dimension-weight input:focus { border-color: var(--performance-field-border-focus); box-shadow: var(--performance-field-focus-ring); }
-.metric-dimension-weight input[aria-invalid="true"] { border-color: var(--performance-field-border-invalid); box-shadow: none; }
-.metric-dimension-weight input:disabled { background: var(--performance-field-disabled-background); cursor: not-allowed; }
 .metric-dimension-weight span { display: flex; align-items: center; justify-content: center; width: 34px; flex: 0 0 34px; box-sizing: border-box; border: 1px solid var(--performance-field-border); border-left: 0; border-radius: 0 var(--performance-control-radius) var(--performance-control-radius) 0; color: var(--color-text-primary); background: var(--color-surface-disabled); }
 .metric-dimension-checkbox-group { display: flex; flex-wrap: wrap; column-gap: var(--spacing-6); row-gap: var(--spacing-2); }
 .metric-dimension-checkbox-group :deep(.performance-checkbox) { width: auto; }

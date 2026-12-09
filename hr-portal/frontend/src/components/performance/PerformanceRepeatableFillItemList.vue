@@ -56,7 +56,7 @@
               <div v-if="item.questionType === 'single'" class="single-options">
                 <span class="single-options__legend">选项<i>*</i></span>
                 <div v-for="(option, index) in item.options || []" :key="option.id" class="single-options__row">
-                  <input class="single-options__input" :value="option.label" placeholder="请输入选项内容" :aria-label="`选项 ${index + 1}`" @input="updateOptionLabel(item, index, ($event.target as HTMLInputElement).value)">
+                  <input class="single-options__input ui-field-state" :value="option.label" placeholder="请输入选项内容" :aria-label="`选项 ${index + 1}`" @input="updateOptionLabel(item, index, ($event.target as HTMLInputElement).value)">
                   <button class="single-options__remove" type="button" :aria-label="`删除选项 ${index + 1}`" :disabled="(item.options || []).length <= 2" @click="removeOption(item, index)"><Delete /></button>
                 </div>
                 <button class="single-options__add" type="button" @click="addOption(item)"><Plus /> 添加选项</button>
@@ -164,8 +164,7 @@ function selectRating(item: FillItem, value: string) { const option = props.rati
 .single-options { display: flex; flex-direction: column; gap: var(--spacing-2); }
 .single-options__legend { color: var(--color-text-primary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .single-options__row { display: flex; align-items: center; gap: var(--spacing-2); }
-.single-options__input { flex: 1; min-width: 0; height: var(--performance-control-height); padding: 0 var(--spacing-3); box-sizing: border-box; border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); font-family: inherit; font-size: var(--font-size-md); line-height: var(--performance-input-line-height); color: var(--color-text-primary); }
-.single-options__input:focus { border-color: var(--color-primary-hover); outline: none; }
+.single-options__input { flex: 1; min-width: 0; height: var(--performance-control-height); padding: 0 var(--spacing-3); box-sizing: border-box; border-radius: var(--radius-md); font-family: inherit; font-size: var(--font-size-md); line-height: var(--performance-input-line-height); color: var(--color-text-primary); }
 .single-options__remove { display: inline-flex; align-items: center; justify-content: center; width: var(--performance-control-height); height: var(--performance-control-height); padding: 0; border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-text-tertiary); cursor: pointer; }
 .single-options__remove:disabled { color: var(--color-border); cursor: not-allowed; }
 .single-options__add { display: inline-flex; align-items: center; gap: var(--spacing-1); align-self: flex-start; height: var(--performance-control-height); padding: 0 var(--spacing-3); border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); background: var(--color-bg-card); font-family: inherit; font-size: var(--font-size-md); color: var(--color-text-primary); cursor: pointer; }

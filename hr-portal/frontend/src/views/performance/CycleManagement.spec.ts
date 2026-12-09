@@ -1276,6 +1276,8 @@ describe('CycleManagement', () => {
 
     expect(mocks.create).not.toHaveBeenCalled()
     expect(wrapper.get('#cycle-name').attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('#cycle-name').attributes('aria-describedby')).toBe('cycle-name-error')
+    expect(wrapper.get('#cycle-name').attributes('required')).toBeDefined()
     expect(wrapper.get('#cycle-name-error').text()).toBe('周期名称为必填')
     expect(wrapper.get('#cycle-year-error').text()).toBe('年份为必填')
     expect(wrapper.get('#cycle-type-error').text()).toBe('周期类型为必填')

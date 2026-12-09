@@ -1,12 +1,10 @@
 <template>
   <div class="performance-prompt-form" :class="`performance-prompt-form--${variant}`">
     <PerformanceFormItem label="标题">
-      <input
-        class="prompt-input"
-        type="text"
-        :value="modelValue.title"
+      <PerformanceTextField
+        :model-value="modelValue.title"
         aria-label="标题"
-        @input="updateField('title', ($event.target as HTMLInputElement).value)"
+        @update:model-value="updateField('title', $event)"
       />
     </PerformanceFormItem>
 
@@ -73,8 +71,6 @@ function updateField<Key extends keyof PerformancePromptValue>(key: Key, value: 
 
 <style scoped>
 .performance-prompt-form { min-width: 0; width: 100%; max-width: var(--performance-content-width); }
-.prompt-input { width: 100%; min-width: 0; height: var(--performance-control-height); padding: var(--performance-input-padding-y) var(--performance-input-padding-x); box-sizing: border-box; border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius); background: var(--color-bg-card); color: var(--color-text-primary); font: inherit; }
-.prompt-input:focus { border-color: var(--performance-field-border-focus); outline: 0; box-shadow: var(--performance-field-focus-ring); }
 .prompt-show-icon { margin-top: var(--spacing-2); }
 .performance-prompt-form--inline :deep(.performance-form-item) { margin-bottom: var(--performance-input-field-gap); }
 </style>

@@ -89,7 +89,7 @@ function select(item: PerformanceMemberFilterPreset) {
     <PerformancePopover :visible="visible && mode !== null" :anchor="anchor" :width="mode === 'save' ? 'var(--performance-member-filter-save-width)' : 'var(--performance-member-filter-value-width)'" align="end" side="bottom" role="dialog" name="member-filter-presets-layer" data-member-filter-layer :show-arrow="false" @close="mode = null">
       <div v-if="mode === 'save'" class="member-filter-presets__save">
         <label for="member-filter-preset-name">筛选条件名称<span class="member-filter-presets__required" aria-hidden="true"> *</span></label>
-        <input id="member-filter-preset-name" v-model="name" class="member-filter-presets__input" aria-label="筛选条件名称" :aria-invalid="!!error" maxlength="500" @input="error = ''" @keydown.enter.prevent="save" />
+        <input id="member-filter-preset-name" v-model="name" class="member-filter-presets__input ui-field-state" aria-label="筛选条件名称" :aria-invalid="!!error" maxlength="500" @input="error = ''" @keydown.enter.prevent="save" />
         <p v-if="error" role="alert">{{ error }}</p>
         <div class="member-filter-presets__actions"><UiButton size="small" :disabled="saving" @click="mode = null">取消</UiButton><UiButton size="small" variant="primary" :loading="saving" @click="save">保存</UiButton></div>
       </div>
@@ -116,8 +116,7 @@ function select(item: PerformanceMemberFilterPreset) {
 .member-filter-presets__save{display:flex;flex-direction:column;gap:var(--spacing-2)}
 .member-filter-presets__required,.member-filter-presets p{color:var(--color-danger)}
 .member-filter-presets p{margin:0}
-.member-filter-presets__input{box-sizing:border-box;width:100%;height:var(--performance-member-filter-control-height);border:var(--performance-popover-border-width) solid var(--performance-field-border);border-radius:var(--performance-control-radius);padding:0 var(--spacing-3);background:var(--color-bg-card);color:var(--color-text-primary);font:inherit}
-.member-filter-presets__input:focus{outline:none;border-color:var(--performance-field-border-focus)}
+.member-filter-presets__input{box-sizing:border-box;width:100%;height:var(--performance-member-filter-control-height);border-radius:var(--performance-control-radius);padding:0 var(--spacing-3);background:var(--color-bg-card);color:var(--color-text-primary);font:inherit}
 .member-filter-presets__actions{display:flex;justify-content:flex-end;gap:var(--spacing-2)}
 .member-filter-presets__list{display:flex;flex-direction:column}
 .member-filter-presets__item{display:flex;align-items:center;flex-wrap:wrap;gap:var(--spacing-2)}
