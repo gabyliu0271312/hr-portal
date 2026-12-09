@@ -142,6 +142,72 @@ def grant(data, identity, task_id, recipient, parent=None, source="a", mode="NON
 
 
 @pytest.mark.asyncio
+async def test_visible_adjusters_use_only_current_frozen_phase_and_effective_grants(data, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    task, node = data.tasks[0], data.nodes[0]
+    workspace.complete_rule(task, node, "a", "H", datetime(2026, 12, 1, tzinfo=UTC))
+    workspace.complete_rule(task, node, "b", "H", datetime(2026, 12, 2, tzinfo=UTC))
+    finished_grant = grant(data, 21, task.id, "SECRET")
+    finished_grant.authorization_settings = {**finished_grant.authorization_settings, "calibration_completed_at": "2026-12-03T00:00:00+00:00"}
+    pending_grant = grant(data, 22, task.id, "SECRET", source="b")
+    grant(data, 23, task.id, "E1", parent=99)
+    grant(data, 24, task.id, "E2", readonly=True)
+    grant(data, 25, data.tasks[2].id, "E1")
+    grant(data, 26, data.tasks[1].id, "E2")
+    grant(data, 27, task.id, "E1", source="not-frozen")
+    grant(data, 28, data.tasks[4].id, "E1").project_id = 2
+    data.session.commit()
+    assert await workspace.visible_adjusters(data.db, task, node, "E1") == []
+    assert await workspace.visible_adjusters(data.db, data.tasks[2], node, "SECRET") == []
+
+    monkeypatch.setattr(routes, "_template_task_detail", AsyncMock(return_value={}))
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        path = f"/api/v1/performance/tasks/{task.id}/template-task"
+        response = await client.get(path, params={"view": "drawer", "tab": "reference"})
+        assert response.status_code == 200
+        assert response.json()["calibration_adjusters"] == [
+            {"adjuster_id": "H", "display_name": "姓名H", "adjust_finished": True, "finished_time": "2026-12-02T00:00:00+00:00"},
+            {"adjuster_id": "SECRET", "display_name": "姓名SECRET", "adjust_finished": False, "finished_time": None},
+        ]
+        routes._template_task_detail.return_value = {}
+        assert "calibration_adjusters" not in (await client.get(path, params={"view": "edit"})).json()
+        data.actor.actor_ref = "E1"
+        routes._template_task_detail.return_value = {}
+        assert (await client.get(path, params={"view": "drawer"})).json()["calibration_adjusters"] == []
+    data.actor.actor_ref = "H"
+    pending_grant.status = "REVOKED"
+    data.session.commit()
+    assert (await workspace.visible_adjusters(data.db, task, node, "H"))[-1]["finished_time"] == "2026-12-03T00:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_visible_adjusters_count_same_phase_assignments_and_replace_effective_transfer(data):
+    task, node = data.tasks[0], data.nodes[0]
+    config = deepcopy(node.config)
+    config["calibration"]["phases"][0]["assignments"].append({"handler_ref": "SECRET", "employee_no": "E1", "source_rule_ids": ["a"]})
+    node.config = config
+    sibling = models.PerformanceNodeTask(id=99, project_id=task.project_id, cycle_ref=task.cycle_ref, member_snapshot_id=task.member_snapshot_id, node_snapshot_id=task.node_snapshot_id, target_employee_no=task.target_employee_no, handler_ref="SECRET", phase_id=task.phase_id, task_kind="calibration", status="completed", answers={}, submitted_at=datetime(2026, 12, 1, tzinfo=UTC))
+    data.session.add(sibling)
+    data.session.commit()
+    result = await workspace.visible_adjusters(data.db, task, node, "H")
+    assert [(row["adjuster_id"], row["adjust_finished"], row["finished_time"]) for row in result] == [("H", False, None), ("SECRET", False, None)]
+    transfer = grant(data, 41, sibling.id, "E1")
+    transfer.authorization_type = "TRANSFER"
+    data.session.commit()
+    assert [row["adjuster_id"] for row in await workspace.visible_adjusters(data.db, task, node, "H")] == ["H", "E1"]
+    assert await workspace.visible_adjusters(data.db, sibling, node, "SECRET") == []
+    sibling.revoked_at = datetime(2026, 12, 6, tzinfo=UTC)
+    data.session.commit()
+    assert await workspace.visible_adjusters(data.db, task, node, "H") == []
+
+
+@pytest.mark.asyncio
 async def test_delegations_independent_parent_child_and_revocation(data):
     parent = grant(data, 11, 1, "R")
     grant(data, 12, 2, "R")
