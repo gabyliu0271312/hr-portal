@@ -183,8 +183,9 @@ const ratingResult = (item: ContentItem) => {
   margin: 0;
   padding: 0;
   border: 0;
-  cursor: default;
+  cursor: not-allowed;
 }
+.performance-content-renderer--drawer-summary > .content-renderer-item--interactive :deep(*) { cursor: inherit; }
 .performance-content-renderer--drawer-summary > .content-renderer-item--interactive::before { content: none; }
 .performance-content-renderer--drawer-summary :deep(.performance-assessment-rich-text-field) { margin: 0; }
 .performance-content-renderer--drawer-summary :deep(.performance-assessment-rich-text-field__label) { margin-block-end: var(--spacing-2); }

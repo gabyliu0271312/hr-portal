@@ -494,6 +494,7 @@ const CreateMenu=defineComponent({props:{disabled:Boolean,allowedTypes:{type:Arr
 .created-item__title { display: block; font-weight: var(--performance-item-title-font-weight); line-height: var(--performance-item-title-line-height); }
 .created-item__description { margin: 0; color: var(--perf-n-600); line-height: var(--performance-item-title-line-height); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .created-item--unavailable .created-item__title { color: var(--color-text-disabled); }
+.created-item:not(.created-item--unavailable):hover .created-item__title { color: var(--perf-b-500); }
 .created-item__actions { display: flex; flex: none; align-items: center; gap: var(--spacing-3); }
 .created-item__actions :deep(.performance-expand-button.is-neutral) {
   width: var(--performance-icon-button-size);
