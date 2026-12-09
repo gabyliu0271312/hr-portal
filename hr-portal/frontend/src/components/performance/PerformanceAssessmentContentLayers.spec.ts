@@ -304,7 +304,13 @@ describe('PerformanceAssessmentContentLayers', () => {
     })
     const rows = wrapper.findAll('.created-item')
     expect(rows).toHaveLength(2)
-    expect(rows[1].get('input').attributes('disabled')).toBeDefined()
+    await wrapper.get('.expand-all-button').trigger('click')
+    for (const row of rows) {
+      expect(row.get('.created-item__leading').element.parentElement).toBe(row.element)
+      expect(row.get('.created-item__leading .ui-checkbox__box').exists()).toBe(true)
+      expect(row.find('.created-item__details').exists()).toBe(true)
+    }
+    expect(rows[1].get('.created-item__leading .performance-info-popover__anchor input').attributes('disabled')).toBeDefined()
     expect(wrapper.find('.content-selection-restriction').exists()).toBe(false)
     expect(wrapper.get('.create-button').element).toBeTruthy()
     expect(wrapper.find('.created-item__edit').element).toBeTruthy()

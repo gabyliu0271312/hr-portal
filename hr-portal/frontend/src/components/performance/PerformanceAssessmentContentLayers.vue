@@ -28,10 +28,12 @@
               <h3>评估内容</h3>
               <PerformanceContentOptionCard v-for="content in drawerContents" :key="content.id" variant="assessment" :expanded="expandedIds.has(content.id)" class="created-item" :class="{ 'created-item--unavailable': !canSelectContent(content) }">
                 <template #leading>
-                  <PerformanceInfoPopover v-if="!canSelectContent(content)" :content="selectionRestriction" variant="disabled-action" width="auto" class="created-item__leading">
-                    <PerformanceCheckbox :model-value="isContentSelected(content.id)" :label="content.name" disabled hide-label />
-                  </PerformanceInfoPopover>
-                  <PerformanceCheckbox v-else :model-value="isContentSelected(content.id)" :label="content.name" :disabled="displayOnly || isContentSelected(content.id)" hide-label class="created-item__leading" @update:model-value="toggleAvailableContent(content)" />
+                  <div class="created-item__leading">
+                    <PerformanceInfoPopover v-if="!canSelectContent(content)" :content="selectionRestriction" variant="disabled-action" width="auto">
+                      <PerformanceCheckbox :model-value="isContentSelected(content.id)" :label="content.name" disabled hide-label />
+                    </PerformanceInfoPopover>
+                    <PerformanceCheckbox v-else :model-value="isContentSelected(content.id)" :label="content.name" :disabled="displayOnly || isContentSelected(content.id)" hide-label @update:model-value="toggleAvailableContent(content)" />
+                  </div>
                 </template>
                 <strong class="created-item__title">{{ content.name }}</strong>
                 <template #description>
@@ -469,7 +471,7 @@ const CreateMenu=defineComponent({props:{disabled:Boolean,allowedTypes:{type:Arr
   scrollbar-gutter: stable;
 }
 .drawer-body:has(.created-list)::-webkit-scrollbar { width: var(--spacing-2); }
-.created-item__leading { grid-row: 1; align-self: center; width: var(--performance-checkbox-size); }
+.created-item__leading { grid-area: 1 / 1; align-self: stretch; display: flex; align-items: center; justify-content: center; }
 .created-item__title { display: block; font-weight: var(--performance-item-title-font-weight); line-height: var(--performance-item-title-line-height); }
 .created-item__description { margin: 0; color: var(--perf-n-600); line-height: var(--performance-item-title-line-height); overflow-wrap: anywhere; }
 .created-item--unavailable .created-item__title { color: var(--color-text-disabled); }
