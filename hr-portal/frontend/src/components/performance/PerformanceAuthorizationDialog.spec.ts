@@ -61,6 +61,7 @@ describe('PerformanceAuthorizationDialog', () => {
     const fullscreen = wrapper.getComponent(UiFullScreenModal)
     expect(fullscreen.props('title')).toBe('添加授权')
     expect(fullscreen.props('showFooter')).toBe(false)
+    expect(wrapper.get('form .ui-surface--radius-all').findAll('label').map(label => label.text())).toEqual(['选择用户', '授权角色'])
     const person = wrapper.getComponent(PerformancePersonSelect)
     expect(person.props()).toMatchObject({ multiple: false, keepSelectedOnSearch: true, placeholder: '请选择授权用户' })
     const roles = wrapper.getComponent(PerformanceSearchSelect)
