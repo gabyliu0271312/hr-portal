@@ -36,7 +36,7 @@ from app.performance.project_service import PerformanceProjectService, ProjectVa
 from app.performance.navigation_service import cycle_payload, project_payload, resolve_frontend_access, review_node_category
 from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 from app.performance.member_identity_service import (
-    PersonAvatarFields, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
+    PersonAvatarFields, creator_avatar_key, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
     hydrate_project_member_avatars, hydrate_project_member_rows, hydrate_task_people_rows,
 )
 from app.performance import shared_result_service as shared_results
@@ -8054,12 +8054,18 @@ async def project_management_authorization_records(
             if reviewee_name:
                 reviewees = [reviewee_name]
             batch_id = (getattr(persisted, "authorization_settings", None) or {}).get("batch_id")
+            actor_type, actor_ref = getattr(event, "actor_type", None), event.actor_ref
+            if "identity_switch" in state:
+                switch = state["identity_switch"]
+                switch = switch if isinstance(switch, dict) else {}
+                actor_type, actor_ref = switch.get("business_actor_type"), switch.get("business_actor_ref")
             result["transfer_records" if transfer else "authorization_records"].append({
                 **({"batch_id": batch_id} if batch_id else {}),
-                "id": str(event.id), "initiator": state.get("initiator_name") or event.actor_ref,
+                "id": str(event.id), "initiator": state.get("initiator_name") or actor_ref,
                 "status": "已撤销" if record_id in revoked or (persisted and persisted.status != "ACTIVE") else "已转交" if transfer else "已授权",
                 "authorized_person": state.get("recipient_name") or state.get("recipient_ref"),
-                "initiator_employee_no": event.actor_ref or "",
+                "initiator_employee_no": (actor_ref or "") if actor_type == "EMPLOYEE" else "",
+                "initiator_avatar_key": creator_avatar_key(actor_type, actor_ref),
                 "authorized_person_employee_no": state.get("recipient_employee_no") or state.get("recipient_ref") or "",
                 "reviewee_employee_nos": [event.employee_no] if event.employee_no else [],
                 "stages": state.get("stage_names") or [],
@@ -8090,11 +8096,14 @@ async def project_management_authorization_records(
             return not status_label or record["status"] == status_label
         result["authorization_records"] = [record for record in result["authorization_records"] if matches(record)]
         result["transfer_records"] = [record for record in result["transfer_records"] if matches(record)]
+    avatar_bindings = []
     for collection in (result["authorization_records"], result["transfer_records"]):
         for record in collection:
             record.pop("initiator_employee_no", None)
             record.pop("authorized_person_employee_no", None)
+            avatar_bindings.append((record, record.pop("initiator_avatar_key"), "initiator_"))
             record.pop("reviewee_employee_nos", None)
+    await hydrate_avatar_bindings(db, avatar_bindings)
     return result
 
 
