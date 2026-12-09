@@ -366,6 +366,8 @@
   --performance-reference-header-z-index: 30;
   --performance-cycle-stage-icon-tile-size: 40px;
   --performance-cycle-stage-icon-size: 22px;
+  --performance-cycle-stage-adjust-menu-width: 142px;
+  --performance-cycle-stage-adjust-menu-shadow: 0 4px 8px rgba(31, 35, 41, 0.1);
   --performance-icon-button-size: 24px;
   --performance-icon-size: 16px;
   --performance-info-icon-size: 16px;

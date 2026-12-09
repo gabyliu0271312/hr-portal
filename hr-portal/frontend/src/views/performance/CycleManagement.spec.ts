@@ -486,6 +486,74 @@ describe('CycleManagement', () => {
     wrapper.unmount()
   })
 
+  it('opens the stage adjustment menu on hover and keeps the unavailable transfer with an explanation', async () => {
+    mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], semester_stages: stageGroups, semester_stages_revision: 1, semester_stages_editable: true })
+    mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
+    mocks.stageOptions.mockResolvedValue({ stages: stageGroups, nodes: stageNodes })
+    mocks.update.mockResolvedValue(cycle)
+    const wrapper = await mountView('/performance/settings/cycles/1/edit', document.body)
+    try {
+      const card = wrapper.get('[data-stage-id="manager-stage"]')
+      const buttons = card.findAll<HTMLButtonElement>('.stage-adjust-trigger')
+      expect(card.findAll('thead th').map(header => header.text())).toEqual(['环节名称', '所属模板', '操作'])
+      expect((card.findAll('col')[2]!.element as HTMLElement).style.width).toBe('80px')
+      await buttons[0]!.trigger('mouseenter')
+      const menu = () => document.body.querySelector('[role="group"][aria-label="调整环节"]')
+      await vi.waitFor(() => expect(menu()).not.toBeNull())
+      const options = [...menu()!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      expect(options.map(item => item.textContent?.trim())).toEqual(['转移至', '设为新环节'])
+      expect(options[0]!.getAttribute('aria-disabled')).toBe('true')
+      options[0]!.dispatchEvent(new MouseEvent('mouseenter'))
+      await vi.waitFor(() => expect(document.body.textContent).toContain('暂无同类型的环节'))
+      expect(document.body.querySelector('[aria-label="转移至"][role="menu"]')).toBeNull()
+      options[1]!.click()
+      await flushPromises()
+      expect(wrapper.findAll('[data-stage-id]').length).toBe(2)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.update).toHaveBeenCalledWith(1, expect.objectContaining({
+        semester_stages: [expect.objectContaining({ members: [stageGroups[0]!.members[1]] }), expect.objectContaining({ members: [stageGroups[0]!.members[0]] })],
+        semester_stages_revision: 1,
+      }))
+    } finally { wrapper.unmount() }
+  })
+
+  it('uses a separate keyboard-accessible submenu and keeps the existing compatibility rules', async () => {
+    const other = { ...stageNodes[1]!, node_id: 'manager-102-next' }
+    const destination = { id: 'target-stage', name: '兼容环节', members: [{ template_id: other.template_id, node_id: other.node_id }] }
+    const groups = [...stageGroups, destination]
+    mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], semester_stages: groups, semester_stages_revision: 1, semester_stages_editable: true })
+    mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
+    mocks.stageOptions.mockResolvedValue({ stages: groups, nodes: [...stageNodes, other] })
+    mocks.update.mockResolvedValue(cycle)
+    const wrapper = await mountView('/performance/settings/cycles/1/edit', document.body)
+    try {
+      const action = wrapper.get('[data-stage-id="manager-stage"] .stage-adjust-trigger')
+      await action.trigger('keydown', { key: 'ArrowDown' })
+      const main = () => document.body.querySelector('[role="group"][aria-label="调整环节"]')
+      const transfer = () => main()?.querySelector<HTMLButtonElement>('[role="menuitem"][aria-haspopup="menu"]')
+      await vi.waitFor(() => expect(transfer()).toBeDefined())
+      expect(main()!.textContent).not.toContain('兼容环节')
+      await vi.waitFor(() => expect(document.activeElement).toBe(transfer()))
+      transfer()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      const item = () => document.body.querySelector<HTMLButtonElement>('[role="group"][aria-label="转移至"] [role="menuitem"]')
+      await vi.waitFor(() => expect(item()?.textContent).toBe('兼容环节'))
+      await vi.waitFor(() => expect(document.activeElement).toBe(item()))
+      item()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await vi.waitFor(() => expect(transfer()?.getAttribute('aria-expanded')).toBe('false'))
+      expect(document.activeElement).toBe(transfer())
+      transfer()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await vi.waitFor(() => expect(item()?.textContent).toBe('兼容环节'))
+      item()!.click()
+      await flushPromises()
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.update).toHaveBeenCalledWith(1, expect.objectContaining({
+        semester_stages: [expect.objectContaining({ members: [stageGroups[0]!.members[1]] }), expect.objectContaining({ members: [...destination.members, stageGroups[0]!.members[0]] })],
+      }))
+    } finally { wrapper.unmount() }
+  })
+
   it.each([true, false])('protects existing stage mappings during template edits (editable %s)', async editable => {
     mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], semester_stages: stageGroups, semester_stages_revision: 1, semester_stages_editable: editable })
     mocks.templateList.mockResolvedValue(stageNodes.map(node => ({ template_id: node.template_id, name: node.template_name, status: 'active' })))
