@@ -1,11 +1,14 @@
-import type { PerformanceAudienceGroup } from '@/api/performance'
+import type { PerformanceAudienceCondition, PerformanceAudienceGroup } from '@/api/performance'
 import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
+
+export function authorizationRuleOperatorLabel(operator: PerformanceAudienceCondition['operator']) {
+  return HIRE_DATE_OPERATOR_OPTIONS.find(option => option.value === operator)?.label || (operator === 'exclude' ? '不包含' : '包含')
+}
 
 export function formatAuthorizationRuleScope(orScope: PerformanceAudienceGroup[]) {
   return orScope.map(group => group.conditions.map(condition => {
     const field = PERFORMANCE_CONDITION_FIELDS[condition.field as PerformanceConditionField]?.label || condition.field
-    const operator = HIRE_DATE_OPERATOR_OPTIONS.find(option => option.value === condition.operator)?.label || (condition.operator === 'exclude' ? '不包含' : '包含')
-    return `${field} ${operator} ${condition.values.join('、')}`
+    return `${field} ${authorizationRuleOperatorLabel(condition.operator)} ${condition.values.join('、')}`
   }).join(' 且 ')).join(' 或 ') || '--'
 }
 

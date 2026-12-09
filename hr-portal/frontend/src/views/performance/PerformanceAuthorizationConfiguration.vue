@@ -4,6 +4,10 @@ import { ElMessage } from 'element-plus'
 import { performanceAuthRuleApi, performanceUserAuthorizationApi, type PerformanceAuthRule, type PerformanceUserAuthorization } from '@/api/performance'
 import { formatDisplayDateTime } from '@/utils/datetime'
 import PerformanceAuthorizationDialog from '@/components/performance/PerformanceAuthorizationDialog.vue'
+import PerformanceAuthorizationRoleLinks from '@/components/performance/PerformanceAuthorizationRoleLinks.vue'
+import PerformanceAuthorizationRuleSummary from '@/components/performance/PerformanceAuthorizationRuleSummary.vue'
+import PerformanceMemberIdentity from '@/components/performance/PerformanceMemberIdentity.vue'
+import { usePerformanceAuthorizationRuleOptions } from '@/composables/usePerformanceAuthorizationRuleOptions'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceContentSurface from '@/components/performance/PerformanceContentSurface.vue'
@@ -31,6 +35,7 @@ const dialogVisible = ref(false)
 const dialogMode = ref<'users' | 'rules'>('users')
 const userRows = ref<PerformanceUserAuthorization[]>([])
 const ruleRows = ref<PerformanceAuthRule[]>([])
+const ruleOptions = usePerformanceAuthorizationRuleOptions(computed(() => isRuleTab.value && ruleRows.value.length > 0))
 const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
@@ -47,11 +52,11 @@ const deletingRule = ref(false)
 const deleteRuleError = ref('')
 let sequence = 0
 const columns = computed<PerformanceTableColumn[]>(() => [
-  { key: 'subject', label: isRuleTab.value ? '用户范围' : '选择用户', width: 280 },
-  { key: 'roles', label: '授权角色', width: 200 },
-  { key: 'updated_by', label: '更新人', width: 160 },
-  { key: 'updated_at', label: '最近更新时间', width: 200 },
-  { key: 'actions', label: '操作', width: 160, fixed: 'right' },
+  { key: 'subject', label: isRuleTab.value ? '用户范围' : '选择用户', widthToken: isRuleTab.value ? '--performance-authorization-list-rule-width' : '--performance-authorization-list-column-width' },
+  { key: 'roles', label: '授权角色', widthToken: '--performance-authorization-list-column-width' },
+  { key: 'updated_by', label: '更新人', widthToken: '--performance-authorization-list-column-width' },
+  { key: 'updated_at', label: '最近更新时间', widthToken: '--performance-authorization-list-column-width' },
+  { key: 'actions', label: '操作', widthToken: '--performance-authorization-list-actions-width', fixed: 'right' },
 ])
 
 async function loadRows() {
@@ -163,9 +168,15 @@ async function exportRows() {
             </div>
           </template>
           <template #cell="{ row, column }">
-            <template v-if="column.key === 'subject'">{{ isRuleTab ? formatAuthorizationRuleScope(row.or_scope) : `${row.display_name}（${row.employee_no}）` }}</template>
-            <template v-else-if="column.key === 'roles'">{{ isRuleTab ? row.role_name : row.roles.map((role: any) => role.name).join('、') }}</template>
-            <template v-else-if="column.key === 'updated_by'">{{ row.updated_by || '--' }}</template>
+            <template v-if="column.key === 'subject'">
+              <PerformanceAuthorizationRuleSummary v-if="isRuleTab" :scope="row.or_scope" :options="ruleOptions" />
+              <PerformanceMemberIdentity v-else size="sm" record tag :display-name="row.display_name" />
+            </template>
+            <PerformanceAuthorizationRoleLinks v-else-if="column.key === 'roles'" :roles="isRuleTab ? [{ id: row.role_id, name: row.role_name }] : row.roles" />
+            <template v-else-if="column.key === 'updated_by'">
+              <PerformanceMemberIdentity v-if="row.updated_by" size="sm" record tag :display-name="row.updated_by" />
+              <template v-else>--</template>
+            </template>
             <template v-else-if="column.key === 'updated_at'">{{ formatDisplayDateTime(row.updated_at) }}</template>
             <div v-else-if="column.key === 'actions'" class="authorization-actions">
               <PerformancePermissionButton allowed op="U" :aria-label="isRuleTab ? '编辑规则' : '编辑授权'" @click="isRuleTab ? openEditRule(row) : openEditUser(row)">编辑</PerformancePermissionButton>
@@ -186,7 +197,8 @@ async function exportRows() {
 .authorization-tabs { --performance-line-tabs-surface: transparent; }
 .authorization-surface { margin-top: var(--spacing-4); padding: var(--spacing-25); }
 .authorization-surface :deep(.list-toolbar) { margin-bottom: var(--spacing-2); }
-.authorization-actions { display: inline-flex; align-items: center; gap: var(--spacing-2); white-space: nowrap; }
+.authorization-actions { display: inline-flex; align-items: center; gap: var(--spacing-4); white-space: nowrap; }
+.authorization-actions :deep(.performance-button--text) { height: var(--performance-button-line-height); padding: 0; border: 0; }
 .authorization-empty { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-3); padding: var(--spacing-8) 0; color: var(--color-text-secondary); }
 @media (max-width: 45rem) { .authorization-surface :deep(.list-toolbar) { flex-wrap: wrap; } }
 </style>

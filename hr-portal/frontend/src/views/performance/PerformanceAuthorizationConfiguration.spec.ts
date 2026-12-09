@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import PerformanceAuthorizationConfiguration from './PerformanceAuthorizationConfiguration.vue'
+import PerformanceAuthorizationRuleSummary from '@/components/performance/PerformanceAuthorizationRuleSummary.vue'
 import PerformanceCreateButton from '@/components/performance/PerformanceCreateButton.vue'
 import PerformanceListToolbar from '@/components/performance/PerformanceListToolbar.vue'
 import PerformanceManagementTable from '@/components/performance/PerformanceManagementTable.vue'
@@ -8,14 +10,19 @@ import pageSource from './PerformanceAuthorizationConfiguration.vue?raw'
 import routerSource from '@/router/index.ts?raw'
 
 const userApi = vi.hoisted(() => ({ list: vi.fn(), exportAll: vi.fn(), revoke: vi.fn() }))
-const ruleApi = vi.hoisted(() => ({ list: vi.fn(), exportAll: vi.fn(), remove: vi.fn() }))
+const ruleApi = vi.hoisted(() => ({ list: vi.fn(), options: vi.fn(), exportAll: vi.fn(), remove: vi.fn() }))
 vi.mock('@/api/performance', () => ({ performanceUserAuthorizationApi: userApi, performanceAuthRuleApi: ruleApi }))
 const messages = vi.hoisted(() => ({ info: vi.fn(), success: vi.fn(), error: vi.fn() }))
 vi.mock('element-plus', async (importOriginal) => ({ ...await importOriginal<typeof import('element-plus')>(), ElMessage: messages }))
 
 function mountPage() {
+  const emptyView = { template: '<div />' }
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/', component: emptyView },
+    { path: '/role/:roleId', name: 'PerformancePermissionRoleDetail', component: emptyView },
+  ] })
   return mount(PerformanceAuthorizationConfiguration, {
-    global: { stubs: {
+    global: { plugins: [router], stubs: {
       PerformanceManagementTable: { props: ['rows', 'columns', 'emptyText', 'total'], template: '<div class="management-table"><div v-for="column in columns" :key="column.key" class="column">{{ column.label }}</div><div v-for="row in rows" :key="row.id || row.user_id"><template v-for="column in columns" :key="column.key"><slot name="cell" :row="row" :column="column" /></template></div><slot v-if="!rows.length" name="empty" :loading="false" :text="emptyText" /></div>' },
       PerformancePermissionButton: { props: ['ariaLabel'], emits: ['click'], template: '<button :aria-label="ariaLabel" @click="$emit(\'click\')"><slot /></button>' },
       PerformanceAuthorizationDialog: { props: ['modelValue', 'mode', 'authorization', 'rule'], emits: ['update:modelValue', 'saved'], template: '<div v-if="modelValue" role="dialog">{{ mode }}</div>' },
@@ -32,6 +39,7 @@ describe('PerformanceAuthorizationConfiguration', () => {
     userApi.list.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
     userApi.revoke.mockResolvedValue(undefined)
     ruleApi.list.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
+    ruleApi.options.mockResolvedValue({ fields: [], people: [], organization_tree: [] })
     ruleApi.remove.mockResolvedValue(undefined)
   })
 
@@ -48,6 +56,7 @@ describe('PerformanceAuthorizationConfiguration', () => {
   it('switches to rule authorization and loads the real rule list', async () => {
     const rule = { id: 5, role_id: 11, role_name: '测试管理角色', or_scope: [{ conditions: [{ field: 'department', operator: 'include', values: ['研发'] }] }], updated_at: '2026-11-04T00:00:00Z', updated_by: '管理员' }
     ruleApi.list.mockResolvedValue({ items: [rule], total: 1, page: 1, page_size: 10 })
+    ruleApi.options.mockRejectedValueOnce({ response: { status: 403 } })
     const wrapper = mountPage()
     await flushPromises()
     await wrapper.findAll('[role="tab"]')[1].trigger('click')
@@ -55,8 +64,29 @@ describe('PerformanceAuthorizationConfiguration', () => {
     expect(ruleApi.list).toHaveBeenCalledWith('', 1, 10)
     expect(wrapper.findComponent(PerformanceCreateButton).props('label')).toBe('添加规则')
     expect(labels(wrapper)).toEqual(['用户范围', '授权角色', '更新人', '最近更新时间', '操作'])
-    expect(wrapper.text()).toContain('测试管理角色')
+    expect(wrapper.getComponent(PerformanceAuthorizationRuleSummary).text()).toContain('研发')
+    const link = wrapper.get('a.authorization-role-link')
+    expect(link.text()).toBe('测试管理角色')
+    expect(link.attributes('href')).toBe('/role/11')
+    await link.trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$router.currentRoute.value).toMatchObject({ name: 'PerformancePermissionRoleDetail', params: { roleId: '11' }, query: {} })
     expect(wrapper.find('[aria-label="删除规则"]').exists()).toBe(true)
+    expect(ruleApi.options).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('renders the direct user and updater as tags, and each role as its own link', async () => {
+    userApi.list.mockResolvedValue({ total: 1, items: [{ user_id: 8, display_name: '测试员工', employee_no: 'E8', updated_by: '测试更新人', roles: [{ id: 11, name: '角色一' }, { id: 12, name: '角色二' }] }] })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.findAll('.member-identity.is-tag').map(tag => tag.text())).toEqual(['测试员工', '测试更新人'])
+    expect(wrapper.findAll('a.authorization-role-link').map(link => [link.text(), link.attributes('href')])).toEqual([['角色一', '/role/11'], ['角色二', '/role/12']])
+    await wrapper.findAll('a.authorization-role-link')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$router.currentRoute.value).toMatchObject({ name: 'PerformancePermissionRoleDetail', params: { roleId: '12' }, query: {} })
+    expect(ruleApi.options).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('opens the real user dialog and keeps tab searches separate', async () => {
@@ -125,6 +155,42 @@ describe('PerformanceAuthorizationConfiguration', () => {
     expect(rows).toHaveLength(2)
     expect(rows[1][1]).toBe('测试管理角色')
     expect(pageSource).not.toMatch(/#[\da-fA-F]{3,8}\b|rgba?\(/)
+  })
+
+  it('shows the full rule on hover and focus only when the inline rule is incomplete', async () => {
+    let available = 190
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => available)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const width = this.classList.contains('auth-rule-summary__more') ? 18 : this.classList.contains('auth-rule-summary__prefix') ? 70 : 80
+      return new DOMRect(0, 0, width, 24)
+    })
+    const scope = [{ conditions: [{ field: 'employee' as const, operator: 'include' as const, values: ['E8', 'E9'] }] }]
+    const options = { fields: new Map(), departments: new Map(), people: new Map([['E8', { value: 'E8', label: '员工甲（E8）' }], ['E9', { value: 'E9', label: '员工乙（E9）' }]]) }
+    const wrapper = mount(PerformanceAuthorizationRuleSummary, { props: { scope, options }, attachTo: document.body })
+    try {
+      await flushPromises()
+      const row = wrapper.get('.auth-rule-summary__row:not(.auth-rule-summary__measure)')
+      expect(row.text()).toContain('员工甲')
+      expect(row.text()).not.toContain('员工乙')
+      const button = row.get('button')
+      expect(button.text()).toBe('...')
+      await button.trigger('mouseenter')
+      const tooltip = document.getElementById(button.attributes('aria-describedby') ?? '')
+      expect(tooltip?.textContent).toContain('员工乙')
+      await button.trigger('keydown.esc')
+      expect(document.querySelector('.authorization-rule-popover')).toBeNull()
+      await button.trigger('focus')
+      expect(document.querySelector('.authorization-rule-popover')?.textContent).toContain('员工乙')
+      available = 320
+      await wrapper.setProps({ scope: [{ conditions: [...scope[0].conditions] }] })
+      expect(row.text()).toContain('员工乙')
+      expect(row.find('button').exists()).toBe(false)
+      expect(document.querySelector('.authorization-rule-popover')).toBeNull()
+    } finally {
+      wrapper.unmount()
+      width.mockRestore()
+      rect.mockRestore()
+    }
   })
 
   it('deletes a rule after confirmation and reloads', async () => {

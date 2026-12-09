@@ -961,7 +961,7 @@ export interface PerformanceAuthRule {
 export interface PerformanceAuthRuleOptions {
   fields: Array<{ key: string; label: string; operators: string[]; option_source: string }>
   organization_tree: PerformanceHrbpOrganizationNode[]
-  people: Array<{ value: string; label: string; department?: string | null }>
+  people: Array<PersonAvatarFields & { value: string; label: string; department?: string | null }>
   roles: Array<{ id: number; name: string; function_permission_keys: string[] }>
   job_families: Array<{ value: string; label: string }>
   position_levels: Array<{ value: string; label: string }>
@@ -994,8 +994,8 @@ export const performanceAuthRuleApi = {
     const { data } = await api.get(authRulePath + '/export', { params: { keyword: keyword || undefined } })
     return data
   },
-  async options(): Promise<PerformanceAuthRuleOptions> {
-    const { data } = await api.get(authRulePath + '/options')
+  async options(config?: { suppressErrorToast?: boolean }): Promise<PerformanceAuthRuleOptions> {
+    const { data } = await api.get(authRulePath + '/options', config)
     return data
   },
   async resolveScope(orScope: PerformanceAudienceGroup[]): Promise<{ count: number; user_ids: string[]; group_counts: number[] }> {

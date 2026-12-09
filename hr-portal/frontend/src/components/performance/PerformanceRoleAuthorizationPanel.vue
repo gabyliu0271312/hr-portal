@@ -9,7 +9,9 @@ import PerformanceAuthorizationDialog from './PerformanceAuthorizationDialog.vue
 import PerformanceContentSurface from './PerformanceContentSurface.vue'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
-import { formatAuthorizationRuleScope } from './performanceConditionFields'
+import PerformanceAuthorizationRuleSummary from './PerformanceAuthorizationRuleSummary.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
+import { usePerformanceAuthorizationRuleOptions } from '@/composables/usePerformanceAuthorizationRuleOptions'
 import type { PerformanceTableColumn } from './performanceTableColumns'
 
 const props = defineProps<{ role: PerformanceRoleListItem; allowRules: boolean }>()
@@ -24,13 +26,13 @@ const page = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
 const records = ref<PerformanceRoleAuthorization[]>([])
+const ruleOptions = usePerformanceAuthorizationRuleOptions(computed(() => records.value.some(record => record.kind === 'rule')))
 const rows = computed(() => records.value.map(record => {
   const item = record.kind === 'user' ? record.authorization : record.rule
   return {
     id: record.kind === 'user' ? `user-${record.authorization.user_id}` : `rule-${record.rule.id}`,
     record,
-    scope: record.kind === 'rule' ? formatAuthorizationRuleScope(record.rule.or_scope) : '',
-    updatedBy: item.updated_by || '--',
+    updatedBy: item.updated_by,
     updatedAt: formatDisplayDateTime(item.updated_at),
   }
 }))
@@ -123,9 +125,13 @@ async function confirmDelete() {
       </template>
       <template #cell="{ row, column, value }">
         <template v-if="column.key === 'person'">
-          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" :display-name="row.record.authorization.display_name" />
+          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" record tag :display-name="row.record.authorization.display_name" v-bind="personAvatarProps(ruleOptions.people.get(row.record.authorization.employee_no))" />
+          <PerformanceAuthorizationRuleSummary v-else :scope="row.record.rule.or_scope" :options="ruleOptions" />
         </template>
-        <span v-else-if="column.key === 'scope'" class="role-authorization-scope" :title="row.scope || undefined">{{ row.scope }}</span>
+        <template v-else-if="column.key === 'updatedBy'">
+          <PerformanceMemberIdentity v-if="row.updatedBy" size="sm" record tag :display-name="row.updatedBy" />
+          <template v-else>--</template>
+        </template>
         <div v-else-if="column.key === 'actions'" class="role-authorization-actions">
           <UiButton variant="link" :disabled="loading || deletePending || (row.record.kind === 'rule' && !role.is_active)" @click="openForm(row.record.kind === 'user' ? 'users' : 'rules', row.record)">编辑</UiButton>
           <UiButton variant="link" :disabled="loading || deletePending" @click="openDelete(row.record, $event)">删除</UiButton>
@@ -148,7 +154,6 @@ async function confirmDelete() {
 .role-authorization-surface :deep(.is-overflowing-inline .is-fixed-right) { box-shadow: calc(-1 * var(--ui-control-border-width)) 0 var(--spacing-1) var(--ui-table-border-color), calc(-1 * var(--ui-control-border-width)) 0 var(--color-border); }
 .role-authorization-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: var(--spacing-4); padding-inline: var(--performance-role-authorization-empty-inset) var(--ui-table-cell-padding-inline); color: var(--performance-text-secondary); font: var(--font-weight-normal) var(--font-size-md)/var(--performance-popover-line-height) var(--performance-ui-font-family); }
 .role-authorization-empty svg { display: block; max-width: 100%; }
-.role-authorization-scope { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .role-authorization-actions { display: flex; gap: var(--spacing-2); }
 .role-authorization-actions :deep(.performance-button) { color: var(--color-action-primary-hover); }
 .role-authorization-actions :deep(.performance-button:disabled) { color: var(--performance-button-link-disabled-color); }
