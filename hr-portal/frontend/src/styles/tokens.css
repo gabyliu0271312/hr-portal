@@ -216,6 +216,8 @@
   --performance-template-tag-background: rgba(31, 35, 41, 0.1);
   --performance-template-tag-text: #646a73;
   --performance-template-description-color: #646a73;
+  --performance-template-description-line-height: 20px;
+  --performance-template-project-empty-height: 80px;
   --performance-template-list-state-height: 280px;
   --performance-template-list-pagination-height: 40px;
   --performance-identity-records-dialog-width: 900px;
@@ -346,6 +348,8 @@
   --performance-required-mark-width: 8px;
   --performance-header-back-width: 68px;
   --performance-header-inner-height: 28px;
+  --ui-page-header-back-padding-y: 2px;
+  --ui-page-header-focus-width: 2px;
   --performance-header-icon-size: 20px;
   --performance-header-divider-height: 16px;
   --performance-header-title-size: var(--font-size-lg);

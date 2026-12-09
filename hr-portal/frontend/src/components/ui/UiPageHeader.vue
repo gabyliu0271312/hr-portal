@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import SpaceLeftOutlinedIcon from '../performance/SpaceLeftOutlinedIcon.vue'
 
-defineProps<{ title: string }>()
+defineProps<{ title: string; titleId?: string }>()
 const emit = defineEmits<{ back: [] }>()
 </script>
 
@@ -13,7 +13,7 @@ const emit = defineEmits<{ back: [] }>()
         <span class="full-screen-modal-header-back-text">返回</span>
       </button>
       <span class="full-screen-modal-header-gap" aria-hidden="true"></span>
-      <span class="full-screen-modal-header-title">{{ title }}</span>
+      <span :id="titleId" class="full-screen-modal-header-title">{{ title }}</span>
       <span class="full-screen-modal-header-subtitle"><slot name="subtitle" /></span>
     </div>
     <div class="full-screen-modal-header-right">
@@ -49,7 +49,7 @@ const emit = defineEmits<{ back: [] }>()
   display: flex;
   flex: 0 0 var(--performance-header-back-width);
   align-items: center;
-  padding: 2px 4px;
+  padding: var(--ui-page-header-back-padding-y) var(--spacing-1);
   box-sizing: border-box;
   border: 0;
   border-radius: var(--performance-control-radius);
@@ -62,8 +62,8 @@ const emit = defineEmits<{ back: [] }>()
   background: var(--color-line-divider);
 }
 .full-screen-modal-header-back:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
+  outline: var(--ui-page-header-focus-width) solid var(--color-primary);
+  outline-offset: var(--ui-page-header-focus-width);
 }
 .full-screen-modal-header-back-icon {
   width: var(--performance-header-icon-size);
@@ -78,9 +78,9 @@ const emit = defineEmits<{ back: [] }>()
   line-height: var(--performance-header-title-line-height);
 }
 .full-screen-modal-header-gap {
-  width: 1px;
+  width: var(--ui-control-border-width);
   height: var(--performance-header-divider-height);
-  flex: 0 0 1px;
+  flex: 0 0 var(--ui-control-border-width);
   margin: 0 var(--spacing-4) 0 var(--spacing-3);
   background: var(--color-line-divider);
 }
