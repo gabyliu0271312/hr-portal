@@ -1929,6 +1929,33 @@ describe('authorization workspaces', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('shows the shared table empty state on both authorization record tabs after loading', async () => {
+    const { default: Records } = await import('./ProjectAuthorizationRecords.vue')
+    routeQuery.cycle_id = '1'
+    const emptyRecords = { cycle_id: 1, authorization_records: [], transfer_records: [] }
+    let finishLoading = () => {}
+    const records = vi.spyOn(projectManagementApi, 'authorizationRecords').mockReturnValue(new Promise(resolve => { finishLoading = () => resolve(emptyRecords) }))
+    const wrapper = mount(Records)
+    const illustration = 'tbody svg.metric-template-empty-illustration'
+    try {
+      await wrapper.vm.$nextTick()
+      const loadingState = wrapper.get('tbody [role="status"], tbody [role="progressbar"]')
+      expect(loadingState.attributes('aria-label') ?? loadingState.text()).toContain('正在加载记录')
+      expect(wrapper.find(illustration).exists()).toBe(false)
+      finishLoading()
+      await flushPromises()
+      for (const label of ['授权记录', '转交记录']) {
+        const tab = wrapper.findAll('[role="tab"]').find(item => item.text() === label)!
+        await tab.trigger('click')
+        expect(tab.attributes('aria-selected')).toBe('true')
+        expect(wrapper.get(illustration).isVisible()).toBe(true)
+        expect(wrapper.get('tbody').text()).toBe('暂无记录')
+      }
+    } finally {
+      wrapper.unmount(); records.mockRestore(); delete routeQuery.cycle_id
+    }
+  })
+
   it('locates the authorization ID on its page and scrolls the actual highlighted table row', async () => {
     const { default: Records } = await import('./ProjectAuthorizationRecords.vue')
     routeQuery.cycle_id = '1'; routeQuery.highlight_id = '21'; routeQuery.highlight_tab = 'transfer'
@@ -1963,6 +1990,7 @@ describe('authorization workspaces', () => {
       expect(table.props('scrollMode')).toBe('inner')
       expect(table.props('fitAvailableHeight')).toBe(true)
       expect(wrapper.findAll('tbody tr')).toHaveLength(10)
+      expect(wrapper.find('tbody svg.metric-template-empty-illustration').exists()).toBe(false)
       wrapper.getComponent(Pagination).vm.$emit('page-change', 4)
       await flushPromises()
       wrapper.getComponent(Pagination).vm.$emit('page-size-change', 20)
@@ -2130,6 +2158,7 @@ describe('authorization workspaces', () => {
     try {
       await flushPromises()
       expect(records).toHaveBeenCalledWith(1)
+      records.mockResolvedValueOnce({ cycle_id: 1, authorization_records: [], transfer_records: [] })
       await wrapper.findAll('button').find(button => button.text().includes('筛选'))!.trigger('click')
       await flushPromises()
       wrapper.findAllComponents(PersonFilter)[0].vm.$emit('update:modelValue', [{ value: 'E1', label: '员工一', subLabel: '研发部' }])
@@ -2137,6 +2166,8 @@ describe('authorization workspaces', () => {
       wrapper.getComponent(FilterActions).vm.$emit('confirm')
       await flushPromises()
       expect(records).toHaveBeenLastCalledWith(1, { from_ids: ['E1'] })
+      expect(wrapper.find('tbody svg.metric-template-empty-illustration').exists()).toBe(true)
+      expect(wrapper.get('tbody').text()).toBe('暂无记录')
       expect(wrapper.findAll('button').find(button => button.text().includes('筛选'))!.text()).toContain('筛选 (1)')
       await wrapper.findAll('button').find(button => button.text().includes('筛选'))!.trigger('click')
       await flushPromises()
@@ -2220,7 +2251,8 @@ describe('authorization workspaces', () => {
     const records = vi.spyOn(projectManagementApi, 'authorizationRecords').mockRejectedValue(new Error('denied'))
     const wrapper = mount(Records)
     await flushPromises()
-    expect(wrapper.text()).toContain('授权记录加载失败')
+    expect(wrapper.get('tbody [role="alert"]').text()).toBe('授权记录加载失败，请稍后重试')
+    expect(wrapper.find('tbody svg.metric-template-empty-illustration').exists()).toBe(false)
     expect(wrapper.findAll('.text-action')).toHaveLength(0)
     wrapper.unmount(); records.mockRestore(); delete routeQuery.cycle_id
   })
