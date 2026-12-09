@@ -14,7 +14,15 @@
           <template v-if="drawerContents.length">
             <div class="drawer-actions">
               <CreateMenu ref="createMenuRef" :disabled="displayOnly || !definitionEditable" :allowed-types="props.allowedTypes" @select="openModal" />
-              <button class="plain-button expand-all-button" type="button" :aria-expanded="allExpanded" @click="toggleAllExpanded"><ArrowDown v-if="!allExpanded" /><ArrowUp v-else /> {{ allExpanded ? '全部收起' : '全部展开' }}</button>
+              <UiButton class="expand-all-button" variant="text" :aria-expanded="allExpanded" @click="toggleAllExpanded">
+                <template #icon>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" :data-icon="allExpanded ? 'MinimizeOutlined' : 'ExpandOutlined'">
+                    <path v-if="allExpanded" fill="currentColor" d="M18.648 9.417h-2.6l4.48-4.48a1.019 1.019 0 0 0-.005-1.435.979.979 0 0 0-1.388 0l-4.487 4.486V5.417a1 1 0 1 0-2 0v5a.997.997 0 0 0 1 1h5a1 1 0 1 0 0-2ZM5.38 14.596h2.6l-4.48 4.48a1.019 1.019 0 0 0 .005 1.435.979.979 0 0 0 1.389 0l4.486-4.486v2.571a1 1 0 1 0 2 0v-5a.997.997 0 0 0-1-1h-5a1 1 0 1 0 0 2Z" />
+                    <path v-else fill="currentColor" d="M6.4 19H9a1 1 0 1 1 0 2H4a.997.997 0 0 1-1-1v-5a1 1 0 1 1 2 0v2.571l4.486-4.486a.979.979 0 0 1 1.389 0c.393.396.4 1.04.005 1.435L6.4 19ZM18.985 6.5l-4.428 4.429a.993.993 0 0 1-1.405 0 1.006 1.006 0 0 1-.003-1.421L17.657 5h-2.672a1 1 0 1 1 0-2h5a.997.997 0 0 1 1 1v5a1 1 0 1 1-2 0V6.5Z" />
+                  </svg>
+                </template>
+                {{ allExpanded ? '全部收起' : '全部展开' }}
+              </UiButton>
             </div>
             <section class="created-list" aria-label="评估内容">
               <h3>评估内容</h3>
@@ -128,7 +136,7 @@ import PerformanceRichTextEditor from './PerformanceRichTextEditor.vue'
 import PerformanceTemplateFieldRenderer from './PerformanceTemplateFieldRenderer.vue'
 import PerformanceAssessmentPreviewHeader from './PerformanceAssessmentPreviewHeader.vue'
 import type { PerformancePromptValue, PerformanceTemplateContentItem, PerformanceTemplateField } from '@/api/performance'
-import { ArrowDown, ArrowUp, CircleCheckFilled, Close, Plus } from '@element-plus/icons-vue'
+import { CircleCheckFilled, Close, Plus } from '@element-plus/icons-vue'
 import { ElEmpty } from 'element-plus'
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
 import PerformanceAssessmentEditorModal from './PerformanceAssessmentEditorModal.vue'
@@ -382,7 +390,6 @@ const CreateMenu=defineComponent({props:{disabled:Boolean,allowedTypes:{type:Arr
 .create-menu button:hover{background:var(--perf-n-200)}
 .drawer-actions{display:flex;align-items:center;justify-content:space-between}
 .drawer-actions .create-button{margin-top:var(--spacing-5)}
-.plain-button{margin-top:var(--spacing-5);border:0;background:transparent;font:inherit;cursor:pointer}
 .created-list{margin-top:var(--spacing-4)}
 .created-list h3{margin:0 0 var(--spacing-3);font-size:var(--font-size-md)}
 .created-list > .created-item + .created-item{margin-top:var(--performance-content-option-card-list-gap)}
@@ -453,9 +460,10 @@ const CreateMenu=defineComponent({props:{disabled:Boolean,allowedTypes:{type:Arr
 .success-toast svg{width:var(--performance-icon-size);color:var(--performance-assessment-success-toast-icon)}
 .toast-enter-active,.toast-leave-active{transition:opacity .15s,transform .15s}
 .toast-enter-from,.toast-leave-to{opacity:0;transform:translate(-50%,calc(-1 * var(--spacing-2)))}
-.expand-all-button{display:inline-flex;align-items:center;gap:var(--spacing-1);padding:calc(var(--spacing-1) / 2) var(--spacing-2);border-radius:var(--radius-md)}
-.expand-all-button:hover,.expand-all-button:focus-visible{background:var(--perf-n-200);outline:0}
-.expand-all-button svg{width:var(--performance-icon-size)}
+.expand-all-button{height:auto;margin-top:var(--spacing-5);padding:calc(var(--spacing-1) / 2) var(--spacing-2);border:0;border-radius:var(--radius-md);color:var(--perf-n-900);font:inherit}
+.expand-all-button:hover,.expand-all-button:focus-visible{background:var(--perf-n-200);color:var(--perf-b-500)}
+.expand-all-button :deep(.performance-button__content){gap:var(--spacing-1)}
+.expand-all-button svg{display:block;width:var(--performance-action-menu-icon-size);height:var(--performance-action-menu-icon-size)}
 .drawer-body:has(.created-list) {
   padding-inline-end: var(--spacing-25);
   scrollbar-gutter: stable;

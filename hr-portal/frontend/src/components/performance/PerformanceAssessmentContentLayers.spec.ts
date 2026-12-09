@@ -1237,6 +1237,16 @@ describe('PerformanceAssessmentContentLayers', () => {
       global: { stubs: { Teleport: true, Transition: false } },
     })
     const cards = wrapper.findAll('.created-item')
+    const bulkToggle = wrapper.get('.expand-all-button')
+    const expectBulkIcon = (expanded: boolean) => {
+      expect(bulkToggle.text()).toBe(expanded ? '全部收起' : '全部展开')
+      expect(bulkToggle.attributes('aria-expanded')).toBe(String(expanded))
+      const icon = bulkToggle.get('svg')
+      expect(icon.attributes('data-icon')).toBe(expanded ? 'MinimizeOutlined' : 'ExpandOutlined')
+      expect(icon.attributes('aria-hidden')).toBe('true')
+      expect(icon.get('path').attributes('d')).toMatch(expanded ? /^M18\.648 9\.417/ : /^M6\.4 19/)
+    }
+    expectBulkIcon(false)
     expect(wrapper.findAll('.created-item__details')).toHaveLength(0)
     for (const card of cards) {
       expect(card.get('.created-item__edit').attributes('disabled')).toBeDefined()
@@ -1245,8 +1255,9 @@ describe('PerformanceAssessmentContentLayers', () => {
     await cards[0].get('.performance-expand-button').trigger('click')
     expect(cards[0].get('.created-item__description').text()).toBe('总结说明')
     expect(cards[0].get('.created-item__details .performance-rich-text-box.is-readonly').text()).toContain('请填写重点工作')
-    await wrapper.get('.expand-all-button').trigger('click')
-    expect(wrapper.get('.expand-all-button').attributes('aria-expanded')).toBe('true')
+    expectBulkIcon(false)
+    await bulkToggle.trigger('click')
+    expectBulkIcon(true)
     expect(wrapper.findAllComponents(PerformanceContentRenderer).map(renderer => renderer.props('variant'))).toEqual(Array(4).fill('drawer-summary'))
     expect(cards[1].get('.created-item__details').text()).toContain('评级说明')
     expect(cards[1].get('[role="radio"]').attributes('disabled')).toBeDefined()
@@ -1266,7 +1277,8 @@ describe('PerformanceAssessmentContentLayers', () => {
     expect(selectedTagPreview.find('.tag-preview__selected-tag button').exists()).toBe(false)
     expect(tagDetails.findAll('input[type="checkbox"]:checked:disabled')).toHaveLength(2)
     expect(cards.map(card => (card.get('.created-item__leading input').element as HTMLInputElement).checked)).toEqual([true, false, false, false])
-    await wrapper.get('.expand-all-button').trigger('click')
+    await bulkToggle.trigger('click')
+    expectBulkIcon(false)
     expect(wrapper.findAll('.created-item__details')).toHaveLength(0)
     await cards[3].get('.performance-expand-button').trigger('click')
     await wrapper.setProps({ open: false })
