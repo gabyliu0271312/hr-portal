@@ -56,6 +56,7 @@ const voluntarySources = ref<PerformanceReview360Source[]>([])
 
 const projectContext = usePerformanceProjectContextStore()
 const loading = ref(Boolean(props.stableLoading))
+const feedbackReady = ref(false)
 const error = ref('')
 const invitationTips = ref<string[]>([])
 const keyword = ref('')
@@ -210,7 +211,10 @@ async function load() {
     voluntarySources.value = []
     error.value = taskPeopleMode.value ? `${tableTitle.value}列表加载失败，请稍后重试` : '360° 评估列表加载失败，请稍后重试'
   } finally {
-    if (sequence === requestSequence) loading.value = false
+    if (sequence === requestSequence) {
+      loading.value = false
+      feedbackReady.value = true
+    }
   }
 }
 
@@ -373,6 +377,7 @@ watch(filters, () => {
   void load()
 }, { deep: true })
 watch(taskScopeKey, () => {
+  feedbackReady.value = false
   const reset = communicationMode.value && filters.value.conditions.length > 0
   if (reset) filters.value = { logic: 'and', conditions: [] }
   page.value = 1
@@ -389,7 +394,8 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
 </script>
 
 <template>
-  <section class="feedback-panel" :class="{ 'feedback-panel--embedded': embedded }" :aria-label="taskPeopleMode ? tableTitle : '360° 反馈'">
+  <PerformanceLoadingIndicator v-if="!taskPeopleMode && !feedbackReady" class="feedback-entry-loading" label="正在加载 360° 评估" />
+  <section v-else class="feedback-panel" :class="{ 'feedback-panel--embedded': embedded }" :aria-label="taskPeopleMode ? tableTitle : '360° 反馈'">
     <div class="card-sticky-mask" aria-hidden="true"></div>
     <PerformancePromptNotice v-for="tip in invitationTips" :key="tip" class="feedback-invitation-tip" type="info" multiline role="status">{{ tip }}</PerformancePromptNotice>
     <PerformanceListToolbar
@@ -427,7 +433,7 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
       :sort-key="sortKey"
       :sort-order="sortOrder"
       sort-mode="remote"
-      sticky-header-top="var(--performance-table-sticky-top, 0px)"
+      sticky-header-top="var(--performance-table-sticky-top, 0)"
       @sort-change="onSortChange"
       @page-change="changePage"
       @page-size-change="changePageSize"
@@ -436,7 +442,6 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
       <template #cell="{ row, column }">
         <div v-if="column.key === 'name'" class="feedback-member">
           <PerformanceMemberIdentity table-cell v-bind="personAvatarProps(row)" :display-name="row.display_name" :identity-status="row.identity_status" />
-          <small v-if="aggregateMode">{{ sources?.find(source => source.project_id === row.project_id && source.node_id === row.node_id)?.project_name }} · {{ sources?.find(source => source.project_id === row.project_id && source.node_id === row.node_id)?.node_name }}</small>
         </div>
         <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" :allow-rejected="!taskPeopleMode" />
         <PerformanceRatingTag v-else-if="column.key.startsWith('rating:') && row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
@@ -447,7 +452,7 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
         <span v-else>{{ cellValue(row, column.key) }}</span>
       </template>
       <template #empty="{ loading: emptyLoading, text }">
-        <PerformanceLoadingIndicator v-if="emptyLoading && stableLoading" :label="`正在加载${tableTitle}`" />
+        <PerformanceLoadingIndicator v-if="emptyLoading && (stableLoading || !taskPeopleMode)" :label="taskPeopleMode ? `正在加载${tableTitle}` : '正在加载 360° 评估'" />
         <div v-else-if="emptyLoading" role="status">{{ text }}</div>
         <div v-else-if="error" class="feedback-empty feedback-empty--text" role="alert">{{ error }}<UiButton variant="secondary" @click="load">重新加载</UiButton></div>
         <div v-else class="feedback-empty" role="status">
@@ -481,15 +486,15 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
 <style scoped>
 .feedback-panel { min-width: 0; padding: 0 var(--spacing-5) var(--spacing-5); box-sizing: border-box; border-radius: var(--radius-lg); background: var(--color-bg-card); color: var(--color-text-primary); box-shadow: var(--shadow-dialog); --performance-table-container-padding: var(--performance-review-surface-inset); }
 .card-sticky-mask { position: sticky; top: calc(-1 * var(--performance-table-container-padding, 0)); z-index: var(--performance-member-sticky-mask-z-index); flex: none; height: var(--performance-review-surface-inset); margin: 0 calc(-1 * var(--spacing-5)); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--color-bg-card); }
-.feedback-panel--embedded { flex: none; padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: 0px; }
+.feedback-panel--embedded { flex: none; padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: 0; }
 .feedback-panel--embedded .card-sticky-mask { margin-top: calc(-1 * var(--performance-review-surface-inset)); }
+.feedback-entry-loading { flex: 1; min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); border-radius: var(--performance-content-surface-radius); }
 .feedback-invitation-tip { margin-bottom: var(--spacing-3); white-space: pre-wrap; }
 .feedback-invitation-tip :deep(.prompt-notice__text) { white-space: pre-wrap; }
 .feedback-member { min-width: 0; max-inline-size: var(--performance-member-list-content-max-width); }
-.feedback-member small { display: block; margin-top: 4px; overflow: hidden; color: var(--color-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .feedback-panel__completion { color: var(--color-primary); }
-.feedback-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-2); padding: 60px 0; color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: 22px; text-align: center; }
-.feedback-empty--text { min-height: 300px; display: grid; place-items: center; padding: 0; color: var(--color-text-secondary); }
+.feedback-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-2); padding: calc(var(--spacing-5) * 3) 0; color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); text-align: center; }
+.feedback-empty--text { min-height: calc(var(--spacing-5) * 15); display: grid; place-items: center; padding: 0; color: var(--color-text-secondary); }
 .feedback-empty__text { margin: 0; }
 .voluntary-dialog__footer { display: flex; justify-content: flex-end; gap: var(--performance-dialog-footer-gap); }
 </style>

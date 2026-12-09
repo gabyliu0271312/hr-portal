@@ -554,6 +554,28 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it('点击 360° 评估后先保留侧栏和标题，仅在卡片内加载，列表就绪后姓名不带项目名', async () => {
+    const scheduled = structuredClone(overview)
+    scheduled.categories[1].nodes[0].executor_role_code = 'assessment.reviewer_360'
+    vi.mocked(performanceReviewApi.overview).mockResolvedValue(scheduled)
+    let finish!: (value: Awaited<ReturnType<typeof performanceReview360FeedbackApi.list>>) => void
+    const list = vi.spyOn(performanceReview360FeedbackApi, 'list').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountView(document.body)
+    await flushPromises()
+    await wrapper.findAll('.review-node').find(node => node.text().includes('360°评估'))!.trigger('click')
+    expect(wrapper.get('.review-sidebar').isVisible()).toBe(true)
+    expect(wrapper.get('.review-heading h2').text()).toBe('360°评估')
+    expect(wrapper.get('.review-panel [role="progressbar"]').attributes('aria-label')).toBe('正在加载 360° 评估')
+    expect(wrapper.find('.review-panel .feedback-panel').exists()).toBe(false)
+    expect(list).toHaveBeenCalledTimes(1)
+    finish({ items: [{ task_id: 12, employee_no: 'E2', display_name: '同事', department: null, job_sequence: null, position_level: null, status: 'pending', source_label: '邀请', relationship: '', due_at: null }], total: 1, node_id: 'review-360', allow_voluntary_evaluation: false })
+    await flushPromises()
+    expect(wrapper.find('.review-panel [role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.get('.feedback-panel .performance-table-summary').text()).toContain('1个结果')
+    expect(wrapper.get('.feedback-member').text()).toBe('同事')
+    wrapper.unmount()
+  })
+
   it('aggregates feedback rows and voluntary candidates while retaining their real project and node', async () => {
     const sources = [
       { project_id: 1, node_id: 'first-360', project_name: '项目一', node_name: '360°评估' },
@@ -571,6 +593,7 @@ describe('PerformanceReview', () => {
     expect(list).toHaveBeenCalledWith(2, undefined, 'second-360')
     const table = wrapper.findComponent({ name: 'PerformanceManagementTable' })
     expect(table.props('rows')).toHaveLength(2)
+    expect(wrapper.findAll('.feedback-member').map(cell => cell.text())).toEqual(['同事', '同事'])
     table.vm.$emit('row-click', table.props('rows')[1])
     expect(wrapper.emitted('open-task')?.[0]?.[0]).toMatchObject({ task_id: 20, project_id: 2, node_id: 'second-360' })
     ;(wrapper.vm as unknown as { openVoluntaryDialog: () => void }).openVoluntaryDialog()
