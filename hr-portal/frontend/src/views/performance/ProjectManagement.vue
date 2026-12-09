@@ -94,7 +94,7 @@
 
 <script setup lang="ts">
 import type { PersonAvatarFields } from '@/components/ui/personAvatar'
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { providePerformanceFilterPreparation, usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import { memberListWarmFields } from '@/components/performance/performanceFilterTypes'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
@@ -150,6 +150,7 @@ const OVERVIEW_TABS: PerformanceLineTab[] = [
 const route = useRoute()
 const router = useRouter()
 const projectContext = usePerformanceProjectContextStore()
+provide('performance-people-entry-spinner', true)
 const managementContent = ref<HTMLElement | null>(null)
 const completionPanel = ref<InstanceType<typeof CompletionRatePanel> | null>(null)
 const memberList = ref<InstanceType<typeof ProjectMemberListPanel> | null>(null)

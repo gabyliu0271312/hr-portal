@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { personAvatarProps } from '@/components/ui/personAvatar'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
 import { projectManagementApi, type ProjectMatrixPerson, type ProjectMember, type PerformancePeopleProvider, type ProjectMemberPage } from '@/api/performance'
 import type { PerformanceTableColumn } from './performanceTableColumns'
 import { formatDisplayDateTime } from '@/utils/datetime'
@@ -12,6 +12,7 @@ import UiSurface from '@/components/ui/UiSurface.vue'
 import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
+import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
 import MetricTemplateEmptyIllustration from './MetricTemplateEmptyIllustration.vue'
 
@@ -43,6 +44,8 @@ const sortKey = ref('name')
 const sortOrder = ref<'asc' | 'desc' | ''>('asc')
 
 const columnSchema = ref<ProjectMemberPage | null>(null)
+const entrySpinner = inject('performance-people-entry-spinner', false)
+const showTable = computed(() => !entrySpinner || Boolean(columnSchema.value || props.people))
 const baseColumns: MemberColumnOption[] = [
   { key: 'name', label: '姓名', width: 422, locked: true, sortable: true },
   { key: 'department_path', label: '部门全路径', width: 422 },
@@ -201,12 +204,14 @@ onBeforeUnmount(() => { requestId++ })
   <UiFullScreenModal v-if="modelValue" class="matrix-people-dialog" title="人员列表" :show-footer="false" content-scroll="inner" @back="close">
     <template #subtitle><span class="matrix-people-subtitle">{{ subtitle }}</span></template>
     <div class="matrix-people-page">
-      <UiSurface class="matrix-people-surface" radius="all" min-width="0" padding="0 var(--ui-surface-padding) var(--ui-surface-padding)" shadow>
+      <UiSurface class="matrix-people-surface" :class="{ 'matrix-people-surface--loading': !showTable && loading }" radius="all" min-width="0" padding="0 var(--ui-surface-padding) var(--ui-surface-padding)" shadow>
       <p v-if="error" class="matrix-people-error" role="alert">{{ error }} <button type="button" @click="load">重新加载</button></p>
-      <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :show-filter="false" @search="search" @clear="clearSearch" />
-      <PerformanceTableSummary v-if="!legacyColumns && (columnSchema || people)" :total="total" :hidden-column-count="hiddenColumnCount" aria-live="polite" @columns="columnDrawerOpen = true" />
-      <div v-else-if="legacyColumns" class="matrix-people-result" aria-live="polite">{{ total }}个结果</div>
+      <PerformanceLoadingIndicator v-if="!showTable && loading" class="matrix-people-entry-loading" label="正在加载人员列表" />
+      <PerformanceListToolbar v-if="showTable" v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :show-filter="false" @search="search" @clear="clearSearch" />
+      <PerformanceTableSummary v-if="showTable && !legacyColumns && (columnSchema || people)" :total="total" :hidden-column-count="hiddenColumnCount" aria-live="polite" @columns="columnDrawerOpen = true" />
+      <div v-else-if="showTable && legacyColumns" class="matrix-people-result" aria-live="polite">{{ total }}个结果</div>
       <PerformanceManagementTable
+        v-if="showTable"
         class="matrix-people-table"
         :rows="rows"
         :columns="columns"
@@ -249,7 +254,7 @@ onBeforeUnmount(() => { requestId++ })
       </PerformanceManagementTable>
       </UiSurface>
     </div>
-    <ProjectMemberColumnDrawer v-if="!legacyColumns" v-model="columnDrawerOpen" :columns="availableColumns" :selected-keys="selectedKeys" @confirm="applyColumnKeys" />
+    <ProjectMemberColumnDrawer v-if="showTable && !legacyColumns" v-model="columnDrawerOpen" :columns="availableColumns" :selected-keys="selectedKeys" @confirm="applyColumnKeys" />
   </UiFullScreenModal>
 </template>
 
@@ -259,6 +264,8 @@ onBeforeUnmount(() => { requestId++ })
 .matrix-people-page { width: 100%; min-width: 0; min-height: 0; display: flex; flex: 1 1 0; padding: var(--ui-surface-padding); box-sizing: border-box; }
 .matrix-people-surface { width: 100%; min-height: 0; overflow: auto; }
 .matrix-people-surface::before { content: ''; display: block; height: var(--ui-surface-padding); }
+.matrix-people-surface--loading { display: flex; flex-direction: column; }
+.matrix-people-entry-loading { flex: 1; }
 .matrix-people-error { margin: 0 0 var(--spacing-3); color: var(--performance-field-error-color); font-size: var(--font-size-md); line-height: var(--ui-table-line-height); }
 .matrix-people-result { margin-bottom: var(--spacing-2); color: var(--ui-table-text-color); font-size: var(--ui-table-font-size); line-height: var(--ui-table-line-height); }
 .matrix-people-table :deep(.is-detail-link) { cursor: pointer; }
