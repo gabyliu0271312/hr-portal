@@ -3,12 +3,12 @@
     <div
       v-if="modelValue"
       class="performance-confirm-overlay"
-      :data-source-state-id="appearance === 'project-start' ? 'rea-project-start-confirm' : appearance === 'submit' ? 'rea-overdue-submit-confirm' : 'user-snapspec-20260831-template-delete-confirm'"
+      :data-source-state-id="appearance === 'project-start' ? 'rea-project-start-confirm' : appearance === 'submit' ? 'rea-overdue-submit-confirm' : appearance === 'workflow-template' ? 'rea-workflow-template-replace-confirm' : 'user-snapspec-20260831-template-delete-confirm'"
       @mousedown.self="appearance !== 'submit' && cancel()"
     >
       <section
         class="performance-confirm-dialog"
-        :class="{ 'performance-confirm-dialog--calibration-completion': appearance === 'calibration-completion', 'performance-confirm-dialog--wide': requireConfirm, 'performance-confirm-dialog--primary': confirmVariant === 'primary', 'performance-confirm-dialog--submit': appearance === 'submit', 'performance-confirm-dialog--project-start': appearance === 'project-start', 'performance-confirm-dialog--delegation': appearance === 'delegation', 'performance-confirm-dialog--result-opening': appearance === 'result-opening' }"
+        :class="{ 'performance-confirm-dialog--calibration-completion': appearance === 'calibration-completion', 'performance-confirm-dialog--wide': requireConfirm, 'performance-confirm-dialog--primary': confirmVariant === 'primary', 'performance-confirm-dialog--submit': appearance === 'submit', 'performance-confirm-dialog--project-start': appearance === 'project-start', 'performance-confirm-dialog--delegation': appearance === 'delegation', 'performance-confirm-dialog--result-opening': appearance === 'result-opening', 'performance-confirm-dialog--workflow-template': appearance === 'workflow-template' }"
         :role="appearance === 'calibration-completion' ? 'dialog' : 'alertdialog'"
         aria-modal="true"
         aria-labelledby="performance-confirm-title"
@@ -70,7 +70,7 @@ const props = withDefaults(defineProps<{
   confirmDisabled?: boolean
   confirmVariant?: 'danger' | 'primary'
   errorMessage?: string
-  appearance?: 'default' | 'submit' | 'project-start' | 'delegation' | 'result-opening' | 'calibration-completion'
+  appearance?: 'default' | 'submit' | 'project-start' | 'delegation' | 'result-opening' | 'calibration-completion' | 'workflow-template'
 }>(), {
   message: '后续配置项目将无法使用该模板，确定删除吗？',
   subject: '',
@@ -403,4 +403,11 @@ onBeforeUnmount(() => {
 .performance-confirm-dialog--result-opening .performance-confirm-dialog__title{align-items:flex-start}
 .performance-confirm-dialog--result-opening .performance-confirm-dialog__icon{align-items:center;color:var(--color-action-primary)}
 .performance-confirm-dialog--result-opening .performance-confirm-dialog__footer{padding-bottom:var(--performance-dialog-padding)}
+.performance-confirm-overlay:has(.performance-confirm-dialog--workflow-template) { background: var(--performance-overlay-dark); }
+.performance-confirm-dialog--workflow-template { box-shadow: none; }
+.performance-confirm-dialog--workflow-template .performance-confirm-dialog__header { min-height: 0; }
+.performance-confirm-dialog--workflow-template .performance-confirm-dialog__title { align-items: flex-start; }
+.performance-confirm-dialog--workflow-template .performance-confirm-dialog__icon { flex: none; color: var(--performance-prompt-info-icon); }
+.performance-confirm-dialog--workflow-template .performance-confirm-dialog__footer { padding-bottom: var(--performance-dialog-padding); }
+.performance-confirm-dialog--workflow-template .performance-confirm-dialog__button--danger { background: var(--performance-button-primary-background); border-color: var(--performance-button-primary-background); }
 </style>
