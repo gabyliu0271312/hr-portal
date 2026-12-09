@@ -1461,7 +1461,6 @@ onMounted(async () => {
 .page-name-settings__label{display:block;min-width:0;margin-bottom:8px;font-weight:600;line-height:22px}
 .page-name-settings__required{display:inline;width:8px;height:8px;margin:4px 0 4px 2px;vertical-align:text-bottom;fill:var(--color-text-danger-strong)}
 .page-name-settings :deep(.native-input){font:400 14px/22px var(--font-sans)}
-.page-name-settings :deep(.feishu-input-wrap:has(.error)){border-color:var(--performance-field-border-invalid)}
 .page-name-settings__error{display:block;margin-top:4px;color:var(--performance-field-error-color);font-size:14px;line-height:22px}
 /* REA 复议 final 面板「绩效结果设置」：标题 14px medium + 16×16 checkbox，垂直间距 14（text-normal px-10） */
 .recon-result-settings{margin-top:8px;color:var(--color-text-primary);font:400 14px/22px var(--font-sans)}

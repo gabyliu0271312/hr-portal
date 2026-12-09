@@ -70,7 +70,6 @@ function update(field: Field, value: string) {
 .reviewer-tag-field :deep(.feishu-input-wrap) { width: 100%; height: 32px; background: var(--color-bg-card); }
 .reviewer-tag-field :deep(.feishu-input-wrap .native-input) { width: 100%; flex: 1 1 auto; min-width: 0; height: 22px; }
 .reviewer-tag-field :deep(.feishu-input-placeholder) { width: 100%; }
-.reviewer-tag-field :deep(.feishu-input-wrap:has(.error)) { border-color: var(--performance-field-border-invalid); }
 .reviewer-tag-language { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); background: var(--performance-workbench-editor-language-tag-bg); color: var(--color-text-primary); font-size: var(--font-size-sm); line-height: 20px; white-space: nowrap; }
 .reviewer-tag-delete { display: flex; align-items: center; margin-left: var(--spacing-1); }
 .reviewer-tag-delete :deep(.performance-icon-button) { flex: 0 0 auto; }

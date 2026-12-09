@@ -110,7 +110,7 @@ defineExpose({ validate })
         <div class="cycle-360-condition">当 360° 评估人收到超过 <ElInputNumber id="cycle-invitation-count" v-model="invitation.range_count" :min="0" :max="99" :precision="0" :disabled="disabled" controls-position="right" aria-label="邀请提示数量" /> 个 360° 邀请时提示</div>
         <div v-for="language in languages" :key="language" class="cycle-360-tip-field">
           <label class="cycle-360-field-label" :for="`cycle-invitation-tip-${language}`"><PerformanceRequiredLabel :label="languages.length > 1 ? `提示内容（${language === 'en-US' ? '英文' : '中文'}）` : '提示内容'" /></label>
-          <textarea :id="`cycle-invitation-tip-${language}`" v-model="invitation.tips[language as 'zh-CN' | 'en-US']" :disabled="disabled" maxlength="5000" rows="1" placeholder="请输入" :aria-label="`${language === 'en-US' ? '英文' : '中文'}邀请提示内容`" />
+          <textarea class="ui-field-state" :id="`cycle-invitation-tip-${language}`" v-model="invitation.tips[language as 'zh-CN' | 'en-US']" :disabled="disabled" maxlength="5000" rows="1" placeholder="请输入" :aria-label="`${language === 'en-US' ? '英文' : '中文'}邀请提示内容`" />
         </div>
       </div>
     </div>
@@ -147,8 +147,8 @@ legend, .cycle-360-field-label { display: block; width: 100%; margin-bottom: var
 .cycle-360-condition :deep(.el-input-number) { width: var(--performance-cycle-360-invitation-input-width); }
 .cycle-360-settings :deep(.el-input-number .el-input__inner) { text-align: left; }
 .cycle-360-tip-field { margin-top: var(--spacing-3); }
-textarea { display: block; width: 100%; min-height: var(--performance-control-height); padding: var(--performance-input-padding-y) var(--performance-input-padding-x); box-sizing: border-box; resize: vertical; border: var(--ui-control-border-width) solid var(--color-line-control); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-text-primary); font: inherit; }
-textarea:focus-visible { outline: var(--ui-control-border-width) solid var(--color-primary); border-color: var(--color-primary); }
+textarea { display: block; width: 100%; min-height: var(--performance-control-height); padding: var(--performance-input-padding-y) var(--performance-input-padding-x); box-sizing: border-box; resize: vertical; border-radius: var(--radius-md); font: inherit; }
+textarea:not(:disabled) { background: var(--color-bg-card); color: var(--color-text-primary); }
 .cycle-360-error { margin: var(--performance-field-error-gap) 0 0; color: var(--performance-field-error-color); }
 .cycle-360-example-description { margin: 0 0 var(--spacing-2); }
 .cycle-360-example-image { display: block; width: 100%; height: auto; }

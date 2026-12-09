@@ -109,6 +109,7 @@ watch(() => [props.modelValue, props.project], () => {
       >
         <input
           id="project-name"
+          class="ui-field-state"
           v-model="form.name"
           maxlength="128"
           required
@@ -181,9 +182,6 @@ watch(() => [props.modelValue, props.project], () => {
 .project-scope-limit__label { display: inline-block; }
 .project-scope-limit__description { margin: var(--spacing-1) 0 var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .project-scope-limit__field--invalid .performance-audience-rule-editor { outline: 1px solid var(--performance-field-border-invalid); outline-offset: 1px; }
-.project-dialog-form :deep(#project-name) { box-sizing: border-box; width: 100%; height: var(--performance-control-height); padding: 4px var(--performance-input-padding-x); border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius); color: var(--color-text-primary); font: inherit; line-height: var(--performance-input-line-height); transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard); }
-.project-dialog-form :deep(#project-name:focus) { border-color: var(--performance-field-border-focus); outline: 0; box-shadow: var(--performance-field-focus-ring); }
-.project-dialog-form :deep(#project-name[aria-invalid="true"]) { border-color: var(--performance-field-border-invalid); box-shadow: none; }
-.project-dialog-form :deep(#project-name::placeholder) { color: var(--color-text-placeholder); }
+.project-dialog-form :deep(#project-name) { box-sizing: border-box; width: 100%; height: var(--performance-control-height); padding: var(--performance-input-padding-y) var(--performance-input-padding-x); border-radius: var(--performance-control-radius); color: var(--color-text-primary); font: inherit; line-height: var(--performance-input-line-height); }
 .project-dialog-footer { display: flex; justify-content: flex-end; gap: var(--performance-button-gap); }
 </style>

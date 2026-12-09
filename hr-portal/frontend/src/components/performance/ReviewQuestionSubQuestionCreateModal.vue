@@ -63,7 +63,7 @@ function submit() {
         </div>
         <div class="sub-question-modal-field">
           <PerformanceRequiredLabel label="名称" />
-          <input v-model="form.name" class="sub-question-modal-input" placeholder="请输入名称" />
+          <input v-model="form.name" class="sub-question-modal-input ui-field-state" placeholder="请输入名称" />
         </div>
         <div class="sub-question-modal-field">
           <span class="field-label">描述</span>
@@ -104,8 +104,7 @@ function submit() {
 .sub-question-modal-card { padding: var(--spacing-5) var(--spacing-5) 0; border-radius: var(--radius-lg); background: var(--color-bg-card); box-shadow: var(--shadow-card); }
 .sub-question-modal-card h3 { margin: 0 0 var(--spacing-4); color: var(--color-text-primary); font-size: var(--font-size-lg); font-weight: 600; line-height: 24px; }
 .sub-question-modal-field { margin-bottom: var(--spacing-5); }
-.sub-question-modal-input { width: 100%; height: var(--performance-control-height); padding: 4px var(--performance-input-padding-x); box-sizing: border-box; border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius); outline: none; font: inherit; transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard); }
-.sub-question-modal-input:focus { border-color: var(--performance-field-border-focus); box-shadow: var(--performance-field-focus-ring); }
+.sub-question-modal-input { width: 100%; height: var(--performance-control-height); padding: var(--performance-input-padding-y) var(--performance-input-padding-x); box-sizing: border-box; border-radius: var(--performance-control-radius); font: inherit; }
 .language-options { display: flex; flex-wrap: wrap; gap: var(--spacing-4); align-items: center; }
 .field-label { display: block; height: 22px; margin-bottom: var(--performance-field-label-gap); color: var(--color-text-primary); font-weight: 600; line-height: 22px; }
 .sub-question-modal-footer { display: flex; justify-content: flex-end; gap: var(--performance-button-gap); }

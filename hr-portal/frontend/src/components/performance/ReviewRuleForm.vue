@@ -224,7 +224,7 @@ defineExpose({ submit, preview, form })
       <div class="form-row">
         <div class="field-label"><PerformanceRequiredLabel label="名称" /></div>
         <div class="field-control">
-          <input v-model="form.name" class="native-input" :class="{ error: nameError }" placeholder="请输入名称" @input="emitValue" />
+          <input v-model="form.name" class="native-input ui-field-state" :class="{ error: nameError }" :aria-invalid="nameError || undefined" placeholder="请输入名称" @input="emitValue" />
           <span v-if="nameError" class="error-text">名称为必填</span>
         </div>
       </div>
@@ -289,9 +289,7 @@ defineExpose({ submit, preview, form })
 .field-control { min-width: 0; }
 .language-control { display: flex; align-items: center; gap: 24px; }
 .language-control :deep(.performance-checkbox) { width: auto; }
-.native-input { width: 100%; height: 32px; padding: 4px 11px; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; outline: none; color: #1f2329; font: 400 14px/22px inherit; }
-.native-input:focus { border-color: var(--performance-field-border-focus); }
-.native-input.error { border-color: #f54a45; }
+.native-input { width: 100%; height: var(--performance-control-height); padding: var(--performance-input-padding-y) var(--input-padding-x); box-sizing: border-box; border-radius: var(--control-radius); color: var(--color-text-primary); font: inherit; }
 .native-textarea { display: block; width: 100%; height: auto; min-height: 49px; padding: 4px 11px 22px; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; outline: none; field-sizing: content; resize: none; overflow-y: hidden; color: #1f2329; font: 400 14px/22px inherit; }
 .native-textarea:focus { border-color: var(--performance-field-border-focus); }
 .native-textarea:disabled { background: #f5f6f7; color: #8f959e; cursor: not-allowed; }
