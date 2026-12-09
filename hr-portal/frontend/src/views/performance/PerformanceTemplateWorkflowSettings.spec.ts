@@ -13,6 +13,38 @@ import textFieldSource from '@/components/performance/PerformanceTextField.vue?r
 config.global.stubs = { Teleport: true }
 
 describe('PerformanceTemplateWorkflowSettings', () => {
+  it('opens the workflow template menu on hover and shows a non-destructive replacement confirmation', async () => {
+    const wrapper = mount(PerformanceTemplateWorkflowSettings, { attachTo: document.body })
+    const entry = wrapper.get('button.template-entry')
+    const initialNodes = wrapper.findAll('.stage-node').map(node => node.text())
+    expect(entry.find('svg').exists()).toBe(true)
+    expect(entry.attributes('aria-expanded')).toBe('false')
+
+    await entry.trigger('mouseenter')
+    expect(entry.attributes('aria-expanded')).toBe('true')
+    await entry.trigger('mouseleave')
+    await wrapper.get('.performance-popover').trigger('mouseenter')
+    const option = wrapper.get('[role="menuitem"]')
+    expect(option.text()).toBe('360° 评估最佳实践模板')
+    await option.trigger('click')
+    expect(entry.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+    const dialog = wrapper.get('[role="alertdialog"]')
+    expect(dialog.text()).toContain('使用新模板后，现有评估流程将会被替换，确定使用吗？')
+    expect(dialog.get('.performance-confirm-dialog__button--danger').attributes('disabled')).toBeDefined()
+    await dialog.get('.performance-confirm-dialog__button--cancel').trigger('click')
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    expect(wrapper.findAll('.stage-node').map(node => node.text())).toEqual(initialNodes)
+    expect(document.activeElement).toBe(entry.element)
+
+    await entry.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(wrapper.get('[role="menuitem"]').element)
+    await wrapper.get('[role="menuitem"]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(entry.element)
+    wrapper.unmount()
+  })
+
   it.each([{ cycle_count: 1, project_count: 0 }, { cycle_count: 0, project_count: 0 }])('locks used node structure while saving both appeal text leaves %o', async usage_summary => {
     const nodes = [
       { node_id: 'final', node_type: 'evaluation', name: '终评', description: '', order: 1, executor_types: ['DIRECT_MANAGER'], executor_label: '实线上级', include_final_result: true, system: false },
@@ -23,6 +55,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     const wrapper = mount(PerformanceTemplateWorkflowSettings, { props: { templateId: 1 } })
     await flushPromises()
     expect(wrapper.find('.delete-node').exists()).toBe(false)
+    expect(wrapper.get('button.template-entry').attributes('disabled')).toBeDefined()
     await wrapper.get('.flow-connector').trigger('focus')
     expect(wrapper.find('.stage-popover').exists()).toBe(false)
     await wrapper.findAll('.stage-node')[1].trigger('click')

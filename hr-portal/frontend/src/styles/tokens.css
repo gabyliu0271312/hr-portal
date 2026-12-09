@@ -328,6 +328,10 @@
   --performance-workflow-description-height: 97px;
   --performance-workflow-menu-width: 312px;
   --performance-workflow-menu-option-height: 38px;
+  --performance-workflow-template-menu-option-height: 48px;
+  --performance-workflow-template-menu-icon-width: 26px;
+  --performance-workflow-template-menu-padding: 2px;
+  --performance-workflow-template-menu-inset: 3px;
   --performance-workflow-invite-scope-height: 98px;
   --performance-workflow-invite-role-height: 134px;
   --performance-workflow-invite-error-height: 156px;
