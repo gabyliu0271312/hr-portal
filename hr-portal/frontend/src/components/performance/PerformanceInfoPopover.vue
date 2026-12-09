@@ -3,7 +3,7 @@
     <span ref="anchor" class="performance-info-popover__anchor" :class="{ 'performance-info-popover__anchor--action': isAction, 'invite-info-icon': !isAction && !isText, 'performance-info-popover__anchor--empty': !hasContent }" :tabindex="hasContent ? 0 : -1" :style="isText ? { color: 'inherit' } : { '--performance-info-icon-color': iconColor }" :aria-label="hasContent ? ariaLabel : undefined" :aria-hidden="!hasContent" :aria-describedby="visible ? tooltipId : undefined" @mouseenter="scheduleOpen" @mouseleave="scheduleClose" @focusin="scheduleOpen" @focusout="close">
       <slot><svg width="16" height="16" viewBox="0 0 24 24" fill="none" data-icon="InfoOutlined" aria-hidden="true"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0 2C5.925 23 1 18.075 1 12S5.925 1 12 1s11 4.925 11 11-4.925 11-11 11Zm-1-7.5v-4a1 1 0 1 1 0-2h1.004c.55 0 .998.445.998.996.003 1.668-.002 3.336-.002 5.004h.5a1 1 0 1 1 0 2h-3a1 1 0 1 1 0-2h.5Zm1-7a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z" fill="currentColor" /></svg></slot>
     </span>
-    <PerformancePopover v-if="hasContent" :id="tooltipId" :visible="visible" :anchor="anchor" :width="width" :max-width="maxWidth" :max-height="imageList.length ? 'var(--performance-popover-max-height)' : undefined" :side="side" :gap="gap" :viewport-margin="viewportMargin" name="performance-info-popover" :class="[panelClass, { 'performance-info-popover--action': isAction, 'performance-info-popover--text': isText, 'performance-info-popover--grouped': groups?.length, 'invite-info-tooltip': !isAction && !isText }]" :style="popoverStyle" content-class="performance-info-popover__content" arrow-class="performance-info-popover__arrow" @close="close" @mouseenter="keepOpen(); emit('popover-enter')" @mouseleave="scheduleClose(); emit('popover-leave')">
+    <PerformancePopover v-if="hasContent && !superseded" :id="tooltipId" :visible="visible" :anchor="anchor" :fade="fade" :keep-mounted="retainPanel" :aria-hidden="fade && !visible ? true : undefined" :width="width" :max-width="maxWidth" :max-height="imageList.length ? 'var(--performance-popover-max-height)' : undefined" :side="side" :gap="gap" :viewport-margin="viewportMargin" name="performance-info-popover" :class="[panelClass, { 'performance-info-popover--action': isAction, 'performance-info-popover--text': isText, 'performance-info-popover--grouped': groups?.length, 'invite-info-tooltip': !isAction && !isText }]" :style="popoverStyle" content-class="performance-info-popover__content" arrow-class="performance-info-popover__arrow" @close="close" @after-leave="retainPanel = false" @mouseenter="keepOpen(); emit('popover-enter')" @mouseleave="scheduleClose(); emit('popover-leave')">
       <template v-if="groups?.length">
         <section v-for="group in groups" :key="group.title" class="performance-info-popover__group">
           <div class="performance-info-popover__heading">{{ group.title }}</div>
@@ -22,11 +22,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, onBeforeUnmount, ref, type CSSProperties } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
 import PerformancePopover from './PerformancePopover.vue'
 
-const props = withDefaults(defineProps<{ content?: string | string[]; image?: string | string[]; imageTitle?: boolean; imageFlush?: boolean; imageInset?: boolean; imageAlt?: string; imagePaddingX?: number | string; groups?: Array<{ title: string; lines: string[] }>; delay?: number; width?: number | string; maxWidth?: number | string; variant?: 'info' | 'disabled-action' | 'text'; overflowOnly?: boolean; side?: 'auto' | 'bottom' | 'right'; gap?: number | string; viewportMargin?: number; iconColor?: string; ariaLabel?: string; preserveNewlines?: boolean; panelClass?: string }>(), { content: '', delay: 124, width: 420, variant: 'info', overflowOnly: false, side: 'auto', gap: 10, viewportMargin: 16, ariaLabel: '查看说明', preserveNewlines: false, imageFlush: false, imagePaddingX: 0 })
-const emit = defineEmits<{ 'popover-enter': []; 'popover-leave': [] }>()
+const props = withDefaults(defineProps<{ content?: string | string[]; image?: string | string[]; imageTitle?: boolean; imageFlush?: boolean; imageInset?: boolean; imageAlt?: string; imagePaddingX?: number | string; groups?: Array<{ title: string; lines: string[] }>; delay?: number; width?: number | string; maxWidth?: number | string; variant?: 'info' | 'disabled-action' | 'text'; overflowOnly?: boolean; fade?: boolean; superseded?: boolean; side?: 'auto' | 'bottom' | 'right'; gap?: number | string; viewportMargin?: number; iconColor?: string; ariaLabel?: string; preserveNewlines?: boolean; panelClass?: string }>(), { content: '', delay: 124, width: 420, variant: 'info', overflowOnly: false, side: 'auto', gap: 10, viewportMargin: 16, ariaLabel: '查看说明', preserveNewlines: false, imageFlush: false, imagePaddingX: 0 })
+const emit = defineEmits<{ open: []; 'popover-enter': []; 'popover-leave': [] }>()
 const tooltipId = `performance-info-popover-${getCurrentInstance()!.uid}`
 const isAction = computed(() => props.variant === 'disabled-action')
 const isText = computed(() => props.variant === 'text')
@@ -46,6 +46,7 @@ const popoverStyle = computed(() => {
 })
 const anchor = ref<HTMLElement | null>(null)
 const visible = ref(false)
+const retainPanel = ref(false)
 let timer: ReturnType<typeof setTimeout> | null = null
 let closeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -62,7 +63,14 @@ function scheduleOpen() {
   if (props.overflowOnly && (!anchor.value || anchor.value.scrollWidth <= anchor.value.clientWidth)) return
   keepOpen()
   if (timer !== null) clearTimeout(timer)
-  timer = setTimeout(() => { visible.value = true; timer = null }, props.delay)
+  timer = null
+  if (retainPanel.value) { visible.value = true; return }
+  timer = setTimeout(() => {
+    timer = null
+    emit('open')
+    retainPanel.value = props.fade
+    visible.value = true
+  }, props.delay)
 }
 function close() {
   keepOpen()
@@ -70,6 +78,11 @@ function close() {
   timer = null
   visible.value = false
 }
+watch(() => props.superseded, superseded => {
+  if (!superseded) return
+  close()
+  retainPanel.value = false
+})
 onBeforeUnmount(close)
 </script>
 

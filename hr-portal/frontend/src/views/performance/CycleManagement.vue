@@ -29,8 +29,10 @@
           :key="cycle.id"
           :name="cycle.name"
           :selected="selected?.id === cycle.id"
+          :name-tooltip-superseded="activeCycleNameTooltip !== cycle.id"
           :can-manage="canManageCycles"
           :delete-disabled="hasStartedProjectFor(cycle)"
+          @open-name-tooltip="activeCycleNameTooltip = cycle.id"
           @select="selectCycle(cycle)"
           @edit="editCycleFromMenu(cycle)"
           @remove="removeCycleFromMenu(cycle)"
@@ -326,6 +328,7 @@ import { performanceApi, performanceCycleApi, performanceOtherSettingsApi, perfo
 const organizationFields = [{ key: 'company_org', label: '公司级组织' }, { key: 'department', label: '一级部门' }, { key: 'department_2', label: '二级部门' }, { key: 'department_3', label: '三级部门' }, { key: 'department_4', label: '四级部门' }, { key: 'department_5', label: '五级部门' }] as const
 const route = useRoute(); const router = useRouter(); const cycles = ref<PerformanceCycle[]>([]); const selected = ref<PerformanceCycle | null>(null); const loading = ref(false); const saving = ref(false); const deleting = ref(false); const editing = ref(false); const formMode = ref<'create' | 'edit'>('create'); const keyword = ref(''); const page = ref(1); const pageSize = ref(20); const total = ref(0); const formError = ref(''); const saveSuccess = ref(false); const accessContext = ref<PerformanceAccessContext | null>(null); const people = ref<PerformanceCyclePerson[]>([]); const peopleLoading = ref(false); const showPeople = ref(false); const peopleReason = ref(''); const deleteConfirm = ref(false); const initialForm = ref(''); const requestVersion = ref(0); const anchorObserver = ref<IntersectionObserver | null>(null)
 const projectDialogOpen = ref(false); const projectDialogMode = ref<'create' | 'edit' | 'copy'>('create'); const projectDialogProject = ref<PerformanceCycleProjectShell | null>(null); const projectSaving = ref(false); const projectActionSuccess = ref(''); const projectRemoveTarget = ref<PerformanceCycleProjectShell | null>(null); const projectRemoveOpen = ref(false); const projectRemoving = ref(false)
+const activeCycleNameTooltip = ref<number | null>(null)
 const projectCopyOpen = ref(false)
 const projectCopyLoading = ref(false)
 const projectCopySource = ref<PerformanceCycleProjectShell | null>(null)

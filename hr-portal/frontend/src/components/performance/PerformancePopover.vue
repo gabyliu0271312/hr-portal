@@ -1,12 +1,21 @@
 <template>
   <Teleport to="body">
-    <div v-if="keepMounted || (visible && anchor)" v-show="visible && !!anchor" v-bind="$attrs" ref="popover" class="performance-popover" :class="[name, `${name}--${placement}`]" :data-placement="placement" :style="position" :role="role" @mouseenter="$emit('mouseenter')" @mouseleave="$emit('mouseleave')">
-      <div class="performance-popover__content" :class="contentClass"><slot /></div>
-      <div v-if="showArrow" class="performance-popover__arrow" :class="[arrowClass, `performance-popover__arrow--${placement}`]" :style="horizontal ? { top: `${arrowLeft}px` } : { left: `${arrowLeft}px` }" aria-hidden="true">
-        <svg v-if="horizontal" width="8" height="16" viewBox="0 0 8 16" fill="none"><path d="M-.5 8v8h1c0-1.553.664-3.033 1.825-4.065l3.166-2.814a1.5 1.5 0 000-2.242L2.325 4.065A5.438 5.438 0 01.5 0h-1v8z" /></svg>
-        <svg v-else width="16" height="8" viewBox="0 0 16 8" fill="none"><path d="M8-.5H0v1c1.553 0 3.033.664 4.065 1.825l2.814 3.166a1.5 1.5 0 002.242 0l2.814-3.166A5.438 5.438 0 0116 .5v-1H8z" /></svg>
+    <Transition
+      name="performance-popover-fade"
+      :css="fade"
+      :appear="fade"
+      @after-leave="$emit('after-leave')"
+      @leave-cancelled="el => el.classList.add('performance-popover-fade-resuming')"
+      @after-enter="el => el.classList.remove('performance-popover-fade-resuming')"
+    >
+      <div v-if="keepMounted || (visible && anchor)" v-show="visible && !!anchor" v-bind="$attrs" ref="popover" class="performance-popover" :class="[name, `${name}--${placement}`]" :data-placement="placement" :style="position" :role="role" @mouseenter="$emit('mouseenter')" @mouseleave="$emit('mouseleave')">
+        <div class="performance-popover__content" :class="contentClass"><slot /></div>
+        <div v-if="showArrow" class="performance-popover__arrow" :class="[arrowClass, `performance-popover__arrow--${placement}`]" :style="horizontal ? { top: `${arrowLeft}px` } : { left: `${arrowLeft}px` }" aria-hidden="true">
+          <svg v-if="horizontal" width="8" height="16" viewBox="0 0 8 16" fill="none"><path d="M-.5 8v8h1c0-1.553.664-3.033 1.825-4.065l3.166-2.814a1.5 1.5 0 000-2.242L2.325 4.065A5.438 5.438 0 01.5 0h-1v8z" /></svg>
+          <svg v-else width="16" height="8" viewBox="0 0 16 8" fill="none"><path d="M8-.5H0v1c1.553 0 3.033.664 4.065 1.825l2.814 3.166a1.5 1.5 0 002.242 0l2.814-3.166A5.438 5.438 0 0116 .5v-1H8z" /></svg>
+        </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -32,8 +41,9 @@ const props = withDefaults(defineProps<{
   showArrow?: boolean
   closeOnOutside?: boolean
   keepMounted?: boolean
+  fade?: boolean
 }>(), { name: 'performance-popover', role: 'tooltip', align: 'center', side: 'auto', showArrow: true, closeOnOutside: false })
-const emit = defineEmits<{ close: []; mouseenter: []; mouseleave: [] }>()
+const emit = defineEmits<{ close: []; mouseenter: []; mouseleave: []; 'after-leave': [] }>()
 const popover = ref<HTMLElement | null>(null)
 const placement = ref<'top' | 'bottom' | 'right' | 'left'>('top')
 const horizontal = computed(() => placement.value === 'right' || placement.value === 'left')
@@ -149,5 +159,10 @@ onBeforeUnmount(cleanup)
 .performance-popover[data-placement="right"]>.performance-popover__arrow svg,.performance-popover[data-placement="left"]>.performance-popover__arrow svg{width:var(--performance-popover-arrow-height);height:var(--performance-popover-arrow-width)}
 .performance-popover[data-placement="right"]>.performance-popover__arrow svg{transform:translate(calc(-100% + var(--performance-popover-arrow-overlap)),-50%) rotate(180deg)}
 .performance-popover[data-placement="left"]>.performance-popover__arrow svg{transform:translate(calc(-1 * var(--performance-popover-arrow-overlap)),-50%)}
+.performance-popover-fade-leave-active { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .performance-popover-fade-enter-active, .performance-popover-fade-leave-active { transition: opacity var(--duration-fast) var(--ease-standard); }
+  .performance-popover-fade-enter-from:not(.performance-popover-fade-resuming), .performance-popover-fade-leave-to { opacity: 0; }
+}
 .performance-popover.is-dark { --performance-popover-background: var(--color-text-primary); --performance-popover-border: var(--color-text-primary); --performance-popover-border-width: 0; --performance-popover-radius: var(--radius-sm); --performance-popover-padding-y: var(--spacing-1); --performance-popover-padding-x: var(--spacing-2); --performance-popover-shadow: none; --performance-popover-min-width: 0; color: var(--color-bg-card); }
 </style>

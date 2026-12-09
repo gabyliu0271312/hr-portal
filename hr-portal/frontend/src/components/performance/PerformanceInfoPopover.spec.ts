@@ -36,6 +36,31 @@ describe('PerformanceInfoPopover', () => {
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
   })
 
+  it('复用正在淡出的浮层，切换到另一周期时立即移除旧浮层', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(PerformanceInfoPopover, {
+      attachTo: document.body,
+      props: { content: '完整周期名称', variant: 'text', fade: true },
+      global: { stubs: { transition: false } },
+    })
+    const anchor = wrapper.get('.performance-info-popover__anchor')
+    await anchor.trigger('mouseenter')
+    await vi.advanceTimersByTimeAsync(124)
+    const panel = document.getElementById(anchor.attributes('aria-describedby') ?? '')!
+    expect(panel.classList.contains('performance-popover-fade-enter-active')).toBe(true)
+    await anchor.trigger('mouseleave')
+    await vi.advanceTimersByTimeAsync(124)
+    expect(panel.getAttribute('aria-hidden')).toBe('true')
+    expect(panel.classList.contains('performance-popover-fade-leave-active')).toBe(true)
+    await anchor.trigger('mouseenter')
+    expect(document.getElementById(anchor.attributes('aria-describedby') ?? '')).toBe(panel)
+    expect(panel.classList.contains('performance-popover-fade-leave-active')).toBe(false)
+    expect(panel.classList.contains('performance-popover-fade-resuming')).toBe(true)
+    await wrapper.setProps({ superseded: true })
+    expect(panel.isConnected).toBe(false)
+    expect(anchor.attributes('aria-describedby')).toBeUndefined()
+  })
+
   it.each([
     { left: 100, right: 200, placement: 'right', expectedLeft: '210px' },
     { left: 900, right: 1000, placement: 'left', expectedLeft: '630px' },
