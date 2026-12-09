@@ -145,7 +145,7 @@ async function exportRows() {
 
 </script>
 <template>
-  <section class="authorization-configuration">
+  <section class="authorization-configuration" tabindex="-1">
     <h1 class="authorization-title">授权配置</h1>
     <PerformanceLineTabs v-model="activeTab" :tabs="tabs" class="authorization-tabs" flush>
       <PerformanceContentSurface class="authorization-surface">

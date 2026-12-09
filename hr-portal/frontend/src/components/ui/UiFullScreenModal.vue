@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import UiFixedActionBar from './UiFixedActionBar.vue'
 import UiPageHeader from './UiPageHeader.vue'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   title: string
+  modal?: boolean
   showFooter?: boolean
   submitting?: boolean
   contentScroll?: 'page' | 'inner'
@@ -19,10 +21,46 @@ const emit = defineEmits<{
   preview: []
   cancel: []
 }>()
+const panel = ref<HTMLElement>()
+let previousFocus: HTMLElement | null = null
+function keepFocus(event: FocusEvent) {
+  if (panel.value && event.target instanceof Node && !panel.value.contains(event.target)) panel.value.focus()
+}
+onMounted(() => {
+  if (!props.modal) return
+  previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  panel.value?.focus()
+  document.addEventListener('focusin', keepFocus)
+})
+onBeforeUnmount(() => {
+  if (!props.modal) return
+  document.removeEventListener('focusin', keepFocus)
+  const fallback = panel.value?.parentElement
+  void nextTick(() => (previousFocus?.isConnected ? previousFocus : fallback)?.focus())
+})
+function onKeydown(event: KeyboardEvent) {
+  if (!props.modal || !panel.value || event.defaultPrevented || event.isComposing) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('back')
+  }
+  if (event.key !== 'Tab') return
+  const controls = [...panel.value.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')]
+    .filter(node => node.tabIndex >= 0 && node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden')
+  const first = controls[0], last = controls[controls.length - 1]
+  const active = document.activeElement
+  if (!first || active === panel.value || (!event.shiftKey && active === last) || (event.shiftKey && active === first)) {
+    event.preventDefault()
+    const next = event.shiftKey ? last : first
+    if (next) next.focus()
+    else panel.value.focus()
+  }
+}
 </script>
 
 <template>
-  <div class="full-screen-modal">
+  <div ref="panel" class="full-screen-modal" :role="modal ? 'dialog' : undefined" :aria-modal="modal || undefined" :tabindex="modal ? -1 : undefined" @keydown="onKeydown">
     <UiPageHeader :title="title" @back="emit('back')">
       <template #subtitle><slot name="subtitle" /></template>
       <template #actions><slot name="actions" /></template>

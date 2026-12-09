@@ -14,6 +14,8 @@
     :clearable="clearable"
     :input-fill="!multiple && !keepSelectedOnSearch"
     :hide-selected-on-query="!multiple && !keepSelectedOnSearch"
+    :preserve-tag="!multiple && keepSelectedOnSearch"
+    :inline-popup="inlinePopup"
     :disabled-surface="disabledSurface"
     :hide-arrow="hideArrow"
     :auto-height="autoHeight"
@@ -103,6 +105,7 @@ const props = withDefaults(defineProps<{
   multiple?: boolean
   closeOnSelect?: boolean
   keepSelectedOnSearch?: boolean
+  inlinePopup?: boolean
   highlightActiveOption?: boolean
   optionStyle?: 'checkmark' | 'none'
   optionLayout?: 'default' | 'detailed'

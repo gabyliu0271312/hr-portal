@@ -911,6 +911,7 @@ export interface PerformanceUserAuthorization {
   login_name: string
   employee_no: string
   role_ids: number[]
+  revision: string
   roles: Array<{ id: number; name: string; function_permission_keys: string[] }>
   updated_at: string
   updated_by?: string | null
@@ -919,6 +920,7 @@ export interface PerformanceUserAuthorization {
 export interface PerformanceUserAuthorizationOptions {
   users: Array<{ value: string; label: string; display_name: string; employee_no: string }>
   roles: Array<{ id: number; name: string; function_permission_keys: string[]; assignable: boolean }>
+  next_offset: number | null
 }
 
 const userAuthorizationPath = '/performance/permission-settings/roles/user-authorizations'
@@ -931,13 +933,15 @@ export const performanceUserAuthorizationApi = {
     const { data } = await api.get(userAuthorizationPath + '/export', { params: { keyword: keyword || undefined } })
     return data
   },
-  async options(keyword = ''): Promise<PerformanceUserAuthorizationOptions> {
-    const { data } = await api.get(userAuthorizationPath + '/options', { params: { keyword: keyword || undefined } })
+  async options(keyword = '', offset = 0): Promise<PerformanceUserAuthorizationOptions> {
+    const { data } = await api.get(userAuthorizationPath + '/options', { params: { keyword: keyword || undefined, offset: offset || undefined } })
     return data
   },
-  async save(userId: number, roleIds: number[], edit = false): Promise<PerformanceUserAuthorization> {
+  async save(userId: number, roleIds: number[], expectedRevision?: string): Promise<PerformanceUserAuthorization> {
     const payload = { user_id: userId, role_ids: roleIds }
-    const { data } = edit ? await api.put(`${userAuthorizationPath}/${userId}`, payload) : await api.post(userAuthorizationPath, payload)
+    const { data } = expectedRevision === undefined
+      ? await api.post(userAuthorizationPath, payload)
+      : await api.put(`${userAuthorizationPath}/${userId}`, { ...payload, expected_revision: expectedRevision })
     return data
   },
   async revoke(userId: number): Promise<void> {

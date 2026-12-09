@@ -20,7 +20,9 @@
     @close="$emit('close')"
     @search="$emit('search', $event)"
     @update:model-value="$emit('update:modelValue', $event)"
-  />
+  >
+    <template v-if="$slots.footer" #footer><slot name="footer" /></template>
+  </PerformanceSearchSelect>
 </template>
 
 <script setup lang="ts">

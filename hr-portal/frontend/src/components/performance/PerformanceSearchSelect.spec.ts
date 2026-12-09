@@ -132,8 +132,9 @@ describe('shared performance selectors', () => {
   })
 
   it('keeps a remote single-person tag during replacement and closes on selection', async () => {
+    mockLayout(48)
     const wrapper = mount(PerformancePersonSelect, {
-      props: { modelValue: '1', keepSelectedOnSearch: true, options: [{ value: '1', label: '同名', subLabel: 'E1' }, { value: '2', label: '同名', subLabel: 'E2' }], 'onUpdate:modelValue': value => { void wrapper.setProps({ modelValue: value }) } },
+      props: { modelValue: '1', keepSelectedOnSearch: true, options: [{ value: '1', label: '同名', subLabel: 'E1', selectedLabel: 'E1 · 同名' }, { value: '2', label: '同名', subLabel: 'E2', selectedLabel: 'E2 · 同名' }], 'onUpdate:modelValue': value => { void wrapper.setProps({ modelValue: value }) } },
       global: { stubs }, attachTo: document.body,
     })
     const input = wrapper.get<HTMLInputElement>('[role="combobox"]')
@@ -142,14 +143,17 @@ describe('shared performance selectors', () => {
     expect(wrapper.emitted('search')).toBeUndefined()
     await input.setValue('不存在')
     expect(wrapper.get('.performance-flat-option-list__empty').text()).toBe('没有找到相关结果')
-    expect(wrapper.get('.performance-select-shell__content > .performance-select-shell__tag').isVisible()).toBe(true)
+    const chip = wrapper.get('.performance-select-shell__content > .performance-select-shell__tag')
+    expect(chip.isVisible()).toBe(true)
+    expect(chip.attributes('title')).toBe('E1 · 同名')
+    expect(wrapper.find('.performance-select-shell__content .performance-select-shell__overflow-count').exists()).toBe(false)
     await input.setValue('E2')
     await wrapper.get('[role="option"]').trigger('click')
     await flushPromises()
     expect(wrapper.emitted('update:modelValue')).toEqual([['2']])
     expect(input.element.value).toBe('')
     expect(input.attributes('aria-expanded')).toBe('false')
-    expect(visibleLabels(wrapper)).toEqual(['同名'])
+    expect(visibleLabels(wrapper)).toEqual(['E2 · 同名'])
     wrapper.unmount()
   })
 

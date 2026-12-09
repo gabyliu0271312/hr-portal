@@ -4,14 +4,15 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import BigInteger, create_engine, select
+from sqlalchemy import BigInteger, Column, MetaData, String, Table, create_engine, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles, deregister
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.core.db import Base, get_session
-from app.performance import role_configuration_router as roles, projects_router as projects
+from app.performance import auth_context, role_configuration_router as roles, projects_router as projects
 from app.performance.auth_context import PerformanceAccessContext, PerformanceRoleGrant, get_performance_access_context, load_active_authorization
 from app.performance.models import PerformanceAuditEvent, PerformanceIdentityLink, PerformancePermission, PerformanceRole, PerformanceRoleAssignment, PerformanceRolePermission, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceProject, PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherSetting
 from app.performance import seed as performance_seed
@@ -94,6 +95,13 @@ def api(monkeypatch):
 
 
 PATH = '/api/v1/performance/permission-settings/roles/user-authorizations'
+
+
+def replace_roles(client, role_ids):
+    current = client.get(PATH).json()['items'][0]
+    return client.put(f"{PATH}/{current['user_id']}", json={
+        'user_id': current['user_id'], 'role_ids': role_ids, 'expected_revision': current['revision'],
+    })
 
 
 @pytest.fixture
@@ -186,7 +194,7 @@ async def test_real_sql_api_assignment_reopen_replace_revoke_and_next_request_pe
         await projects._task_management_scope(context, project, db, projects.TASK_CALIBRATION_AUTHORIZATION_KEY)
     assert denied.value.status_code == 403
     assert client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).status_code == 409
-    result = client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12]})
+    result = replace_roles(client, [12])
     assert result.status_code == 200, result.text
     assert result.json()['role_ids'] == [12]
     assert client.delete(PATH + '/8').status_code == 204
@@ -216,6 +224,84 @@ def test_search_candidates_only_with_keyword_and_trusted_identity(api):
     assert client.get(options_path, params={'keyword': ' e9 '}).json()['users'] == [users[1]]
 
 
+def test_employee_number_exact_match_precedes_paginated_substrings(api):
+    client, _, session, _ = api
+    for user_id in range(20, 73):
+        session.add(User(id=user_id, login_name=f'candidate{user_id}', display_name=f'A{user_id}', password_hash='unused', is_active=True))
+        session.add(PerformanceIdentityLink(portal_user_id=user_id, employee_no=f'E8{user_id}', is_active=True))
+    session.commit()
+    path = PATH + '/options'
+    first = client.get(path, params={'keyword': 'e8'}).json()
+    assert first['users'][0]['employee_no'] == 'E8'
+    assert len(first['users']) == 50 and first['next_offset'] == 50
+    next_page = client.get(path, params={'keyword': 'e8', 'offset': first['next_offset']}).json()
+    assert len(next_page['users']) == 4 and next_page['next_offset'] is None
+    assert len({person['value'] for person in first['users'] + next_page['users']}) == 54
+
+
+def test_conflicting_employee_link_is_not_suggested_or_authorized(api, monkeypatch):
+    client, _, session, _ = api
+    roster = Table('authorization_test_roster', MetaData(), Column('corporate_email', String), Column('employee_no', String))
+    roster.create(session.bind)
+    monkeypatch.setattr(auth_context, 'employee_roster_table', lambda: roster)
+    session.get(User, 8).email = 'test@example.test'
+    session.execute(roster.insert().values(corporate_email='TEST@example.test', employee_no='E9'))
+    session.commit()
+    assert client.get(PATH + '/options', params={'keyword': 'E8'}).json()['users'] == []
+    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 409
+    assert not session.scalars(select(PerformanceAuditEvent)).all()
+    session.execute(roster.update().values(employee_no='E8'))
+    session.commit()
+    assert client.get(PATH + '/options', params={'keyword': 'E8'}).json()['users'][0]['value'] == '8'
+    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 201
+    session.execute(roster.update().values(employee_no='E9'))
+    session.commit()
+    assert replace_roles(client, [11]).status_code == 409
+    assert client.get(PATH).json()['items'][0]['role_ids'] == [13]
+
+
+def test_stale_edit_cannot_overwrite_another_grant(api, monkeypatch):
+    client, db, session, _ = api
+    first = client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).json()
+    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 201
+    rejected = client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12], 'expected_revision': first['revision']})
+    assert rejected.status_code == 409
+    assert client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12]}).status_code == 422
+    assert client.get(PATH).json()['items'][0]['role_ids'] == [11, 13]
+    assert len(session.scalars(select(PerformanceAuditEvent)).all()) == 2
+    statements = []
+    original_execute = db.execute
+
+    async def capture(statement):
+        statements.append(str(statement.compile(dialect=postgresql.dialect())))
+        return await original_execute(statement)
+
+    monkeypatch.setattr(db, 'execute', capture)
+    assert client.delete(PATH + '/8').status_code == 204
+    assert any('FOR UPDATE OF performance_role_assignments' in sql for sql in statements)
+
+
+@pytest.mark.parametrize('edit', [False, True])
+def test_save_response_is_captured_before_releasing_locks(api, monkeypatch, edit):
+    client, db, session, _ = api
+    if edit:
+        first = client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).json()
+    original_commit = db.commit
+
+    async def commit_then_revoke():
+        await original_commit()
+        for assignment in session.scalars(select(PerformanceRoleAssignment)):
+            assignment.is_active = False
+        await original_commit()
+
+    monkeypatch.setattr(db, 'commit', commit_then_revoke)
+    payload = {'user_id': 8, 'role_ids': [12]}
+    response = client.put(PATH + '/8', json={**payload, 'expected_revision': first['revision']}) if edit else client.post(PATH, json=payload)
+    assert response.status_code == (200 if edit else 201), response.text
+    assert response.json()['role_ids'] == [12]
+    assert client.get(PATH).json()['total'] == 0
+
+
 @pytest.mark.asyncio
 async def test_config_permission_can_grant_admin_and_revoke_only_portal_global_assignments(direct_role_api):
     client, db, session, app = direct_role_api
@@ -237,9 +323,9 @@ async def test_config_permission_can_grant_admin_and_revoke_only_portal_global_a
     granted, permissions = await load_active_authorization(db, 'PORTAL_USER', 8)
     assert any(role.code == 'performance.admin' and role.scope_type == 'GLOBAL' for role in granted)
     assert 'performance.configuration.manage' in permissions
-    assert client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12]}).json()['role_ids'] == [12]
+    assert replace_roles(client, [12]).json()['role_ids'] == [12]
     assert not any(role.code == 'performance.admin' and role.scope_type == 'GLOBAL' for role in (await load_active_authorization(db, 'PORTAL_USER', 8))[0])
-    assert client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12, 13]}).json()['role_ids'] == [12, 13]
+    assert replace_roles(client, [12, 13]).json()['role_ids'] == [12, 13]
     assert client.delete(PATH + '/8').status_code == 204
     session.expunge_all()
     assert client.get(PATH).json()['total'] == 0
@@ -267,7 +353,7 @@ def test_api_denies_missing_permission_invalid_identity_and_forged_scope(api):
     assert client.post(PATH, json={'user_id': 999, 'role_ids': [11]}).status_code == 409
     assert client.post(PATH, json={'user_id': 8, 'role_ids': [11], 'scope_type': 'GLOBAL'}).status_code == 422
     assert client.post(PATH, json={'user_ids': [8], 'role_ids': [13]}).status_code == 422
-    assert client.put(PATH + '/8', json={'user_id': 9, 'role_ids': [11]}).status_code == 422
+    assert client.put(PATH + '/8', json={'user_id': 9, 'role_ids': [11], 'expected_revision': '0' * 64}).status_code == 422
     ordinary = PerformanceAccessContext('PORTAL_USER', 8, '员工', None, ('performance.app',), (), ())
     app.dependency_overrides[get_performance_access_context] = lambda: ordinary
     for method, suffix, payload in [('GET', '', None), ('GET', '/options?keyword=E8', None), ('GET', '/export', None), ('POST', '', {'user_id': 8, 'role_ids': [13]}), ('PUT', '/8', {'user_id': 8, 'role_ids': [13]}), ('DELETE', '/8', None)]:
@@ -346,7 +432,7 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     assert member_list.json()['items'][0]['rating'] is None
     assert client.get('/api/v1/performance/projects/1/matrix').status_code == 403
     app.dependency_overrides[get_performance_access_context] = admin_context
-    assert client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12]}).status_code == 200
+    assert replace_roles(client, [12]).status_code == 200
     app.dependency_overrides[get_performance_access_context] = employee_context
     assert client.post(evaluation + '/delegations', json=payload).status_code == 403
     created_calibration = client.post(calibration + '/delegations', json=payload)

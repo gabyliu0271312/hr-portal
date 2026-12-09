@@ -1,13 +1,15 @@
 <template>
   <PerformanceAuthRuleDialog v-if="mode === 'rules'" :model-value="modelValue" :rule="rule" @update:model-value="emit('update:modelValue', $event)" @saved="emit('saved')" />
-  <UiFullScreenModal v-else-if="modelValue" :title="authorization ? '编辑授权' : '添加授权'" :show-footer="false" role="dialog" aria-modal="true" :aria-label="authorization ? '编辑授权' : '添加授权'" @back="close(false)">
+  <UiFullScreenModal v-else-if="modelValue" :title="authorization ? '编辑授权' : '添加授权'" :show-footer="false" modal :aria-label="authorization ? '编辑授权' : '添加授权'" @back="close(false)">
     <template #actions><UiButton variant="primary" :disabled="loading || loadFailed" :loading="saving" @click="save">保存</UiButton></template>
     <form class="authorization-form" @submit.prevent="save">
       <PerformanceFormItem label="选择用户" required compact :invalid="userRequired" error-message="请选择用户">
-        <PerformancePersonSelect v-model="userId" :options="people" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search tag-shape="round" @search="searchPeople" @close="resetPeopleSearch" />
+        <PerformancePersonSelect v-model="userId" :options="people" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search inline-popup tag-shape="round" @search="searchPeople" @close="resetPeopleSearch">
+          <template v-if="nextPeopleOffset !== null" #footer><UiButton variant="text" :disabled="searching" @click="loadMorePeople">{{ searchFailed ? '重试加载更多' : '加载更多' }}</UiButton></template>
+        </PerformancePersonSelect>
       </PerformanceFormItem>
       <PerformanceFormItem label="授权角色" required compact :invalid="roleRequired" error-message="请选择至少一个授权角色">
-        <PerformanceSearchSelect v-model="roleIds" :options="roles" aria-label="授权角色" :aria-invalid="roleRequired" placeholder="请选择授权角色" multiple :disabled="loading || saving || loadFailed" />
+        <PerformanceSearchSelect v-model="roleIds" :options="roles" aria-label="授权角色" :aria-invalid="roleRequired" placeholder="请选择授权角色" multiple inline-popup :disabled="loading || saving || loadFailed" />
       </PerformanceFormItem>
       <p v-if="error" class="authorization-error" role="alert">{{ error }} <UiButton v-if="loadFailed" variant="text" @click="loadRoles">重试</UiButton></p>
     </form>
@@ -35,6 +37,8 @@ const saving = ref(false)
 const loadFailed = ref(false)
 const searching = ref(false)
 const searchFailed = ref(false)
+const nextPeopleOffset = ref<number | null>(null)
+let searchTerm = ''
 const submitted = ref(false)
 const error = ref('')
 const userRequired = computed(() => submitted.value && !userId.value)
@@ -68,22 +72,37 @@ function resetPeopleSearch() {
   clearTimeout(searchTimer)
   searching.value = false
   searchFailed.value = false
+  nextPeopleOffset.value = null
+}
+function personOption(value: string, name: string, employeeNo: string): PerformanceSearchSelectOption {
+  return { value, label: name, subLabel: employeeNo, selectedLabel: employeeNo ? `${employeeNo} · ${name}` : name, showAvatar: true }
+}
+async function fetchPeople(offset: number) {
+  const current = searchVersion
+  searchFailed.value = false
+  searching.value = true
+  try {
+    const result = offset ? await performanceUserAuthorizationApi.options(searchTerm, offset) : await performanceUserAuthorizationApi.options(searchTerm)
+    if (current !== searchVersion) return
+    const found = result.users.map(person => personOption(person.value, person.display_name, person.employee_no))
+    people.value = offset ? [...new Map([...people.value, ...found].map(person => [person.value, person])).values()] : found
+    nextPeopleOffset.value = result.next_offset ?? null
+  } catch {
+    if (current === searchVersion) searchFailed.value = true
+  } finally {
+    if (current === searchVersion) searching.value = false
+  }
 }
 function searchPeople(keyword: string) {
   resetPeopleSearch()
   people.value = []
-  const current = searchVersion
+  searchTerm = keyword.trim()
+  if (!searchTerm) return
   searching.value = true
-  searchTimer = setTimeout(async () => {
-    try {
-      const result = await performanceUserAuthorizationApi.options(keyword.trim())
-      if (current === searchVersion) people.value = result.users.map(person => ({ ...person, subLabel: person.employee_no, showAvatar: true }))
-    } catch {
-      if (current === searchVersion) searchFailed.value = true
-    } finally {
-      if (current === searchVersion) searching.value = false
-    }
-  }, 300)
+  searchTimer = setTimeout(() => void fetchPeople(0), 300)
+}
+function loadMorePeople() {
+  if (!searching.value && nextPeopleOffset.value !== null) void fetchPeople(nextPeopleOffset.value)
 }
 async function save() {
   if (saving.value || loading.value || loadFailed.value) return
@@ -91,9 +110,10 @@ async function save() {
   error.value = ''
   if (typeof userId.value !== 'string' || !userId.value || !Array.isArray(roleIds.value) || !roleIds.value.length) return
   if (roleIds.value.some(id => !roleOptions.value.some(role => String(role.id) === id && role.assignable))) { error.value = '请移除已停用或不可用的角色'; return }
+  if (props.authorization && !props.authorization.revision) { error.value = '请刷新列表后重新编辑'; return }
   saving.value = true
   try {
-    await performanceUserAuthorizationApi.save(Number(userId.value), roleIds.value.map(Number), Boolean(props.authorization))
+    await performanceUserAuthorizationApi.save(Number(userId.value), roleIds.value.map(Number), props.authorization?.revision)
     emit('saved')
     emit('update:modelValue', false)
   } catch (e: any) {
@@ -111,7 +131,7 @@ watch(() => [props.modelValue, props.mode, props.authorization] as const, () => 
   roleOptions.value = []
   const authorization = props.authorization
   userId.value = authorization ? String(authorization.user_id) : null
-  people.value = authorization ? [{ value: String(authorization.user_id), label: authorization.display_name, subLabel: authorization.employee_no, showAvatar: true }] : []
+  people.value = authorization ? [personOption(String(authorization.user_id), authorization.display_name, authorization.employee_no)] : []
   roleIds.value = authorization ? authorization.role_ids.map(String) : []
   if (props.modelValue && props.mode === 'users') void loadRoles()
 }, { immediate: true })
