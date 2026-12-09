@@ -632,10 +632,6 @@ function contentDescription(content: PerformanceTemplateContent) {
 .ptp :deep(.performance-template-field:last-child) { margin-bottom: 0; }
 /* 预览态内容项无编辑态内边距（REA 只读渲染：字段名与块标题同左缘，不预留拖拽把手位） */
 .ptp :deep(.content-renderer-item--configured) { padding: 0; border-width: 0; }
-/* 预览是只读预览态：REA 不渲染必填星号 */
-.ptp :deep(.performance-assessment-rich-text-field__label i),
-.ptp :deep(.performance-item-title em),
-.ptp :deep(.content-renderer-rating__header > i) { display: none; }
 /* 同一内容块内的多个填写项之间间距 16（REA 字段容器 mb-8=16） */
 .ptp :deep(.content-renderer-item + .content-renderer-item) { margin-top: 16px; }
 /* 字段名沿用预览字体栈（performance-item-title 默认走 --font-sans，会与 REA 字体度量差 2px） */
