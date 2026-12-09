@@ -12,9 +12,11 @@ const props = withDefaults(defineProps<{
   ariaLabel?: string
   ariaDescribedby?: string
   showCount?: boolean
+  required?: boolean
   disabled?: boolean
   invalid?: boolean
   variant?: 'default' | 'feishu-input' | 'fixed-score'
+  focusStyle?: 'default' | 'border-only'
   textareaSize?: 'default' | 'tall'
   /** 关闭后固定高度（REA 描述框 50 高不随内容撑高） */
   autoResize?: boolean
@@ -53,20 +55,21 @@ watch(() => props.modelValue, () => { if (props.autoResize) void nextTick(() => 
 
 <template>
   <div class="performance-text-field" :class="{ 'is-textarea': type === 'textarea', 'is-feishu-input': variant === 'feishu-input', 'is-fixed-score': variant === 'fixed-score' }" :style="{ width }">
-    <label v-if="type === 'input' && variant === 'feishu-input'" class="feishu-input-wrap ui-field-state" :aria-invalid="invalid || undefined" :aria-disabled="disabled || undefined">
+    <label v-if="type === 'input' && variant === 'feishu-input'" class="feishu-input-wrap ui-field-state" :class="{ 'ui-field-state--border-only': focusStyle === 'border-only' }" :aria-invalid="invalid || undefined" :aria-disabled="disabled || undefined">
       <div class="feishu-input-placeholder-wrapper">
         <div v-if="!modelValue && placeholder" class="feishu-input-placeholder">{{ placeholder }}</div>
-        <input class="native-input" :class="{ error: invalid }" :id="inputId" :value="modelValue" :maxlength="maxlength" :disabled="disabled" :aria-label="ariaLabel || undefined" :aria-describedby="ariaDescribedby || undefined" :aria-invalid="invalid || undefined" @input="emit('update:modelValue', ($event.target as HTMLInputElement).value)" />
+        <input class="native-input" :class="{ error: invalid }" :id="inputId" :value="modelValue" :maxlength="maxlength" :required="required" :disabled="disabled" :aria-label="ariaLabel || undefined" :aria-describedby="ariaDescribedby || undefined" :aria-invalid="invalid || undefined" @input="emit('update:modelValue', ($event.target as HTMLInputElement).value)" />
       </div>
       <span class="feishu-input-suffix" aria-hidden="true"><slot name="suffix" /></span>
     </label>
     <input
       v-else-if="type === 'input'"
       class="native-input ui-field-state"
-      :class="{ error: invalid }"
+      :class="{ error: invalid, 'ui-field-state--border-only': focusStyle === 'border-only' }"
       :id="inputId"
       :value="modelValue"
       :maxlength="maxlength"
+      :required="required"
       :placeholder="placeholder"
       :disabled="disabled"
       :aria-label="ariaLabel || undefined" :aria-describedby="ariaDescribedby || undefined"
@@ -76,10 +79,11 @@ watch(() => props.modelValue, () => { if (props.autoResize) void nextTick(() => 
     <textarea
       v-else
       class="native-textarea ui-field-state"
-      :class="{ error: invalid, 'native-textarea--tall': textareaSize === 'tall' }"
+      :class="{ error: invalid, 'ui-field-state--border-only': focusStyle === 'border-only', 'native-textarea--tall': textareaSize === 'tall' }"
       :id="inputId"
       :value="modelValue"
       :maxlength="maxlength"
+      :required="required"
       :placeholder="placeholder"
       :disabled="disabled"
       :aria-label="ariaLabel || undefined" :aria-describedby="ariaDescribedby || undefined"
