@@ -1339,7 +1339,13 @@ async def get_template_task(task_id: int, context: PerformanceAccessContext = De
     if employee_no:
         task_args = (*task_args, employee_no)
     task, node = await _self_summary_task(*task_args)
-    return await _template_task_detail(task, node, context, db, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view in {"drawer", "edit"} else {}))
+    detail = await _template_task_detail(task, node, context, db, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view in {"drawer", "edit"} else {}))
+    if view == "drawer" and isinstance(task, PerformanceNodeTask) and task.task_kind == "calibration":
+        from app.performance.calibration_workspace_service import visible_adjusters
+
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
+        detail["calibration_adjusters"] = await visible_adjusters(db, task, node, str(actor.actor_ref)) if actor.actor_type == "EMPLOYEE" else []
+    return detail
 
 
 async def _lock_task_context(db, task, node, *, validate: bool = True):

@@ -349,6 +349,13 @@
 - 上级评估提示增量（2026-11-10用户确认）：manager evaluation详情复用既有提交元数据查询，按当前任务的提交审计/冻结姓名返回answer_submissions；本节点submitted_at和有效deadline_at不被管理页签的另一代表任务替代。当前任务对应管理页签按node_id识别，提示与编辑指向当前获授权task_id；其他参考页签不扩权。截止前文案为“以下内容由 {display_name} 在 {submitted_at} 提交，你可在 {deadline_at} 前继续编辑”，截止后为“以下内容由 {display_name} 在 {submitted_at} 提交，该环节已在 {deadline_at} 截止”，全部Asia/Shanghai展示；保留原共享提示图标、编辑按钮及权限。无可靠姓名时保留中性评估人兜底，不用当前登录用户/被评估人伪造提交者。
 - 本增量验证：抽屉与Review前端106 passed；后端manager_detail_uses_actual_submitter/submission_metadata/self_summary_detail_keeps_template_title/calibration_http_detail定向24 passed，覆盖真实审计提交者/legacy/缺名及旧task.due_at被本节点有效延期配置替代。vue-tsc＋Vite build通过；既有Review 360 XHR stderr、VueUse PURE/multipart警告保留。真实本地页面受控API验证用户两段文案、代表task错人错时间不参与提示、截止前有编辑/截止后无编辑，pageerror=0；Temp截图manager-submission-notice-before.png/after.png已读取。git diff --check通过，真实数据库/生产未执行，不commit/push，保留另一会话沟通评级改动。
 
+### CR-010-F14-T03 同阶段多人校准提示与状态浮层（2026-12-09）
+
+- 范围：在既有「我团队的绩效 → 绩效校准 → 成员详情」侧栏补充提示；只读扩展，不改变结果、期限、编辑、保存、授权或数据库。复用原抽屉蓝图及 Spec 012 N00/N11 通用规范，不引入新页面、UCP 或外部依赖。
+- 读契约：既有 `template-task?view=drawer` 校准详情增加 `calibration_adjusters: [{adjuster_id, display_name, adjust_finished, finished_time}]`；不足两名可见人员时为空，不改变既有 API 权限或错误语义，不混用 `answer_submissions`。用当前项目、周期、节点、阶段和成员快照的有效冻结任务及授权链，按人员去重；无写责任的只读接收者不计入，完成状态按人员的全部有效责任聚合，不伪造历史完成时间；姓名从同一冻结快照解析。
+- 交互：两人及以上时在原提示中追加人数，复用 `UiButton(link)`、`PerformancePopover`、`PerformanceMemberIdentity`；支持悬停、聚焦和 Escape，状态纯文字，已校准且日期有效才显示北京时间到分钟，不显示时区尾缀。
+- [x] 本地验收：校准工作台／共享结果 pytest 59 项，既有详情／授权定向 pytest 23 项；抽屉／共享浮层／评估页 Vitest 354 项；类型检查＋Vite 构建、UI 扫描 0 违规。隔离 Chrome 实测人数蓝色、下方左对齐无箭头、混合状态、北京时间、Escape、390px 边界和切换单人后关闭，0 脚本异常。已查看 [实现截图](../ui-blueprints/CR-010-F14-T03-implemented-calibration-adjusters.png)。后端为 SQLite／ASGI 与自动化回归，浏览器使用隔离夹具；未验收真实 PostgreSQL 或生产，未部署。
+
 ## 21. CR-010-F15/F16 校准、复议统一结果与终评锁定（2026-11-11）
 
 > 以下 F15“首次正式校准提交即锁定终评”、F16“锁定提示替换提交记录”为历史实现口径，已被本文件第22节的用户最新确认覆盖；不得继续据此实现或验收。历史测试结果仅证明当时行为，不代表第22节已完成。
