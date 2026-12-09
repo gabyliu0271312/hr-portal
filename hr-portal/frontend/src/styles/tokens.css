@@ -652,6 +652,8 @@
   --performance-assessment-group-card-padding-inline: calc(var(--spacing-5) + var(--spacing-2));
   --performance-assessment-group-field-min-width: 12rem;
   --performance-assessment-group-add-padding-top: 22px;
+  --performance-assessment-group-example-width: 580px;
+  --performance-assessment-group-example-aspect-ratio: 1108 / 680;
   --performance-notification-dialog-width: 680px;
   --performance-stage-start-notification-body-min-height: 62px;
   --performance-notification-holiday-help-width: 366px;
