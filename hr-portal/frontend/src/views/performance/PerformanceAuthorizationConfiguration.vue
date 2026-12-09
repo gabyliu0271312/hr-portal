@@ -183,7 +183,7 @@ async function exportRows() {
       </PerformanceContentSurface>
     </PerformanceLineTabs>
     <PerformanceAuthorizationDialog v-model="dialogVisible" :mode="dialogMode" :authorization="editing" :rule="editingRule" @saved="loadRows" />
-    <PerformanceConfirmDialog v-model="revokeVisible" message="确定撤销授权吗？" :description="`撤销${pendingRevoke?.display_name || ''}的自定义管理角色授权，不影响系统角色、其他范围授权及历史任务。`" cancel-text="取消" confirm-text="撤销" :loading="revoking" :error-message="revokeError" @confirm="revoke" />
+    <PerformanceConfirmDialog v-model="revokeVisible" message="确定撤销授权吗？" :description="`撤销${pendingRevoke?.display_name || ''}在「指定用户授权」中获得的角色，不影响独立管理员账号、其他来源或范围的授权及历史任务。`" cancel-text="取消" confirm-text="撤销" :loading="revoking" :error-message="revokeError" @confirm="revoke" />
     <PerformanceConfirmDialog v-model="deleteRuleVisible" message="确定删除此授权规则吗？" :description="`删除后，满足该规则范围的用户将不再获得「${pendingDeleteRule?.role_name || ''}」角色的授权。`" cancel-text="保留" confirm-text="确定" :loading="deletingRule" :error-message="deleteRuleError" @confirm="deleteRule" />
   </section>
 </template>
@@ -195,5 +195,5 @@ async function exportRows() {
 .authorization-surface :deep(.list-toolbar) { margin-bottom: var(--spacing-2); }
 .authorization-actions { display: inline-flex; align-items: center; gap: var(--spacing-2); white-space: nowrap; }
 .authorization-empty { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-3); padding: var(--spacing-8) 0; color: var(--color-text-secondary); }
-@media (max-width: 720px) { .authorization-surface :deep(.list-toolbar) { flex-wrap: wrap; } }
+@media (max-width: 45rem) { .authorization-surface :deep(.list-toolbar) { flex-wrap: wrap; } }
 </style>

@@ -917,8 +917,8 @@ export interface PerformanceUserAuthorization {
 }
 
 export interface PerformanceUserAuthorizationOptions {
-  users: Array<{ value: string; label: string; employee_no: string }>
-  roles: Array<{ id: number; name: string; function_permission_keys: string[] }>
+  users: Array<{ value: string; label: string; display_name: string; employee_no: string }>
+  roles: Array<{ id: number; name: string; function_permission_keys: string[]; assignable: boolean }>
 }
 
 const userAuthorizationPath = '/performance/permission-settings/roles/user-authorizations'
@@ -931,8 +931,8 @@ export const performanceUserAuthorizationApi = {
     const { data } = await api.get(userAuthorizationPath + '/export', { params: { keyword: keyword || undefined } })
     return data
   },
-  async options(): Promise<PerformanceUserAuthorizationOptions> {
-    const { data } = await api.get(userAuthorizationPath + '/options')
+  async options(keyword = ''): Promise<PerformanceUserAuthorizationOptions> {
+    const { data } = await api.get(userAuthorizationPath + '/options', { params: { keyword: keyword || undefined } })
     return data
   },
   async save(userId: number, roleIds: number[], edit = false): Promise<PerformanceUserAuthorization> {

@@ -2,9 +2,12 @@
   <PerformanceSearchSelect
     v-bind="$attrs"
     :model-value="modelValue"
-    :options="personOptions"
+    :options="remoteSearch ? normalizedOptions : personOptions"
+    :selected-options="selectedPeople"
+    :keep-selected-on-search="keepSelectedOnSearch"
     :aria-label="ariaLabel"
     :placeholder="placeholder"
+    :empty-text="emptyText ?? (remoteSearch ? '没有找到相关结果' : undefined)"
     :multiple="multiple"
     :disabled="disabled"
     :loading="loading"
@@ -29,6 +32,8 @@ const props = withDefaults(defineProps<{
   options: PerformanceSearchSelectOption[]
   ariaLabel?: string
   placeholder?: string
+  emptyText?: string
+  keepSelectedOnSearch?: boolean
   multiple?: boolean
   disabled?: boolean
   loading?: boolean
