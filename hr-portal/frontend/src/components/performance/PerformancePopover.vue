@@ -27,7 +27,8 @@ const props = withDefaults(defineProps<{
   contentClass?: string
   arrowClass?: string
   align?: 'center' | 'start' | 'end'
-  side?: 'auto' | 'bottom' | 'right'
+  side?: 'auto' | 'bottom' | 'right' | 'left'
+  sideMinWidth?: string
   showArrow?: boolean
   closeOnOutside?: boolean
   keepMounted?: boolean
@@ -63,10 +64,14 @@ function updatePosition() {
   const maxWidth = configuredMaxWidth ? `min(${configuredMaxWidth}, ${viewportMaxWidth})` : viewportMaxWidth
   panel.style.maxWidth = maxWidth
   const content = panel.querySelector<HTMLElement>('.performance-popover__content')!
-  if (props.side === 'right') {
+  if (props.side === 'right' || props.side === 'left') {
     const rightSpace = Math.max(0, window.innerWidth - rect.right - gap - margin)
     const leftSpace = Math.max(0, rect.left - gap - margin)
-    const right = rightSpace >= panel.getBoundingClientRect().width || rightSpace >= leftSpace
+    const panelWidth = panel.getBoundingClientRect().width
+    const sideMinWidth = props.sideMinWidth ? Math.min(panelWidth, token(props.sideMinWidth.replace(/^var\((.*)\)$/, '$1'), panelWidth)) : panelWidth
+    const right = props.side === 'left'
+      ? leftSpace < sideMinWidth && rightSpace > leftSpace
+      : rightSpace >= sideMinWidth || rightSpace >= leftSpace
     placement.value = right ? 'right' : 'left'
     const sideMaxWidth = `min(${maxWidth}, ${right ? rightSpace : leftSpace}px)`
     panel.style.maxWidth = sideMaxWidth
@@ -110,7 +115,7 @@ function cleanup() {
   window.removeEventListener('keydown', onKeydown)
   document.removeEventListener('pointerdown', onPointerDown, true)
 }
-watch(() => [props.visible, props.anchor, props.width, props.maxWidth, props.maxHeight, props.gap, props.viewportMargin, props.align, props.side, props.closeOnOutside], () => {
+watch(() => [props.visible, props.anchor, props.width, props.maxWidth, props.maxHeight, props.gap, props.viewportMargin, props.align, props.side, props.sideMinWidth, props.closeOnOutside], () => {
   cleanup()
   if (!props.visible || !props.anchor) return
   position.value = { visibility: 'hidden' }
