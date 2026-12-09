@@ -429,7 +429,22 @@ describe('CycleManagement', () => {
     const help = document.body.querySelector<HTMLElement>('.cycle-stage-help-dialog')!
     expect(help.querySelector('h2')?.textContent).toBe(trigger.text())
     expect([...help.querySelectorAll('h3')].map(heading => heading.textContent)).toEqual(['周期环节配置前后对比', '其他受影响页面'])
-    expect(help.querySelectorAll('[role="img"]')).toHaveLength(6)
+    const figures = [...help.querySelectorAll('svg[role="img"]')]
+    expect(figures.map(figure => figure.getAttribute('viewBox'))).toEqual([
+      '0 0 460 308', '0 0 460 308', '0 0 460 309', '0 0 460 309', '0 0 460 309', '0 0 460 309',
+    ])
+    const [workbenchBefore, workbenchAfter, reviewBefore, reviewAfter, overviewBefore, overviewAfter] = figures
+    expect([workbenchBefore, workbenchAfter].map(figure => figure.querySelectorAll('.stage-figure__task').length)).toEqual([2, 1])
+    for (const figure of [workbenchBefore, workbenchAfter]) {
+      expect(figure.textContent).toContain('待完成 1')
+      expect(figure.textContent).toContain('已完成 3')
+    }
+    expect([reviewBefore, reviewAfter].map(figure => figure.querySelectorAll('.stage-figure__review-stage').length)).toEqual([2, 1])
+    const reviewContent = (figure: Element) => figure.querySelector('.stage-figure__review-content')?.innerHTML.replace(/url\(#[^)]+\)/g, 'skeleton')
+    expect(reviewContent(reviewBefore)).toBe(reviewContent(reviewAfter))
+    const overviewRates = (figure: Element) => [...figure.querySelectorAll('.stage-figure__overview-cell')].map(cell => cell.querySelector('.stage-figure__rate')?.textContent ?? null)
+    expect(overviewRates(overviewBefore)).toEqual([null, null, null, '23.2%', '32.2%', null, null, null, null])
+    expect(overviewRates(overviewAfter)).toEqual([null, null, null, null, '23.2%', null, null, null, null])
     expect(help.textContent).toContain('有权处理的项目')
     expect(help.textContent).toContain('周期概览仅作示意，本期未接入')
     const close = help.querySelector<HTMLButtonElement>('.stage-help__close')!

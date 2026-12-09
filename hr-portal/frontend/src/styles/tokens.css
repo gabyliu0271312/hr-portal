@@ -766,8 +766,14 @@
   --performance-cycle-stage-comparison-column-min: 280px;
   --performance-cycle-stage-comparison-line-height: 20px;
   --performance-cycle-stage-figure-width: 460px;
-  --performance-cycle-stage-figure-ratio: 460 / 308;
-  --performance-cycle-stage-figure-font-size: clamp(var(--spacing-2), 2cqi, var(--font-size-xs));
+  --performance-cycle-stage-figure-font-size: 7px;
+  --performance-cycle-stage-figure-small-size: 6px;
+  --performance-cycle-stage-figure-meta-size: 5px;
+  --performance-cycle-stage-figure-title-size: 8px;
+  --performance-cycle-stage-figure-rate-size: 9px;
+  --performance-cycle-stage-figure-selected: var(--performance-tag-blue-background);
+  --performance-cycle-stage-skeleton-start-opacity: .05;
+  --performance-cycle-stage-skeleton-end-opacity: .08;
 
   --performance-cycle-item-width: 208px;
   --performance-cycle-item-height: 40px;
