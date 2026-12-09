@@ -77,6 +77,48 @@ describe('PerformanceAuthorizationDialog', () => {
     expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
   })
 
+  it('locks the role and adds only its assignment without replacing existing roles', async () => {
+    const lockedRole = { id: 11, name: '任务管理员' }
+    const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users', lockedRole }, global: { stubs } })
+    expect(userApi.options).not.toHaveBeenCalled()
+    const roles = wrapper.getComponent(PerformanceSearchSelect)
+    expect(roles.props()).toMatchObject({ modelValue: ['11'], disabled: true })
+    wrapper.getComponent(PerformancePersonSelect).vm.$emit('update:modelValue', '8')
+    roles.vm.$emit('update:modelValue', ['13'])
+    await wrapper.findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(userApi.save).toHaveBeenCalledWith(8, [11], undefined)
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('keeps both fields locked on role-scoped user edit and does not overwrite assignments', async () => {
+    const lockedRole = { id: 11, name: '任务管理员' }
+    const authorization = { user_id: 8, display_name: '员工', login_name: 'u8', employee_no: 'E8', role_ids: [11], roles: [], updated_at: '' }
+    const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users', lockedRole, authorization }, global: { stubs } })
+    expect(wrapper.getComponent(PerformancePersonSelect).props()).toMatchObject({ modelValue: '8', disabled: true })
+    expect(wrapper.getComponent(PerformanceSearchSelect).props()).toMatchObject({ modelValue: ['11'], disabled: true })
+    await wrapper.findAll('button')[1].trigger('click')
+    expect(userApi.save).not.toHaveBeenCalled()
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+    wrapper.unmount()
+  })
+
+  it('locks the rule role while still saving rule conditions', async () => {
+    const lockedRole = { id: 11, name: '任务管理员' }
+    const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'rules', lockedRole }, global: { stubs } })
+    await flushPromises()
+    expect(wrapper.getComponent(PerformanceSearchSelect).props()).toMatchObject({ modelValue: ['11'], disabled: true })
+    const scope = [{ conditions: [{ field: 'department', operator: 'include', values: ['研发'] }] }]
+    wrapper.getComponent(PerformanceAudienceRuleEditor).vm.$emit('update:modelValue', scope)
+    await wrapper.findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(ruleApi.save).toHaveBeenCalledWith(11, scope, false, undefined)
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('reopens an existing authorization and uses the replace endpoint', async () => {
     const authorization = { user_id: 8, display_name: '员工', login_name: 'u8', employee_no: 'E8', role_ids: [11], revision: 'observed-revision', roles: [{ id: 11, name: '任务管理员', function_permission_keys: [] }], updated_at: '2026-11-04T00:00:00Z' }
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users', authorization }, global: { stubs } })

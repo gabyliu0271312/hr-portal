@@ -2,12 +2,19 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import pageSource from './PerformanceRoleConfiguration.vue?raw'
 import PerformanceRoleConfiguration from './PerformanceRoleConfiguration.vue'
+import PerformanceRoleDetail from './PerformanceRoleDetail.vue'
 
-const performanceRoleApi = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), updateStatus: vi.fn(), remove: vi.fn() }))
-vi.mock('@/api/performance', () => ({ performanceRoleApi }))
+const performanceRoleApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), updateStatus: vi.fn(), remove: vi.fn() }))
+const roleAuthorizationApi = vi.hoisted(() => ({ list: vi.fn(), revokeUser: vi.fn() }))
+const authRuleApi = vi.hoisted(() => ({ remove: vi.fn() }))
+vi.mock('@/api/performance', () => ({ performanceRoleApi, performanceRoleAuthorizationApi: roleAuthorizationApi, performanceAuthRuleApi: authRuleApi }))
 
+const push = vi.hoisted(() => vi.fn())
+const replace = vi.hoisted(() => vi.fn())
+const route = vi.hoisted(() => ({ query: {} as Record<string, string>, params: { roleId: '8' } }))
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push, replace }),
+  useRoute: () => route,
 }))
 
 const stubs = {
@@ -67,9 +74,133 @@ const stubs = {
   },
 }
 
+const customRole = { id: 8, code: 'custom.test', name: '自定义角色', description: '角色说明', role_type: 'MANAGEMENT', member_source: null, is_system: false, is_active: true, updated_at: '2026-11-04T00:00:00Z', function_permission_keys: [] }
+
+describe('PerformanceRoleDetail', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    route.query = { tab: 'authorization', listPage: '3', listPageSize: '20' }
+    performanceRoleApi.get.mockResolvedValue(customRole)
+    roleAuthorizationApi.list.mockResolvedValue({ items: [], total: 0 })
+  })
+
+  it.each([
+    ['custom.test', true, true, true],
+    ['custom.inactive', true, true, false],
+    ['performance.admin', true, false, true],
+    ['performance.hrbp', false, false, true],
+    ['performance.project_admin', false, false, true],
+  ])('shows only supported tabs and actions for %s', async (code, users, rules, active) => {
+    performanceRoleApi.get.mockResolvedValue({ ...customRole, code, is_system: code.startsWith('performance.'), is_active: active })
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs } })
+    await flushPromises()
+    expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual(users ? ['角色信息', '授权详情'] : ['角色信息'])
+    expect(wrapper.text().includes('指定用户授权')).toBe(users)
+    expect(wrapper.text().includes('按规则授权')).toBe(rules)
+    expect(wrapper.get('.ui-tag--small').text()).toBe(active ? '已启用' : '已停用')
+    expect(wrapper.get('.ui-tag--small').classes()).toContain(active ? 'ui-tag--success' : 'ui-tag--danger')
+    expect(wrapper.get<HTMLButtonElement>('.dropdown-item').element.disabled).toBe(active || code.startsWith('performance.'))
+    if (users) {
+      expect(roleAuthorizationApi.list).toHaveBeenCalledWith(8, 1, 10)
+      expect(wrapper.find('.role-authorization-toolbar button:disabled').exists()).toBe(!active)
+    } else {
+      expect(roleAuthorizationApi.list).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('角色说明')
+    }
+    wrapper.unmount()
+  })
+
+  it('returns to the original list page', async () => {
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs } })
+    await flushPromises()
+    await wrapper.get('button[aria-label="返回"]').trigger('click')
+    expect(push).toHaveBeenCalledWith({ name: 'PerformancePermissionRoles', query: { page: '3', pageSize: '20' } })
+    wrapper.unmount()
+  })
+
+  it('does not describe a failed load as an empty list and allows retry', async () => {
+    roleAuthorizationApi.list.mockRejectedValueOnce({ response: { data: { detail: '读取失败' } } })
+    const { PerformanceManagementTable: _table, ...detailStubs } = stubs
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs: detailStubs } })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('读取失败')
+    expect(wrapper.text()).not.toContain('暂无数据')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.role-authorization-empty').text()).toBe('暂无数据')
+    expect(wrapper.get('th.is-fixed-right').text()).toBe('操作')
+    wrapper.unmount()
+  })
+
+  it('uses the centered role confirmation and only removes the role on confirmation', async () => {
+    performanceRoleApi.get.mockResolvedValue({ ...customRole, is_active: false })
+    performanceRoleApi.remove.mockRejectedValueOnce({ response: { data: { detail: '角色仍有关联授权' } } }).mockResolvedValueOnce(undefined)
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs }, attachTo: document.body })
+    const dialog = () => document.querySelector<HTMLElement>('.performance-confirm-overlay--role-delete [role="alertdialog"]')
+    const button = (name: string) => [...dialog()!.querySelectorAll('button')].find(el => el.textContent === name)!
+    try {
+      await flushPromises()
+      const open = () => wrapper.get('.dropdown-item').trigger('click')
+      await open()
+      expect(dialog()?.textContent).toContain('确定删除吗?')
+      expect(dialog()?.textContent).toContain('删除后，该角色将从角色管理页面移除。')
+      button('保留').click()
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      await open()
+      button('保留').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      expect(performanceRoleApi.remove).not.toHaveBeenCalled()
+      await open()
+      button('删除').click()
+      await flushPromises()
+      expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('角色仍有关联授权')
+      button('删除').click()
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      expect(performanceRoleApi.remove.mock.calls).toEqual([[8], [8]])
+      expect(roleAuthorizationApi.revokeUser).not.toHaveBeenCalled()
+      expect(push).toHaveBeenCalledWith({ name: 'PerformancePermissionRoles', query: { page: '3', pageSize: '20' } })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('cancels deletion without writing, preserves failures, then revokes only the current role', async () => {
+    roleAuthorizationApi.list.mockResolvedValueOnce({ items: [{ kind: 'user', authorization: { user_id: 12, display_name: '测试员工', updated_at: customRole.updated_at } }], total: 1 })
+    roleAuthorizationApi.revokeUser.mockRejectedValueOnce({ response: { data: { detail: '删除失败' } } }).mockResolvedValueOnce(undefined)
+    const { UiButton: _button, ...detailStubs } = stubs
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs: detailStubs }, attachTo: document.body })
+    try {
+      await flushPromises()
+      const remove = () => wrapper.findAll('.role-authorization-actions button')[1].trigger('click')
+      const confirmButtons = () => document.querySelectorAll<HTMLButtonElement>('.performance-anchored-confirm button')
+      await remove()
+      confirmButtons()[0].click()
+      await flushPromises()
+      expect(confirmButtons()).toHaveLength(0)
+      expect(roleAuthorizationApi.revokeUser).not.toHaveBeenCalled()
+      await remove()
+      confirmButtons()[1].click()
+      await flushPromises()
+      expect(document.querySelector('.performance-anchored-confirm [role="alert"]')?.textContent).toBe('删除失败')
+      confirmButtons()[1].click()
+      await flushPromises()
+      expect(roleAuthorizationApi.revokeUser.mock.calls).toEqual([[8, 12], [8, 12]])
+      expect(authRuleApi.remove).not.toHaveBeenCalled()
+      expect(roleAuthorizationApi.list).toHaveBeenCalledTimes(2)
+      expect(confirmButtons()).toHaveLength(0)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
+
 describe('PerformanceRoleConfiguration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    route.query = {}
     performanceRoleApi.list.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 10 })
     performanceRoleApi.create.mockResolvedValue({})
     performanceRoleApi.update.mockResolvedValue({})
@@ -94,6 +225,17 @@ describe('PerformanceRoleConfiguration', () => {
     expect(pageSource).toContain('PerformanceListToolbar')
     expect(pageSource).toContain('PerformanceCreateButton')
     expect(pageSource).toContain('PerformanceExportButton')
+  })
+
+  it('opens a management role with the restored list pagination', async () => {
+    route.query = { page: '3', pageSize: '20' }
+    performanceRoleApi.list.mockResolvedValue({ items: [customRole], total: 41 })
+    const wrapper = mount(PerformanceRoleConfiguration, { global: { stubs } })
+    await flushPromises()
+    expect(performanceRoleApi.list).toHaveBeenCalledWith('', 3, 20, 'MANAGEMENT', undefined)
+    await wrapper.get('.role-name-button').trigger('click')
+    expect(push).toHaveBeenCalledWith({ name: 'PerformancePermissionRoleDetail', params: { roleId: 8 }, query: { listPage: 3, listPageSize: 20 } })
+    wrapper.unmount()
   })
 
   it('exports all 101 searched roles across pages and rejects a failed page', async () => {
@@ -149,9 +291,12 @@ describe('PerformanceRoleConfiguration', () => {
     expect(wrapper.find('.dropdown-item[disabled]').exists()).toBe(true)
     expect(wrapper.findComponent({ name: 'PerformanceDisabledReason' }).props('reason')).toBe('需要先停用角色，再进行删除')
     expect(wrapper.text()).toContain('停用')
+    expect(wrapper.get('.role-status').text()).toBe('已启用')
+    expect(wrapper.find('.role-status.is-inactive').exists()).toBe(false)
     await wrapper.get('.permission-button[aria-label="停用角色"]').trigger('click')
     await flushPromises()
     expect(performanceRoleApi.updateStatus).toHaveBeenCalledWith(8, false)
+    expect(wrapper.get('.role-status.is-inactive').text()).toBe('已停用')
     expect(wrapper.get('.dropdown-item').attributes('disabled')).toBeUndefined()
     await wrapper.get('.dropdown-item').trigger('click')
     await flushPromises()

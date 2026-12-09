@@ -35,7 +35,7 @@
               :label="item.label"
               :icon="item.icon"
               :expanded="permissionsExpanded"
-              :active-key="String(route.name || '')"
+              :active-key="route.name === 'PerformancePermissionRoleDetail' ? 'PerformancePermissionRoles' : String(route.name || '')"
               :items="PERFORMANCE_ADMIN_SUBMENU_ITEMS.permissions"
               @activate="navigateSection(item.key)"
               @toggle="toggleSubmenu(item.key)"
@@ -127,7 +127,7 @@ watch(() => route.name, (name) => {
     activeSection.value = 'evaluation-questions'
     evaluationExpanded.value = true
   }
-  if (name === 'PerformancePermissionRoleCreate' || name === 'PerformancePermissionRoleEdit' || PERFORMANCE_ADMIN_SUBMENU_ITEMS.permissions.some((item) => item.key === name)) {
+  if (name === 'PerformancePermissionRoleCreate' || name === 'PerformancePermissionRoleEdit' || name === 'PerformancePermissionRoleDetail' || PERFORMANCE_ADMIN_SUBMENU_ITEMS.permissions.some((item) => item.key === name)) {
     activeSection.value = 'permissions'
     permissionsExpanded.value = true
   }

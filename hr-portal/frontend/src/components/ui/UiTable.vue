@@ -2,7 +2,7 @@
   <div
     ref="rootRef"
     class="ui-table"
-    :class="{ 'is-sticky-header': stickyHeaderTop !== undefined, 'is-inner-scroll': maxHeight !== undefined }"
+    :class="{ 'is-sticky-header': stickyHeaderTop !== undefined, 'is-inner-scroll': maxHeight !== undefined, 'is-overflowing-inline': inlineOverflow }"
     :style="stickyHeaderTop !== undefined ? { '--ui-table-sticky-top': stickyTopValue } : undefined"
     :aria-label="ariaLabel"
   >
@@ -228,6 +228,7 @@ const measuredWidths = ref<number[]>([])
 const fitWidths = ref(new Map<string, number>())
 const hasFitColumns = computed(() => props.columns.some(column => column.fitContent))
 const viewportWidth = ref(0)
+const inlineOverflow = ref(false)
 const splitTable = computed(() => props.stickyHeaderTop !== undefined || props.maxHeight !== undefined)
 const sections = computed(() => splitTable.value ? ['header', 'body'] : ['all'])
 const stickyTopValue = computed(() => typeof props.stickyHeaderTop === 'number' ? `${props.stickyHeaderTop}px` : props.stickyHeaderTop)
@@ -281,6 +282,7 @@ function measure() {
   const viewport = rootRef.value?.querySelector<HTMLElement>('.ui-table__body')
     ?? rootRef.value?.querySelector<HTMLElement>('.ui-table__viewport')
   viewportWidth.value = viewport?.clientWidth ?? 0
+  inlineOverflow.value = Boolean(viewport && viewport.clientWidth > 0 && viewport.scrollWidth > viewport.clientWidth)
   measuredWidths.value = Array.from(
     rootRef.value?.querySelectorAll('thead th') ?? [],
     cell => cell.getBoundingClientRect().width,

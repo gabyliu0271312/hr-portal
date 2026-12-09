@@ -16,7 +16,7 @@ from app.performance import auth_context, role_configuration_router as roles, pr
 from app.performance.auth_context import PerformanceAccessContext, PerformanceRoleGrant, get_performance_access_context, load_active_authorization
 from app.performance.models import PerformanceAuditEvent, PerformanceIdentityLink, PerformancePermission, PerformanceRole, PerformanceRoleAssignment, PerformanceRolePermission, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceProject, PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherSetting
 from app.performance import seed as performance_seed
-from app.performance.models import PerformanceSystemAccount
+from app.performance.models import PerformanceAuthRule, PerformanceSystemAccount
 from app.users.models import Menu, Role, RoleMenu, User, UserRole
 
 
@@ -52,7 +52,7 @@ def api(monkeypatch):
     compiles(BigInteger, 'sqlite')(lambda *_args, **_kwargs: 'INTEGER')
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
     import json
-    from app.performance.models import PerformanceAuthRule, PerformanceCycle, PerformanceSubjectVisibilitySetting
+    from app.performance.models import PerformanceCycle, PerformanceSubjectVisibilitySetting
     connection = engine.raw_connection()
     connection.create_function('jsonb_typeof', 1, lambda value: 'array' if isinstance(json.loads(value), list) else 'object')
     connection.close()
@@ -115,6 +115,142 @@ def direct_role_api(api):
     ])
     session.commit()
     return api
+
+
+def role_authorizations_path(role_id):
+    return f'{PATH.rsplit("/", 1)[0]}/{role_id}/authorizations'
+
+
+def test_role_local_authorizations_filter_and_page_users_and_rules_together(api):
+    client, _, session, _ = api
+    older = datetime(2026, 1, 1, tzinfo=UTC)
+    tied = datetime(2026, 1, 2, tzinfo=UTC)
+    newer = datetime(2026, 1, 3, tzinfo=UTC)
+    excluded = datetime(2026, 1, 4, tzinfo=UTC)
+    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11, 12, 13]}).status_code == 201
+    session.get(PerformanceIdentityLink, 1).is_active = False
+    session.add(User(id=9, login_name='test9', display_name='未绑定员工', password_hash='unused', is_active=False))
+    direct = session.scalar(select(PerformanceRoleAssignment).where(PerformanceRoleAssignment.role_id == 11))
+    direct.updated_at = tied
+    session.add_all([
+        PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=9, role_id=11, updated_at=older),
+        PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=10, role_id=11, is_active=False, updated_at=excluded),
+        PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=999, role_id=11, updated_at=excluded),
+        PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=8, role_id=11, scope_type='PROJECT', scope_ref='P1', updated_at=excluded),
+        PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=8, role_id=11, scope_ref='OTHER', updated_at=excluded),
+        PerformanceRoleAssignment(subject_type='SYSTEM_ACCOUNT', subject_id=8, role_id=11, updated_at=excluded),
+        PerformanceAuthRule(id=21, role_id=11, updated_at=newer),
+        PerformanceAuthRule(id=22, role_id=11, updated_at=tied),
+        PerformanceAuthRule(id=23, role_id=11, updated_at=tied),
+        PerformanceAuthRule(id=24, role_id=11, is_active=False, updated_at=excluded),
+        PerformanceAuthRule(id=25, role_id=12, updated_at=excluded),
+        PerformanceAuthRule(id=26, role_id=13, updated_at=excluded),
+    ])
+    session.flush()
+    for ref, role_id, name in [(str(direct.id), 11, '本角色更新人'), ('8:12', 12, '其他角色更新人')]:
+        session.add(PerformanceAuditEvent(
+            event_type='PERFORMANCE_ROLE_ASSIGNED', actor_type='SYSTEM_ACCOUNT', actor_ref='1',
+            subject_type='PERFORMANCE_ROLE_ASSIGNMENT', subject_ref=ref, event_at=datetime(2099, 1, role_id, tzinfo=UTC),
+            after_state={'user_id': 8, 'role_id': role_id, 'updated_by': name},
+        ))
+    session.add(PerformanceAuditEvent(
+        event_type='PERFORMANCE_AUTH_RULE_CREATED', actor_type='SYSTEM_ACCOUNT', actor_ref='1',
+        subject_type='PERFORMANCE_AUTH_RULE', subject_ref='21', after_state={'updated_by': '规则创建人'},
+    ))
+    session.commit()
+    session.expunge_all()
+
+    path = role_authorizations_path(11)
+    expected_pages = [[('rule', 21), ('rule', 23)], [('rule', 22), ('user', 8)], [('user', 9)], []]
+    for page, expected in enumerate(expected_pages, start=1):
+        response = client.get(path, params={'page': page, 'page_size': 2})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert (result['total'], result['page'], result['page_size']) == (5, page, 2)
+        assert [
+            (item['kind'], item['rule']['id'] if item['kind'] == 'rule' else item['authorization']['user_id'])
+            for item in result['items']
+        ] == expected
+    result = client.get(path).json()
+    assert (result['page'], result['page_size']) == (1, 10)
+    assert result['items'][0]['rule']['updated_by'] == '规则创建人'
+    assert result['items'][0]['rule']['role_id'] == 11
+    direct_item, unlinked = (item['authorization'] for item in result['items'] if item['kind'] == 'user')
+    assert direct_item['role_ids'] == [11] and [role['id'] for role in direct_item['roles']] == [11]
+    assert 'revision' not in direct_item
+    assert (direct_item['employee_no'], direct_item['login_name'], direct_item['display_name']) == ('E8', 'test8', '员工')
+    assert direct_item['updated_by'] == '本角色更新人'
+    assert datetime.fromisoformat(direct_item['updated_at']).replace(tzinfo=UTC) == tied
+    assert unlinked['employee_no'] == '' and unlinked['updated_by'] is None
+    admin = client.get(role_authorizations_path(13)).json()
+    assert admin['total'] == 1 and [item['kind'] for item in admin['items']] == ['user']
+    assert admin['items'][0]['authorization']['updated_by'] == '权限管理员'
+
+
+def test_role_local_authorizations_delete_isolates_inactive_role_assignment(api):
+    client, _, session, _ = api
+    granted = client.post(PATH, json={'user_id': 8, 'role_ids': [11, 12]})
+    assert granted.status_code == 201, granted.text
+    session.get(PerformanceRole, 11).is_active = False
+    session.get(PerformanceIdentityLink, 1).is_active = False
+    session.add_all([
+        PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=8, role_id=11, scope_type='PROJECT', scope_ref='P1'),
+        PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=8, role_id=11, scope_ref='OTHER'),
+        PerformanceRoleAssignment(subject_type='SYSTEM_ACCOUNT', subject_id=8, role_id=11),
+        PerformanceAuthRule(id=21, role_id=11),
+    ])
+    session.commit()
+    path = role_authorizations_path(11)
+    initial = client.get(path).json()
+    assert initial['total'] == 2
+    assert next(item['authorization'] for item in initial['items'] if item['kind'] == 'user')['roles'][0]['is_active'] is False
+    assert client.delete(path + '/users/999').status_code == 404
+    assert client.delete(path + '/users/8').status_code == 204
+    assert client.delete(path + '/users/8').status_code == 204
+    session.expunge_all()
+    remaining = client.get(path).json()
+    assert remaining['total'] == 1 and remaining['items'][0]['rule']['id'] == 21
+    assert client.get(role_authorizations_path(12)).json()['items'][0]['authorization']['role_ids'] == [12]
+    session.get(PerformanceIdentityLink, 1).is_active = True
+    session.commit()
+    stale = client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12], 'expected_revision': granted.json()['revision']})
+    assert (stale.status_code, stale.json()['detail']) == (409, '授权已变更，请刷新列表后重新编辑')
+    assignments = {
+        (row.subject_type, row.role_id, row.scope_type, row.scope_ref): row
+        for row in session.scalars(select(PerformanceRoleAssignment))
+    }
+    revoked_key = ('PORTAL_USER', 11, 'GLOBAL', 'GLOBAL')
+    revoked = assignments.pop(revoked_key)
+    assert revoked.is_active is False and all(row.is_active for row in assignments.values())
+    event = session.scalars(select(PerformanceAuditEvent).where(
+        PerformanceAuditEvent.event_type == 'PERFORMANCE_ROLE_REVOKED',
+    )).one()
+    assert (event.actor_type, event.actor_ref, event.subject_type, event.subject_ref) == (
+        'SYSTEM_ACCOUNT', '1', 'PERFORMANCE_ROLE_ASSIGNMENT', str(revoked.id),
+    )
+    assert event.before_state == {'is_active': True}
+    assert event.after_state == {'updated_by': '权限管理员', 'is_active': False, 'user_id': 8, 'role_id': 11}
+
+
+def test_role_local_authorizations_require_exact_permission_and_supported_role(direct_role_api):
+    client, _, session, app = direct_role_api
+    session.add(PerformanceRole(id=20, code='performance.other', name='其他系统角色', is_system=True, role_type='MANAGEMENT'))
+    session.commit()
+    for role_id in (15, 16, 17, 18, 19, 20, 999):
+        path = role_authorizations_path(role_id)
+        assert client.get(path).status_code == 404
+        assert client.delete(path + '/users/8').status_code == 404
+    path = role_authorizations_path(11)
+    assert client.get(path, params={'page': 0}).status_code == 422
+    assert client.get(path, params={'page_size': 101}).status_code == 422
+    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).status_code == 201
+    app.dependency_overrides[get_performance_access_context] = lambda: PerformanceAccessContext(
+        'PORTAL_USER', 8, '员工', None, ('performance.app', 'performance.admin'), (), ('performance.configuration.manage',),
+    )
+    assert client.get(path).status_code == 403
+    assert client.delete(path + '/users/8').status_code == 403
+    assert session.scalar(select(PerformanceRoleAssignment)).is_active is True
+    assert session.scalar(select(PerformanceAuditEvent)).event_type == 'PERFORMANCE_ROLE_ASSIGNED'
 
 
 @pytest.mark.asyncio

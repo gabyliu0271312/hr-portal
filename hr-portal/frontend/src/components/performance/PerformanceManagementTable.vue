@@ -113,7 +113,10 @@ const nativeStickyTop = computed(() => props.stickyHeader || props.stickyHeaderT
   ? props.stickyHeaderTop ?? 'var(--performance-table-sticky-top, 0px)'
   : undefined)
 function columnWidth(column: PerformanceTableColumn) {
-  return column.width ?? performanceColumnWidth(column.key)
+  const tokenWidth = column.widthToken && typeof document !== 'undefined'
+    ? Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(column.widthToken))
+    : NaN
+  return column.width ?? (tokenWidth > 0 ? tokenWidth : performanceColumnWidth(column.key))
 }
 
 /* ---- 多选（UiTable 受控，本组件持有状态并向上桥接 v-model） ---- */

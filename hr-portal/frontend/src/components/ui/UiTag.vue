@@ -1,9 +1,9 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ variant?: 'neutral' | 'neutral-filled' | 'yellow' | 'blue'; size?: 'default' | 'small' | 'xs'; muted?: boolean }>(), { variant: 'neutral', size: 'default' })
+withDefaults(defineProps<{ variant?: 'neutral' | 'neutral-filled' | 'yellow' | 'success' | 'blue' | 'danger'; size?: 'default' | 'small' | 'xs'; muted?: boolean }>(), { variant: 'neutral', size: 'default' })
 </script>
 
 <template>
-  <span class="ui-tag ud__tag ud__tag-rect" :class="[`ui-tag--${variant}`, variant === 'blue' ? 'ud__tag-blue' : variant === 'yellow' ? 'ud__tag-yellow-option' : 'ud__tag-neutral-option', size === 'xs' ? 'ui-tag--xs ud__tag-xs' : size === 'small' ? 'ui-tag--small ud__tag-sm' : 'ud__tag-md', { 'ui-tag--muted': muted }]">
+  <span class="ui-tag ud__tag ud__tag-rect" :class="[`ui-tag--${variant}`, variant === 'blue' ? 'ud__tag-blue' : variant === 'yellow' ? 'ud__tag-yellow-option' : variant === 'danger' ? 'ud__tag-red' : 'ud__tag-neutral-option', size === 'xs' ? 'ui-tag--xs ud__tag-xs' : size === 'small' ? 'ui-tag--small ud__tag-sm' : 'ud__tag-md', { 'ui-tag--muted': muted }]">
     <span class="ui-tag__content ud__tag__content"><slot /></span>
   </span>
 </template>
@@ -18,5 +18,7 @@ withDefaults(defineProps<{ variant?: 'neutral' | 'neutral-filled' | 'yellow' | '
 .ui-tag--neutral-filled { background: var(--color-surface-disabled); }
 .ui-tag--blue { background: var(--ui-tag-blue-background); color: var(--color-primary-hover); }
 .ui-tag--yellow { background: var(--ui-tag-yellow-background); color: var(--ui-tag-yellow-text); }
+.ui-tag--success { background: var(--performance-member-status-delegation-background); color: var(--performance-role-status-active-text); }
+.ui-tag--danger { background: var(--ui-tag-danger-background); color: var(--ui-tag-danger-text); }
 .ui-tag__content { display: block; overflow: hidden; min-width: 0; box-sizing: border-box; color: inherit; font: inherit; line-height: var(--ui-tag-line-height); text-overflow: ellipsis; white-space: nowrap; word-break: keep-all; }
 </style>

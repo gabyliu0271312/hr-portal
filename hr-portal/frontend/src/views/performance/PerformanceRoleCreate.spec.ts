@@ -7,9 +7,10 @@ vi.mock('@/api/performance', () => ({ performanceRoleApi }))
 
 const routerPush = vi.hoisted(() => vi.fn())
 const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }))
+const routeQuery = vi.hoisted(() => ({ value: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: routerPush }),
-  useRoute: () => ({ params: routeParams.value }),
+  useRoute: () => ({ params: routeParams.value, query: routeQuery.value }),
 }))
 
 const stubs = {
@@ -31,6 +32,7 @@ describe('PerformanceRoleCreate', () => {
     performanceRoleApi.get.mockReset()
     performanceRoleApi.update.mockReset()
     routeParams.value = {}
+    routeQuery.value = {}
   })
 
   it('renders the public header and empty configuration shell', () => {
@@ -53,6 +55,20 @@ describe('PerformanceRoleCreate', () => {
     await wrapper.get('.back').trigger('click')
 
     expect(routerPush).toHaveBeenCalledWith({ name: 'PerformancePermissionRoles' })
+  })
+
+  it('returns to the same detail tab and list page after saving an edit', async () => {
+    routeParams.value = { roleId: '11' }
+    routeQuery.value = { returnTo: 'detail', tab: 'authorization', listPage: '3', listPageSize: '20' }
+    performanceRoleApi.get.mockResolvedValue({ id: 11, name: '管理角色', is_system: false, function_permission_keys: [] })
+    performanceRoleApi.update.mockResolvedValue({ id: 11 })
+    const wrapper = mount(PerformanceRoleCreate, { global: { stubs } })
+    await flushPromises()
+    await wrapper.get('.save').trigger('click')
+    await flushPromises()
+    expect(performanceRoleApi.update).toHaveBeenCalledWith(11, expect.objectContaining({ name: '管理角色' }))
+    expect(routerPush).toHaveBeenCalledWith({ name: 'PerformancePermissionRoleDetail', params: { roleId: 11 }, query: { tab: 'authorization', listPage: '3', listPageSize: '20' } })
+    wrapper.unmount()
   })
 
   it('saves the selected function permission keys with the role', async () => {

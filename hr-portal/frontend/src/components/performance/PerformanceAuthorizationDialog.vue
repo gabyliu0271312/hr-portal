@@ -1,5 +1,5 @@
 <template>
-  <PerformanceAuthRuleDialog v-if="mode === 'rules'" :model-value="modelValue" :rule="rule" @update:model-value="emit('update:modelValue', $event)" @saved="emit('saved')" />
+  <PerformanceAuthRuleDialog v-if="mode === 'rules'" :model-value="modelValue" :rule="rule" :locked-role="lockedRole" @update:model-value="emit('update:modelValue', $event)" @saved="emit('saved')" />
   <UiFullScreenModal v-else-if="modelValue" :title="authorization ? '编辑授权' : '添加授权'" :show-footer="false" modal :aria-label="authorization ? '编辑授权' : '添加授权'" @back="close(false)">
     <template #actions><UiButton variant="primary" :disabled="loading || loadFailed" :loading="saving" @click="save">保存</UiButton></template>
     <form class="authorization-form" @submit.prevent="save">
@@ -10,7 +10,7 @@
           </PerformancePersonSelect>
         </PerformanceFormItem>
         <PerformanceFormItem label="授权角色" required compact :invalid="roleRequired" error-message="请选择至少一个授权角色">
-          <PerformanceSearchSelect v-model="roleIds" :options="roles" aria-label="授权角色" :aria-invalid="roleRequired" placeholder="请选择授权角色" multiple inline-popup :disabled="loading || saving || loadFailed" />
+          <PerformanceSearchSelect v-model="roleIds" :options="roles" aria-label="授权角色" :aria-invalid="roleRequired" placeholder="请选择授权角色" multiple inline-popup :disabled="Boolean(lockedRole) || loading || saving || loadFailed" :tag-closable="!lockedRole" />
         </PerformanceFormItem>
         <p v-if="error" class="authorization-error" role="alert">{{ error }} <UiButton v-if="loadFailed" variant="text" @click="loadRoles">重试</UiButton></p>
       </UiSurface>
@@ -20,7 +20,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { performanceUserAuthorizationApi, type PerformanceAuthRule, type PerformanceUserAuthorization, type PerformanceUserAuthorizationOptions } from '@/api/performance'
+import { performanceUserAuthorizationApi, type PerformanceAuthRule, type PerformanceRoleListItem, type PerformanceUserAuthorization, type PerformanceUserAuthorizationOptions } from '@/api/performance'
 import PerformanceAuthRuleDialog from './PerformanceAuthRuleDialog.vue'
 import PerformanceFormItem from './PerformanceFormItem.vue'
 import PerformancePersonSelect from './PerformancePersonSelect.vue'
@@ -29,7 +29,8 @@ import UiButton from '../ui/UiButton.vue'
 import UiFullScreenModal from '../ui/UiFullScreenModal.vue'
 import UiSurface from '../ui/UiSurface.vue'
 
-const props = defineProps<{ modelValue: boolean; mode: 'users' | 'rules'; authorization?: PerformanceUserAuthorization | null; rule?: PerformanceAuthRule | null }>()
+type AuthorizationFormRecord = Omit<PerformanceUserAuthorization, 'revision'> & { revision?: string }
+const props = defineProps<{ modelValue: boolean; mode: 'users' | 'rules'; authorization?: AuthorizationFormRecord | null; rule?: PerformanceAuthRule | null; lockedRole?: Pick<PerformanceRoleListItem, 'id' | 'name'> }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 const userId = ref<string | string[] | null>(null)
 const roleIds = ref<string | string[] | null>([])
@@ -50,6 +51,7 @@ let loadVersion = 0
 let searchVersion = 0
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const roles = computed(() => {
+  if (props.lockedRole) return [{ value: String(props.lockedRole.id), label: props.lockedRole.name }]
   const available = roleOptions.value.map(role => ({ value: String(role.id), label: role.name, disabled: !role.assignable }))
   for (const role of props.authorization?.roles ?? []) {
     if (!available.some(option => option.value === String(role.id))) available.push({ value: String(role.id), label: `${role.name}（已停用或不可用，请移除）`, disabled: true })
@@ -112,11 +114,12 @@ async function save() {
   submitted.value = true
   error.value = ''
   if (typeof userId.value !== 'string' || !userId.value || !Array.isArray(roleIds.value) || !roleIds.value.length) return
-  if (roleIds.value.some(id => !roleOptions.value.some(role => String(role.id) === id && role.assignable))) { error.value = '请移除已停用或不可用的角色'; return }
+  if (props.lockedRole && props.authorization) { close(false); return }
+  if (!props.lockedRole && roleIds.value.some(id => !roleOptions.value.some(role => String(role.id) === id && role.assignable))) { error.value = '请移除已停用或不可用的角色'; return }
   if (props.authorization && !props.authorization.revision) { error.value = '请刷新列表后重新编辑'; return }
   saving.value = true
   try {
-    await performanceUserAuthorizationApi.save(Number(userId.value), roleIds.value.map(Number), props.authorization?.revision)
+    await performanceUserAuthorizationApi.save(Number(userId.value), props.lockedRole ? [props.lockedRole.id] : roleIds.value.map(Number), props.authorization?.revision)
     emit('saved')
     emit('update:modelValue', false)
   } catch (e: any) {
@@ -126,17 +129,19 @@ async function save() {
   }
 }
 function close(value: boolean) { if (!saving.value) emit('update:modelValue', value) }
-watch(() => [props.modelValue, props.mode, props.authorization] as const, () => {
+watch(() => [props.modelValue, props.mode, props.authorization, props.lockedRole] as const, () => {
   ++loadVersion
   resetPeopleSearch()
   error.value = ''
   submitted.value = false
+  loading.value = false
+  loadFailed.value = false
   roleOptions.value = []
   const authorization = props.authorization
   userId.value = authorization ? String(authorization.user_id) : null
   people.value = authorization ? [personOption(String(authorization.user_id), authorization.display_name, authorization.employee_no)] : []
-  roleIds.value = authorization ? authorization.role_ids.map(String) : []
-  if (props.modelValue && props.mode === 'users') void loadRoles()
+  roleIds.value = props.lockedRole ? [String(props.lockedRole.id)] : authorization?.role_ids.map(String) ?? []
+  if (props.modelValue && props.mode === 'users' && !props.lockedRole) void loadRoles()
 }, { immediate: true })
 onBeforeUnmount(() => { ++loadVersion; resetPeopleSearch() })
 </script>

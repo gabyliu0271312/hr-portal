@@ -1,4 +1,13 @@
+import type { PerformanceAudienceGroup } from '@/api/performance'
 import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
+
+export function formatAuthorizationRuleScope(orScope: PerformanceAudienceGroup[]) {
+  return orScope.map(group => group.conditions.map(condition => {
+    const field = PERFORMANCE_CONDITION_FIELDS[condition.field as PerformanceConditionField]?.label || condition.field
+    const operator = HIRE_DATE_OPERATOR_OPTIONS.find(option => option.value === condition.operator)?.label || (condition.operator === 'exclude' ? '不包含' : '包含')
+    return `${field} ${operator} ${condition.values.join('、')}`
+  }).join(' 且 ')).join(' 或 ') || '--'
+}
 
 export type PerformanceConditionField = 'department' | 'employee_type' | 'hire_date' | 'employee' | 'employment_status' | 'departure_date' | 'job_family' | 'job_category' | 'position_level' | 'standard_position' | 'calibrator_relation' | 'directLeader' | 'superior'
 export type PerformanceConditionValueSource = 'organization' | 'people' | 'employee_types' | 'hire_date' | 'employment_statuses' | 'departure_date' | 'job_families' | 'job_categories' | 'position_levels' | 'standard_positions' | 'fixed'

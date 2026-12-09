@@ -9,8 +9,9 @@
         <template #group-heading-extra="{ index }"><span>同时满足以下条件：{{ groupCounts[index] ?? (previewError || resolving ? '--' : 0) }} 人</span></template>
       </PerformanceAudienceRuleEditor>
     </PerformanceFormItem>
-    <PerformanceFormItem class="rule-workspace__role" label="授权角色" required :invalid="submitted && !roleId">
-      <PerformanceSearchSelect v-model="roleId" :options="roles" placeholder="请选择授权角色" aria-label="授权角色" :disabled="loading || saving" />
+    <PerformanceFormItem class="rule-workspace__role" label="授权角色" required :invalid="submitted && !lockedRole && !roleId">
+      <PerformanceSearchSelect v-if="lockedRole" :model-value="[String(lockedRole.id)]" :options="roles" aria-label="授权角色" multiple disabled :tag-closable="false" />
+      <PerformanceSearchSelect v-else v-model="roleId" :options="roles" placeholder="请选择授权角色" aria-label="授权角色" :disabled="loading || saving" />
     </PerformanceFormItem>
     <p v-if="error" role="alert" class="rule-error">{{ error }} <UiButton v-if="loadFailed" variant="text" @click="loadOptions">重试</UiButton></p>
     <p v-if="previewError" role="alert" class="rule-error">{{ previewError }}</p>
@@ -21,7 +22,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { performanceAuthRuleApi, type PerformanceAudienceField, type PerformanceAudienceGroup, type PerformanceAuthRule, type PerformanceAuthRuleOptions } from '@/api/performance'
+import { performanceAuthRuleApi, type PerformanceAudienceField, type PerformanceAudienceGroup, type PerformanceAuthRule, type PerformanceAuthRuleOptions, type PerformanceRoleListItem } from '@/api/performance'
 import UiFullScreenModal from '../ui/UiFullScreenModal.vue'
 import UiSurface from '../ui/UiSurface.vue'
 import PerformanceFormItem from './PerformanceFormItem.vue'
@@ -30,13 +31,14 @@ import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
 import UiButton from '../ui/UiButton.vue'
 import { PERFORMANCE_CONDITION_FIELDS, isDateConditionField, validHireDateCondition } from './performanceConditionFields'
 
-const props = defineProps<{ modelValue: boolean; rule?: PerformanceAuthRule | null }>()
+const props = defineProps<{ modelValue: boolean; rule?: PerformanceAuthRule | null; lockedRole?: Pick<PerformanceRoleListItem, 'id' | 'name'> }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 const groups = ref<PerformanceAudienceGroup[]>([])
 const roleId = ref<string | string[] | null>(null)
 const options = ref<PerformanceAuthRuleOptions>({ fields: [], organization_tree: [], people: [], roles: [], job_families: [], position_levels: [], employee_types: [], hire_date_range: { min: null, max: null } })
 const allowedFields = computed(() => options.value.fields.filter(field => field.key in PERFORMANCE_CONDITION_FIELDS).map(field => field.key as PerformanceAudienceField))
 const roles = computed(() => {
+  if (props.lockedRole) return [{ value: String(props.lockedRole.id), label: props.lockedRole.name }]
   const available = options.value.roles.map(role => ({ value: String(role.id), label: role.name }))
   if (props.rule && !available.some(role => role.value === String(props.rule?.role_id))) available.push({ value: String(props.rule.role_id), label: `${props.rule.role_name}（已停用或不可用，请更换）` })
   return available
@@ -103,14 +105,15 @@ watch([groups, validScope], () => {
 async function save() {
   if (saving.value || loading.value || loadFailed.value) return
   submitted.value = true
-  if (!validScope.value || typeof roleId.value !== 'string' || !options.value.roles.some(role => String(role.id) === roleId.value)) {
+  const targetRoleId = props.lockedRole ? String(props.lockedRole.id) : roleId.value
+  if (!validScope.value || typeof targetRoleId !== 'string' || !options.value.roles.some(role => String(role.id) === targetRoleId)) {
     error.value = '请选择完整范围条件和有效的授权角色'
     return
   }
   saving.value = true
   error.value = ''
   try {
-    await performanceAuthRuleApi.save(Number(roleId.value), groups.value, Boolean(props.rule), props.rule?.id)
+    await performanceAuthRuleApi.save(Number(targetRoleId), groups.value, Boolean(props.rule), props.rule?.id)
     emit('saved')
     emit('update:modelValue', false)
   } catch (e: any) {
@@ -120,7 +123,7 @@ async function save() {
   }
 }
 function close(value: boolean) { if (!saving.value) emit('update:modelValue', value) }
-watch(() => [props.modelValue, props.rule] as const, () => {
+watch(() => [props.modelValue, props.rule, props.lockedRole?.id] as const, () => {
   ++loadVersion
   ++previewVersion
   clearTimeout(previewTimer)
