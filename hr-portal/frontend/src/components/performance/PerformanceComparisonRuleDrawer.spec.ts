@@ -17,8 +17,8 @@ const stubs = {
   PerformanceDrawerFooter: { props: ['confirmDisabled'], emits: ['confirm', 'cancel'], template: '<footer><button class="confirm" :disabled="confirmDisabled" @click="$emit(\'confirm\')">提交</button><button class="cancel" @click="$emit(\'cancel\')">取消</button></footer>' },
 }
 const wrappers: ReturnType<typeof mount>[] = []
-async function mountDrawer(initialValue?: PerformanceComparisonRule) {
-  const wrapper = mount(PerformanceComparisonRuleDrawer, { props: { modelValue: true, templateIds: [101], initialValue }, global: { stubs } })
+async function mountDrawer(initialValue?: PerformanceComparisonRule, attachTo?: HTMLElement) {
+  const wrapper = mount(PerformanceComparisonRuleDrawer, { attachTo, props: { modelValue: true, templateIds: [101], initialValue }, global: { stubs } })
   wrappers.push(wrapper)
   await flushPromises()
   return wrapper
@@ -43,6 +43,36 @@ describe('PerformanceComparisonRuleDrawer', () => {
     const calls = mocks.options.mock.calls.length
     await wrapper.setProps({ templateIds: [102] })
     expect(mocks.options).toHaveBeenCalledTimes(calls)
+  })
+  it('opens the matching illustrated example on hover without changing or submitting the rule', async () => {
+    const wrapper = await mountDrawer(undefined, document.body)
+    const examples = [
+      ['评估过程中展示差异提示', 'comparison-review-example.svg'],
+      ['评估提交时填写差异理由', 'comparison-reason-example.svg'],
+      ['给对应环节的评估人发送通知提醒', 'comparison-notification-example.svg'],
+    ] as const
+    const candidateCalls = mocks.options.mock.calls.length
+    vi.useFakeTimers()
+    try {
+      for (const [label, asset] of examples) {
+        const anchor = wrapper.get(`[aria-label="查看示例：${label}"]`)
+        await anchor.trigger('mouseenter')
+        await vi.advanceTimersByTimeAsync(150)
+        const panel = document.body.querySelector('.comparison-prompt-example[role="tooltip"]')
+        expect(panel?.querySelector('.performance-info-popover__image-title')?.textContent).toBe(`${label}（示例）`)
+        expect(panel?.querySelector('img')?.getAttribute('src')).toContain(asset)
+        expect(anchor.attributes('aria-describedby')).toBe(panel?.id)
+        await anchor.trigger('mouseleave')
+        await vi.advanceTimersByTimeAsync(150)
+        expect(document.body.querySelector('.comparison-prompt-example[role="tooltip"]')).toBeNull()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(wrapper.findAllComponents(PerformanceCheckbox).map(checkbox => checkbox.props('modelValue'))).toEqual([false, false, false])
+    expect(wrapper.findComponent(PerformanceRadioGroup).exists()).toBe(false)
+    expect(mocks.options).toHaveBeenCalledTimes(candidateCalls)
+    expect(wrapper.emitted('submit')).toBeUndefined()
   })
   it('validates then emits canonical numeric rules and captured vertical reason settings', async () => {
     const wrapper = await mountDrawer()
