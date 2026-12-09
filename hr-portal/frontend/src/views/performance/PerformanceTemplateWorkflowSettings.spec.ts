@@ -95,12 +95,71 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     const wrapper = mount(PerformanceTemplateWorkflowSettings, { props: { templateId: 98 } })
     await flushPromises()
     await (wrapper.vm as unknown as { save: () => Promise<void> }).save()
-    expect(wrapper.get('.workflow-validation-error').text()).toBe('请且仅请选择一个环节作为最终结果')
+    expect(wrapper.get('.workflow-validation-error span:last-child').text()).toBe('请且仅请选择一个环节作为最终结果')
     expect(updateSpy).not.toHaveBeenCalled()
     expect(wrapper.emitted('next')).toBeUndefined()
     wrapper.unmount()
     getSpy.mockRestore()
     updateSpy.mockRestore()
+  })
+
+  it('switches the evaluation card icon with the assignee without requiring a selected manager level', async () => {
+    const wrapper = mount(PerformanceTemplateWorkflowSettings)
+    await wrapper.get('.stage-node').trigger('click')
+    expect(wrapper.get('.node-icon svg').attributes('data-icon')).toBe('WorkflowLineManager')
+    for (const [label, icon] of [
+      ['被评估人', 'WorkflowEvaluation'], ['360°评估人', 'WorkflowReview360'],
+      ['虚线上级', 'WorkflowDottedManager'], ['实线上级', 'WorkflowLineManager'],
+    ]) {
+      await wrapper.get('.ud__select__selector').trigger('mouseenter')
+      await wrapper.findAll('.executor-option').find(option => option.text() === label)!.trigger('click')
+      expect(wrapper.get('.stage-node.selected .node-icon svg').attributes('data-icon')).toBe(icon)
+    }
+    expect(wrapper.get('.stage-node.selected .node-executor').text()).toBe('执行人：--')
+    wrapper.unmount()
+  })
+
+  it('blocks next with an ordered, collapsible list and rechecks without saving', async () => {
+    const get = vi.spyOn(performanceTemplateApi, 'getWorkflow').mockResolvedValue({
+      template_id: 99, usage_summary: { cycle_count: 0, project_count: 0 }, nodes: [],
+    })
+    const update = vi.spyOn(performanceTemplateApi, 'updateWorkflow').mockImplementation(async (_id, payload) => ({
+      template_id: 99, usage_summary: { cycle_count: 0, project_count: 0 }, nodes: payload.nodes,
+    }))
+    const wrapper = mount(PerformanceTemplateWorkflowSettings, { props: { templateId: 99 } })
+    await flushPromises()
+    await wrapper.findAll('button.flow-connector')[1].trigger('mouseenter')
+    await wrapper.findAll('.popover-stage').find(option => option.text() === '360°邀请环节')!.trigger('click')
+    await wrapper.vm.save()
+    expect(wrapper.findAll('.workflow-validation-error span:last-child').map(row => row.text())).toEqual([
+      '「绩效结果查看环节」前只能是工作总结型、评估型、校准型环节',
+      '请至少指定 1 个最终结果的评估型环节',
+      expect.stringContaining('该环节后并没有 360° 评估环节'),
+    ])
+    expect(wrapper.emitted('next')).toBeUndefined()
+    await wrapper.get('.errors-toggle').trigger('click')
+    expect(wrapper.get('.errors-toggle').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('.errors-body').attributes('aria-hidden')).toBe('true')
+    expect(wrapper.get('.errors-count').text()).toBe('（3处设置需调整）')
+    await wrapper.get('.errors-check').trigger('click')
+    expect(wrapper.get('.errors-toggle').attributes('aria-expanded')).toBe('true')
+    expect(update).not.toHaveBeenCalled()
+
+    await wrapper.get('.stage-node').trigger('click')
+    await wrapper.get('.final-result-row .performance-switch').trigger('click')
+    await wrapper.findAll('button.flow-connector')[2].trigger('mouseenter')
+    await wrapper.findAll('.popover-stage').find(option => option.text() === '评估型环节')!.trigger('click')
+    await wrapper.get('.ud__select__selector').trigger('mouseenter')
+    await wrapper.findAll('.executor-option').find(option => option.text() === '360°评估人')!.trigger('click')
+    await wrapper.get('.errors-check').trigger('click')
+    expect(wrapper.find('.workflow-errors').exists()).toBe(false)
+    expect(update).not.toHaveBeenCalled()
+    await wrapper.vm.save()
+    expect(update).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('next')).toHaveLength(1)
+    wrapper.unmount()
+    get.mockRestore()
+    update.mockRestore()
   })
 
   it('normalizes and persists result-view subject confirmation through the workflow API', async () => {
@@ -200,8 +259,8 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.get('.final-result-row .performance-switch').trigger('click')
     expect(wrapper.get('.final-result-row .performance-switch').attributes('aria-checked')).toBe('true')
     expect(wrapper.get('.final-result-help').text()).toBe('设置了最终绩效结果的环节必须在评估内容中添加评估型问题')
-    expect(workflowSource).toContain('.final-result-help{width:263.333px')
-    expect(workflowSource).toContain('margin-top:4px')
+    expect(workflowSource).toContain('.final-result-help{width:var(--performance-multi-executor-width)')
+    expect(workflowSource).toContain('margin-top:var(--spacing-1)')
 
     await wrapper.get('.ud__select__selector').trigger('mouseenter')
     await wrapper.findAll('.executor-option').find(option => option.text() === '虚线上级')?.trigger('click')
@@ -356,10 +415,10 @@ describe('PerformanceTemplateWorkflowSettings', () => {
   })
 
   it('applies the captured node and trash-button hover states without a dead pointer gap', () => {
-    expect(workflowSource).toContain('.stage-node:hover,.stage-node:focus-visible{border-color:var(--color-primary);background:rgba(51,112,255,.08);color:var(--color-primary)}')
-    expect(workflowSource).toContain('height:25px')
-    expect(workflowSource).toContain('.delete-node::before{position:absolute;top:0;bottom:0;left:-4px;width:4px;content:""}')
-    expect(workflowSource).toContain('.delete-node:hover,.delete-node:focus-visible{background-color:rgba(31,35,41,.2)}')
+    expect(workflowSource).toContain('.stage-node:hover,.stage-node:focus-visible{border-color:var(--color-primary);background:var(--performance-workflow-node-hover);color:var(--color-primary)}')
+    expect(workflowSource).toContain('height:calc(var(--spacing-6) + var(--ui-control-border-width))')
+    expect(workflowSource).toContain('.delete-node::before{position:absolute;top:0;bottom:0;left:calc(-1 * var(--spacing-1));width:var(--spacing-1);content:""}')
+    expect(workflowSource).toContain('.delete-node:hover,.delete-node:focus-visible{background-color:var(--performance-workflow-delete-hover)}')
   })
 
   it('shows the delete button only while the pointer hovers the node', async () => {
@@ -403,7 +462,6 @@ describe('PerformanceTemplateWorkflowSettings', () => {
   it.each([
     '工作总结环节',
     '360°邀请环节',
-    '360°确认环节',
     '校准环节',
     '结果沟通环节',
   ])('removes %s from the add-stage popover after it has been added', async (label) => {
@@ -422,6 +480,8 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.findAll('.popover-stage').find(option => option.text().includes('结果沟通环节'))?.trigger('click')
 
     expect(wrapper.get('.panel-title').text()).toBe('结果沟通环节')
+    expect(wrapper.get('.stage-node.selected .node-title').text()).toBe('结果沟通')
+    expect((wrapper.get('.panel-scroll input').element as HTMLInputElement).value).toBe('结果沟通')
     expect(wrapper.get('.executor-row .form-label').text()).toContain('环节执行人')
     expect(wrapper.get('.executor-row .required-mark').text()).toBe('*')
     expect(wrapper.get('.ud__select__selector__selectItem').text()).toBe('实线上级')
@@ -434,14 +494,24 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.findAll('.executor-option').find(option => option.text() === '虚线上级')?.trigger('click')
 
     expect(wrapper.find('.sub-options').exists()).toBe(false)
-    expect(wrapper.findAll('.stage-node').find(node => node.text().includes('结果沟通环节'))?.text()).toContain('执行人：虚线上级')
+    expect(wrapper.get('.stage-node.selected .node-executor').text()).toBe('执行人：虚线上级')
   })
 
   it('reuses the result-communication executor field for 360 confirmation with only three manager levels', async () => {
     const wrapper = mount(PerformanceTemplateWorkflowSettings)
     await wrapper.get('.flow-connector').trigger('mouseenter')
-    await wrapper.findAll('.popover-stage').find(option => option.text().includes('360°确认环节'))?.trigger('click')
+    expect(wrapper.findAll('.popover-stage').map(option => option.text())).toEqual([
+      '工作总结环节', '360°邀请环节', '评估型环节', '校准环节', '结果沟通环节',
+    ])
+    await wrapper.findAll('.popover-stage').find(option => option.text() === '360°邀请环节')!.trigger('click')
+    await wrapper.findAll('button.flow-connector')[1].trigger('mouseenter')
+    expect(wrapper.findAll('.popover-stage').map(option => option.text())).toEqual([
+      '工作总结环节', '360°确认环节', '评估型环节', '校准环节', '结果沟通环节',
+    ])
+    await wrapper.findAll('.popover-stage').find(option => option.text() === '360°确认环节')!.trigger('click')
 
+    expect(wrapper.findAll('.node-title').slice(0, 2).map(node => node.text())).toEqual(['360°邀请环节', '360°确认环节'])
+    expect(wrapper.find('.stage-popover').exists()).toBe(false)
     expect(wrapper.get('.panel-title').text()).toBe('360°确认环节')
     expect(wrapper.findAll('.workflow-executor-field')).toHaveLength(1)
     expect(wrapper.get('.ud__select__selector__selectItem').text()).toBe('实线上级')
@@ -520,8 +590,10 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     expect(wrapper.get('.performance-executor-tag').attributes('data-executor-type')).toBe('PROJECT_CONFIGURED')
     expect(wrapper.find('.ud__select__selector').exists()).toBe(false)
     expect(wrapper.get('.calibration-reason-setting__title').text()).toBe('填写调整原因')
-    expect(wrapper.get('.calibration-reason-setting .performance-switch').attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('.calibration-reason-setting .performance-switch').attributes('aria-checked')).toBe('false')
     expect(wrapper.get('.calibration-reason-setting__help').text()).toBe('在校准时调整评分或评级结果，需填写原因')
+    expect(wrapper.find('.calibration-reason-setting__required').exists()).toBe(false)
+    await wrapper.get('.calibration-reason-setting .performance-switch').trigger('click')
     expect((wrapper.get('.calibration-reason-setting__required input').element as HTMLInputElement).checked).toBe(false)
     expect(wrapper.get('.calibration-reason-setting__required').element.children[1].textContent).toBe('必填')
 
@@ -589,7 +661,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.get('.flow-connector').trigger('mouseenter')
 
     expect(wrapper.get('.stage-popover').text()).toContain('工作总结环节')
-    expect(workflowSource).toContain("type !== 'evaluation' && hasNodeType(type)")
+    expect(wrapper.findAll('.popover-stage').filter(option => option.text() === '工作总结环节')).toHaveLength(1)
   })
 
   it('offers result reconsideration only from the connector after result view', async () => {
@@ -604,7 +676,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     expect(options).toHaveLength(1)
     expect(options[0].text()).toBe('结果复议处理')
     expect(options[0].findAll('path')).toHaveLength(3)
-    expect(workflowSource).toContain('.popover-icon :deep(.stage-icon){width:16px;height:16px}')
+    expect(workflowSource).toContain('.popover-icon :deep(.stage-icon){width:var(--spacing-4);height:var(--spacing-4)}')
   })
 
   it('sizes both regular and result-reconsideration popovers from their current options', async () => {
@@ -618,7 +690,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     expect(wrapper.findAll('.popover-stage')).toHaveLength(1)
     expect(wrapper.get('.popover-stage').text()).toBe('结果复议处理')
     expect(workflowSource).not.toContain('height:327px')
-    expect(workflowSource).toContain('.stage-popover{position:absolute;top:0;left:0;overflow:visible;width:313px;box-sizing:border-box')
+    expect(workflowSource).toContain('.stage-popover{position:absolute;top:0;left:0;overflow:visible;width:var(--performance-workflow-menu-width);box-sizing:border-box')
     expect(workflowSource).toContain('.stage-popover-content{overflow:auto;max-height:inherit')
     expect(workflowSource).toContain('.popover-stage:last-child{margin-bottom:0}')
   })
@@ -686,6 +758,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     const reconsiderationNode = nodes[resultViewIndex + 1]
 
     expect(reconsiderationNode.text()).toContain('结果复议处理')
+    expect(wrapper.get('.panel-title').text()).toBe('复议型环节')
     expect(reconsiderationNode.findAll('.node-icon path')).toHaveLength(3)
     expect(nodes[resultViewIndex].element.nextElementSibling?.classList).toContain('flow-connector--passive')
     expect(reconsiderationNode.element.nextElementSibling?.classList).toContain('flow-connector--passive')
@@ -757,7 +830,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     expect(previewTextarea.attributes('readonly')).toBeDefined()
     expect(wrapper.find('.appeal-preview-textarea-suffix').exists()).toBe(true)
     expect(wrapper.get('.appeal-preview-popover').attributes('style')).toContain('left: 16px')
-    expect(workflowSource).toContain('zoom:.7')
+    expect(workflowSource).toContain('zoom:var(--performance-workflow-appeal-preview-scale)')
     expect(workflowSource).toContain('appeal-preview-overlay')
     expect(workflowSource).toContain('appeal-preview-textarea')
     expect(workflowSource).toContain('resize:vertical')
@@ -851,8 +924,8 @@ describe('PerformanceTemplateWorkflowSettings', () => {
 
     expect(wrapper.emitted('next')).toBeUndefined()
     expect(wrapper.get('.invite-role-error').text()).toBe('请选择允许邀请的执行人角色')
-    expect(workflowSource).toContain('.invite-role-error{display:inline;margin:0;padding:0;color:var(--performance-field-error-color);font:400 14px/22.001px')
-    expect(workflowSource).toContain('.invite-scope-panel--error:has(.invite-role-control){height:156px}')
+    expect(workflowSource).toContain('.invite-role-error{display:inline;margin:0;padding:0;color:var(--performance-field-error-color);font:400 var(--font-size-md)/var(--performance-input-line-height)')
+    expect(workflowSource).toContain('.invite-scope-panel--error:has(.invite-role-control){height:var(--performance-workflow-invite-error-height)}')
   })
 
   it('persists node invitation fields and allows an empty partial node when another 360 node is valid', async () => {
@@ -903,6 +976,11 @@ describe('PerformanceTemplateWorkflowSettings', () => {
         invite_executor_scope: 'ALL', invite_executor_types: [], require_previous_node_completion: true,
       },
     ]
+    nodes.push({
+      ...nodes[0], node_id: 'reviewer-360', name: '360°评估', order: 3,
+      executor_role_code: 'assessment.reviewer_360', executor_types: ['REVIEWER_360'], executor_label: '360°评估人',
+      evaluation_type: 'MULTI', include_final_result: false,
+    })
     const getSpy = vi.spyOn(performanceTemplateApi, 'getWorkflow').mockResolvedValue({
       template_id: 91, usage_summary: { cycle_count: 0, project_count: 0 }, nodes,
     })
@@ -946,6 +1024,11 @@ describe('PerformanceTemplateWorkflowSettings', () => {
         invite_executor_scope: 'ALL', invite_executor_types: [], require_previous_node_completion: false,
       },
     ]
+    nodes.push({
+      ...nodes[1], node_id: 'reviewer-360', name: '360°评估', order: 3,
+      executor_role_code: 'assessment.reviewer_360', executor_types: ['REVIEWER_360'], executor_label: '360°评估人',
+      evaluation_type: 'MULTI', include_final_result: false,
+    })
     const getSpy = vi.spyOn(performanceTemplateApi, 'getWorkflow').mockResolvedValue({
       template_id: 92, usage_summary: { cycle_count: 0, project_count: 0 }, nodes,
     })
