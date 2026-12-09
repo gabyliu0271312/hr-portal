@@ -377,6 +377,7 @@
   --performance-info-icon-size: 16px;
   --performance-info-icon-gap: var(--spacing-2);
   --performance-info-icon-color: #646a73;
+  --performance-info-icon-focus-size: 2px;
   --performance-line-tabs-ink: var(--color-primary);
   --performance-line-tabs-text: #1f2329;
   --performance-line-tabs-divider: rgba(31, 35, 41, 0.15);
@@ -917,6 +918,9 @@
   --performance-comparison-operator-width: 104.115px;
   --performance-comparison-connector-width: 28px;
   --performance-comparison-rule-gap: 8px;
+  --performance-comparison-example-review-max-width: 464px;
+  --performance-comparison-example-reason-max-width: 506px;
+  --performance-comparison-example-notification-max-width: 467px;
   --performance-comparison-reason-indent: 24px;
   --performance-comparison-add-height: 22px;
   --performance-comparison-add-width: 82px;
