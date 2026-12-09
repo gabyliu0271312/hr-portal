@@ -21,11 +21,11 @@
   --ui-field-state-border: var(--performance-field-border-hover);
 }
 
-.ui-field-state:where(:focus-within, [aria-expanded='true'], .is-open) {
+.ui-field-state:where(.performance-select-shell__selector:hover, :active, :focus-within, [aria-expanded='true'], .is-open) {
   --ui-field-state-border: var(--control-focus-border);
 }
 
-.ui-field-state:where(.ui-field-state--border-only):where(:hover, :focus-within, [aria-expanded='true'], .is-open) {
+.ui-field-state:where(.ui-field-state--border-only):where(:hover, :active, :focus-within, [aria-expanded='true'], .is-open) {
   --ui-field-state-border: var(--color-primary-hover);
 }
 
@@ -39,11 +39,6 @@
 
 .ui-field-state:where([aria-invalid='true']) {
   --ui-field-state-border: var(--performance-field-border-invalid);
-}
-
-.ui-field-state:where(:focus-visible, :has(:focus-visible)):not(:where(.ui-field-state--border-only, :disabled, [aria-disabled='true'])) {
-  outline: calc(2 * var(--ui-control-border-width)) solid var(--ui-field-state-border);
-  outline-offset: calc(-2 * var(--ui-control-border-width));
 }
 
 .ui-field-state::placeholder,
