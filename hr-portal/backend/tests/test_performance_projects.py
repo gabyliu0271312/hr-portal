@@ -13555,6 +13555,73 @@ async def test_authorization_records_batch_filters_after_visibility_and_keeps_hi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("event_type,collection", [
+    ("PERFORMANCE_TASK_AUTHORIZED", "authorization_records"),
+    ("PERFORMANCE_TASK_TRANSFERRED", "transfer_records"),
+])
+async def test_authorization_records_use_switched_initiator_for_avatar_and_filter(monkeypatch, event_type, collection):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from app import people_avatar
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.performance import projects_router as router
+
+    project = SimpleNamespace(id=3, cycle_ref="C1")
+    monkeypatch.setattr(router, "_task_authorization_projects", AsyncMock(return_value=[(project, {"E1"})]))
+    monkeypatch.setattr(router, "_task_authorization_view_scope", AsyncMock(return_value={"E1"}))
+
+    async def load_avatars(_db, *, employee_nos, portal_user_ids):
+        assert not portal_user_ids
+        return {"M1": {"avatar_url": "https://example.test/M1.png", "avatar_fallback_text": "发"}} if "M1" in employee_nos else {}
+
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", load_avatars)
+    events = []
+    with_switch = current_switch.set(SwitchCall("session", 17, "M1", "request", "/performance/action"))
+    try:
+        event = router.PerformanceAuditService(SimpleNamespace(add=events.append)).append_event(router.AuditEventInput(
+            event_type=event_type, cycle_ref="C1", employee_no="E1", actor_type="EMPLOYEE", actor_ref="M1",
+            subject_type="PERFORMANCE_NODE_TASK", subject_ref="7",
+            after_state={"project_id": 3, "initiator_name": "发起人", "recipient_employee_no": "R1"},
+        ))
+        event.id = 1
+        event.event_at = datetime(2026, 12, 1, tzinfo=UTC)
+    finally:
+        current_switch.reset(with_switch)
+
+    class Db:
+        async def scalar(self, _statement): return SimpleNamespace(node_type="evaluation")
+
+        async def execute(self, statement):
+            if "performance_audit_events" in str(statement):
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: events))
+            return SimpleNamespace(all=lambda: [(7, "被评估人")])
+
+    async def rows(**filters):
+        return (await router.project_management_authorization_records(1, context("performance.projects.manage"), Db(), **filters))[collection]
+
+    row, = await rows()
+    assert row["initiator"] == "发起人"
+    assert row["initiator_avatar_url"] == "https://example.test/M1.png"
+    assert row["initiator_avatar_fallback_text"] == "发"
+    assert await rows(from_ids=["M1"]) == [row]
+    assert await rows(from_ids=["17"]) == []
+    assert (event.actor_type, event.actor_ref) == ("PORTAL_USER", "17")
+
+    event.after_state.pop("initiator_name")
+    unnamed, = await rows()
+    assert unnamed["initiator"] == "M1"
+
+    event.after_state["initiator_name"] = "发起人"
+    event.after_state["identity_switch"].pop("business_actor_ref")
+    unverified, = await rows()
+    assert unverified["initiator"] == "发起人"
+    assert "initiator_avatar_url" not in unverified
+    assert "initiator_avatar_fallback_text" not in unverified
+    assert await rows(from_ids=["17"]) == []
+
+
+@pytest.mark.asyncio
 async def test_authorization_records_filter_by_people_and_status(monkeypatch):
     from app.performance import projects_router as router
     from datetime import UTC, datetime
@@ -13564,7 +13631,7 @@ async def test_authorization_records_filter_by_people_and_status(monkeypatch):
     async def scope(*args): return {"E1"}
     monkeypatch.setattr(router, "_task_management_scope", scope)
     events = [
-        SimpleNamespace(id=1, subject_ref="7", employee_no="E1", actor_ref="A1", event_type="PERFORMANCE_TASK_AUTHORIZED", after_state={"project_id": 3, "recipient_ref": "M1", "recipient_employee_no": "M1", "stage_names": ["上级评估"]}, event_at=datetime(2026, 11, 1, tzinfo=UTC)),
+        SimpleNamespace(id=1, subject_ref="7", employee_no="E1", actor_type="EMPLOYEE", actor_ref="A1", event_type="PERFORMANCE_TASK_AUTHORIZED", after_state={"project_id": 3, "recipient_ref": "M1", "recipient_employee_no": "M1", "stage_names": ["上级评估"]}, event_at=datetime(2026, 11, 1, tzinfo=UTC)),
     ]
     class Db:
         async def scalar(self, query): return SimpleNamespace(node_type="evaluation")
