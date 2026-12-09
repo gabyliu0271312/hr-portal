@@ -23,7 +23,8 @@ describe('performance content shared primitives', () => {
     const inherited = mount(PerformancePromptDisplay, { props: { value: { title: '', content: '终评提示', color, scope: 'all', showIcon: true } } })
     expect(inherited.get('.performance-prompt-display__icon').attributes('style')).toBe(fixed.get('.prompt-notice__icon').attributes('style'))
     expect(inherited.attributes('style')).toBe(fixed.attributes('style'))
-    expect(inherited.get('.performance-prompt-display__icon').attributes('style')).toContain('rgb(20, 86, 240)')
+    expect(inherited.attributes('style')).toContain('background-color: var(--performance-prompt-info-background)')
+    expect(inherited.get('.performance-prompt-display__icon').attributes('style')).toContain('color: var(--performance-prompt-info-icon)')
     fixed.unmount()
     inherited.unmount()
   })
@@ -313,10 +314,9 @@ describe('performance content shared primitives', () => {
     expect(wrapper.get('.content-renderer-rating__result-title').text()).toBe('年度评级')
     expect(wrapper.get('.content-renderer-rating__result-code').text()).toBe('1星')
     expect(wrapper.get('.content-renderer-rating__result-name').text()).toBe('不合格')
-    /* 结果态胶囊的底色/文字色来自该档位自身配置（1星：trigger 253,226,226 / 文字 122,28,22） */
     const code = wrapper.get('.content-renderer-rating__result-code')
     expect(code.attributes('style')).toContain('background-color: rgb(253, 226, 226)')
-    expect(code.attributes('style')).toContain('color: rgb(122, 28, 22)')
+    expect(code.attributes('style')).toContain('color: rgb(98, 28, 24)')
     expect(wrapper.find('.content-renderer-rating__header').exists()).toBe(false)
     expect(wrapper.find('.performance-rating-control').exists()).toBe(false)
   })
@@ -377,7 +377,8 @@ describe('performance content shared primitives', () => {
     expect(contentRendererSource).not.toContain('.content-renderer-rating__header>strong{')
     expect(richTextFieldSource).not.toMatch(/font-size:|font-weight:/)
     expect(templateFieldSource.match(/\.template-field-label\{([^}]+)\}/)![1]).not.toMatch(/font-size:|font-weight:|line-height:|color:/)
-    expect(contentRendererSource).toContain('.performance-assessment-rich-text-field__label){margin-bottom:3px}')
+    expect(contentRendererSource).toContain('.performance-assessment-rich-text-field__label){margin-bottom:var(--performance-content-label-gap)}')
+    expect(tokensSource).toContain('--performance-content-label-gap: 3px;')
   })
 
   it('renders rating levels from the selected rule snapshot', () => {

@@ -111,7 +111,7 @@ describe('PerformanceReferenceContentDrawer', () => {
       'min-width: 80px;',
       'border: 1px solid var(--color-primary);',
       'margin-right: 12px;',
-      'border: 1px solid var(--performance-control-border);',
+      'border: var(--ui-control-border-width) solid var(--performance-control-border);',
       '.reference-drawer__confirm:active { background: var(--performance-confirm-submit-active);',
       '.reference-drawer__cancel:hover { background: var(--perf-n-200); }',
     ]

@@ -186,9 +186,9 @@ describe('PerformanceTemplateRenderer', () => {
   })
 
   it('owns the shared tag layout without a context-specific business variant', () => {
-    expect(templateFieldRendererSource).toContain('.template-field-description{margin:4px 0 8px;')
-    expect(templateFieldRendererSource).toContain('.tag-options{display:flex;flex-wrap:wrap;gap:0 24px;margin:0 0 12px;padding:4px 12px 12px;box-sizing:border-box;border-radius:8px;background:#f8f9fa}')
-    expect(templateFieldRendererSource).toContain('.tag-options :deep(.performance-checkbox){width:auto;max-width:100%;height:auto;min-height:22px;margin-top:8px;align-items:flex-start}')
+    expect(templateFieldRendererSource).toContain('.template-field-description{margin:var(--spacing-1) 0 var(--spacing-2);')
+    expect(templateFieldRendererSource).toContain('.tag-options{display:flex;flex-wrap:wrap;gap:0 var(--spacing-6);margin:0 0 var(--spacing-3);padding:var(--spacing-1) var(--spacing-3) var(--spacing-3);box-sizing:border-box;border-radius:var(--radius-lg);background:var(--perf-n-50)}')
+    expect(templateFieldRendererSource).toContain('.tag-options :deep(.performance-checkbox){width:auto;max-width:100%;height:auto;min-height:var(--performance-input-line-height);margin-top:var(--spacing-2);align-items:flex-start}')
     expect(templateFieldRendererSource).toContain('.tag-options :deep(.performance-checkbox__label){min-width:0;height:auto;flex:0 1 auto;overflow-wrap:anywhere}')
   })
 

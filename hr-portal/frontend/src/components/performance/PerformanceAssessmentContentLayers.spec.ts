@@ -134,13 +134,13 @@ describe('PerformanceAssessmentContentLayers', () => {
     expect(inline.findAll('input[type="radio"]').map(input => input.attributes('name'))).not.toContain(other.get('input[type="radio"]').attributes('name'))
     const modal = mount(PerformancePromptModal, { props: { open: true, initialValue: value }, global: { stubs: { Teleport: true } } })
     expect(modal.findComponent(PerformancePromptForm).exists()).toBe(true)
-    await modal.get('input[type="text"]').setValue('未保存标题')
+    await modal.get('input[aria-label="标题"]').setValue('未保存标题')
     await modal.findAll('.prompt-modal__footer button')[1].trigger('click')
     expect(modal.emitted('save')).toBeUndefined()
     expect(value.title).toBe('原标题')
     await modal.setProps({ open: false })
     await modal.setProps({ open: true })
-    expect((modal.get('input[type="text"]').element as HTMLInputElement).value).toBe('原标题')
+    expect((modal.get('input[aria-label="标题"]').element as HTMLInputElement).value).toBe('原标题')
     expect(promptFormSource).toContain('width: 100%')
     inline.unmount(); other.unmount(); modal.unmount()
   })
@@ -155,8 +155,8 @@ describe('PerformanceAssessmentContentLayers', () => {
 
     const display = mount(PerformancePromptDisplay, { props: { value: { ...value, showIcon: true } } })
     expect(display.find('.performance-prompt-display__icon').exists()).toBe(true)
-    expect(display.attributes('style')).toContain('background-color: rgb(255, 243, 229)')
-    expect(display.get('.performance-prompt-display__icon').attributes('style')).toContain('color: rgb(255, 129, 26)')
+    expect(display.attributes('style')).toContain('background-color: var(--performance-prompt-warning-background)')
+    expect(display.get('.performance-prompt-display__icon').attributes('style')).toContain('color: var(--performance-prompt-warning-icon)')
     expect(promptDisplaySource).toContain('width: 100%')
     expect(promptDisplaySource).not.toContain('border-left:')
     expect(promptDisplaySource).toContain('font: 600 16px/24px')
@@ -270,7 +270,7 @@ describe('PerformanceAssessmentContentLayers', () => {
     expect(wrapper.findAll('.question-type-option input[value="tag"]').length).toBeGreaterThan(0)
     await add('提示项')
     expect(wrapper.get('.performance-prompt-form').classes()).toContain('performance-prompt-form--inline')
-    await wrapper.get('.performance-prompt-form input[type="text"]').setValue('共同提示')
+    await wrapper.get('.performance-prompt-form input[aria-label="标题"]').setValue('共同提示')
     await wrapper.get('.performance-prompt-form textarea').setValue('请如实填写')
     const sortable = wrapper.getComponent({ name: 'UiSortableList' })
     sortable.vm.$emit('reorder', 2, 0)
@@ -1200,6 +1200,58 @@ describe('PerformanceAssessmentContentLayers', () => {
     expect(wrapper.get('.created-item__details').text()).toContain('item')
     await wrapper.get('.created-item__edit').trigger('click')
     expect((wrapper.findAll('.config-pane input')[0].element as HTMLInputElement).value).toBe('summary')
+  })
+
+  it('expands every visible candidate through one preview renderer without selecting or editing content', async () => {
+    const work = { id: 'work', type: 'work_summary' as const, name: '工作总结', description: '总结说明', items: [{ id: 'work-item', label: '重点工作', hint: '请填写重点工作' }] }
+    const rating = { id: 'rating', type: 'rating' as const, name: '评分评级', description: '', items: [
+      { id: 'rating-item', kind: 'rating' as const, label: '评级项', hint: '评级说明', options: [{ id: 'grade', code: 'A', label: '优秀' }] },
+      { id: 'rating-note', kind: 'fill' as const, label: '评级补充', hint: '' },
+    ] }
+    const text = { id: 'text', type: 'custom' as const, name: '自定义文本', description: '', items: [{ id: 'text-item', label: '评语内容', hint: '请写评语', richText: '<strong>示例</strong><img alt="不渲染的图像" />' }] }
+    const tag = { id: 'tag', type: 'custom' as const, name: '自定义标签', description: '', items: [{ id: 'tag-item', label: '标签题', hint: '标签说明', questionType: 'tag' as const, options: [{ id: 'good', label: '做得好的' }, { id: 'improve', label: '待改进的' }] }] }
+    const wrapper = mount(PerformanceAssessmentContentLayers, {
+      props: { open: true, definitionEditable: false, initialContents: [work], availableContents: [work, rating, text, tag] },
+      global: { stubs: { Teleport: true, Transition: false } },
+    })
+    const cards = wrapper.findAll('.created-item')
+    expect(wrapper.findAll('.created-item__details')).toHaveLength(0)
+    for (const card of cards) {
+      expect(card.get('.created-item__edit').attributes('disabled')).toBeDefined()
+      expect(card.get('.created-item__actions').element.lastElementChild).toBe(card.get('.performance-expand-button').element)
+    }
+    await cards[0].get('.performance-expand-button').trigger('click')
+    expect(cards[0].get('.created-item__description').text()).toBe('总结说明')
+    expect(cards[0].get('.created-item__details .performance-rich-text-box.is-readonly').text()).toContain('请填写重点工作')
+    await wrapper.get('.expand-all-button').trigger('click')
+    expect(wrapper.get('.expand-all-button').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.findAllComponents(PerformanceContentRenderer).map(renderer => renderer.props('variant'))).toEqual(Array(4).fill('drawer-summary'))
+    expect(cards[1].get('.created-item__details').text()).toContain('评级说明')
+    expect(cards[1].get('[role="radio"]').attributes('disabled')).toBeDefined()
+    expect(cards[1].get('.created-item__details .performance-rich-text-box').text()).toContain('请输入内容')
+    expect(cards[2].get('.created-item__details .content-renderer-editor__body strong').text()).toBe('示例')
+    expect(cards[2].find('.created-item__details img').exists()).toBe(false)
+    const tagDetails = cards[3].get('.created-item__details')
+    expect(tagDetails.get('.tag-options').text()).toBe('做得好的待改进的')
+    expect(tagDetails.text()).toContain('勾选标签后填写')
+    expect(tagDetails.findAll('input[type="checkbox"]:disabled')).toHaveLength(2)
+    await wrapper.setProps({ availableContents: [work, rating, text, { ...tag, items: tag.items.map(item => ({ ...item, defaultAll: true })) }] })
+    const selectedTagPreview = tagDetails.get('.tag-rich-text-input--assessment-preview.has-selection')
+    expect(selectedTagPreview.find('.tag-editor-placeholder').exists()).toBe(false)
+    expect(selectedTagPreview.findAll('.performance-rich-toolbar')).toHaveLength(1)
+    expect(selectedTagPreview.findAll('.tag-preview__selected-tag').map(chip => chip.text())).toEqual(['做得好的', '待改进的'])
+    expect(selectedTagPreview.findAll('[contenteditable="false"]')).toHaveLength(2)
+    expect(selectedTagPreview.find('.tag-preview__selected-tag button').exists()).toBe(false)
+    expect(tagDetails.findAll('input[type="checkbox"]:checked:disabled')).toHaveLength(2)
+    expect(cards.map(card => (card.get('.created-item__leading input').element as HTMLInputElement).checked)).toEqual([true, false, false, false])
+    await wrapper.get('.expand-all-button').trigger('click')
+    expect(wrapper.findAll('.created-item__details')).toHaveLength(0)
+    await cards[3].get('.performance-expand-button').trigger('click')
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    expect(wrapper.findAll('.created-item__details')).toHaveLength(0)
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('matches the reference-card layout for created assessment contents while keeping actions available', () => {

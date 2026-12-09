@@ -1,5 +1,5 @@
 <template>
-  <div class="tag-rich-text-input tag-preview__editor" :class="{ 'has-selection': selectedOptions.length, invalid, 'is-display-only': displayOnly, 'is-editable': editable && !displayOnly }" aria-label="标签填写区域">
+  <div class="tag-rich-text-input tag-preview__editor" :class="{ 'has-selection': selectedOptions.length, invalid, 'is-display-only': displayOnly, 'is-editable': editable && !displayOnly, 'tag-rich-text-input--assessment-preview': assessmentPreview }" aria-label="标签填写区域">
     <PerformanceRichTextToolbar v-if="selectedOptions.length && !displayOnly" :readonly="!editable" :active="currentEditor()?.active" @before-command="currentEditor()?.rememberSelection()" @command="currentEditor()?.command($event)" />
     <div class="tag-preview__selected-groups tag-answers">
       <div v-if="legacy && selectedOptions.length" class="tag-preview__selected-group tag-answer legacy-tag-answer">
@@ -22,7 +22,7 @@ import type { PerformanceTemplateOption } from '@/api/performance'
 import PerformanceRichTextEditor from './PerformanceRichTextEditor.vue'
 import PerformanceRichTextToolbar from './PerformanceRichTextToolbar.vue'
 
-const props = withDefaults(defineProps<{ modelValue: unknown; options: PerformanceTemplateOption[]; editable?: boolean; invalid?: boolean; placeholder?: string; displayOnly?: boolean; emptyAnswerText?: string }>(), { editable: true, invalid: false, placeholder: '请输入补充说明', displayOnly: false, emptyAnswerText: '' })
+const props = withDefaults(defineProps<{ modelValue: unknown; options: PerformanceTemplateOption[]; editable?: boolean; invalid?: boolean; placeholder?: string; displayOnly?: boolean; assessmentPreview?: boolean; emptyAnswerText?: string }>(), { editable: true, invalid: false, placeholder: '请输入补充说明', displayOnly: false, emptyAnswerText: '' })
 const emit = defineEmits<{ 'update:modelValue': [value: { tags: string[]; notes?: Record<string, string>; note?: string }]; 'queue-save': [] }>()
 const selectedTags = computed<string[]>(() => Array.isArray(props.modelValue) ? props.modelValue : (props.modelValue as { tags?: string[] } | undefined)?.tags || [])
 const selectedOptions = computed(() => props.options.filter(option => selectedTags.value.includes(option.id)))
@@ -38,22 +38,36 @@ function updateLegacy(value: string) { if (props.editable && !props.displayOnly)
 function remove(id: string) { if (props.editable && !props.displayOnly) { const tags = selectedTags.value.filter(tag => tag !== id); emit('update:modelValue', legacy.value ? { tags, note: legacyNote.value } : { tags, notes: notes.value }); emit('queue-save') } }
 </script>
 <style scoped>
-.tag-rich-text-input{display:flex;flex-direction:column;width:100%;min-width:0;max-width:100%;min-height:78px;padding:6px 8px 0;box-sizing:border-box;border:1px solid #dee0e3;border-radius:6px;background:#fff}
-.tag-rich-text-input.is-editable:hover,.tag-rich-text-input.is-editable:focus-within{border-color:#3370ff}
-.tag-rich-text-input.invalid,.tag-rich-text-input.invalid:hover,.tag-rich-text-input.invalid:focus-within{border-color:#f54a45}
+.tag-rich-text-input{display:flex;flex-direction:column;width:100%;min-width:0;max-width:100%;min-height:var(--performance-tag-rich-text-min-height);padding:var(--ui-tag-padding-x) var(--spacing-2) 0;box-sizing:border-box;border:var(--ui-control-border-width) solid var(--perf-n-300);border-radius:var(--radius-md);background:var(--color-bg-card)}
+.tag-rich-text-input.is-editable:hover,.tag-rich-text-input.is-editable:focus-within{border-color:var(--color-primary)}
+.tag-rich-text-input.invalid,.tag-rich-text-input.invalid:hover,.tag-rich-text-input.invalid:focus-within{border-color:var(--performance-field-border-invalid)}
 .has-selection{min-height:0}.tag-rich-text-input.is-display-only{min-height:0;padding:var(--performance-readonly-answer-padding);border:0;background:var(--performance-review-readonly-surface);pointer-events:none}
 .tag-rich-text-input.is-display-only .tag-preview__selected-groups{gap:var(--performance-readonly-tag-gap)}
 .tag-rich-text-input.is-display-only .tag-preview__selected-group{margin-bottom:0}
 .tag-rich-text-input.is-display-only .tag-preview__selected{min-height:0;margin-bottom:var(--spacing-1)}
-.tag-rich-text-input> :deep(.performance-rich-toolbar){flex:none;height:32px;gap:0;padding:0 2px 8px 0}
-.tag-rich-text-input> :deep(.performance-rich-toolbar button),.tag-rich-text-input> :deep(.performance-rich-toolbar .rich-toolbar-icon){margin:0 4px;border-radius:6px}
-.tag-preview__selected-groups{display:flex;flex:none;flex-direction:column;min-width:0;gap:4px}
-.tag-preview__selected-group{display:flex;flex-direction:column;min-width:0;max-width:100%;margin-bottom:8px}
-.tag-preview__selected{display:flex;flex-wrap:wrap;align-items:center;min-width:0;min-height:24px;margin:0 0 4px;gap:4px}
-.tag-preview__selected-tag{display:inline-flex;align-items:center;max-width:100%;padding:0 6px;border-radius:4px;background:rgba(20,86,240,.2);color:#002270;font-size:14px;line-height:22px;overflow-wrap:anywhere}
-.tag-preview__selected-group:nth-child(even) .tag-preview__selected-tag{background:rgba(62,195,247,.2);color:#072b3d}
-.tag-preview__selected-tag button{flex:none;width:16px;height:16px;margin-left:4px;padding:0;border:0;border-radius:50%;background:transparent;color:currentColor;font-size:16px;line-height:14px;cursor:pointer}
-.tag-preview__selected-tag button:hover,.tag-preview__selected-tag button:focus-visible{background:rgba(0,34,112,.12)}
-.tag-preview__selected-tag em{margin-left:2px;color:#f54a45;font-style:normal}
-.tag-preview__hint{margin:0;color:#8f959e;font-size:14px;line-height:22px}
+.tag-rich-text-input> :deep(.performance-rich-toolbar){flex:none;height:var(--control-height);gap:0;padding:0 calc(var(--spacing-1) / 2) var(--spacing-2) 0}
+.tag-rich-text-input> :deep(.performance-rich-toolbar button),.tag-rich-text-input> :deep(.performance-rich-toolbar .rich-toolbar-icon){margin:0 var(--spacing-1);border-radius:var(--radius-md)}
+.tag-preview__selected-groups{display:flex;flex:none;flex-direction:column;min-width:0;gap:var(--spacing-1)}
+.tag-preview__selected-group{display:flex;flex-direction:column;min-width:0;max-width:100%;margin-bottom:var(--spacing-2)}
+.tag-preview__selected{display:flex;flex-wrap:wrap;align-items:center;min-width:0;min-height:var(--ui-tag-height);margin:0 0 var(--spacing-1);gap:var(--spacing-1)}
+.tag-preview__selected-tag{display:inline-flex;align-items:center;max-width:100%;padding:0 var(--ui-tag-padding-x);border-radius:var(--ui-tag-radius);background:var(--performance-tag-selection-background);color:var(--performance-tag-selection-color);font-size:var(--ui-tag-font-size);line-height:var(--ui-tag-line-height);overflow-wrap:anywhere}
+.tag-preview__selected-group:nth-child(even) .tag-preview__selected-tag{background:var(--performance-tag-selection-alt-background);color:var(--performance-tag-selection-alt-color)}
+.tag-preview__selected-tag button{flex:none;width:var(--performance-icon-size);height:var(--performance-icon-size);margin-left:var(--spacing-1);padding:0;border:0;border-radius:50%;background:transparent;color:currentColor;font-size:var(--font-size-lg);line-height:var(--font-size-md);cursor:pointer}
+.tag-preview__selected-tag button:hover,.tag-preview__selected-tag button:focus-visible{background:var(--performance-tag-selection-remove-hover)}
+.tag-preview__selected-tag em{margin-left:var(--performance-required-mark-gap);color:var(--performance-field-error-color);font-style:normal}
+.tag-preview__hint{margin:0;color:var(--color-text-placeholder);font-size:var(--font-size-md);line-height:var(--performance-input-line-height)}
+.tag-rich-text-input--assessment-preview {
+  min-height: 0;
+  border-width: var(--ui-control-border-width);
+  border-radius: var(--performance-assessment-tag-preview-radius);
+  background: transparent;
+}
+.tag-rich-text-input--assessment-preview .tag-preview__hint {
+  margin-block-end: var(--performance-assessment-tag-preview-empty-space);
+}
+.tag-rich-text-input--assessment-preview .tag-preview__selected-groups { gap: 0; }
+.tag-rich-text-input--assessment-preview .tag-preview__selected-tag { min-height: var(--ui-tag-height); }
+.tag-rich-text-input--assessment-preview :deep(.rich-editor-host--tag :is(.performance-rich-text-box, .performance-rich-text-box__content, .next-remix-rich-text-editor-content, .rich-input)) {
+  min-height: var(--performance-assessment-tag-preview-answer-min-height);
+}
 </style>
