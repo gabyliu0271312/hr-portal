@@ -190,6 +190,8 @@
   --ui-tag-blue-background: var(--performance-tag-selection-background);
   --ui-tag-yellow-background: rgba(250, 211, 85, 0.2);
   --ui-tag-yellow-text: #382201;
+  --ui-tag-danger-background: rgba(245, 74, 69, 0.2);
+  --ui-tag-danger-text: #c02a26;
   --ui-tag-padding-x: 6px;
   --ui-tag-radius: var(--radius-sm);
   --ui-tag-background: rgba(31, 35, 41, 0.1);
@@ -763,6 +765,19 @@
   --performance-filter-action-gap: var(--spacing-3);
   --performance-filter-icon-size: 14px;
   --performance-authorization-toolbar-height: 68px;
+  --performance-role-status-active-text: #1a7526;
+  --performance-role-status-dot-size: 6px;
+  --performance-role-status-active-dot: #32a645;
+  --performance-role-authorization-person-width: 340px;
+  --performance-role-authorization-scope-width: 340px;
+  --performance-role-authorization-audit-width: 170px;
+  --performance-role-authorization-actions-width: 100px;
+  --performance-role-authorization-empty-height: 244px;
+  --performance-role-authorization-empty-inset: 46px;
+  --performance-role-authorization-confirm-width: 298px;
+  --performance-role-authorization-confirm-anchor-gap: var(--spacing-25);
+  --performance-role-authorization-confirm-action-width: 48px;
+  --performance-dropdown-menu-padding-y: 2px;
   --performance-calibration-authorization-cycle-picker-width: 186px;
   --performance-authorization-person-name-max-width: 200px;
   --performance-authorization-status-dot-size: var(--spacing-2);
@@ -1398,6 +1413,9 @@
   --ui-tabs-holder-padding-top: var(--spacing-3);
   --ui-tabs-overflow-bottom-gap: var(--spacing-3);
   --ui-tabs-tab-padding: 0 0 var(--spacing-3);
+  --ui-tabs-tab-max-width: 240px;
+  --ui-tabs-tab-gap: 28px;
+  --ui-tabs-ink-height: 3px;
   --ui-tabs-font-size: 16px;
   --ui-tabs-line-height: 24px;
   --ui-tabs-active-weight: 600;

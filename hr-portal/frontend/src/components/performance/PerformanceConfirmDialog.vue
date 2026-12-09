@@ -3,7 +3,8 @@
     <div
       v-if="modelValue"
       class="performance-confirm-overlay"
-      :data-source-state-id="appearance === 'project-start' ? 'rea-project-start-confirm' : appearance === 'submit' ? 'rea-overdue-submit-confirm' : appearance === 'workflow-template' ? 'rea-workflow-template-replace-confirm' : 'user-snapspec-20260831-template-delete-confirm'"
+      :class="{ 'performance-confirm-overlay--role-delete': appearance === 'role-delete' }"
+      :data-source-state-id="appearance === 'role-delete' ? 'role-detail-delete-confirm' : appearance === 'project-start' ? 'rea-project-start-confirm' : appearance === 'submit' ? 'rea-overdue-submit-confirm' : appearance === 'workflow-template' ? 'rea-workflow-template-replace-confirm' : 'user-snapspec-20260831-template-delete-confirm'"
       @mousedown.self="appearance !== 'submit' && cancel()"
     >
       <section
@@ -75,7 +76,7 @@ const props = withDefaults(defineProps<{
   confirmDisabled?: boolean
   confirmVariant?: 'danger' | 'primary'
   errorMessage?: string
-  appearance?: 'default' | 'submit' | 'project-start' | 'delegation' | 'result-opening' | 'calibration-completion' | 'workflow-template'
+  appearance?: 'default' | 'submit' | 'project-start' | 'delegation' | 'result-opening' | 'calibration-completion' | 'workflow-template' | 'role-delete'
 }>(), {
   message: '后续配置项目将无法使用该模板，确定删除吗？',
   subject: '',
@@ -415,4 +416,8 @@ onBeforeUnmount(() => {
 .performance-confirm-dialog--workflow-template .performance-confirm-dialog__icon { flex: none; }
 .performance-confirm-dialog--workflow-template .performance-confirm-dialog__footer { padding-bottom: var(--performance-dialog-padding); }
 .performance-confirm-dialog--workflow-template .performance-button--primary[aria-disabled='true'] { cursor: not-allowed; }
+.performance-confirm-overlay--role-delete { background: var(--performance-overlay-dark); }
+.performance-confirm-overlay--role-delete .performance-confirm-dialog__title { align-items: flex-start; }
+.performance-confirm-overlay--role-delete .performance-confirm-dialog__icon { flex: none; }
+.performance-confirm-overlay--role-delete .performance-confirm-dialog__footer { padding-bottom: var(--performance-dialog-padding); }
 </style>

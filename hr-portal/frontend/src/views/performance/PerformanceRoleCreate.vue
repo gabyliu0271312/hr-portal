@@ -145,7 +145,9 @@ async function loadRole() {
 onMounted(() => { void loadRole() })
 
 function goBack() {
-  void router.push({ name: 'PerformancePermissionRoles' })
+  return router.push(isEdit.value && route.query.returnTo === 'detail'
+    ? { name: 'PerformancePermissionRoleDetail', params: { roleId: roleId.value }, query: { tab: route.query.tab, listPage: route.query.listPage, listPageSize: route.query.listPageSize } }
+    : { name: 'PerformancePermissionRoles' })
 }
 
 function notifyLanguageUnavailable() {
@@ -174,7 +176,7 @@ async function save() {
       await performanceRoleApi.create(payload)
       ElMessage.success('角色创建成功')
     }
-    await router.push({ name: 'PerformancePermissionRoles' })
+    await goBack()
   } catch (error: any) {
     ElMessage.error(error?.response?.data?.detail || (isEdit.value ? '角色更新失败' : '角色创建失败'))
   } finally {

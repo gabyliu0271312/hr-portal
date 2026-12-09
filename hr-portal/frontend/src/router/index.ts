@@ -581,6 +581,12 @@ const routes: RouteRecordRaw[] = [
         meta: { label: '角色配置' },
       },
       {
+        path: 'permissions/roles/:roleId(\\d+)',
+        name: 'PerformancePermissionRoleDetail',
+        component: () => import('@/views/performance/PerformanceRoleDetail.vue'),
+        meta: { label: '角色配置' },
+      },
+      {
         path: 'permissions/roles/:roleId/edit',
         name: 'PerformancePermissionRoleEdit',
         component: () => import('@/views/performance/PerformanceRoleCreate.vue'),

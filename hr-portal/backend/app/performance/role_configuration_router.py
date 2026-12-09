@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, cast, func, literal, null, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
@@ -19,8 +19,17 @@ from app.performance.auth_context import (
     resolve_performance_employee_no,
     resolve_trusted_performance_actor,
 )
+from app.performance.auth_rules_router import AuthRuleItem, _latest_rule_updated_by, _rule_item
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
-from app.performance.models import PerformanceRole, PerformanceRoleAssignment, PerformanceIdentityLink, PerformanceAuditEvent, SUBJECT_TYPE_PORTAL_USER, SCOPE_TYPE_GLOBAL
+from app.performance.models import (
+    SCOPE_TYPE_GLOBAL,
+    SUBJECT_TYPE_PORTAL_USER,
+    PerformanceAuditEvent,
+    PerformanceAuthRule,
+    PerformanceIdentityLink,
+    PerformanceRole,
+    PerformanceRoleAssignment,
+)
 from app.performance.seed import (
     PERFORMANCE_ADMIN_ROLE_CODE,
     PERFORMANCE_HRBP_ROLE_CODE,
@@ -164,20 +173,40 @@ class PerformanceUserAuthorizationRoleOut(BaseModel):
     is_active: bool = True
 
 
-class PerformanceUserAuthorizationItem(BaseModel):
+class PerformanceDirectAuthorizationItem(BaseModel):
     user_id: int
     display_name: str
     login_name: str
     employee_no: str
     role_ids: list[int]
-    revision: str
     roles: list[PerformanceUserAuthorizationRoleOut]
     updated_at: datetime
     updated_by: str | None = None
 
 
+class PerformanceUserAuthorizationItem(PerformanceDirectAuthorizationItem):
+    revision: str
+
+
 class PerformanceUserAuthorizationPage(BaseModel):
     items: list[PerformanceUserAuthorizationItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class RoleUserAuthorizationItem(BaseModel):
+    kind: Literal["user"] = "user"
+    authorization: PerformanceDirectAuthorizationItem
+
+
+class RoleRuleAuthorizationItem(BaseModel):
+    kind: Literal["rule"] = "rule"
+    rule: AuthRuleItem
+
+
+class RoleAuthorizationPage(BaseModel):
+    items: list[RoleUserAuthorizationItem | RoleRuleAuthorizationItem]
     total: int
     page: int
     page_size: int
@@ -226,6 +255,25 @@ def _user_authorization_role_filter():
         PerformanceRole.code.not_in((
             PERFORMANCE_HRBP_ROLE_CODE, PERFORMANCE_PROJECT_ADMIN_ROLE_CODE, PERFORMANCE_SUPER_ADMIN_ROLE_CODE,
         )),
+    )
+
+
+async def _role_for_authorizations(db: AsyncSession, role_id: int) -> PerformanceRole:
+    role = await db.scalar(select(PerformanceRole).where(
+        PerformanceRole.id == role_id, _user_authorization_role_filter(),
+    ))
+    if role is None:
+        raise HTTPException(status_code=404, detail="角色不存在")
+    return role
+
+
+def _active_role_user_assignments(role_id: int):
+    return and_(
+        PerformanceRoleAssignment.role_id == role_id,
+        PerformanceRoleAssignment.subject_type == SUBJECT_TYPE_PORTAL_USER,
+        PerformanceRoleAssignment.scope_type == SCOPE_TYPE_GLOBAL,
+        PerformanceRoleAssignment.scope_ref == SCOPE_TYPE_GLOBAL,
+        PerformanceRoleAssignment.is_active.is_(True),
     )
 
 
@@ -515,6 +563,19 @@ async def replace_user_authorization(
     return await _commit_user_authorization(db, user_id)
 
 
+def _revoke_direct_assignment(db, assignment, display_name, actor):
+    assignment.is_active = False
+    PerformanceAuditService(db).append_event(AuditEventInput(
+        event_type="PERFORMANCE_ROLE_REVOKED",
+        actor_type=actor.actor_type,
+        actor_ref=actor.actor_ref,
+        subject_type="PERFORMANCE_ROLE_ASSIGNMENT",
+        subject_ref=str(assignment.id),
+        before_state={"is_active": True},
+        after_state={"updated_by": display_name, "is_active": False, "user_id": assignment.subject_id, "role_id": assignment.role_id},
+    ))
+
+
 @router.delete("/user-authorizations/{user_id}", response_model=None, status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_user_authorization(
     user_id: int,
@@ -536,16 +597,7 @@ async def revoke_user_authorization(
     ).with_for_update(of=PerformanceRoleAssignment))).scalars().all())
     actor = await resolve_trusted_performance_actor(db, context)
     for assignment in assignments:
-        assignment.is_active = False
-        PerformanceAuditService(db).append_event(AuditEventInput(
-            event_type="PERFORMANCE_ROLE_REVOKED",
-            actor_type=actor.actor_type,
-            actor_ref=actor.actor_ref,
-            subject_type="PERFORMANCE_ROLE_ASSIGNMENT",
-            subject_ref=str(assignment.id),
-            before_state={"is_active": True},
-            after_state={"updated_by": context.display_name, "is_active": False, "user_id": user_id, "role_id": assignment.role_id},
-        ))
+        _revoke_direct_assignment(db, assignment, context.display_name, actor)
     await db.commit()
 
 
@@ -606,6 +658,110 @@ async def list_performance_roles(
         page=page,
         page_size=page_size,
     )
+
+
+async def _latest_role_assignment_updated_by(db: AsyncSession, role_id: int, refs: dict[str, int]):
+    if not refs:
+        return {}
+    event = PerformanceAuditEvent
+    ordering = (event.event_at.desc(), event.id.desc())
+    ranked = select(
+        event.subject_ref, event.after_state, event.event_at, event.id,
+        func.row_number().over(partition_by=event.subject_ref, order_by=ordering).label("position"),
+    ).where(
+        event.subject_type == "PERFORMANCE_ROLE_ASSIGNMENT",
+        event.event_type.in_(("PERFORMANCE_ROLE_ASSIGNED", "PERFORMANCE_ROLE_REVOKED")),
+        event.subject_ref.in_(refs),
+        cast(event.after_state["role_id"].as_string(), String) == str(role_id),
+    ).subquery()
+    rows = await db.execute(select(ranked.c.subject_ref, ranked.c.after_state).where(
+        ranked.c.position == 1,
+    ).order_by(ranked.c.event_at.desc(), ranked.c.id.desc()))
+    updated_by = {}
+    for subject_ref, after_state in rows:
+        updated_by.setdefault(refs[subject_ref], (after_state or {}).get("updated_by"))
+    return updated_by
+
+
+@router.get("/{role_id:int}/authorizations", response_model=RoleAuthorizationPage)
+async def list_role_authorizations(
+    role_id: int,
+    page: int = 1,
+    page_size: int = 10,
+    _: PerformanceAccessContext = Depends(_context),
+    db: AsyncSession = Depends(get_session),
+) -> RoleAuthorizationPage:
+    if page < 1 or page_size < 1 or page_size > 100:
+        raise HTTPException(status_code=422, detail="分页参数无效")
+    role = await _role_for_authorizations(db, role_id)
+    users = select(
+        literal("user").label("kind"),
+        PerformanceRoleAssignment.id.label("record_id"),
+        PerformanceRoleAssignment.subject_id.label("user_id"),
+        PerformanceRoleAssignment.updated_at,
+    ).join(User, User.id == PerformanceRoleAssignment.subject_id).where(_active_role_user_assignments(role_id))
+    records = users
+    if not role.is_system and role.code != PERFORMANCE_ADMIN_ROLE_CODE:
+        rules = select(literal("rule"), PerformanceAuthRule.id, null(), PerformanceAuthRule.updated_at).where(
+            PerformanceAuthRule.role_id == role_id, PerformanceAuthRule.is_active.is_(True),
+        )
+        records = union_all(users, rules)
+    records = records.subquery()
+    total = await db.scalar(select(func.count()).select_from(records))
+    page_rows = select(records).order_by(
+        records.c.updated_at.desc(), records.c.kind, records.c.record_id.desc(),
+    ).offset((page - 1) * page_size).limit(page_size).subquery()
+    rows = (await db.execute(select(
+        page_rows.c.kind, page_rows.c.record_id, page_rows.c.updated_at,
+        User, PerformanceIdentityLink.employee_no, PerformanceAuthRule,
+    ).select_from(page_rows).outerjoin(User, User.id == page_rows.c.user_id).outerjoin(
+        PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id,
+    ).outerjoin(PerformanceAuthRule, and_(
+        page_rows.c.kind == "rule", PerformanceAuthRule.id == page_rows.c.record_id,
+    )).order_by(page_rows.c.updated_at.desc(), page_rows.c.kind, page_rows.c.record_id.desc()))).all()
+
+    refs = {}
+    for kind, record_id, _, user, _, _ in rows:
+        if kind == "user":
+            refs[str(record_id)] = refs[f"{user.id}:{role_id}"] = user.id
+    user_audit = await _latest_role_assignment_updated_by(db, role_id, refs)
+    rule_audit = await _latest_rule_updated_by(db, [row.record_id for row in rows if row.kind == "rule"])
+    role_item = PerformanceUserAuthorizationRoleOut(
+        id=role.id, name=role.name, function_permission_keys=list(role.function_permission_keys or []),
+        is_active=role.is_active,
+    )
+    items = []
+    for kind, record_id, updated_at, user, employee_no, rule in rows:
+        if kind == "user":
+            items.append(RoleUserAuthorizationItem(authorization=PerformanceDirectAuthorizationItem(
+                user_id=user.id, display_name=user.display_name, login_name=user.login_name,
+                employee_no=employee_no or "", role_ids=[role_id], roles=[role_item],
+                updated_at=updated_at, updated_by=user_audit.get(user.id),
+            )))
+        else:
+            items.append(RoleRuleAuthorizationItem(rule=_rule_item(rule, role.name, rule_audit.get(record_id))))
+    return RoleAuthorizationPage(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.delete("/{role_id:int}/authorizations/users/{user_id}", response_model=None, status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_role_user_authorization(
+    role_id: int,
+    user_id: int,
+    context: PerformanceAccessContext = Depends(_context),
+    db: AsyncSession = Depends(get_session),
+) -> None:
+    await _role_for_authorizations(db, role_id)
+    user = await db.scalar(select(User).where(User.id == user_id).with_for_update())
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    assignment = await db.scalar(select(PerformanceRoleAssignment).where(
+        _active_role_user_assignments(role_id), PerformanceRoleAssignment.subject_id == user_id,
+    ).with_for_update(of=PerformanceRoleAssignment))
+    if assignment is None:
+        return
+    actor = await resolve_trusted_performance_actor(db, context)
+    _revoke_direct_assignment(db, assignment, context.display_name, actor)
+    await db.commit()
 
 
 @router.get("/{role_id:int}", response_model=PerformanceRoleOut)

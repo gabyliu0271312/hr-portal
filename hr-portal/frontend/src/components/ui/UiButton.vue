@@ -1,6 +1,6 @@
 <script setup lang="ts">
 withDefaults(defineProps<{
-  variant?: 'primary' | 'secondary' | 'outline-primary' | 'text' | 'link' | 'danger' | 'continue' | 'notice-action'
+  variant?: 'primary' | 'secondary' | 'outline-primary' | 'outline-danger' | 'text' | 'link' | 'danger' | 'continue' | 'notice-action'
   size?: 'default' | 'small'
   href?: string
   type?: 'button' | 'submit' | 'reset'
@@ -99,6 +99,8 @@ defineEmits<{ click: [event: MouseEvent] }>()
 .performance-button--link { min-width: 0; height: var(--performance-button-line-height); padding: 0; border: 0; background: transparent; color: var(--performance-button-text-color); }
 .performance-button--link:hover:not(:disabled) { color: var(--performance-button-link-hover-color); }
 .performance-button--text:disabled, .performance-button--link:disabled { color: var(--performance-button-link-disabled-color); opacity: 1; }
+.performance-button--outline-danger { border-color: var(--color-text-danger-strong); color: var(--color-text-danger-strong); background: var(--color-bg-card); }
+.performance-button--outline-danger:hover:not(:disabled) { background: var(--performance-button-danger-outline-hover-background); }
 .performance-button--danger { border-color: var(--performance-button-danger-background); background: var(--performance-button-danger-background); color: var(--performance-button-danger-text); }
 .performance-button--danger:hover:not(:disabled) { border-color: var(--performance-button-danger-hover-background); background: var(--performance-button-danger-hover-background); }
 .performance-button__spinner { width: 12px; height: 12px; margin-right: var(--spacing-2); border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: performance-button-spin .7s linear infinite; }

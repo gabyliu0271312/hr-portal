@@ -1,8 +1,8 @@
 <template>
-  <div class="line-tabs" :class="{ sticky, flush, fill, 'line-tabs--embedded': embedded, 'line-tabs--evaluation': evaluation, 'line-tabs--workbench': workbench }">
+  <div class="line-tabs" :class="{ sticky, flush, fill, 'line-tabs--embedded': embedded, 'line-tabs--evaluation': evaluation, 'line-tabs--workbench': workbench, 'line-tabs--role-detail': roleDetail }">
     <div class="line-tabs-holder">
       <div ref="wrapRef" class="line-tabs-wrap">
-        <div class="line-tabs-overflow" :role="evaluation || workbench ? 'tablist' : undefined" :aria-label="label">
+        <div class="line-tabs-overflow" :role="evaluation || workbench || roleDetail ? 'tablist' : undefined" :aria-label="label">
           <div v-for="tab in tabs" :key="tab.key" class="line-tabs-item">
             <button
               type="button"
@@ -45,6 +45,7 @@ const props = withDefaults(defineProps<{
   embedded?: boolean
   evaluation?: boolean
   workbench?: boolean
+  roleDetail?: boolean
   label?: string
 }>(), {
   sticky: false,
@@ -110,12 +111,12 @@ watch(() => [props.modelValue, props.tabs], async () => {
 .line-tabs-wrap { position: relative; flex: 1; min-width: 0; }
 .line-tabs-overflow { display: flex; position: relative; flex-wrap: wrap; min-width: 0; min-height: 0; margin-bottom: var(--ui-tabs-overflow-bottom-gap); }
 .line-tabs-item { min-width: 0; min-height: 0; }
-.line-tab { display: inline-flex; position: relative; align-items: center; max-width: 240px; margin-right: 28px; padding: var(--ui-tabs-tab-padding); overflow: hidden; border: 0; background: transparent; color: var(--performance-line-tabs-text); cursor: pointer; font-family: inherit; font-size: var(--ui-tabs-font-size); font-weight: 400; line-height: var(--ui-tabs-line-height); text-overflow: ellipsis; transition: color 0.1s linear, background-color 0.1s linear, border-color 0.1s linear; white-space: nowrap; }
+.line-tab { display: inline-flex; position: relative; align-items: center; max-width: var(--ui-tabs-tab-max-width); margin-right: var(--ui-tabs-tab-gap); padding: var(--ui-tabs-tab-padding); overflow: hidden; border: 0; background: transparent; color: var(--performance-line-tabs-text); cursor: pointer; font-family: inherit; font-size: var(--ui-tabs-font-size); font-weight: 400; line-height: var(--ui-tabs-line-height); text-overflow: ellipsis; transition: color 0.1s linear, background-color 0.1s linear, border-color 0.1s linear; white-space: nowrap; }
 .line-tab:hover { color: var(--performance-line-tabs-ink); }
 .line-tab.active { color: var(--performance-line-tabs-ink); font-weight: var(--ui-tabs-active-weight); }
 .line-tab.disabled { color: var(--performance-line-tabs-text); cursor: not-allowed; opacity: 0.55; }
-.line-tabs-ink { position: absolute; top: var(--ui-tabs-ink-top); bottom: 0; left: 0; z-index: 1; overflow: hidden; width: 0; height: 3px; min-width: 0; min-height: 0; background: var(--performance-line-tabs-ink); transition: width 0.3s cubic-bezier(0.34, 0.69, 0.1, 1), left 0.3s cubic-bezier(0.34, 0.69, 0.1, 1), top 0.3s cubic-bezier(0.34, 0.69, 0.1, 1); }
-.line-tabs-divider { position: absolute; top: var(--ui-tabs-divider-top); right: 0; bottom: 0; left: 0; z-index: 0; height: 1px; background: var(--performance-line-tabs-divider); }
+.line-tabs-ink { position: absolute; top: var(--ui-tabs-ink-top); bottom: 0; left: 0; z-index: 1; overflow: hidden; width: 0; height: var(--ui-tabs-ink-height); min-width: 0; min-height: 0; background: var(--performance-line-tabs-ink); transition: width 0.3s cubic-bezier(0.34, 0.69, 0.1, 1), left 0.3s cubic-bezier(0.34, 0.69, 0.1, 1), top 0.3s cubic-bezier(0.34, 0.69, 0.1, 1); }
+.line-tabs-divider { position: absolute; top: var(--ui-tabs-divider-top); right: 0; bottom: 0; left: 0; z-index: 0; height: var(--ui-control-border-width); background: var(--performance-line-tabs-divider); }
 .line-tabs-content { min-height: 0; padding-top: 0; background: var(--performance-line-tabs-surface); }
 .line-tabs-pane { min-width: 0; min-height: 0; }
 .line-tabs--embedded.sticky .line-tabs-holder { top: 0; background: var(--color-bg-card); padding-top: var(--performance-calibration-content-inset); }
@@ -138,4 +139,12 @@ watch(() => [props.modelValue, props.tabs], async () => {
 .line-tabs--workbench .line-tab:focus-visible { outline: 0; box-shadow: inset var(--performance-button-focus-ring); }
 .line-tabs--workbench .line-tabs-ink { top: auto; height: var(--performance-workbench-tab-ink-height); border-radius: var(--performance-workbench-tab-radius) var(--performance-workbench-tab-radius) 0 0; background: var(--color-action-primary-hover); }
 .line-tabs--workbench .line-tabs-divider { top: auto; height: var(--performance-workbench-hairline); margin-inline-start: calc(-1 * var(--spacing-4)); }
+.line-tabs--role-detail .line-tabs-holder { height: var(--performance-workbench-tab-height); margin: 0; padding: 0; }
+.line-tabs--role-detail .line-tabs-holder, .line-tabs--role-detail .line-tabs-content { background: transparent; }
+.line-tabs--role-detail .line-tabs-overflow { margin: 0; }
+.line-tabs--role-detail .line-tab { height: var(--performance-workbench-tab-height); margin-right: var(--performance-workbench-tab-gap); padding: 0; font-family: var(--performance-ui-font-family); }
+.line-tabs--role-detail .line-tab.active, .line-tabs--role-detail .line-tab:hover { color: var(--color-action-primary-hover); }
+.line-tabs--role-detail .line-tabs-ink { top: auto; height: var(--performance-workbench-tab-ink-height); border-radius: var(--performance-workbench-tab-radius) var(--performance-workbench-tab-radius) 0 0; background: var(--color-action-primary-hover); }
+.line-tabs--role-detail .line-tabs-divider { top: auto; height: var(--performance-workbench-hairline); }
+.line-tabs--role-detail .line-tabs-content { padding-top: var(--spacing-4); }
 </style>

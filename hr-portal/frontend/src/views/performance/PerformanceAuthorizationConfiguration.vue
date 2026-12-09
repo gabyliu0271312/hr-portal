@@ -14,7 +14,7 @@ import PerformanceListToolbar from '@/components/performance/PerformanceListTool
 import PerformanceManagementTable from '@/components/performance/PerformanceManagementTable.vue'
 import PerformancePermissionButton from '@/components/performance/PerformancePermissionButton.vue'
 import MetricTemplateEmptyIllustration from '@/components/performance/MetricTemplateEmptyIllustration.vue'
-import { PERFORMANCE_CONDITION_FIELDS, HIRE_DATE_OPERATOR_OPTIONS, type PerformanceConditionField } from '@/components/performance/performanceConditionFields'
+import { formatAuthorizationRuleScope } from '@/components/performance/performanceConditionFields'
 import type { PerformanceTableColumn } from '@/components/performance/performanceTableColumns'
 
 const tabs = [{ key: 'users', label: '指定用户授权' }, { key: 'rules', label: '按规则授权' }]
@@ -53,13 +53,6 @@ const columns = computed<PerformanceTableColumn[]>(() => [
   { key: 'updated_at', label: '最近更新时间', width: 200 },
   { key: 'actions', label: '操作', width: 160, fixed: 'right' },
 ])
-function ruleScopeLabel(orScope: PerformanceAuthRule['or_scope']) {
-  return orScope.map(group => group.conditions.map(condition => {
-    const field = PERFORMANCE_CONDITION_FIELDS[condition.field as PerformanceConditionField]?.label || condition.field
-    const operator = HIRE_DATE_OPERATOR_OPTIONS.find(option => option.value === condition.operator)?.label || (condition.operator === 'exclude' ? '不包含' : '包含')
-    return `${field} ${operator} ${condition.values.join('、')}`
-  }).join(' 且 ')).join(' 或 ') || '--'
-}
 
 async function loadRows() {
   const current = ++sequence
@@ -133,7 +126,7 @@ async function exportRows() {
     const result = await performanceAuthRuleApi.exportAll(keyword.value)
     return [
       ['用户范围', '授权角色', '更新人', '最近更新时间'],
-      ...result.items.map(item => [ruleScopeLabel(item.or_scope), item.role_name, item.updated_by || '--', formatDisplayDateTime(item.updated_at)]),
+      ...result.items.map(item => [formatAuthorizationRuleScope(item.or_scope), item.role_name, item.updated_by || '--', formatDisplayDateTime(item.updated_at)]),
     ]
   }
   const result = await performanceUserAuthorizationApi.exportAll(keyword.value)
@@ -170,7 +163,7 @@ async function exportRows() {
             </div>
           </template>
           <template #cell="{ row, column }">
-            <template v-if="column.key === 'subject'">{{ isRuleTab ? ruleScopeLabel(row.or_scope) : `${row.display_name}（${row.employee_no}）` }}</template>
+            <template v-if="column.key === 'subject'">{{ isRuleTab ? formatAuthorizationRuleScope(row.or_scope) : `${row.display_name}（${row.employee_no}）` }}</template>
             <template v-else-if="column.key === 'roles'">{{ isRuleTab ? row.role_name : row.roles.map((role: any) => role.name).join('、') }}</template>
             <template v-else-if="column.key === 'updated_by'">{{ row.updated_by || '--' }}</template>
             <template v-else-if="column.key === 'updated_at'">{{ formatDisplayDateTime(row.updated_at) }}</template>

@@ -75,9 +75,9 @@
         <template #cell="{ row, column, value }">
           <template v-if="column.key === 'name'">
             <span v-if="activeTab === 'assessment'">{{ row.name }}</span>
-            <button v-else class="role-name-button" type="button" @click="notifyUnavailable(`查看${row.name}`)">{{ row.name }}</button>
+            <UiButton v-else class="role-name-button" variant="link" @click="goDetail(row)">{{ row.name }}</UiButton>
           </template>
-          <span v-else-if="column.key === 'status'" class="role-status"><i aria-hidden="true" />{{ row.status }}</span>
+          <span v-else-if="column.key === 'status'" class="role-status" :class="{ 'is-inactive': !row.isActive }"><i aria-hidden="true" />{{ row.status }}</span>
           <span v-else-if="column.key === 'updatedBy'" class="role-updater">{{ value }}</span>
           <div v-else-if="column.key === 'action'" class="role-actions">
             <template v-if="activeTab === 'assessment'">
@@ -175,7 +175,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { formatDisplayDateTime } from '@/utils/datetime'
 import {
   performanceRoleApi,
@@ -237,10 +237,15 @@ const tableColumns = computed<PerformanceTableColumn[]>(() => {
 })
 
 const router = useRouter()
+const route = useRoute()
 const activeTab = ref<RoleTab>('management')
 const keyword = ref('')
-const page = ref(1)
-const pageSize = ref(10)
+function queryPage(value: unknown, fallback: number) {
+  const number = typeof value === 'string' ? Number(value) : NaN
+  return Number.isSafeInteger(number) && number > 0 ? number : fallback
+}
+const page = ref(queryPage(route.query.page, 1))
+const pageSize = ref(Math.min(100, queryPage(route.query.pageSize, 10)))
 const total = ref(0)
 const loading = ref(false)
 const filteredRows = ref<RoleRow[]>([])
@@ -527,8 +532,8 @@ async function confirmAssessmentDelete() {
   await loadRoles()
 }
 
-function notifyUnavailable(action: string) {
-  ElMessage.info(`${action}功能将在后续任务接入`)
+function goDetail(row: RoleRow) {
+  void router.push({ name: 'PerformancePermissionRoleDetail', params: { roleId: row.id }, query: { listPage: page.value, listPageSize: pageSize.value } })
 }
 </script>
 
@@ -542,10 +547,10 @@ function notifyUnavailable(action: string) {
 .role-card { box-sizing: border-box; margin-top: 16px; padding: 10px; border-radius: 8px; background: var(--color-bg-card); box-shadow: rgba(31, 35, 41, .02) 0 1px 2px -2px, rgba(31, 35, 41, .02) 0 2px 4px, rgba(31, 35, 41, .02) 0 2px 8px 2px; }
 .role-toolbar :deep(.list-toolbar) { margin-bottom: 8px; }
 .role-hint { margin-bottom: var(--spacing-2); }
-.role-name-button { padding: 0; border: 0; background: transparent; color: var(--color-primary); cursor: pointer; font: inherit; text-align: left; }
-.role-name-button:hover { color: var(--color-primary); }
-.role-status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.role-status i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--color-success); }
+.role-name-button { font: inherit; text-align: left; }
+.role-status { display: inline-flex; align-items: center; gap: var(--spacing-2); line-height: var(--performance-button-line-height); white-space: nowrap; }
+.role-status i { display: block; flex: none; width: var(--performance-role-status-dot-size); height: var(--performance-role-status-dot-size); border-radius: var(--radius-pill); background: var(--performance-role-status-active-dot); }
+.role-status.is-inactive i { background: var(--color-text-danger-strong); }
 .role-updater { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .role-actions { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .role-actions :deep(.performance-button--text:disabled) { color: var(--performance-button-link-disabled-color); opacity: 1; }

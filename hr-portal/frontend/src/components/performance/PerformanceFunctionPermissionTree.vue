@@ -1,13 +1,15 @@
 <template>
-  <UiSurface class="function-permission-card" role="region" aria-labelledby="function-permission-title" radius="all" min-width="0" shadow>
+  <UiSurface class="function-permission-card" :class="{ 'function-permission-card--summary': summary }" role="region" aria-labelledby="function-permission-title" radius="all" min-width="0" shadow>
     <h2 id="function-permission-title">功能权限</h2>
-    <p class="function-permission-description">选择该角色在系统中看到的模块入口、菜单、列表等</p>
+    <p v-if="!summary" class="function-permission-description">选择该角色在系统中看到的模块入口、菜单、列表等</p>
+    <p v-else-if="!visibleNodes.length" class="function-permission-description">暂无功能权限</p>
 
-    <div class="function-tree" role="tree" aria-label="功能权限选项">
+    <div v-if="visibleNodes.length" class="function-tree" role="tree" aria-label="功能权限选项">
       <FunctionPermissionNode
-        v-for="node in nodes"
+        v-for="node in visibleNodes"
         :key="node.key"
         :node="node"
+        :summary="summary"
         :expanded-keys="expandedKeys"
         :selected-keys="selectedKeys"
         :disabled-keys="disabledKeys"
@@ -33,6 +35,7 @@ export interface FunctionPermissionTreeNode {
 const props = withDefaults(defineProps<{
   modelValue: string[]
   disabledKeys?: string[]
+  summary?: boolean
 }>(), {
   disabledKeys: () => [],
 })
@@ -88,6 +91,15 @@ const expandedKeys = ref(new Set<string>([
 ]))
 const selectedKeys = computed(() => new Set(props.modelValue))
 const disabledKeys = computed(() => new Set(props.disabledKeys))
+const visibleNodes = computed(() => props.summary ? assignedNodes(nodes) : nodes)
+
+function assignedNodes(tree: FunctionPermissionTreeNode[]): FunctionPermissionTreeNode[] {
+  return tree.flatMap(node => {
+    if (!node.children?.length) return selectedKeys.value.has(node.key) ? [node] : []
+    const children = assignedNodes(node.children)
+    return children.length ? [{ ...node, children }] : []
+  })
+}
 
 function leafKeys(node: FunctionPermissionTreeNode): string[] {
   if (!node.children?.length) return [node.key]
@@ -113,4 +125,7 @@ function toggleSelect(node: FunctionPermissionTreeNode) {
 .function-permission-card h2 { margin: 0; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); line-height: var(--performance-header-title-line-height); }
 .function-permission-description { margin: var(--spacing-1) 0 var(--spacing-4); color: var(--color-text-tertiary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .function-tree { display: grid; gap: var(--performance-tree-row-gap); }
+.function-permission-card--summary { border: var(--ui-control-border-width) solid transparent; }
+.function-permission-card--summary h2 { line-height: var(--ui-tabs-line-height); }
+.function-permission-card--summary .function-tree { gap: 0; margin-block-start: var(--spacing-4); margin-inline-start: calc(-1 * var(--spacing-3)); font: var(--font-weight-normal) var(--font-size-md)/var(--performance-popover-line-height) var(--performance-ui-font-family); }
 </style>

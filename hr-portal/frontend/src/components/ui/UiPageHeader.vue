@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import SpaceLeftOutlinedIcon from '../performance/SpaceLeftOutlinedIcon.vue'
 
-defineProps<{ title: string; titleId?: string }>()
+defineProps<{ title: string; titleId?: string; embedded?: boolean }>()
 const emit = defineEmits<{ back: [] }>()
 </script>
 
 <template>
-  <header class="full-screen-modal-header">
+  <header class="full-screen-modal-header" :class="{ 'ui-page-header--embedded': embedded }">
     <div class="full-screen-modal-header-left">
-      <button class="full-screen-modal-header-back" type="button" @click="emit('back')">
+      <button class="full-screen-modal-header-back" type="button" aria-label="返回" @click="emit('back')">
         <SpaceLeftOutlinedIcon class="full-screen-modal-header-back-icon" />
-        <span class="full-screen-modal-header-back-text">返回</span>
+        <span v-if="!embedded" class="full-screen-modal-header-back-text">返回</span>
       </button>
-      <span class="full-screen-modal-header-gap" aria-hidden="true"></span>
+      <span v-if="!embedded" class="full-screen-modal-header-gap" aria-hidden="true"></span>
       <span :id="titleId" class="full-screen-modal-header-title">{{ title }}</span>
       <span class="full-screen-modal-header-subtitle"><slot name="subtitle" /></span>
     </div>
@@ -115,5 +115,11 @@ const emit = defineEmits<{ back: [] }>()
   justify-content: flex-end;
   gap: var(--performance-header-action-gap);
 }
+.ui-page-header--embedded { position: relative; inset: auto; z-index: auto; height: auto; padding: 0; border: 0; background: transparent; }
+.ui-page-header--embedded .full-screen-modal-header-left { gap: var(--spacing-2); margin-inline-end: var(--spacing-6); }
+.ui-page-header--embedded .full-screen-modal-header-back { width: var(--performance-button-height-small); height: var(--performance-button-height-small); flex-basis: var(--performance-button-height-small); padding: var(--spacing-1); justify-content: center; }
+.ui-page-header--embedded .full-screen-modal-header-title { font: var(--font-weight-semibold) var(--ui-page-title-size)/var(--ui-page-title-line-height) var(--performance-ui-font-family); }
+.ui-page-header--embedded .full-screen-modal-header-subtitle { margin-inline-start: 0; }
+.ui-page-header--embedded .full-screen-modal-header-actions { gap: var(--spacing-2); }
 </style>
 

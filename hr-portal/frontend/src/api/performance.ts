@@ -969,6 +969,21 @@ export interface PerformanceAuthRuleOptions {
   employee_types: Array<{ value: string; label: string }>
 }
 
+export type PerformanceRoleAuthorization =
+  | { kind: 'user'; authorization: Omit<PerformanceUserAuthorization, 'revision'> }
+  | { kind: 'rule'; rule: PerformanceAuthRule }
+
+const roleAuthorizationsPath = (roleId: number) => `/performance/permission-settings/roles/${roleId}/authorizations`
+export const performanceRoleAuthorizationApi = {
+  async list(roleId: number, page: number, pageSize: number): Promise<{ items: PerformanceRoleAuthorization[]; total: number; page: number; page_size: number }> {
+    const { data } = await api.get(roleAuthorizationsPath(roleId), { params: { page, page_size: pageSize } })
+    return data
+  },
+  async revokeUser(roleId: number, userId: number): Promise<void> {
+    await api.delete(`${roleAuthorizationsPath(roleId)}/users/${userId}`)
+  },
+}
+
 const authRulePath = '/performance/permission-settings/auth-rules'
 export const performanceAuthRuleApi = {
   async list(keyword = '', page = 1, pageSize = 10): Promise<{ items: PerformanceAuthRule[]; total: number; page: number; page_size: number }> {
