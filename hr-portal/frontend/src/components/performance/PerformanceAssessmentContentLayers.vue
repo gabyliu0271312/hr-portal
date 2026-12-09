@@ -1,5 +1,5 @@
 <template>
-  <UiDrawerShell :model-value="open" :title="title" width="var(--drawer-wide-width)" variant="captured" body-class="performance-drawer__body--flush" :mask="false" :keyboard="false" :close-disabled="!!activeType" @close="closeDrawer">
+  <UiDrawerShell :model-value="open" :title="title" width="var(--drawer-wide-width)" variant="captured" body-class="performance-drawer__body--flush" :mask="false" :keyboard="false" :close-disabled="!!activeType || groupSettingsOpen" @close="closeDrawer">
     <div ref="drawerRef" class="assessment-drawer" tabindex="-1" @keydown="onDrawerKeydown">
       <main class="drawer-body">
           <section v-if="!displayOnly" class="visibility-row">
@@ -7,7 +7,7 @@
               <div class="visibility-title"><strong>评估内容分人群可见</strong><UiSwitch v-model="groupVisible" aria-label="评估内容分人群可见" /></div>
               <p>分组后，可根据不同人群评估要求，设置对应的评估内容</p>
             </div>
-            <button v-if="groupVisible" class="button button--secondary" type="button">设置分组</button>
+            <UiButton v-if="groupVisible" :disabled="!definitionEditable" @click="groupSettingsOpen = true">设置分组</UiButton>
           </section>
           <div class="divider" />
 
@@ -49,6 +49,13 @@
         </footer>
     </div>
   </UiDrawerShell>
+  <PerformanceAssessmentGroupDialog
+    v-if="groupSettingsOpen && groupVisible && !displayOnly && definitionEditable"
+    v-model:open="groupSettingsOpen"
+    :groups="assessmentGroups"
+    :options="groupContentOptions"
+    @confirm="assessmentGroups = $event"
+  />
   <Teleport to="body">
     <PerformanceAssessmentEditorModal
       :open="!!activeType"
@@ -129,6 +136,8 @@ import PerformancePromptForm from './PerformancePromptForm.vue'
 import PerformanceRatingControl from './PerformanceRatingControl.vue'
 import { resolveRatingOptions } from './performanceRatingOptions'
 import UiSwitch from '../ui/UiSwitch.vue'
+import UiButton from '../ui/UiButton.vue'
+import PerformanceAssessmentGroupDialog, { type AssessmentVisibilityGroup } from './PerformanceAssessmentGroupDialog.vue'
 import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformanceInfoPopover from './PerformanceInfoPopover.vue'
 import PerformanceContentOptionCard from './PerformanceContentOptionCard.vue'
@@ -165,6 +174,9 @@ const drawerContents=computed(()=>{
   })
   return [...byId.values()]
 })
+const groupSettingsOpen = ref(false)
+const assessmentGroups = ref<AssessmentVisibilityGroup[]>([])
+const groupContentOptions = computed(() => drawerContents.value.filter(canSelectContent).map(content => ({ value: content.id, label: content.name })))
 const workSummaryItems=ref<WorkSummaryItem[]>([])
 const draft=reactive({name:'',description:'',itemName:'',hint:'',richText:'',ratingOptionId:'',questionType:'text' as 'text'|'tag',tagOptionId:'',defaultAll:false})
 let idCounter=0,contentCounter=0,successTimer:ReturnType<typeof setTimeout>|null=null
@@ -205,7 +217,19 @@ function syncTagSelections(){
 }
 const allExpanded=computed(()=>created.value.length>0&&expandedIds.value.size===created.value.length)
 
-watch(()=>props.open,open=>{if(open){created.value=props.initialContents.map(content=>{const id=content.content_id||content.id||nextId();return JSON.parse(JSON.stringify({...content,id,content_id:id}))});void nextTick(()=>drawerRef.value?.focus())}else activeType.value=null},{ immediate:true })
+watch(() => props.open, open => {
+  if (open) {
+    created.value = props.initialContents.map(content => {
+      const id = content.content_id || content.id || nextId()
+      return JSON.parse(JSON.stringify({ ...content, id, content_id: id }))
+    })
+    void nextTick(() => drawerRef.value?.focus())
+  } else {
+    activeType.value = null
+    groupSettingsOpen.value = false
+  }
+}, { immediate: true })
+watch(() => props.displayOnly || !props.definitionEditable, locked => { if (locked) groupSettingsOpen.value = false })
 watch(()=>draft.questionType,()=>{ itemSubmitted.value=false })
 watch([items,()=>props.tagOptions],syncTagSelections,{deep:true,immediate:true})
 function resetDraft(){Object.assign(draft,{name:'',description:'',itemName:'',hint:'',richText:'',ratingOptionId:'',questionType:'text',tagOptionId:'',defaultAll:false});items.value=[];tagSelections.value={};tagPreviewNotes.value={};previousDefaultAll.value={};previousTagOption.value={};workSummaryItems.value=[];submitted.value=false;itemSubmitted.value=false;draggedIndex.value=null;dragAnnouncement.value=''}
@@ -308,7 +332,7 @@ function confirmContent(){
 }
 function focusables(root:HTMLElement|null){return root?Array.from(root.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex]:not([tabindex="-1"])')).filter(e=>e.offsetParent!==null||import.meta.env.MODE==='test'):[]}
 function trapTab(event:KeyboardEvent,root:HTMLElement|null){const list=focusables(root);if(!list.length)return;const first=list[0],last=list[list.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}}
-function onDrawerKeydown(event:KeyboardEvent){if(activeType.value)return;if(event.key==='Escape'){event.preventDefault();closeDrawer()}else if(event.key==='Tab')trapTab(event,drawerRef.value)}
+function onDrawerKeydown(event:KeyboardEvent){if(activeType.value || groupSettingsOpen.value)return;if(event.key==='Escape'){event.preventDefault();closeDrawer()}else if(event.key==='Tab')trapTab(event,drawerRef.value)}
 function onModalKeydown(event:KeyboardEvent){if(event.key==='Escape'){event.preventDefault();closeModal()}else if(event.key==='Tab'){const active=document.activeElement;const root=event.currentTarget as HTMLElement|null;if(!event.shiftKey&&active?.classList.contains('button--primary')){event.preventDefault();(root?.querySelector<HTMLButtonElement>('.performance-editor-modal__close')||modalCloseRef.value)?.focus();return}trapTab(event,root)}}
 onBeforeUnmount(()=>{if(successTimer)clearTimeout(successTimer)})
 

@@ -599,6 +599,9 @@
   --performance-confirm-submit-viewport-height: 120px;
   --performance-dialog-wide-width: 600px;
   --performance-dialog-md-width: 840px;
+  --performance-assessment-group-card-padding-inline: calc(var(--spacing-5) + var(--spacing-2));
+  --performance-assessment-group-field-min-width: 12rem;
+  --performance-assessment-group-add-padding-top: 22px;
   --performance-notification-dialog-width: 680px;
   --performance-stage-start-notification-body-min-height: 62px;
   --performance-notification-holiday-help-width: 366px;

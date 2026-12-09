@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import PerformanceAssessmentContentLayers, { type AssessmentOption, type AssessmentTagOption } from './PerformanceAssessmentContentLayers.vue'
 import PerformanceAssessmentSelect from './PerformanceAssessmentSelect.vue'
@@ -29,10 +29,10 @@ const tagOptions: AssessmentTagOption[] = [
   { id: 'contribution', label: '价值贡献', description: '基于角色职责预期，评估实际产出和贡献', defaultFields: [{ label: '做得好的', content: '请填写做得好的内容' }, { label: '待改进的', content: '请填写待改进的内容' }] },
 ]
 
-function mountLayers() {
+function mountLayers(teleportStub = true) {
   return mount(PerformanceAssessmentContentLayers, {
     props: { open: true, ratingOptions, tagOptions },
-    global: { stubs: { Teleport: true, Transition: false } },
+    global: { stubs: { Teleport: teleportStub, Transition: false } },
     attachTo: document.body,
   })
 }
@@ -351,6 +351,74 @@ describe('PerformanceAssessmentContentLayers', () => {
     expect(wrapper.get('[role="switch"][aria-label="评估内容分人群可见"]').attributes('aria-checked')).toBe('false')
     expect(wrapper.text()).not.toContain('设置分组')
     expect(wrapper.get('.empty-state').text()).toContain('暂无内容')
+  })
+
+  it('adds a third group and gives every group a remove action until two remain', async () => {
+    const wrapper = mountLayers(false)
+    const page = new DOMWrapper(document.body)
+    await page.get('.visibility-row > button').trigger('click')
+    const dialog = page.get('.assessment-group-dialog')
+    expect(dialog.findAll('input[placeholder="请填写分组名称"]')).toHaveLength(2)
+    expect(dialog.findAll('[aria-label^="删除分组"]')).toHaveLength(0)
+    await dialog.get('button[aria-label="添加分组"]').trigger('click')
+    expect(dialog.findAll('input[placeholder="请填写分组名称"]')).toHaveLength(3)
+    expect(dialog.findAll('[aria-label^="删除分组"]').map(button => button.attributes('aria-label'))).toEqual(['删除分组 1', '删除分组 2', '删除分组 3'])
+    await dialog.get('[aria-label="删除分组 2"]').trigger('click')
+    expect(dialog.findAll('input[placeholder="请填写分组名称"]')).toHaveLength(2)
+    expect(dialog.findAll('[aria-label^="删除分组"]')).toHaveLength(0)
+    await page.get('.performance-drawer__outside').trigger('click')
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('validates group names and keeps only confirmed selections from the eligible content', async () => {
+    const wrapper = mountLayers(false)
+    const page = new DOMWrapper(document.body)
+    await wrapper.setProps({
+      availableContents: ['甲项', '乙项', '受限项'].map(name => ({ id: name, name, type: 'custom', description: '', items: [] })),
+      selectableContentIds: ['甲项', '乙项'],
+    })
+    const openGroupSettings = () => page.get('.visibility-row > button').trigger('click')
+    await openGroupSettings()
+    let dialog = page.get('.assessment-group-dialog')
+    const submit = async () => {
+      dialog.get<HTMLButtonElement>('button[type="submit"]').element.click()
+      await wrapper.vm.$nextTick()
+    }
+    await submit()
+    expect(dialog.findAll('input[aria-invalid="true"]')).toHaveLength(2)
+    const names = dialog.findAll('input[placeholder="请填写分组名称"]')
+    await names[0].setValue('  分组甲  ')
+    await names[1].setValue('分组乙')
+    await dialog.get('.performance-select-shell__selector').trigger('click')
+    const options = page.get('[role="listbox"][aria-label="分组 1 评估内容选项"]').findAll('[role="option"]')
+    expect(options.map(option => option.text())).toEqual(['甲项', '乙项'])
+    await options[0].trigger('click')
+    await options[1].trigger('click')
+    await submit()
+    expect(page.find('.assessment-group-dialog').exists()).toBe(false)
+    expect(wrapper.emitted('confirm')).toBeUndefined()
+    await openGroupSettings()
+    dialog = page.get('.assessment-group-dialog')
+    const first = dialog.get('input[placeholder="请填写分组名称"]')
+    expect((first.element as HTMLInputElement).value).toBe('分组甲')
+    expect(dialog.get('.performance-select-shell__selector').text()).toContain('甲项')
+    expect(dialog.get('.performance-select-shell__selector').text()).toContain('乙项')
+    await first.setValue('本次取消')
+    await dialog.get('.assessment-group-dialog__actions button').trigger('click')
+    await openGroupSettings()
+    expect(page.get<HTMLInputElement>('.assessment-group-dialog input[placeholder="请填写分组名称"]').element.value).toBe('分组甲')
+    wrapper.unmount()
+  })
+
+  it('does not allow group settings in locked content', async () => {
+    const wrapper = mountLayers()
+    await wrapper.setProps({ definitionEditable: false })
+    expect(wrapper.get('.visibility-row > button').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ displayOnly: true })
+    expect(wrapper.find('.visibility-row').exists()).toBe(false)
+    expect(wrapper.find('.assessment-group-dialog').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it.each([
