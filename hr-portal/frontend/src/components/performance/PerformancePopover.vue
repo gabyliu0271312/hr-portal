@@ -27,7 +27,7 @@ const props = withDefaults(defineProps<{
   contentClass?: string
   arrowClass?: string
   align?: 'center' | 'start' | 'end'
-  side?: 'auto' | 'bottom' | 'right' | 'left'
+  side?: 'auto' | 'bottom' | 'prefer-bottom' | 'right' | 'left'
   sideMinWidth?: string
   showArrow?: boolean
   closeOnOutside?: boolean
@@ -87,7 +87,8 @@ function updatePosition() {
   const above = Math.max(0, rect.top - gap - margin)
   const below = Math.max(0, window.innerHeight - rect.bottom - gap - margin)
   const naturalHeight = Math.max(content.scrollHeight, panel.getBoundingClientRect().height)
-  const top = props.side !== 'bottom' && (above >= naturalHeight || above >= below)
+  const top = props.side === 'prefer-bottom' ? below < naturalHeight && above > below
+    : props.side !== 'bottom' && (above >= naturalHeight || above >= below)
   placement.value = top ? 'top' : 'bottom'
   content.style.maxHeight = `${capMaxHeight(top ? above : below)}px`
   const size = panel.getBoundingClientRect()

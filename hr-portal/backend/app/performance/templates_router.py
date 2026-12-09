@@ -81,6 +81,7 @@ class WorkflowUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     nodes: list[WorkflowNode] = Field(..., min_length=1, max_length=100)
     content_library: list[dict] = Field(default_factory=list, max_length=1000)
+    deleted_content_ids: list[str] = Field(default_factory=list, max_length=1000)
 
 
 class UsageSummary(BaseModel):
@@ -627,6 +628,7 @@ async def update_template_workflow(
             template_id,
             [node.model_dump(exclude_unset=True) for node in payload.nodes],
             content_library=payload.content_library if "content_library" in payload.model_fields_set else None,
+            deleted_content_ids=payload.deleted_content_ids,
             actor_type=context.subject_type,
             actor_ref=str(context.subject_id),
         )

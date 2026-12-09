@@ -995,6 +995,41 @@ async def test_service_propagates_updated_library_definition_to_all_bound_nodes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('used', [False, True])
+async def test_workflow_delete_removes_shared_content_and_rejects_used_templates(workflow_save_setup, monkeypatch, used):
+    service, db = workflow_save_setup
+    db.cycle_usage = int(used)
+    removed = _view_source_content('removed', 'custom')
+    kept = _view_source_content('kept', 'custom')
+    final = {**_evaluation('final', '实线上级'), 'include_final_result': True, 'content': [removed, kept]}
+    view = {**default_workflow_nodes()[1], 'content_bindings': {'view': ['removed', 'kept']}}
+    reference = {'content_id': 'ref', 'content_slot': 'reference', 'type': 'reference', 'items': [],
+                 'reference_kind': 'node', 'reference_value': 'final',
+                 'reference_settings': {'content_settings': {'removed': {'root': {'allowView': False}}, 'kept': {'root': {'allowView': True}}}}}
+    other = {**_evaluation('other', '实线上级'), 'content': [reference], 'content_bindings': {'fill': ['removed']}}
+    nodes = [final, view, other]
+    db.workflow = PerformanceTemplateWorkflow(template_id=77, nodes=deepcopy(nodes), content_library=[removed, kept], cycle_count=int(used), project_count=0)
+    monkeypatch.setattr(templates_router, 'PerformanceTemplateWorkflowService', lambda _db: service)
+    payload = WorkflowUpdate.model_validate({'nodes': nodes, 'content_library': [kept], 'deleted_content_ids': ['removed']})
+    if used:
+        with pytest.raises(HTTPException) as exc:
+            await templates_router.update_template_workflow(77, payload, _template_admin_context(), db)
+        assert exc.value.status_code == status.HTTP_409_CONFLICT
+        assert db.workflow.content_library == [removed, kept]
+        assert db.commits == 0
+        return
+
+    await templates_router.update_template_workflow(77, payload, _template_admin_context(), db)
+    reopened = await templates_router.get_template_workflow(77, _template_admin_context(), db)
+    assert [content['content_id'] for content in reopened.content_library] == ['kept']
+    assert [content['content_id'] for content in reopened.nodes[0].content] == ['kept']
+    assert reopened.nodes[1].content_bindings == {'view': ['kept']}
+    assert [content['content_id'] for content in reopened.nodes[2].content] == ['ref']
+    assert reopened.nodes[2].content[0]['reference_settings']['content_settings'] == {'kept': {'root': {'allowView': True}}}
+    assert db.commits == 1
+
+
+@pytest.mark.asyncio
 async def test_service_resolves_final_fill_binding_from_existing_library(workflow_save_setup):
     service, db = workflow_save_setup
     content = _view_source_content()

@@ -39,11 +39,12 @@
         </form>
       </section>
       <PerformanceTemplateWorkflowSettings v-if="currentStep === 1" ref="workflowRef" :template-id="activeTemplateId" @back="goBack" @next="goNext" />
-      <PerformanceTemplateContentSettings v-else-if="currentStep === 2" ref="contentSettingsRef" :template-id="activeTemplateId" />
-      <PerformanceTemplatePreviewStep v-else-if="isPreviewStep" :template-id="activeTemplateId" />
+      <PerformanceTemplateContentSettings v-if="currentStep === 2 || contentPreviewNodes !== null" v-show="currentStep === 2" ref="contentSettingsRef" :template-id="activeTemplateId" />
+      <PerformanceTemplatePreviewStep v-if="isPreviewStep" :template-id="activeTemplateId" :draft-nodes="contentPreviewNodes ?? undefined" />
       <section v-else-if="currentStep >= 3" class="placeholder-panel" aria-live="polite"><h1>{{ steps[currentStep].label }}</h1><p>当前为前端原型，后续配置功能开放。</p></section>
     </main><div v-if="notice" class="notice" role="alert">{{ notice }}</div>
     <PerformanceTemplateUsageDialog v-model="usageDialogOpen" :semesters="refSemesterActivity" :summary="usageSummary" />
+    <PerformanceConfirmDialog v-if="discardContentDraftOpen" v-model="discardContentDraftOpen" message="内容设置有未保存的修改，确定放弃并返回流程设置吗？" cancel-text="继续编辑" confirm-text="放弃修改" @confirm="discardContentDraft" />
   </div>
 </template>
 
@@ -61,11 +62,14 @@ import PerformanceTemplateWorkflowSettings from './PerformanceTemplateWorkflowSe
 import PerformanceTemplateContentSettings from './PerformanceTemplateContentSettings.vue'
 import PerformanceTemplatePreviewStep from '@/components/performance/PerformanceTemplatePreviewStep.vue'
 import PerformanceTemplateUsageDialog from '@/components/performance/PerformanceTemplateUsageDialog.vue'
-import type { PerformanceRefSemesterActivity } from '@/api/performance'
+import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
+import type { PerformanceRefSemesterActivity, PerformanceWorkflowNode } from '@/api/performance'
 
 const router = useRouter()
 const workflowRef = ref<InstanceType<typeof PerformanceTemplateWorkflowSettings> | null>(null)
 const contentSettingsRef = ref<InstanceType<typeof PerformanceTemplateContentSettings> | null>(null)
+const contentPreviewNodes = ref<PerformanceWorkflowNode[] | null>(null)
+const discardContentDraftOpen = ref(false)
 const templateId = Number(router.currentRoute.value.query.template_id || 0) || null
 const activeTemplateId = ref<number | null>(templateId)
 const isEditing = computed(() => activeTemplateId.value !== null)
@@ -140,6 +144,7 @@ async function saveTemplate() {
   if (!activeTemplateId.value || saving.value) return
   saving.value = true
   try {
+    if (contentSettingsRef.value?.hasPendingDeletion()) await contentSettingsRef.value.save()
     await performanceTemplateApi.update(activeTemplateId.value, { ...templatePayload(), configuration_completed: true })
     localStorage.setItem('performance-template-draft', JSON.stringify({ name: templateName.value.trim(), description: description.value, englishEnabled: englishEnabled.value, calculationEnabled: calculationEnabled.value, selectedRules: selectedRules.value, templateId: activeTemplateId.value }))
     notice.value = '保存成功'
@@ -179,7 +184,12 @@ async function goNext() {
     if (!activeTemplateId.value || saving.value) return
     saving.value = true
     try {
-      await contentSettingsRef.value?.save()
+      if (contentSettingsRef.value?.hasPendingDeletion()) {
+        contentPreviewNodes.value = await contentSettingsRef.value.preparePreview()
+      } else {
+        await contentSettingsRef.value?.save()
+        contentPreviewNodes.value = null
+      }
       notice.value = ''
       currentStep.value = Math.min(currentStep.value + 1, steps.value.length - 1)
     } catch (error: any) {
@@ -192,10 +202,21 @@ async function goNext() {
   currentStep.value = Math.min(currentStep.value + 1, steps.value.length - 1)
 }
 function goBackToList() { void router.push({ name: 'PerformanceTemplates' }) }
+function discardContentDraft() {
+  discardContentDraftOpen.value = false
+  contentPreviewNodes.value = null
+  currentStep.value = 1
+}
 async function goBack() {
+  if (saving.value) return
   if (currentStep.value === 2 && contentSettingsRef.value) {
+    if (contentSettingsRef.value.hasPendingDeletion()) {
+      discardContentDraftOpen.value = true
+      return
+    }
     try {
       await contentSettingsRef.value.save()
+      contentPreviewNodes.value = null
     } catch (error: any) {
       notice.value = error?.response?.data?.detail?.message || '内容设置保存失败，请稍后重试'
       return

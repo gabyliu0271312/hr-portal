@@ -83,9 +83,32 @@ function placeCaretInEmptyLeaf(editor: HTMLElement) {
 afterEach(() => { document.body.innerHTML = '' })
 
 describe('PerformanceAssessmentContentLayers', () => {
+  it('only offers library deletion in all-content mode and emits after confirmation', async () => {
+    const wrapper = mount(PerformanceAssessmentContentLayers, {
+      props: { open: true, availableContents: [{ id: 'shared', type: 'custom', name: '待删除内容', description: '', items: [] }] },
+      global: { stubs: { Teleport: true } },
+      attachTo: document.body,
+    })
+    const selector = 'button[aria-label="删除待删除内容"]'
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await wrapper.setProps({ libraryMode: true, displayOnly: true })
+    expect(wrapper.get(selector).attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ displayOnly: false })
+    await wrapper.get(selector).trigger('click')
+    const actions = () => wrapper.findAll('.performance-anchored-confirm button')
+    expect(wrapper.get('.performance-anchored-confirm').text()).toContain('所有环节中该评估项将一并删除，确定删除吗？')
+    expect(actions()[1].classes()).toContain('performance-button--primary')
+    await actions()[0].trigger('click')
+    expect(wrapper.emitted('delete-content')).toBeUndefined()
+    await wrapper.get(selector).trigger('click')
+    await actions()[1].trigger('click')
+    expect(wrapper.emitted('delete-content')).toEqual([['shared']])
+    expect(wrapper.find('.performance-anchored-confirm').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('edits only name and item copy in a used content definition and retains catalog/options/order', async () => {
     const content = { id: 'shared', content_id: 'shared', type: 'rating' as const, name: '原内容', description: '原描述', ratingOptionId: 'annual', options: [{ id: 'a', label: '原等级' }], items: [{ id: 'rating', kind: 'rating' as const, ratingOptionId: 'annual', label: '原题', hint: '原提示', settings: { required: true } }] }
-    const wrapper = mount(PerformanceAssessmentContentLayers, { props: { open: true, displayOnly: true, initialContents: [content], ratingOptions }, global: { stubs: { Teleport: true, Transition: false } } })
+    const wrapper = mount(PerformanceAssessmentContentLayers, { props: { open: true, libraryMode: true, displayOnly: true, initialContents: [content], ratingOptions }, global: { stubs: { Teleport: true, Transition: false } } })
     wrapper.vm.openEditor(content)
     await wrapper.vm.$nextTick()
     expect(wrapper.get('.create-button').attributes('disabled')).toBeDefined()
@@ -307,7 +330,7 @@ describe('PerformanceAssessmentContentLayers', () => {
     await wrapper.get('.expand-all-button').trigger('click')
     for (const row of rows) {
       expect(row.get('.created-item__leading').element.parentElement).toBe(row.element)
-      expect(row.get('.created-item__leading .ui-checkbox__box').exists()).toBe(true)
+      expect(row.find('.created-item__leading .ui-checkbox__box').exists()).toBe(true)
       expect(row.find('.created-item__details').exists()).toBe(true)
     }
     expect(rows[1].get('.created-item__leading .performance-info-popover__anchor input').attributes('disabled')).toBeDefined()

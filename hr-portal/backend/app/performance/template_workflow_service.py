@@ -889,6 +889,7 @@ class PerformanceTemplateWorkflowService:
         nodes: list[dict],
         *,
         content_library: list[dict] | None = None,
+        deleted_content_ids: list[str] | None = None,
         actor_type: str,
         actor_ref: str,
     ) -> PerformanceTemplateWorkflow:
@@ -899,6 +900,9 @@ class PerformanceTemplateWorkflowService:
         record = await self.get_record(template_id)
         cycle_count, project_count = await self.usage_summary(template_id)
         used = cycle_count > 0 or project_count > 0
+        deleted_ids = set(deleted_content_ids or [])
+        if used and deleted_ids:
+            raise TemplateWorkflowLockedError("模板已被使用，不能删除评估内容")
         existing_nodes = {
             str(node.get("node_id")): node
             for node in (record.nodes if record is not None else [])
@@ -910,8 +914,25 @@ class PerformanceTemplateWorkflowService:
                 node["content_page_name"] = _normalize_content_page_name(existing_node, node["node_id"])
             if node["node_type"] in {"calibration", "result_reconsideration"} and "calibration_settings" not in raw_node and existing_node is not None:
                 node["calibration_settings"] = deepcopy(existing_node.get("calibration_settings") or {})
-        existing_library = getattr(record, "content_library", None) if record is not None else []
-        incoming_library = normalize_content_library(content_library or [])
+        if deleted_ids:
+            for node in normalized:
+                if "content" in node:
+                    node["content"] = [content for content in node["content"] if (
+                        _content_id(content) not in deleted_ids or content.get("type") == "reference"
+                    )]
+                for slot, ids in node["content_bindings"].items():
+                    if slot != "reference":
+                        node["content_bindings"][slot] = [content_id for content_id in ids if content_id not in deleted_ids]
+                overrides = node.get("calibration_settings") or {}
+                for content_id in deleted_ids:
+                    overrides.pop(content_id, None)
+                for content in node.get("content") or []:
+                    settings = content.get("reference_settings")
+                    if isinstance(settings, dict) and isinstance(settings.get("content_settings"), dict):
+                        for content_id in deleted_ids:
+                            settings["content_settings"].pop(content_id, None)
+        existing_library = [content for content in (getattr(record, "content_library", None) or []) if _content_id(content) not in deleted_ids]
+        incoming_library = [content for content in normalize_content_library(content_library or []) if _content_id(content) not in deleted_ids]
         if used and content_library is not None:
             previous_library = await self.get_content_library(template_id)
             if _locked_contents(incoming_library) != _locked_contents(previous_library):
