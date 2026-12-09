@@ -27,6 +27,9 @@ export interface PerformanceRadioOption {
   info?: string | string[]
   image?: string | string[]
   imageFlush?: boolean
+  imageInset?: boolean
+  imageAlt?: string
+  infoWidth?: number | string
 }
 
 const props = withDefaults(defineProps<{
@@ -37,6 +40,7 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   invalid?: boolean
   gap?: number | string
+  infoWidth?: number | string
   direction?: 'horizontal' | 'vertical'
   ariaLabel?: string
   variant?: 'default' | 'card'
@@ -66,7 +70,17 @@ function select(event: Event, option: PerformanceRadioOption) {
           <input type="radio" :name="`${name}-${groupId}`" :value="option.value" :checked="modelValue === option.value" :disabled="disabled || readonly || option.disabled" @change="select($event, option)" />
           <span class="radio-wallpaper" aria-hidden="true"></span>
           <span class="radio-label"><slot name="label" :option="option">{{ option.label }}</slot></span>
-          <PerformanceInfoPopover v-if="option.showInfo || option.info || option.image" class="info-icon" :content="option.image ? option.info || '' : option.info || PERFORMANCE_INFO_PLACEHOLDER" :image="option.image" :image-flush="option.imageFlush" @click.prevent.stop />
+          <PerformanceInfoPopover
+            v-if="option.showInfo || option.info || option.image"
+            class="info-icon"
+            :content="option.image ? option.info || '' : option.info || PERFORMANCE_INFO_PLACEHOLDER"
+            :image="option.image"
+            :image-flush="option.imageFlush"
+            :image-inset="option.imageInset"
+            :image-alt="option.imageAlt"
+            :width="option.infoWidth ?? infoWidth"
+            @click.prevent.stop
+          />
         </span>
         <span v-if="$slots.preview" class="performance-radio-preview" aria-hidden="true"><slot name="preview" :option="option" /></span>
       </label>
@@ -92,7 +106,7 @@ function select(event: Event, option: PerformanceRadioOption) {
 .performance-radio-option.has-preview { display: flex; flex: 1; flex-direction: column; align-items: stretch; }
 .has-preview .performance-radio-choice { position: relative; display: flex; align-items: center; min-height: var(--ui-choice-target-size); }
 .performance-radio-preview { display: block; }
-.info-icon { display:inline-flex; flex: 0 0 var(--performance-info-icon-size); width: var(--performance-info-icon-size); height: var(--performance-info-icon-size); margin-left: var(--performance-info-icon-gap); color: var(--performance-info-icon-color); }
+.info-icon { display:inline-flex; flex: 0 0 var(--performance-info-icon-size); width: var(--performance-info-icon-size); height: var(--performance-info-icon-size); margin-left: var(--performance-radio-info-gap, var(--performance-info-icon-gap)); color: var(--performance-info-icon-color); }
 .info-icon :deep(.performance-info-popover__anchor:hover){color:var(--color-primary) !important}
 .performance-radio-entry { display: inline-flex; align-items: center; min-width: 0; }
 .performance-radio-after { display: inline-flex; align-items: center; margin-left: var(--performance-info-icon-gap); }
