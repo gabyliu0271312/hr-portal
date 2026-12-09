@@ -113,8 +113,8 @@ function removeInterval(index: number) {
           @update:model-value="(upper) => updateInterval(index, { upper })"
         />
       </div>
-      <input class="interval-code-input" :class="{ error: codeErrors[index] }" :value="interval.code" placeholder="请输入等级代号" maxlength="12" @input="updateInterval(index, { code: ($event.target as HTMLInputElement).value })" />
-      <input class="interval-name-input" :value="interval.name" placeholder="请输入等级名称" maxlength="40" @input="updateInterval(index, { name: ($event.target as HTMLInputElement).value })" />
+      <input class="interval-code-input ui-field-state" :class="{ error: codeErrors[index] }" :aria-invalid="Boolean(codeErrors[index]) || undefined" :value="interval.code" placeholder="请输入等级代号" maxlength="12" @input="updateInterval(index, { code: ($event.target as HTMLInputElement).value })" />
+      <input class="interval-name-input ui-field-state" :value="interval.name" placeholder="请输入等级名称" maxlength="40" @input="updateInterval(index, { name: ($event.target as HTMLInputElement).value })" />
       <PerformanceIconButton v-if="hasDelete && !structureLocked" icon="DeleteTrashOutlined" :label="`删除第${index + 1}个分数子区间`" @click="removeInterval(index)" />
       <span v-if="boundaryErrors[index]" class="interval-error interval-boundary-error">分数子区间的上下限必须在评分上下限范围内</span>
       <span v-if="codeErrors[index]" class="interval-error interval-code-error">等级代号为必填</span>
@@ -136,9 +136,7 @@ function removeInterval(index: number) {
 .interval-operator > span { display: flex; align-items: center; height: 100%; padding: 0 4px; box-sizing: border-box; white-space: nowrap; }
 .interval-operator__sign { line-height: 22px; }
 .interval-operator__score { line-height: 18.6667px; }
-.interval-row > input { width: 100%; height: 32px; padding: 4px 11px; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; outline: none; color: #1f2329; font: 400 14px/22px inherit; }
-.interval-row > input:focus { border-color: var(--performance-field-border-focus); }
-.interval-row > input.error { border-color: #f54a45; }
+.interval-row > input { width: 100%; height: var(--control-height); padding: var(--performance-input-padding-y) var(--input-padding-x); box-sizing: border-box; border-radius: var(--control-radius); color: var(--color-text-primary); font: inherit; }
 .interval-error { display: block; grid-row: 2; margin-top: 4px; color: #f54a45; font-size: 12px; line-height: 18px; }
 .interval-boundary-error { grid-column: 1; }
 .interval-code-error { grid-column: 3; }

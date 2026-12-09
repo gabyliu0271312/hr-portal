@@ -25,7 +25,7 @@ watch(() => props.english, value => { if (value) englishVisible.value = true })
 <template>
   <div class="localized-field">
     <div class="localized-field__label"><PerformanceRequiredLabel :label="label" :required="required" /></div>
-    <div v-for="language in (englishVisible ? ['zh', 'en'] : ['zh'])" :key="language" class="localized-field__row" :class="{ 'is-invalid': language === 'zh' ? error : englishError, 'is-disabled': disabled }">
+    <div v-for="language in (englishVisible ? ['zh', 'en'] : ['zh'])" :key="language" class="localized-field__row">
       <PerformanceTextField :model-value="language === 'zh' ? modelValue : english" :aria-label="`${label}（${language === 'zh' ? '中文' : '英文'}）`" :type="multiline ? 'textarea' : 'input'" :variant="multiline ? 'default' : 'feishu-input'" :show-count="multiline" :maxlength="maxlength" :disabled="disabled" :invalid="Boolean(language === 'zh' ? error : englishError)" @update:model-value="language === 'zh' ? emit('update:modelValue', $event) : emit('update:english', $event)">
         <template #suffix><span class="language-tag">{{ language === 'zh' ? '中文' : '英文' }}</span></template>
       </PerformanceTextField>
@@ -44,9 +44,6 @@ watch(() => props.english, value => { if (value) englishVisible.value = true })
 .language-tag, .localized-field__language { padding: 0 6px; border-radius: var(--radius-sm); background: var(--performance-workbench-editor-language-tag-bg); color: var(--performance-workbench-editor-language-tag-color); font-size: var(--font-size-xs); line-height: 20px; white-space: nowrap; }
 .localized-field__language { position: absolute; top: 6px; right: 8px; pointer-events: none; }
 .localized-field__row:has(.localized-field__language) :deep(textarea) { padding-right: 56px; }
-.localized-field__row :deep(.feishu-input-wrap:hover) { border-color: var(--performance-field-border-focus); }
-.localized-field__row.is-invalid :deep(.feishu-input-wrap) { border-color: var(--performance-field-border-invalid); }
-.localized-field__row.is-disabled :deep(.feishu-input-wrap) { background: var(--performance-field-disabled-background); cursor: not-allowed; }
 .localized-field__add { margin-top: var(--spacing-2); height: 22px; }
 .localized-field__add :deep(svg) { width: 14px; height: 14px; margin-right: 4px; }
 .localized-field__error { display: block; margin-top: 4px; color: var(--color-text-danger-strong); font-size: var(--font-size-sm); line-height: 20px; }

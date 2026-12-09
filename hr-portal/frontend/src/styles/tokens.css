@@ -71,6 +71,7 @@
   --ui-control-disabled-opacity: .6;
   --ui-toolbar-control-height: var(--control-height);
   --ui-toolbar-gap: var(--spacing-5);
+  --ui-field-placeholder-text: var(--color-text-tertiary);
   --ui-search-height: var(--control-height);
   --ui-search-padding-y: var(--spacing-1);
   --ui-search-padding-right: var(--spacing-2);

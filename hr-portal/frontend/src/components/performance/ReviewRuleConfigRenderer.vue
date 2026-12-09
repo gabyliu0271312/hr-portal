@@ -105,7 +105,7 @@ const ratingSummary = computed(() => {
           <span class="level-code"><PerformanceRatingTag class="level-code-pill" :label="display(level.code)" :color="typeof level.color === 'string' ? level.color : undefined" /></span>
           <span class="level-name">{{ displayLevelName(level.name) }}</span>
           <span v-if="gradeParticipatesInCalculation" class="quantified-score">{{ display(valueOf(level, 'quantifiedScore', 'quantified_score')) }}</span>
-          <input class="level-description-input" :value="levelDescriptions?.[String(level.id ?? level.code ?? index)] ?? (display(valueOf(level, 'description', 'level_description')) === '—' ? '' : display(valueOf(level, 'description', 'level_description')))" aria-label="等级描述" @input="updateDescription(level, index, ($event.target as HTMLInputElement).value)" />
+          <input class="level-description-input ui-field-state" :value="levelDescriptions?.[String(level.id ?? level.code ?? index)] ?? (display(valueOf(level, 'description', 'level_description')) === '—' ? '' : display(valueOf(level, 'description', 'level_description')))" aria-label="等级描述" @input="updateDescription(level, index, ($event.target as HTMLInputElement).value)" />
         </div>
       </div>
       <span class="sr-only">{{ ratingSummary }}</span>
@@ -136,8 +136,7 @@ const ratingSummary = computed(() => {
 .level-code, .level-code-pill, .level-code-text { min-width: 0; }
 .level-code-pill { max-width: 132px; height: 22px; min-width: 0; padding: 0 8px; color: inherit; }
 .level-code-pill :deep(.rating-tag-label) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.level-description-input { width: 100%; height: 32px; padding: 4px 11px; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; outline: none; color: #1f2329; font: 400 14px/22px inherit; }
-.level-description-input:focus { border-color: #3370ff; }
+.level-description-input { width: 100%; height: var(--control-height); padding: var(--performance-input-padding-y) var(--input-padding-x); box-sizing: border-box; border-radius: var(--control-radius); color: var(--color-text-primary); font: inherit; }
 .score-config, .mapping-config { margin-top: 16px; }
 .rule-config-state { padding: 16px 0; color: #646a73; font-size: 14px; line-height: 22px; }
 .rule-config-error { color: #d83931; }

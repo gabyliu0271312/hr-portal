@@ -88,10 +88,10 @@ function removeLevel(index: number) {
           <div class="level-content-grid" :class="{ quantified }">
             <ColorPicker :model-value="level.color" :label="`选择第${index + 1}个等级颜色`" @update:model-value="(color) => updateLevel(index, { color })" />
             <div class="level-code-control">
-              <input v-model="level.code" class="native-input" :class="{ error: levelErrors[index] }" placeholder="请输入「中文」等级代号" maxlength="12" @input="updateLevel(index, { code: level.code })" />
+              <input v-model="level.code" class="native-input ui-field-state" :class="{ error: levelErrors[index] }" :aria-invalid="Boolean(levelErrors[index]) || undefined" placeholder="请输入「中文」等级代号" maxlength="12" @input="updateLevel(index, { code: level.code })" />
               <span v-if="levelErrors[index]" class="error-text">等级代号为必填</span>
             </div>
-            <input v-model="level.name" class="native-input level-name-input" placeholder="请输入等级名称" maxlength="40" @input="updateLevel(index, { name: level.name })" />
+            <input v-model="level.name" class="native-input level-name-input ui-field-state" placeholder="请输入等级名称" maxlength="40" @input="updateLevel(index, { name: level.name })" />
             <div v-if="quantified" class="quantified-score-control">
               <PerformanceNumberInput
                 :model-value="level.quantifiedScore"
@@ -138,9 +138,7 @@ function removeLevel(index: number) {
 .level-content-grid { display: grid; min-width: 0; flex: 1 1 auto; grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr) 135px; gap: 8px; align-items: start; }
 .level-content-grid.quantified { grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr) 112px 112px; }
 .level-code-control, .quantified-score-control { min-width: 0; }
-.native-input { width: 100%; height: 32px; padding: 4px 11px; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; outline: none; color: #1f2329; font: 400 14px/22px inherit; }
-.native-input:focus { border-color: var(--performance-field-border-focus); }
-.native-input.error { border-color: #f54a45; }
+.native-input { width: 100%; height: var(--performance-control-height); padding: var(--performance-input-padding-y) var(--input-padding-x); box-sizing: border-box; border-radius: var(--control-radius); color: var(--color-text-primary); font: inherit; }
 .error-text { display: block; margin-top: 4px; color: #f54a45; font-size: 12px; line-height: 18px; }
 .mt-1.text-R-500 { min-width: 0; min-height: 0; margin-top: 2px; box-sizing: border-box; color: #f54a45; font: 400 14px/21px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; white-space: pre-line; }
 .level-row :deep(.performance-number-input) { align-self: flex-start; }

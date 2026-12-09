@@ -127,7 +127,7 @@ watch(() => [props.calculationRule, props.options.map((option) => String(option.
 
     <div v-if="!isCondition && pickerOpen" class="sub-question-picker" role="dialog" aria-label="子评估题选择" @click.stop>
       <div class="sub-question-picker-search">
-        <input v-model="pickerQuery" type="search" placeholder="通过子评估题名称搜索" aria-label="通过子评估题名称搜索" />
+        <input class="ui-field-state" v-model="pickerQuery" type="search" placeholder="通过子评估题名称搜索" aria-label="通过子评估题名称搜索" />
       </div>
       <div class="sub-question-picker-options" role="listbox" aria-label="子评估题候选">
         <button v-for="option in filteredOptions" :key="option.id" class="sub-question-picker-option" :class="{ selected: selectedIds.has(option.id) }" type="button" role="option" :aria-selected="selectedIds.has(option.id)" :data-cy="option.id" :data-id="option.id" @click="selectOption(option)">
@@ -172,7 +172,7 @@ watch(() => [props.calculationRule, props.options.map((option) => String(option.
 .sub-question-row.is-dragging { border-radius: 6px; background: #fff; box-shadow: 0 4px 12px rgba(31,35,41,.12); }
 .sub-question-picker { position: absolute; left: -4px; bottom: 30px; z-index: 1050; display: flex; flex-direction: column; width: 360px; height: 416px; box-sizing: border-box; overflow: hidden; border: 1px solid #dee0e3; border-radius: 4px; background: #fff; box-shadow: 0 4px 12px rgba(31,35,41,.12); }
 .sub-question-picker-search { flex: 0 0 44px; display: flex; align-items: center; padding: 8px 12px; border-bottom: 1px solid #f1f2f3; }
-.sub-question-picker-search input { width: 100%; height: 28px; border: 0; outline: none; color: #1f2329; font: 400 14px/22px inherit; }
+.sub-question-picker-search input { width: 100%; height: var(--performance-control-height); padding-inline: var(--input-padding-x); border-radius: var(--control-radius); color: var(--color-text-primary); font: inherit; }
 .sub-question-picker-options { flex: 1 1 auto; overflow: auto; }
 .sub-question-picker-option { position: relative; display: flex; flex-direction: column; width: 100%; min-height: 50px; padding: 4px 16px; border: 0; background: #fff; color: #1f2329; text-align: left; cursor: pointer; }
 .sub-question-picker-option:hover { background: rgba(31,35,41,.08); }

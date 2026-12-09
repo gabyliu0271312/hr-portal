@@ -30,7 +30,7 @@
               <WorkflowNodeBasicFields :node="selectedNode" :locked="locked" />
               <div class="form-row">
                 <div class="form-label"><span>环节名称</span><span class="required-mark">*</span></div>
-                <input v-model="selectedNode.name" class="form-control" :disabled="locked('name')" />
+                <input v-model="selectedNode.name" class="form-control ui-field-state" :disabled="locked('name')" />
               </div>
               <div class="form-row">
                 <div class="form-label">环节描述</div>

@@ -61,7 +61,7 @@ function pillStyle(index: number) {
         <span class="mapping-range">{{ intervalExpression(index) }}</span>
         <span class="mapping-code-pill" :style="pillStyle(index)">{{ display(interval.code) }}</span>
         <span class="mapping-name">{{ displayName(interval.name) }}</span>
-        <input class="mapping-description-input" :value="String(interval.description ?? interval.level_description ?? '')" aria-label="等级描述" />
+        <input class="mapping-description-input ui-field-state" :value="String(interval.description ?? interval.level_description ?? '')" aria-label="等级描述" />
       </div>
     </div>
     <ScoreRangeSummary class="mapping-range-summary" :minimum="mapping.min" :maximum="mapping.max" :precision="mapping.precision" />
@@ -77,7 +77,6 @@ function pillStyle(index: number) {
 .mapping-row:last-child { margin-bottom: 0; }
 .mapping-range, .mapping-name { min-width: 0; }
 .mapping-code-pill { display: inline-flex; align-items: center; justify-content: center; width: max-content; min-width: 0; height: 22px; padding: 0 8px; box-sizing: border-box; border-radius: 9999px; white-space: nowrap; }
-.mapping-description-input { width: 100%; height: 32px; padding: 4px 11px; box-sizing: border-box; border: 1px solid #d0d3d6; border-radius: 6px; outline: none; color: #1f2329; font: 400 14px/22px inherit; }
-.mapping-description-input:focus { border-color: #3370ff; }
+.mapping-description-input { width: 100%; height: var(--control-height); padding: var(--performance-input-padding-y) var(--input-padding-x); box-sizing: border-box; border-radius: var(--control-radius); color: var(--color-text-primary); font: inherit; }
 .mapping-range-summary { margin-top: 20px; }
 </style>

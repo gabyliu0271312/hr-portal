@@ -1,6 +1,6 @@
 <template>
   <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0, 'performance-select-shell--selection-focus': selectionFocus }" @keydown="emit('keydown', $event)">
-    <div class="performance-select-shell__selector" :class="[$attrs.class, { 'has-value': selectedItems.length, disabled, 'disabled-white': disabledSurface === 'white', 'is-plain': selectionStyle === 'plain', 'has-search-prefix': searchPrefix }]" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" @click="openMenu">
+    <div class="performance-select-shell__selector ui-field-state" :class="[$attrs.class, { 'has-value': selectedItems.length, 'is-open': open, disabled, 'disabled-white': disabledSurface === 'white', 'is-plain': selectionStyle === 'plain', 'has-search-prefix': searchPrefix }]" :aria-disabled="disabled || undefined" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" @click="openMenu">
       <span v-if="searchPrefix" class="performance-select-shell__search-icon" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16.473 17.887A9.46 9.46 0 0 1 10.5 20a9.5 9.5 0 1 1 9.5-9.5 9.46 9.46 0 0 1-2.113 5.973l3.773 3.773a.996.996 0 0 1-.007 1.407.996.996 0 0 1-1.407.007l-3.773-3.773ZM18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0Z" fill="currentColor" /></svg>
       </span>
@@ -220,12 +220,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .performance-select-shell { position: relative; width: 100%; min-width: 0; }
-.performance-select-shell__selector { position: relative; display: flex; align-items: center; overflow: hidden; width: 100%; height: var(--performance-select-height); padding: 1px var(--performance-select-padding-x); box-sizing: border-box; border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius); background: var(--color-bg-card); color: var(--color-text-primary); font: 400 var(--font-size-md)/22px var(--font-sans); cursor: text; transition: border-color var(--duration-base) var(--ease-standard), background-color var(--duration-base) var(--ease-standard); }
+.performance-select-shell__selector { position: relative; display: flex; align-items: center; overflow: hidden; width: 100%; height: var(--performance-select-height); padding: var(--ui-control-border-width) var(--performance-select-padding-x); box-sizing: border-box; border-radius: var(--performance-control-radius); font: 400 var(--font-size-md)/var(--input-line-height) var(--font-sans); }
+.performance-select-shell__selector:not(.disabled) { background: var(--color-bg-card); color: var(--color-text-primary); cursor: text; }
 .performance-select-shell__selector.has-value { padding-left: var(--performance-select-padding-value-left); }
 .performance-select-shell--auto-height .performance-select-shell__selector { height: auto; min-height: var(--performance-select-height); max-height: var(--performance-select-multiple-max-height); overflow: hidden auto; }
 .performance-select-shell--auto-height .performance-select-shell__content { flex-wrap: wrap; height: auto; min-height: var(--performance-select-content-height); align-items: flex-start; overflow: visible; }
 .performance-select-shell--auto-height .performance-select-shell__input { height: var(--performance-select-content-height); }
-.performance-select-shell__selector.is-plain { cursor: pointer; }
+.performance-select-shell__selector.is-plain:not(.disabled) { cursor: pointer; }
 .performance-select-shell__selector.is-plain.has-value { padding-left: var(--performance-select-padding-x); }
 .performance-select-shell__selector.is-plain :deep(.performance-select-shell__tag) { flex-shrink: 1; margin: 0; padding: 0; background: transparent; }
 .performance-select-shell__selector.is-plain :deep(.performance-select-shell__tag-content) { max-width: none; }
@@ -233,15 +234,13 @@ onBeforeUnmount(() => {
 .performance-select-shell__selector.disabled .performance-select-shell__input { cursor: not-allowed; }
 .performance-select-shell__selector.is-plain .performance-select-shell__placeholder { position: relative; pointer-events: none; }
 .performance-select-shell__selector.is-plain .performance-select-shell__input::placeholder { color: transparent; }
-.performance-select-shell__selector.disabled { background: var(--performance-field-disabled-background); color: var(--performance-field-disabled-text); cursor: not-allowed; }
 .performance-select-shell__selector.disabled.disabled-white { background: var(--color-bg-card); color: var(--color-text-primary); }
-.performance-select-shell__selector:not(.disabled):hover, .performance-select-shell.is-open .performance-select-shell__selector { border-color: var(--performance-field-border-focus); }
 .performance-select-shell__selector.has-search-prefix { padding-left: var(--performance-select-search-prefix-padding-left); }
 .performance-select-shell__search-icon { position: absolute; left: var(--performance-select-search-prefix-icon-left); top: 50%; display: flex; width: var(--icon-size); height: var(--icon-size); transform: translateY(-50%); color: var(--color-text-placeholder); pointer-events: none; }
 .performance-select-shell__search-icon svg { width: var(--icon-size); height: var(--icon-size); }
-.performance-select-shell__selector[aria-invalid="true"] { border-color: var(--performance-field-border-invalid); }
 .performance-select-shell__content { position: relative; display: flex; overflow: hidden; min-width: 0; flex: 1; flex-wrap: nowrap; align-items: center; height: var(--performance-select-content-height); }
-.performance-select-shell__placeholder { overflow: hidden; min-width: 0; max-width: 100%; color: var(--color-text-placeholder); line-height: var(--performance-select-content-height); text-overflow: ellipsis; white-space: nowrap; }
+.performance-select-shell__placeholder { overflow: hidden; min-width: 0; max-width: 100%; color: var(--ui-field-placeholder-text); line-height: var(--performance-select-content-height); text-overflow: ellipsis; white-space: nowrap; }
+.performance-select-shell__selector.disabled:not(.disabled-white) .performance-select-shell__placeholder { color: inherit; }
 .performance-select-shell__overflow-count { display: inline-flex; align-items: center; height: var(--performance-select-tag-height); flex: 0 0 auto; margin: 2px var(--performance-select-tag-gap) 2px 0; padding: 0 var(--performance-select-tag-padding-x); border: 0; border-radius: var(--performance-select-tag-radius); background: var(--performance-select-tag-background); color: var(--performance-select-tag-text); font: inherit; white-space: nowrap; cursor: pointer; }
 .performance-select-shell--tag-round :deep(.performance-select-shell__tag) { padding-right: var(--performance-select-tag-round-padding-right); padding-left: var(--performance-select-tag-round-padding-left); border-radius: var(--performance-select-tag-round-radius); }
 .performance-select-shell--tag-round :deep(.performance-select-shell__tag-avatar) { width: var(--performance-select-tag-round-avatar-size); height: var(--performance-select-tag-round-avatar-size); flex-basis: var(--performance-select-tag-round-avatar-size); }
@@ -260,9 +259,10 @@ onBeforeUnmount(() => {
 .performance-select-shell__selector:not(.has-value) .performance-select-shell__input { position: absolute; inset: 0; width: 100% !important; }
 .performance-select-shell__clear { position: absolute; right: var(--performance-select-padding-x); display: flex; width: 12px; height: 28px; flex: 0 0 12px; align-items: center; margin-left: var(--spacing-2); padding: 0; border: 0; background: transparent; color: var(--performance-select-icon-color); cursor: pointer; opacity: 0; pointer-events: none; }
 .performance-select-shell__clear svg { width: 12px; height: 12px; }
-.performance-select-shell__selector:hover .performance-select-shell__clear, .performance-select-shell__selector:focus-within .performance-select-shell__clear, .performance-select-shell__clear:focus-visible { opacity: 1; pointer-events: auto; }
-.performance-select-shell__clear:hover { color: var(--performance-control-focus-border); }
-.performance-select-shell__selector.has-value:not(.is-plain):hover .performance-select-shell__arrow { visibility: hidden; }
+.performance-select-shell__selector:hover .performance-select-shell__clear:not(:disabled), .performance-select-shell__selector:focus-within .performance-select-shell__clear:not(:disabled), .performance-select-shell__clear:focus-visible { opacity: 1; pointer-events: auto; }
+.performance-select-shell__clear:hover:not(:disabled) { color: var(--control-focus-border); }
+.performance-select-shell__clear:active:not(:disabled) { color: var(--color-primary-active); }
+.performance-select-shell__selector:where(:hover, :focus-within):has(.performance-select-shell__clear:not(:disabled)) .performance-select-shell__arrow { visibility: hidden; }
 .performance-select-shell__arrow { flex: 0 0 12px; margin-left: var(--spacing-2); color: var(--performance-select-icon-color); }
 .performance-select-shell__popup { z-index: var(--performance-popover-z-index); display: flex; flex-direction: column; box-sizing: border-box; }
 .performance-select-shell__dialog { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; border: var(--performance-popover-border-width) solid var(--performance-popover-border); border-radius: var(--performance-select-popup-radius); outline: 0; background: var(--performance-popover-background); box-shadow: var(--performance-popover-shadow); }

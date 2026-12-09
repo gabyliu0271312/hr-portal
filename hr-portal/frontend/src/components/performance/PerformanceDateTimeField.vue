@@ -3,7 +3,7 @@
     <input
       ref="input"
       :id="inputId"
-      class="performance-date-time-field__input"
+      class="performance-date-time-field__input ui-field-state"
       type="text"
       :value="displayValue"
       :placeholder="placeholder"
@@ -290,11 +290,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .performance-date-time-field{position:relative;display:block;width:100%}
-.performance-date-time-field__input{display:block;width:100%;height:var(--performance-control-height);min-height:var(--performance-control-height);padding:4px 38px 4px 10px;box-sizing:border-box;border:1px solid var(--performance-field-border);border-radius:var(--performance-control-radius);background:var(--color-bg-card);color:var(--color-text-primary);font:inherit;line-height:var(--performance-input-line-height);transition:border-color var(--duration-fast) var(--ease-standard),box-shadow var(--duration-fast) var(--ease-standard)}
-.performance-date-time-field__input::placeholder{color:var(--color-text-placeholder)}
-.performance-date-time-field__input:focus{border-color:var(--performance-field-border-focus);outline:0;box-shadow:var(--performance-field-focus-ring)}
-.performance-date-time-field__input[aria-invalid="true"]{border-color:var(--performance-field-border-invalid);box-shadow:none}
-.performance-date-time-field__input:disabled{background:var(--performance-field-disabled-background);color:var(--performance-field-disabled-text);cursor:not-allowed}
+.performance-date-time-field__input{display:block;width:100%;height:var(--performance-control-height);min-height:var(--performance-control-height);padding:4px 38px 4px 10px;box-sizing:border-box;border-radius:var(--performance-control-radius);font:inherit;line-height:var(--performance-input-line-height)}
+.performance-date-time-field__input:not(:disabled){background:var(--color-bg-card);color:var(--color-text-primary)}
 .performance-date-time-field__trigger{position:absolute;top:0;right:0;display:grid;place-items:center;width:var(--performance-control-height);height:var(--performance-control-height);padding:0;border:0;border-radius:0 var(--performance-control-radius) var(--performance-control-radius) 0;background:transparent;color:var(--color-text-secondary);cursor:pointer}
 .performance-date-time-field__trigger:hover,.performance-date-time-field__trigger:focus-visible{color:var(--color-action-primary-hover);background:var(--color-surface-disabled);outline:0}
 .performance-date-time-field__trigger:disabled{cursor:not-allowed;opacity:.5}

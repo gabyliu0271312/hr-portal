@@ -44,7 +44,6 @@ function guardVisibility(event: Event) {
 .more-reference-settings__label { display: block; margin-bottom: var(--spacing-2); font-weight: var(--font-weight-semibold); }
 .more-reference-settings__required { margin-inline-start: calc(var(--spacing-1) / 2); color: var(--performance-field-error-color); }
 .more-reference-settings :deep(.feishu-input-wrap) { height: var(--performance-more-reference-input-height); }
-.more-reference-settings :deep(.feishu-input-wrap:has(.error)) { border-color: var(--performance-field-border-invalid); }
 .more-reference-settings__display { margin-top: calc(var(--spacing-6) + var(--spacing-1)); }
 .more-reference-settings__display :deep(.ui-checkbox) { min-height: var(--performance-input-line-height); }
 .more-reference-settings__help { padding-inline-start: var(--spacing-6); color: var(--performance-settings-text-secondary); font: var(--font-size-xs)/var(--performance-member-status-line-height) var(--font-sans); }

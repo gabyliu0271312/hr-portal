@@ -27,9 +27,21 @@ describe('SearchInput', () => {
     expect(wrapper.emitted('search')).toBeTruthy()
   })
 
-  it('uses shared control tokens, not performance-scoped ones', () => {
-    expect(searchInputSource).toMatch(/var\(--control-height\)/)
-    expect(searchInputSource).toMatch(/var\(--control-border\)/)
+  it('returns focus to the input after clearing the search', async () => {
+    const wrapper = mount(SearchInput, { attachTo: document.body, props: { modelValue: 'abc', placeholder: '搜索' } })
+    try {
+      const button = wrapper.get('button')
+      button.element.focus()
+      await button.trigger('click')
+      expect(document.activeElement).toBe(wrapper.get('input').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('uses shared control tokens and field states', () => {
+    expect(searchInputSource).toMatch(/var\(--ui-search-height\)/)
+    expect(searchInputSource).toContain('ui-field-state')
     expect(searchInputSource).toMatch(/var\(--control-radius\)/)
     expect(searchInputSource).toMatch(/var\(--input-padding-x\)/)
     expect(searchInputSource).not.toMatch(/performance-/)

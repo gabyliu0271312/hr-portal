@@ -22,7 +22,7 @@
           <span v-if="errors.metric" class="field-error">{{ errors.metric }}</span>
 
           <div class="metric-field-label"><svg class="metric-field-label__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M17.841 2.799a1 1 0 0 1 1.598 1.203l-13.24 17.57a1 1 0 0 1-1.597-1.203l13.24-17.57ZM7.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0-2a2 2 0 1 1 0-4 2 2 0 0 1 0 4ZM21 17.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-2 0a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z" fill="currentColor" /></svg><span>权重</span></div>
-          <div class="metric-input-addon"><input v-model="draft.weight" class="metric-native-input" type="text" inputmode="decimal" aria-label="权重" @input="clearError('weight')" /><span class="metric-input-addon__suffix">%</span></div>
+          <div class="metric-input-addon ui-field-state" :aria-invalid="Boolean(errors.weight) || undefined"><input v-model="draft.weight" class="metric-native-input" type="text" inputmode="decimal" aria-label="权重" :aria-invalid="Boolean(errors.weight) || undefined" @input="clearError('weight')" /><span class="metric-input-addon__suffix">%</span></div>
           <span v-if="errors.weight" class="field-error">{{ errors.weight }}</span>
 
           <div class="metric-field-label"><svg class="metric-field-label__icon" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8.437 4.898 5.447 13h6.063L8.437 4.898Zm6.025 15.881L12.269 15h-7.56l-2.131 5.78a1 1 0 1 1-1.873-.703L7.02 2.982c.491-1.31 2.344-1.31 2.835 0l6.48 17.095a1 1 0 1 1-1.872.702ZM15.056 5a1 1 0 1 0 0 2H23a1 1 0 1 0 0-2h-7.944Zm1.055 7a1 1 0 0 1 1-1H23a1 1 0 1 1 0 2h-5.89a1 1 0 1 1 0-2Zm3.056 5a1 1 0 1 0 0 2H23a1 1 0 0 0 0-2h-3.833Z" fill="currentColor" /></svg><span>指标单位</span></div>
@@ -45,9 +45,9 @@
       <section class="metric-form-section" aria-labelledby="metric-tags-title">
         <div class="metric-section-heading"><span class="metric-section-heading__bar" aria-hidden="true"></span><h3 id="metric-tags-title">标签</h3></div>
         <p class="metric-form-help">可为指标添加多个标签，在制定指标时，可以通过标签信息筛选合适的指标。</p>
-        <div class="metric-tags-control" :class="{ 'is-focused': tagInputFocused }" @click="focusTagInput">
+        <div class="metric-tags-control ui-field-state" @click="focusTagInput">
           <span v-for="tag in draft.tags" :key="tag" class="metric-tag">{{ tag }}<button type="button" :aria-label="`移除${tag}`" @click.stop="removeTag(tag)">×</button></span>
-          <input ref="tagInputRef" v-model="tagInput" class="metric-tags-control__input" type="text" aria-label="标签" placeholder="请选择" @focus="tagInputFocused = true" @blur="tagInputFocused = false" @keydown.enter.prevent="addTag" />
+          <input ref="tagInputRef" v-model="tagInput" class="metric-tags-control__input" type="text" aria-label="标签" placeholder="请选择" @keydown.enter.prevent="addTag" />
           <svg class="metric-tags-control__arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m3.414 7.086-.707.707a1 1 0 0 0 0 1.414l7.778 7.778a2 2 0 0 0 2.829 0l7.778-7.778a1 1 0 0 0-1.414-1.414l-7.071 7.071-7.071-7.071a1 1 0 0 0-1.414 0Z" fill="currentColor" /></svg>
         </div>
       </section>
@@ -116,7 +116,6 @@ const open = computed({ get: () => props.modelValue, set: value => emit('update:
 const draft = ref<PerformanceMetricDraft>(createDraft())
 const errors = reactive<MetricErrors>({})
 const tagInput = ref('')
-const tagInputFocused = ref(false)
 const tagInputRef = ref<HTMLInputElement | null>(null)
 
 function createDraft(value?: Partial<PerformanceMetricDraft> | null): PerformanceMetricDraft {
@@ -167,17 +166,14 @@ watch(() => props.modelValue, value => { if (value) { draft.value = createDraft(
 .metric-field-label { display: flex; align-items: center; min-height: 22px; margin-top: var(--spacing-1); color: var(--color-text-primary); font-weight: 600; line-height: 22px; }
 .metric-field-label__icon { flex: 0 0 14px; margin-right: var(--spacing-1); color: var(--color-text-primary); }
 .metric-field-label__required { margin-left: var(--performance-required-mark-gap); color: var(--performance-field-error-color); font-family: SimSun, sans-serif; font-weight: 400; }
-.metric-input-addon { display: flex; align-items: stretch; width: 100%; height: var(--performance-input-height); box-sizing: border-box; border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius); background: var(--color-bg-card); overflow: hidden; transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard); }
-.metric-input-addon:focus-within { border-color: var(--performance-field-border-focus); box-shadow: var(--performance-field-focus-ring); }
+.metric-input-addon { display: flex; align-items: stretch; width: 100%; height: var(--performance-input-height); box-sizing: border-box; border-radius: var(--performance-control-radius); background: var(--color-bg-card); overflow: hidden; }
 .metric-native-input { min-width: 0; flex: 1; height: 100%; padding: var(--performance-input-padding-y) var(--performance-input-padding-x); box-sizing: border-box; border: 0; outline: 0; background: transparent; color: var(--color-text-primary); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
 .metric-input-addon__suffix { display: flex; align-items: center; padding: 0 var(--performance-input-padding-x); border-left: 1px solid var(--performance-field-border); background: var(--color-surface-disabled); color: var(--color-text-secondary); line-height: var(--performance-input-height); }
 .field-error { display: block; margin-top: -4px; color: var(--performance-field-error-color); font-size: var(--performance-field-error-font-size); line-height: var(--performance-field-error-line-height); }
-.metric-tags-control { display: flex; flex-wrap: wrap; align-items: center; min-height: var(--performance-input-height); max-height: 188px; overflow: auto; padding: 1px var(--performance-input-padding-x); box-sizing: border-box; border: 1px solid var(--performance-field-border); border-radius: var(--performance-control-radius); background: var(--color-bg-card); transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard); cursor: text; }
-.metric-tags-control.is-focused { border-color: var(--performance-field-border-focus); box-shadow: var(--performance-field-focus-ring); }
+.metric-tags-control { display: flex; flex-wrap: wrap; align-items: center; min-height: var(--performance-input-height); max-height: 188px; overflow: auto; padding: var(--ui-control-border-width) var(--performance-input-padding-x); box-sizing: border-box; border-radius: var(--performance-control-radius); background: var(--color-bg-card); cursor: text; }
 .metric-tag { display: inline-flex; align-items: center; max-width: 100%; height: 24px; margin: 2px var(--spacing-1) 2px 0; padding: 0 var(--spacing-2); box-sizing: border-box; border-radius: var(--radius-sm); background: var(--color-surface-disabled); color: var(--color-text-primary); line-height: 22px; white-space: nowrap; }
 .metric-tag button { margin-left: var(--spacing-1); padding: 0; border: 0; background: transparent; color: var(--color-text-secondary); font-size: var(--font-size-lg); line-height: 16px; cursor: pointer; }
 .metric-tags-control__input { min-width: 48px; flex: 1; height: 28px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--color-text-primary); font: 400 var(--font-size-md)/22px var(--font-sans); }
-.metric-tags-control__input::placeholder { color: var(--color-text-placeholder); }
 .metric-tags-control__arrow { flex: 0 0 12px; margin-left: var(--spacing-2); color: var(--color-text-secondary); }
 :deep(.performance-radio-group) { width: 100%; }
 :deep(.performance-radio-option) { height: 22px; }
