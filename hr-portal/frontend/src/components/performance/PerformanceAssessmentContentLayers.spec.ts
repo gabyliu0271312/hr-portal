@@ -353,6 +353,28 @@ describe('PerformanceAssessmentContentLayers', () => {
     expect(wrapper.get('.empty-state').text()).toContain('暂无内容')
   })
 
+  it('opens the local animated example and dismisses it without closing group settings', async () => {
+    const wrapper = mountLayers(false)
+    const page = new DOMWrapper(document.body)
+    await page.get('.visibility-row > button').trigger('click')
+    const dialog = page.get('.assessment-group-dialog')
+    const trigger = dialog.get('button[aria-haspopup="dialog"]')
+    const panel = '[role="dialog"][aria-label="项目中使用分组圈人"]'
+    expect(page.find(panel).exists()).toBe(false)
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    expect(page.get(panel).attributes('id')).toBe(trigger.attributes('aria-controls'))
+    expect(page.get(`${panel} img`).attributes('src')).toMatch(/performance-assessment-group-example\.zh-CN\.gif$/)
+    await trigger.trigger('keydown', { key: 'Escape' })
+    expect(page.find(panel).exists()).toBe(false)
+    expect(page.find('.assessment-group-dialog').exists()).toBe(true)
+    await trigger.trigger('click')
+    await dialog.get('input').trigger('pointerdown')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(page.find(panel).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('adds a third group and gives every group a remove action until two remain', async () => {
     const wrapper = mountLayers(false)
     const page = new DOMWrapper(document.body)

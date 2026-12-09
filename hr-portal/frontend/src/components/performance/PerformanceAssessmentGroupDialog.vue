@@ -2,10 +2,10 @@
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import UiButton from '../ui/UiButton.vue'
 import AddOutlinedIcon from './AddOutlinedIcon.vue'
+import PerformanceAssessmentGroupExample from './PerformanceAssessmentGroupExample.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import PerformanceFormItem from './PerformanceFormItem.vue'
 import PerformanceIconButton from './PerformanceIconButton.vue'
-import PerformancePopover from './PerformancePopover.vue'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
 import PerformanceSearchSelect, { type PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import PerformanceTextButton from './PerformanceTextButton.vue'
@@ -24,8 +24,6 @@ const formId = useId()
 const nameId = (id: number) => `${formId}-group-${id}`
 const draft = ref<AssessmentVisibilityGroup[]>([])
 const submitted = ref(false)
-const exampleOpen = ref(false)
-const exampleAnchor = ref<HTMLElement | null>(null)
 const scrollArea = ref<HTMLElement | null>(null)
 const scrollContent = ref<HTMLElement | null>(null)
 const overflowing = ref(false)
@@ -58,7 +56,6 @@ async function confirm() {
 }
 
 watch(() => props.open, open => {
-  exampleOpen.value = false
   if (!open) return
   submitted.value = false
   draft.value = props.groups.map(group => ({ ...group, contentIds: [...group.contentIds] }))
@@ -98,12 +95,7 @@ watch([scrollArea, scrollContent], ([area, content], _, onCleanup) => {
               <li>在本页面，可根据人群将被评估人分组，并为不同的分组分别配置相应评估内容；</li>
               <li>
                 在配置项目时，按照分组选定被评估人范围。
-                <span ref="exampleAnchor">
-                  <UiButton variant="link" :aria-expanded="exampleOpen" @click="exampleOpen = !exampleOpen" @keydown.esc.stop="exampleOpen = false">查看示例</UiButton>
-                </span>
-                <PerformancePopover :visible="exampleOpen" :anchor="exampleAnchor" close-on-outside @close="exampleOpen = false">
-                  在模板中给各组选择评估内容，在项目中按对应分组选择被评估人。
-                </PerformancePopover>
+                <PerformanceAssessmentGroupExample />
               </li>
               <li>每个人员分组可配置一个最重要的评估项，该评估项结果可代表被评估人的绩效结果在飞书人事等场景应用</li>
             </ol>
