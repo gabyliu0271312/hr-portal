@@ -62,7 +62,7 @@ const emit = defineEmits<{ check: [] }>()
   background: var(--perf-n-50);
 }
 .errors-heading { display: flex; align-items: center; gap: var(--spacing-4); }
-.errors-heading strong { font-weight: 600; }
+.errors-heading strong { font-weight: var(--font-weight-semibold); }
 .errors-count { color: var(--color-text-danger-strong); }
 .errors-check.performance-button {
   min-width: 0;
@@ -71,7 +71,7 @@ const emit = defineEmits<{ check: [] }>()
   padding-inline: var(--spacing-2);
   border-width: var(--performance-rule-button-border-width);
   font-size: var(--font-size-xs);
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
 }
 .errors-check :deep(.performance-button__content) { gap: var(--ui-control-border-width); }
 .errors-toggle.performance-button {
