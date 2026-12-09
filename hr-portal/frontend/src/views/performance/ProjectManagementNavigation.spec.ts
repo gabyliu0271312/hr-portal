@@ -59,14 +59,40 @@ describe('management child page context', () => {
   })
 
   it.each([
-    [ProjectAuthorizationRecords, 'UiPageHeader'],
-    [ProjectCalibrationAuthorization, 'UiPageHeader'],
-    [ProjectManagementReminder, 'PerformanceTaskHeader'],
-  ])('returns from a child page to the same management role and project', async (component, header) => {
+    [ProjectAuthorizationRecords, 'UiPageHeader', 'from_authorization'],
+    [ProjectCalibrationAuthorization, 'UiPageHeader', 'from_authorization'],
+    [ProjectManagementReminder, 'PerformanceTaskHeader', 'from_reminder'],
+  ] as const)('returns from a child page to the same management role and project', async (component, header, returnMarker) => {
     const { wrapper, router } = await setup(component)
     wrapper.getComponent({ name: header }).vm.$emit('back')
     await flushPromises()
-    expect(router.currentRoute.value).toMatchObject({ name: 'PerformanceProjectManagement', query: { cycle_id: '9', management_role: 'hrbp', project_id: '29' } })
+    expect(router.currentRoute.value).toMatchObject({ name: 'PerformanceProjectManagement', query: { cycle_id: '9', management_role: 'hrbp', project_id: '29', [returnMarker]: '1' } })
+    wrapper.unmount()
+  })
+
+  it('keeps the calibration header usable while the first list is loading', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof projectManagementApi.calibrationAuthorization>>) => void
+    vi.mocked(projectManagementApi.calibrationAuthorization).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { wrapper } = await setup(ProjectCalibrationAuthorization)
+    expect(wrapper.getComponent({ name: 'UiPageHeader' }).props('title')).toBe('校准任务授权')
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载校准授权')
+    expect(wrapper.findComponent({ name: 'PerformanceManagementTable' }).exists()).toBe(false)
+    finish({ cycle_id: 9, cycle_name: '测试周期', items: [] })
+    await flushPromises()
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('loading')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not report zero records while the first authorization request is pending', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof projectManagementApi.authorizationRecords>>) => void
+    vi.mocked(projectManagementApi.authorizationRecords).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { wrapper } = await setup(ProjectAuthorizationRecords)
+    expect(wrapper.text()).not.toContain('0 个记录')
+    expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('showPagination')).toBe(false)
+    finish({ cycle_id: 9, authorization_records: [], transfer_records: [] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('0 个记录')
     wrapper.unmount()
   })
 

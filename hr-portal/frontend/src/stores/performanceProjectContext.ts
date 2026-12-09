@@ -48,6 +48,7 @@ export interface PerformanceWorkbenchSnapshot {
 
 export interface PerformanceManagementReturnSnapshot {
   overview: ProjectManagementOverview
+  statisticsLoaded?: boolean
   viewMode: string
   scrollTop: number
   timeline: Array<{ node_id: string; node_name: string; range: string; ended: boolean; current: boolean }>

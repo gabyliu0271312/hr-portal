@@ -121,6 +121,22 @@ describe('FrontFocusGroupManagementDialog', () => {
     expect(wrapper.text()).toContain('乙')
   })
 
+  it('uses groups already checked by the overview and loads scoped members immediately', async () => {
+    const overviewSpy = vi.spyOn(performanceFocusGroupApi, 'overview')
+    let resolveMembers!: (value: Awaited<ReturnType<typeof performanceFocusGroupApi.members>>) => void
+    const members = vi.spyOn(performanceFocusGroupApi, 'members').mockImplementationOnce(() => new Promise(resolve => { resolveMembers = resolve }))
+    const wrapper = mount(FrontFocusGroupManagementDialog, { props: { modelValue: true, cycleId: 7, scope, teleport: false, initialGroups: overview.groups }, global: { stubs: { ...stubs, PerformanceManagementTable: false } } })
+    expect(overviewSpy).not.toHaveBeenCalled()
+    expect(members).toHaveBeenCalledOnce()
+    expect(members).toHaveBeenCalledWith(7, 1, { current: 1, size: 10, keyword: undefined }, scope)
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载成员')
+    resolveMembers({ group_id: 1, employee_nos: ['E001'], people: [member()], total: 1 })
+    await flushPromises()
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('甲')
+    wrapper.unmount()
+  })
+
   it('switches tab → loads that group members with pagination params', async () => {
     vi.spyOn(performanceFocusGroupApi, 'overview').mockResolvedValue(overview)
     const membersSpy = vi.spyOn(performanceFocusGroupApi, 'members')

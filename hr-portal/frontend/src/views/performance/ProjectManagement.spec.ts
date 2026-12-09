@@ -469,17 +469,18 @@ describe('ProjectManagement', () => {
     expect(mockedApi.overview).toHaveBeenCalledTimes(count)
   })
 
-  it('restores the reminder return and reuses the scoped overview cache', async () => {
+  it.each(['reminder', 'evaluation-transfer', 'calibration-auth'])('restores the %s return and reuses the scoped overview cache', async entry => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'overview' })
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({ completion_nodes: [{ key: 'work-summary', title: '填写工作总结', status: 'active', can_remind: true, completion_rate: 25, completed_count: 1, total_count: 4, deadline_at: null }] }))
     const first = mountView()
     await flushPromises()
     ;(first.get('.management-content').element as HTMLElement).scrollTop = 180
-    first.getComponent({ name: 'CompletionRatePanel' }).vm.$emit('action', { action: 'remind', nodeKey: 'work-summary', title: '填写工作总结' })
+    if (entry === 'reminder') first.getComponent({ name: 'CompletionRatePanel' }).vm.$emit('action', { action: 'remind', nodeKey: 'work-summary', title: '填写工作总结' })
+    else first.getComponent({ name: 'AuthorizationManagementPanel' }).vm.$emit('view', { key: entry })
     await flushPromises()
     const calls = vi.mocked(mockedApi.overview).mock.calls.length
     first.unmount()
-    Object.assign(routeQuery, { from_reminder: '1' })
+    Object.assign(routeQuery, entry === 'reminder' ? { from_reminder: '1' } : { from_authorization: '1' })
     const returned = mountView()
     await flushPromises()
     expect(returned.text()).toContain('25.00%')
