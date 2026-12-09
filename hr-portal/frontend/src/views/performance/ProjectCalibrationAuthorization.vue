@@ -55,7 +55,7 @@
     <FocusGroupPeopleDialog v-model="peopleOpen" use-member-picker :member-search-key="peopleScopeKey" :title="peopleUnauthorized ? '未授权人员' : '可校准人员'" :subtitle="peopleSubtitle" :columns="peopleColumns" :rows="peopleRows" :groups="peopleContext?.people_groups || []" :loading="loading" :error="error">
       <template v-if="peopleUnauthorized" #actions><UiButton variant="primary" class="people-authorize" :disabled="!peopleContext?.can_authorize || !peopleContext?.allow_authorize || !peopleContext?.task_ids.length || loading || saving" @click="peopleContext && openAuthorization(peopleContext)"><AddOutlinedIcon />协助授权</UiButton></template>
     </FocusGroupPeopleDialog>
-    <PerformanceTaskDelegationDialog v-model="dialogOpen" action="AUTHORIZE" calibration :read-only="target?.status === '已校准'" :tasks="delegationTasks" :distribution-lines="distributionLines" :has-distribution-rules="target?.distribution_info?.force_distribution_enabled" @completed="authorized" @refresh="load" />
+    <PerformanceTaskDelegationDialog v-model="dialogOpen" action="AUTHORIZE" calibration allow-recipient-search-while-loading :read-only="target?.status === '已校准'" :tasks="delegationTasks" :distribution-lines="distributionLines" :has-distribution-rules="target?.distribution_info?.force_distribution_enabled" @completed="authorized" @refresh="load" />
     <PerformanceConfirmDialog v-model="confirmOpen" message="确定撤销授权吗?" :details="revokeDetails" cancel-text="保留" confirm-text="撤销" :loading="saving" @confirm="confirmRevoke" />
   </div>
 </template>
@@ -210,30 +210,30 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.calibration-authorization :deep(.performance-sort-header) { font-weight:400; height:22px; }
+.calibration-authorization :deep(.performance-sort-header) { font-weight:400; height:var(--input-line-height); }
 .calibration-authorization :deep(thead .feishu-cell) { font-weight:400; }
 
 :where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
 
 .calibration-authorization { position:relative; display:flex; width:100vw; height:100vh; min-width:0; min-height:0; flex-direction:column; overflow:auto; background:var(--ui-page-background); color:var(--color-text-primary); }
 .calibration-entry-loading { flex: 1; margin-top: var(--layout-topbar-height); background: transparent; }
-.calibration-toolbar { display:flex; justify-content:flex-end; padding:calc(var(--layout-topbar-height) + 20px) 24px 12px; }
-.cycle-picker { flex:0 0 186px; width:186px; margin-left:auto; }
+.calibration-toolbar { display:flex; justify-content:flex-end; padding:calc(var(--layout-topbar-height) + var(--spacing-5)) var(--spacing-6) var(--spacing-3); }
+.cycle-picker { flex:0 0 var(--performance-calibration-authorization-cycle-picker-width); width:var(--performance-calibration-authorization-cycle-picker-width); margin-left:auto; }
 .cycle-picker :deep(.performance-select-shell) { width:100%; }
-.calibration-surface { min-width:0; min-height:0; flex:1; margin:0 20px 24px; padding:24px; border-radius:8px; background:var(--ui-surface-background); }
+.calibration-surface { min-width:0; min-height:0; flex:1; margin:0 var(--spacing-5) var(--spacing-6); padding:var(--spacing-6); border-radius:var(--radius-lg); background:var(--ui-surface-background); }
 .info-banner { margin-bottom:var(--spacing-4); }
 .authorization-person { display:flex; align-items:center; min-width:0; }
 .authorization-expand, .authorization-expand-placeholder { display:inline-flex; align-items:center; justify-content:center; flex:0 0 var(--spacing-4); width:var(--spacing-4); height:var(--spacing-6); margin-right:var(--spacing-1); padding:0; border:0; background:transparent; color:var(--color-text-secondary); }
 .authorization-expand { cursor:pointer; }
 .authorization-expand svg { width:var(--spacing-2); height:var(--spacing-2); }
 .authorization-expand svg.is-collapsed { transform:rotate(-90deg); }
-.status-cell { display:inline-flex; align-items:center; gap:8px; }
+.status-cell { display:inline-flex; align-items:center; gap:var(--spacing-2); }
 .status-cell.is-pending i { background: var(--color-text-warning-strong); }
-.status-cell i { width:8px; height:8px; border-radius:50%; background:var(--performance-calibration-authorization-status-authorized); }
+.status-cell i { width:var(--performance-authorization-status-dot-size); height:var(--performance-authorization-status-dot-size); border-radius:50%; background:var(--performance-calibration-authorization-status-authorized); }
 .count-link { padding:0; border:0; background:none; color:var(--color-primary); font:inherit; cursor:pointer; }
 .count-link:hover { color:var(--color-primary-hover); }
 .distribution-cell { display:inline-flex; align-items:center; gap:var(--spacing-1); }
-.distribution-info { --performance-info-icon-size:14px; }
+.distribution-info { --performance-info-icon-size:var(--font-size-md); }
 .distribution-info :deep(.performance-info-popover__anchor:hover) { color:var(--color-primary) !important; }
 .people-authorize :deep(.performance-button__content) { gap: var(--spacing-1); }
 .people-authorize svg { width: var(--font-size-md); height: var(--font-size-md); }
@@ -241,8 +241,8 @@ onMounted(async () => {
 </style>
 
 <style scoped>
-.actions { display:inline-flex; gap:12px; }
+.actions { display:inline-flex; gap:var(--spacing-3); }
 .actions button { padding:0; border:0; background:transparent; color:var(--color-primary); font:inherit; cursor:pointer; }
 .actions button:disabled { color:var(--performance-button-link-disabled-color); cursor:not-allowed; }
-textarea { width:100%; box-sizing:border-box; border:1px solid var(--performance-control-border); border-radius:6px; padding:8px; font:inherit; }
+textarea { width:100%; box-sizing:border-box; border:var(--ui-control-border-width) solid var(--performance-control-border); border-radius:var(--radius-md); padding:var(--spacing-2); font:inherit; }
 </style>

@@ -2444,21 +2444,35 @@ it('opens the shared delegation dialog from calibration authorization with real 
   usePerformanceProjectContextStore().setNavigation(navigationOf(1))
   routeQuery.cycle_id = '1'
   const loaded = vi.spyOn(projectManagementApi, 'calibrationAuthorization').mockResolvedValue({ cycle_id: 1, cycle_name: '2026上半年', items: [{ id: 'cal:1', project_id: 3, task_ids: [11, 12], authorizations: [], calibrator: '校准人', status: '待校准', scope: '全部下级', authorized_count: 2, unauthorized_count: 2, allow_authorize: true, can_authorize: true, can_revoke: false, distribution_rule: null, authorized_by: null, authorized_at: null }] })
-  const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue([
-    { project_id: 3, task_id: 11, candidates: [{ employee_no: 'R1', display_name: '接收人' }] },
-    { project_id: 3, task_id: 12, candidates: [{ employee_no: 'R1', display_name: '接收人' }] },
-  ])
+  let resolveCandidates!: (groups: Awaited<ReturnType<typeof projectManagementApi.delegationCandidatesBatch>>) => void
+  const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockImplementation(() => new Promise(resolve => { resolveCandidates = resolve }))
   const wrapper = mount(Calibration, { attachTo: document.body, global: { plugins: [pinia] } })
-  await flushPromises()
-  expect(wrapper.text()).toContain('校准人')
-  const action = wrapper.findAll('.actions button').find(button => button.text() === '协助授权')!
-  await action.trigger('click'); await flushPromises()
-  expect(wrapper.getComponent(Dialog).props('tasks')).toEqual([{ project_id: 3, task_id: 11 }, { project_id: 3, task_id: 12 }])
-  expect(candidates).toHaveBeenCalledWith(3, [11, 12])
-  expect(document.querySelector<HTMLInputElement>('input[name^="authorization-distribution-"][value="NONE"]')?.disabled).toBe(false)
-  wrapper.getComponent(Dialog).vm.$emit('completed', 2, 'preview_only')
-  await flushPromises()
-  expect(wrapper.text()).toContain('已授权 2 个任务')
-  expect(wrapper.text()).not.toContain('测试模式')
-  wrapper.unmount(); loaded.mockRestore(); candidates.mockRestore(); delete routeQuery.cycle_id
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('校准人')
+    const action = wrapper.findAll('.actions button').find(button => button.text() === '协助授权')!
+    await action.trigger('click'); await flushPromises()
+    expect(wrapper.getComponent(Dialog).props('tasks')).toEqual([{ project_id: 3, task_id: 11 }, { project_id: 3, task_id: 12 }])
+    expect(candidates).toHaveBeenCalledWith(3, [11, 12])
+    expect(document.querySelector<HTMLInputElement>('input[name^="authorization-distribution"][value="NONE"]')?.disabled).toBe(false)
+    const input = document.querySelector<HTMLInputElement>('.delegation-dialog [role="combobox"][aria-label="选择授权接收人"]')!
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('.delegation-dialog button')].find(button => button.textContent?.trim() === '确定')!
+    expect(input.disabled).toBe(false)
+    input.focus()
+    input.value = '张'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    const list = () => document.querySelector('[aria-label="选择授权接收人选项"][role="listbox"]')
+    expect(list()?.textContent).toContain('搜索中')
+    expect(confirm.disabled).toBe(true)
+    resolveCandidates([11, 12].map(task_id => ({ project_id: 3, task_id, candidates: [{ employee_no: 'R1', display_name: '张三' }, { employee_no: 'R2', display_name: '李四' }] })))
+    await flushPromises()
+    expect(input.value).toBe('张')
+    expect(Array.from(list()!.querySelectorAll('[role="option"]'), option => option.textContent?.trim())).toEqual(['张三'])
+    expect(confirm.disabled).toBe(true)
+    wrapper.getComponent(Dialog).vm.$emit('completed', 2, 'preview_only')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已授权 2 个任务')
+    expect(wrapper.text()).not.toContain('测试模式')
+  } finally { wrapper.unmount(); loaded.mockRestore(); candidates.mockRestore(); delete routeQuery.cycle_id }
 })
