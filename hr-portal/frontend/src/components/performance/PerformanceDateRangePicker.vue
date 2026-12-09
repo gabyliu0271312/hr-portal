@@ -1,34 +1,51 @@
 <template>
-  <div ref="root" class="performance-date-range-picker" :class="{ 'is-open': open, 'is-disabled': disabled }">
+  <div ref="root" class="performance-date-range-picker" :class="{ 'is-open': open, 'is-disabled': disabled, 'is-editable': editable, 'is-invalid': invalid }">
     <div
       class="performance-date-range-picker__control"
       role="group"
       :aria-label="ariaLabel"
+      :aria-describedby="describedBy"
       @click="toggle"
       @keydown.esc.stop="closePanel"
     >
       <input
+        :id="startId"
         class="performance-date-range-picker__input"
         :value="displayStart"
         :placeholder="startPlaceholder"
-        :aria-label="`${ariaLabel}开始日期`"
+        :aria-label="`${ariaLabel}${startPlaceholder}`"
+        :aria-invalid="invalid || undefined"
         :disabled="disabled"
-        readonly
+        :readonly="!editable"
+        @input="editDate(0, $event)"
+        @keydown.down.prevent="openPanel"
+        @keydown.enter.prevent="openPanel"
       />
       <span class="performance-date-range-picker__separator" aria-hidden="true"></span>
       <input
+        :id="endId"
         class="performance-date-range-picker__input"
         :value="displayEnd"
         :placeholder="endPlaceholder"
-        :aria-label="`${ariaLabel}结束日期`"
+        :aria-label="`${ariaLabel}${endPlaceholder}`"
+        :aria-invalid="invalid || undefined"
         :disabled="disabled"
-        readonly
+        :readonly="!editable"
+        @input="editDate(1, $event)"
+        @keydown.down.prevent="openPanel"
+        @keydown.enter.prevent="openPanel"
       />
-      <span class="performance-date-range-picker__icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" width="1em" height="1em">
+      <span class="performance-date-range-picker__icon" :class="{ 'has-clear': showClear }">
+        <svg class="performance-date-range-picker__calendar" viewBox="0 0 24 24" fill="none" width="1em" height="1em" aria-hidden="true">
           <rect x="4" y="5.5" width="16" height="15" rx="2" stroke="currentColor" stroke-width="1.6" />
           <path d="M4 10h16M8 3.5v4M16 3.5v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
         </svg>
+        <UiButton v-if="showClear" variant="link" class="performance-date-range-picker__clear" aria-label="清除日期范围" @click.stop="clearRange">
+          <svg viewBox="0 0 12 12" width="1em" height="1em" aria-hidden="true">
+            <circle cx="6" cy="6" r="6" fill="currentColor" />
+            <path d="m4 4 4 4m0-4L4 8" fill="none" stroke="var(--color-bg-card)" stroke-linecap="round" />
+          </svg>
+        </UiButton>
       </span>
     </div>
     <Teleport to="body">
@@ -66,6 +83,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceDateRangePanel from './PerformanceDateRangePanel.vue'
 import {
   buildMonthView,
@@ -83,6 +101,11 @@ const props = withDefaults(defineProps<{
   endPlaceholder?: string
   ariaLabel?: string
   disabled?: boolean
+  editable?: boolean
+  startId?: string
+  endId?: string
+  invalid?: boolean
+  describedBy?: string
 }>(), {
   startPlaceholder: '开始日期',
   endPlaceholder: '结束日期',
@@ -106,8 +129,28 @@ const viewYear = ref(now.getFullYear())
 const viewMonth = ref(now.getMonth())
 const yearBlock = ref(yearBlockStart(now.getFullYear()))
 
-const displayStart = computed(() => displayDate(start.value))
-const displayEnd = computed(() => displayDate(end.value))
+const pickingEnd = ref(false)
+const inputText = (value = '') => parseDateString(value) ? displayDate(value) : value
+const displayStart = computed(() => props.editable && !pickingEnd.value ? inputText(props.modelValue[0]) : displayDate(start.value))
+const displayEnd = computed(() => props.editable && !pickingEnd.value ? inputText(props.modelValue[1]) : displayDate(end.value))
+const showClear = computed(() => props.editable && !props.disabled && props.modelValue.some(Boolean))
+
+function editDate(index: number, event: Event) {
+  if (!props.editable || props.disabled) return
+  pickingEnd.value = false
+  const text = (event.target as HTMLInputElement).value
+  const normalized = text.trim().replace(/\//g, '-')
+  const value = [props.modelValue[0] || '', props.modelValue[1] || '']
+  value[index] = parseDateString(normalized) ? normalized : text
+  syncFromModel(value)
+  emit('update:modelValue', value)
+}
+
+function clearRange() {
+  if (!showClear.value) return
+  closePanel()
+  emit('update:modelValue', [])
+}
 
 function syncFromModel(value: string[]) {
   const first = parseDateString(value[0])
@@ -166,7 +209,7 @@ async function updatePosition() {
   const width = panel.value.offsetWidth
   const height = panel.value.offsetHeight
   const margin = cssToken('--performance-select-popup-viewport-margin')
-  const gap = cssToken('--performance-select-popup-gap')
+  const gap = cssToken(props.editable ? '--spacing-1' : '--performance-select-popup-gap')
   // 宽面板（双月）右对齐触发器，窄面板（年月）左对齐触发器
   let left = width > trigger.width ? trigger.right - width : trigger.left
   left = Math.min(Math.max(margin, left), window.innerWidth - width - margin)
@@ -190,21 +233,25 @@ function closePanel() {
   open.value = false
   hover.value = null
   panelMode.value = 'date'
-  if (start.value && !end.value) {
+  if (props.editable) {
+    if (pickingEnd.value) syncFromModel(props.modelValue)
+    pickingEnd.value = false
+  } else if (start.value && !end.value) {
     start.value = ''
     emit('update:modelValue', [])
   }
 }
 
 function toggle() {
-  if (open.value) closePanel()
-  else openPanel()
+  if (!open.value) openPanel()
+  else if (!props.editable) closePanel()
 }
 
 function pick(date: string) {
   if (!start.value || (start.value && end.value)) {
     start.value = date
     end.value = ''
+    pickingEnd.value = true
     return
   }
   if (date < start.value) {
@@ -213,6 +260,7 @@ function pick(date: string) {
   } else {
     end.value = date
   }
+  pickingEnd.value = false
   emit('update:modelValue', [start.value, end.value])
   closePanel()
 }
@@ -256,4 +304,17 @@ onBeforeUnmount(() => {
 .performance-date-range-picker__icon { display: inline-flex; flex: none; width: var(--performance-date-range-icon-size); height: var(--performance-date-range-icon-size); margin-left: var(--spacing-2); color: var(--color-text-tertiary); }
 .performance-date-range-picker__panel { position: fixed; z-index: var(--performance-popover-z-index); display: flex; box-sizing: border-box; width: var(--performance-date-range-panel-width); padding: var(--performance-date-panel-padding); border: var(--performance-popover-border-width) solid var(--performance-popover-border); border-radius: var(--performance-popover-radius); background: var(--performance-popover-background); box-shadow: var(--performance-popover-shadow); column-gap: var(--performance-date-range-panel-gap); }
 .performance-date-range-picker__panel.is-mode { display: block; width: var(--performance-date-mode-panel-width); padding: var(--performance-date-panel-padding) var(--performance-date-panel-padding) 0; }
+.is-editable .performance-date-range-picker__input:not(:disabled) { cursor: text; }
+.is-editable.is-disabled .performance-date-range-picker__control { border-color: var(--performance-control-border); }
+.is-editable.is-open .performance-date-range-picker__control,
+.is-editable .performance-date-range-picker__control:has(input:focus-visible) { border-color: var(--color-primary-hover); }
+.is-invalid .performance-date-range-picker__control { border-color: var(--performance-field-border-invalid) !important; }
+.is-editable .performance-date-range-picker__separator { background: var(--color-text-primary); }
+.is-editable .performance-date-range-picker__icon { margin-left: var(--spacing-1); }
+.performance-date-range-picker__icon.has-clear { position: relative; }
+.performance-date-range-picker__clear.performance-button { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: var(--radius-pill); color: inherit; font-size: var(--font-size-xs); opacity: 0; pointer-events: none; }
+.performance-date-range-picker__control:hover .performance-date-range-picker__clear,
+.performance-date-range-picker__clear:focus-visible { opacity: initial; pointer-events: auto; }
+.performance-date-range-picker__control:hover .has-clear .performance-date-range-picker__calendar,
+.has-clear:focus-within .performance-date-range-picker__calendar { visibility: hidden; }
 </style>

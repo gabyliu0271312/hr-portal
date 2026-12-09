@@ -4,11 +4,12 @@ import PerformanceDateRangePicker from './PerformanceDateRangePicker.vue'
 
 const stubs = { Teleport: true }
 
-function mountPicker() {
+function mountPicker(editable = false, modelValue: string[] = []) {
   let wrapper!: ReturnType<typeof mount>
   wrapper = mount(PerformanceDateRangePicker, {
     props: {
-      modelValue: [],
+      modelValue,
+      editable,
       'onUpdate:modelValue': (value: string[]) => { void wrapper.setProps({ modelValue: value }) },
     },
     global: { stubs },
@@ -54,6 +55,23 @@ describe('PerformanceDateRangePicker', () => {
     expect(wrapper.findAll('.performance-date-range-picker__mode-cell')).toHaveLength(20)
     await wrapper.findAll('.performance-date-range-picker__mode-cell')[0].trigger('click')
     expect(wrapper.find('.performance-date-range-picker__mode--year').exists()).toBe(false)
+  })
+
+  it('keeps the stored editable range on cancel and supports clearing both dates', async () => {
+    const wrapper = mountPicker(true, ['2026-11-01', '2026-11-15'])
+    const start = wrapper.findAll('input')[0]
+    await start.trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.findAll('.performance-date-range-picker__month')[0]
+      .findAll('.performance-date-range-picker__cell')
+      .find(cell => !cell.classes().includes('is-out') && cell.text() === '20')!.trigger('click')
+    expect((start.element as HTMLInputElement).value).toBe('2026/11/20')
+    await start.trigger('keydown', { key: 'Escape' })
+    expect((start.element as HTMLInputElement).value).toBe('2026/11/01')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.get('[aria-label="清除日期范围"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[[]]])
+    expect(wrapper.findAll('input').map(input => (input.element as HTMLInputElement).value)).toEqual(['', ''])
+    wrapper.unmount()
   })
 
   it('shows the explicit date format from the model value', () => {

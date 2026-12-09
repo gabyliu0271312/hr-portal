@@ -1584,9 +1584,9 @@ describe('CycleManagement', () => {
     wrapper.unmount()
   })
 
-  it('shows a save success status after creating a cycle', async () => {
+  it('opens the leaver calendar, shows both help triggers and preserves the create payload', async () => {
     mocks.create.mockResolvedValueOnce(cycle)
-    const wrapper = await mountView('/performance/settings/cycles/new')
+    const wrapper = await mountView('/performance/settings/cycles/new', document.body)
     await wrapper.get('#cycle-year').trigger('click')
     await wrapper.get('[aria-label="年份选择器"]').findAll('.year-options button').find(item => item.text() === '2026')!.trigger('click')
     await wrapper.get('#cycle-type').trigger('click')
@@ -1595,11 +1595,61 @@ describe('CycleManagement', () => {
     await wrapper.get('#cycle-start').setValue('2026-01-01T09:00')
     await wrapper.get('#cycle-end').setValue('2026-12-31T18:00')
     await selectEnabledTemplate(wrapper)
+    const leavers = wrapper.get('#leaver-settings')
+    expect(leavers.find('#leaver-start').exists()).toBe(false)
+    await leavers.get('#leaver-enabled').trigger('click')
+    expect(leavers.text()).toContain('在本周期锁定的人员和部门信息中')
+    expect(leavers.text()).toContain('本周期备份的人员数据中')
+    await leavers.get('.performance-date-range-picker__control').trigger('click')
+    expect(document.querySelectorAll('[aria-label="离职日期范围日期面板"] .performance-date-range-picker__month')).toHaveLength(2)
+    await leavers.get('#leaver-start').trigger('keydown', { key: 'Escape' })
+    expect(document.querySelector('[aria-label="离职日期范围日期面板"]')).toBeNull()
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(leavers.get('#leaver-start-error').text()).toContain('为必填')
+    expect(leavers.get('#leaver-end-error').text()).toContain('为必填')
+    await leavers.get('#leaver-start').setValue('2026/01/01')
+    await leavers.get('#leaver-end').setValue('2026/12/31')
+    const modes = leavers.get('.performance-radio-group--vertical')
+    const helpIcons = modes.findAll('.performance-info-popover__anchor')
+    expect(helpIcons).toHaveLength(2)
+    vi.useFakeTimers()
+    try {
+      for (const [index, text] of ['按所在项目流程生成评估任务', '可配置以离职原因或自定义离职人群'].entries()) {
+        const icon = helpIcons[index]
+        await icon.trigger('mouseenter')
+        await vi.advanceTimersByTimeAsync(150)
+        const tooltip = document.getElementById(icon.attributes('aria-describedby') || '')
+        expect(tooltip?.textContent).toContain(text)
+        expect(tooltip?.style.width).toBe(index === 0 ? 'var(--performance-cycle-leaver-popover-width)' : 'var(--performance-popover-width)')
+        const chart = tooltip?.querySelector('img')
+        if (index === 1) {
+          expect(tooltip?.querySelector('.performance-info-popover__image-caption')?.textContent).toContain('报表示例如图：')
+          expect(tooltip?.style.getPropertyValue('--performance-popover-padding-x')).toBe('')
+          expect(chart?.getAttribute('src')).toContain('cycle-leaver-report-example.png')
+          expect(chart?.alt).toContain('人数占比')
+        } else {
+          expect(chart).toBeNull()
+        }
+        await icon.trigger('mouseleave')
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    expect((modes.get('input[value="CREATE_TASK"]').element as HTMLInputElement).checked).toBe(true)
+    await modes.get('input[value="REPORT_ONLY"]').setValue(true)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.create).toHaveBeenCalledOnce()
-    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ name: '新周期' }))
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      name: '新周期',
+      leaver_enabled: true,
+      leaver_start_date: '2026-01-01',
+      leaver_end_date: '2026-12-31',
+      leaver_participation_mode: 'REPORT_ONLY',
+    }))
     expect(wrapper.findAll('[role="status"]').some(item => item.text().includes('周期已保存'))).toBe(true)
+    wrapper.unmount()
   })
   it('prevents submission when the leaver date range is invalid', async () => {
     const wrapper = await mountView('/performance/settings/cycles/new')
@@ -1608,14 +1658,20 @@ describe('CycleManagement', () => {
     await wrapper.get('#cycle-name').setValue('新周期')
     await wrapper.get('#cycle-start').setValue('2026-01-01T09:00')
     await wrapper.get('#cycle-end').setValue('2026-12-31T18:00')
-    await wrapper.get('#leaver-enabled').setValue(true)
-    await wrapper.get('#leaver-start').setValue('2026-02-01')
-    await wrapper.get('#leaver-end').setValue('2026-01-01')
+    await wrapper.get('#leaver-enabled').trigger('click')
+    await wrapper.get('#leaver-start').setValue('2026/02/01')
+    await wrapper.get('#leaver-end').setValue('2026/01/01')
     await wrapper.get('form').trigger('submit')
 
     expect(mocks.create).not.toHaveBeenCalled()
     expect(wrapper.get('#leaver-date-error').text()).toContain('日期范围不合法')
-    expect((wrapper.get('#leaver-start').element as HTMLInputElement).value).toBe('2026-02-01')
+    expect((wrapper.get('#leaver-start').element as HTMLInputElement).value).toBe('2026/02/01')
+
+    await wrapper.get('#leaver-end').setValue('2026/02/30')
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(wrapper.get('#leaver-end-error').text()).toContain('格式不正确')
+    expect(wrapper.find('#leaver-date-error').exists()).toBe(false)
   })
 
   it('converts Beijing local times before creating a cycle', async () => {

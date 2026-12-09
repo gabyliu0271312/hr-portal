@@ -272,10 +272,16 @@
             </section>
             <section id="leaver-settings" class="form-card">
               <h2>离职人员参评设置</h2>
-              <div class="switch-field"><label for="leaver-enabled">离职人员可在本周期成为被评估人</label><input id="leaver-enabled" v-model="form.leaver_enabled" type="checkbox" role="switch" :disabled="!leaverRangeEditable" /></div>
-              <p class="field-description">开启后，离职人员也可在本周期项目中被圈选为被评估人。</p>
-              <PerformanceDisabledReason v-if="!leaverRangeEditable" disabled :reason="editBaseline?.leaver_range_editable_reason || '绩效环节已开始，不能修改离职人员参评范围'"><span class="field-description">{{ editBaseline?.leaver_range_editable_reason || '绩效环节已开始，不能修改离职人员参评范围' }}</span></PerformanceDisabledReason>
-              <div v-if="form.leaver_enabled" class="sub-card"><div class="field-group"><label><PerformanceRequiredLabel label="离职日期范围" /></label><div class="two-col field-row"><input id="leaver-start" v-model="form.leaver_start_date" type="date" class="ui-field-state" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-start']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-start'] ? 'leaver-start-error' : leaverDateError ? 'leaver-date-error' : undefined" /><input id="leaver-end" v-model="form.leaver_end_date" type="date" class="ui-field-state" :disabled="!leaverRangeEditable" required :aria-invalid="Boolean(fieldErrors['leaver-end']) || leaverDateError || undefined" :aria-describedby="fieldErrors['leaver-end'] ? 'leaver-end-error' : leaverDateError ? 'leaver-date-error' : undefined" /></div><small v-if="fieldErrors['leaver-start']" id="leaver-start-error" class="error" role="alert">{{ fieldErrors['leaver-start'] }}</small><small v-if="fieldErrors['leaver-end']" id="leaver-end-error" class="error" role="alert">{{ fieldErrors['leaver-end'] }}</small><small v-if="leaverDateError" id="leaver-date-error" class="error" role="alert">离职人员参评日期范围不合法</small></div><div class="field-group"><label>离职人员参评方式</label><PerformanceRadioGroup v-model="form.leaver_participation_mode" :options="leaverParticipationOptions" gap="var(--spacing-2) var(--spacing-5)" aria-label="离职人员参评方式" /></div></div>
+              <PerformanceCycleLeaverSettings
+                v-model:enabled="form.leaver_enabled"
+                v-model:range="leaverRange"
+                v-model:mode="form.leaver_participation_mode"
+                :range-editable="leaverRangeEditable"
+                :disabled-reason="editBaseline?.leaver_range_editable_reason"
+                :start-error="fieldErrors['leaver-start']"
+                :end-error="fieldErrors['leaver-end']"
+                :range-error="leaverDateError"
+              />
             </section>
           </div>
         </div>
@@ -310,14 +316,13 @@ import PerformanceSelectShell from '@/components/performance/PerformanceSelectSh
 import PerformanceCycleListItem from '@/components/performance/PerformanceCycleListItem.vue'
 import PerformanceCycleSettingsMenu from '@/components/performance/PerformanceCycleSettingsMenu.vue'
 import PerformanceCycleOverdueSubmissionDialog from '@/components/performance/PerformanceCycleOverdueSubmissionDialog.vue'
-import PerformanceDisabledReason from '@/components/performance/PerformanceDisabledReason.vue'
+import PerformanceCycleLeaverSettings from '@/components/performance/PerformanceCycleLeaverSettings.vue'
+import { parseDateString } from '@/components/performance/performanceDateRange'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiCheckbox from '@/components/ui/UiCheckbox.vue'
-import PerformanceRadioGroup from '@/components/performance/PerformanceRadioGroup.vue'
 import { usePerformanceProjectStart } from '@/composables/usePerformanceProjectStart'
 import { performanceApi, performanceCycleApi, performanceOtherSettingsApi, performanceProjectApi, performanceTemplateApi, type PerformanceAccessContext, type PerformanceCycle, type PerformanceCyclePayload, type PerformanceCyclePerson, type PerformanceCycleProjectShell, type PerformanceProjectPayload, type PerformanceTemplateListItem, type PerformanceCyclePeriodSubtype, type PerformanceCyclePeriodType, type PerformanceComparisonRule } from '@/api/performance'
 
-const leaverParticipationOptions = [{ value: 'CREATE_TASK', label: '生成评估任务，并纳入报表统计' }, { value: 'REPORT_ONLY', label: '不生成评估任务，仅纳入报表统计' }]
 const organizationFields = [{ key: 'company_org', label: '公司级组织' }, { key: 'department', label: '一级部门' }, { key: 'department_2', label: '二级部门' }, { key: 'department_3', label: '三级部门' }, { key: 'department_4', label: '四级部门' }, { key: 'department_5', label: '五级部门' }] as const
 const route = useRoute(); const router = useRouter(); const cycles = ref<PerformanceCycle[]>([]); const selected = ref<PerformanceCycle | null>(null); const loading = ref(false); const saving = ref(false); const deleting = ref(false); const editing = ref(false); const formMode = ref<'create' | 'edit'>('create'); const keyword = ref(''); const page = ref(1); const pageSize = ref(20); const total = ref(0); const formError = ref(''); const saveSuccess = ref(false); const accessContext = ref<PerformanceAccessContext | null>(null); const people = ref<PerformanceCyclePerson[]>([]); const peopleLoading = ref(false); const showPeople = ref(false); const peopleReason = ref(''); const deleteConfirm = ref(false); const initialForm = ref(''); const requestVersion = ref(0); const anchorObserver = ref<IntersectionObserver | null>(null)
 const projectDialogOpen = ref(false); const projectDialogMode = ref<'create' | 'edit' | 'copy'>('create'); const projectDialogProject = ref<PerformanceCycleProjectShell | null>(null); const projectSaving = ref(false); const projectActionSuccess = ref(''); const projectRemoveTarget = ref<PerformanceCycleProjectShell | null>(null); const projectRemoveOpen = ref(false); const projectRemoving = ref(false)
@@ -462,7 +467,7 @@ const selectedEvaluationTemplateItems = computed(() => form.evaluation_templates
 const leaveConfirmOpen = ref(false)
 const comparisonDeleting = ref(false)
 const comparisonDeleteError = ref('')
-const canManageCycles = computed(() => accessContext.value?.permission_codes.includes('performance.cycles.manage') ?? false); const canManagePeople = canManageCycles; const canManageProjects = computed(() => canManageCycles.value || accessContext.value?.permission_codes.includes('performance.projects.manage') || false); const managedProjectRefs = computed(() => accessContext.value?.role_grants?.filter(grant => grant.scope_type === 'PROJECT').map(grant => grant.scope_ref) || []); const canManageProjectDialog = computed(() => Boolean(projectDialogCycleId.value && (projectDialogMode.value === 'copy' ? canManageCycles.value : (canManageCycles.value || (projectDialogProject.value && managedProjectRefs.value.includes(projectDialogProject.value.project_ref)))))); const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value))); const dateError = computed(() => Boolean(form.start_at && form.end_at && form.end_at <= form.start_at)); const leaverDateError = computed(() => Boolean(form.leaver_enabled && form.leaver_start_date && form.leaver_end_date && form.leaver_end_date < form.leaver_start_date)); const lockError = computed(() => formMode.value === 'create' && form.lock_rule === 'SCHEDULED' && form.lock_at && (shanghaiLocalToUtcIso(form.lock_at) || '') < new Date(formClock.value + 6 * 60 * 60 * 1000).toISOString()); const hasStartedProject = computed(() => selected.value?.projects.some(project => ['STARTING', 'STARTED', '进行中', '已启动'].includes(project.status)) ?? false)
+const canManageCycles = computed(() => accessContext.value?.permission_codes.includes('performance.cycles.manage') ?? false); const canManagePeople = canManageCycles; const canManageProjects = computed(() => canManageCycles.value || accessContext.value?.permission_codes.includes('performance.projects.manage') || false); const managedProjectRefs = computed(() => accessContext.value?.role_grants?.filter(grant => grant.scope_type === 'PROJECT').map(grant => grant.scope_ref) || []); const canManageProjectDialog = computed(() => Boolean(projectDialogCycleId.value && (projectDialogMode.value === 'copy' ? canManageCycles.value : (canManageCycles.value || (projectDialogProject.value && managedProjectRefs.value.includes(projectDialogProject.value.project_ref)))))); const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value))); const dateError = computed(() => Boolean(form.start_at && form.end_at && form.end_at <= form.start_at)); const leaverDateError = computed(() => Boolean(form.leaver_enabled && parseDateString(form.leaver_start_date) && parseDateString(form.leaver_end_date) && form.leaver_end_date < form.leaver_start_date)); const lockError = computed(() => formMode.value === 'create' && form.lock_rule === 'SCHEDULED' && form.lock_at && (shanghaiLocalToUtcIso(form.lock_at) || '') < new Date(formClock.value + 6 * 60 * 60 * 1000).toISOString()); const hasStartedProject = computed(() => selected.value?.projects.some(project => ['STARTING', 'STARTED', '进行中', '已启动'].includes(project.status)) ?? false)
 const formClock = ref(Date.now())
 let formClockTimer: ReturnType<typeof setInterval> | undefined
 const deadlineError = computed(() => {
@@ -477,6 +482,14 @@ const yearPickerOpen = ref(false); const periodTypePickerOpen = ref(false); cons
 type PeriodTypeOption = { value: string; type: PerformanceCyclePeriodType; subtype: string | null; label: string }; const periodTypeGroups: { label: string; options: PeriodTypeOption[] }[] = [{ label: '年/半年度', options: [{ value: 'YEAR', type: 'YEAR', subtype: null, label: '全年' }, { value: 'H1', type: 'HALF_YEAR', subtype: 'H1', label: '上半年' }, { value: 'H2', type: 'HALF_YEAR', subtype: 'H2', label: '下半年' }] }, { label: '季度', options: [1, 2, 3, 4].map(index => ({ value: `Q${index}`, type: 'QUARTER', subtype: `Q${index}`, label: `第 ${index} 季度` })) }, { label: '双月', options: [1, 2, 3, 4, 5, 6].map(index => ({ value: `B${index}`, type: 'BIMONTH', subtype: `B${index}`, label: `${index * 2 - 1}-${index * 2} 双月` })) }, { label: '月度', options: Array.from({ length: 12 }, (_, index) => ({ value: `M${index + 1}`, type: 'MONTH', subtype: `M${index + 1}`, label: `${index + 1} 月份` })) }, { label: '非标准周期', options: [{ value: 'CUSTOM', type: 'CUSTOM', subtype: 'CUSTOM', label: '自定义' }] }];
 const selectedPeriodOption = computed(() => periodTypeGroups.flatMap(group => group.options).find(option => option.type === form.period_type && option.subtype === (form.period_subtype || null)) || periodTypeGroups.flatMap(group => group.options).find(option => option.type === form.period_type));
 const activeAnchor = ref('cycle-info'); const anchorItems = [{ id: 'cycle-info', label: '周期信息' }, { id: 'people-settings', label: '人员和部门信息设置' }, { id: 'evaluation-settings', label: '评估设置' }, { id: 'leaver-settings', label: '离职人员参评设置' }]; const yearPageSize = 20; const getDefaultYearPageStart = () => Math.floor(new Date().getFullYear() / yearPageSize) * yearPageSize; const yearPageStart = ref(Math.floor(new Date().getFullYear() / yearPageSize) * yearPageSize); const yearOptions = computed(() => Array.from({ length: yearPageSize }, (_, index) => yearPageStart.value + index).filter(year => year >= 1900 && year <= 2200)); const form = reactive<any>({ name: '', period_year: null, period_type: '', period_subtype: null, start_at: '', end_at: '', lock_rule: 'IMMEDIATE', lock_at: '', pre_lock_sync_mode: 'MANUAL', pre_lock_adjust_until: '', leaver_enabled: false, leaver_start_date: '', leaver_end_date: '', leaver_participation_mode: 'CREATE_TASK', allow_delete_360: false, anonymous_360_config: { enable: false, anonymous_object: '', anonymous_low_limit: 0, reviewer_tag_visibility_mode: 'visibleOverLowLimit' }, invitation_out_of_range_tips_config: { enable: false, range_count: 0, tips: { 'zh-CN': '', 'en-US': '' } }, overdue_submission_enabled: true, overdue_submission_scope: 'EVALUATION', evaluation_templates: [], semester_diff_rules: [], comparison_rules_revision: 0 }); const formSubmitted = ref(false); const isDirty = computed(() => editing.value && (JSON.stringify(form) !== initialForm.value || stageDraft.value !== null || stageReset.value))
+const leaverRange = computed({
+  get: () => [form.leaver_start_date, form.leaver_end_date],
+  set: (range: string[]) => {
+    if (!leaverRangeEditable.value) return
+    form.leaver_start_date = range[0] || ''
+    form.leaver_end_date = range[1] || ''
+  },
+})
 watch(() => [...form.evaluation_templates], () => {
   stageOptions.value = null
   void loadSelectedWorkflows()
@@ -528,10 +541,11 @@ function clearFormErrors() { Object.keys(fieldErrors).forEach(key => delete fiel
 function validateFields() {
   clearFormErrors()
   for (const field of requiredFields.value) {
-    const control = cycleFormRef.value?.querySelector<HTMLInputElement>(`input[id="${field.id}"]`)
+    const leaverDate = field.key === 'leaver_start_date' || field.key === 'leaver_end_date'
+    const control = leaverDate ? null : cycleFormRef.value?.querySelector<HTMLInputElement>(`input[id="${field.id}"]`)
     const value = control ? control.value : form[field.key]
     if (!String(value ?? '').trim()) fieldErrors[field.id] = `${field.label}为必填`
-    else if (control && !control.validity.valid) fieldErrors[field.id] = `${field.label}格式不正确`
+    else if (leaverDate ? !parseDateString(value) : control && !control.validity.valid) fieldErrors[field.id] = `${field.label}格式不正确`
   }
 }
 function updateInputValidity() {
@@ -831,8 +845,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   margin-top: 0;
 }
 
-.field-group > label,
-.switch-field > label {
+.field-group > label {
   display: block;
   margin-bottom: 8px;
   color: var(--color-text-primary);
@@ -1104,13 +1117,6 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
   height: 32px;
 }
 
-.sub-card {
-  margin-top: 16px;
-  padding: 16px;
-  background: var(--performance-cycle-sub-card-background);
-  border-radius: 6px;
-}
-
 .sync-card {
   margin-top: 16px;
 }
@@ -1124,49 +1130,6 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .evaluation-template-option__description { width: 100%; overflow: hidden; color: var(--color-text-placeholder); text-overflow: ellipsis; white-space: nowrap; }
 .evaluation-template-options__empty { padding: 10px 12px; color: var(--color-text-placeholder); font: 400 14px/22px var(--font-sans); }
 
-
-.switch-field {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.switch-field > label {
-  margin: 0;
-}
-
-.switch-field input[type='checkbox'] {
-  position: relative;
-  width: 36px;
-  height: 20px;
-  margin: 0;
-  appearance: none;
-  background: var(--performance-control-border);
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.switch-field input[type='checkbox']::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  background: var(--color-surface-card);
-  border-radius: 50%;
-  box-shadow: 0 1px 3px rgba(31, 35, 41, 0.18);
-  transition: transform 0.15s ease;
-}
-
-.switch-field input[type='checkbox']:checked {
-  background: var(--color-primary);
-}
-
-.switch-field input[type='checkbox']:checked::after {
-  transform: translateX(16px);
-}
 
 .error {
   display: block;
