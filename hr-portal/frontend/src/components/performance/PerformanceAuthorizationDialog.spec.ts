@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PerformanceAuthorizationDialog from './PerformanceAuthorizationDialog.vue'
 import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
+import PerformancePersonSelect from './PerformancePersonSelect.vue'
 import PerformanceAudienceRuleEditor from './PerformanceAudienceRuleEditor.vue'
 import UiFullScreenModal from '../ui/UiFullScreenModal.vue'
 
@@ -13,9 +14,9 @@ vi.mock('@/api/identitySwitch', () => ({ identitySwitchApi: identityApi }))
 
 const stubs = {
   UiFullScreenModal: { props: ['title', 'showFooter'], emits: ['back'], template: '<div role="dialog"><h2>{{ title }}</h2><button @click="$emit(\'back\')">返回</button><slot name="actions" /><slot /></div>' },
-  PerformanceDialogShell: { props: ['modelValue', 'title', 'width'], emits: ['update:modelValue'], template: '<div v-if="modelValue" role="dialog"><h2>{{ title }}</h2><slot /><slot name="footer" /></div>' },
-  PerformanceFormItem: { props: ['label', 'required'], template: '<div class="form-item"><label>{{ label }}</label><slot /></div>' },
-  PerformanceSearchSelect: { props: ['modelValue', 'options', 'placeholder', 'disabled', 'multiple'], emits: ['update:modelValue'], template: '<div class="select" :aria-disabled="disabled">{{ placeholder }}</div>' },
+  PerformanceFormItem: { props: ['label', 'required', 'invalid', 'errorMessage'], template: '<div class="form-item"><label>{{ label }}</label><slot /><span v-if="invalid" role="alert">{{ errorMessage }}</span></div>' },
+  PerformancePersonSelect: { props: { modelValue: {}, options: {}, placeholder: String, disabled: Boolean, multiple: Boolean, loading: Boolean, keepSelectedOnSearch: Boolean }, emits: ['update:modelValue', 'search', 'close'], template: '<div class="person-select" :aria-disabled="disabled">{{ placeholder }}<slot name="footer" /></div>' },
+  PerformanceSearchSelect: { props: { modelValue: {}, options: {}, placeholder: String, disabled: Boolean, multiple: Boolean }, emits: ['update:modelValue'], template: '<div class="select" :aria-disabled="disabled">{{ placeholder }}</div>' },
   PerformanceAudienceRuleEditor: { props: ['modelValue', 'allowedFields'], emits: ['update:modelValue'], template: '<div class="rule-editor">{{ modelValue.length }} 组</div>' },
   UiButton: { props: ['disabled'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
 }
@@ -42,7 +43,11 @@ function authRuleOptions() {
 describe('PerformanceAuthorizationDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    userApi.options.mockResolvedValue({ users: [{ value: '8', label: '员工（E8）', employee_no: 'E8' }], roles: [{ id: 11, name: '任务管理员', function_permission_keys: ['performance.frontend.authorize-evaluation-tasks'] }] })
+    userApi.options.mockResolvedValue({ users: [], roles: [
+      { id: 11, name: '任务管理员', function_permission_keys: [], assignable: true },
+      { id: 13, name: '绩效管理员', function_permission_keys: [], assignable: true },
+      { id: 15, name: '自定义评估角色', function_permission_keys: [], assignable: false },
+    ] })
     userApi.save.mockResolvedValue({ user_id: 8 })
     ruleApi.options.mockResolvedValue(authRuleOptions())
     ruleApi.resolveScope.mockResolvedValue({ count: 3, user_ids: ['E8'] })
@@ -53,43 +58,139 @@ describe('PerformanceAuthorizationDialog', () => {
   it('saves real user and role IDs, then notifies the list', async () => {
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, global: { stubs } })
     await flushPromises()
-    const selectors = wrapper.findAllComponents(PerformanceSearchSelect)
-    selectors[0].vm.$emit('update:modelValue', '8')
-    selectors[1].vm.$emit('update:modelValue', ['11'])
+    const fullscreen = wrapper.getComponent(UiFullScreenModal)
+    expect(fullscreen.props('title')).toBe('添加授权')
+    expect(fullscreen.props('showFooter')).toBe(false)
+    const person = wrapper.getComponent(PerformancePersonSelect)
+    expect(person.props()).toMatchObject({ multiple: false, keepSelectedOnSearch: true, placeholder: '请选择授权用户' })
+    const roles = wrapper.getComponent(PerformanceSearchSelect)
+    expect(roles.props('multiple')).toBe(true)
+    expect(roles.props('options')).toContainEqual({ value: '15', label: '自定义评估角色', disabled: true })
+    person.vm.$emit('update:modelValue', '8')
+    roles.vm.$emit('update:modelValue', ['11', '13'])
     await wrapper.vm.$nextTick()
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
-    expect(userApi.save).toHaveBeenCalledWith(8, [11], false)
+    expect(userApi.save).toHaveBeenCalledWith(8, [11, 13], undefined)
     expect(wrapper.emitted('saved')).toHaveLength(1)
     expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
   })
 
   it('reopens an existing authorization and uses the replace endpoint', async () => {
-    const authorization = { user_id: 8, display_name: '员工', login_name: 'u8', employee_no: 'E8', role_ids: [11], roles: [{ id: 11, name: '任务管理员', function_permission_keys: [] }], updated_at: '2026-11-04T00:00:00Z' }
+    const authorization = { user_id: 8, display_name: '员工', login_name: 'u8', employee_no: 'E8', role_ids: [11], revision: 'observed-revision', roles: [{ id: 11, name: '任务管理员', function_permission_keys: [] }], updated_at: '2026-11-04T00:00:00Z' }
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users', authorization }, global: { stubs } })
     await flushPromises()
-    expect(wrapper.findAllComponents(PerformanceSearchSelect)[0].props('disabled')).toBe(true)
-    expect(wrapper.findAllComponents(PerformanceSearchSelect)[1].props('modelValue')).toEqual(['11'])
+    expect(wrapper.getComponent(PerformancePersonSelect).props()).toMatchObject({ disabled: true, modelValue: '8', options: [{ value: '8', label: '员工', subLabel: 'E8', selectedLabel: 'E8 · 员工', showAvatar: true }] })
+    expect(wrapper.getComponent(PerformanceSearchSelect).props('modelValue')).toEqual(['11'])
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
-    expect(userApi.save).toHaveBeenCalledWith(8, [11], true)
+    expect(userApi.save).toHaveBeenCalledWith(8, [11], 'observed-revision')
   })
 
   it('keeps the form open on failure and blocks empty assignments', async () => {
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, global: { stubs } })
     await flushPromises()
     await wrapper.findAll('button')[1].trigger('click')
-    expect(wrapper.get('[role="alert"]').text()).toContain('请选择用户')
+    expect(wrapper.findAll('[role="alert"]').map(alert => alert.text())).toEqual(['请选择用户', '请选择至少一个授权角色'])
     expect(userApi.save).not.toHaveBeenCalled()
-    const selectors = wrapper.findAllComponents(PerformanceSearchSelect)
-    selectors[0].vm.$emit('update:modelValue', '8')
-    selectors[1].vm.$emit('update:modelValue', ['11'])
+    wrapper.getComponent(PerformancePersonSelect).vm.$emit('update:modelValue', '8')
+    const roles = wrapper.getComponent(PerformanceSearchSelect)
+    roles.vm.$emit('update:modelValue', ['15'])
+    await wrapper.vm.$nextTick()
+    await wrapper.findAll('button')[1].trigger('click')
+    expect(wrapper.get('[role="alert"]').text()).toContain('请移除已停用或不可用的角色')
+    expect(userApi.save).not.toHaveBeenCalled()
+    roles.vm.$emit('update:modelValue', ['11'])
     userApi.save.mockRejectedValue({ response: { data: { detail: '角色已停用' } } })
     await wrapper.vm.$nextTick()
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('角色已停用')
     expect(wrapper.emitted('saved')).toBeUndefined()
+  })
+
+  it('searches people only after typing and discards a superseded response', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, global: { stubs } })
+    try {
+      await wrapper.vm.$nextTick()
+      expect(userApi.options.mock.calls).toEqual([[]])
+      const person = wrapper.getComponent(PerformancePersonSelect)
+      let resolveOld!: (value: unknown) => void
+      userApi.options.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+      person.vm.$emit('search', '旧关键词')
+      await vi.advanceTimersByTimeAsync(300)
+      userApi.options.mockResolvedValueOnce({ users: [{ value: '9', label: '员工（E9）', display_name: '员工', employee_no: 'E9' }] })
+      person.vm.$emit('search', 'E9')
+      await vi.advanceTimersByTimeAsync(300)
+      resolveOld({ users: [{ value: '8', label: '旧结果', employee_no: 'E8' }] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(userApi.options.mock.calls).toEqual([[], ['旧关键词'], ['E9']])
+      expect(person.props('options')).toEqual([expect.objectContaining({ value: '9', subLabel: 'E9' })])
+      person.vm.$emit('search', '关闭后不查询')
+      person.vm.$emit('close')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(userApi.options).toHaveBeenCalledTimes(3)
+      await wrapper.findAll('button')[0].trigger('click')
+      expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+      expect(userApi.save).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('loads further matches for the current search and keeps each selected label identifiable', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, global: { stubs } })
+    try {
+      await wrapper.vm.$nextTick()
+      const person = wrapper.getComponent(PerformancePersonSelect)
+      userApi.options.mockResolvedValueOnce({ users: [{ value: '8', display_name: '同名', employee_no: 'E8' }], next_offset: 50 })
+      person.vm.$emit('search', '同名')
+      await vi.advanceTimersByTimeAsync(300)
+      userApi.options.mockResolvedValueOnce({ users: [{ value: '9', display_name: '同名', employee_no: 'E9' }], next_offset: null })
+      await wrapper.findAll('button').find(button => button.text() === '加载更多')!.trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(userApi.options).toHaveBeenLastCalledWith('同名', 50)
+      expect(person.props('options')).toMatchObject([{ selectedLabel: 'E8 · 同名' }, { selectedLabel: 'E9 · 同名' }])
+      expect(wrapper.text()).not.toContain('加载更多')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('contains keyboard focus, dismisses the open selector first, then restores the opener', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const visibility = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+    const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, attachTo: document.body })
+    try {
+      await flushPromises()
+      const modal = wrapper.get('[aria-modal="true"]')
+      expect(document.activeElement).toBe(modal.element)
+      const role = wrapper.get<HTMLInputElement>('[aria-label="授权角色"]')
+      await modal.trigger('keydown', { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(role.element)
+      expect(role.attributes('aria-expanded')).toBe('true')
+      expect(modal.find('[role="listbox"]').exists()).toBe(true)
+      await role.trigger('keydown', { key: 'Escape' })
+      expect(role.attributes('aria-expanded')).toBe('false')
+      expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+      opener.focus()
+      expect(document.activeElement).toBe(modal.element)
+      await role.trigger('keydown', { key: 'Escape' })
+      expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+      await wrapper.setProps({ modelValue: false })
+      await flushPromises()
+      expect(document.activeElement).toBe(opener)
+    } finally {
+      wrapper.unmount()
+      visibility.mockRestore()
+      opener.remove()
+    }
   })
 
   it('loads rule options, counts scope and saves a real rule', async () => {

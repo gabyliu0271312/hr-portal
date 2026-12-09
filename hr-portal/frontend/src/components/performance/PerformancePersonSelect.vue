@@ -2,9 +2,12 @@
   <PerformanceSearchSelect
     v-bind="$attrs"
     :model-value="modelValue"
-    :options="personOptions"
+    :options="remoteSearch ? normalizedOptions : personOptions"
+    :selected-options="selectedPeople"
+    :keep-selected-on-search="keepSelectedOnSearch"
     :aria-label="ariaLabel"
     :placeholder="placeholder"
+    :empty-text="emptyText ?? (remoteSearch ? '没有找到相关结果' : undefined)"
     :multiple="multiple"
     :disabled="disabled"
     :loading="loading"
@@ -17,7 +20,9 @@
     @close="$emit('close')"
     @search="$emit('search', $event)"
     @update:model-value="$emit('update:modelValue', $event)"
-  />
+  >
+    <template v-if="$slots.footer" #footer><slot name="footer" /></template>
+  </PerformanceSearchSelect>
 </template>
 
 <script setup lang="ts">
@@ -29,6 +34,8 @@ const props = withDefaults(defineProps<{
   options: PerformanceSearchSelectOption[]
   ariaLabel?: string
   placeholder?: string
+  emptyText?: string
+  keepSelectedOnSearch?: boolean
   multiple?: boolean
   disabled?: boolean
   loading?: boolean

@@ -1,12 +1,12 @@
 <template>
-  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0, 'performance-select-shell--selection-focus': selectionFocus }" @keydown="emit('keydown', $event)">
+  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0, 'performance-select-shell--selection-focus': selectionFocus, 'performance-select-shell--preserve-tag': preserveTag }" @keydown="emit('keydown', $event)">
     <div class="performance-select-shell__selector ui-field-state" :class="[$attrs.class, { 'has-value': selectedItems.length, 'is-open': open, disabled, 'disabled-white': disabledSurface === 'white', 'is-plain': selectionStyle === 'plain', 'has-search-prefix': searchPrefix }]" :aria-disabled="disabled || undefined" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" @click="openMenu">
       <span v-if="searchPrefix" class="performance-select-shell__search-icon" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16.473 17.887A9.46 9.46 0 0 1 10.5 20a9.5 9.5 0 1 1 9.5-9.5 9.46 9.46 0 0 1-2.113 5.973l3.773 3.773a.996.996 0 0 1-.007 1.407.996.996 0 0 1-1.407.007l-3.773-3.773ZM18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0Z" fill="currentColor" /></svg>
       </span>
       <div ref="content" class="performance-select-shell__content">
         <span v-if="!selectedItems.length && !query && !hasCompositionText" class="performance-select-shell__placeholder">{{ placeholder }}</span>
-        <PerformanceSelectTag v-for="item in visibleItems" v-show="(!query && !hasCompositionText) || !hideSelectedOnQuery" :key="item.value" :label="item.label" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :closable="tagClosable && selectionStyle !== 'plain'" :stop-click="!inputFill" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
+        <PerformanceSelectTag v-for="item in visibleItems" v-show="(!query && !hasCompositionText) || !hideSelectedOnQuery" :key="item.value" :label="item.label" :title="preserveTag ? item.label : undefined" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :closable="tagClosable && selectionStyle !== 'plain'" :stop-click="!inputFill" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value)" />
         <ElPopover v-if="overflowItems.length" placement="top" trigger="hover" :width="'auto'" :show-after="0" :hide-after="100" :teleported="true" :popper-style="{ zIndex: 'calc(var(--performance-popover-z-index) + 1)' }" popper-class="performance-select-overflow-popper">
           <template #reference><button class="performance-select-shell__overflow-count" type="button" :aria-label="`${ariaLabel}还有${overflowItems.length}项`" @click.stop>+{{ overflowItems.length }}</button></template>
           <div class="performance-select-shell__overflow-items" :aria-label="`${ariaLabel}已选隐藏项`" @pointerdown.stop>
@@ -19,7 +19,7 @@
           @compositionupdate="hasCompositionText = Boolean($event.data)"
           @input="onCompositionInput"
           @compositionend="hasCompositionText = false"
-          @keydown.esc.stop="close()"
+          @keydown.esc="onInputEscape"
         />
       </div>
       <button v-if="clearable && selectedItems.length && selectionStyle !== 'plain'" class="performance-select-shell__clear" type="button" :disabled="disabled || lockedValues.length > 0" :aria-label="clearLabel" @click.stop="clearAll">
@@ -31,9 +31,9 @@
       <span v-for="item in selectedItems" :key="item.value" class="performance-select-shell__measure-tag"><PerformanceSelectTag :label="item.label" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :closable="selectionStyle !== 'plain'" measuring /></span>
       <span v-for="count in selectedItems.length" :key="`count-${count}`" class="performance-select-shell__overflow-count">+{{ count }}</span>
     </div>
-    <Teleport to="body">
+    <Teleport to="body" :disabled="inlinePopup">
       <div v-if="open" ref="popup" class="performance-select-shell__popup" :style="{ ...popupStyle, height: popupHeightStyle, maxHeight: `${popupMaxHeight}px` }">
-        <section class="performance-select-shell__dialog" role="dialog" :aria-label="popupLabel" @keydown="emit('keydown', $event)"><slot :query="query" :close="close" :focus="focusSearch" /></section>
+        <section class="performance-select-shell__dialog" role="dialog" :aria-label="popupLabel" @keydown="onPopupKeydown"><slot :query="query" :close="close" :focus="focusSearch" /></section>
       </div>
     </Teleport>
   </div>
@@ -81,6 +81,8 @@ const props = withDefaults(defineProps<{
   inputFill?: boolean
   /** 单选 combobox：开始输入时隐藏已选值（飞书实测输入即切换为搜索态，清空后恢复） */
   hideSelectedOnQuery?: boolean
+  preserveTag?: boolean
+  inlinePopup?: boolean
 }>(), {
   selectedItems: () => [], placeholder: '请选择', ariaLabel: '选择器', popupLabel: '选项', clearLabel: '清空已选',
   clearable: true,
@@ -105,7 +107,7 @@ const visibleItems = computed(() => props.selectedItems.slice(0, props.selection
 const overflowItems = computed(() => props.selectionStyle === 'plain' ? [] : props.selectedItems.slice(visibleCount.value))
 
 function measureVisibleItems() {
-  if (props.autoHeight || props.inputFill) { visibleCount.value = props.selectedItems.length; return }
+  if (props.autoHeight || props.inputFill || props.preserveTag) { visibleCount.value = props.selectedItems.length; return }
   const width = content.value?.getBoundingClientRect().width
   const limit = props.maxVisibleTags > 0 ? props.maxVisibleTags : Number.POSITIVE_INFINITY
   if (!width || props.selectionStyle === 'plain') { visibleCount.value = Math.min(props.selectedItems.length, limit); return }
@@ -148,6 +150,19 @@ function openMenu() {
   popupStyle.value = { visibility: 'hidden' }
   emit('open')
   void nextTick(() => { measureVisibleItems(); updatePosition(); focusSearch() })
+}
+function onInputEscape(event: KeyboardEvent) {
+  if (!open.value && props.inlinePopup) return
+  event.stopPropagation()
+  if (open.value) event.preventDefault()
+  close()
+}
+function onPopupKeydown(event: KeyboardEvent) {
+  if (props.inlinePopup && event.key === 'Escape') {
+    event.stopPropagation()
+    event.preventDefault()
+    close()
+  } else if (!props.inlinePopup) emit('keydown', event)
 }
 function close(restoreFocus = true, fromSelection = false) {
   if (!open.value) return
@@ -254,6 +269,8 @@ onBeforeUnmount(() => {
 .performance-select-shell--input-fill:not(.performance-select-shell--selection-focus) .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag) { opacity: 0.5; }
 /* 聚焦抑制 tag hover 变暗（输入框已覆盖拦截，冗余兜底） */
 .performance-select-shell--input-fill .performance-select-shell__selector:focus-within :deep(.performance-select-shell__tag:hover) { background: var(--performance-select-tag-background); }
+.performance-select-shell--preserve-tag :deep(.performance-select-shell__tag) { flex-shrink: 1; max-inline-size: 65%; }
+.performance-select-shell--preserve-tag .performance-select-shell__input { flex: 1; min-inline-size: 0; }
 .performance-select-shell__input::-webkit-search-cancel-button { display: none; }
 .performance-select-shell__placeholder ~ .performance-select-shell__input::placeholder { color: transparent; }
 .performance-select-shell__selector:not(.has-value) .performance-select-shell__input { position: absolute; inset: 0; width: 100% !important; }

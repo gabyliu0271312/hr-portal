@@ -2,22 +2,31 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, or_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.performance.auth_context import (
     PerformanceAccessContext,
+    PerformanceIdentityMappingConflict,
     require_performance_permission,
+    resolve_performance_employee_no,
     resolve_trusted_performance_actor,
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.models import PerformanceRole, PerformanceRoleAssignment, PerformanceIdentityLink, PerformanceAuditEvent, SUBJECT_TYPE_PORTAL_USER, SCOPE_TYPE_GLOBAL
+from app.performance.seed import (
+    PERFORMANCE_ADMIN_ROLE_CODE,
+    PERFORMANCE_HRBP_ROLE_CODE,
+    PERFORMANCE_PROJECT_ADMIN_ROLE_CODE,
+    PERFORMANCE_SUPER_ADMIN_ROLE_CODE,
+)
 from app.users.models import User
 
 
@@ -161,6 +170,7 @@ class PerformanceUserAuthorizationItem(BaseModel):
     login_name: str
     employee_no: str
     role_ids: list[int]
+    revision: str
     roles: list[PerformanceUserAuthorizationRoleOut]
     updated_at: datetime
     updated_by: str | None = None
@@ -173,9 +183,14 @@ class PerformanceUserAuthorizationPage(BaseModel):
     page_size: int
 
 
+class PerformanceUserAuthorizationRoleOption(PerformanceUserAuthorizationRoleOut):
+    assignable: bool
+
+
 class PerformanceUserAuthorizationOptions(BaseModel):
     users: list[dict]
-    roles: list[PerformanceUserAuthorizationRoleOut]
+    roles: list[PerformanceUserAuthorizationRoleOption]
+    next_offset: int | None = None
 
 
 class PerformanceUserAuthorizationPayload(BaseModel):
@@ -192,6 +207,10 @@ class PerformanceUserAuthorizationPayload(BaseModel):
         return list(dict.fromkeys(value))
 
 
+class PerformanceUserAuthorizationReplacePayload(PerformanceUserAuthorizationPayload):
+    expected_revision: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+
+
 async def _context(
     context: PerformanceAccessContext = Depends(
         require_performance_permission(ROLE_CONFIGURATION_PERMISSION)
@@ -200,12 +219,22 @@ async def _context(
     return context
 
 
-def _user_authorization_role_statement():
-    return select(PerformanceRole).where(
+def _user_authorization_role_filter():
+    return and_(
         PerformanceRole.role_type == "MANAGEMENT",
-        PerformanceRole.is_system.is_(False),
-        PerformanceRole.is_active.is_(True),
+        or_(PerformanceRole.is_system.is_(False), PerformanceRole.code == PERFORMANCE_ADMIN_ROLE_CODE),
+        PerformanceRole.code.not_in((
+            PERFORMANCE_HRBP_ROLE_CODE, PERFORMANCE_PROJECT_ADMIN_ROLE_CODE, PERFORMANCE_SUPER_ADMIN_ROLE_CODE,
+        )),
     )
+
+
+async def _matches_linked_employee(db: AsyncSession, user_id: int, employee_no: str) -> bool:
+    target = PerformanceAccessContext(SUBJECT_TYPE_PORTAL_USER, user_id, "", None, (), (), ())
+    try:
+        return await resolve_performance_employee_no(db, target) == employee_no
+    except PerformanceIdentityMappingConflict:
+        return False
 
 
 async def _trusted_user(db: AsyncSession, user_id: int) -> tuple[User, PerformanceIdentityLink]:
@@ -217,20 +246,26 @@ async def _trusted_user(db: AsyncSession, user_id: int) -> tuple[User, Performan
             User.id == user_id,
             User.is_active.is_(True),
             PerformanceIdentityLink.is_active.is_(True),
-        ).with_for_update(of=User)
+        ).with_for_update(of=(User, PerformanceIdentityLink))
     )).first()
-    if row is None:
+    if row is None or not await _matches_linked_employee(db, user_id, row[1].employee_no):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="用户未绑定有效绩效身份")
     return row
 
 
 async def _managed_roles(db: AsyncSession, role_ids: list[int]) -> list[PerformanceRole]:
     roles = list((await db.execute(
-        _user_authorization_role_statement().where(PerformanceRole.id.in_(role_ids)).order_by(PerformanceRole.id).with_for_update()
+        select(PerformanceRole).where(
+            _user_authorization_role_filter(), PerformanceRole.is_active.is_(True), PerformanceRole.id.in_(role_ids),
+        ).order_by(PerformanceRole.id).with_for_update()
     )).scalars().all())
     if len(roles) != len(set(role_ids)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="存在不可授权的角色")
     return roles
+
+
+def _authorization_revision(role_ids) -> str:
+    return sha256(",".join(map(str, sorted(role_ids))).encode()).hexdigest()
 
 
 async def _authorization_item(db: AsyncSession, user_id: int) -> PerformanceUserAuthorizationItem | None:
@@ -250,8 +285,7 @@ async def _authorization_item(db: AsyncSession, user_id: int) -> PerformanceUser
             PerformanceRoleAssignment.scope_type == SCOPE_TYPE_GLOBAL,
             PerformanceRoleAssignment.scope_ref == SCOPE_TYPE_GLOBAL,
             PerformanceRoleAssignment.is_active.is_(True),
-            PerformanceRole.role_type == "MANAGEMENT",
-            PerformanceRole.is_system.is_(False),
+            _user_authorization_role_filter(),
         ).order_by(PerformanceRole.id)
     )).all())
     if not rows:
@@ -268,6 +302,7 @@ async def _authorization_item(db: AsyncSession, user_id: int) -> PerformanceUser
         login_name=user.login_name,
         employee_no=link.employee_no if link else "",
         role_ids=[role.id for role in roles],
+        revision=_authorization_revision(role.id for role in roles),
         roles=[PerformanceUserAuthorizationRoleOut(id=role.id, name=role.name, function_permission_keys=list(role.function_permission_keys or []), is_active=role.is_active) for role in roles],
         updated_at=event.event_at if event is not None else updated_at,
         updated_by=(event.after_state or {}).get("updated_by") if event is not None else None,
@@ -287,8 +322,7 @@ async def export_user_authorizations(
         PerformanceRoleAssignment.scope_type == SCOPE_TYPE_GLOBAL,
         PerformanceRoleAssignment.scope_ref == SCOPE_TYPE_GLOBAL,
         PerformanceRoleAssignment.is_active.is_(True),
-        PerformanceRole.role_type == "MANAGEMENT",
-        PerformanceRole.is_system.is_(False),
+        _user_authorization_role_filter(),
     ).distinct()
     if keyword and keyword.strip():
         pattern = f"%{keyword.strip()}%"
@@ -315,8 +349,7 @@ async def list_user_authorizations(
         PerformanceRoleAssignment.scope_type == SCOPE_TYPE_GLOBAL,
         PerformanceRoleAssignment.scope_ref == SCOPE_TYPE_GLOBAL,
         PerformanceRoleAssignment.is_active.is_(True),
-        PerformanceRole.role_type == "MANAGEMENT",
-        PerformanceRole.is_system.is_(False),
+        _user_authorization_role_filter(),
     ).distinct()
     if keyword and keyword.strip():
         pattern = f"%{keyword.strip()}%"
@@ -329,16 +362,41 @@ async def list_user_authorizations(
 
 @router.get("/user-authorizations/options", response_model=PerformanceUserAuthorizationOptions)
 async def user_authorization_options(
+    keyword: str | None = Query(default=None, max_length=100),
+    offset: int = Query(default=0, ge=0),
     _: PerformanceAccessContext = Depends(_context),
     db: AsyncSession = Depends(get_session),
 ) -> PerformanceUserAuthorizationOptions:
-    users = list((await db.execute(select(User, PerformanceIdentityLink).join(
-        PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id,
-    ).where(User.is_active.is_(True), PerformanceIdentityLink.is_active.is_(True)).order_by(User.display_name, User.id))).all())
-    roles = list((await db.execute(_user_authorization_role_statement().order_by(PerformanceRole.id))).scalars().all())
+    users = []
+    next_offset = None
+    if keyword and (term := keyword.strip()):
+        exact_employee_no = func.lower(PerformanceIdentityLink.employee_no) == term.lower()
+        rows = (await db.execute(select(User.id, User.display_name, User.email, PerformanceIdentityLink.employee_no).join(
+            PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id,
+        ).where(
+            User.is_active.is_(True),
+            PerformanceIdentityLink.is_active.is_(True),
+            or_(User.display_name.icontains(term, autoescape=True), PerformanceIdentityLink.employee_no.icontains(term, autoescape=True)),
+        ).order_by(exact_employee_no.desc(), User.display_name, User.id).offset(offset).limit(51))).all()
+        if len(rows) > 50:
+            next_offset = offset + 50
+        for user_id, display_name, email, employee_no in rows[:50]:
+            if employee_no and (not (email or "").strip() or await _matches_linked_employee(db, user_id, employee_no)):
+                users.append({"value": str(user_id), "label": f"{display_name}（{employee_no}）", "display_name": display_name, "employee_no": employee_no})
+    roles = (await db.execute(select(PerformanceRole).where(
+        PerformanceRole.is_active.is_(True),
+        or_(
+            _user_authorization_role_filter(),
+            and_(PerformanceRole.role_type == "ASSESSMENT", PerformanceRole.is_system.is_(False)),
+        ),
+    ).order_by((PerformanceRole.code == PERFORMANCE_ADMIN_ROLE_CODE).desc(), PerformanceRole.role_type.desc(), PerformanceRole.id))).scalars().all()
     return PerformanceUserAuthorizationOptions(
-        users=[{"value": str(user.id), "label": f"{user.display_name}（{link.employee_no}）", "employee_no": link.employee_no} for user, link in users],
-        roles=[PerformanceUserAuthorizationRoleOut(id=role.id, name=role.name, function_permission_keys=list(role.function_permission_keys or [])) for role in roles],
+        users=users,
+        next_offset=next_offset,
+        roles=[PerformanceUserAuthorizationRoleOption(
+            id=role.id, name=role.name, function_permission_keys=list(role.function_permission_keys or []),
+            assignable=role.role_type == "MANAGEMENT",
+        ) for role in roles],
     )
 
 
@@ -384,17 +442,22 @@ async def create_user_authorization(
             subject_ref=f"{user.id}:{role.id}",
             after_state={"updated_by": context.display_name, "user_id": user.id, "employee_no": link.employee_no, "role_id": role.id, "role_code": role.code, "scope_type": SCOPE_TYPE_GLOBAL},
         ))
-    await db.commit()
-    item = await _authorization_item(db, user.id)
+    return await _commit_user_authorization(db, user.id)
+
+
+async def _commit_user_authorization(db: AsyncSession, user_id: int) -> PerformanceUserAuthorizationItem:
+    await db.flush()
+    item = await _authorization_item(db, user_id)
     if item is None:
         raise HTTPException(status_code=500, detail="授权保存后读取失败")
+    await db.commit()
     return item
 
 
 @router.put("/user-authorizations/{user_id}", response_model=PerformanceUserAuthorizationItem)
 async def replace_user_authorization(
     user_id: int,
-    payload: PerformanceUserAuthorizationPayload,
+    payload: PerformanceUserAuthorizationReplacePayload,
     context: PerformanceAccessContext = Depends(_context),
     db: AsyncSession = Depends(get_session),
 ) -> PerformanceUserAuthorizationItem:
@@ -407,8 +470,11 @@ async def replace_user_authorization(
         PerformanceRoleAssignment.subject_id == user_id,
         PerformanceRoleAssignment.scope_type == SCOPE_TYPE_GLOBAL,
         PerformanceRoleAssignment.scope_ref == SCOPE_TYPE_GLOBAL,
-        PerformanceRoleAssignment.role_id.in_(select(PerformanceRole.id).where(PerformanceRole.is_system.is_(False), PerformanceRole.role_type == "MANAGEMENT")),
+        PerformanceRoleAssignment.role_id.in_(select(PerformanceRole.id).where(_user_authorization_role_filter())),
     ).with_for_update())).scalars().all())
+    current = [assignment.role_id for assignment in assignments if assignment.is_active]
+    if not current or payload.expected_revision != _authorization_revision(current):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="授权已变更，请刷新列表后重新编辑")
     desired = set(payload.role_ids)
     actor = await resolve_trusted_performance_actor(db, context)
     by_role = {assignment.role_id: assignment for assignment in assignments}
@@ -446,11 +512,7 @@ async def replace_user_authorization(
                 subject_ref=f"{user_id}:{role.id}",
                 after_state={"updated_by": context.display_name, "user_id": user_id, "employee_no": link.employee_no, "role_id": role.id, "role_code": role.code, "scope_type": SCOPE_TYPE_GLOBAL},
             ))
-    await db.commit()
-    item = await _authorization_item(db, user_id)
-    if item is None:
-        raise HTTPException(status_code=500, detail="授权保存后读取失败")
-    return item
+    return await _commit_user_authorization(db, user_id)
 
 
 @router.delete("/user-authorizations/{user_id}", response_model=None, status_code=status.HTTP_204_NO_CONTENT)
@@ -470,9 +532,8 @@ async def revoke_user_authorization(
         PerformanceRoleAssignment.scope_type == SCOPE_TYPE_GLOBAL,
         PerformanceRoleAssignment.scope_ref == SCOPE_TYPE_GLOBAL,
         PerformanceRoleAssignment.is_active.is_(True),
-        PerformanceRole.role_type == "MANAGEMENT",
-        PerformanceRole.is_system.is_(False),
-    ).with_for_update())).scalars().all())
+        _user_authorization_role_filter(),
+    ).with_for_update(of=PerformanceRoleAssignment))).scalars().all())
     actor = await resolve_trusted_performance_actor(db, context)
     for assignment in assignments:
         assignment.is_active = False
