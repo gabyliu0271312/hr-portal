@@ -166,7 +166,16 @@
               </div>
               <div class="field-group">
                 <label for="cycle-name"><PerformanceRequiredLabel label="周期名称" /></label>
-                <input id="cycle-name" v-model.trim="form.name" required maxlength="128" class="wide-input ui-field-state" :aria-invalid="Boolean(fieldErrors['cycle-name']) || undefined" :aria-describedby="fieldErrors['cycle-name'] ? 'cycle-name-error' : undefined" />
+                <PerformanceTextField
+                  v-model.trim="form.name"
+                  input-id="cycle-name"
+                  variant="feishu-input"
+                  focus-style="border-only"
+                  required
+                  :maxlength="128"
+                  :invalid="Boolean(fieldErrors['cycle-name'])"
+                  :aria-describedby="fieldErrors['cycle-name'] ? 'cycle-name-error' : undefined"
+                />
                 <small v-if="fieldErrors['cycle-name']" id="cycle-name-error" class="error" role="alert">{{ fieldErrors['cycle-name'] }}</small>
               </div>
               <div class="two-col field-row cycle-info-period-row">
@@ -294,6 +303,7 @@ import PerformanceConfirmDialog from '@/components/performance/PerformanceConfir
 import PerformanceDateTimeField from '@/components/performance/PerformanceDateTimeField.vue'
 import PerformanceCycleLockSettings from '@/components/performance/PerformanceCycleLockSettings.vue'
 import PerformanceRequiredLabel from '@/components/performance/PerformanceRequiredLabel.vue'
+import PerformanceTextField from '@/components/performance/PerformanceTextField.vue'
 import PerformanceInfoPopover from '@/components/performance/PerformanceInfoPopover.vue'
 import PerformanceSearchInput from '@/components/performance/PerformanceSearchInput.vue'
 import PerformanceSelectShell from '@/components/performance/PerformanceSelectShell.vue'
@@ -868,17 +878,6 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 .form-card input[type='date']:not(:disabled) {
   color: var(--color-text-primary);
   background: var(--color-surface-card);
-}
-
-#cycle-name {
-  width: 100%;
-  height: var(--performance-input-compact-height);
-  padding: var(--performance-input-padding-y) var(--spacing-2) var(--performance-input-padding-y) var(--performance-input-padding-x);
-  color: var(--color-text-primary);
-  background: var(--color-surface-card);
-  border-radius: var(--performance-control-radius);
-  font: inherit;
-  line-height: var(--performance-input-line-height);
 }
 
 .two-col {
