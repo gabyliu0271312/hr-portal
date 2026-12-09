@@ -6,7 +6,7 @@ import textFieldSource from './PerformanceTextField.vue?raw'
 describe('PerformanceTextField', () => {
   it('fits the shared compact Feishu input to its container and emits edits', async () => {
     const wrapper = mount(PerformanceTextField, { props: { modelValue: '页面名称', variant: 'feishu-input', width: '272px', ariaLabel: '页面名称' } })
-    expect(wrapper.find('.feishu-input-wrap').exists()).toBe(true)
+    expect(wrapper.get('.feishu-input-wrap').classes()).not.toContain('ui-field-state--border-only')
     expect(wrapper.get('input').attributes('aria-label')).toBe('页面名称')
     expect(textFieldSource).toContain('width: 100%; min-width: var(--spacing-5);')
     expect(textFieldSource).not.toContain('width: 730.333px')
