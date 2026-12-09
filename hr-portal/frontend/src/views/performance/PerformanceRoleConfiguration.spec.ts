@@ -6,7 +6,7 @@ import PerformanceRoleDetail from './PerformanceRoleDetail.vue'
 
 const performanceRoleApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), updateStatus: vi.fn(), remove: vi.fn() }))
 const roleAuthorizationApi = vi.hoisted(() => ({ list: vi.fn(), revokeUser: vi.fn() }))
-const authRuleApi = vi.hoisted(() => ({ remove: vi.fn() }))
+const authRuleApi = vi.hoisted(() => ({ remove: vi.fn(), options: vi.fn() }))
 vi.mock('@/api/performance', () => ({ performanceRoleApi, performanceRoleAuthorizationApi: roleAuthorizationApi, performanceAuthRuleApi: authRuleApi }))
 
 const push = vi.hoisted(() => vi.fn())
@@ -178,6 +178,26 @@ describe('PerformanceRoleDetail', () => {
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it('renders both authorization kinds in the user column rather than the authorization scope', async () => {
+    authRuleApi.options.mockResolvedValue({ fields: [], people: [{ value: 'E8', label: '规则员工（E8）' }], organization_tree: [] })
+    roleAuthorizationApi.list.mockResolvedValue({ total: 2, items: [
+      { kind: 'user', authorization: { user_id: 12, display_name: '指定员工', updated_by: '更新人甲', updated_at: customRole.updated_at } },
+      { kind: 'rule', rule: { id: 1, or_scope: [{ conditions: [{ field: 'employee', operator: 'include', values: ['E8'] }, { field: 'department', operator: 'include', values: ['研发'] }] }], updated_at: customRole.updated_at } },
+    ] })
+    const { PerformanceManagementTable: _table, ...detailStubs } = stubs
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs: detailStubs } })
+    await flushPromises()
+    const [user, rule] = wrapper.findAll('tbody tr')
+    expect(user.findAll('td')[0].get('.member-identity.is-tag').text()).toBe('指定员工')
+    expect(user.findAll('td')[2].get('.member-identity.is-tag').text()).toBe('更新人甲')
+    expect(rule.findAll('td')[0].get('.auth-rule-summary__row').text()).toContain('规则员工')
+    expect(rule.findAll('td')[0].find('button[aria-label="查看完整授权规则"]').exists()).toBe(true)
+    expect(user.findAll('td')[1].text()).toBe('')
+    expect(rule.findAll('td')[1].text()).toBe('')
+    expect(authRuleApi.options).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 
   it('cancels deletion without writing, preserves failures, then revokes only the current role', async () => {

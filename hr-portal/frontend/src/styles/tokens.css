@@ -774,6 +774,12 @@
   --performance-role-authorization-actions-width: 100px;
   --performance-role-authorization-empty-height: 244px;
   --performance-role-authorization-empty-inset: 46px;
+  --performance-authorization-list-column-width: 265px;
+  --performance-authorization-list-rule-width: 300px;
+  --performance-authorization-list-actions-width: 96px;
+  --performance-authorization-role-link-height: calc(var(--performance-button-line-height) + var(--spacing-1));
+  --performance-authorization-rule-gap: 6px;
+  --performance-authorization-rule-overflow-width: 18px;
   --performance-role-authorization-confirm-width: 298px;
   --performance-role-authorization-confirm-anchor-gap: var(--spacing-25);
   --performance-role-authorization-confirm-action-width: 48px;
