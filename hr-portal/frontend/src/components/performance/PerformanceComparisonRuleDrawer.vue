@@ -34,10 +34,13 @@
         <h3 id="prompt-methods-title" class="comparison-rule-section__title"><PerformanceRequiredLabel label="发生差异时的提示方式" /></h3>
         <p class="comparison-rule-section__description">当此环节被其它查看人参考查看时，若其它查看人有两个对比环节的评估项查看权限，则在人员详情页也能看到相应的差异提示。</p>
         <div class="comparison-prompt-list" role="group" aria-label="发生差异时的提示方式">
-          <div class="comparison-prompt-row"><PerformanceCheckbox v-model="draft.show_notice_in_review" label="评估过程中展示差异提示" /><PerformanceInfoPopover content="评估过程中展示差异提示" /></div>
-          <div class="comparison-prompt-row"><PerformanceCheckbox v-model="draft.fill_in_diff_reason" label="评估提交时填写差异理由" /><PerformanceInfoPopover content="评估提交时填写差异理由" /></div>
-          <PerformanceRadioGroup v-if="draft.fill_in_diff_reason" v-model="draft.reasonRequired" class="comparison-reason-required" :options="reasonOptions" name="comparison-reason-required" direction="vertical" gap="var(--performance-comparison-rule-gap)" aria-label="差异理由填写要求" />
-          <div class="comparison-prompt-row"><PerformanceCheckbox v-model="draft.send_notification" label="给对应环节的评估人发送通知提醒" /><PerformanceInfoPopover content="给对应环节的评估人发送通知提醒" /></div>
+          <template v-for="example in promptExamples" :key="example.field">
+            <div class="comparison-prompt-row">
+              <PerformanceCheckbox v-model="draft[example.field]" :label="example.label" />
+              <PerformanceInfoPopover :content="`${example.label}（示例）`" :aria-label="`查看示例：${example.label}`" :image="example.image" width="auto" :max-width="example.maxWidth" image-title panel-class="comparison-prompt-example" />
+            </div>
+            <PerformanceRadioGroup v-if="example.field === 'fill_in_diff_reason' && draft.fill_in_diff_reason" v-model="draft.reasonRequired" class="comparison-reason-required" :options="reasonOptions" name="comparison-reason-required" direction="vertical" gap="var(--performance-comparison-rule-gap)" aria-label="差异理由填写要求" />
+          </template>
         </div>
         <p v-if="promptError" class="comparison-rule-error" role="alert">{{ promptError }}</p>
       </section>
@@ -49,6 +52,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { performanceCycleApi, type PerformanceComparisonCandidates, type PerformanceComparisonOperator, type PerformanceComparisonRule } from '@/api/performance'
+import reviewExample from '@/assets/comparison-review-example.svg'
+import reasonExample from '@/assets/comparison-reason-example.svg'
+import notificationExample from '@/assets/comparison-notification-example.svg'
 import UiButton from '../ui/UiButton.vue'
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
 import PerformanceAssessmentSelect, { type PerformanceAssessmentSelectOption } from './PerformanceAssessmentSelect.vue'
@@ -67,6 +73,11 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean]; cancel: []; su
 const open = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
 const operatorOptions = [{ value: 'eq', label: '=' }, { value: 'gt', label: '>' }, { value: 'gte', label: '≥' }, { value: 'lt', label: '<' }, { value: 'lte', label: '≤' }]
 const reasonOptions = [{ value: 'required', label: '必填' }, { value: 'optional', label: '非必填' }]
+const promptExamples = [
+  { field: 'show_notice_in_review', label: '评估过程中展示差异提示', image: reviewExample, maxWidth: 'var(--performance-comparison-example-review-max-width)' },
+  { field: 'fill_in_diff_reason', label: '评估提交时填写差异理由', image: reasonExample, maxWidth: 'var(--performance-comparison-example-reason-max-width)' },
+  { field: 'send_notification', label: '给对应环节的评估人发送通知提醒', image: notificationExample, maxWidth: 'var(--performance-comparison-example-notification-max-width)' },
+] as const
 const candidates = ref<PerformanceComparisonCandidates>({ templates: [], items: [], warnings: [] })
 const loading = ref(false)
 const loadError = ref('')
@@ -159,18 +170,18 @@ onBeforeUnmount(() => { ++requestEpoch })
 </script>
 
 <style scoped>
-.comparison-rule-drawer__title { margin: 0; font: 600 var(--font-size-lg)/24px var(--font-sans); }
+.comparison-rule-drawer__title { margin: 0; font: var(--font-weight-semibold) var(--font-size-lg)/var(--performance-dialog-header-title-line-height) var(--font-sans); }
 .comparison-rule-form { display: flex; flex: 1; flex-direction: column; min-width: 0; color: var(--color-text-primary); font: 400 var(--font-size-md)/var(--performance-button-line-height) var(--font-sans); }
 .comparison-rule-section { flex: none; margin: 0 0 var(--spacing-5); }
 .comparison-rule-section:nth-child(2) { padding-bottom: var(--spacing-4); }
 .comparison-rule-section:not(:first-child) .comparison-rule-section__title, .comparison-rule-section__description { margin: 0; }
-.comparison-rule-warning { margin-bottom: var(--spacing-4); --ui-notice-text-bottom-gap: 0px; }
+.comparison-rule-warning { margin-bottom: var(--spacing-4); --ui-notice-text-bottom-gap: 0; }
 .comparison-rule-warning :deep(.prompt-notice__text) { flex: 1; margin-right: calc(-1 * var(--spacing-4)); }
-.comparison-rule-loading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.comparison-rule-loading { position: absolute; width: var(--ui-control-border-width); height: var(--ui-control-border-width); overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .comparison-rule-drawer :deep(.performance-assessment-select .select-shell > button > span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comparison-rule-drawer :deep(.performance-assessment-select .select-shell > button > svg) { flex-shrink: 0; }
 .comparison-rule-section:last-child { margin-bottom: 0; }
-.comparison-rule-section__title { min-height: var(--performance-button-line-height); margin: 0 0 var(--spacing-2); font: inherit; font-weight: 600; }
+.comparison-rule-section__title { min-height: var(--performance-button-line-height); margin: 0 0 var(--spacing-2); font: inherit; font-weight: var(--font-weight-semibold); }
 .comparison-rule-section__description { margin: 0; color: var(--performance-text-secondary); }
 .comparison-rule-state { margin: 0 0 var(--spacing-2); color: var(--color-text-secondary); }
 .comparison-stage-row { display: grid; grid-template-columns: minmax(0, var(--performance-comparison-stage-width)) var(--performance-comparison-stage-connector-width) minmax(0, var(--performance-comparison-stage-width)); align-items: start; gap: var(--spacing-2); }
@@ -183,9 +194,11 @@ onBeforeUnmount(() => { ++requestEpoch })
 .comparison-condition-add { display: flex; width: var(--performance-comparison-add-width); height: var(--performance-comparison-add-height); min-height: var(--performance-comparison-add-height); justify-content: flex-start; gap: var(--spacing-1); margin-top: var(--spacing-2); padding: var(--performance-comparison-add-padding-y) var(--spacing-1); line-height: var(--performance-comparison-add-line-height); }
 .comparison-condition-add svg { width: var(--font-size-md); height: var(--font-size-md); flex: 0 0 var(--font-size-md); }
 .comparison-prompt-list { display: flex; flex-direction: column; gap: var(--performance-comparison-rule-gap); margin-top: var(--spacing-1); }
-.comparison-prompt-row { display: flex; align-items: center; gap: var(--spacing-2); min-height: var(--performance-button-line-height); }
+.comparison-prompt-row { display: flex; align-items: center; gap: var(--spacing-1); min-height: var(--performance-button-line-height); }
 .comparison-prompt-row :deep(.performance-checkbox) { width: auto; }
+:global(.performance-popover.comparison-prompt-example .performance-info-popover__image-title) { margin-bottom: var(--spacing-4); }
+:global(.performance-popover.comparison-prompt-example .performance-info-popover__image) { display: inline; }
 .comparison-reason-required { margin-left: var(--performance-comparison-reason-indent); }
 .comparison-rule-error { margin: var(--spacing-1) 0 0; color: var(--performance-field-error-color); font-size: var(--performance-field-error-font-size); line-height: var(--performance-field-error-line-height); }
-@media (max-width: 640px) { .comparison-condition-row { grid-template-columns: minmax(0, 1fr) var(--performance-comparison-connector-width) minmax(0, 1fr) var(--performance-comparison-delete-width); } .comparison-condition-row > :first-child { grid-column: 1 / -1; } }
+@media (max-width: 40em) { .comparison-condition-row { grid-template-columns: minmax(0, 1fr) var(--performance-comparison-connector-width) minmax(0, 1fr) var(--performance-comparison-delete-width); } .comparison-condition-row > :first-child { grid-column: 1 / -1; } }
 </style>

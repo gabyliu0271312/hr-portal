@@ -198,6 +198,7 @@
   - 验收标准：用户可从评估设置打开 680px 右侧抽屉；两个环节不可相同；至少保留一条规则；阈值为正整数；至少选择一种提示方式；提交只回写周期草稿，不绕过周期保存。
   - 当前限制：评估模板接口和规则后端 DTO 尚未接入，当前支持通过 props 传入真实选项，并保留默认演示环节选项；本任务不声明后端持久化完成。
   - 完成证据：组件测试 3 项、周期页面测试 25 项、前端构建通过。
+  - 2026-12-09 Hover 示例补齐：按 REA 实测接入三张独立本地 SVG，复用 `PerformanceInfoPopover`，图标间距 4px、标题到插图 16px，最大宽度分别为 464/506/467px。`npm --prefix hr-portal/frontend test -- src/components/performance/PerformanceComparisonRuleDrawer.spec.ts src/components/performance/PerformanceInfoPopover.spec.ts src/components/performance/PerformanceComparisonRuleSettings.spec.ts src/views/performance/CycleManagement.spec.ts --silent`：4 文件 108 项通过；`npm --prefix hr-portal/frontend run build` 通过，两个改动 Vue 文件 UI 规则 0 违规。真实本地 Vue 抽屉使用隔离 API 夹具，1280×673 与 390×844 各验证三项：桌面尺寸与采集值差小于 2 CSS px、窄屏左右各留 16px、不溢出，移出关闭，勾选未变、无提交、悬停新增 API 请求 0、页面异常 0；与 Spec 012 的 N0001–N0005、N1101–N1106 通用自检对照，仓库专属 K/N 任务不涉及。未操作真实保存、生产或通知。
   - 完成定义：抽屉 UI、组件复用、表单校验、周期草稿回写和前端验证全部完成；后端契约另行任务。
 
 - [ ] PM-T003-I06-F01 差异规则真实候选与持久化
