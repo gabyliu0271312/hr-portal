@@ -3,15 +3,17 @@
   <UiFullScreenModal v-else-if="modelValue" :title="authorization ? '编辑授权' : '添加授权'" :show-footer="false" modal :aria-label="authorization ? '编辑授权' : '添加授权'" @back="close(false)">
     <template #actions><UiButton variant="primary" :disabled="loading || loadFailed" :loading="saving" @click="save">保存</UiButton></template>
     <form class="authorization-form" @submit.prevent="save">
-      <PerformanceFormItem label="选择用户" required compact :invalid="userRequired" error-message="请选择用户">
-        <PerformancePersonSelect v-model="userId" :options="people" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search inline-popup tag-shape="round" @search="searchPeople" @close="resetPeopleSearch">
-          <template v-if="nextPeopleOffset !== null" #footer><UiButton variant="text" :disabled="searching" @click="loadMorePeople">{{ searchFailed ? '重试加载更多' : '加载更多' }}</UiButton></template>
-        </PerformancePersonSelect>
-      </PerformanceFormItem>
-      <PerformanceFormItem label="授权角色" required compact :invalid="roleRequired" error-message="请选择至少一个授权角色">
-        <PerformanceSearchSelect v-model="roleIds" :options="roles" aria-label="授权角色" :aria-invalid="roleRequired" placeholder="请选择授权角色" multiple inline-popup :disabled="loading || saving || loadFailed" />
-      </PerformanceFormItem>
-      <p v-if="error" class="authorization-error" role="alert">{{ error }} <UiButton v-if="loadFailed" variant="text" @click="loadRoles">重试</UiButton></p>
+      <UiSurface class="authorization-surface" radius="all" shadow min-width="0">
+        <PerformanceFormItem label="选择用户" required compact :invalid="userRequired" error-message="请选择用户">
+          <PerformancePersonSelect v-model="userId" :options="people" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search inline-popup tag-shape="round" @search="searchPeople" @close="resetPeopleSearch">
+            <template v-if="nextPeopleOffset !== null" #footer><UiButton variant="text" :disabled="searching" @click="loadMorePeople">{{ searchFailed ? '重试加载更多' : '加载更多' }}</UiButton></template>
+          </PerformancePersonSelect>
+        </PerformanceFormItem>
+        <PerformanceFormItem label="授权角色" required compact :invalid="roleRequired" error-message="请选择至少一个授权角色">
+          <PerformanceSearchSelect v-model="roleIds" :options="roles" aria-label="授权角色" :aria-invalid="roleRequired" placeholder="请选择授权角色" multiple inline-popup :disabled="loading || saving || loadFailed" />
+        </PerformanceFormItem>
+        <p v-if="error" class="authorization-error" role="alert">{{ error }} <UiButton v-if="loadFailed" variant="text" @click="loadRoles">重试</UiButton></p>
+      </UiSurface>
     </form>
   </UiFullScreenModal>
 </template>
@@ -25,6 +27,7 @@ import PerformancePersonSelect from './PerformancePersonSelect.vue'
 import PerformanceSearchSelect, { type PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import UiButton from '../ui/UiButton.vue'
 import UiFullScreenModal from '../ui/UiFullScreenModal.vue'
+import UiSurface from '../ui/UiSurface.vue'
 
 const props = defineProps<{ modelValue: boolean; mode: 'users' | 'rules'; authorization?: PerformanceUserAuthorization | null; rule?: PerformanceAuthRule | null }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
@@ -139,7 +142,8 @@ onBeforeUnmount(() => { ++loadVersion; resetPeopleSearch() })
 </script>
 
 <style scoped>
-.authorization-form { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--spacing-5); width: min(100%, var(--performance-form-surface-width)); min-width: 0; margin: var(--spacing-8) auto; padding-inline: var(--performance-form-surface-page-gap); }
-.authorization-form :deep(.performance-form-item__label) { font-weight: var(--font-weight-medium); }
+.authorization-form { box-sizing: border-box; width: 100%; min-width: 0; padding: var(--performance-form-surface-page-gap); }
+.authorization-surface { display: flex; flex-direction: column; gap: var(--spacing-5); width: min(100%, var(--performance-form-surface-width)); margin-inline: auto; }
+.authorization-surface :deep(.performance-form-item__label) { font-weight: var(--font-weight-medium); }
 .authorization-error { margin: 0; color: var(--performance-field-error-color); }
 </style>
