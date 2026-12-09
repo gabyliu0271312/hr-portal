@@ -5,6 +5,7 @@
     <div class="performance-form-item__control" :aria-describedby="describedBy">
       <slot />
     </div>
+    <p v-if="warning && !invalid" :id="warningId" class="performance-form-item__warning">{{ warning }}</p>
     <span v-if="hint && !invalid" class="performance-form-item__hint">{{ hint }}</span>
     <span v-if="invalid" :id="errorId" class="performance-form-item__error" role="alert">{{ errorMessage }}</span>
   </div>
@@ -20,6 +21,8 @@ withDefaults(defineProps<{
   invalid?: boolean
   errorMessage?: string
   hint?: string
+  warning?: string
+  warningId?: string
   errorId?: string
   describedBy?: string
   compact?: boolean
@@ -37,7 +40,8 @@ withDefaults(defineProps<{
 <style scoped>
 .performance-form-item { min-width: 0; margin-bottom: var(--performance-input-field-gap); }
 .performance-form-item--compact { margin-bottom: 0; }
-.performance-form-item__label { display: flex; align-items: baseline; min-height: 22px; margin-bottom: var(--performance-field-label-gap); column-gap: var(--performance-info-icon-gap); color: var(--color-text-primary); font-size: var(--font-size-md); font-weight: 600; line-height: var(--performance-input-line-height); }
+.performance-form-item__label { display: flex; align-items: baseline; min-height: var(--performance-input-line-height); margin-bottom: var(--performance-field-label-gap); column-gap: var(--performance-info-icon-gap); color: var(--color-text-primary); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); line-height: var(--performance-input-line-height); }
+.performance-form-item__warning { margin: var(--performance-field-warning-gap) 0 0; color: var(--performance-field-warning-color); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .performance-form-item__description { margin: 0 0 var(--spacing-2); color: var(--performance-field-help-color); font-size: var(--font-size-sm); line-height: var(--performance-field-error-line-height); }
 .performance-form-item__control { min-width: 0; }
 .performance-form-item__hint { display: block; margin-top: var(--performance-field-error-gap); color: var(--performance-field-help-color); font-size: var(--font-size-sm); line-height: var(--performance-field-error-line-height); }

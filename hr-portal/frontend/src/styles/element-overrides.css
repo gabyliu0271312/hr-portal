@@ -296,6 +296,9 @@
   box-shadow: var(--performance-submit-toast-shadow);
   transition: opacity .3s cubic-bezier(.34,.69,.1,1), transform .3s cubic-bezier(.34,.69,.1,1);
 }
+.el-message.performance-submit-toast--compact {
+  --el-message-padding: var(--performance-submit-toast-compact-padding);
+}
 .el-message.performance-submit-toast .el-message__icon {
   flex: 0 0 16px;
   width: 16px;

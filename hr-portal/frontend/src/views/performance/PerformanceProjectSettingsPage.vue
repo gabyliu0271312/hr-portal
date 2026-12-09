@@ -5,7 +5,7 @@
       <template #actions>
         <UiStepFlow :steps="steps" :current-step="currentStep" aria-label="项目设置步骤" />
         <UiButton v-if="currentStep > 0" variant="secondary" :disabled="saving || basicDialogSaving || flowSaving || checkingNext || conflicts.removing.value" @click="currentStep--">上一步</UiButton>
-        <UiButton variant="primary" :disabled="saving || basicDialogSaving || flowSaving || checkingNext || conflicts.removing.value" @click="nextStep">{{ currentStep === steps.length - 1 ? '完成' : '下一步' }}</UiButton>
+        <UiButton variant="primary" :disabled="saving || basicDialogSaving || flowSaving || checkingNext || conflicts.removing.value" @click="nextStep">{{ currentStep === steps.length - 1 ? (projectStatus === 'STARTED' ? '保存' : '完成') : '下一步' }}</UiButton>
       </template>
     </UiPageHeader>
 
@@ -120,6 +120,17 @@
       </section>
     </PerformanceContentSurface>
     </main>
+    <PerformanceConfirmDialog
+      v-model="resultTimeConfirmOpen"
+      appearance="result-opening"
+      confirm-variant="primary"
+      message="确定修改查看绩效结果的开始时间吗？"
+      description="确定修改后，对于仍未开通结果但符合开通条件的成员，系统将自动开通他们的结果；对于已开通结果的成员，将继续维持已开通的状态。"
+      cancel-text="取消"
+      confirm-text="确定"
+      :loading="saving"
+      @confirm="finishTimeStep(true)"
+    ><template #icon><InfoFilledIcon /></template></PerformanceConfirmDialog>
     <PerformanceConfirmDialog v-model="leaveConfirmOpen" message="修改尚未保存，确定离开此页面吗？" cancel-text="继续编辑" confirm-text="离开" confirm-variant="primary" @confirm="confirmLeave" />
     <p v-if="notice" class="page-notice" role="alert">{{ notice }}</p>
     <PerformanceTaskOverlay v-model="audiencePreviewOpen" :title="audiencePreviewTitle" :description="audiencePreviewDescription" @close="audiencePreviewOpen = false">
@@ -143,6 +154,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
+import InfoFilledIcon from '@/components/performance/InfoFilledIcon.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import PerformanceFormItem from '@/components/performance/PerformanceFormItem.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
@@ -163,7 +175,7 @@ import type { ReminderProvider } from '@/components/performance/performanceRemin
 import { performanceOtherSettingsApi, performanceProjectApi, type PerformanceCycleProjectShell, type PerformanceDistributionAssessmentOption, type PerformanceProjectFlowSettings as ProjectFlowSettings, type PerformanceProjectPayload, type PerformanceProjectTemplate, type PerformanceWorkflowNode, type PerformanceEvaluatorOptions, type PerformanceEvaluatorPreviewPayload, type PerformanceEvaluatorPreviewSummary } from '@/api/performance'
 import PerformanceProjectFlowSettings from '@/components/performance/PerformanceProjectFlowSettings.vue'
 import PerformanceProjectTimeSettings from '@/components/performance/PerformanceProjectTimeSettings.vue'
-import { initializeProjectFlow, ensureCalibrationPhaseIds, syncCalibrationPhaseTimes, projectNodeTimeError, projectCalibrationRangeError, changedProjectSettings, projectSettingsEqual, projectFlowWithLocalTimes, calibrationOperations, calibrationHasNewPhases, type ProjectSettingsResponse, type ProjectSettingsPatch } from '@/components/performance/performanceProjectCalibration'
+import { initializeProjectFlow, ensureCalibrationPhaseIds, syncCalibrationPhaseTimes, projectNodeTimeError, projectTimeTimestamp, projectCalibrationRangeError, changedProjectSettings, projectSettingsEqual, projectFlowWithLocalTimes, calibrationOperations, calibrationHasNewPhases, type ProjectSettingsResponse, type ProjectSettingsPatch } from '@/components/performance/performanceProjectCalibration'
 import PerformanceDateTimeField from '@/components/performance/PerformanceDateTimeField.vue'
 import { shanghaiLocalToUtcIso, utcToShanghaiLocal } from '@/utils/datetime'
 
@@ -196,6 +208,7 @@ const flowSaving = ref(false)
 const infoSubmitted = ref(false)
 const flowValidationSubmitted = ref(false)
 const leaveConfirmOpen = ref(false)
+const resultTimeConfirmOpen = ref(false)
 let leaveTarget: Parameters<typeof router.push>[0] = { name: 'PerformanceCycles' }
 let leaving = false
 const infoErrors = computed(() => ({
@@ -204,7 +217,10 @@ const infoErrors = computed(() => ({
   audience: infoSubmitted.value && !audienceLocked.value && !previewRulesValid() ? '请完善被评估人筛选条件' : '',
 }))
 const dirty = computed(() => Boolean(displayBaseline.value && !projectSettingsEqual(displayBaseline.value, payload()) || flowPending.value || basicDialogOpen.value))
-function showSaved() { notice.value = ''; ElMessage.success({ message: '保存成功', customClass: 'performance-submit-toast', offset: 40, duration: 3000 }) }
+function showSaved(finalStep = false) {
+  notice.value = ''
+  ElMessage.success({ message: '保存成功', customClass: finalStep ? 'performance-submit-toast performance-submit-toast--compact' : 'performance-submit-toast', offset: 40, duration: 3000 })
+}
 function calibrationMissing() { return workflowNodes.value.some(node => { if (node.node_type !== 'calibration') return false; const phases = form.flow_settings.node_settings[workflowNodeKey(node)]?.calibration?.phases; return !phases?.length || phases.some(phase => !phase.rules?.length) }) }
 const steps = [{ key: 'info', label: '项目信息' }, { key: 'flow', label: '流程设置' }, { key: 'time', label: '起止时间' }]
 const form = reactive<{ name: string; description: string; administrators: string[]; template_id: number | null; start_at: string; end_at: string; evaluator_rules: NonNullable<PerformanceProjectPayload['evaluator_rules']>; flow_settings: ProjectFlowSettings }>({ name: '', description: '', administrators: [], template_id: null, start_at: '', end_at: '', evaluator_rules: { groups: [{ conditions: [{ field: '', operator: 'include', values: [] }] }] }, flow_settings: { node_settings: {}, node_times: {} } })
@@ -438,6 +454,16 @@ function flowSaved(project: ProjectSettingsResponse, submitted?: ProjectFlowSett
   if (project.calibration_base_digest !== undefined) calibrationBaseDigest.value = project.calibration_base_digest
   if (project.editing_policy) editingPolicy.value = project.editing_policy
 }
+function needsResultTimeConfirmation(now = Date.now()) {
+  return projectStatus.value === 'STARTED' && workflowNodes.value.some(node => {
+    if (node.node_type !== 'result_view') return false
+    const key = workflowNodeKey(node)
+    const start = projectTimeTimestamp(form.flow_settings.node_times[key]?.start_at)
+    const savedStart = projectTimeTimestamp(displayBaseline.value?.flow_settings?.node_times[key]?.start_at)
+    return start < now && start !== savedStart
+  })
+}
+
 async function saveDraft(finalize = false) {
   if (!projectId.value || !rawBaseline.value || !displayBaseline.value) return true
   if (flowPending.value) { validationError.value = '请先确认或取消当前流程配置'; return false }
@@ -478,7 +504,7 @@ async function saveDraft(finalize = false) {
 }
 async function nextStep() {
   if (currentStep.value === 0 && !validate()) return
-  if (saving.value || basicDialogSaving.value || flowSaving.value || checkingNext.value || conflicts.removing.value) return
+  if (saving.value || basicDialogSaving.value || flowSaving.value || checkingNext.value || conflicts.removing.value || resultTimeConfirmOpen.value) return
   if (currentStep.value === 0 && !audienceLocked.value) {
     checkingNext.value = true
     const clear = await conflicts.check()
@@ -501,29 +527,37 @@ async function nextStep() {
     }
   }
   if (currentStep.value < steps.length - 1) {
+    if (currentStep.value === 1 && needsResultTimeConfirmation()) { currentStep.value += 1; return }
     const deferred = Boolean(displayBaseline.value && calibrationHasNewPhases(displayBaseline.value.flow_settings!, form.flow_settings))
     if (await saveDraft()) { currentStep.value += 1; if (!deferred) showSaved() }
     return
   }
+  await finishTimeStep()
+}
+async function finishTimeStep(confirmed = false) {
+  if (saving.value || (confirmed && !resultTimeConfirmOpen.value)) return
   flowValidationSubmitted.value = true
-  if (calibrationMissing()) { currentStep.value = 1; return }
+  if (calibrationMissing()) { resultTimeConfirmOpen.value = false; currentStep.value = 1; return }
   timeValidationSubmitted.value = true
-  const timeError = projectNodeTimeError(workflowNodes.value, form.flow_settings, Date.now(), projectStatus.value, rawBaseline.value?.flow_settings)
-  if (timeError) return
+  const now = Date.now()
+  if (projectNodeTimeError(workflowNodes.value, form.flow_settings, now, projectStatus.value, rawBaseline.value?.flow_settings)) { resultTimeConfirmOpen.value = false; return }
   validationError.value = ''
-  if (!validate() || saving.value) return
-  if (await saveDraft(true)) { savedView.value = true; showSaved(); leaving = true; await router.push({ name: 'PerformanceCycles' }) }
+  if (!validate()) { resultTimeConfirmOpen.value = false; return }
+  if (!confirmed && needsResultTimeConfirmation(now)) { resultTimeConfirmOpen.value = true; return }
+  const saved = await saveDraft(true)
+  resultTimeConfirmOpen.value = false
+  if (saved) { savedView.value = true; showSaved(true); leaving = true; await router.push({ name: 'PerformanceCycles' }) }
 }
 function confirmLeave() { if (saving.value || basicDialogSaving.value || flowSaving.value) return; leaveConfirmOpen.value = false; leaving = true; void router.push(leaveTarget) }
 function warnUnsaved(event: BeforeUnloadEvent) { if (dirty.value || saving.value || basicDialogSaving.value || flowSaving.value) { event.preventDefault(); event.returnValue = '' } }
 function goBack() {
-  if (saving.value || basicDialogSaving.value || flowSaving.value) return
+  if (saving.value || basicDialogSaving.value || flowSaving.value || resultTimeConfirmOpen.value) return
   leaveTarget = { name: 'PerformanceCycles' }
   if (dirty.value) { leaveConfirmOpen.value = true; return }
   void router.push(leaveTarget)
 }
 onBeforeRouteLeave((to) => {
-  if (saving.value || basicDialogSaving.value || flowSaving.value) return false
+  if (saving.value || basicDialogSaving.value || flowSaving.value || resultTimeConfirmOpen.value) return false
   if (leaving || !dirty.value) return true
   leaveTarget = to
   leaveConfirmOpen.value = true
@@ -547,13 +581,34 @@ onBeforeUnmount(() => { ++previewRevision; if (previewTimer) clearTimeout(previe
 </script>
 
 <style scoped>
-.project-settings-page { position: fixed; inset: 0; z-index: 100; min-width: 1200px; min-height: 0; padding-top: 0; box-sizing: border-box; overflow: auto; background: var(--color-bg-page); color: var(--color-text-primary); }
+.project-settings-page { position: fixed; inset: 0; z-index: var(--z-index-drawer); min-width: var(--performance-project-settings-min-width); box-sizing: border-box; overflow: auto; background: var(--ui-page-background); color: var(--color-text-primary); }
 .project-settings-page > :deep(.full-screen-modal-header) { position: sticky; top: 0; }
-.project-status-badge { padding: 4px 8px; border-radius: 4px; background: var(--color-warning-light); color: var(--color-warning); font-size: 14px; }
-.project-settings-content { display: block; width: var(--performance-form-surface-width); max-width: calc(100% - 2 * var(--performance-form-surface-page-gap)); margin: var(--performance-form-surface-page-gap) auto; padding: 0; box-sizing: border-box; }.project-settings-content :deep(.settings-surface) { display: grid; gap: 16px; padding: 0; background: transparent; box-shadow: none; }.settings-card { width: 100%; box-sizing: border-box; padding: 24px 32px; border-radius: 8px; background: var(--color-bg-card); box-shadow: 0 1px 4px rgba(31,35,41,.05); }.settings-card.flow-card,.settings-card.time-card { padding: 0; background: transparent; box-shadow: none; }.card-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }.card-heading h1 { margin: 0; }.rule-group-heading :deep(.performance-icon-button),.rule-row :deep(.performance-icon-button) { --performance-icon-button-size: 24px; width: 24px; height: 24px; }.settings-card h1,.settings-card h2 { margin: 0 0 10px; font-size: 20px; line-height: 28px; }.settings-card h2 { font-size: 18px; }.hint,.muted { margin: 0 0 18px; color: var(--color-text-secondary); font-size: 14px; line-height: 22px; }
+.project-status-badge { padding: var(--spacing-1) var(--spacing-2); border-radius: var(--radius-sm); background: var(--color-warning-light); color: var(--color-warning); font-size: var(--font-size-md); }
+.project-settings-content { width: var(--performance-form-surface-width); max-width: calc(100% - 2 * var(--performance-form-surface-page-gap)); margin: var(--performance-form-surface-page-gap) auto; box-sizing: border-box; }
+.project-settings-content :deep(.settings-surface) { display: grid; gap: var(--spacing-4); padding: 0; background: transparent; box-shadow: none; }
+.settings-card { width: 100%; box-sizing: border-box; padding: var(--spacing-6) var(--spacing-7); border-radius: var(--radius-lg); background: var(--color-surface-card); box-shadow: var(--performance-content-surface-shadow); }
+.settings-card.flow-card, .settings-card.time-card { padding: 0; background: transparent; box-shadow: none; }
+.card-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--performance-input-field-gap); }
+.settings-card h1, .settings-card h2 { margin: 0 0 var(--spacing-25); font-size: var(--font-size-xl); line-height: var(--performance-header-inner-height); }
+.card-heading h1 { margin: 0; }
+.settings-card h2 { font-size: var(--performance-page-title-size); }
+.hint { margin: 0 0 var(--performance-input-field-gap); color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
 .audience-summary { margin: 0 0 var(--spacing-2); }
-.audience-summary h3 { margin: 0; color: var(--color-text-primary); font: 600 var(--font-size-lg)/24px var(--font-sans); }
-.audience-summary p { margin: var(--spacing-1) 0 0; color: var(--performance-settings-text-secondary); font: 400 var(--font-size-md)/22px var(--font-sans); }
+.audience-summary h3 { margin: 0; color: var(--color-text-primary); font: 600 var(--font-size-lg)/var(--performance-header-title-line-height) var(--font-sans); }
+.audience-summary p { margin: var(--spacing-1) 0 0; color: var(--performance-settings-text-secondary); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
 .audience-summary button { padding: 0; border: 0; background: transparent; color: var(--performance-button-text-color); cursor: pointer; font: inherit; }
-.audience-summary button:disabled { color: var(--performance-button-link-disabled-color); cursor: default; }.basic-grid,.date-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 48px; }.basic-grid .basic-field,.date-grid label { display: grid; gap: 8px; color: var(--color-text-secondary); font-size: 14px; }.basic-grid .basic-label,.date-grid label span { color: var(--color-text-secondary); }.basic-field { min-width: 0; }.basic-value { min-width: 0; color: var(--color-text-primary); font: 400 var(--font-size-md)/22px var(--font-sans); }.project-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.administrator-tags { display: flex; flex-wrap: wrap; gap: 6px; }.administrator-tags :deep(.performance-select-shell__tag) { margin: 0; --performance-select-tag-content-max-width: 100%; }.basic-grid input,.basic-grid textarea,.date-grid input { box-sizing: border-box; width: 100%; padding: 7px 10px; border-radius: var(--control-radius); color: var(--color-text-primary); background: var(--color-bg-card); font: inherit; }.basic-grid input:not(.ui-field-state),.basic-grid textarea,.date-grid input { border: var(--ui-control-border-width) solid var(--color-line-control); }.basic-grid textarea { min-height: 66px; field-sizing: content; resize: none; overflow-y: hidden; }.rule-group { margin-top: 16px; padding: 16px; border-radius: 8px; background: var(--color-bg-page); }.rule-group-heading { display: flex; justify-content: space-between; margin-bottom: 12px; font-weight: 600; }.rule-group-heading button,.rule-row button { border: 0; background: transparent; color: var(--color-text-secondary); cursor: pointer; }.rule-row { display: grid; grid-template-columns: 140px 120px 1fr 32px; gap: 8px; margin-top: 8px; }.rule-row select,.rule-row input { min-width: 0; height: 32px; box-sizing: border-box; padding: 4px 8px; border: 1px solid var(--color-line-control); border-radius: 6px; background: var(--color-bg-card); font: inherit; }.rule-row .condition-values { height: 32px; }.or-divider { margin: 16px -16px 0; padding-top: 12px; border-top: 1px solid var(--performance-popover-border); color: var(--color-text-secondary); }.add-group { margin-top: 16px; }.required { color: var(--color-danger); }.error { margin: 12px 0 0; color: var(--color-danger); }.flow-summary { display: grid; gap: 8px; padding: 20px; border: 1px solid var(--performance-template-header-border); border-radius: 8px; }.flow-summary span { color: var(--color-text-secondary); }.flow-setting-error { display: flex; align-items: center; gap: var(--spacing-3); margin: 12px 0 0 52px; color: var(--color-danger); font-size: var(--font-size-md); }.page-notice { position: fixed; right: 24px; bottom: 24px; z-index: 10; padding: 12px 16px; border: var(--performance-popover-border-width) solid var(--performance-template-error-border); border-radius: var(--radius-md); background: var(--performance-template-error-background); color: var(--color-text-danger-strong); }
+.audience-summary button:disabled { color: var(--performance-button-link-disabled-color); cursor: default; }
+.basic-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-5) calc(2 * var(--spacing-6)); }
+.basic-field { display: grid; min-width: 0; gap: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-md); }
+.basic-value { min-width: 0; color: var(--color-text-primary); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
+.project-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.administrator-tags { display: flex; flex-wrap: wrap; gap: calc(var(--spacing-3) / 2); }
+.administrator-tags :deep(.performance-select-shell__tag) { margin: 0; --performance-select-tag-content-max-width: 100%; }
+.basic-grid input { box-sizing: border-box; width: 100%; padding: calc(var(--spacing-2) - var(--ui-control-border-width)) var(--spacing-25); border-radius: var(--control-radius); color: var(--color-text-primary); background: var(--color-surface-card); font: inherit; }
+.basic-grid input:not(.ui-field-state) { border: var(--ui-control-border-width) solid var(--color-line-control); }
+.required, .error { color: var(--color-danger); }
+.error { margin: var(--spacing-3) 0 0; }
+.flow-summary { display: grid; gap: var(--spacing-2); padding: var(--spacing-5); border: var(--ui-control-border-width) solid var(--performance-template-header-border); border-radius: var(--radius-lg); }
+.flow-setting-error { display: flex; align-items: center; gap: var(--spacing-3); margin: var(--spacing-3) 0 0 calc(var(--spacing-8) + var(--spacing-3)); color: var(--color-danger); font-size: var(--font-size-md); }
+.page-notice { position: fixed; right: var(--spacing-6); bottom: var(--spacing-6); padding: var(--spacing-3) var(--spacing-4); border: var(--performance-popover-border-width) solid var(--performance-template-error-border); border-radius: var(--radius-md); background: var(--performance-template-error-background); color: var(--color-text-danger-strong); }
 </style>
