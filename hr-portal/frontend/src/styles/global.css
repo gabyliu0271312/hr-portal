@@ -9,6 +9,45 @@
   box-sizing: border-box;
 }
 
+.ui-field-state {
+  --ui-field-state-border: var(--control-border);
+  --ui-field-state-placeholder: var(--ui-field-placeholder-text);
+  border: var(--ui-control-border-width) solid var(--ui-field-state-border);
+  outline: none;
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.ui-field-state:where(:hover) {
+  --ui-field-state-border: var(--performance-field-border-hover);
+}
+
+.ui-field-state:where(:focus-within, [aria-expanded='true'], .is-open) {
+  --ui-field-state-border: var(--control-focus-border);
+}
+
+.ui-field-state:where(:disabled, [aria-disabled='true']) {
+  --ui-field-state-border: var(--control-border);
+  --ui-field-state-placeholder: var(--performance-field-disabled-text);
+  background: var(--performance-field-disabled-background);
+  color: var(--performance-field-disabled-text);
+  cursor: not-allowed;
+}
+
+.ui-field-state:where([aria-invalid='true']) {
+  --ui-field-state-border: var(--performance-field-border-invalid);
+}
+
+.ui-field-state:where(:focus-visible, :has(:focus-visible)):not(:where(:disabled, [aria-disabled='true'])) {
+  outline: calc(2 * var(--ui-control-border-width)) solid var(--ui-field-state-border);
+  outline-offset: calc(-2 * var(--ui-control-border-width));
+}
+
+.ui-field-state::placeholder,
+.ui-field-state :where(input, textarea)::placeholder {
+  color: var(--ui-field-state-placeholder);
+  opacity: initial;
+}
+
 html {
   scrollbar-gutter: stable;
 }

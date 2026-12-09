@@ -79,7 +79,7 @@ async function change(event: Event) {
 .ui-checkbox__input:focus-visible + .ui-checkbox__box { outline: var(--ui-radio-focus-width) solid var(--ui-checkbox-hover); outline-offset: var(--ui-radio-focus-width); }
 .ui-checkbox:not(.is-disabled, .is-readonly) .ui-checkbox__input[aria-invalid='true'] + .ui-checkbox__box { border-color: var(--performance-field-error-color); }
 .ui-checkbox.is-disabled { color: var(--color-text-disabled); cursor: not-allowed; }
-.ui-checkbox.is-disabled .ui-checkbox__box { background: var(--color-surface-disabled); border-color: var(--ui-checkbox-disabled); }
+.ui-checkbox.is-disabled .ui-checkbox__box { background: var(--color-surface-disabled); border-color: var(--ui-checkbox-disabled); color: var(--color-surface-disabled); }
 .ui-checkbox.is-disabled .ui-checkbox__box.is-marked { background: var(--ui-checkbox-disabled); }
 .ui-checkbox.is-readonly { cursor: default; }
 </style>

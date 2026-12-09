@@ -1,7 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PerformanceRoleCreate from './PerformanceRoleCreate.vue'
-import roleCreateSource from './PerformanceRoleCreate.vue?raw'
 
 const performanceRoleApi = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), update: vi.fn() }))
 vi.mock('@/api/performance', () => ({ performanceRoleApi }))
@@ -41,10 +40,11 @@ describe('PerformanceRoleCreate', () => {
     expect(wrapper.find('.save').text()).toBe('保存')
     expect(wrapper.find('[aria-label="角色名称"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="角色描述"]').exists()).toBe(true)
-    expect(wrapper.find('.role-form-card').exists()).toBe(true)
-    expect(wrapper.find('.language-tag').text()).toBe('中文')
-    expect(roleCreateSource).toContain('.role-textarea-wrap :deep(.native-textarea) { height: 116px; min-height: 116px; }')
-    expect(roleCreateSource).not.toContain('min-height: 349px')
+    expect(wrapper.get('.role-form-card').classes()).toContain('ui-surface')
+    expect(wrapper.get('#performance-role-name').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('#performance-role-description').attributes('disabled')).toBeUndefined()
+    expect(wrapper.findAll('.role-form-card .ui-tag').map(tag => tag.text())).toEqual(['中文', '中文'])
+    expect(wrapper.get('#performance-role-description').classes()).toContain('native-textarea--tall')
   })
 
   it('returns to the role list from the public header', async () => {
@@ -122,7 +122,7 @@ describe('PerformanceRoleCreate', () => {
     },
   )
 
-  it('loads a system role into the edit form and locks its name and permissions', async () => {
+  it('locks system role fields and preserves checked, unchecked and mixed tree states', async () => {
     routeParams.value = { roleId: '11' }
     performanceRoleApi.get.mockResolvedValue({
       id: 11,
@@ -134,16 +134,25 @@ describe('PerformanceRoleCreate', () => {
       is_system: true,
       is_active: true,
       updated_at: '2026-09-23T00:00:00Z',
-      function_permission_keys: [],
+      function_permission_keys: ['performance.backend.cycles-projects'],
     })
     const wrapper = mount(PerformanceRoleCreate, { global: { stubs } })
     await flushPromises()
 
     expect(wrapper.find('.page-header').text()).toContain('编辑角色')
     expect(wrapper.get('#performance-role-name').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.feishu-input-wrap').attributes('aria-disabled')).toBe('true')
     expect((wrapper.get('#performance-role-name').element as HTMLInputElement).value).toBe('HRBP')
+    expect(wrapper.get('#performance-role-description').attributes('disabled')).toBeDefined()
     expect((wrapper.get('#performance-role-description').element as HTMLTextAreaElement).value).toBe('可以查看部门以及部门下的员工信息')
-    expect(wrapper.findAll('input[type="checkbox"][disabled]').length).toBeGreaterThan(0)
+    expect(wrapper.get('.textarea-suffix .count').classes()).toContain('ui-tag--muted')
+    const disabledCheckboxes = wrapper.findAll<HTMLInputElement>('input[type="checkbox"]:disabled')
+    expect(disabledCheckboxes.some(input => input.element.checked)).toBe(true)
+    expect(disabledCheckboxes.some(input => !input.element.checked && !input.element.indeterminate)).toBe(true)
+    expect(disabledCheckboxes.some(input => input.element.indeterminate)).toBe(true)
+    expect(wrapper.find('.permission-node--disabled .ui-checkbox--compact').exists()).toBe(true)
+    await wrapper.get('button[aria-label="收起绩效后台"]').trigger('click')
+    expect(wrapper.get('button[aria-label="展开绩效后台"]').attributes('aria-expanded')).toBe('false')
     routeParams.value = {}
   })
 })

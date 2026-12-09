@@ -1,74 +1,63 @@
 <template>
-  <div class="role-create-workspace">
-    <UiPageHeader :title="isEdit ? '编辑角色' : '新建角色'" @back="goBack">
-      <template #actions>
-        <PermissionButton
-          menu="performance.admin"
-          :op="isEdit ? 'U' : 'C'"
-          type="primary"
-          aria-label="保存角色"
-          :disabled="saving || loading"
-          @click="save"
-        >
-          保存
-        </PermissionButton>
-      </template>
-    </UiPageHeader>
+  <UiFullScreenModal :title="isEdit ? '编辑角色' : '新建角色'" :show-footer="false" @back="goBack">
+    <template #actions>
+      <PermissionButton
+        menu="performance.admin"
+        :op="isEdit ? 'U' : 'C'"
+        type="primary"
+        aria-label="保存角色"
+        :disabled="saving || loading"
+        @click="save"
+      >
+        保存
+      </PermissionButton>
+    </template>
 
-    <main class="role-create-content">
-      <section class="role-form-card" aria-labelledby="role-create-title">
-        <div class="role-form-item" :class="{ 'is-invalid': nameError }">
-          <div class="role-form-label">
-            <span>角色名称</span><span v-if="!isEdit" class="required-mark">*</span>
+    <div class="role-create-content">
+      <UiSurface class="role-form-card" radius="all" min-width="0" shadow>
+        <PerformanceFormItem label="角色名称" input-id="performance-role-name" :required="!isEdit" :invalid="Boolean(nameError)" :error-message="nameError" error-id="performance-role-name-error" compact>
+          <div class="role-control-line">
+            <PerformanceTextField
+              v-model="roleName"
+              variant="feishu-input"
+              input-id="performance-role-name"
+              :invalid="Boolean(nameError)"
+              :aria-describedby="nameError ? 'performance-role-name-error' : undefined"
+              aria-label="角色名称"
+              :disabled="isSystemRole"
+            >
+              <template #suffix><UiTag size="small" muted>中文</UiTag></template>
+            </PerformanceTextField>
+            <PerformanceTextButton v-if="!isSystemRole" aria-label="添加角色名称语言" @click="notifyLanguageUnavailable">
+              <template #icon><AddOutlinedIcon /></template>
+            </PerformanceTextButton>
           </div>
-          <div class="role-form-control">
-            <div class="role-control-line">
-              <PerformanceTextField
-                v-model="roleName"
-                variant="feishu-input"
-                input-id="performance-role-name"
-                :invalid="Boolean(nameError)"
-                aria-label="角色名称"
-                :disabled="isSystemRole"
-                width="100%"
-              >
-                <template #suffix><span class="language-tag">中文</span></template>
-              </PerformanceTextField>
-              <PerformanceTextButton v-if="!isSystemRole" aria-label="添加角色名称语言" @click="notifyLanguageUnavailable">
-                <template #icon><AddOutlinedIcon /></template>
-              </PerformanceTextButton>
-            </div>
-            <span v-if="nameError" class="field-error" role="alert">{{ nameError }}</span>
-          </div>
-        </div>
+        </PerformanceFormItem>
 
-        <div class="role-form-item">
-          <div class="role-form-label"><span>描述</span></div>
-          <div class="role-form-control">
-            <div class="role-control-line role-description-line">
-              <div class="role-textarea-wrap">
-                <PerformanceTextField
-                  v-model="description"
-                  type="textarea"
-                  :maxlength="2000"
-                  show-count
-                  input-id="performance-role-description"
-                  aria-label="角色描述"
-                  width="100%"
-                />
-                <span class="language-tag role-description-language">中文</span>
-              </div>
-              <PerformanceTextButton aria-label="添加角色描述语言" @click="notifyLanguageUnavailable">
-                <template #icon><AddOutlinedIcon /></template>
-              </PerformanceTextButton>
-            </div>
+        <PerformanceFormItem label="描述" input-id="performance-role-description" compact>
+          <div class="role-control-line role-control-line--textarea">
+            <PerformanceTextField
+              v-model="description"
+              type="textarea"
+              textarea-size="tall"
+              :maxlength="2000"
+              show-count
+              input-id="performance-role-description"
+              aria-label="角色描述"
+              :disabled="isSystemRole"
+            >
+              <template #suffix><UiTag variant="neutral-filled" size="small" muted>中文</UiTag></template>
+            </PerformanceTextField>
+            <PerformanceTextButton v-if="!isSystemRole" aria-label="添加角色描述语言" @click="notifyLanguageUnavailable">
+              <template #icon><AddOutlinedIcon /></template>
+            </PerformanceTextButton>
           </div>
-        </div>
-      </section>
+        </PerformanceFormItem>
+      </UiSurface>
 
       <PerformanceFunctionPermissionTree v-model="functionPermissionKeys" :disabled-keys="disabledPermissionKeys" />
-    </main>
-  </div>
+    </div>
+  </UiFullScreenModal>
 </template>
 
 <script setup lang="ts">
@@ -77,7 +66,10 @@ import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { performanceRoleApi, type PerformanceRoleListItem } from '@/api/performance'
 import AddOutlinedIcon from '@/components/performance/AddOutlinedIcon.vue'
-import UiPageHeader from '@/components/ui/UiPageHeader.vue'
+import UiFullScreenModal from '@/components/ui/UiFullScreenModal.vue'
+import UiSurface from '@/components/ui/UiSurface.vue'
+import UiTag from '@/components/ui/UiTag.vue'
+import PerformanceFormItem from '@/components/performance/PerformanceFormItem.vue'
 import PerformanceFunctionPermissionTree from '@/components/performance/PerformanceFunctionPermissionTree.vue'
 import PerformanceTextButton from '@/components/performance/PerformanceTextButton.vue'
 import PerformanceTextField from '@/components/performance/PerformanceTextField.vue'
@@ -192,23 +184,8 @@ async function save() {
 </script>
 
 <style scoped>
-.role-create-workspace { position: fixed; z-index: 100; inset: 0; display: flex; min-width: 0; flex-direction: column; overflow: auto; background: #f5f6f7; color: #1f2329; font-family: var(--font-sans); }
-.role-create-workspace :deep(.full-screen-modal-header) { position: sticky; flex: 0 0 var(--layout-topbar-height); }
-.role-create-content { display: flex; min-height: 0; align-items: center; justify-content: flex-start; padding: 32px 24px; flex-direction: column; flex: 1 1 auto; }
-.role-form-card { box-sizing: border-box; width: min(100%, 800px); margin-bottom: 16px; padding: 20px; border: 1px solid transparent; border-radius: 8px; background: #fff; box-shadow: rgba(31, 35, 41, .02) 0 1px 2px -2px, rgba(31, 35, 41, .02) 0 2px 4px, rgba(31, 35, 41, .02) 0 2px 8px 2px; }
-.role-form-item { display: flex; min-width: 0; flex-direction: column; gap: 8px; margin-bottom: 20px; color: #1f2329; font-size: 14px; line-height: 22px; }
-.role-form-item:last-child { margin-bottom: 0; }
-.role-form-label { display: flex; align-items: baseline; min-height: 22px; font-weight: 600; }
-.required-mark { margin-left: 2px; color: #f54a45; font-family: SimSun, sans-serif; font-weight: 400; }
-.role-form-control { display: flex; min-width: 0; flex-direction: column; }
-.role-control-line { display: flex; min-width: 0; align-items: center; gap: 4px; }
-.role-control-line :deep(.performance-text-field) { flex: 1 1 auto; }
-.role-description-line { align-items: flex-start; }
-.role-textarea-wrap { position: relative; min-width: 0; flex: 1 1 auto; }
-.role-textarea-wrap :deep(.performance-text-field) { width: 100%; }
-.role-textarea-wrap :deep(.native-textarea) { height: 116px; min-height: 116px; }
-.language-tag { display: inline-flex; align-items: center; min-height: 22px; padding: 0 6px; box-sizing: border-box; border-radius: 4px; background: rgba(31, 35, 41, .1); color: #646a73; font-size: 12px; font-weight: 400; line-height: 20px; white-space: nowrap; }
-.role-description-language { position: absolute; right: 54px; bottom: 8px; background: #eff0f1; pointer-events: none; }
-.field-error { margin-top: 2px; color: #f54a45; font-size: 14px; line-height: 22px; }
-@media (max-width: 640px) { .role-create-content { padding: 16px; }.role-form-card { padding: 20px 16px 28px; } }
+.role-create-content { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; align-items: center; gap: var(--spacing-4); padding: var(--spacing-7) var(--spacing-4); }
+.role-form-card { width: min(100%, var(--performance-form-surface-width)); display: grid; gap: var(--spacing-5); }
+.role-control-line { display: flex; min-width: 0; align-items: center; gap: var(--spacing-1); }
+.role-control-line--textarea { align-items: flex-start; }
 </style>
