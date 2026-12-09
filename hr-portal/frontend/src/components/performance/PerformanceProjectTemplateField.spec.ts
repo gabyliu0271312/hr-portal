@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import PerformanceProjectTemplateField from './PerformanceProjectTemplateField.vue'
 import PerformanceTemplatePickerDialog from './PerformanceTemplatePickerDialog.vue'
 import PerformanceTemplatePreviewButton from './PerformanceTemplatePreviewButton.vue'
+import { performanceTemplateApi } from '@/api/performance'
 import fieldSource from './PerformanceProjectTemplateField.vue?raw'
 import { readFileSync } from 'node:fs'
 
@@ -78,28 +79,49 @@ describe('project template selection', () => {
     wrapper.unmount()
   })
 
-  it('enables the preview button in the card and every candidate, opening the preview dialog', async () => {
-    const wrapper = field({ modelValue: 11 })
-    await wrapper.get('[aria-label="切换模板"]').trigger('click')
-    expect(wrapper.findAllComponents(PerformanceTemplatePreviewButton)).toHaveLength(3)
-    const previews = wrapper.findAll('button').filter(item => item.attributes('aria-label')?.startsWith('预览'))
-    expect(previews).toHaveLength(3)
-    expect(previews.every(button => button.text() === '预览')).toBe(true)
-    expect(previews.every(button => button.attributes('disabled') === undefined)).toBe(true)
-    // 卡片上的预览按钮：打开预览弹窗（加载所选模板）
-    await previews[0].trigger('click')
-    expect(wrapper.find('[aria-label="模板预览"]').exists()).toBe(true)
+  it('uses one preview for a candidate and the selected card, disabling only the use action after selection', async () => {
+    vi.mocked(performanceTemplateApi.getWorkflow).mockClear()
+    const wrapper = field()
+    await action(wrapper, '选择绩效模板').trigger('click')
+    expect(wrapper.findAllComponents(PerformanceTemplatePreviewButton)).toHaveLength(2)
+    await wrapper.findAll('button').filter(item => item.text() === '预览')[1].trigger('click')
+    const preview = () => wrapper.get('.performance-template-preview-dialog')
+    const title = () => preview().get('.full-screen-modal-header-title')
+    const use = () => preview().get('button.template-preview-use')
+    expect(title().text()).toBe(`预览${templates[1].name}`)
+    expect(title().attributes('id')).toBe(preview().attributes('aria-labelledby'))
+    expect(preview().get('.full-screen-modal-header-back').text()).toBe('返回')
+    expect(preview().find('button[aria-label="关闭"]').exists()).toBe(false)
+    expect(preview().find('[aria-label="模板预览"]').exists()).toBe(true)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(use().text()).toBe('使用模板')
+    expect(use().attributes('disabled')).toBeUndefined()
+    await use().trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[12]])
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+    await wrapper.setProps({ modelValue: 12 })
+    const cardPreview = wrapper.get('.selected-template button[aria-label="预览"]')
+    expect(cardPreview.attributes('disabled')).toBeUndefined()
+    await cardPreview.trigger('click')
+    expect(title().text()).toBe(`预览${templates[1].name}`)
+    expect(preview().find('[aria-label="模板预览"]').exists()).toBe(true)
+    expect(use().attributes('disabled')).toBeDefined()
+    await use().trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[12]])
+    expect(vi.mocked(performanceTemplateApi.getWorkflow).mock.calls).toEqual([[12], [12]])
     wrapper.unmount()
   })
 
-  it('opens the preview dialog for a candidate template from the picker', async () => {
+  it('returns to the picker without changing its draft or selecting the previewed template', async () => {
     const wrapper = field({ modelValue: 11 })
     await wrapper.get('[aria-label="切换模板"]').trigger('click')
-    const previews = wrapper.findAll('button').filter(item => item.attributes('aria-label')?.startsWith('预览'))
-    // previews[0] 是卡片上的预览，previews[1]/[2] 是候选列表里的
-    await previews[2].trigger('click')
-    expect(wrapper.find('[aria-label="模板预览"]').exists()).toBe(true)
+    await wrapper.findAll('input[type="radio"]')[1].setValue()
+    await wrapper.findAll('button').filter(item => item.text() === '预览')[1].trigger('click')
+    expect(wrapper.get('.template-preview-use').attributes('disabled')).toBeDefined()
+    await wrapper.get('.performance-template-preview-dialog .full-screen-modal-header-back').trigger('click')
+    expect(wrapper.find('.performance-template-preview-dialog').exists()).toBe(false)
+    expect((wrapper.findAll('input[type="radio"]')[1].element as HTMLInputElement).checked).toBe(true)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     wrapper.unmount()
   })
@@ -128,10 +150,25 @@ describe('project template selection', () => {
     wrapper.unmount()
   })
 
-  it('prevents switching a locked project and selecting an inactive candidate', async () => {
+  it('keeps the selected template preview available without allowing changes when locked', async () => {
     const wrapper = field({ modelValue: 11, disabled: true })
-    expect(wrapper.get('[aria-label="切换模板"]').attributes('disabled')).toBeDefined()
-    await wrapper.setProps({ disabled: false, templates: [{ ...templates[0], status: 'inactive' }, templates[1]] })
+    const switchButton = wrapper.get('[aria-label="切换模板"]')
+    expect(switchButton.attributes('disabled')).toBeDefined()
+    await switchButton.trigger('click')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+
+    const previewButton = wrapper.get('.selected-template button[aria-label="预览"]')
+    expect(previewButton.attributes('disabled')).toBeUndefined()
+    await previewButton.trigger('click')
+    const preview = wrapper.get('.performance-template-preview-dialog')
+    expect(preview.get('.full-screen-modal-header-title').text()).toBe(`预览${templates[0].name}`)
+    expect(preview.get('.template-preview-use').attributes('disabled')).toBeDefined()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('prevents selecting an inactive candidate', async () => {
+    const wrapper = field({ modelValue: 11, templates: [{ ...templates[0], status: 'inactive' }, templates[1]] })
     await wrapper.get('[aria-label="切换模板"]').trigger('click')
     expect(wrapper.findAll('input')[0].attributes('disabled')).toBeDefined()
     expect(action(wrapper, '确定').attributes('disabled')).toBeDefined()

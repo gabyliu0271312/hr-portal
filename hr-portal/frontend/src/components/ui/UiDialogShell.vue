@@ -53,14 +53,16 @@ onBeforeUnmount(() => { if (props.modelValue) previousFocus?.focus() })
   <Teleport to="body" :disabled="!teleport">
     <div v-if="modelValue" class="performance-dialog-overlay" :class="[overlayClass, { 'performance-dialog-overlay--fullscreen': fullscreen }]" @mousedown.self="close">
       <section ref="panel" class="performance-dialog" :class="[dialogClass, { 'performance-dialog--fullscreen': fullscreen }]" :style="{ width: fullscreen ? '100vw' : width }" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" @keydown.esc.stop.prevent="close" @keydown="trapFocus">
-        <header class="performance-dialog__header">
-          <slot name="header-start" />
-          <h2 :id="titleId">{{ title }}</h2>
-          <div v-if="$slots.description" class="performance-dialog__description"><slot name="description" /></div>
-          <button v-if="showClose" class="performance-dialog__close" type="button" aria-label="关闭" :disabled="loading" @click="close">
-            <svg viewBox="0 0 24 24" fill="none" data-icon="CloseOutlined" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
-          </button>
-        </header>
+        <slot name="header" :titleId="titleId" :close="close">
+          <header class="performance-dialog__header">
+            <slot name="header-start" />
+            <h2 :id="titleId">{{ title }}</h2>
+            <div v-if="$slots.description" class="performance-dialog__description"><slot name="description" /></div>
+            <button v-if="showClose" class="performance-dialog__close" type="button" aria-label="关闭" :disabled="loading" @click="close">
+              <svg viewBox="0 0 24 24" fill="none" data-icon="CloseOutlined" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
+            </button>
+          </header>
+        </slot>
         <div class="performance-dialog__body"><slot /></div>
         <footer class="performance-dialog__footer"><slot name="footer" /></footer>
       </section>

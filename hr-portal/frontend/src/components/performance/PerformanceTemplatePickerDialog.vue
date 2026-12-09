@@ -5,7 +5,6 @@ import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceRadioGroup from './PerformanceRadioGroup.vue'
 import PerformanceTemplatePreviewButton from './PerformanceTemplatePreviewButton.vue'
-import PerformanceTemplatePreviewDialog from './PerformanceTemplatePreviewDialog.vue'
 
 const props = defineProps<{
   open: boolean
@@ -17,19 +16,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [value: boolean]
   'update:modelValue': [value: number]
+  preview: [templateId: number]
   retry: []
 }>()
 const draft = ref('')
-const previewOpen = ref(false)
-const previewId = ref<number | null>(null)
-const previewName = ref('')
 watch(() => props.open, open => { if (open) draft.value = props.modelValue ? String(props.modelValue) : '' }, { immediate: true })
 const options = computed(() => props.templates.map(item => ({ value: String(item.template_id), label: item.name, description: item.description, disabled: item.status !== 'active' })))
-function openPreview(option: { value: string; label: string }) {
-  previewId.value = Number(option.value) || null
-  previewName.value = option.label
-  previewOpen.value = true
-}
 const canConfirm = computed(() => !props.loading && !props.error && props.templates.some(item => String(item.template_id) === draft.value && item.status === 'active'))
 function close() { emit('update:open', false) }
 function confirm() {
@@ -49,16 +41,15 @@ function confirm() {
         <span class="template-name" :title="option.label">{{ option.label }}</span>
         <span class="template-description" :title="option.description || ''">{{ option.description || '暂无描述' }}</span>
       </template>
-      <template #after-option="{ option }"><PerformanceTemplatePreviewButton :name="option.label" @click="openPreview(option)" /></template>
+      <template #after-option="{ option }"><PerformanceTemplatePreviewButton :name="option.label" @click="emit('preview', Number(option.value))" /></template>
     </PerformanceRadioGroup>
     <template #footer><div class="template-footer"><UiButton variant="secondary" @click="close">取消</UiButton><UiButton variant="primary" :disabled="!canConfirm" @click="confirm">确定</UiButton></div></template>
   </PerformanceDialogShell>
-  <PerformanceTemplatePreviewDialog v-model:open="previewOpen" :template-id="previewId" :name="previewName" />
 </template>
 
 <style scoped>
-.template-name { display: block; overflow: hidden; font-size: var(--font-size-md); font-weight: 600; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
-.template-description { display: block; overflow: hidden; color: var(--performance-template-description-color); font-size: var(--font-size-md); font-weight: 400; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
-.template-state { margin: 0; color: var(--performance-template-description-color); font-size: var(--font-size-md); line-height: 22px; }
+.template-name { display: block; overflow: hidden; font-size: var(--font-size-md); font-weight: 600; line-height: var(--performance-item-title-line-height); text-overflow: ellipsis; white-space: nowrap; }
+.template-description { display: block; overflow: hidden; color: var(--performance-template-description-color); font-size: var(--font-size-md); font-weight: 400; line-height: var(--performance-template-description-line-height); text-overflow: ellipsis; white-space: nowrap; }
+.template-state { margin: 0; color: var(--performance-template-description-color); font-size: var(--font-size-md); line-height: var(--page-title-desc-line-height); }
 .template-footer { display: flex; justify-content: flex-end; gap: var(--performance-button-gap); }
 </style>
