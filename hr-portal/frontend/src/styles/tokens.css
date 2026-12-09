@@ -186,6 +186,8 @@
   /* 中性标签（REA 实测飞书 ud__tag-md + neutral-option：24 高 / 左右 6 / 圆角 4 / 10% 中性底） */
   --ui-tag-height: 24px;
   --ui-tag-small-height: 20px;
+  --ui-tag-xs-height: var(--spacing-4);
+  --ui-tag-blue-background: var(--performance-tag-selection-background);
   --ui-tag-yellow-background: rgba(250, 211, 85, 0.2);
   --ui-tag-yellow-text: #382201;
   --ui-tag-padding-x: 6px;
@@ -397,6 +399,8 @@
   --performance-workflow-appeal-editor-shadow: 0 8px 24px rgba(31, 35, 41, 0.12);
   --performance-workflow-appeal-mask: rgba(31, 35, 41, 0.45);
   --performance-workflow-appeal-preview-hover: rgba(51, 112, 255, 0.1);
+  --performance-project-settings-min-width: 1200px;
+  --performance-project-time-warning-max-width: 320px;
   --performance-form-surface-width: 800px;
   --performance-form-surface-page-gap: var(--spacing-5);
   --performance-auth-rule-add-height: 26px;
@@ -1150,6 +1154,8 @@
   --performance-field-help-color: var(--color-text-secondary);
   --performance-field-disabled-background: var(--color-surface-disabled);
   --performance-field-disabled-text: var(--color-text-placeholder);
+  --performance-field-warning-color: #de7802;
+  --performance-field-warning-gap: calc(var(--spacing-1) / 2);
 
   /* Shared container behavior: used by shells, not as a substitute for a shell. */
   --performance-dialog-overlay: var(--performance-overlay-dark);
@@ -1358,6 +1364,7 @@
   --performance-submit-toast-background: #e4fae1;
   --performance-submit-toast-success: #32a645;
   --performance-submit-toast-radius: 6px;
+  --performance-submit-toast-compact-padding: 14px 18px 15px 19px;
   --performance-submit-toast-shadow: 0 8px 24px 8px rgba(31,35,41,.04), 0 6px 12px rgba(31,35,41,.04), 0 4px 8px -8px rgba(31,35,41,.06);
 
   /* ==========================================================

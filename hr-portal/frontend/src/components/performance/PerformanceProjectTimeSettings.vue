@@ -6,11 +6,15 @@
     <article v-for="node in nodes" v-else :key="nodeKey(node)" class="time-node-card">
       <header class="time-node-header">
         <span class="time-node-icon" aria-hidden="true"><PerformanceWorkflowStageIcon :type="node.node_type" /></span>
-        <h2>{{ node.name }}</h2>
-        <span v-if="hasPassed(node.node_type === 'result_view' ? timeFor(node).appeal_deadline : timeFor(node).end_at)" class="time-node-deadline">已截止</span>
+        <div class="time-node-heading">
+          <h2>{{ node.name }}</h2>
+          <UiTag v-if="isDeadlinePassed(node)" class="time-node-deadline" variant="neutral-filled" size="xs" muted>已截止</UiTag>
+          <UiTag v-else-if="isNodeActive(node)" variant="blue" size="xs">进行中</UiTag>
+          <UiTag v-else size="xs" muted>未开始</UiTag>
+        </div>
       </header>
       <div v-if="node.node_type === 'result_view'" class="time-fields time-fields--result-view">
-        <PerformanceFormItem label="开始时间" required :invalid="Boolean(startError(timeFor(node).start_at))" :error-message="startError(timeFor(node).start_at)" :error-id="`${nodeKey(node)}-start-error`">
+        <PerformanceFormItem label="查看结果开始时间" required :invalid="Boolean(startError(timeFor(node).start_at))" :error-message="startError(timeFor(node).start_at)" :error-id="`${nodeKey(node)}-start-error`">
           <PerformanceDateTimeField :model-value="timeFor(node).start_at" :input-id="`${nodeKey(node)}-start`" time-role="start" required :disabled="isStartLocked(node)" :invalid="Boolean(startError(timeFor(node).start_at))" :described-by="startError(timeFor(node).start_at) ? `${nodeKey(node)}-start-error` : ''" @input="timeFor(node).start_at = inputValue($event)" @update:model-value="timeFor(node).start_at = $event" />
         </PerformanceFormItem>
         <p class="time-help">由管理员人员开通后，被评估人立即收到绩效结果</p>
@@ -40,8 +44,8 @@
         <PerformanceFormItem label="开始时间" required :invalid="Boolean(startError(timeFor(node).start_at))" :error-message="startError(timeFor(node).start_at)" :error-id="`${nodeKey(node)}-start-error`">
           <PerformanceDateTimeField :model-value="timeFor(node).start_at" :input-id="`${nodeKey(node)}-start`" time-role="start" required :disabled="isStartLocked(node)" :invalid="Boolean(startError(timeFor(node).start_at))" :described-by="startError(timeFor(node).start_at) ? `${nodeKey(node)}-start-error` : ''" @input="timeFor(node).start_at = inputValue($event)" @update:model-value="timeFor(node).start_at = $event" />
         </PerformanceFormItem>
-        <PerformanceFormItem label="截止时间" required :invalid="Boolean(deadlineError(node))" :error-message="deadlineError(node)" :error-id="`${nodeKey(node)}-deadline-error`">
-          <PerformanceDateTimeField :model-value="timeFor(node).end_at" :input-id="`${nodeKey(node)}-end`" time-role="end" required :invalid="Boolean(deadlineError(node))" :described-by="deadlineError(node) ? `${nodeKey(node)}-deadline-error` : ''" @input="timeFor(node).end_at = inputValue($event)" @update:model-value="timeFor(node).end_at = $event" />
+        <PerformanceFormItem label="截止时间" required :invalid="Boolean(deadlineError(node))" :error-message="deadlineError(node)" :error-id="`${nodeKey(node)}-deadline-error`" :warning="communicationWarning(node)" :warning-id="`${nodeKey(node)}-deadline-warning`">
+          <PerformanceDateTimeField :model-value="timeFor(node).end_at" :input-id="`${nodeKey(node)}-end`" time-role="end" required :invalid="Boolean(deadlineError(node))" :described-by="deadlineError(node) ? `${nodeKey(node)}-deadline-error` : communicationWarning(node) ? `${nodeKey(node)}-deadline-warning` : ''" @input="timeFor(node).end_at = inputValue($event)" @update:model-value="timeFor(node).end_at = $event" />
         </PerformanceFormItem>
       </div>
     </article>
@@ -49,10 +53,10 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
-import { shanghaiLocalToUtcIso } from '@/utils/datetime'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PerformanceProjectFlowSettings, PerformanceProjectNodeTime, PerformanceWorkflowNode } from '@/api/performance'
-import { calibrationPhaseKey, projectStartLocked, projectStartTimeError, projectTimeFieldErrors, syncCalibrationPhaseTimes } from './performanceProjectCalibration'
+import UiTag from '@/components/ui/UiTag.vue'
+import { calibrationPhaseKey, projectStartLocked, projectStartTimeError, projectTimeFieldErrors, projectTimeTimestamp, syncCalibrationPhaseTimes } from './performanceProjectCalibration'
 import PerformanceFormItem from './PerformanceFormItem.vue'
 import PerformanceDateTimeField from './PerformanceDateTimeField.vue'
 import PerformanceWorkflowStageIcon from '@/views/performance/PerformanceWorkflowStageIcon.vue'
@@ -76,10 +80,24 @@ const clock = ref(Date.now())
 const clockTimer = setInterval(() => { clock.value = Date.now() }, 1000)
 onBeforeUnmount(() => clearInterval(clockTimer))
 
-function hasPassed(value?: string) {
-  if (!value) return false
-  const timestamp = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? value : shanghaiLocalToUtcIso(value.replace(' ', 'T')) || '')
-  return timestamp <= clock.value
+const resultViewStart = computed(() => {
+  const view = props.nodes.find(node => node.node_type === 'result_view')
+  return projectTimeTimestamp(view ? draft.value[nodeKey(view)]?.start_at : undefined)
+})
+
+function isDeadlinePassed(node: PerformanceWorkflowNode) {
+  const time = timeFor(node)
+  return projectTimeTimestamp(node.node_type === 'result_view' ? time.appeal_deadline : time.end_at) <= clock.value
+}
+
+function isNodeActive(node: PerformanceWorkflowNode) {
+  return props.projectStatus === 'STARTED' && projectTimeTimestamp(timeFor(node).start_at) <= clock.value
+}
+
+function communicationWarning(node: PerformanceWorkflowNode) {
+  return node.node_type === 'result_communication' && resultViewStart.value < projectTimeTimestamp(timeFor(node).end_at)
+    ? '此截止时间晚于查看绩效结果的开始时间，绩效结果可能在本环节截止前开通'
+    : ''
 }
 
 function isStartLocked(node: PerformanceWorkflowNode, phaseId?: string) {
@@ -121,11 +139,30 @@ watch(draft, value => { syncCalibrationPhaseTimes(props.nodeSettings, value); co
 </script>
 
 <style scoped>
-.project-time-settings{display:grid;width:100%;gap:16px}.time-state{padding:32px;color:#646a73;text-align:center}.time-state--error{color:#f04438}.time-node-card{width:100%;box-sizing:border-box;padding:24px 32px;border-radius:8px;background:#fff;box-shadow:0 1px 4px rgba(31,35,41,.05)}.time-node-header{display:flex;align-items:center;gap:12px}.time-node-icon{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:8px;background:#f5f6f7;color:#3370ff}.time-node-icon :deep(.stage-icon){width:24px;height:24px}.time-node-header h2{margin:0;color:#1f2329;font-size:16px;line-height:24px}.time-fields{display:grid;align-items:start;grid-template-columns:1fr 1fr;gap:20px;margin:20px 0 0 52px}.time-fields label{display:grid;gap:8px;min-width:0;color:#1f2329;font-size:14px;line-height:22px}.time-fields label span{font-weight:600}.time-fields label i{color:#f04438;font-style:normal}.time-fields--result-view{grid-template-columns:minmax(0,1fr);gap:0}.time-fields--result-view .time-help{margin:4px 0 20px;color:#646a73;font-size:14px;line-height:22px}.time-fields--single{grid-template-columns:minmax(0,1fr)}
-.calibration-time-phases{margin:16px 0 0 52px}.calibration-time-phase+.calibration-time-phase{margin-top:12px}.calibration-time-phase h3{margin:0 0 8px;color:var(--color-text-primary);font-size:14px;font-weight:600;line-height:22px}.calibration-time-phase .time-fields{margin:0}
-.time-fields :deep(.performance-form-item){margin-bottom:0}
-.time-node-deadline{margin-left:auto;padding:0 var(--spacing-1);border-radius:var(--radius-sm);background:var(--color-surface-disabled);color:var(--performance-count-badge-text);font-size:var(--font-size-xs);font-weight:500;line-height:19.2px;white-space:nowrap}
-.project-time-settings :deep(.performance-date-time-field__input:disabled){background:var(--color-surface-disabled)}
-.project-time-settings :deep(.performance-date-time-field__trigger:disabled){background:transparent;color:var(--performance-button-link-disabled-color);opacity:1}
-@media (max-width:800px){.time-node-card{padding:20px}.time-fields{grid-template-columns:1fr;margin-left:0}.calibration-time-phases{margin-left:0}}
+.project-time-settings { display: grid; width: 100%; gap: var(--spacing-4); }
+.time-state { padding: var(--spacing-7); color: var(--performance-text-secondary); text-align: center; }
+.time-state--error { color: var(--performance-field-error-color); }
+.time-node-card { width: 100%; box-sizing: border-box; padding: var(--spacing-6) var(--spacing-7); border-radius: var(--radius-lg); background: var(--color-surface-card); box-shadow: var(--performance-content-surface-shadow); }
+.time-node-header { display: flex; align-items: center; gap: var(--spacing-3); }
+.time-node-icon { display: flex; flex: 0 0 var(--spacing-8); align-items: center; justify-content: center; height: var(--spacing-8); border-radius: var(--radius-lg); background: var(--perf-n-100); color: var(--color-primary); }
+.time-node-icon :deep(.stage-icon) { width: var(--spacing-6); height: var(--spacing-6); }
+.time-node-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-1); }
+.time-node-heading h2, .calibration-time-phase h3 { margin: 0; color: var(--color-text-primary); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); line-height: var(--performance-input-line-height); }
+.time-fields { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--spacing-5); margin: var(--spacing-5) 0 0 calc(var(--spacing-8) + var(--spacing-3)); }
+.time-fields--result-view, .time-fields--single { grid-template-columns: minmax(0, 1fr); }
+.time-fields--result-view { gap: 0; }
+.time-fields--result-view .time-help { margin: var(--spacing-1) 0 var(--spacing-5); color: var(--performance-text-secondary); font-size: var(--font-size-md); line-height: var(--performance-input-line-height); }
+.calibration-time-phases { margin: var(--spacing-4) 0 0 calc(var(--spacing-8) + var(--spacing-3)); }
+.calibration-time-phase + .calibration-time-phase { margin-top: var(--spacing-3); }
+.calibration-time-phase h3 { margin-bottom: var(--spacing-2); }
+.calibration-time-phase .time-fields { margin: 0; }
+.time-fields :deep(.performance-form-item) { margin-bottom: 0; }
+.time-fields :deep(.performance-form-item__warning) { max-width: var(--performance-project-time-warning-max-width); }
+.project-time-settings :deep(.performance-date-time-field__input:disabled) { background: var(--color-surface-disabled); }
+.project-time-settings :deep(.performance-date-time-field__trigger:disabled) { background: transparent; color: var(--performance-button-link-disabled-color); opacity: initial; }
+@media (max-width: 50em) {
+  .time-node-card { padding: var(--spacing-5); }
+  .time-fields { grid-template-columns: minmax(0, 1fr); margin-left: 0; }
+  .calibration-time-phases { margin-left: 0; }
+}
 </style>

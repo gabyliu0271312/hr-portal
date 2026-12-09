@@ -87,7 +87,12 @@ describe('elapsed node time controls', () => {
     await wrapper.findAll('.performance-date-time-field__trigger')[0].trigger('click')
     expect(wrapper.findComponent(PerformanceDateTimeField).find('[role=dialog]').exists()).toBe(false)
     expect(wrapper.find('.time-node-deadline').exists()).toBe(false)
+    const headings = wrapper.findAll('.time-node-heading')
+    expect(headings[0].get('h2 + .ui-tag').text()).toBe('进行中')
+    expect(headings[0].get('.ui-tag').classes()).toContain('ui-tag--blue')
+    expect(headings[1].get('h2 + .ui-tag').text()).toBe('未开始')
     await vi.advanceTimersByTimeAsync(60_000)
+    expect(headings[1].get('h2 + .ui-tag').text()).toBe('进行中')
     expect((wrapper.get('#future-start').element as HTMLInputElement).disabled).toBe(true)
     wrapper.unmount()
     expect(vi.getTimerCount()).toBe(0)
@@ -137,6 +142,31 @@ describe('elapsed node time controls', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(wrapper.get('.time-node-deadline').text()).toBe('已截止')
     expect(fields.map(field => field.props('disabled'))).toEqual([true, false, true, false])
+    wrapper.unmount()
+  })
+})
+
+describe('result communication deadline advisory', () => {
+  it('describes only the communication deadline, tracks the result start, and does not mark valid overlap as invalid', async () => {
+    const nodes = [{ ...node, node_id: 'communication', node_type: 'result_communication' }, { ...node, node_id: 'result', node_type: 'result_view' }]
+    const wrapper = mount(PerformanceProjectTimeSettings, { props: { nodes, modelValue: {
+      communication: { start_at: '2099-01-01T09:00', end_at: '2099-01-03T10:00' },
+      result: { start_at: '2099-01-03T01:00Z', end_at: '', appeal_deadline: '2099-01-04T18:00' },
+    } } })
+    const input = wrapper.get('#communication-end')
+    const warning = () => wrapper.find('#communication-deadline-warning')
+    expect(warning().text()).toBe('此截止时间晚于查看绩效结果的开始时间，绩效结果可能在本环节截止前开通')
+    expect(input.attributes('aria-describedby')).toBe('communication-deadline-warning')
+    expect(input.attributes('aria-invalid')).not.toBe('true')
+    expect(wrapper.findAll('.performance-form-item__warning')).toHaveLength(1)
+    await wrapper.get('#result-start').setValue('2099-01-03 10:00')
+    expect(warning().exists()).toBe(false)
+    expect(input.attributes('aria-describedby')).toBeUndefined()
+    await wrapper.get('#result-start').setValue('2099-01-03 09:59')
+    expect(warning().exists()).toBe(true)
+    await input.setValue('2098-12-31 09:00')
+    expect(warning().exists()).toBe(false)
+    expect(input.attributes('aria-describedby')).toBe('communication-deadline-error')
     wrapper.unmount()
   })
 })
