@@ -492,7 +492,7 @@ const CreateMenu=defineComponent({props:{disabled:Boolean,allowedTypes:{type:Arr
 .drawer-body:has(.created-list)::-webkit-scrollbar { width: var(--spacing-2); }
 .created-item__leading { grid-area: 1 / 1; align-self: stretch; display: flex; align-items: center; justify-content: center; }
 .created-item__title { display: block; font-weight: var(--performance-item-title-font-weight); line-height: var(--performance-item-title-line-height); }
-.created-item__description { margin: 0; color: var(--perf-n-600); line-height: var(--performance-item-title-line-height); overflow-wrap: anywhere; }
+.created-item__description { margin: 0; color: var(--perf-n-600); line-height: var(--performance-item-title-line-height); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .created-item--unavailable .created-item__title { color: var(--color-text-disabled); }
 .created-item__actions { display: flex; flex: none; align-items: center; gap: var(--spacing-3); }
 .created-item__actions :deep(.performance-expand-button.is-neutral) {
