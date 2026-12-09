@@ -1,6 +1,6 @@
 <template>
   <div class="cycle-item" :class="{ active: selected, 'is-menu-open': open }" role="button" tabindex="0" @click="emit('select')" @keydown.enter.self.prevent="emit('select')" @keydown.space.self.prevent="emit('select')" @mouseleave="scheduleClose">
-    <PerformanceInfoPopover :content="name" :aria-label="name" variant="text" gap="var(--spacing-2)" overflow-only width="auto" max-width="var(--performance-popover-width)">{{ name }}</PerformanceInfoPopover>
+    <PerformanceInfoPopover :content="name" :aria-label="name" variant="text" gap="var(--spacing-2)" overflow-only fade :superseded="nameTooltipSuperseded" width="auto" max-width="var(--performance-popover-width)" @open="emit('openNameTooltip')">{{ name }}</PerformanceInfoPopover>
     <span v-if="canManage" class="cycle-more-anchor" @mouseenter="showMenu" @mouseleave="scheduleClose">
       <PerformanceIconButton ref="trigger" class="cycle-more" icon="MoreOutlined" label="更多操作" variant="contextual" :expanded="open" aria-haspopup="menu" @click.stop="showMenu" @keydown.stop @keydown.down.prevent="focusFirst" @keydown.esc.prevent="close(true)" />
     </span>
@@ -19,8 +19,8 @@ import PerformanceIconButton from './PerformanceIconButton.vue'
 import PerformanceInfoPopover from './PerformanceInfoPopover.vue'
 import PerformanceDisabledReason from './PerformanceDisabledReason.vue'
 
-const props = defineProps<{ name: string; selected: boolean; canManage: boolean; deleteDisabled: boolean }>()
-const emit = defineEmits<{ select: []; edit: []; remove: [] }>()
+const props = defineProps<{ name: string; selected: boolean; canManage: boolean; deleteDisabled: boolean; nameTooltipSuperseded?: boolean }>()
+const emit = defineEmits<{ select: []; edit: []; remove: []; openNameTooltip: [] }>()
 const trigger = ref<InstanceType<typeof PerformanceIconButton> | null>(null)
 const menu = ref<HTMLElement | null>(null)
 const open = ref(false)
