@@ -50,6 +50,86 @@ def complete_rule(task, node, source_rule_id, actor_ref, now):
         task.calibration_completed_by = str(actor_ref)
 
 
+async def visible_adjusters(db, task, node, actor_ref):
+    from app.performance.projects_router import _calibration_delegation_groups
+
+    if not task.phase_id or not calibration_task_scope(task, node):
+        return []
+    tasks = (await db.execute(select(PerformanceNodeTask).where(
+        PerformanceNodeTask.project_id == task.project_id,
+        PerformanceNodeTask.cycle_ref == task.cycle_ref,
+        PerformanceNodeTask.member_snapshot_id == task.member_snapshot_id,
+        PerformanceNodeTask.node_snapshot_id == task.node_snapshot_id,
+        PerformanceNodeTask.target_employee_no == task.target_employee_no,
+        PerformanceNodeTask.phase_id == task.phase_id,
+        PerformanceNodeTask.task_kind == "calibration",
+        PerformanceNodeTask.revoked_at.is_(None),
+    ).order_by(PerformanceNodeTask.id))).scalars().all()
+    by_id = {item.id: item for item in tasks if calibration_task_scope(item, node)}
+    if task.id not in by_id:
+        return []
+    records = (await db.execute(select(PerformanceNodeTaskAuthorization).where(
+        PerformanceNodeTaskAuthorization.task_id.in_(by_id),
+        PerformanceNodeTaskAuthorization.project_id == task.project_id,
+        PerformanceNodeTaskAuthorization.cycle_ref == task.cycle_ref,
+        PerformanceNodeTaskAuthorization.status == "ACTIVE",
+    ).order_by(PerformanceNodeTaskAuthorization.id))).scalars().all()
+    transfers = [record for record in records if record.authorization_type == "TRANSFER"]
+    delegated, _ = _calibration_delegation_groups(records)
+    transferred = {record.task_id for record in transfers}
+    parents = {record.id: record for record in delegated}
+    responsibilities = {}
+    allowed = False
+    for item in by_id.values():
+        if item.id in transferred:
+            continue
+        allowed |= item.id == task.id and str(item.handler_ref) == actor_ref
+        completed = responsibility_completed(item, node)
+        state = item.calibration_rule_completions
+        sources = rule_ids(item, node) or ["__legacy__"]
+        times = [state["rules"][source].get("completed_at") for source in sources] if completed and state else []
+        date = (max(times) if times and all(times) else None) if state else item.calibration_completed_at
+        responsibilities.setdefault(str(item.handler_ref), []).append((completed, date))
+    for record in [*transfers, *delegated]:
+        settings = record.authorization_settings or {}
+        sources = {settings.get("source_rule_id")} - {None}
+        read_only = record.read_only
+        parent = parents.get(settings.get("parent_authorization_id"))
+        while parent is not None:
+            parent_settings = parent.authorization_settings or {}
+            sources.update({parent_settings.get("source_rule_id")} - {None})
+            read_only |= parent.read_only
+            parent = parents.get(parent_settings.get("parent_authorization_id"))
+        if len(sources) > 1 or not sources.issubset(rule_ids(by_id[record.task_id], node)):
+            continue
+        person = str(record.recipient_employee_no)
+        allowed |= record.task_id == task.id and person == actor_ref
+        if not read_only:
+            date = settings.get("calibration_completed_at")
+            responsibilities.setdefault(person, []).append((bool(date), date))
+    if not allowed or len(responsibilities) < 2:
+        return []
+    people = (await db.execute(select(PerformanceAuthorizationSnapshotPerson).join(
+        PerformanceProjectMemberSnapshot,
+        PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
+    ).where(
+        PerformanceProjectMemberSnapshot.id == task.member_snapshot_id,
+        PerformanceProjectMemberSnapshot.project_id == task.project_id,
+        PerformanceProjectMemberSnapshot.cycle_ref == task.cycle_ref,
+        PerformanceAuthorizationSnapshotPerson.employee_no.in_(responsibilities),
+    ))).scalars().all()
+    names = {str(person.employee_no): person.display_name for person in people if person.display_name}
+    result = []
+    for person, entries in responsibilities.items():
+        if person not in names:
+            continue
+        completed = all(done for done, _ in entries)
+        dates = [date if isinstance(date, str) else date.isoformat() for _, date in entries if date]
+        result.append({"adjuster_id": person, "display_name": names[person], "adjust_finished": completed,
+                       "finished_time": max(dates) if completed and len(dates) == len(entries) else None})
+    return result if len(result) >= 2 else []
+
+
 def scope_key(project, node, phase_id, handler, rule_id, records=()):
     identity = [project.id, node.id, phase_id, handler, rule_id, min((record.id for record in records), default=None)]
     return "cal-" + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()

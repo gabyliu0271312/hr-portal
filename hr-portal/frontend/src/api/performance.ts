@@ -2057,7 +2057,15 @@ export type SelfSummaryPerson = PersonAvatarFields & {
   profile_fields?: SelfSummaryProfileField[]
 }
 export const FINAL_RESULT_LOCKED_MESSAGE = '当前结果已完成校准，你无法再次修改'
+export type PerformanceCalibrationAdjuster = {
+  adjuster_id: string
+  display_name: string
+  adjust_finished: boolean
+  finished_time: string | null
+}
+
 export type PerformanceTemplateTask = {
+  calibration_adjusters?: PerformanceCalibrationAdjuster[]
   reviewer_360?: PerformanceReview360InviteList
   reviewer_360_version?: string
   comparison?: PerformanceComparisonResult | null

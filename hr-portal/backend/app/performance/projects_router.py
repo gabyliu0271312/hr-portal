@@ -1477,6 +1477,11 @@ async def get_template_task(task_id: int, context: PerformanceAccessContext = De
     task, node = await _self_summary_task(*task_args)
     authorized = perf_counter()
     detail = await _template_task_detail(task, node, context, db, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view in {"drawer", "edit"} else {}))
+    if view == "drawer" and isinstance(task, PerformanceNodeTask) and task.task_kind == "calibration":
+        from app.performance.calibration_workspace_service import visible_adjusters
+
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
+        detail["calibration_adjusters"] = await visible_adjusters(db, task, node, str(actor.actor_ref)) if actor.actor_type == "EMPLOYEE" else []
     _set_review_server_timing(response, review_task_access=authorized - started, review_task_detail=perf_counter() - authorized)
     return detail
 
