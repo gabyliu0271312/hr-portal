@@ -9,8 +9,9 @@
       reference-page
       @update:active-tab="selectTab"
     />
-    <template v-else-if="detail && source">
+    <template v-else-if="loading || (detail && source)">
       <PerformanceReferenceCyclePicker
+        v-if="detail && source"
         :model-value="openingId"
         :title="detail.cycle_name"
         :cycles="cycles ?? []"
@@ -19,25 +20,28 @@
         @open="loadCycles"
         @update:model-value="selectCycle"
       />
+      <div v-else class="reference-detail__cycle-space" aria-hidden="true" />
       <div class="reference-detail__frame">
-        <UiSurface class="reference-detail__headline" radius="all" padding="0" min-width="0">
-          <header class="reference-detail__person">
-            <PerformanceReviewPersonHeader :person="detail.person" reference />
-          </header>
-          <PerformanceLineTabs class="reference-detail__tabs" :model-value="detail.active_tab" :tabs="detail.tabs" flush @update:model-value="selectTab" />
+        <UiSurface class="reference-detail__headline" :class="{ 'reference-detail__headline--loading': !detail }" :aria-hidden="!detail || undefined" radius="all" padding="0" min-width="0">
+          <template v-if="detail">
+            <header class="reference-detail__person">
+              <PerformanceReviewPersonHeader :person="detail.person" reference />
+            </header>
+            <PerformanceLineTabs class="reference-detail__tabs" :model-value="detail.active_tab" :tabs="detail.tabs" flush @update:model-value="selectTab" />
+          </template>
         </UiSurface>
         <div class="reference-detail__body">
-          <UiSurface v-if="loading" class="reference-detail__surface" radius="all" min-width="0" role="status">正在加载绩效详情…</UiSurface>
-          <PerformanceReferenceDetailHistory v-else-if="detail.section.kind === 'more_reference'" class="reference-detail__surface" :title="detail.section.title" :source="source" :records="detail.section.records" />
-          <UiSurface v-else class="reference-detail__surface" radius="all" min-width="0">
-            <PerformanceReferenceContent :key="detail.section.tab.key" :reference="detail.section.tab" show-title />
+          <PerformanceReferenceDetailHistory v-if="!loading && source && detail?.section.kind === 'more_reference'" class="reference-detail__surface" :title="detail.section.title" :source="source" :records="detail.section.records" />
+          <UiSurface v-else class="reference-detail__surface" :class="{ 'reference-detail__entry-loading': loading && !detail }" radius="all" min-width="0">
+            <PerformanceLoadingIndicator v-if="loading && !detail" label="正在加载绩效详情" />
+            <div v-else-if="loading" role="status">正在加载绩效详情…</div>
+            <PerformanceReferenceContent v-else-if="detail?.section.kind === 'stage'" :key="detail.section.tab.key" :reference="detail.section.tab" show-title />
           </UiSurface>
         </div>
       </div>
     </template>
     <UiSurface v-else radius="all" min-width="0">
-      <div v-if="loading" role="status">正在加载绩效详情…</div>
-      <div v-else-if="error" role="alert">{{ error }} <UiButton v-if="retry" variant="link" @click="load()">重试</UiButton></div>
+      <div v-if="error" role="alert">{{ error }} <UiButton v-if="retry" variant="link" @click="load()">重试</UiButton></div>
     </UiSurface>
   </div>
 </template>
@@ -50,6 +54,7 @@ import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiSurface from '@/components/ui/UiSurface.vue'
 import PerformanceLineTabs from '@/components/performance/PerformanceLineTabs.vue'
+import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import PerformanceReviewPersonHeader from '@/components/performance/PerformanceReviewPersonHeader.vue'
 import PerformanceReferenceContent from '@/components/performance/PerformanceReferenceContent.vue'
 import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
@@ -197,7 +202,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .reference-detail { width: calc(100% - 2 * var(--spacing-4)); max-width: var(--performance-review-content-max-width); height: 100%; box-sizing: border-box; align-self: flex-start; margin-inline: auto; padding-top: var(--spacing-5); }
 .reference-detail__frame { display: flex; flex-direction: column; min-height: calc(100% - var(--layout-topbar-height)); box-sizing: border-box; padding-bottom: var(--spacing-3); }
+.reference-detail__cycle-space { block-size: calc(var(--page-title-line-height) + var(--spacing-4)); }
 .reference-detail__headline { position: sticky; top: 0; z-index: var(--performance-reference-header-z-index); }
+.reference-detail__headline--loading { min-block-size: calc(var(--performance-reference-person-height) + var(--ui-tabs-line-height) + 3 * var(--spacing-3)); }
 .reference-detail__person { display: flex; box-sizing: border-box; min-height: var(--performance-reference-person-height); padding: var(--spacing-5) var(--spacing-3) var(--spacing-1); }
 .reference-detail__tabs { padding: var(--spacing-3) var(--spacing-3) 0; }
 .reference-detail__tabs :deep(.line-tabs-holder) { padding-top: 0; background: transparent; }
@@ -210,4 +217,6 @@ onBeforeUnmount(() => {
 .reference-detail__tabs :deep(.line-tabs-content) { display: none; }
 .reference-detail__body { display: flex; flex: 1 0 auto; flex-direction: column; margin-top: var(--spacing-3); }
 .reference-detail__surface { flex: 1 0 auto; }
+.reference-detail__entry-loading { display: grid; }
+.reference-detail__entry-loading > .performance-loading { background: transparent; }
 </style>
