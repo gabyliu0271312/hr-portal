@@ -795,6 +795,7 @@ async def page_cycle_people(
     limit: int = Query(default=20, ge=1, le=100),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    employee_no: Annotated[str | None, Query(max_length=128)] = None,
 ):
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
@@ -811,6 +812,8 @@ async def page_cycle_people(
     changed_nos = await service.changed_employee_nos(cycle)
     for person in people:
         person["has_change"] = person["employee_no"] in changed_nos
+    if employee_no:
+        people = [person for person in people if person["employee_no"] == employee_no]
     if keyword and keyword.strip():
         pattern = keyword.strip().casefold()
         people = [person for person in people if pattern in person["display_name"].casefold() or pattern in person["employee_no"].casefold()]

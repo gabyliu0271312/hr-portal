@@ -46,19 +46,34 @@ describe('shared performance selectors', () => {
     })
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390)
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600)
+    const visualViewport = Object.assign(new EventTarget(), { width: 390, height: 600, offsetTop: 0, offsetLeft: 0 })
+    const viewportDescriptor = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: visualViewport })
     const wrapper = mount(PerformanceSelectShell, { props: { modelValue: [], popupWidth: 700 }, global: { stubs } })
-    await wrapper.get('.performance-select-shell__selector').trigger('click')
-    await flushPromises()
-    const popup = wrapper.get('.performance-select-shell__popup')
-    expect(popup.attributes('style')).toContain('width: 374px')
-    expect(popup.attributes('style')).toContain('top: 536px')
-    height = 166
-    expect(resized).toBeTypeOf('function')
-    expect(popup.element.getBoundingClientRect().height).toBe(166)
-    resized?.([], {} as ResizeObserver)
-    await flushPromises()
-    expect(wrapper.get('.performance-select-shell__popup').attributes('style')).toContain('top: 330px')
-    wrapper.unmount()
+    try {
+      await wrapper.get('.performance-select-shell__selector').trigger('click')
+      await flushPromises()
+      const popup = () => wrapper.get('.performance-select-shell__popup')
+      expect(popup().attributes('style')).toContain('width: 374px')
+      expect(popup().attributes('style')).toContain('top: 536px')
+      height = 166
+      expect(resized).toBeTypeOf('function')
+      expect(popup().element.getBoundingClientRect().height).toBe(166)
+      resized?.([], {} as ResizeObserver)
+      await flushPromises()
+      expect(popup().attributes('style')).toContain('top: 330px')
+      Object.assign(visualViewport, { width: 320, height: 320, offsetTop: 200 })
+      height = 420
+      visualViewport.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(popup().attributes('style')).toContain('width: 304px')
+      expect(popup().attributes('style')).toContain('max-height: 288px')
+      expect(popup().attributes('style')).toContain('top: 208px')
+    } finally {
+      wrapper.unmount()
+      if (viewportDescriptor) Object.defineProperty(window, 'visualViewport', viewportDescriptor)
+      else Reflect.deleteProperty(window, 'visualViewport')
+    }
     expect(disconnect).toHaveBeenCalled()
   })
   it('separates selection from activity and navigates filtered enabled options with the keyboard', async () => {
@@ -448,6 +463,50 @@ describe('shared performance selectors', () => {
     const searches = (wrapper.emitted('search') ?? []).flat()
     expect(searches).toContain('周2')
     wrapper.unmount()
+  })
+
+  it('keeps a local person pool closed on focus and exposes its active option to assistive technology', async () => {
+    const wrapper = mount(PerformancePersonSelect, {
+      props: { modelValue: null, options, remoteSearch: false, openOnSearch: true },
+      global: { stubs }, attachTo: document.body,
+    })
+    try {
+      const input = wrapper.get<HTMLInputElement>('input[role="combobox"]')
+      input.element.focus()
+      await input.setValue('  ')
+      expect(input.attributes('aria-expanded')).toBe('false')
+      expect(input.attributes('aria-controls')).toBeUndefined()
+      expect(wrapper.emitted('search')).toBeUndefined()
+      await input.setValue('周')
+      expect(input.attributes('aria-autocomplete')).toBe('list')
+      expect(input.attributes('aria-controls')).toBe(wrapper.get('[role="listbox"]').element.id)
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(input.attributes('aria-activedescendant')).toBe(wrapper.findAll('[role="option"]')[1].element.id)
+      await input.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(wrapper.emitted('update:modelValue')).toEqual([['2']])
+      expect(document.activeElement).toBe(input.element)
+      expect(input.attributes('aria-activedescendant')).toBeUndefined()
+      expect(input.element.value).toBe('')
+    } finally { wrapper.unmount() }
+  })
+
+  it('renders server-filtered matches without reapplying the query to their labels', async () => {
+    const wrapper = mount(PerformanceSearchSelect, {
+      props: { modelValue: null, options: [{ value: 'E1', label: '王一' }], optionsSource: 'remote', loading: true },
+      global: { stubs },
+    })
+    try {
+      const input = wrapper.get('input')
+      await input.setValue('  旧部门  ')
+      expect(wrapper.emitted('search')).toEqual([['旧部门']])
+      expect(wrapper.find('[role="option"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toBe('搜索中')
+      await wrapper.setProps({ loading: false })
+      expect(wrapper.get('[role="option"]').text()).toContain('王一')
+      await input.trigger('keydown', { key: 'Escape' })
+      expect(input.attributes('aria-expanded')).toBe('false')
+    } finally { wrapper.unmount() }
   })
 
   it('highlights the matched search keyword when enabled', async () => {

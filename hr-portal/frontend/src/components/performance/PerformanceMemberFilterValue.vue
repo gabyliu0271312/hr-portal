@@ -30,10 +30,8 @@ const unresolvedValues = computed(() => [...new Set(props.modelValue)].filter(va
 const selectedPeopleOptions = computed(() => props.field.resolve_selected ? props.modelValue.map(value => knownPeople.value.get(value) ?? {
   value,
   label: unavailablePeople.value.has(value) ? unavailableLabel : resolutionFailed.value ? '姓名获取失败' : '正在获取姓名…',
-}) : undefined)
-const personSearchOptions = computed(() => props.field.resolve_selected
-  ? peopleOptions.value.map(option => ({ ...option, searchText: `${option.label} ${option.value} ${option.subLabel || ''}` }))
-  : peopleOptions.value)
+}) : peopleOptions.value)
+const personSearchOptions = ref<PerformanceMemberFilterOption[]>([])
 const loading = ref(false)
 const pending = ref(false)
 const showSpinner = ref(false)
@@ -47,7 +45,14 @@ watch([pending, () => props.quietLoading], ([active, quiet], _, onCleanup) => {
 let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let lastQuery = ''
-watch(() => [props.field.key, props.cycleId, props.optionsProvider], () => { ++sequence; clearTimeout(timer); peopleOptions.value = [...options.value]; resolvedPeople.value = []; error.value = ''; loading.value = false; pending.value = false }, { immediate: true })
+function resetSearch() {
+  ++sequence
+  clearTimeout(timer)
+  personSearchOptions.value = []
+  error.value = ''
+  loading.value = pending.value = false
+}
+watch(() => [props.field.key, props.cycleId, props.optionsProvider], () => { resetSearch(); peopleOptions.value = [...options.value]; resolvedPeople.value = [] }, { immediate: true })
 onBeforeUnmount(() => { ++sequence; clearTimeout(timer) })
 function fetchOptions(query?: string, selectedValues?: string[]) {
   if (props.optionsProvider) return selectedValues ? props.optionsProvider(props.field.key, query, selectedValues) : props.optionsProvider(props.field.key, query)
@@ -85,12 +90,10 @@ async function loadOptions() {
   finally { if (request === sequence) loading.value = pending.value = false }
 }
 function search(query: string) {
-  clearTimeout(timer)
+  resetSearch()
   lastQuery = query
-  const request = ++sequence
-  pending.value = false
+  const request = sequence
   loading.value = true
-  error.value = ''
   timer = setTimeout(async () => {
     pending.value = true
     try {
@@ -102,6 +105,7 @@ function search(query: string) {
       for (const option of incoming) {
         if (!candidates.has(option.value) || hasPersonLabel(option)) candidates.set(option.value, option)
       }
+      personSearchOptions.value = incoming
       peopleOptions.value = [...candidates.values()]
       emit('options-loaded', peopleOptions.value)
     } catch { if (request === sequence) error.value = '人员搜索失败' }
@@ -146,10 +150,11 @@ const allSelected = computed(() => options.value.length > 0 && options.value.eve
         <p v-else class="member-filter-value__empty">暂无内容</p>
       </template>
     </PerformanceOrganizationSelect>
-    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personSearchOptions" :selected-options="selectedPeopleOptions" multiple remote-search :loading="loading" :aria-label="field.label" placeholder="搜索成员" @search="search" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
+    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personSearchOptions" :selected-options="selectedPeopleOptions" multiple options-source="remote" :loading="loading" :empty-text="error || '没有找到相关成员'" :aria-label="field.label" placeholder="搜索成员" @search="search" @close="resetSearch" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
       <template v-if="quietLoading" #loading>
         <div class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在搜索人员" /></div>
       </template>
+      <template v-if="error" #footer><UiButton variant="text" @click="search(lastQuery)">重试</UiButton></template>
     </PerformanceSearchSelect>
     <PerformanceSearchSelect v-else :model-value="modelValue" :options="selectableOptions" :selected-options="options" :single-choice="singleChoice" multiple :aria-label="field.label" placeholder="请选择" empty-text="" @open="loadOptions" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
       <template #option-content="{ option }">
@@ -169,7 +174,6 @@ const allSelected = computed(() => options.value.length > 0 && options.value.eve
         <PerformanceCheckbox :model-value="allSelected" :indeterminate="modelValue.length > 0 && !allSelected" :label="`全选 (${options.length})`" @update:model-value="emit('update:modelValue', $event ? options.map(option => option.value) : []); clearQuery()" />
       </template>
     </PerformanceSearchSelect>
-    <p v-if="field.kind === 'person' && error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="search(lastQuery)">重试</UiButton></p>
     <p v-if="resolutionFailed && unresolvedValues.length" role="alert" class="member-filter-value__error">已选人员姓名加载失败 <UiButton variant="text" @click="retryResolution++">重试</UiButton></p>
   </div>
 </template>

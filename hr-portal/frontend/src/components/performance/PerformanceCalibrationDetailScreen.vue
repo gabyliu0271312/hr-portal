@@ -102,19 +102,19 @@ async function exportRows() {
       </UiSurface>
     </div>
     <PerformanceCalibrationDetailFilter :visible="filterOpen" :anchor="filterAnchor" :calibrators="calibratorFilter" :reviewees="revieweeFilter" :calibrator-options="calibratorOptions" :reviewee-options="revieweeOptions" @close="filterOpen = false" @apply="applyFilter" />
-    <PerformanceCalibrationPeopleScreen v-if="peopleOpen" :people="unassignedPeople" @close="peopleOpen = false" />
+    <PerformanceCalibrationPeopleScreen v-if="peopleOpen" :key="`${projectId}:${nodeId}`" :people="unassignedPeople" @close="peopleOpen = false" />
   </UiFullScreenModal>
 </template>
 
 <style scoped>
-.calibration-detail-screen{width:100vw;right:auto;--ui-fullscreen-background:var(--ui-page-background);--performance-fullscreen-content-bottom-space:0px}
+.calibration-detail-screen{width:100vw;right:auto;--ui-fullscreen-background:var(--ui-page-background);--performance-fullscreen-content-bottom-space:0}
 .calibration-detail-content{flex:1 0 auto;min-width:0;width:100%;padding:0 var(--spacing-5) var(--spacing-5);box-sizing:border-box}
-.calibration-detail-screen :deep(.full-screen-modal-header){padding-left:var(--spacing-5);border-bottom:1px solid var(--color-line-header)}
-.calibration-detail-toolbar{display:flex;align-items:center;justify-content:space-between;min-height:72px;gap:var(--spacing-6);color:var(--color-text-primary);font-size:var(--font-size-md);line-height:var(--ui-table-line-height)}
+.calibration-detail-screen :deep(.full-screen-modal-header){padding-left:var(--spacing-5);border-bottom:var(--ui-control-border-width) solid var(--color-line-header)}
+.calibration-detail-toolbar{display:flex;align-items:center;justify-content:space-between;min-height:var(--performance-matrix-toolbar-height);gap:var(--spacing-6);color:var(--color-text-primary);font-size:var(--font-size-md);line-height:var(--ui-table-line-height)}
 .calibration-detail-toolbar strong{font-weight:600}
 .unassigned-count{padding:0;border:0;background:transparent;color:var(--color-primary-hover);font:inherit;cursor:pointer}.unassigned-count:disabled{cursor:default}
 .calibration-detail-actions{display:flex;flex:none;align-items:center;gap:var(--spacing-3)}
 .calibration-detail-surface{width:100%;box-sizing:border-box}
-.calibration-detail-error{margin-bottom:var(--spacing-3);color:var(--performance-field-error-color);font-size:var(--font-size-md);line-height:22px}
-@media(max-width:800px){.calibration-detail-toolbar{flex-wrap:wrap;padding-block:var(--spacing-3);gap:var(--spacing-3)}.calibration-detail-actions{margin-left:auto}}
+.calibration-detail-error{margin-bottom:var(--spacing-3);color:var(--performance-field-error-color);font-size:var(--font-size-md);line-height:var(--performance-input-line-height)}
+@media(max-width:50em){.calibration-detail-toolbar{flex-wrap:wrap;padding-block:var(--spacing-3);gap:var(--spacing-3)}.calibration-detail-actions{margin-left:auto}}
 </style>

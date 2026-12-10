@@ -10,6 +10,7 @@ reviewer (``giveup``), which revokes the task so it disappears from the list.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -260,6 +261,11 @@ async def list_feedback(
     keyword: str | None = Query(default=None, max_length=128),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    page: Annotated[int | None, Query(ge=1)] = None,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 50,
+    sort_by: Literal['name', 'status', 'source_label', 'relationship', 'due_at', 'job_sequence', 'department'] | None = None,
+    sort_order: Literal['asc', 'desc'] = 'asc',
 ):
     project = await _get_project(db, project_id)
     snapshot = await _locked_snapshot(db, project)
@@ -278,7 +284,8 @@ async def list_feedback(
 
     tasks = await _reviewer_tasks(db, project.id, node.id if node else None, actor_ref)
     member_snapshot_id = await _latest_member_snapshot_id(db, project.id)
-    tasks = [task for task in tasks if task.member_snapshot_id == member_snapshot_id]
+    tasks = [task for task in tasks if task.member_snapshot_id == member_snapshot_id
+             and (employee_no is None or task.target_employee_no == employee_no)]
     people_by_no = _people_by_no(await _snapshot_people(db, snapshot.id))
     labels = await _feedback_source_labels(db, project, actor_ref, node.node_id if node else None)
     items: list[FeedbackItemOut] = []
@@ -301,18 +308,31 @@ async def list_feedback(
             )
         )
     if keyword:
-        lowered = keyword.strip().lower()
-        items = [
-            item for item in items
-            if lowered in item.display_name.lower() or lowered in item.employee_no.lower()
-        ]
+        lowered = keyword.strip().casefold()
+        items = [item for item in items if lowered in item.display_name.casefold() or lowered in item.employee_no.casefold()]
+    total = len(items)
+    if sort_by == "status":
+        now = datetime.now(UTC)
+        def status_order(item):
+            due = _parse_node_time(item.due_at)
+            status = "overdue" if item.status == "pending" and due and due < now else item.status
+            return {"pending": 0, "completed": 1, "overdue": 2, "rejected": 3}[status]
+        items.sort(key=status_order, reverse=sort_order == "desc")
+    elif sort_by:
+        field = "display_name" if sort_by == "name" else sort_by
+        if sort_by == "due_at":
+            items.sort(key=lambda item: _parse_node_time(item.due_at) or datetime.min.replace(tzinfo=UTC), reverse=sort_order == "desc")
+        else:
+            items.sort(key=lambda item: (getattr(item, field) or "").casefold(), reverse=sort_order == "desc")
+    if page is not None:
+        items = items[(page - 1) * page_size:page * page_size]
     await hydrate_member_identities(db, [(item, project.id, member_snapshot_id) for item in items], context=context,
                                     verified_view_keys={(project.id, member_snapshot_id, item.employee_no) for item in items})
     await hydrate_avatar_rows(db, (item for item in items if item.employee_no in people_by_no))
     return FeedbackListOut(
         invitation_tip=await reviewer_360_invitation_tip(db, project, actor_ref),
         items=items,
-        total=len(items),
+        total=total,
         node_id=node.node_id if node else None,
         allow_voluntary_evaluation=allow_voluntary,
         voluntary_evaluation_enabled=voluntary_enabled,

@@ -416,8 +416,16 @@ describe('calibration people options', () => {
     return project
   }
 
-  it('loads people on the first calibrator selector open and reuses the loaded options', async () => {
+  const calibratorList = '[role="listbox"][aria-label="校准人条件值选项"]'
+
+  it('loads people on first focus, shows matches only after typing and reuses the loaded options', async () => {
     await calibrationProject()
+    const options = {
+      organization_tree: [], employee_types: [],
+      people: [{ value: 'E001', label: '张三（E001）' }, { value: 'E002', label: '李四（E002）' }],
+    }
+    let resolveOptions!: (value: typeof options) => void
+    mocks.listEvaluatorOptions.mockReturnValueOnce(new Promise(resolve => { resolveOptions = resolve }))
     const wrapper = page(false, true)
     try {
       await flushPromises()
@@ -425,16 +433,24 @@ describe('calibration people options', () => {
       await flushPromises()
       await wrapper.findAll('.add-rule')[0].trigger('click')
       expect(mocks.listEvaluatorOptions).not.toHaveBeenCalled()
-      await wrapper.get('input[aria-label="校准人条件值"]').trigger('click')
-      await flushPromises()
-      expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
+      const input = wrapper.get('input[aria-label="校准人条件值"]')
+      await input.trigger('focus')
       expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
-      const option = wrapper.findAll('[role="option"]').find(item => item.text() === '张三')!
-      expect(option).toBeDefined()
-      await option.trigger('click')
-      expect(wrapper.findAll('.performance-select-shell__tag-content').map(item => item.text())).toContain('张三')
-      await wrapper.get('input[aria-label="校准人条件值"]').trigger('click')
+      expect(wrapper.find(calibratorList).exists()).toBe(false)
+      await input.setValue('E001')
+      expect(wrapper.get(calibratorList).findAll('[role="option"]')).toHaveLength(0)
+      expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
+      resolveOptions(options)
       await flushPromises()
+      const matches = wrapper.get(calibratorList).findAll('[role="option"]')
+      expect(matches.map(option => option.text())).toEqual(['张三'])
+      await matches[0].trigger('click')
+      expect(wrapper.findAll('.performance-select-shell__tag-content').map(item => item.text())).toContain('张三')
+      await input.trigger('keydown', { key: 'Escape' })
+      await input.trigger('click')
+      expect(wrapper.find(calibratorList).exists()).toBe(false)
+      await input.setValue('李四')
+      expect(wrapper.get(calibratorList).findAll('[role="option"]').map(option => option.text())).toEqual(['李四'])
       expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
       expect(mocks.update).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }
@@ -442,7 +458,8 @@ describe('calibration people options', () => {
 
   it('retries a failed calibrator options request without losing the drawer draft', async () => {
     await calibrationProject()
-    mocks.listEvaluatorOptions.mockRejectedValueOnce(new Error('network'))
+    let rejectOptions!: (reason: Error) => void
+    mocks.listEvaluatorOptions.mockReturnValueOnce(new Promise((_, reject) => { rejectOptions = reject }))
     const wrapper = page(false, true)
     try {
       await flushPromises()
@@ -452,14 +469,20 @@ describe('calibration people options', () => {
       await wrapper.get('.calibration-description-input input').setValue('保留校准描述')
       const input = wrapper.get('input[aria-label="校准人条件值"]')
       await input.trigger('click')
+      await input.setValue('张三')
+      rejectOptions(new Error('network'))
       await flushPromises()
       expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
       expect(wrapper.text()).toContain('被评估人名单加载失败，请稍后重试')
+      expect(wrapper.get(calibratorList).findAll('[role="option"]')).toHaveLength(0)
       await input.trigger('keydown', { key: 'Escape' })
       await input.trigger('click')
       await flushPromises()
-      expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(2)
-      expect(wrapper.findAll('[role="option"]').some(item => item.text() === '张三')).toBe(true)
+      expect(mocks.listEvaluatorOptions.mock.calls).toEqual([[1], [1]])
+      expect(wrapper.text()).not.toContain('被评估人名单加载失败，请稍后重试')
+      expect(wrapper.find(calibratorList).exists()).toBe(false)
+      await input.setValue('张三')
+      expect(wrapper.get(calibratorList).findAll('[role="option"]').map(option => option.text())).toEqual(['张三'])
       expect((wrapper.get('.calibration-description-input input').element as HTMLInputElement).value).toBe('保留校准描述')
       expect(mocks.update).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }
@@ -1223,16 +1246,24 @@ describe('project 360° default invite scope', () => {
 describe('project administrator person picker', () => {
   it('loads cycle snapshot people and submits the chosen names', async () => {
     mocks.get.mockResolvedValue({ ...await mocks.get(), administrators: [] })
+    mocks.listEvaluatorOptions.mockResolvedValueOnce({ organization_tree: [], employee_types: [], people: [
+      { value: 'E001', label: '张三（E001）' }, { value: 'E003', label: '张三（E003）' }, { value: 'E002', label: '李四（E002）' },
+    ] })
     const wrapper = page(true)
     await flushPromises()
     await wrapper.get('[aria-label="编辑基本信息"]').trigger('click')
     await flushPromises()
     expect(mocks.listEvaluatorOptions).not.toHaveBeenCalled()
-    await wrapper.get('input[aria-label="项目管理员"]').trigger('click')
+    const input = wrapper.get('input[aria-label="项目管理员"]')
+    await input.trigger('click')
     await flushPromises()
     expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
+    expect(wrapper.findAll('[role="option"]')).toEqual([])
+    await input.setValue('张三')
+    expect(wrapper.findAll('[role="option"]').map(option => option.text())).toEqual(['张三'])
+    await input.setValue('E001')
     const options = wrapper.findAll('[role="option"]')
-    expect(options.map(option => option.text())).toEqual(['张三', '李四'])
+    expect(options.map(option => option.text())).toEqual(['张三'])
     await options[0].trigger('click')
     await button(wrapper, '确定').trigger('click')
     await flushPromises()

@@ -51,6 +51,7 @@ const props = withDefaults(defineProps<{
   filterPresetProvider?: import('./performanceFilterTypes').PerformanceFilterPresetProvider
   filters?: PerformanceMemberFilters
   memberPicker?: boolean
+  memberSearchProvider?: (keyword: string) => Promise<MemberSearchPerson[]> | MemberSearchPerson[]
   managerReviewRatio?: boolean
   managerReturn?: ManagerEvaluationReturn
   stableLoading?: boolean
@@ -289,6 +290,7 @@ function managementMembers(query: MemberQuery) {
 }
 
 async function findMemberCandidates(keyword: string): Promise<MemberSearchPerson[]> {
+  if (props.memberSearchProvider) return props.memberSearchProvider(keyword)
   const filters = effectiveFilters.value.conditions.length ? effectiveFilters.value : undefined
   const query = { keyword, page: 1, pageSize: 50, ...(filters ? { filters } : {}) }
   if (props.provider) return (await props.provider(query)).items

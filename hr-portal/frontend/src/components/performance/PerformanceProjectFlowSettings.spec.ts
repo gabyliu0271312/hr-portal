@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
 import { performanceProjectApi } from '@/api/performance'
@@ -8,6 +8,7 @@ import PerformanceCalibrationDetailTable from './PerformanceCalibrationDetailTab
 import PerformanceExportButton from './PerformanceExportButton.vue'
 import PerformanceCalibrationDetailFilter from './PerformanceCalibrationDetailFilter.vue'
 import PerformanceCalibrationPeopleScreen from './PerformanceCalibrationPeopleScreen.vue'
+import PerformanceManagementTable from './PerformanceManagementTable.vue'
 import PerformanceCalibrationRuleSummary from './PerformanceCalibrationRuleSummary.vue'
 import { normalizeCalibrationPersonLabel, summarizeCalibrationRule } from './performanceCalibrationRuleSummary'
 import PerformanceProjectFlowSettings from './PerformanceProjectFlowSettings.vue'
@@ -140,6 +141,30 @@ describe('PerformanceProjectFlowSettings', () => {
     wrapper.unmount()
   })
 
+  it('filters unassigned people by exact selection and keeps the local multi-filter closed without a term', async () => {
+    const person = (employee_no: string) => ({ employee_no, display_name: '同名人员', hire_date: null, company_org: null, department_2: null, department_3: null, hrbp_name: null, direct_supervisor_name: null, dotted_supervisor_name: null, department: null, leaf_department: null, job_family: null, job_category: null, standard_position: null, employment_status: null })
+    const wrapper = mount(PerformanceCalibrationPeopleScreen, { attachTo: document.body, props: { people: [person('E1'), person('E10')] } })
+    const table = wrapper.getComponent(PerformanceManagementTable)
+    const body = new DOMWrapper(document.body)
+    await wrapper.get('input[aria-label="搜索成员"]').setValue('E10')
+    await vi.waitFor(() => expect(body.findAll('[aria-label="搜索成员选项"] [role="option"]')).toHaveLength(1))
+    await body.get('[aria-label="搜索成员选项"] [role="option"]').trigger('click')
+    expect(table.props('rows')).toEqual([person('E10')])
+    await wrapper.get('[aria-label="搜索成员清空已选"]').trigger('click')
+    expect(table.props('total')).toBe(2)
+    await wrapper.get('.filter-button').trigger('click')
+    const filter = body.get('.calibration-people-filter')
+    const search = filter.get('input[aria-label="筛选人员"]')
+    await search.trigger('focus')
+    expect(body.find('[aria-label="筛选人员选项"]').exists()).toBe(false)
+    await search.setValue('E10')
+    expect(body.findAll('[aria-label="筛选人员选项"] [role="option"]')).toHaveLength(1)
+    await body.get('[aria-label="筛选人员选项"] [role="option"]').trigger('click')
+    await filter.get('form').trigger('submit')
+    expect(table.props('rows')).toEqual([person('E10')])
+    wrapper.unmount()
+  })
+
   it('exports one reviewee per row with snapshot fields, all stage columns and deduplicated calibrators', async () => {
     const person = (employee_no: string, display_name = employee_no) => ({ employee_no, display_name, hire_date: null, company_org: null, department: null, department_2: null, department_3: null, hrbp_name: null, direct_supervisor_name: null, dotted_supervisor_name: null, leaf_department: null, job_family: null, job_category: null, standard_position: null, employment_status: null })
     const assignment = (handler_ref: string, employee_no = 'E1') => ({ handler_ref, employee_no, allow_authorize: false })
@@ -197,10 +222,10 @@ describe('PerformanceProjectFlowSettings', () => {
     await input.trigger('focus')
     expect(search).not.toHaveBeenCalled()
     expect(document.body.querySelector('[aria-label="兜底复议处理人选项"]')).toBeNull()
-    await input.setValue('李')
+    await input.setValue('部门别名')
     await flushPromises()
     expect(search).toHaveBeenCalledOnce()
-    expect(search).toHaveBeenCalledWith(12, '李')
+    expect(search).toHaveBeenCalledWith(12, '部门别名')
     const option = document.body.querySelector<HTMLButtonElement>('[aria-label="兜底复议处理人选项"] [role="option"]')!
     expect(option.textContent).toContain('总部/研发')
     expect(option.querySelector('.performance-flat-option-list__avatar')).not.toBeNull()

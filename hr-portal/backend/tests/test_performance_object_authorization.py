@@ -238,7 +238,9 @@ class _FocusDb:
         return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
 
     async def get(self, model, pk):
-        from app.performance.models import PerformanceCycle
+        from app.performance.models import PerformanceAuditEvent, PerformanceCycle
+        if model is PerformanceAuditEvent:
+            return next((event for event in self.events if event.id == pk), None)
         return SimpleNamespace(id=pk, cycle_ref="C" if pk == 1 else "OTHER") if model is PerformanceCycle else None
 
     def add(self, event):
@@ -686,6 +688,11 @@ async def test_focus_http_contract_uses_real_facade_and_rejects_extra_actor(focu
         response = await client.get(url, params={"keyword": "Fallback Team"})
         assert response.json()["employee_nos"] == ["A"]
         assert response.json()["total"] == 0 and response.json()["people"] == []
+        found = await client.get(url, params={"person_keyword": "a", "size": 1, "filters": '{"leaderIds":["actor"]}'})
+        assert found.status_code == 200 and [person["value"] for person in found.json()["people"]] == ["A"]
+        for search in ({"person_keyword": "Actual Team"}, {"person_keyword": "b"}, {"employee_no": "B"}):
+            result = await client.get(url, params=search)
+            assert result.status_code == 200 and result.json()["total"] == 0 and result.json()["people"] == []
         assert (await client.patch(url, json={"employee_nos": ["A"], "actor_ref": "other"})).status_code == 422
         assert (await client.patch(url, json={"employee_nos": ["unknown"]})).status_code == 403
         response = await client.patch(url, json={"employee_nos": []})
@@ -1065,36 +1072,47 @@ async def test_focus_change_log_diff_add_remove_and_added_by(focus_auth, monkeyp
     assert log["items"][0]["user_ids"] == ["C"]
 
     # 分页（stub DB 不截断行，仅验证 total；分页截断由真实 DB 测试覆盖）
-    db.events = [_audit_event(6, "C", "9", [], ["A"], datetime(2026, 8, 6, 12, 0, tzinfo=UTC))]
+    db.events = [_audit_event(6, "C", "9", [], ["A", "B"], datetime(2026, 8, 6, 12, 0, tzinfo=UTC))]
     log = await get_focus_group_change_log(1, 8, 2, 1, context, db)
     assert log["total"] == 1 and len(log["items"]) == 1
 
     # 变更人员数展开：按 user_ids 回传快照画像（一级部门 department / 序列 job_sequence 复用上级评估逻辑）
-    people = (await get_focus_group_change_people(1, 8, 6, "A,B", context, db))["items"]
+    admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
+    people = (await get_focus_group_change_people(1, 8, 6, "A,B,C", admin, db))["items"]
     assert [person["employee_no"] for person in people] == ["A", "B"]
     assert people[0]["display_name"] == "甲" and people[0]["department"] == "Org" and people[0]["job_sequence"] == "序列-研发"
     assert people[0]["leaf_department"] == "Team"
     db.people[2].organization_ref = " / "
     db.people[2].department_5 = "分组"
-    fallback = await get_focus_group_change_people(1, 8, 6, "A,B", context, db, keyword="分组")
+    fallback = await get_focus_group_change_people(1, 8, 6, "A,B", admin, db, keyword="分组")
     assert [person["employee_no"] for person in fallback["items"]] == ["B"]
     assert fallback["items"][0]["leaf_department"] == "分组"
 
     # 分页 / 搜索：按画像字段返回和过滤
-    paged = await get_focus_group_change_people(1, 8, 6, "A,B", context, db, current=1, size=1)
+    paged = await get_focus_group_change_people(1, 8, 6, "A,B", admin, db, current=1, size=1)
     assert paged["total"] == 2 and len(paged["items"]) == 1 and paged["items"][0]["employee_no"] == "A"
     assert paged["items"][0]["organization_ref"] is not None
-    searched = await get_focus_group_change_people(1, 8, 6, "A,B", context, db, keyword="乙")
+    searched = await get_focus_group_change_people(1, 8, 6, "A,B", admin, db, keyword="乙")
     assert searched["total"] == 1 and searched["items"][0]["employee_no"] == "B"
-    empty = await get_focus_group_change_people(1, 8, 6, "A,B", context, db, keyword="不存在")
+    empty = await get_focus_group_change_people(1, 8, 6, "A,B", admin, db, keyword="不存在")
     assert empty["total"] == 0 and empty["items"] == []
+    candidates = await get_focus_group_change_people(1, 8, 6, "A,B", admin, db, person_keyword="b", size=1)
+    assert candidates["total"] == 1 and candidates["items"][0]["employee_no"] == "B"
+    exact = await get_focus_group_change_people(1, 8, 6, "A,B", admin, db, employee_no="B")
+    assert [person["employee_no"] for person in exact["items"]] == ["B"]
+    db.people[2].organization_ref = "Org/Team"
+    db.permission.invisible_people = ["B"]
+    empty = await get_focus_group_change_people(1, 8, 6, "A,B", context, db, person_keyword="b")
+    assert empty == {"total": 0, "items": []}
+    with pytest.raises(HTTPException) as missing:
+        await get_focus_group_change_people(1, 8, 999, "A,B", admin, db)
+    assert missing.value.status_code == 404
 
     # 添加人/添加时间：A 取事件1，B 取事件3
     db.events = [
         _audit_event(3, "C", "9", ["A"], ["A", "B"], datetime(2026, 8, 4, 10, 54, tzinfo=UTC)),
         _audit_event(1, "C", "9", [], ["A", "B"], datetime(2026, 8, 3, 9, 0, tzinfo=UTC)),
     ]
-    admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
     result = await get_focus_group_members(1, 8, admin, db)
     by_no = {person["value"]: person for person in result["people"]}
     assert by_no["B"]["added_by"] == "管理员" and by_no["B"]["added_at"].startswith("2026-08-04")

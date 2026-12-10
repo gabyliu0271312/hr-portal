@@ -5,13 +5,15 @@ import { ElTableColumn } from 'element-plus'
 import { performanceCycleApi, type PerformanceCyclePerson } from '@/api/performance'
 import { performanceColumnWidth, type PerformanceTableColumn } from './performanceTableColumns'
 import PerformanceManagementTable from './PerformanceManagementTable.vue'
-import PerformanceSearchInput from './PerformanceSearchInput.vue'
+import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import PerformancePersonChangeRecordsDialog from './PerformancePersonChangeRecordsDialog.vue'
 import PerformancePersonUpdateInfoDialog from './PerformancePersonUpdateInfoDialog.vue'
 
 const props = defineProps<{ cycleId: number }>()
 
-const keyword = ref('')
+const employeeNo = ref<string | null>(null)
+const error = ref('')
+let requestId = 0
 const page = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -38,18 +40,31 @@ const columns: PerformanceTableColumn[] = [
 ]
 const columnMinWidths = [...columns.map(column => column.width ?? performanceColumnWidth(column.key)), 280]
 
+async function searchMembers(keyword: string) {
+  const { items } = await performanceCycleApi.listPeoplePage(props.cycleId, { keyword, offset: 0, limit: 50 })
+  return items
+}
+
 async function load() {
+  const request = ++requestId
   loading.value = true
+  error.value = ''
   try {
     const { items, total: count } = await performanceCycleApi.listPeoplePage(props.cycleId, {
-      keyword: keyword.value || undefined,
+      ...(employeeNo.value ? { employee_no: employeeNo.value } : {}),
       offset: (page.value - 1) * pageSize.value,
       limit: pageSize.value,
     })
+    if (request !== requestId) return
     rows.value = items
     total.value = count
+  } catch {
+    if (request !== requestId) return
+    rows.value = []
+    total.value = 0
+    error.value = '人员加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (request === requestId) loading.value = false
   }
 }
 
@@ -75,14 +90,16 @@ function onPageSizeChange(next: number) {
   void load()
 }
 
-function onSearch() {
+function selectMember(value: string | null) {
+  employeeNo.value = value
   page.value = 1
   void load()
 }
 
 watch(() => props.cycleId, () => {
-  page.value = 1
-  void load()
+  rows.value = []
+  total.value = 0
+  selectMember(null)
 }, { immediate: true })
 
 function leafDepartment(row: PerformanceCyclePerson): string {
@@ -100,7 +117,7 @@ function leafDepartment(row: PerformanceCyclePerson): string {
       :rows="rows"
       :loading="loading"
       loading-text="加载中"
-      empty-text="暂无人员"
+      :empty-text="error || '暂无人员'"
       table-aria-label="周期人员列表"
       pagination-aria-label="周期人员分页"
       scroll-mode="inner"
@@ -113,7 +130,7 @@ function leafDepartment(row: PerformanceCyclePerson): string {
       @page-size-change="onPageSizeChange"
     >
       <template #toolbar>
-        <PerformanceSearchInput v-model="keyword" placeholder="搜索姓名或工号" @search="onSearch" @clear="onSearch" />
+        <PerformanceListToolbar class="people-toolbar" keyword="" :employee-no="employeeNo" :member-search="searchMembers" :member-search-key="String(cycleId)" search-placeholder="搜索姓名或工号" search-aria-label="搜索姓名或工号" search-fill :show-filter="false" @update:employee-no="selectMember" />
       </template>
       <template #default="{ columnWidths }">
         <el-table-column
@@ -181,6 +198,10 @@ function leafDepartment(row: PerformanceCyclePerson): string {
   min-height: 0;
   overflow: hidden;
 }
+.people-toolbar {
+  width: min(100%, var(--search-input-width));
+  margin-bottom: 0;
+}
 .row-actions {
   display: flex;
   align-items: center;
@@ -191,7 +212,7 @@ function leafDepartment(row: PerformanceCyclePerson): string {
   border: 0;
   background: transparent;
   border-radius: var(--performance-button-radius);
-  font: var(--performance-button-font-weight) var(--performance-button-font-size) / 22px var(--font-sans);
+  font: var(--performance-button-font-weight) var(--performance-button-font-size) / var(--performance-button-line-height) var(--font-sans);
   color: var(--performance-button-text-color);
   cursor: pointer;
   white-space: nowrap;

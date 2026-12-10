@@ -5,7 +5,7 @@
     <form class="authorization-form" @submit.prevent="save">
       <UiSurface class="authorization-surface" radius="all" shadow min-width="0">
         <PerformanceFormItem label="选择用户" required compact :invalid="userRequired" error-message="请选择用户">
-          <PerformancePersonSelect v-model="userId" :options="people" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search inline-popup tag-shape="round" @search="searchPeople" @close="resetPeopleSearch">
+          <PerformancePersonSelect v-model="userId" :options="people" open-on-search options-source="remote" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search inline-popup tag-shape="round" @search="searchPeople" @close="closePeopleSearch">
             <template v-if="nextPeopleOffset !== null" #footer><UiButton variant="text" :disabled="searching" @click="loadMorePeople">{{ searchFailed ? '重试加载更多' : '加载更多' }}</UiButton></template>
           </PerformancePersonSelect>
         </PerformanceFormItem>
@@ -79,6 +79,11 @@ function resetPeopleSearch() {
   searchFailed.value = false
   nextPeopleOffset.value = null
 }
+function closePeopleSearch() {
+  const selected = people.value.find(person => person.value === userId.value)
+  resetPeopleSearch()
+  people.value = selected ? [selected] : []
+}
 function personOption(value: string, name: string, employeeNo: string): PerformanceSearchSelectOption {
   return { value, label: name, subLabel: employeeNo, selectedLabel: employeeNo ? `${employeeNo} · ${name}` : name, showAvatar: true }
 }
@@ -99,10 +104,9 @@ async function fetchPeople(offset: number) {
   }
 }
 function searchPeople(keyword: string) {
-  resetPeopleSearch()
-  people.value = []
+  closePeopleSearch()
   searchTerm = keyword.trim()
-  if (!searchTerm) return
+  if (!searchTerm || !props.modelValue || props.authorization || saving.value) return
   searching.value = true
   searchTimer = setTimeout(() => void fetchPeople(0), 300)
 }

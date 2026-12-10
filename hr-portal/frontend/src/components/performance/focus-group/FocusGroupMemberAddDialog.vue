@@ -77,7 +77,8 @@ function searchPeople(keyword: string) {
   const { cycleId } = props
   const version = ++peopleSearchVersion
   if (searchTimer) clearTimeout(searchTimer)
-  if (!query || !cycleId) { rulePersonOptions.value = []; return }
+  rulePersonOptions.value = []
+  if (!query || !cycleId || !props.modelValue) return
   searchTimer = setTimeout(async () => {
     try {
       const result = await performanceFocusGroupApi.searchPeople(cycleId, query)
@@ -158,7 +159,7 @@ onBeforeUnmount(() => {
             :highlight-invalid="highlightInvalid"
             :allowed-fields="[...allowedScopeFields]"
             :organization-tree="organizationTree"
-            :person-options="rulePersonOptions"
+            :remote-person-options="rulePersonOptions"
             :employee-type-options="employeeTypeOptions"
             :snapshot-options="options || undefined"
             group-title-pattern="条件组 {index}"

@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ElementPlus from 'element-plus'
 import PerformanceIdentitySwitchDialog from './PerformanceIdentitySwitchDialog.vue'
@@ -7,15 +7,12 @@ import { clearEmployeeSwitch, employeeSwitchTransitioning, employeeSwitchNotice,
 const mocks = vi.hoisted(() => ({ people: vi.fn(), favorites: vi.fn(), addFavorite: vi.fn(), removeFavorite: vi.fn(), capability: vi.fn(), create: vi.fn(), end: vi.fn(), replace: vi.fn() }))
 vi.mock('@/api/identitySwitch', () => ({ identitySwitchApi: mocks }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ replace: mocks.replace }) }))
-vi.mock('./PerformancePersonSelect.vue', () => ({ default: {
-  props: ['options', 'modelValue'], emits: ['update:modelValue'],
-  template: '<button data-pick @click="$emit(\'update:modelValue\', options[0].value)">选择员工</button>',
-} }))
 
 const saved = { employee_no: 'E-NO-PORTAL', display_name: 'Employee', organization_label: '研发部' }
+const searchInput = 'input[role="combobox"]'
 
-function mountDialog() {
-  return mount(PerformanceIdentitySwitchDialog, { props: { modelValue: true }, global: { plugins: [ElementPlus], stubs: { teleport: true } } })
+function mountDialog(stubTeleport = true) {
+  return mount(PerformanceIdentitySwitchDialog, { attachTo: document.body, props: { modelValue: true }, global: { plugins: [ElementPlus], stubs: { Teleport: stubTeleport } } })
 }
 
 describe('performance employee switch dialog', () => {
@@ -65,21 +62,51 @@ describe('performance employee switch dialog', () => {
     wrapper.unmount()
   })
 
-  it('adds a person only after clicking the add button, then shows it as a switch entry', async () => {
-    const wrapper = mountDialog()
-    await flushPromises()
-    expect(wrapper.find('[data-pick]').exists()).toBe(false)
-    await wrapper.findAll('button').find(button => button.text() === '+添加用户')!.trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-pick]').trigger('click')
-    await flushPromises()
-    expect(mocks.addFavorite).toHaveBeenCalledWith('E-NO-PORTAL')
-    expect(wrapper.find('[data-pick]').exists()).toBe(false)
-    expect(wrapper.get('.favorite-person').text()).toContain('Employee')
-    await wrapper.get('.favorite-person').trigger('click')
-    await flushPromises()
-    expect(mocks.create).toHaveBeenCalledWith('E-NO-PORTAL', 7)
-    wrapper.unmount()
+  it('only searches after typing, then saves the selected candidate as a switch entry', async () => {
+    const wrapper = mountDialog(false)
+    const dom = new DOMWrapper(document.body)
+    try {
+      await flushPromises()
+      expect(mocks.people).not.toHaveBeenCalled()
+      expect(dom.find(searchInput).exists()).toBe(false)
+      await dom.findAll('button').find(button => button.text() === '+添加用户')!.trigger('click')
+      dom.get<HTMLInputElement>(searchInput).element.focus()
+      await dom.get(searchInput).setValue('  ')
+      expect(dom.get(searchInput).attributes('aria-expanded')).toBe('false')
+      expect(mocks.people).not.toHaveBeenCalled()
+      await dom.get(searchInput).setValue(' Employee ')
+      expect(dom.get(searchInput).attributes('aria-expanded')).toBe('true')
+      await vi.waitFor(() => expect(dom.get('[role="option"]').text()).toContain('Employee'))
+      expect(mocks.people.mock.calls).toEqual([['Employee', 1]])
+      await dom.get('[role="option"]').trigger('click')
+      await flushPromises()
+      expect(mocks.addFavorite).toHaveBeenCalledWith('E-NO-PORTAL')
+      expect(dom.find(searchInput).exists()).toBe(false)
+      expect(dom.get('.favorite-person').text()).toContain('Employee')
+      await dom.get('.favorite-person').trigger('click')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledWith('E-NO-PORTAL', 7)
+    } finally { wrapper.unmount() }
+  })
+
+  it('ignores a response after closing the candidate list and supports the same search again', async () => {
+    let resolve!: (value: { items: typeof saved[]; total: number }) => void
+    mocks.people.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const wrapper = mountDialog(false)
+    const dom = new DOMWrapper(document.body)
+    try {
+      await dom.findAll('button').find(button => button.text() === '+添加用户')!.trigger('click')
+      dom.get<HTMLInputElement>(searchInput).element.focus()
+      await dom.get(searchInput).setValue('Employee')
+      await vi.waitFor(() => expect(mocks.people).toHaveBeenCalledTimes(1))
+      await dom.get(searchInput).trigger('keydown', { key: 'Escape' })
+      resolve({ items: [{ ...saved, display_name: 'Old result' }], total: 1 })
+      await flushPromises()
+      expect(dom.find('[role="option"]').exists()).toBe(false)
+      await dom.get(searchInput).setValue('Employee')
+      await vi.waitFor(() => expect(dom.get('[role="option"]').text()).toContain('Employee'))
+      expect(mocks.people).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
   })
 
   it('removes a saved person without switching', async () => {

@@ -1359,12 +1359,16 @@ async def test_cycle_people_route_allows_only_cycle_managers(monkeypatch):
             return SimpleNamespace(cycle_ref="cycle:test")
 
         async def people_for_cycle(self, _cycle):
-            return []
+            return [{"employee_no": employee_no, "display_name": "同名员工"} for employee_no in ("E001", "E0010")]
 
         async def changed_employee_nos(self, _cycle):
             return set()
 
+    async def hydrate(_db, _people):
+        pass
+
     monkeypatch.setattr(cycles_router, "PerformanceCycleService", lambda _db: FakeService())
+    monkeypatch.setattr(cycles_router, "hydrate_avatar_rows", hydrate)
     cycle = PerformanceAccessContext(
         subject_type="PORTAL_USER", subject_id=1, display_name="管理员", account_type=None,
         portal_entry_permissions=("performance.admin",), role_grants=(),
@@ -1380,7 +1384,14 @@ async def test_cycle_people_route_allows_only_cycle_managers(monkeypatch):
         portal_entry_permissions=("performance.app",), role_grants=(), permission_codes=(),
     )
 
-    assert await cycles_router.get_cycle_people(1, cycle, object()) == []
+    assert len(await cycles_router.get_cycle_people(1, cycle, object())) == 2
+    candidates = await cycles_router.page_cycle_people(1, keyword="e001", offset=0, limit=50, context=cycle, db=object())
+    assert candidates["total"] == 2
+    exact = await cycles_router.page_cycle_people(1, keyword=None, employee_no="E001", offset=0, limit=10, context=cycle, db=object())
+    assert exact["total"] == 1 and exact["items"][0]["employee_no"] == "E001"
+    with pytest.raises(HTTPException) as search_error:
+        await cycles_router.page_cycle_people(1, keyword="e001", offset=0, limit=50, context=project, db=object())
+    assert search_error.value.status_code == 403
     with pytest.raises(HTTPException) as project_error:
         await cycles_router.get_cycle_people(1, project, object())
     assert project_error.value.status_code == 403

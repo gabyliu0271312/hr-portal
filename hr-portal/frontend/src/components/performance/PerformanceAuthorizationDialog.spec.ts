@@ -152,6 +152,41 @@ describe('PerformanceAuthorizationDialog', () => {
     expect(wrapper.emitted('saved')).toBeUndefined()
   })
 
+  it('keeps the chosen user label after closing and discarding other remote candidates', async () => {
+    const wrapper = mount(PerformanceAuthorizationDialog, {
+      props: { modelValue: true, mode: 'users' },
+      global: { stubs: { ...stubs, PerformancePersonSelect: false, PerformanceSearchSelect: false, Teleport: true } },
+    })
+    try {
+      await flushPromises()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      userApi.options.mockResolvedValueOnce({ users: [
+        { value: '8', display_name: '其他人员', employee_no: 'E8' },
+      ], next_offset: 1 }).mockResolvedValueOnce({ users: [
+        { value: '9', display_name: '当前人员', employee_no: 'E9' },
+      ], next_offset: null })
+      const picker = wrapper.getComponent(PerformancePersonSelect)
+      const input = picker.get('input[aria-label="选择用户"]')
+      await input.trigger('focus')
+      expect(picker.find('[role="listbox"]').exists()).toBe(false)
+      await input.setValue('接口别名')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(picker.findAll('[role="option"]').map(option => option.attributes('data-option-value'))).toEqual(['8'])
+      const loadMore = picker.findAll('button').find(button => button.text() === '加载更多')!
+      await loadMore.trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(userApi.options).toHaveBeenLastCalledWith('接口别名', 1)
+      expect(picker.findAll('[role="option"]').map(option => option.attributes('data-option-value'))).toEqual(['8', '9'])
+      await picker.get('[role="option"][data-option-value="9"]').trigger('click')
+      expect(picker.get('.performance-select-shell__tag-content').text()).toContain('当前人员')
+      expect(picker.props('options')).toEqual([expect.objectContaining({ value: '9' })])
+      expect(picker.find('[role="listbox"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('searches people only after typing and discards a superseded response', async () => {
     vi.useFakeTimers()
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, global: { stubs } })

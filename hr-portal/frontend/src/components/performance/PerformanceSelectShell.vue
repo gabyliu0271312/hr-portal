@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0, 'performance-select-shell--selection-focus': selectionFocus, 'performance-select-shell--preserve-tag': preserveTag }" @keydown="emit('keydown', $event)">
+  <div ref="root" class="performance-select-shell" :class="{ 'is-open': open, 'performance-select-shell--tag-round': tagShape === 'round', 'performance-select-shell--auto-height': autoHeight, 'performance-select-shell--input-fill': inputFill && selectedItems.length > 0, 'performance-select-shell--selection-focus': selectionFocus, 'performance-select-shell--preserve-tag': preserveTag }" @focusout="onFocusOut" @keydown="emit('keydown', $event)">
     <div class="performance-select-shell__selector ui-field-state" :class="[$attrs.class, { 'has-value': selectedItems.length, 'is-open': open, disabled, 'disabled-white': disabledSurface === 'white', 'is-plain': selectionStyle === 'plain', 'has-search-prefix': searchPrefix }]" :aria-disabled="disabled || undefined" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" @click="openMenu">
       <span v-if="searchPrefix" class="performance-select-shell__search-icon" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16.473 17.887A9.46 9.46 0 0 1 10.5 20a9.5 9.5 0 1 1 9.5-9.5 9.46 9.46 0 0 1-2.113 5.973l3.773 3.773a.996.996 0 0 1-.007 1.407.996.996 0 0 1-1.407.007l-3.773-3.773ZM18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0Z" fill="currentColor" /></svg>
@@ -13,7 +13,7 @@
             <PerformanceSelectTag v-for="item in overflowItems" :key="item.value" :label="item.label" :show-avatar="item.showAvatar" v-bind="personAvatarProps(item)" :disabled="disabled || lockedValues.includes(item.value)" @remove="removeValue(item.value, false)" />
           </div>
         </ElPopover>
-        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :placeholder="selectedItems.length || hasCompositionText ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }"
+        <input ref="searchInput" v-model="query" class="performance-select-shell__input" type="search" role="combobox" autocomplete="off" :disabled="disabled" :readonly="selectionStyle === 'plain'" :aria-label="ariaLabel" :aria-invalid="$attrs['aria-invalid'] === true || $attrs['aria-invalid'] === 'true' ? 'true' : undefined" :aria-expanded="open" :aria-autocomplete="listboxId ? 'list' : undefined" :aria-controls="open ? listboxId : undefined" :aria-activedescendant="open && listboxId ? activeOptionId : undefined" :placeholder="selectedItems.length || hasCompositionText ? undefined : placeholder" :style="inputFill ? undefined : { width: query ? `${Math.max(6, query.length * 14)}px` : '6px' }"
           @focus="onInputFocus"
           @blur="hasCompositionText = false"
           @compositionupdate="hasCompositionText = Boolean($event.data)"
@@ -32,8 +32,8 @@
       <span v-for="count in selectedItems.length" :key="`count-${count}`" class="performance-select-shell__overflow-count">+{{ count }}</span>
     </div>
     <Teleport to="body" :disabled="inlinePopup">
-      <div v-if="open" ref="popup" class="performance-select-shell__popup" :style="{ ...popupStyle, height: popupHeightStyle, maxHeight: `${popupMaxHeight}px` }">
-        <section class="performance-select-shell__dialog" role="dialog" :aria-label="popupLabel" @keydown="onPopupKeydown"><slot :query="query" :close="close" :focus="focusSearch" /></section>
+      <div v-if="open" ref="popup" class="performance-select-shell__popup" :style="{ height: popupHeightStyle, maxHeight: `${popupMaxHeight}px`, ...popupStyle }">
+        <div class="performance-select-shell__dialog" :role="listboxId ? undefined : 'dialog'" :aria-label="listboxId ? undefined : popupLabel" @focusout="!inlinePopup && onFocusOut($event)" @keydown="onPopupKeydown"><slot :query="query" :close="close" :focus="focusSearch" /></div>
       </div>
     </Teleport>
   </div>
@@ -54,6 +54,8 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   ariaLabel?: string
   popupLabel?: string
+  listboxId?: string
+  activeOptionId?: string
   clearLabel?: string
   clearable?: boolean
   popupHeight?: number | 'auto'
@@ -135,11 +137,20 @@ function updatePosition() {
   const style = getComputedStyle(root.value)
   const gap = Number.parseFloat(style.getPropertyValue('--performance-select-popup-gap')) || 4
   const margin = Number.parseFloat(style.getPropertyValue('--performance-select-popup-viewport-margin')) || 8
+  const viewport = window.visualViewport
+  const topEdge = (viewport?.offsetTop ?? 0) + margin
+  const bottomEdge = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight) - margin
+  const leftEdge = (viewport?.offsetLeft ?? 0) + margin
+  const viewportWidth = viewport?.width ?? window.innerWidth
+  const below = Math.max(0, bottomEdge - box.bottom - gap)
+  const above = Math.max(0, box.top - gap - topEdge)
   const popupContentHeight = props.popupHeight === 'auto' ? Math.min(props.popupMaxHeight, popup.value?.getBoundingClientRect().height || props.popupMaxHeight) : props.popupHeight
-  const top = box.bottom + gap + popupContentHeight <= window.innerHeight - margin ? box.bottom + gap : Math.max(margin, box.top - popupContentHeight - gap)
-  const width = Math.min(props.popupWidth ?? box.width, Math.max(0, window.innerWidth - margin * 2))
-  const left = Math.max(margin, Math.min(box.left, window.innerWidth - width - margin))
-  popupStyle.value = { position: 'fixed', top: `${top}px`, left: `${left}px`, width: `${width}px`, visibility: 'visible' }
+  const opensBelow = popupContentHeight <= below || below >= above
+  const maxHeight = Math.min(props.popupMaxHeight, opensBelow ? below : above)
+  const top = opensBelow ? Math.max(topEdge, box.bottom + gap) : Math.max(topEdge, box.top - Math.min(popupContentHeight, maxHeight) - gap)
+  const width = Math.min(props.popupWidth ?? box.width, Math.max(0, viewportWidth - margin * 2))
+  const left = Math.max(leftEdge, Math.min(box.left, leftEdge + viewportWidth - width - margin * 2))
+  popupStyle.value = { position: 'fixed', top: `${top}px`, left: `${left}px`, width: `${width}px`, maxHeight: `${maxHeight}px`, visibility: 'visible' }
 }
 function openMenu() {
   if (props.disabled || open.value) return
@@ -152,14 +163,16 @@ function openMenu() {
   void nextTick(() => { measureVisibleItems(); updatePosition(); focusSearch() })
 }
 function onInputEscape(event: KeyboardEvent) {
+  if (event.isComposing) { event.stopPropagation(); return }
   if (!open.value && props.inlinePopup) return
   event.stopPropagation()
   if (open.value) event.preventDefault()
   close()
 }
 function onPopupKeydown(event: KeyboardEvent) {
-  if (props.inlinePopup && event.key === 'Escape') {
+  if ((props.inlinePopup || props.listboxId) && event.key === 'Escape') {
     event.stopPropagation()
+    if (event.isComposing) return
     event.preventDefault()
     close()
   } else if (!props.inlinePopup) emit('keydown', event)
@@ -189,7 +202,10 @@ function onInputFocus() {
   if (!restoringFocus) selectionFocus.value = false
   if (props.openOnFocus && !restoringFocus) openMenu()
 }
-function focusSearch() { void nextTick(() => searchInput.value?.focus()) }
+function focusSearch(immediate = false) {
+  if (immediate) searchInput.value?.focus()
+  else void nextTick(() => searchInput.value?.focus())
+}
 defineExpose({ openMenu, close, clearQuery, focusSearch, isOpen: open })
 function removeValue(value: string, focus = true) {
   if (props.disabled || props.lockedValues.includes(value)) return
@@ -200,6 +216,12 @@ function clearAll() { if (!props.disabled && !props.lockedValues.length) { emit(
 function onOutside(event: PointerEvent) {
   const target = event.target
   if (!(target instanceof Node) || root.value?.contains(target) || popup.value?.contains(target)) return
+  close(false)
+}
+function onFocusOut(event: FocusEvent) {
+  if (!props.listboxId || !open.value) return
+  const target = event.relatedTarget
+  if (target instanceof Node && (root.value?.contains(target) || popup.value?.contains(target))) return
   close(false)
 }
 function onViewportChange() { if (open.value) updatePosition() }
@@ -225,12 +247,16 @@ onMounted(() => {
   document.addEventListener('pointerdown', onOutside)
   window.addEventListener('resize', onViewportChange)
   window.addEventListener('scroll', onViewportChange, true)
+  window.visualViewport?.addEventListener('resize', onViewportChange)
+  window.visualViewport?.addEventListener('scroll', onViewportChange)
 })
 onBeforeUnmount(() => {
   popupObserver?.disconnect()
   document.removeEventListener('pointerdown', onOutside)
   window.removeEventListener('resize', onViewportChange)
   window.removeEventListener('scroll', onViewportChange, true)
+  window.visualViewport?.removeEventListener('resize', onViewportChange)
+  window.visualViewport?.removeEventListener('scroll', onViewportChange)
 })
 </script>
 
@@ -277,9 +303,14 @@ onBeforeUnmount(() => {
 .performance-select-shell__selector:not(.has-value) .performance-select-shell__input { position: absolute; inset: 0; width: 100% !important; }
 .performance-select-shell__clear { position: absolute; right: var(--performance-select-padding-x); display: flex; width: 12px; height: 28px; flex: 0 0 12px; align-items: center; margin-left: var(--spacing-2); padding: 0; border: 0; background: transparent; color: var(--performance-select-icon-color); cursor: pointer; opacity: 0; pointer-events: none; }
 .performance-select-shell__clear svg { width: 12px; height: 12px; }
-.performance-select-shell__selector:hover .performance-select-shell__clear:not(:disabled), .performance-select-shell__selector:focus-within .performance-select-shell__clear:not(:disabled), .performance-select-shell__clear:focus-visible { opacity: 1; pointer-events: auto; }
+.performance-select-shell__selector:hover .performance-select-shell__clear:not(:disabled), .performance-select-shell__selector:focus-within .performance-select-shell__clear:not(:disabled), .performance-select-shell__clear:focus-visible { opacity: var(--performance-select-clear-visible-opacity); pointer-events: auto; }
 .performance-select-shell__clear:hover:not(:disabled) { color: var(--control-focus-border); }
 .performance-select-shell__clear:active:not(:disabled) { color: var(--color-primary-active); }
+.performance-select-shell:has([aria-autocomplete='list']) .performance-select-shell__clear { justify-content: center; width: var(--spacing-6); right: calc(var(--performance-select-padding-x) - var(--spacing-3) / 2); }
+@media (hover: none) {
+  .performance-select-shell:has([aria-autocomplete='list']) .performance-select-shell__clear:not(:disabled) { opacity: var(--performance-select-clear-visible-opacity); pointer-events: auto; }
+  .performance-select-shell:has([aria-autocomplete='list']) .performance-select-shell__selector:has(.performance-select-shell__clear:not(:disabled)) .performance-select-shell__arrow { visibility: hidden; }
+}
 .performance-select-shell__selector:where(:hover, :focus-within):has(.performance-select-shell__clear:not(:disabled)) .performance-select-shell__arrow { visibility: hidden; }
 .performance-select-shell__arrow { flex: 0 0 12px; margin-left: var(--spacing-2); color: var(--performance-select-icon-color); }
 .performance-select-shell__popup { z-index: var(--performance-popover-z-index); display: flex; flex-direction: column; box-sizing: border-box; }

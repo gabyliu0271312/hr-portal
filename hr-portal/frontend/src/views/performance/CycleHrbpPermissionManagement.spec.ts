@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { useUserStore } from '@/stores/user'
@@ -65,10 +65,21 @@ describe('CycleHrbpPermissionManagement', () => {
     await flushPromises()
 
     expect(request).toHaveBeenCalledWith(1)
-    document.body.querySelector<HTMLButtonElement>('.performance-search-select__trigger')?.click()
-    await flushPromises()
-    expect(document.body.textContent).toContain('张三')
+    const body = new DOMWrapper(document.body)
+    const hrbp = body.get('input[aria-label="HRBP"]')
+    await hrbp.trigger('click')
+    expect(body.find('[aria-label="HRBP选项"]').exists()).toBe(false)
+    await hrbp.setValue('E001')
+    expect(body.get('[aria-label="HRBP选项"] [role="option"]').text()).toBe('张三')
+    await hrbp.setValue('')
+    await body.get('[aria-label="设置不可见人员"]').trigger('click')
+    const invisible = body.get('input[aria-label="不可见人员"]')
+    await invisible.trigger('click')
+    expect(body.find('[aria-label="不可见人员选项"]').exists()).toBe(false)
+    await invisible.setValue('E002')
+    expect(body.get('[aria-label="不可见人员选项"] [role="option"]').text()).toBe('李四')
     expect(document.body.querySelector('.performance-organization-tree-select__trigger')).not.toBeNull()
+    wrapper.unmount()
   })
 
   it.each([

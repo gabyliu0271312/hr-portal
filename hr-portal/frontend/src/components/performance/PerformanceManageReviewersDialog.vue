@@ -27,12 +27,14 @@ function resetSearch() {
 
 function search(value: string) {
   resetSearch()
+  const query = value.trim()
+  if (!query) return
   searching.value = true
   const request = new AbortController()
   searchRequest = request
   searchTimer = setTimeout(async () => {
     try {
-      const people = await performanceReview360InviteApi.searchManagerCandidates(props.taskId, value.trim(), request.signal)
+      const people = await performanceReview360InviteApi.searchManagerCandidates(props.taskId, query, request.signal)
       if (!request.signal.aborted) options.value = people.map(person => ({
         ...person, value: person.employee_no, label: person.display_name, searchText: `${person.display_name} ${person.employee_no}`,
         subLabel: person.department || undefined, showAvatar: true, disabled: true, disabledText: '仅供查看',
@@ -69,7 +71,7 @@ onBeforeUnmount(resetSearch)
   <PerformanceDialogShell :model-value="true" title="邀请 360° 评估人" width="var(--performance-manage-reviewers-dialog-width)" @update:model-value="emit('close')">
     <PerformanceReviewer360InviteBody v-if="roster" :items="roster.items" :voluntary-items="roster.voluntary_items" :total="roster.total" :minimum-hint="hint" manager-layout interactive>
       <template #search>
-        <PerformanceSearchSelect :model-value="null" :options="options" remote-search hide-arrow option-style="none" option-layout="detailed"
+        <PerformanceSearchSelect :model-value="null" :options="options" remote-search open-on-search options-source="remote" hide-arrow option-style="none" option-layout="detailed"
           placeholder="搜索成员" aria-label="按姓名或工号搜索成员" :loading="searching" loading-text="正在搜索成员…"
           :empty-text="searchError || '未找到可邀请的成员'" @search="search" @close="resetSearch" />
       </template>

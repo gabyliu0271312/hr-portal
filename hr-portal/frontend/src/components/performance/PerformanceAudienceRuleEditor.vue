@@ -33,7 +33,7 @@
                       <div class="performance-audience-rule-editor__value">
                         <PerformanceOrganizationSelect v-if="group.conditions[conditionIndex].field === 'department'" :model-value="group.conditions[conditionIndex].values" :nodes="organizationTree" :placeholder="authorizationLayout ? '' : undefined" aria-label="部门范围" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, $event)" />
                         <component :is="customField(group.conditions[conditionIndex].field)?.component" v-else-if="customField(group.conditions[conditionIndex].field)" :model-value="group.conditions[conditionIndex].values" :options="customField(group.conditions[conditionIndex].field)?.options" :multiple="true" :aria-label="`${fieldLabel(group.conditions[conditionIndex].field)}范围`" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, normalizeValues($event))" />
-                        <PerformancePersonSelect v-else-if="['employee', 'directLeader', 'superior'].includes(group.conditions[conditionIndex].field)" :model-value="group.conditions[conditionIndex].values" :options="personOptions" multiple :aria-label="`${fieldLabel(group.conditions[conditionIndex].field)}范围`" placeholder="搜索成员" :disabled="disabled" option-style="checkmark" @open="openOptions" @search="searchPeople" @update:model-value="updateValues(groupIndex, conditionIndex, normalizeValues($event))" />
+                        <PerformancePersonSelect v-else-if="['employee', 'directLeader', 'superior'].includes(group.conditions[conditionIndex].field)" :model-value="group.conditions[conditionIndex].values" :options="remotePersonOptions ?? personOptions" open-on-search :remote-search="hasRemotePeople" :options-source="remotePersonOptions == null ? 'local' : 'remote'" multiple :aria-label="`${fieldLabel(group.conditions[conditionIndex].field)}范围`" placeholder="搜索成员" :disabled="disabled" option-style="checkmark" @open="openOptions" @search="searchPeople" @close="hasRemotePeople && emit('search-people', '')" @update:model-value="updateValues(groupIndex, conditionIndex, normalizeValues($event))" />
                         <PerformanceSearchSelect v-else-if="group.conditions[conditionIndex].field === 'employee_type'" :model-value="group.conditions[conditionIndex].values" :options="conditionValueOptions('employee_type', { employeeTypes: employeeTypeOptions })" multiple aria-label="人员类型范围" placeholder="请选择人员类型" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, normalizeValues($event))" />
                         <PerformanceDepartureDateSelect v-else-if="group.conditions[conditionIndex].field === 'departure_date'" :model-value="group.conditions[conditionIndex].values.length === 1 ? group.conditions[conditionIndex].values[0] : ''" :date-range="snapshotOptions?.departure_date_range ?? { min: null, max: null }" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, $event ? [$event] : [])" />
                         <PerformanceDateTimeField v-else-if="group.conditions[conditionIndex].field === 'hire_date'" :model-value="group.conditions[conditionIndex].values.length === 1 ? group.conditions[conditionIndex].values[0] : ''" date-only :initial-date="initialDate(group.conditions[conditionIndex].field)" aria-label="入职日期" placeholder="请选择日期" :disabled="disabled" @open="openOptions" @update:model-value="updateValues(groupIndex, conditionIndex, $event ? [$event] : [])" />
@@ -104,6 +104,7 @@ const props = withDefaults(defineProps<{
   customFields?: PerformanceAudienceCustomField[]
   organizationTree?: PerformanceHrbpOrganizationNode[]
   personOptions?: PerformanceSearchSelectOption[]
+  remotePersonOptions?: PerformanceSearchSelectOption[] | null
   employeeTypeOptions?: PerformanceSearchSelectOption[]
   positionLevelOptions?: PerformanceSearchSelectOption[]
   hireDateRange?: { min: string | null; max: string | null }
@@ -148,6 +149,7 @@ const props = withDefaults(defineProps<{
   highlightInvalid: false,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: PerformanceAudienceGroup[]]; 'open-options': []; 'search-people': [value: string] }>()
+const hasRemotePeople = computed(() => props.remotePersonOptions !== undefined)
 const operatorOptions: PerformanceSearchSelectOption[] = [
   { value: 'include', label: '包含' },
   { value: 'exclude', label: '不包含' },

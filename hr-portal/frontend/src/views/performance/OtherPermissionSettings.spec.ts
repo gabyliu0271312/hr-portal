@@ -5,9 +5,11 @@ import OtherPermissionSettings from './OtherPermissionSettings.vue'
 const api = vi.hoisted(() => ({
   get: vi.fn(),
   update: vi.fn(),
+  people: vi.fn(),
 }))
 
 vi.mock('@/api/performance', () => ({ performanceOtherPermissionSettingsApi: api }))
+vi.mock('@/api/identitySwitch', () => ({ identitySwitchApi: { people: api.people } }))
 
 const stubs = {
   UiSwitch: {
@@ -36,8 +38,8 @@ const stubs = {
   },
   PerformanceHrbpScopeDialog: {
     name: 'PerformanceHrbpScopeDialog',
-    props: ['modelValue', 'initialValue'],
-    emits: ['submit', 'update:modelValue'],
+    props: ['modelValue', 'initialValue', 'personOptions', 'remotePersonOptions'],
+    emits: ['submit', 'update:modelValue', 'search-people'],
     template: '<div v-if="modelValue" class="hrbp-scope-dialog"><button class="hrbp-scope-dialog-save" @click="$emit(\'submit\', { groups: [{ conditions: [{ field: \'employee\', operator: \'include\', values: [\'E001\'] }] }], employeeNos: [\'E001\'] })">确定</button></div>',
   },
   PerformanceFormItem: { template: '<div class="form-item"><slot /></div>' },
@@ -172,6 +174,35 @@ describe('OtherPermissionSettings', () => {
     await flushPromises()
     expect(api.update).toHaveBeenLastCalledWith({ hrbp_invisible_rules: [] })
     expect(wrapper.find('.permission-range-empty').exists()).toBe(true)
+  })
+
+  it('keeps only the latest HRBP candidate results, separate from saved person labels', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[aria-label="设置范围"]').trigger('click')
+    const dialog = wrapper.getComponent({ name: 'PerformanceHrbpScopeDialog' })
+    vi.useFakeTimers()
+    try {
+      let resolveOld!: (value: unknown) => void
+      api.people.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+      dialog.vm.$emit('search-people', '旧词')
+      await vi.advanceTimersByTimeAsync(300)
+      api.people.mockResolvedValueOnce({ items: [{ employee_no: 'R2', display_name: '接口返回人员' }] })
+      dialog.vm.$emit('search-people', '新别名')
+      await vi.advanceTimersByTimeAsync(300)
+      resolveOld({ items: [{ employee_no: 'R1', display_name: '过期人员' }] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.people.mock.calls).toEqual([['旧词', 1], ['新别名', 1]])
+      expect(dialog.props('remotePersonOptions')).toEqual([expect.objectContaining({ value: 'R2' })])
+      expect(dialog.props('personOptions')).toEqual([expect.objectContaining({ value: 'E001' })])
+      dialog.vm.$emit('search-people', '')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(dialog.props('remotePersonOptions')).toBeNull()
+      expect(api.people).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the scope draft open when saving fails', async () => {

@@ -494,6 +494,8 @@ def test_readonly_matrix_members_matches_filtered_cell_and_preserves_access(entr
         assert [item["employee_no"] for item in members(matrix_bu="")["items"]] == [second]
         assert [item["employee_no"] for item in members(matrix_bu="工程")["items"]] == ["VISIBLE1"]
         assert members(keyword="OUTSIDE1")["total"] == 0
+        assert [item["employee_no"] for item in members(employee_no="VISIBLE1")["items"]] == ["VISIBLE1"]
+        assert members(employee_no="OUTSIDE1")["total"] == 0
         assert members(matrix_rating="B")["total"] == 0
         assert members(indicator_key="rating:potential", matrix_rating="high")["total"] == get(url, {"indicator_key": "rating:potential"})["completed_rows"][0]["cells"]["high"]["count"] == 1
         filtered = members(filters=filters)
@@ -635,6 +637,8 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
         for query, employees in [({"page": 2, "page_size": 1, "sort_by": "name", "sort_order": "desc"}, ["VISIBLE1"]),
                                  ({"matrix_bu": ""}, ["VISIBLE2"]), ({"matrix_bu": "工程"}, ["VISIBLE1"]),
                                  ({"matrix_bu": "missing"}, []), ({"keyword": "OUTSIDE"}, []),
+                                 ({"employee_no": "VISIBLE1"}, ["VISIBLE1"]), ({"employee_no": "VISIBLE"}, []),
+                                 ({"employee_no": "OUTSIDE1"}, []), ({"project_id": 2, "employee_no": "VISIBLE1"}, []),
                                  ({"project_id": 2}, ["VISIBLE2"]), ({"matrix_rating": "B"}, [])]:
             result = client.get(url + "/members", params={**selected, **query})
             assert result.status_code == 200
@@ -654,6 +658,11 @@ def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_count
         report_people = client.get(statistics + "/members", params={**scope, "filters": filters, "rating_key": "A"})
         assert report_people.status_code == 200, report_people.text
         assert [item["employee_no"] for item in report_people.json()["items"]] == ["VISIBLE2"]
+        candidate_params = {**scope, "filters": filters, "rating_key": "A", "candidates_only": True, "keyword": "visible"}
+        report_candidates = client.get(statistics + "/members", params=candidate_params)
+        assert report_candidates.status_code == 200, report_candidates.text
+        assert [item["employee_no"] for item in report_candidates.json()["items"]] == ["VISIBLE2"]
+        assert client.get(statistics + "/members", params={**scope, "filters": filters, "rating_key": "A", "employee_no": "VISIBLE1"}).json()["items"] == []
         project_url = "/api/v1/performance/projects/2"
         scoped = {**potential, "project_id": 2, "filters": filters}
         project_matrix = client.get(project_url + "/matrix", params=scoped)
@@ -934,9 +943,9 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
     scope_db.session.commit()
     monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
 
-    def rating_result(_project, _employees, _db, *, indicator_key=None, **kwargs):
+    def rating_result(_project, employees, _db, *, indicator_key=None, **kwargs):
         key = "high" if indicator_key == "rating:potential" else "A"
-        return ([{"key": key, "label": key}], {"VISIBLE1": (1, 1, "", {"key": key})}, [])
+        return ([{"key": key, "label": key}], {employee: (1, 1, "", {"key": key}) for employee in employees & {"VISIBLE1"}}, [])
 
     final = AsyncMock(side_effect=rating_result)
     monkeypatch.setattr(router, "_project_final_ratings", final)
@@ -1003,6 +1012,15 @@ def test_review_analysis_actual_api_reuses_matrix_reports_and_blocks_scope_tampe
         assert member_page.await_args.args[2] == {"VISIBLE1"}
         assert member_page.await_args.args[1] == {1: {"VISIBLE1"}}
         assert member_page.await_args.kwargs == {"readonly": True}
+        candidates_url = url + "statistics-members" + query + "&dimension=level&rating_key=A&candidates_only=true"
+        candidates = client.get(candidates_url + "&keyword=visible")
+        assert candidates.status_code == 200
+        assert [item["employee_no"] for item in candidates.json()["items"]] == ["VISIBLE1"]
+        assert client.get(candidates_url + "&keyword=outside").json()["items"] == []
+        assert client.get(url + "statistics-members" + query + "&dimension=level&rating_key=A&employee_no=OUTSIDE1").status_code == 200
+        assert member_page.await_args.args[2] == set()
+        assert client.get(url + "statistics-members" + query + "&dimension=level&rating_key=A&employee_no=VISIBLE1").status_code == 200
+        assert member_page.await_args.args[2] == {"VISIBLE1"}
         team = client.get(url + "statistics" + query + "&dimension=team")
         assert team.status_code == 200
         assert team.json()["totalParticipants"] == 1 and team.json()["distribution"] == {"A": 1}

@@ -69,20 +69,26 @@ describe('management request scope', () => {
     await resultViewApi.matrix('focus', 9, filters, key)
     await performanceWorkbenchApi.taskAnalysisMatrix(29, 'evaluation', 'P1', filters, key)
     await performanceCalibrationApi.scopeMatrix(scopes, 9, key, filters)
-    await projectManagementApi.managementMatrixPeople(9, selection, { page: 1, pageSize: 50 }, { management_role: 'hrbp', project_id: 29 }, filters)
-    await projectManagementApi.members(29, undefined, 1, 50, undefined, undefined, 'P5', 'high', '', filters, undefined, undefined, key)
-    await performanceCalibrationApi.scopeMatrixPeople(scopes, 9, selection, { page: 1, pageSize: 50 }, key, filters)
+    const person = { page: 1, pageSize: 50, employeeNo: 'E001' }
+    await projectManagementApi.managementMatrixPeople(9, selection, person, { management_role: 'hrbp', project_id: 29 }, filters)
+    await projectManagementApi.members(29, undefined, 1, 50, undefined, undefined, 'P5', 'high', '', filters, person.employeeNo, undefined, key)
+    await performanceCalibrationApi.scopeMatrixPeople(scopes, 9, selection, person, key, filters)
+    await resultViewApi.matrixPeople('team', 9, selection, person, filters)
+    await performanceWorkbenchApi.taskAnalysisMatrixPeople(29, 'evaluation', selection, person, 'P1', filters)
     expect(requests.map(r => r.url)).toEqual([
       '/performance/project-management/matrix', '/performance/projects/29/matrix',
       '/performance/result-views/team/matrix', '/performance/result-views/focus/matrix',
       '/performance/workbench/tasks/evaluation/analysis/matrix', '/performance/review/calibration-analysis/matrix',
       '/performance/project-management/matrix/members', '/performance/projects/29/members', '/performance/review/calibration-analysis/matrix-members',
+      '/performance/result-views/team/matrix/members', '/performance/workbench/tasks/evaluation/analysis/matrix/members',
     ])
     for (const request of requests) expect(request.params).toMatchObject({ indicator_key: key, filters: JSON.stringify(filters) })
     expect(requests[0].params).toMatchObject({ management_role: 'hrbp', cycle_id: 9, project_id: 29 })
     expect(requests[4].params).toMatchObject({ project_id: 29, phase_id: 'P1' })
     expect(requests[5].params).toMatchObject({ cycle_id: 9, scope_keys: '["scope-1"]' })
-    for (const request of requests.slice(-3)) expect(request.params).toMatchObject({ matrix_level: 'P5', matrix_rating: 'high', matrix_bu: '' })
+    expect(requests[9].params).toMatchObject({ cycle_id: 9 })
+    expect(requests[10].params).toMatchObject({ project_id: 29, phase_id: 'P1' })
+    for (const request of requests.slice(6)) expect(request.params).toMatchObject({ matrix_level: 'P5', matrix_rating: 'high', matrix_bu: '', employee_no: 'E001' })
   })
   it('serializes statistics and historical drilldown keys without losing entry permissions', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []
@@ -90,9 +96,15 @@ describe('management request scope', () => {
     await projectManagementApi.reportPeople(9, { type: 'statistics', dimension: 'department', rowKey: 'department:集团/研发', indicatorKey: 'contribution', ratingKey: 'A' }, { page: 2, pageSize: 20, keyword: '甲', sortBy: 'name', sortOrder: 'desc' }, { management_role: 'hrbp', project_id: 29 })
     expect(requests[0].url).toBe('/performance/project-management/statistics/members')
     expect(requests[0].params).toMatchObject({ cycle_id: 9, management_role: 'hrbp', project_id: 29, dimension: 'department', row_key: 'department:集团/研发', indicator_key: 'contribution', rating_key: 'A', page: 2, page_size: 20, keyword: '甲', sort_by: 'name', sort_order: 'desc' })
-    await projectManagementApi.reportPeople(9, { type: 'comparison', kind: 'history', xKey: 'old', yKey: 'now', historyCycleId: 3, xRatingKey: 'A', yRatingKey: 'B' }, { page: 1, pageSize: 50 }, { result_kind: 'focus' })
+    const comparison = { type: 'comparison', kind: 'history', xKey: 'old', yKey: 'now', historyCycleId: 3, xRatingKey: 'A', yRatingKey: 'B' } as const
+    await projectManagementApi.reportPeople(9, comparison, { page: 1, pageSize: 50, employeeNo: 'E001' }, { result_kind: 'focus' })
     expect(requests[1].url).toBe('/performance/project-management/comparison/members')
-    expect(requests[1].params).toMatchObject({ cycle_id: 9, result_kind: 'focus', kind: 'history', x_key: 'old', y_key: 'now', history_cycle_id: 3, x_rating_key: 'A', y_rating_key: 'B' })
+    expect(requests[1].params).toMatchObject({ cycle_id: 9, result_kind: 'focus', kind: 'history', x_key: 'old', y_key: 'now', history_cycle_id: 3, x_rating_key: 'A', y_rating_key: 'B', employee_no: 'E001' })
+    expect(requests[1].params.keyword).toBeUndefined()
+    await performanceWorkbenchApi.taskAnalysisPeople(29, 'manager', comparison, { page: 1, pageSize: 50, keyword: '甲', candidatesOnly: true }, 'P1')
+    await performanceCalibrationApi.scopeReportPeople([{ project_id: 29, node_id: 'adjust', phase_id: 'P1', scope_key: 'scope-1' }], 9, comparison, { page: 1, pageSize: 50, employeeNo: 'E001' })
+    expect(requests[2].params).toMatchObject({ project_id: 29, phase_id: 'P1', keyword: '甲', candidates_only: true, history_cycle_id: 3 })
+    expect(requests[3].params).toMatchObject({ cycle_id: 9, scope_keys: '["scope-1"]', employee_no: 'E001', history_cycle_id: 3 })
   })
   it('opts in to expanded member filter options and presets without changing analysis or overview queries', async () => {
     const requests: Parameters<AxiosAdapter>[0][] = []

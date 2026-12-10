@@ -14,6 +14,7 @@ import PerformanceManagementTable from '@/components/performance/PerformanceMana
 import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import type { PerformanceTableColumn } from '@/components/performance/performanceTableColumns'
 import PerformanceListToolbar from '@/components/performance/PerformanceListToolbar.vue'
+import PerformanceSearchInput from '@/components/performance/PerformanceSearchInput.vue'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import MetricTemplateEmptyIllustration from '@/components/performance/MetricTemplateEmptyIllustration.vue'
 import FocusGroupFrontMemberAddDialog from './FocusGroupFrontMemberAddDialog.vue'
@@ -38,6 +39,7 @@ const activeGroupId = ref<number | null>(null)
 const loaded = ref(false)
 let disposed = false
 let memberRequest = 0
+let overviewRequest = 0
 onBeforeUnmount(() => { disposed = true })
 
 const activeGroup = computed(() => groups.value.find(group => group.id === activeGroupId.value) || null)
@@ -54,7 +56,8 @@ function receiveGroups(items: PerformanceFocusGroupOverviewItem[]) {
 async function loadOverview() {
   const { cycleId, scope } = props
   if (!cycleId || loaded.value) return
-  const current = () => !disposed && props.modelValue && cycleId === props.cycleId && scope === props.scope
+  const request = ++overviewRequest
+  const current = () => !disposed && props.modelValue && cycleId === props.cycleId && scope === props.scope && request === overviewRequest
   overviewError.value = ''
   try {
     const overview = await performanceFocusGroupApi.overview(cycleId, scope)
@@ -84,6 +87,10 @@ const memberError = ref('')
 const page = ref(1)
 const pageSize = ref(10)
 const keyword = ref('')
+const appliedKeyword = ref('')
+const employeeNo = ref<string | null>(null)
+const contextKey = computed(() => JSON.stringify([props.cycleId, props.scope, activeGroupId.value]))
+const memberSearchKey = computed(() => JSON.stringify([contextKey.value, appliedKeyword.value, appliedFilters.value]))
 
 /* ---- 成员筛选抽屉（REA 对齐飞书：直属上级/部门/序列/添加人/操作时间） ---- */
 const filterOpen = ref(false)
@@ -171,6 +178,18 @@ const columns = computed<PerformanceTableColumn[]>(() => [
 ])
 
 const maintainable = computed(() => activeGroup.value?.scope_setting_mode === 1)
+const searchParams = computed(() => ({
+  keyword: appliedKeyword.value || undefined,
+  ...(Object.keys(appliedFilters.value).length ? { filters: appliedFilters.value } : {}),
+}))
+
+async function searchMembers(query: string) {
+  if (!props.cycleId || activeGroupId.value == null) return []
+  const result = await performanceFocusGroupApi.members(props.cycleId, activeGroupId.value, {
+    ...searchParams.value, current: 1, size: 50, person_keyword: query,
+  }, props.scope)
+  return result.people.map(person => ({ ...person, employee_no: person.value, display_name: person.display_name || person.label }))
+}
 
 async function loadMembers() {
   if (!props.cycleId || activeGroupId.value == null) return
@@ -182,8 +201,8 @@ async function loadMembers() {
     const result = await performanceFocusGroupApi.members(props.cycleId, activeGroupId.value, {
       current: page.value,
       size: pageSize.value,
-      keyword: keyword.value.trim() || undefined,
-      filters: Object.keys(appliedFilters.value).length ? appliedFilters.value : undefined,
+      ...searchParams.value,
+      ...(employeeNo.value ? { employee_no: employeeNo.value } : {}),
     }, props.scope)
     if (!current()) return
     rows.value = result.people
@@ -208,6 +227,8 @@ function selectGroup(groupId: string) {
   activeGroupId.value = Number(groupId)
   page.value = 1
   keyword.value = ''
+  appliedKeyword.value = ''
+  employeeNo.value = null
   resetFilters()
   rows.value = []
   total.value = 0
@@ -215,14 +236,15 @@ function selectGroup(groupId: string) {
 }
 
 watch(() => props.modelValue, visible => {
-  if (!visible) return
+  if (!visible) { overviewRequest++; employeeNo.value = null; page.value = 1; return }
   if (loaded.value) void loadMembers()
   else if (props.initialGroups?.length) receiveGroups(props.initialGroups)
   else void loadOverview()
 }, { immediate: true })
 
-watch(() => props.cycleId, () => {
+watch(() => JSON.stringify([props.cycleId, props.scope]), () => {
   memberRequest++
+  overviewRequest++
   loading.value = false
   loaded.value = false
   groups.value = []
@@ -230,12 +252,26 @@ watch(() => props.cycleId, () => {
   filterOptions.value = null
   filterOptionsError.value = null
   resetFilters()
+  page.value = 1
+  keyword.value = ''
+  appliedKeyword.value = ''
+  employeeNo.value = null
   rows.value = []
   total.value = 0
+  if (props.modelValue) void loadOverview()
 })
 
-function search() { if (page.value !== 1) { page.value = 1; void loadMembers() } else void loadMembers() }
-function clearSearch() { if (page.value !== 1) { page.value = 1; void loadMembers() } else void loadMembers() }
+function search() {
+  appliedKeyword.value = keyword.value.trim()
+  page.value = 1
+  void loadMembers()
+}
+function clearSearch() { keyword.value = ''; search() }
+function selectMember(value: string | null) {
+  employeeNo.value = value
+  page.value = 1
+  void loadMembers()
+}
 function changePage(next: number) {
   page.value = next
   void loadMembers()
@@ -331,10 +367,11 @@ function formatDateTime(value: string | null | undefined) {
                   @page-size-change="changePageSize"
                 >
                   <template #toolbar>
-                    <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-width="var(--search-input-width-wide)" @search="search" @clear="clearSearch" @filter="openFilter">
+                    <PerformanceListToolbar keyword="" :employee-no="employeeNo" :member-search="searchMembers" :member-search-key="memberSearchKey" search-placeholder="搜索成员" search-aria-label="搜索成员" search-width="var(--search-input-width-wide)" @update:employee-no="selectMember" @filter="openFilter">
                       <template v-if="maintainable" #left>
                         <UiButton variant="primary" :disabled="!cycleId" @click="addOpen = true">添加</UiButton>
                       </template>
+                      <template #actions><PerformanceSearchInput v-model="keyword" placeholder="按部门、上级等搜索" aria-label="按部门、上级等搜索" @search="search" @clear="clearSearch" /></template>
                     </PerformanceListToolbar>
                   </template>
                   <template #pagination-prefix><span class="front-fg-dialog__total">共 {{ total }} 条</span></template>
