@@ -242,6 +242,7 @@ describe('ReportList', () => {
   })
 
   afterEach(() => {
+    mocks.permission = null
     vi.useRealTimers()
   })
 
@@ -253,11 +254,10 @@ describe('ReportList', () => {
     expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).not.toContain('查询')
     expect(wrapper.text()).not.toContain('重置')
-    expect(wrapper.html()).not.toContain('label="运行次数"')
-    expect(wrapper.html()).not.toContain('label="上次运行"')
-    expect(wrapper.html()).not.toContain('label="更新时间"')
+    expect(wrapper.findAll('th').map(header => header.text())).toEqual(['报表名称', '描述', '数据集', '所有者', '操作'])
+    expect(wrapper.get('.list-toolbar').element.firstElementChild?.querySelector('input')?.getAttribute('aria-label')).toBe('搜索报表名称')
 
-    await wrapper.get('.name-input').setValue('薪酬')
+    await wrapper.get('input[aria-label="搜索报表名称"]').setValue('薪酬')
     await vi.advanceTimersByTimeAsync(299)
     expect(mocks.list).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
@@ -265,13 +265,50 @@ describe('ReportList', () => {
     expect(mocks.list).toHaveBeenLastCalledWith({ dataset_id: undefined, keyword: '薪酬' })
     expect(mocks.replace).toHaveBeenLastCalledWith({ query: { keyword: '薪酬' } })
 
-    await wrapper.get('.name-input').setValue('')
+    await wrapper.get('button[aria-label="清除搜索"]').trigger('click')
     await flushPromises()
     expect(mocks.list).toHaveBeenLastCalledWith({ dataset_id: undefined, keyword: undefined })
 
     await wrapper.get('.dataset-select').setValue('8')
     await flushPromises()
     expect(mocks.list).toHaveBeenLastCalledWith({ dataset_id: 8, keyword: undefined })
+    wrapper.unmount()
+  })
+
+  it('keeps descriptions in their own column and paginates the actual results', async () => {
+    mocks.list.mockResolvedValueOnce(Array.from({ length: 21 }, (_, index) => ({
+      ...fixture(index + 1), description: `说明${index + 1}`,
+    })))
+    const wrapper = mount(ReportList, { global: { stubs } })
+    await flushPromises()
+
+    const cells = wrapper.findAll('tbody tr:first-child td')
+    expect(cells[0].text()).not.toContain('说明1')
+    expect(cells[1].text()).toBe('说明1')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(20)
+    expect(wrapper.get('.result-count').text()).toBe('共 21 条')
+    expect(wrapper.find('.pagination-options').exists()).toBe(false)
+
+    await wrapper.get('button[aria-label="下一页"]').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    expect(wrapper.get('.report-description').text()).toBe('说明21')
+    expect(mocks.replace).toHaveBeenLastCalledWith({ query: { page: '2' } })
+    await wrapper.get('.report-name-link').trigger('click')
+    expect(mocks.push).toHaveBeenLastCalledWith({ path: '/report/run/21', query: { returnTo: '/report/list' } })
+    wrapper.unmount()
+  })
+
+  it('keeps the report link without exposing actions to a viewer without write permissions', async () => {
+    mocks.permission = { menus: [{ code: 'report.list' }], hasOp: () => false }
+    mocks.list.mockResolvedValueOnce([fixture()])
+    const wrapper = mount(ReportList, { global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('.report-name-link').text()).toBe('报表1')
+    expect(wrapper.text()).not.toContain('新建报表')
+    expect(wrapper.get('.row-actions').text()).toBe('')
+    expect(wrapper.get('.row-actions').findComponent({ name: 'ElDropdown' }).exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('shows an inline retry state when loading fails', async () => {
@@ -281,6 +318,10 @@ describe('ReportList', () => {
     })
     await flushPromises()
     expect(wrapper.text()).toContain('服务暂不可用')
-    expect(wrapper.text()).toContain('重新加载')
+    await button(wrapper, '重新加载').trigger('click')
+    await flushPromises()
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.report-empty').text()).toContain('暂无报表')
+    wrapper.unmount()
   })
 })

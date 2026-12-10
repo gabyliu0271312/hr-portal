@@ -1492,6 +1492,8 @@
   --ui-table-header-z-index: 20;
   --ui-table-fixed-z-index: 2;
   --ui-table-fixed-header-z-index: 4;
+  --ui-report-list-meta-column-width: 150px;
+  --ui-report-list-create-width: 116px;
 
   /* 分页（REA 绩效线 ud__pagination 实测：h28 / 页码 28×28 r6 / 激活 #1456f0 白底 / 箭头 #bbbfc4） */
   --ui-pagination-height: 28px;

@@ -1,32 +1,34 @@
 <template>
-  <el-container style="height: 100vh; flex-direction: column">
+  <el-container class="portal-layout" style="height: 100vh; flex-direction: column">
     <!-- 顶部一级导航：应用切换 + 品牌 + tabs -->
     <div class="app-header">
       <div class="header-left">
         <AppSwitcher current="portal" />
         <AppBrand app-key="portal" label="HR Portal" />
-        <nav class="top-tabs">
-          <span
-            v-for="g in tabGroups"
-            :key="g.id"
-            class="tab-item"
-            :class="{ active: activeTabId === g.id }"
-            @click="onTabClick(g)"
-          >
-            {{ g.label }}
-          </span>
-        </nav>
       </div>
+      <nav ref="topTabs" class="top-tabs" aria-label="主导航">
+        <UiButton
+          v-for="g in tabGroups"
+          :key="g.id"
+          variant="link"
+          class="tab-item"
+          :class="{ active: activeTabId === g.id }"
+          :aria-current="activeTabId === g.id ? 'true' : undefined"
+          @click="onTabClick(g)"
+        >
+          {{ g.label }}
+        </UiButton>
+      </nav>
       <div class="header-right">
-        <span class="user-name">{{ userStore.user?.display_name }}</span>
-        <span class="user-roles">{{ userStore.roles.join(' / ') || '无角色' }}</span>
-        <el-dropdown @command="handleCommand">
-          <el-button text aria-label="账号菜单">
-            <UiPersonAvatar v-bind="personAvatarProps(userStore.user)" size="var(--spacing-6)" />
-          </el-button>
+        <el-dropdown trigger="click" @command="handleCommand">
+          <UiButton class="user-trigger" variant="link" :aria-label="userStore.user?.display_name ? `${userStore.user.display_name}，账号菜单` : '账号菜单'">
+            <UiPersonAvatar v-bind="personAvatarProps(userStore.user)" size="var(--ui-person-avatar-account-size)" />
+            <span class="user-name">{{ userStore.user?.display_name }}</span>
+          </UiButton>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="changePassword">修改密码</el-dropdown-item>
+              <el-dropdown-item disabled>{{ userStore.roles.join(' / ') || '无角色' }}</el-dropdown-item>
+              <el-dropdown-item command="changePassword" divided>修改密码</el-dropdown-item>
               <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -36,7 +38,7 @@
 
     <!-- 二级布局：左侧二三级菜单 + 右侧内容 -->
     <el-container style="flex: 1; min-height: 0">
-      <el-aside v-if="!hideAside && visibleLeftMenu.length" width="220px" class="app-aside">
+      <el-aside v-if="!hideAside && visibleLeftMenu.length" width="var(--layout-sidebar-width)" class="app-aside">
         <template v-for="grp in visibleLeftMenu" :key="grp.id">
           <!-- 二级分组（无子集时直接当叶子）-->
           <template v-if="grp.children.length">
@@ -63,7 +65,7 @@
         </template>
       </el-aside>
 
-      <el-main style="background: var(--color-bg-page); padding: 0; overflow-y: auto">
+      <el-main class="app-main">
         <router-view />
       </el-main>
     </el-container>
@@ -72,10 +74,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { ElMessageBox, ElMessage } from 'element-plus'
+import UiButton from '@/components/ui/UiButton.vue'
 import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 import { personAvatarProps } from '@/components/ui/personAvatar'
 import { authApi } from '@/api/auth'
@@ -156,6 +159,14 @@ const activeTabId = computed(() => {
   }
   return tabGroups.value[0]?.id ?? null
 })
+
+const topTabs = ref<HTMLElement | null>(null)
+function keepActiveTabVisible() {
+  topTabs.value?.querySelector('.tab-item.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+}
+watch([topTabs, activeTabId], keepActiveTabVisible, { flush: 'post' })
+onMounted(() => window.addEventListener('resize', keepActiveTabVisible))
+onBeforeUnmount(() => window.removeEventListener('resize', keepActiveTabVisible))
 
 const hideAside = computed(() => shouldHideAppAside(route.meta))
 
@@ -262,106 +273,125 @@ async function handleCommand(cmd: string) {
 .app-header {
   position: sticky;
   top: 0;
-  z-index: 100;
+  z-index: var(--z-index-topbar);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 56px;
-  padding: 0 16px;
+  flex: none;
+  height: var(--layout-topbar-height);
+  padding-inline: var(--spacing-4);
   box-sizing: border-box;
-  border-bottom: 0;
   background: var(--color-bg-card);
-  color: rgba(0, 0, 0, 0.65);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 21px;
-  box-shadow: rgba(31, 35, 41, 0.02) 0 2px 4px -4px, rgba(31, 35, 41, 0.02) 0 4px 8px 0, rgba(31, 35, 41, 0.03) 0 4px 16px 4px;
-  flex-shrink: 0;
+  font: var(--font-weight-normal) var(--font-size-md)/var(--line-height-base) var(--performance-ui-font-family);
+  box-shadow: var(--performance-app-header-shadow);
 }
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 0;
-}
-.top-tabs {
-  display: flex;
-  gap: 0;
-  flex: 0 0 auto;
-  min-width: 0;
-  margin: 0 16px;
-}
-.tab-item {
-  position: relative;
-  height: 56px;
-  padding: 0 16px;
-  color: var(--color-text-regular);
-  cursor: pointer;
-  font-size: 16px;
-  font-weight: 400;
-  line-height: 56px;
-  white-space: nowrap;
-  transition: all 0.15s;
-}
-.tab-item:hover,
-.tab-item.active {
-  color: var(--color-primary);
-}
-.tab-item.active {
-  font-weight: 500;
-}
-.tab-item.active::after {
-  content: '';
-  position: absolute;
-  top: 53px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 60%;
-  height: 2px;
-  background: var(--color-primary);
-  border-radius: 1px;
-}
+.header-left,
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  min-width: 0;
+}
+.header-left, .header-right { flex: none; }
+.top-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin-inline: var(--spacing-4);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.top-tabs .tab-item {
+  position: relative;
+  flex: none;
+  height: var(--layout-topbar-height);
+  padding-inline: var(--spacing-4);
+  border: 0;
+  background: transparent;
+  color: var(--color-text-regular);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-normal);
+  line-height: var(--layout-topbar-height);
+  white-space: nowrap;
+}
+.top-tabs .tab-item:hover,
+.top-tabs .tab-item.active { color: var(--color-action-primary-hover); }
+.top-tabs .tab-item.active { font-weight: var(--font-weight-medium); }
+.tab-item.active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  inset-inline: var(--spacing-4);
+  height: var(--performance-workbench-tab-ink-height);
+  border-radius: var(--performance-workbench-tab-radius) var(--performance-workbench-tab-radius) 0 0;
+  background: currentColor;
+}
+.header-right .user-trigger {
+  height: var(--ui-person-avatar-account-size);
+  border-radius: var(--control-radius);
+  color: var(--color-text-secondary);
+  font: inherit;
+}
+.user-trigger :deep(.performance-button__content) { gap: var(--spacing-2); }
+.header-right .user-trigger:hover { background: var(--color-bg-hover); }
+.tab-item:focus-visible,
+.user-trigger:focus-visible {
+  outline: var(--ui-control-border-width) solid var(--control-focus-border);
+  outline-offset: calc(-1 * var(--ui-control-border-width));
 }
 .user-name {
-  font-size: 14px;
-  color: var(--color-text-primary);
+  max-width: min(25vw, var(--layout-sidebar-width));
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.user-roles {
-  font-size: 12px;
-  color: var(--color-text-secondary);
-  padding-left: 8px;
-  border-left: 1px solid var(--color-border);
+.app-main {
+  min-width: 0;
+  padding: 0;
+  overflow-y: auto;
+  background: var(--ui-page-background);
+}
+.portal-layout:has(.report-list-page) :deep(.global-ai-trigger) {
+  right: var(--spacing-1);
+  bottom: calc(2 * var(--ui-surface-padding) + var(--ui-pagination-height) + var(--spacing-2));
+  width: var(--spacing-8);
+  height: var(--spacing-8);
+}
+@media (max-width: 40em) {
+  .app-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; height: auto; padding-inline: var(--spacing-3); }
+  .header-left { min-height: var(--layout-topbar-height); }
+  .header-right { grid-area: 1 / 2; }
+  .top-tabs { grid-column: 1 / -1; margin-inline: 0; }
+  .top-tabs .tab-item { height: var(--spacing-8); padding-inline: var(--spacing-3); font-size: var(--font-size-md); line-height: var(--spacing-8); }
+  .tab-item.active::after { inset-inline: var(--spacing-3); }
 }
 
 /* 左侧菜单 */
 .app-aside {
   background: var(--color-bg-card);
-  border-right: 1px solid var(--color-border);
-  padding: 12px 0;
+  border-right: var(--ui-control-border-width) solid var(--color-border);
+  padding: var(--spacing-3) 0;
   overflow-y: auto;
 }
 .group-title {
-  padding: 12px 20px 6px 20px;
-  font-size: 12px;
-  font-weight: 600;
+  padding: var(--spacing-3) var(--spacing-5) calc(var(--spacing-3) / 2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
   color: var(--color-text-secondary);
   text-transform: uppercase;
-  letter-spacing: 0.5px;
 }
 .leaf-item {
-  padding: 9px 20px 9px 32px;
-  font-size: 14px;
+  padding: var(--spacing-2) var(--spacing-5) var(--spacing-2) var(--spacing-7);
+  font-size: var(--font-size-md);
   color: var(--color-text-regular);
   cursor: pointer;
-  transition: all 0.15s;
-  border-left: 2px solid transparent;
+  transition: color var(--duration-fast), background-color var(--duration-fast);
+  border-left: calc(2 * var(--ui-control-border-width)) solid transparent;
 }
 .leaf-item--single {
-  padding-left: 20px;
+  padding-left: var(--spacing-5);
 }
 .leaf-item:hover {
   background: var(--color-bg-hover);
@@ -371,6 +401,6 @@ async function handleCommand(cmd: string) {
   background: var(--color-primary-light);
   color: var(--color-primary);
   border-left-color: var(--color-primary);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
 }
 </style>
