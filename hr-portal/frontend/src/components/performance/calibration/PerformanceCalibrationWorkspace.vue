@@ -76,15 +76,15 @@ defineExpose({ selected, refresh: load })
 </script>
 <template>
   <CalibrationSingleTask v-if="singleTask" :scope="singleTask" :cycle-id="cycleId" :pending-member-count="pendingMemberCount" @completed="refreshAfterCompletion" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)" />
-  <div v-else-if="loading && !tasks.length && !fullScreen" class="calibration-workspace"><CalibrationState loading /></div>
   <div v-else ref="home" v-show="!fullScreen" class="calibration-workspace">
-    <CalibrationTaskHome :tasks="tasks" :pending-member-count="pendingMemberCount" :filter="filter" :loading="loading" :error="error" @update:filter="query({ calibration_filter: $event })" @select="selectScope($event.scope_key)" @retry="load()" />
+    <CalibrationTaskHome :key="`${employeeSwitchEpoch}:${cycleId}`" :tasks="tasks" :pending-member-count="pendingMemberCount" :filter="filter" :loading="loading" :error="error" @update:filter="query({ calibration_filter: $event })" @select="selectScope($event.scope_key)" @retry="load()" />
   </div>
   <UiDialogShell :model-value="fullScreen" title="完成团队的绩效校准" fullscreen :show-close="false" dialog-class="calibration-workspace-dialog" :loading="fullScreenLoading" overlay-class="calibration-workspace-overlay" @close="close">
     <template #header-start><UiButton class="calibration-back" variant="text" :disabled="fullScreenLoading" @click="close"><SpaceLeftOutlinedIcon class="calibration-back-icon" /><span>返回</span></UiButton></template>
     <div class="calibration-fullscreen">
       <CalibrationTaskSidebar :tasks="tasks" :selected="selectedKey" :cycle-id="cycleId" @select="selectScope" />
-      <CalibrationState v-if="loading || error" :loading="loading" :error="error" @retry="load()" />
+      <CalibrationContentSurface v-if="loading" class="calibration-fullscreen-entry"><CalibrationState loading /></CalibrationContentSurface>
+      <CalibrationState v-else-if="error" :error="error" @retry="load()" />
       <CalibrationContentSurface v-else-if="selectedKey === '__all__'" class="calibration-all-people" aria-label="全部被校准人"><PerformanceLineTabs :model-value="tab" :tabs="tabs" flush sticky embedded @update:model-value="query({ calibration_tab: $event })"><slot name="all-people" :tasks="tasks" :cycleId="cycleId" :tab="tab"><p role="status">全部被校准人聚合视图尚未接入。</p></slot></PerformanceLineTabs></CalibrationContentSurface>
       <CalibrationScopeContent v-else-if="selected" :key="`${employeeSwitchEpoch}:${cycleId}:${selected.scope_key}`" :scope="selected" :cycle-id="cycleId" :tab="tab" @update:tab="query({ calibration_tab: $event })" @completed="refreshAfterCompletion" @busy="fullScreenLoading = $event" @open-member="emit('open-member', $event)" @remind-evaluate="emit('remind-evaluate', $event)">
         <template v-if="$slots.matrix" #matrix="slotProps"><slot name="matrix" v-bind="slotProps" /></template>
@@ -99,6 +99,8 @@ defineExpose({ selected, refresh: load })
 .calibration-workspace { flex: 1; min-width: 0; min-height: 0; overflow: auto; box-sizing: border-box; padding: var(--performance-review-surface-inset); background: var(--performance-review-page-bg); }
 .calibration-fullscreen { display: grid; grid-template-columns: var(--performance-calibration-sidebar-width) minmax(0, 1fr); min-width: 0; min-height: 0; flex: 1; padding-top: var(--performance-calibration-content-inset); box-sizing: border-box; background: var(--performance-calibration-workspace-background); }
 .calibration-fullscreen > :deep(.calibration-task-nav) { padding-top: 0; padding-right: 0; background: transparent; }
+.calibration-fullscreen-entry :deep(.calibration-content-surface), .calibration-fullscreen-entry :deep(.calibration-content-surface__inner) { display: grid; }
+.calibration-fullscreen-entry :deep(.calibration-content-surface__inner) { place-items: center; padding: 0; }
 .calibration-fullscreen > .calibration-scope-unavailable { min-width: 0; padding: var(--spacing-6); overflow: auto; }
 h1 { margin: 0 0 var(--spacing-5); font-size: var(--font-size-xl); }
 .calibration-back { --performance-button-height: var(--performance-calibration-back-height); --performance-button-font-size: var(--performance-calibration-back-font-size); --performance-button-line-height: var(--performance-calibration-back-line-height); --performance-button-text-color: var(--color-text-primary); --performance-button-text-hover-background: var(--performance-calibration-back-hover); --performance-button-text-active-background: var(--performance-calibration-back-hover); padding: calc(var(--spacing-1) / 2) var(--spacing-1); border: 0; }

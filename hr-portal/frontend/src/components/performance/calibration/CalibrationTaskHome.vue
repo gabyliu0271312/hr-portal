@@ -12,6 +12,7 @@ import CalibrationState from './CalibrationState.vue'
 const props = defineProps<{ tasks: PerformanceCalibrationTaskScope[]; pendingMemberCount: number | null; filter: string; loading: boolean; error: string }>()
 const emit = defineEmits<{ 'update:filter': [value: string]; select: [scope: PerformanceCalibrationTaskScope]; retry: [] }>()
 const collapsed = ref(new Set<number>())
+const waitingForTasks = computed(() => props.loading && !props.tasks.length)
 const labels = { all: '全部', pending: '待校准', completed: '已校准', overdue: '已逾期' }
 const filters = computed(() => Object.entries(labels).map(([value, label]) => ({ value, label: `${label} (${props.tasks.filter(task => value === 'all' || task.status === value).length})` })))
 const filtered = computed(() => props.tasks.filter(task => props.filter === 'all' || task.status === props.filter))
@@ -26,13 +27,14 @@ const date = (value: string | null) => value ? `${formatDisplayDateTime(value, '
 const endAt = computed(() => props.tasks.reduce<string | null>((end, task) => task.end_at && (!end || task.end_at > end) ? task.end_at : end, null))
 </script>
 <template>
-  <section class="calibration-home">
+  <section class="calibration-home" :class="{ 'calibration-home--entry-loading': waitingForTasks }">
     <h1>绩效校准</h1>
     <p class="calibration-home__summary">截止时间：{{ formatReviewDeadline(endAt) ?? '--' }}　待校准：{{ pendingMemberCount === null ? '--' : pendingMemberCount }} 人</p>
     <PerformanceSurfaceCard class="calibration-home__surface">
-      <PerformanceSegmentedControl variant="calibration" aria-label="校准任务状态" :options="filters" :model-value="filter" @update:model-value="emit('update:filter', $event)" />
+      <CalibrationState v-if="waitingForTasks" class="calibration-home__entry-loading" loading />
+      <PerformanceSegmentedControl v-else variant="calibration" aria-label="校准任务状态" :options="filters" :model-value="filter" @update:model-value="emit('update:filter', $event)" />
       <CalibrationState v-if="error" :error="error" @retry="emit('retry')" />
-      <UiTable v-else :columns="columns" :rows="rows" row-key="id" :loading="loading" aria-label="校准任务">
+      <UiTable v-else-if="!waitingForTasks" :columns="columns" :rows="rows" row-key="id" :loading="loading" aria-label="校准任务">
         <template #row="{ row }">
           <tr v-if="row.group" class="calibration-home__project"><td :colspan="columns.length" class="ui-table__cell"><div class="calibration-home__project-heading"><PerformanceExpandButton variant="table" :label="`${collapsed.has(row.projectId) ? '展开' : '收起'}${row.name}`" :expanded="!collapsed.has(row.projectId)" @toggle="toggle(row.projectId)" /><span>{{ row.name }}</span></div></td></tr>
           <tr v-else class="ui-table__row calibration-home__task" :data-scope="row.task.scope_key" @click="emit('select', row.task)">
@@ -48,6 +50,9 @@ const endAt = computed(() => props.tasks.reduce<string | null>((end, task) => ta
 </template>
 <style scoped>
 .calibration-home { min-width: 0; }
+.calibration-home--entry-loading { display: flex; flex-direction: column; min-block-size: 100%; }
+.calibration-home--entry-loading > .calibration-home__summary { visibility: hidden; }
+.calibration-home__entry-loading { flex: 1; }
 h1 { margin: 0; font-size: var(--performance-page-title-size); font-weight: var(--performance-page-title-weight); line-height: var(--performance-page-title-line-height); }
 .calibration-home__summary { margin: var(--spacing-2) 0 var(--performance-calibration-home-heading-gap); color: var(--color-text-secondary); }
 .calibration-home__surface { gap: var(--performance-calibration-home-filter-gap); align-items: stretch; }
