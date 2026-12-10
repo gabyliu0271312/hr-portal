@@ -2,13 +2,12 @@ import type { AggregateDimensionCard, AggregateDimensionKind, AggregateDimension
 
 export const dimensionLabels: Record<AggregateDimensionKind, string> = { job_family: '序列', department: '部门', hire_date: '入职时间', position_level: '职级' }
 export const languageLabels: Record<AggregateDimensionLanguage, string> = { 'zh-CN': '中文', 'en-US': 'English' }
-export const defaultTenureId = 'tenure-default'
 
 const duration = (amount: number, unit: 'month' | 'year' = 'month') => ({ amount, unit })
 const tenure = (name: string, lower: AggregateTenureMapping['lower'], upper: AggregateTenureMapping['upper']): AggregateTenureMapping => ({ names: { 'zh-CN': name }, lower, upper })
 
 export function initialTenureCard(): AggregateDimensionCard {
-  return { id: defaultTenureId, names: { 'zh-CN': '司龄' }, rows: [
+  return { id: 'tenure-default', names: { 'zh-CN': '司龄' }, rows: [
     tenure('1个月内', duration(0), duration(1)),
     tenure('1-3 个月（不含 3 个月）', duration(1), duration(3)),
     tenure('3-6 个月（不含 6 个月）', duration(3), duration(6)),
