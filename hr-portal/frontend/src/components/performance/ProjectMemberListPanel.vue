@@ -55,6 +55,7 @@ const props = withDefaults(defineProps<{
   managerReturn?: ManagerEvaluationReturn
   stableLoading?: boolean
   preserveFilterHeight?: boolean
+  fillSurface?: boolean
   provider?: (query: MemberQuery) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
 }>(), {
   reviewContext: undefined,
@@ -617,7 +618,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 </script>
 
 <template>
-  <section ref="panel" class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review', 'member-list-panel--drilldown': drilldown }" :aria-label="drilldown ? '人员列表' : '成员列表'">
+  <section ref="panel" class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review', 'member-list-panel--drilldown': drilldown, 'member-list-panel--fill-surface': fillSurface }" :aria-label="drilldown ? '人员列表' : '成员列表'">
     <div v-if="!drilldown" class="card-sticky-mask" aria-hidden="true"></div>
     <PerformanceListToolbar
       v-if="!drilldown || !awaitingTable"
@@ -724,8 +725,10 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 .member-list-panel.member-list-panel--review { padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: var(--performance-review-table-sticky-top, 0rem); }
 .member-list-panel--review .card-sticky-mask { top: calc(var(--performance-table-sticky-top) - var(--performance-review-surface-inset)); height: var(--performance-review-surface-inset); margin: calc(-1 * var(--performance-review-surface-inset)) calc(-1 * var(--performance-review-surface-inset)) 0; }
 .member-list-panel.member-list-panel--drilldown { padding: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.member-list-panel--fill-surface { display: flex; flex: 1 0 auto; flex-direction: column; background: transparent; box-shadow: none; }
 .member-list-toolbar{height:var(--control-height)}
 .member-entry-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
+.member-list-panel--fill-surface .member-entry-loading { flex: 1; min-block-size: var(--performance-loading-size); background: transparent; }
 .member-list-panel :deep(.member-filter-refresh .ui-table__row--loading > .ui-table__state) { height: var(--performance-member-filter-body-height); vertical-align: top; }
 .member-list-panel :deep(.member-filter-refresh .member-filter-spinner) { position: absolute; inset-inline: 0; inset-block-start: var(--performance-member-filter-spinner-center); transform: translateY(-50%); }
 .rating-badge{display:inline-flex;align-items:center;justify-content:center;min-width:var(--performance-member-rating-min-width);height:var(--spacing-6);padding:0 var(--performance-comparison-detail-gap);box-sizing:border-box;border-radius:var(--radius-pill);font-size:var(--font-size-md);line-height:var(--spacing-6)}.rating-badge--teal{background:var(--performance-member-rating-teal-background);color:var(--performance-member-rating-teal-color)}.rating-badge--blue{background:var(--performance-member-rating-blue-background);color:var(--performance-member-rating-blue-color)}.rating-badge--green{background:var(--performance-member-rating-green-background);color:var(--performance-member-rating-green-color)}

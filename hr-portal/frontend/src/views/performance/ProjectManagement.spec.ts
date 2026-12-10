@@ -552,15 +552,33 @@ describe('ProjectManagement', () => {
 
   it('mounts members after the lightweight read and loads statistics only when opening overview', async () => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    let resolveOverview!: (value: ProjectManagementOverview) => void
+    let resolveMembers!: (value: ProjectMemberPage) => void
     let resolveStatistics!: (value: ProjectManagementOverview) => void
-    vi.mocked(mockedApi.overview).mockResolvedValueOnce(overviewOf({ completion_nodes: [] }))
+    vi.mocked(mockedApi.overview).mockImplementationOnce(() => new Promise(resolve => { resolveOverview = resolve }))
       .mockImplementationOnce(() => new Promise(resolve => { resolveStatistics = resolve }))
+    vi.mocked(mockedApi.cycleMembers).mockImplementationOnce(() => new Promise(resolve => { resolveMembers = resolve }))
     const wrapper = mountView()
     await flushPromises()
+    const surface = wrapper.get('.management-members-surface').element
+    expect(wrapper.get('.management-members-surface [role="progressbar"]').attributes('aria-label')).toBe('正在加载项目管理')
+    expect(wrapper.findComponent(ProjectMemberListPanel).exists()).toBe(false)
+    expect(mockedApi.cycleMembers).not.toHaveBeenCalled()
+
+    resolveOverview(overviewOf({ completion_nodes: [] }))
+    await flushPromises()
     expect(mockedApi.overview).toHaveBeenLastCalledWith(1, { management_role: 'project_admin' }, false)
-    expect(wrapper.findComponent(ProjectMemberListPanel).exists()).toBe(true)
+    expect(wrapper.getComponent(ProjectMemberListPanel).props('fillSurface')).toBe(true)
+    expect(wrapper.get('.management-members-surface').element).toBe(surface)
+    expect(wrapper.get('.management-members-surface [role="progressbar"]').attributes('aria-label')).toBe('正在加载成员列表')
+    expect(wrapper.find('.management-members-surface thead').exists()).toBe(false)
     expect(mockedApi.cycleMembers).toHaveBeenCalledTimes(1)
     expect(mockedApi.memberDetail).not.toHaveBeenCalled()
+
+    resolveMembers({ items: [], total: 0, page: 1, page_size: 50 })
+    await flushPromises()
+    expect(wrapper.get('.management-members-surface').element).toBe(surface)
+    expect(wrapper.get('.management-members-surface').text()).toContain('暂无成员')
     await wrapper.findAll('.line-tab')[0].trigger('click')
     await flushPromises()
     expect(mockedApi.overview).toHaveBeenLastCalledWith(1, { management_role: 'project_admin' }, true)
