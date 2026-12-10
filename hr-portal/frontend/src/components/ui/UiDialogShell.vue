@@ -13,12 +13,13 @@ const props = withDefaults(defineProps<{
   fullscreen?: boolean
   showClose?: boolean
   dismissible?: boolean
+  closeOnOutside?: boolean
   overlayClass?: string
   dialogClass?: string
   titleId?: string
   teleport?: boolean
 }>(), {
-  width: 'var(--ui-dialog-width)', loading: false, fullscreen: false, showClose: true, dismissible: true,
+  width: 'var(--ui-dialog-width)', loading: false, fullscreen: false, showClose: true, dismissible: true, closeOnOutside: true,
   overlayClass: '', dialogClass: '', titleId: undefined, teleport: true,
 })
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; close: [] }>()
@@ -51,7 +52,7 @@ onBeforeUnmount(() => { if (props.modelValue) previousFocus?.focus() })
 
 <template>
   <Teleport to="body" :disabled="!teleport">
-    <div v-if="modelValue" class="performance-dialog-overlay" :class="[overlayClass, { 'performance-dialog-overlay--fullscreen': fullscreen }]" @mousedown.self="close">
+    <div v-if="modelValue" class="performance-dialog-overlay" :class="[overlayClass, { 'performance-dialog-overlay--fullscreen': fullscreen }]" @mousedown.self="closeOnOutside && close()">
       <section ref="panel" class="performance-dialog" :class="[dialogClass, { 'performance-dialog--fullscreen': fullscreen }]" :style="{ width: fullscreen ? '100vw' : width }" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" @keydown.esc.stop.prevent="close" @keydown="trapFocus">
         <slot name="header" :titleId="titleId" :close="close">
           <header class="performance-dialog__header">

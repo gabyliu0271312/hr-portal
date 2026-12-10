@@ -495,6 +495,16 @@ def _validate_db_snapshot_password(payload: PushTargetIn) -> None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=message or "密码不符合复杂度要求")
 
 
+def _validate_feishu_sheet_destination(payload: PushTargetIn) -> None:
+    if payload.push_type != "feishu_sheet":
+        return
+    for key in ("spreadsheet_token", "wiki_url_or_token", "FEISHU_SPREADSHEET_TOKEN", "FEISHU_WIKI_URL_OR_TOKEN"):
+        value = payload.settings.get(key)
+        if isinstance(value, str) and value.strip():
+            return
+    raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="请填写 Spreadsheet Token 或 Wiki 链接/节点 Token")
+
+
 async def _ensure_system_op_for_non_report(
     source_table: str, user: User, db: AsyncSession, op: str
 ) -> None:
@@ -652,6 +662,7 @@ async def create_push_target(
     await _validate_query_parameters(payload.source_table, payload.settings, db)
     _validate_db_snapshot_password(payload)
     _validate_ip_whitelist_settings(payload.push_type, payload.settings)
+    _validate_feishu_sheet_destination(payload)
     secrets_enc = {k: encrypt(v) for k, v in payload.secrets.items()}
 
     # api_expose：自动生成 AppID + AppSecret（如果未填）
@@ -770,6 +781,9 @@ async def update_push_target(
 
 
     previous_push_type = pt.push_type
+    previous_source_table = pt.source_table
+    await _ensure_report_push_editable(previous_source_table, user, db)
+    await _ensure_system_op_for_non_report(previous_source_table, user, db, "U")
     previous_schemas = [
         (pt.settings or {}).get("schema"),
         *(pt.schema_history or []),
@@ -801,14 +815,25 @@ async def update_push_target(
         except ValueError as e:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
-    await _ensure_report_push_editable(pt.source_table, user, db)
-    await _ensure_report_push_editable(payload.source_table, user, db)
-    await _ensure_system_op_for_non_report(pt.source_table, user, db, "U")
-    await _ensure_system_op_for_non_report(payload.source_table, user, db, "U")
+    if previous_source_table != pt.source_table:
+        await _ensure_report_push_editable(pt.source_table, user, db)
+        await _ensure_system_op_for_non_report(pt.source_table, user, db, "U")
+    if payload.source_table not in (previous_source_table, pt.source_table):
+        await _ensure_report_push_editable(payload.source_table, user, db)
+        await _ensure_system_op_for_non_report(payload.source_table, user, db, "U")
     await _normalize_query_parameters(pt.source_table, payload.settings, db, pt.settings.get("query_parameters") if pt.settings else None)
     await _validate_query_parameters(pt.source_table, payload.settings, db)
     _validate_db_snapshot_password(payload)
     _validate_ip_whitelist_settings(payload.push_type, payload.settings)
+    _validate_feishu_sheet_destination(payload)
+
+    if payload.push_type == "feishu_sheet":
+        secrets_enc = dict(pt.secrets_encrypted or {}) if previous_push_type == "feishu_sheet" else {}
+        for key in ("app_id", "app_secret"):
+            value = payload.secrets.get(key)
+            if isinstance(value, str) and value.strip():
+                secrets_enc[key] = encrypt(value.strip())
+        pt.secrets_encrypted = secrets_enc
 
     pt.name = payload.name
     pt.description = payload.description

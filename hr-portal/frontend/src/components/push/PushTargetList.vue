@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Edit, Delete, VideoPlay, Search } from '@element-plus/icons-vue'
+import { Plus, MoreFilled, VideoPlay, Search } from '@element-plus/icons-vue'
 import { formatDateTime } from '@/utils/datetime'
 import PermissionButton from '@/components/PermissionButton.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiDialogShell from '@/components/ui/UiDialogShell.vue'
+import UiDrawerShell from '@/components/ui/UiDrawerShell.vue'
+import UiTable, { type UiTableColumn } from '@/components/ui/UiTable.vue'
+import UiTag from '@/components/ui/UiTag.vue'
+import { useUserStore } from '@/stores/user'
 import PushTargetDialog from './PushTargetDialog.vue'
 import PushRunHistory from './PushRunHistory.vue'
 import type { PushTargetOut, SchemaOrphan } from '@/api/push_targets'
@@ -29,12 +35,13 @@ const loading = ref(false)
 const running = ref<number | null>(null)
 const historyTarget = ref<PushTargetOut | null>(null)
 const dialogRef = ref<InstanceType<typeof PushTargetDialog> | null>(null)
-const historyRef = ref<InstanceType<typeof PushRunHistory> | null>(null)
 const orphanDialogVisible = ref(false)
 const orphanLoading = ref(false)
 const orphans = ref<SchemaOrphan[]>([])
 const activeTargets = computed(() => targets.value.filter((item) => item.is_active).length)
 const tableMaxHeight = computed(() => (props.compact ? 300 : 400))
+const userStore = useUserStore()
+const canDelete = computed(() => userStore.hasOp(props.permissionMenu, 'D'))
 
 async function load() {
   loading.value = true
@@ -62,9 +69,10 @@ async function runNow(target: PushTargetOut) {
 }
 
 async function remove(target: PushTargetOut) {
-  await ElMessageBox.confirm(`确认删除推送配置「${target.name}」？`, '确认删除', {
+  const confirmed = await ElMessageBox.confirm(`确认删除推送配置「${target.name}」？`, '确认删除', {
     type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
-  })
+  }).catch(() => false)
+  if (!confirmed) return
   try {
     await pushTargetsApi.remove(target.id)
     ElMessage.success('已删除')
@@ -72,6 +80,11 @@ async function remove(target: PushTargetOut) {
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.detail || '删除失败')
   }
+}
+
+function handleRowAction(action: string, target: PushTargetOut) {
+  if (action === 'history' && !props.hideHistory) historyTarget.value = target
+  if (action === 'delete' && canDelete.value) void remove(target)
 }
 
 async function checkOrphans() {
@@ -85,6 +98,20 @@ async function checkOrphans() {
     orphanLoading.value = false
   }
 }
+
+const pushColumns: UiTableColumn[] = [
+  { key: 'name', label: '名称', minWidth: 140 },
+  { key: 'push_type', label: '推送方式', width: 120 },
+  { key: 'is_active', label: '状态', width: 80 },
+  { key: 'last_push_at', label: '最近推送', minWidth: 160 },
+  { key: 'actions', label: '操作', width: 240, fixed: 'right' },
+]
+const orphanColumns: UiTableColumn[] = [
+  { key: 'schema', label: 'Schema', minWidth: 300 },
+  { key: 'object_count', label: '对象数', width: 100 },
+  { key: 'safe_to_delete', label: '状态', minWidth: 180 },
+  { key: 'reason', label: '说明', minWidth: 180 },
+]
 
 const PUSH_TYPE_LABELS: Record<string, string> = {
   external_db: '写入数据库',
@@ -121,81 +148,67 @@ onMounted(load)
 
     <el-empty v-if="!loading && !targets.length" :image-size="compact ? 72 : 120" description="暂无推送配置" />
 
-    <div v-loading="loading" class="push-table-wrap">
-      <el-table v-if="targets.length" :data="targets" stripe style="width: 100%" :max-height="tableMaxHeight">
-        <el-table-column label="名称" min-width="140" prop="name" />
-        <el-table-column label="推送方式" width="120">
-          <template #default="{ row }">
-            <el-tag size="small" effect="plain">{{ PUSH_TYPE_LABELS[row.push_type] ?? row.push_type }}</el-tag>
+    <UiTable
+      v-else :columns="pushColumns" :rows="targets" :loading="loading" :max-height="tableMaxHeight"
+      aria-label="推送配置"
+    >
+      <template #cell="{ row, column, value }">
+        <UiTag v-if="column.key === 'push_type'" size="small">
+          {{ PUSH_TYPE_LABELS[row.push_type] ?? row.push_type }}
+        </UiTag>
+        <UiTag v-else-if="column.key === 'is_active'" size="small" :variant="row.is_active ? 'success' : 'neutral'">
+          {{ row.is_active ? '启用' : '禁用' }}
+        </UiTag>
+        <template v-else-if="column.key === 'last_push_at'">
+          <template v-if="row.last_push_at">
+            <UiTag size="small" :variant="row.last_status === 'success' ? 'success' : 'danger'">
+              {{ row.last_status === 'success' ? '成功' : '失败' }}
+            </UiTag>
+            <span class="push-last-detail">{{ formatDateTime(row.last_push_at) }} · {{ row.last_rows }} 行</span>
           </template>
-        </el-table-column>
-        <el-table-column label="状态" width="80">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.is_active ? 'success' : 'info'" effect="plain">
-              {{ row.is_active ? '启用' : '禁用' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近推送" min-width="160">
-          <template #default="{ row }">
-            <span v-if="row.last_push_at">
-              <el-tag size="small" :type="row.last_status === 'success' ? 'success' : 'danger'" effect="plain">
-                {{ row.last_status === 'success' ? '成功' : '失败' }}
-              </el-tag>
-              <span style="margin-left: 6px; font-size: 12px; color: var(--color-text-secondary)">
-                {{ formatDateTime(row.last_push_at) }}
-                · {{ row.last_rows }} 行
-              </span>
-            </span>
-            <span v-else style="color: var(--color-text-placeholder)">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="240" fixed="right">
-          <template #default="{ row }">
-            <el-button v-if="!props.hideHistory" size="small"
-              @click="historyTarget = row">历史</el-button>
-            <PermissionButton :menu="permissionMenu" op="U" size="small" style="margin-left: 8px"
-              @click="dialogRef?.open(row)">
-              <el-icon><Edit /></el-icon>
-            </PermissionButton>
-            <PermissionButton :menu="permissionMenu" op="D" size="small" type="danger" style="margin-left: 8px"
-              @click="remove(row)">
-              <el-icon><Delete /></el-icon>
-            </PermissionButton>
-            <PermissionButton v-if="row.push_type !== 'api_expose'" :menu="permissionMenu" op="C" size="small" type="primary" style="margin-left: 8px"
-              :loading="running === row.id" @click="runNow(row)">
-              <el-icon><VideoPlay /></el-icon>{{ row.push_type === 'db_realtime' ? '推送' : row.push_type === 'db_snapshot' ? '立即同步' : '立即推送' }}
-            </PermissionButton>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
+          <span v-else style="color: var(--color-text-placeholder)">—</span>
+        </template>
+        <div v-else-if="column.key === 'actions'" class="push-row-actions">
+          <PermissionButton v-if="row.push_type !== 'api_expose'" :menu="permissionMenu" op="C" size="small" type="primary" link
+            :loading="running === row.id" @click="runNow(row)">
+            <el-icon><VideoPlay /></el-icon>{{ row.push_type === 'db_realtime' ? '推送' : row.push_type === 'db_snapshot' ? '立即同步' : '立即推送' }}
+          </PermissionButton>
+          <PermissionButton :menu="permissionMenu" op="U" size="small" type="primary" link @click="dialogRef?.open(row)">
+            编辑
+          </PermissionButton>
+          <el-dropdown v-if="!props.hideHistory || canDelete" trigger="click" @command="(action: string) => handleRowAction(action, row)">
+            <UiButton variant="link" aria-label="更多操作"><el-icon><MoreFilled /></el-icon></UiButton>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="!props.hideHistory" command="history">历史</el-dropdown-item>
+                <el-dropdown-item v-if="canDelete" command="delete" :divided="!props.hideHistory" class="push-delete-action">删除</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+        <template v-else>{{ value }}</template>
+      </template>
+    </UiTable>
 
-    <el-dialog v-model="orphanDialogVisible" title="孤儿 Schema 检查" width="760px">
-      <el-table v-loading="orphanLoading" :data="orphans" stripe>
-        <el-table-column prop="schema" label="Schema" min-width="300" />
-        <el-table-column prop="object_count" label="对象数" width="100" />
-        <el-table-column label="状态" min-width="180">
-          <template #default="{ row }">
-            <el-tag :type="row.safe_to_delete ? 'warning' : 'success'">
-              {{ row.safe_to_delete ? '未被引用' : '仍被引用' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="reason" label="说明" min-width="180" />
-      </el-table>
-      <el-empty v-if="!orphanLoading && !orphans.length" description="未发现孤儿 Schema" />
-    </el-dialog>
+    <UiDialogShell v-model="orphanDialogVisible" title="孤儿 Schema 检查" width="var(--performance-dialog-md-width)">
+      <UiTable v-if="orphanLoading || orphans.length" :columns="orphanColumns" :rows="orphans" row-key="schema" :loading="orphanLoading">
+        <template #cell="{ row, column, value }">
+          <UiTag v-if="column.key === 'safe_to_delete'" :variant="row.safe_to_delete ? 'yellow' : 'success'">
+            {{ row.safe_to_delete ? '未被引用' : '仍被引用' }}
+          </UiTag>
+          <template v-else>{{ value }}</template>
+        </template>
+      </UiTable>
+      <el-empty v-else description="未发现孤儿 Schema" />
+    </UiDialogShell>
 
-    <!-- 推送历史抽屉 -->
-    <el-drawer
+    <UiDrawerShell
       :model-value="!!historyTarget"
       :title="`推送历史 · ${historyTarget?.name}`"
-      size="500px"
       @close="historyTarget = null"
     >
-      <PushRunHistory v-if="historyTarget" :push-target-id="historyTarget.id" ref="historyRef" />
-    </el-drawer>
+      <PushRunHistory v-if="historyTarget" :push-target-id="historyTarget.id" class="push-history" />
+    </UiDrawerShell>
 
     <PushTargetDialog
       ref="dialogRef"
@@ -208,10 +221,13 @@ onMounted(load)
 
 
 <style scoped>
-.push-target-list { display: grid; gap: 12px; }
-.push-list-header, .push-list-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
-.push-summary { color: var(--color-text-secondary); font-size: 12px; }
-.push-table-wrap { min-width: 0; overflow-x: auto; }
-.is-compact :deep(.el-empty) { padding: 18px 0; }
-@media (max-width: 900px) { .push-list-header, .push-list-toolbar { align-items: flex-start; flex-direction: column; } }
+.push-target-list { display: grid; gap: var(--spacing-3); min-width: 0; }
+.push-list-header, .push-list-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--spacing-3); }
+.push-summary, .push-last-detail { color: var(--color-text-secondary); font-size: var(--font-size-xs); }
+.push-last-detail { margin-left: var(--spacing-2); }
+.push-history { flex: 1; min-width: 0; overflow: auto; padding: var(--spacing-4); }
+.push-row-actions { display: flex; align-items: center; gap: var(--spacing-3); }
+.push-row-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.push-delete-action { color: var(--color-text-danger-strong); }
+.is-compact :deep(.el-empty) { padding: var(--spacing-4) 0; }
 </style>
