@@ -149,10 +149,11 @@ function openMenu() {
   emit('open')
   void nextTick(() => { measureVisibleItems(); updatePosition(); focusSearch() })
 }
+function clearQuery() { query.value = '' }
 function close(restoreFocus = true, fromSelection = false) {
   if (!open.value) return
   open.value = false
-  query.value = ''
+  clearQuery()
   emit('close')
   popupStyle.value = { visibility: 'hidden' }
   if (fromSelection && props.inputFill && props.openOnSearch) {
@@ -174,7 +175,7 @@ function onInputFocus() {
   if (props.openOnFocus && !restoringFocus) openMenu()
 }
 function focusSearch() { void nextTick(() => searchInput.value?.focus()) }
-defineExpose({ openMenu, close, focusSearch, isOpen: open })
+defineExpose({ openMenu, close, clearQuery, focusSearch, isOpen: open })
 function removeValue(value: string, focus = true) {
   if (props.disabled || props.lockedValues.includes(value)) return
   emit('update:modelValue', props.modelValue.filter(item => item !== value))

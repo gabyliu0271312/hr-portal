@@ -106,11 +106,23 @@ describe('cycle member advanced filters', () => {
     expect(wrapper.emitted('apply')).toBeUndefined()
     expect(applied.conditions[0].values).toEqual(['option-id'])
   })
-  it('applies option IDs, relation and exclusion rather than displayed names', async () => {
-    const wrapper = mountFilter()
+  it('clears a searched rating and applies its option ID with the original relation and operator', async () => {
+    const wrapper = mountFilter({ logic: 'and', conditions: [{ key: field.key, op: 'in', values: [] }] })
     await flushPromises()
     wrapper.findAllComponents(PerformanceSearchSelect)[0].vm.$emit('update:modelValue', 'or')
     wrapper.findAllComponents(PerformanceSearchSelect)[1].vm.$emit('update:modelValue', 'not_in')
+    await flushPromises()
+    const value = wrapper.getComponent(PerformanceMemberFilterValue)
+    const input = value.get<HTMLInputElement>('[role="combobox"]')
+    value.getComponent(PerformanceSelectShell).vm.openMenu()
+    await input.setValue('符合')
+    const option = document.querySelector<HTMLButtonElement>(`[aria-label="${field.label}选项"] button[role="option"]`)!
+    expect(option.textContent).toContain('3星')
+    option.click()
+    await flushPromises()
+    expect(input.element.value).toBe('')
+    expect(input.attributes('aria-expanded')).toBe('true')
+    expect(projectManagementApi.cycleMemberFilterOptions).toHaveBeenCalledTimes(1)
     await wrapper.find('form').trigger('submit')
     expect(wrapper.emitted('apply')?.[0]).toEqual([{ logic: 'or', conditions: [{ key: field.key, op: 'not_in', values: ['option-id'] }] }])
   })
@@ -315,11 +327,19 @@ describe('cycle member advanced filters', () => {
     const options = ['1星', '2星', '3星-', '3星', '3星+', '4星', '5星'].map((label, index) => ({ label, value: `option-${index}` }))
     const wrapper = mount(PerformanceMemberFilterValue, { props: { field: { ...field, options }, modelValue: ['option-3'], cycleId: 1 } })
     wrapper.findComponent(PerformanceSelectShell).vm.openMenu(); await flushPromises()
-    const candidates = [...document.querySelectorAll<HTMLButtonElement>('.member-filter-value__option')]
+    const dialog = document.querySelector(`[role="dialog"][aria-label="${field.label}选项"]`)!
+    const candidates = [...dialog.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     expect(candidates.map(button => button.textContent?.trim())).toEqual(options.map(option => option.label))
-    expect(candidates[3].querySelector('svg[data-icon="ListCheckBoldOutlined"]')?.getAttribute('width')).toBe('12')
+    expect(candidates[3].querySelector('svg.performance-flat-option-list__checkmark')?.getAttribute('width')).toBe('12')
     expect(candidates[3].textContent).not.toContain('✓')
-    expect(document.querySelector('.member-filter-value__footer input[type="checkbox"]')).not.toBeNull()
+    const input = wrapper.get<HTMLInputElement>('[role="combobox"]')
+    await input.setValue('4星')
+    const all = dialog.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="全选 (7)"]')!
+    expect(all.indeterminate).toBe(true)
+    all.click()
+    await flushPromises()
+    expect(input.element.value).toBe('')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([options.map(option => option.value)])
   })
   it('uses the same solid tick for department and sequence tree candidates, not boxed checkboxes', async () => {
     for (const kind of ['organization', 'sequence'] as const) {
