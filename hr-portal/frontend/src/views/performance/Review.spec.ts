@@ -347,6 +347,62 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it.each(['team', 'focus'] as const)('opens the shared matrix count list in the %s result scope', async kind => {
+    routeQuery = reactive({ cycle_id: '1', node: kind === 'team' ? '__team-results__' : '__focus-results__', tab: 'matrix' })
+    vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ kind, cycle: navigationOf(1).active_cycle!, projects: [], member_count: 2, completion_nodes: [] })
+    const member = { id: 91, employee_no: 'E091', display_name: '当前格成员', project_id: 3, root_review_id: 91, can_view_detail: true }
+    const otherMember = { ...member, id: 92, project_id: 4, root_review_id: 92, display_name: '其他BU成员', bu: 'BU-A' }
+    const people = [member, otherMember]
+    const filter = { logic: 'and' as const, conditions: [{ key: 'position_level', op: 'in' as const, values: ['J6'] }] }
+    const endpoint = `/performance/result-views/${kind}/matrix`
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+      if (url === endpoint) return { data: {
+        source: 'template_final_result', dimension: 'rating', indicatorKey: 'rating:potential', total: 2, completed_count: 2, pending_count: 0,
+        ratings: [{ key: 'A', label: '优秀', color: null }], pending_rows: [], completed_rows: [{ level: 'J6', total: 2, cells: { A: { count: 2, people } } }],
+      } }
+      if (url === `${endpoint}/members`) {
+        const items = config?.params.matrix_bu === '' ? [member] : people
+        return { data: { items, total: items.length, page: 1, page_size: 50 } }
+      }
+      return { data: { items: [], fields: [], column_keys: null } }
+    })
+    const wrapper = mount(PerformanceResultScopeView, {
+      props: { kind, cycleId: 1 },
+      global: { plugins: [pinia], stubs: { PerformanceReviewEvaluationDrawer: true, PerformanceMemberReminderDialog: true } },
+    })
+    try {
+      await flushPromises()
+      const matrix = wrapper.getComponent(ProjectPerformanceMatrix)
+      matrix.vm.$emit('update:filters', filter)
+      await flushPromises()
+      expect(get).toHaveBeenCalledWith(endpoint, { params: { cycle_id: 1, filters: JSON.stringify(filter) } })
+      matrix.get('label.matrix-display-select').getComponent(PerformanceSearchSelect).vm.$emit('update:modelValue', 'count')
+      await flushPromises()
+      await matrix.get('button[aria-label="查看J6优秀2人"]').trigger('click')
+      await flushPromises()
+      const allMembers = matrix.getComponent(MatrixPeopleDialog).getComponent({ name: 'PerformanceManagementTable' })
+      expect(allMembers.props('rowKey')).toBe('id')
+      expect(allMembers.text()).toContain('当前格成员')
+      expect(allMembers.text()).toContain('其他BU成员')
+      await matrix.findAll('[role="tab"]').find(tab => tab.text().startsWith('--'))!.trigger('click')
+      expect(matrix.findComponent(MatrixPeopleDialog).exists()).toBe(false)
+      await matrix.get('button[aria-label="查看J6优秀1人"]').trigger('click')
+      await flushPromises()
+      expect(get).toHaveBeenCalledWith(`${endpoint}/members`, { params: expect.objectContaining({ cycle_id: 1, filters: JSON.stringify(filter), matrix_level: 'J6', matrix_rating: 'A', matrix_bu: '', indicator_key: 'rating:potential', page: 1, page_size: 50, sort_by: 'name', sort_order: 'asc' }) })
+      expect(get.mock.calls.some(([url]) => url === '/performance/project-management/matrix/members')).toBe(false)
+      const dialog = matrix.getComponent(MatrixPeopleDialog)
+      expect(dialog.getComponent(ProjectMemberListPanel).props()).toMatchObject({ variant: 'drilldown', readonly: true })
+      expect(dialog.text()).toContain('当前格成员')
+      expect(dialog.text()).not.toContain('其他BU成员')
+      dialog.vm.$emit('select-member', { ...member, can_view_detail: false })
+      await flushPromises()
+      expect(wrapper.findComponent(PerformanceReviewEvaluationDrawer).exists()).toBe(false)
+      dialog.vm.$emit('select-member', member)
+      await flushPromises()
+      expect(wrapper.getComponent(PerformanceReviewEvaluationDrawer).props()).toMatchObject({ modelValue: true, projectId: 3, employeeNo: 'E091', member: { root_review_id: 91 } })
+    } finally { wrapper.unmount() }
+  })
+
   it.each(['team', 'focus'] as const)('forwards %s member reconsideration editing and reminders with the original result context', async kind => {
     routeQuery = reactive({ cycle_id: '1', node: kind === 'team' ? '__team-results__' : '__focus-results__', tab: 'members' })
     vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ kind, cycle: navigationOf(1).active_cycle!, projects: [], member_count: 1, completion_nodes: [] })
@@ -1770,7 +1826,7 @@ describe('PerformanceReview', () => {
     vi.mocked(performanceReviewApi.overview).mockResolvedValue(loaded)
     vi.mocked(performanceReviewApi.navigation).mockResolvedValue({ projects: loaded.projects, overviews: [loaded] })
     Object.assign(routeQuery, { project_id: '1', node: node.node_id })
-    const matrix = { source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] }
+    const matrix = { source: 'template_final_result', dimension: 'rating', total: 1, completed_count: 1, pending_count: 0, ratings: [{ key: 'A', label: '优秀', color: null }], pending_rows: [], completed_rows: [{ level: 'J6', total: 1, cells: { A: { count: 1, people: [{ employee_no: 'E091', display_name: '范围内成员' }] } } }] }
     const report = { source: 'api', dimension: 'department', rowLabel: '部门', showSummary: true, totalParticipants: 1, ratings: [{ key: 'A', label: '优秀', color: null }], distribution: { A: 1 }, departments: [], indicatorKey: 'value' }
     const comparison = { source: 'api', total: 1, ratings: report.ratings, xRatings: report.ratings, yRatings: report.ratings, counts: [[1]], heatLevels: [[1]], xKey: 'previous', yKey: 'value', historyCycleId: 8 }
     const member = { id: 91, employee_no: 'E091', display_name: '范围内成员', project_id: 1, root_review_id: 91, can_view_detail: true }
@@ -1779,6 +1835,7 @@ describe('PerformanceReview', () => {
       if (url === fieldsEndpoint) return { data: { fields: [{ key: 'position_level', label: '职级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] } }
       if (String(url).endsWith('/filter-presets')) return { data: { items: [] } }
       if (String(url).endsWith('/analysis/matrix')) return { data: matrix }
+      if (url === '/performance/workbench/tasks/manager-review/analysis/matrix/members') return { data: { items: [member], total: 1, page: 1, page_size: 50 } }
       if (String(url).endsWith('/analysis/statistics')) {
         const dimension = config?.params?.dimension ?? 'department'
         return { data: { ...report, dimension, departments: [
@@ -1810,6 +1867,14 @@ describe('PerformanceReview', () => {
       expect(wrapper.getComponent(ProjectPerformanceMatrix).props()).toMatchObject({ projectId: 1, cycleId: 1, readonly: true })
       expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/manager-review/analysis/matrix', { params: { project_id: 1, phase_id: 'phase-a' } })
       expect(wrapper.findComponent(MatrixPeopleDialog).exists()).toBe(false)
+      const matrixPanel = wrapper.getComponent(ProjectPerformanceMatrix)
+      matrixPanel.get('label.matrix-display-select').getComponent(PerformanceSearchSelect).vm.$emit('update:modelValue', 'count')
+      await flushPromises()
+      await matrixPanel.get('button[aria-label="查看J6优秀1人"]').trigger('click')
+      await flushPromises()
+      expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/manager-review/analysis/matrix/members', { params: expect.objectContaining({ project_id: 1, phase_id: 'phase-a', matrix_level: 'J6', matrix_rating: 'A', matrix_bu: undefined, page: 1, page_size: 50, sort_by: 'name', sort_order: 'asc' }) })
+      expect(get.mock.calls.some(([url]) => url === '/performance/project-management/matrix/members')).toBe(false)
+      expect(matrixPanel.getComponent(MatrixPeopleDialog).getComponent(ProjectMemberListPanel).text()).toContain('范围内成员')
       await tab('统计报表').trigger('click'); await flushPromises()
       await expectReadyFilter()
       expect(get.mock.calls.filter(([url]) => url === fieldsEndpoint)).toHaveLength(1)
@@ -1857,7 +1922,7 @@ describe('PerformanceReview', () => {
       expect(get.mock.calls.some(([url]) => String(url).includes('/project-management/'))).toBe(false)
       expect(wrapper.text()).not.toContain('查看示例')
     } finally { wrapper.unmount() }
-  })
+  }, 10000)
 
   it('合并上级评估在途字段请求，短期复用同一范围且不复用失败或已失效结果', async () => {
     type Fields = Awaited<ReturnType<typeof performanceWorkbenchApi.taskAnalysisFilterOptions>>

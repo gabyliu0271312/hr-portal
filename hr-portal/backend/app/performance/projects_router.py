@@ -4676,6 +4676,13 @@ async def result_view_members(
     return ProjectMemberPage(items=items, total=total, page=page, page_size=page_size, rating_columns=columns, **schema)
 
 
+async def _result_view_matrix_scope(kind, cycle_id, context, db, filters):
+    scope = await _result_view_scope(kind, cycle_id, context, db)
+    (_, projects, scopes), _, _ = await _filtered_authorized_scope((scope.cycle, scope.projects, scope.scopes), context, db, filters,
+        readonly=True, history_scope_loader=_result_view_history_loader(kind, context, db))
+    return projects, scopes
+
+
 @router.get("/result-views/{kind}/matrix", response_model=ProjectMatrixResponse)
 async def result_view_matrix(
     kind: Literal["team", "focus"],
@@ -4685,10 +4692,31 @@ async def result_view_matrix(
     filters: str | None = None,
     indicator_key: str | None = None,
 ):
-    scope = await _result_view_scope(kind, cycle_id, context, db)
-    (_, projects, scopes), _, _ = await _filtered_authorized_scope((scope.cycle, scope.projects, scope.scopes), context, db, filters,
-        readonly=True, history_scope_loader=_result_view_history_loader(kind, context, db))
+    projects, scopes = await _result_view_matrix_scope(kind, cycle_id, context, db, filters)
     return await _aggregate_project_matrix(projects, scopes, context, db, indicator_key=indicator_key)
+
+
+@router.get("/result-views/{kind}/matrix/members", response_model=ProjectMemberPage)
+async def result_view_matrix_members(
+    kind: Literal["team", "focus"],
+    cycle_id: Annotated[int, Query(ge=1)],
+    matrix_level: Annotated[str, Query(min_length=1, max_length=128)],
+    matrix_rating: Annotated[str, Query(min_length=1, max_length=256)],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+    filters: str | None = None,
+    matrix_bu: Annotated[str | None, Query(max_length=256)] = None,
+    keyword: Annotated[str | None, Query(max_length=128)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort_by: Annotated[str | None, Query(max_length=256)] = None,
+    sort_order: Literal["asc", "desc"] | None = None,
+    indicator_key: str | None = None,
+):
+    projects, scopes = await _result_view_matrix_scope(kind, cycle_id, context, db, filters)
+    matrix = await _aggregate_project_matrix(projects, scopes, context, db, indicator_key=indicator_key, hydrate_people=False)
+    selected = _completed_matrix_cell_scope(matrix, matrix_level, matrix_rating, matrix_bu)
+    return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)
 
 
 async def _aggregate_project_matrix(
@@ -4818,6 +4846,14 @@ def _matrix_cell_scope(rows, level, rating_key, bu):
                 if bu is None or (person.bu or "") == bu.strip():
                     selected.setdefault(person.project_id, set()).add(person.employee_no)
     return selected
+
+
+def _completed_matrix_cell_scope(matrix, level, rating_key, bu):
+    if level not in {row.level for row in matrix.completed_rows + matrix.pending_rows}:
+        raise HTTPException(422, "INVALID_MATRIX_LEVEL")
+    if rating_key not in {rating.key for rating in matrix.ratings}:
+        raise HTTPException(422, "INVALID_RATING_KEY")
+    return _matrix_cell_scope(matrix.completed_rows, level, rating_key, bu)
 
 
 @router.get("/project-management/matrix/members", response_model=ProjectMemberPage)
@@ -11041,6 +11077,46 @@ async def calibration_analysis(
     return result
 
 
+async def _workbench_task_analysis_cycle(project_id, db):
+    project = await _get_project(db, project_id)
+    cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+    if cycle is None:
+        raise HTTPException(404, "CYCLE_NOT_FOUND")
+    return cycle
+
+
+async def _filtered_workbench_task_analysis_scope(authorized, context, db, filters):
+    if filters:
+        authorized, _, _ = await _filtered_authorized_scope(authorized, context, db, filters, readonly=True)
+    return authorized
+
+
+@router.get("/workbench/tasks/{node_id}/analysis/matrix/members", response_model=ProjectMemberPage)
+async def workbench_task_matrix_members(
+    node_id: str,
+    project_id: Annotated[int, Query(ge=1)],
+    matrix_level: Annotated[str, Query(min_length=1, max_length=128)],
+    matrix_rating: Annotated[str, Query(min_length=1, max_length=256)],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+    phase_id: Annotated[str | None, Query(max_length=96)] = None,
+    filters: str | None = None,
+    matrix_bu: Annotated[str | None, Query(max_length=256)] = None,
+    keyword: Annotated[str | None, Query(max_length=100)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort_by: Annotated[str | None, Query(max_length=256)] = None,
+    sort_order: Literal["asc", "desc"] | None = None,
+    indicator_key: str | None = None,
+):
+    cycle = await _workbench_task_analysis_cycle(project_id, db)
+    authorized = await _review_analysis_scope(cycle.id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
+    _, projects, scopes = await _filtered_workbench_task_analysis_scope(authorized, context, db, filters)
+    matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key, hydrate_people=False)
+    selected = _completed_matrix_cell_scope(matrix, matrix_level, matrix_rating, matrix_bu)
+    return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)
+
+
 @router.get("/workbench/tasks/{node_id}/analysis/{analysis_kind}")
 async def workbench_task_analysis(
     node_id: str,
@@ -11068,10 +11144,7 @@ async def workbench_task_analysis(
     sort_by: str | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
 ):
-    project = await _get_project(db, project_id)
-    cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
-    if cycle is None:
-        raise HTTPException(404, "CYCLE_NOT_FOUND")
+    cycle = await _workbench_task_analysis_cycle(project_id, db)
     if analysis_kind == "filter-options":
         if key is not None and (not key.strip() or len(key) > 256):
             raise HTTPException(422, "INVALID_MEMBER_FILTER")
@@ -11094,8 +11167,7 @@ async def workbench_task_analysis(
         if fields_only or key is None or key.startswith("history_rating:"):
             await _cycle_member_history_filters(cycle.id, items, schema, context, db, fields_only=fields_only)
         return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only)
-    if filters:
-        authorized, _, _ = await _filtered_authorized_scope(authorized, context, db, filters, readonly=True)
+    authorized = await _filtered_workbench_task_analysis_scope(authorized, context, db, filters)
     _, projects, scopes = authorized
     if analysis_kind == "matrix":
         return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key)
