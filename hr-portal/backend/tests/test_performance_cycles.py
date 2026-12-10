@@ -55,8 +55,10 @@ async def test_aggregate_dimensions_sql_roundtrip_permission_and_version():
     audits = clone(PerformanceAuditEvent)
     projects = Table("performance_projects", metadata, Column("id", Integer, primary_key=True), Column("cycle_ref", String), Column("status", String))
     metadata.create_all(engine)
+    legacy_row = {"names": {"zh-CN": "一档"}, "lower": {"amount": 0, "unit": "month"}, "upper": None}
+    legacy_settings = {"hire_date": {"enabled": True, "revision": 1, "languages": ["zh-CN"], "cards": [{"id": "legacy", "names": {"zh-CN": "司龄"}, "rows": [legacy_row]}]}}
     with engine.begin() as conn:
-        conn.execute(cycles.insert(), [{"id": 1, "cycle_ref": "cycle:1", "aggregate_dimension_settings": {}, "status": "LOCKED"}, {"id": 2, "cycle_ref": "cycle:2", "aggregate_dimension_settings": {}, "status": "LOCKED"}])
+        conn.execute(cycles.insert(), [{"id": 1, "cycle_ref": "cycle:1", "aggregate_dimension_settings": {}, "status": "LOCKED"}, {"id": 2, "cycle_ref": "cycle:2", "aggregate_dimension_settings": legacy_settings, "status": "LOCKED"}])
         conn.execute(snapshots.insert(), [{"id": 1, "cycle_ref": "cycle:1"}, {"id": 2, "cycle_ref": "cycle:2"}])
         conn.execute(people.insert(), [{"id": 1, "snapshot_id": 1, "job_family": "工程", "position_level": "P3", ORGANIZATION_FIELDS[0]: "研发"}, {"id": 2, "snapshot_id": 2, "job_family": "其他周期", "position_level": "P4", ORGANIZATION_FIELDS[0]: "运营"}])
         conn.execute(projects.insert(), {"id": 1, "cycle_ref": "cycle:1", "status": "STARTED"})
@@ -109,15 +111,49 @@ async def test_aggregate_dimensions_sql_roundtrip_permission_and_version():
         assert saved["revision"] == 1 and saved["cards"] == payload["cards"]
         assert (await client.get(url)).json()["settings"][0] == saved
         assert (await client.put(f"{url}/job_family", json=payload)).status_code == 409
-        assert not (await client.get(url.replace("/1/", "/2/"))).json()["settings"][0]["enabled"]
+        other_settings = (await client.get(url.replace("/1/", "/2/"))).json()["settings"]
+        assert not other_settings[0]["enabled"]
+        assert other_settings[2]["cards"][0]["rows"][0] == {**legacy_row, "lower_inclusive": True, "upper_inclusive": False}
         payload.update(enabled=False, revision=1, cards=[])
         disabled = (await client.put(f"{url}/job_family", json=payload)).json()
         assert disabled["revision"] == 2 and not disabled["enabled"] and disabled["cards"] == saved["cards"]
+        tenure = {"enabled": True, "revision": 0, "languages": ["zh-CN"], "cards": [
+            {"id": "tenure-default", "names": {"zh-CN": "司龄"}, "rows": [{
+                "names": {"zh-CN": "1 个月内"}, "lower": {"amount": 0, "unit": "month"}, "upper": {"amount": 1, "unit": "month"},
+            }]},
+            {"id": "custom", "names": {"zh-CN": "自定义司龄"}, "rows": [{
+                "names": {"zh-CN": "全年"}, "lower": {"amount": 0, "unit": "month"}, "upper": {"amount": 1, "unit": "year"},
+            }]},
+        ]}
+        tenure_url = f"{url}/hire_date"
+        response = await client.put(tenure_url, json=tenure)
+        assert response.status_code == 200, response.text
+        for card in response.json()["cards"]:
+            assert card["rows"][0]["lower_inclusive"] is True
+            assert card["rows"][0]["upper_inclusive"] is False
+        tenure["cards"] = response.json()["cards"]
+        tenure["revision"] = 1
+        tenure["cards"][0]["rows"][0].update(names={"zh-CN": "2 个月内"}, upper={"amount": 2, "unit": "month"}, lower_inclusive=False)
+        tenure["cards"][1]["rows"][0]["upper_inclusive"] = True
+        response = await client.put(tenure_url, json=tenure)
+        assert response.status_code == 200, response.text
+        assert (await client.get(url)).json()["settings"][2]["cards"] == tenure["cards"]
+        tenure["revision"] = 2
+        assert (await client.put(tenure_url, json={**tenure, "cards": []})).status_code == 422
+        tenure["cards"].pop(0)
+        response = await client.put(tenure_url, json=tenure)
+        assert response.status_code == 200, response.text
+        tenure_saved = response.json()
+        assert tenure_saved["revision"] == 3 and tenure_saved["cards"] == tenure["cards"]
+        assert (await client.get(url)).json()["settings"][2] == tenure_saved
     with engine.connect() as conn:
         record = conn.execute(select(cycles.c.aggregate_dimension_settings).where(cycles.c.id == 1)).scalar_one()
-        assert record == {"job_family": {key: value for key, value in disabled.items() if key != "kind"}}
+        assert record == {item["kind"]: {key: value for key, value in item.items() if key != "kind"} for item in (disabled, tenure_saved)}
+        assert conn.execute(select(cycles.c.aggregate_dimension_settings).where(cycles.c.id == 2)).scalar_one() == legacy_settings
         events = conn.execute(select(audits.c.before_state, audits.c.after_state).order_by(audits.c.id)).all()
-        assert [(before["revision"], after["revision"]) for before, after in events] == [(0, 1), (1, 2)]
+        assert [(after["kind"], before["revision"], after["revision"]) for before, after in events] == [
+            ("job_family", 0, 1), ("job_family", 1, 2), ("hire_date", 0, 1), ("hire_date", 1, 2), ("hire_date", 2, 3),
+        ]
         assert conn.execute(select(projects.c.status)).scalar_one() == "STARTED"
     engine.dispose()
 
@@ -125,7 +161,7 @@ async def test_aggregate_dimensions_sql_roundtrip_permission_and_version():
 def test_aggregate_tenure_validates_range_type_and_overlap():
     from app.performance.cycle_aggregate_dimensions import DimensionSettings, DimensionUpdate, _validate
 
-    base = {"enabled": True, "revision": 0, "languages": ["zh-CN"], "cards": [{"id": "card-1", "names": {"zh-CN": "司龄"}, "rows": [
+    base = {"enabled": True, "revision": 0, "languages": ["zh-CN"], "cards": [{"id": "tenure-default", "names": {"zh-CN": "司龄"}, "rows": [
         {"names": {"zh-CN": "一组"}, "lower": {"amount": 0, "unit": "month"}, "upper": {"amount": 1, "unit": "year"}},
         {"names": {"zh-CN": "二组"}, "lower": {"amount": 6, "unit": "month"}, "upper": None},
     ]}]}
@@ -134,8 +170,13 @@ def test_aggregate_tenure_validates_range_type_and_overlap():
         _validate("hire_date", DimensionUpdate(**base), previous, set())
     base["cards"][0]["rows"][1]["lower"]["amount"] = 12
     _validate("hire_date", DimensionUpdate(**base), previous, set())
-    base["cards"][0]["id"] = "tenure-default"
-    with pytest.raises(HTTPException, match="默认司龄区间不能修改"):
+    base["cards"][0]["rows"][0]["upper_inclusive"] = True
+    with pytest.raises(HTTPException, match="不能重叠"):
+        _validate("hire_date", DimensionUpdate(**base), previous, set())
+    base["cards"][0]["rows"][1]["lower_inclusive"] = False
+    _validate("hire_date", DimensionUpdate(**base), previous, set())
+    base["cards"][0]["rows"][0]["upper"]["amount"] = 0
+    with pytest.raises(HTTPException, match="上限必须大于下限"):
         _validate("hire_date", DimensionUpdate(**base), previous, set())
 
 

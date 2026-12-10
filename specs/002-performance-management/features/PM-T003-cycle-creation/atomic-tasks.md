@@ -8,13 +8,16 @@
 
 - [ ] PM-T003-I18 周期自定义聚合维度配置
   - 确认范围（2026-12-09）：按[已确认 DOM 蓝图](../../ui-blueprints/PM-T003-cycle-creation.md)还原前端并真实保存，项目启动后仍可修改。仅周期设置内列表与四类编辑；不接入报表/校准计算，不改历史结果、快照、权限注册、UCP 或外部系统。
-  - 契约：`GET /performance/cycles/{id}/aggregate-dimensions` 返回四类配置及当前周期快照候选；`PUT /performance/cycles/{id}/aggregate-dimensions/{kind}` 原子更新单类，携带版本；403 无权、404 周期不存在、422 字段/映射非法、409 版本冲突。禁用保留已保存配置。缺配置返回未启用，开启入职时间时预填实采六档；已有范围槽位不改写。仅配置 JSONB 与同事务审计写入，报表/校准和项目生命周期不参与。
+  - 契约：`GET /performance/cycles/{id}/aggregate-dimensions` 返回四类配置及当前周期快照候选；`PUT /performance/cycles/{id}/aggregate-dimensions/{kind}` 原子更新单类，携带版本；403 无权、404 周期不存在、422 字段/映射非法、409 版本冲突。禁用保留已保存配置。缺配置返回未启用，开启入职时间时预填可编辑的实采六档；默认卡不因 ID 锁定，启用至少保留一张卡。仅配置 JSONB 与同事务审计写入，报表/校准和项目生命周期不参与。
   - 文件：周期路由与模型、`cycle_aggregate_dimensions.py`、`0335_cycle_aggregate_dims.py`（接 `0334_performance_cycle_stages`）、周期前端入口/API/token、`components/performance/aggregate-dimension/`、既有周期前后端测试、本交互与蓝图。共享文件仅局部增量，不覆盖并行改动。
   - 验收：Given 有权限且项目已启动，When 编辑确认并刷新重开，Then 只写当前周期该维度并回显；取消不写，错误保留草稿，过期版本拒绝。执行周期 Vitest、pytest、Alembic 双向验证及浏览器截图；迁移与真实回读分别记录，未验不得勾选。Spec 012 N000 通用要求，非数仓任务。
-  - 后端：`python -m pytest tests/test_performance_cycles.py -q --tb=short`，113 项通过、1 项跳过。独立 SQLite 经实际 HTTP 路由验证权限、周期候选隔离、已启动项目保存、落库与重开回读、版本冲突、禁用保留和审计写入；不作为 PostgreSQL 行锁或迁移证据。基于远端 main 的发布候选复跑周期后端测试：107 项通过、1 项跳过。
+  - 后端：`python -m pytest tests/test_performance_cycles.py -q --tb=short`，113 项通过、1 项跳过。独立 SQLite 经实际 HTTP 路由验证权限、周期候选隔离、已启动项目保存、落库与重开回读、版本冲突、禁用保留和审计写入；不作为 PostgreSQL 行锁或迁移证据。基于远端 main 的 v1 发布候选复跑周期后端测试：107 项通过、1 项跳过。
   - 前端：周期页及设置菜单 Vitest 共 82 项通过，覆盖入口、提交、异常保留草稿、重开与取消；4 个新增 Vue 组件 UI 规范检查 0 违规。2026-12-10 复验：`performanceReviewRelations.ts` 已使用具名导入，`PerformanceAssessmentContentLayers.spec.ts` 改用 `find().exists()`，相关定向用例通过；`npm --prefix hr-portal/frontend run build` 的 `vue-tsc --noEmit` 和 Vite 生产构建均通过。
-  - 浏览器：隔离 Chrome 渲染实际 Vue 组件与本地夹具；实测主弹窗 1024px、编辑弹窗 840px，正文独立滚动，底栏保持可见；390px 无横向溢出，「月／年／至今」均未裁切，无未捕获页面异常。已查看[入职时间编辑实测图](../../ui-blueprints/PM-T003-I18-aggregate-dimension-implemented.png)。未做原站逐像素比对。
-  - 数据库／发布：Alembic 唯一 head `0335_cycle_aggregate_dims`，与 `0334_performance_cycle_stages` 的双向离线 SQL 生成通过。无可用隔离 PostgreSQL，实际升降级、回读及并发未验；未执行部署或向飞书写入，整卡保持未勾选。
+  - 浏览器（v1 历史证据）：隔离 Chrome 验证 840px 入职时间编辑弹窗独立滚动、底栏保持可见，「月／年／至今」未裁切。旧截图仍可追溯，不作为当前全屏层基准。
+  - 2026-12-10 UI 校准（v2）：用户确认主层为全屏弹窗，编辑语言区无「更多」。按补核 DOM 复用 `UiFullScreenModal` / `UiPageHeader`、`UiSurface`、`UiTable`；仅第三列填余宽，其他消费者默认不变。浏览器校验 1280px 全屏、56px 顶栏、白卡及列宽、390px 仅表格横滚、840px 编辑层无「更多」。周期页、菜单和共享表格回归合计 103 项通过；不改 API、权限、数据库及保存行为。[全屏实测图](../../ui-blueprints/PM-T003-I18-aggregate-dimension-fullscreen-implemented.png)。
+  - 多卡校准：已有四份单卡样本不支持判断整卡删除；目标现页的只读双卡采集 `ev_e5fa50d0` 确认删除是灰底内容的后置兄弟，未刷新或提交。按用户确认，目标样本因已使用而禁用，默认司龄在本地可编辑、可删；前端移出整卡删除并解除预填映射禁用，后端去掉默认 ID 特判，仍保留至少一张卡及非法区间拒绝。Vitest 103 项通过；pytest 120 项通过、1 项跳过，含默认卡真实 API 修改、删除、SQLite 写入回读和审计。独立本地 Chrome 在桌面和 390px 下实测：两个删除按钮均可用、位于各自灰底右侧 4px，编辑正文无横向溢出；删除默认卡后只剩自定义卡。[双卡实测图](../../ui-blueprints/PM-T003-I18-aggregate-dimension-card-delete-implemented.png)。最终 `npm --prefix hr-portal/frontend run build` 类型检查及生产构建通过。
+  - 司龄控件补核：旧 DOM `ev_ba8b8821` 确认两侧均有步进器及比较符；当前页只展开一次右侧菜单，确认 `<` / `≤`，未刷新、选择或提交。复用共享数字输入的 addon 模式及只选下拉；比较符随同一 JSONB 配置保存，旧数据默认兼容，不回填。Vitest 104 项通过；pytest 120 项通过、1 项跳过，覆盖旧 JSON 读取不改写、比较符保存回读、相接端点重复包含拒绝；两个 Vue 文件 UI 守则 0 违规，整站类型检查与生产构建通过。基于 `main` (`0b390917`) 的独立候选复跑周期后端测试：114 项通过、1 项跳过。本地独立 Chrome 在 1280px 和 390px 验证 32px 步进器及 56px 单位／比较符，数字与单位零间隙拼接，正文无横向溢出；实点步进与两侧菜单成功。[司龄控件实测图](../../ui-blueprints/PM-T003-I18-aggregate-tenure-controls-implemented.png)。
+  - 数据库／发布：Alembic 唯一 head `0335_cycle_aggregate_dims`，与 `0334_performance_cycle_stages` 的双向离线 SQL 生成通过。无可用隔离 PostgreSQL，实际升降级、回读及并发未验；v1 已合入远端 main（`5c11ab54`），本次校准随 `fix/pm-t003-i18-aggregate-dimension-controls` 提交；不含合并或部署，整卡保持未勾选。
 
 - [ ] PM-T003-I17 双模板周期环节配置与评估入口
   - 范围已确认（2026-12-07）：评估设置内按真实模板流程归组、调整、保存回显；工作台待办与绩效评估左侧消费同一分组。周期概览、催办、专用 360°／校准入口、任务填写与权限模型不改。

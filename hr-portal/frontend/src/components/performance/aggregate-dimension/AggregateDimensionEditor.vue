@@ -5,8 +5,8 @@ import UiButton from '@/components/ui/UiButton.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
 import AddOutlinedIcon from '../AddOutlinedIcon.vue'
 import PerformanceDialogShell from '../PerformanceDialogShell.vue'
+import PerformanceIconButton from '../PerformanceIconButton.vue'
 import PerformanceLineTabs from '../PerformanceLineTabs.vue'
-import PerformancePopover from '../PerformancePopover.vue'
 import PerformanceTextButton from '../PerformanceTextButton.vue'
 import AggregateDimensionCard from './AggregateDimensionCard.vue'
 import { dimensionLabels, errorMessage, initialTenureCard, languageLabels, newCard, validationError } from './aggregateDimensions'
@@ -20,7 +20,6 @@ const saving = ref(false)
 const submitted = ref(false)
 const conflict = ref(false)
 const error = ref('')
-const moreAnchor = ref<HTMLElement | null>(null)
 
 function toggle(enabled: boolean) {
   draft.value.enabled = enabled
@@ -32,7 +31,6 @@ function toggle(enabled: boolean) {
 
 function selectLanguage(value: string) {
   if (value === 'zh-CN' || value === 'en-US') language.value = value
-  moreAnchor.value = null
 }
 
 function addLanguage() {
@@ -75,23 +73,18 @@ async function confirm() {
       <template v-if="draft.enabled">
         <div class="aggregate-language-bar">
           <PerformanceLineTabs class="aggregate-language-tabs" :tabs="tabs" :model-value="language" label="聚合维度语言" flush embedded @update:model-value="selectLanguage" />
-          <UiButton variant="text" :disabled="saving" class="aggregate-language-more" @click="moreAnchor = moreAnchor ? null : ($event.currentTarget as HTMLElement)">更多 <span aria-hidden="true">⌄</span></UiButton>
-          <PerformancePopover
-            :visible="Boolean(moreAnchor)" :anchor="moreAnchor" width="auto" side="bottom" align="start" :show-arrow="false"
-            :close-on-outside="true" class="aggregate-language-popover" role="dialog" aria-label="可用语言" @close="moreAnchor = null"
-          >
-            <UiButton v-for="tab in tabs" :key="tab.key" variant="text" @click="selectLanguage(tab.key)">{{ tab.label }}</UiButton>
-          </PerformancePopover>
           <PerformanceTextButton class="aggregate-add-language" label="添加多语言" :disabled="saving || draft.languages.length >= 2" @click="addLanguage">
             <template #icon><AddOutlinedIcon /></template>
           </PerformanceTextButton>
         </div>
         <div class="aggregate-cards">
-          <AggregateDimensionCard
-            v-for="(card, index) in draft.cards" :key="card.id" v-model="draft.cards[index]" :index="index" :kind="draft.kind" :language="language"
-            :options="options" :disabled="saving" :removable="draft.cards.length > 1" :submitted="submitted"
-            @remove="draft.cards.splice(index, 1)"
-          />
+          <div v-for="(card, index) in draft.cards" :key="card.id" class="aggregate-card-row">
+            <AggregateDimensionCard v-model="draft.cards[index]" :index="index" :kind="draft.kind" :language="language" :options="options" :disabled="saving" :submitted="submitted" />
+            <PerformanceIconButton
+              v-if="draft.cards.length > 1" class="aggregate-card-delete" icon="DeleteTrashOutlined"
+              :label="`删除聚合维度 ${index + 1}`" :disabled="saving" @click="draft.cards.splice(index, 1)"
+            />
+          </div>
           <PerformanceTextButton class="aggregate-add-card" label="添加聚合维度" :disabled="saving || draft.cards.length >= 30" @click="draft.cards.push(newCard(draft.kind))">
             <template #icon><AddOutlinedIcon /></template>
           </PerformanceTextButton>
@@ -115,12 +108,12 @@ async function confirm() {
 .aggregate-language-bar { display: flex; align-items: center; min-height: var(--performance-control-height); margin-top: var(--spacing-5); border-bottom: var(--ui-control-border-width) solid var(--color-line-divider); }
 .aggregate-language-tabs :deep(.line-tabs-holder) { padding-block-start: 0; background: var(--color-bg-card); }
 .aggregate-language-tabs :deep(.line-tabs-divider) { display: none; }
-.aggregate-language-more { min-width: 0; padding-inline: var(--spacing-1); color: var(--color-text-tertiary); }
 .aggregate-add-language { margin-inline-start: auto; }
 .aggregate-cards { display: grid; gap: var(--spacing-4); margin-top: var(--spacing-4); }
+.aggregate-card-row { display: flex; align-items: flex-start; gap: var(--spacing-1); min-width: 0; }
+.aggregate-card-delete { flex: none; }
 .aggregate-add-card { justify-self: start; }
 .aggregate-editor-actions { display: flex; justify-content: flex-end; gap: var(--performance-dialog-footer-gap); }
 .aggregate-editor-actions > * { min-width: var(--performance-dialog-button-width); }
 .aggregate-editor-error { margin: 0 0 var(--spacing-2); color: var(--performance-field-error-color); }
-.aggregate-language-popover { z-index: var(--ui-dialog-popper-z-index); }
 </style>

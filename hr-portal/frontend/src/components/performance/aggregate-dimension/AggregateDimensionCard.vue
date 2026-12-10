@@ -11,12 +11,10 @@ import PerformanceRequiredLabel from '../PerformanceRequiredLabel.vue'
 import PerformanceTextButton from '../PerformanceTextButton.vue'
 import PerformanceTextField from '../PerformanceTextField.vue'
 import AggregateTenureRange from './AggregateTenureRange.vue'
-import { defaultTenureId, dimensionLabels, newMapping } from './aggregateDimensions'
+import { dimensionLabels, newMapping } from './aggregateDimensions'
 
 const card = defineModel<AggregateDimensionCard>({ required: true })
-const props = defineProps<{ index: number; kind: AggregateDimensionKind; language: AggregateDimensionLanguage; options: AggregateDimensionOptions; disabled: boolean; removable: boolean; submitted: boolean }>()
-const emit = defineEmits<{ remove: [] }>()
-const locked = computed(() => card.value.id === defaultTenureId)
+const props = defineProps<{ index: number; kind: AggregateDimensionKind; language: AggregateDimensionLanguage; options: AggregateDimensionOptions; disabled: boolean; submitted: boolean }>()
 const required = computed(() => props.language === 'zh-CN')
 
 function replaceRow(index: number, row: AggregateValueMapping | AggregateTenureMapping) {
@@ -28,6 +26,7 @@ function addRow() {
   const last = card.value.rows.at(-1)
   if ('lower' in row && last && 'upper' in last && last.upper) {
     row.lower = { ...last.upper }
+    row.lower_inclusive = !last.upper_inclusive
     row.upper = { ...row.lower, amount: row.lower.amount + 1 }
   }
   card.value = { ...card.value, rows: [...card.value.rows, row] }
@@ -35,11 +34,8 @@ function addRow() {
 </script>
 
 <template>
-  <section class="aggregate-card" :aria-label="`聚合维度 ${index + 1}`">
-    <div class="aggregate-card-heading">
-      <h3>聚合维度 {{ index + 1 }}</h3>
-      <PerformanceIconButton v-if="removable && !locked" icon="DeleteTrashOutlined" :label="`删除聚合维度 ${index + 1}`" :disabled="disabled" @click="emit('remove')" />
-    </div>
+  <section class="aggregate-card" :class="{ 'aggregate-card--tenure': kind === 'hire_date' }" :aria-label="`聚合维度 ${index + 1}`">
+    <h3 class="aggregate-card-heading">聚合维度 {{ index + 1 }}</h3>
     <PerformanceFormItem label="名称" :input-id="`${card.id}-name`" :required="required" compact>
       <PerformanceTextField
         :input-id="`${card.id}-name`" :model-value="card.names[language] ?? ''" aria-label="名称" placeholder="请输入名称" variant="feishu-input"
@@ -59,7 +55,7 @@ function addRow() {
           @update:model-value="replaceRow(rowIndex, { ...row, names: { ...row.names, [language]: $event } })"
         />
         <div class="aggregate-mapping-values">
-          <AggregateTenureRange v-if="'lower' in row" :row="row" :disabled="locked || disabled" @update:row="replaceRow(rowIndex, $event)" />
+          <AggregateTenureRange v-if="'lower' in row" :row="row" :disabled="disabled" @update:row="replaceRow(rowIndex, $event)" />
           <PerformanceJobFamilySelect
             v-else-if="kind === 'job_family'" :model-value="row.values" :options="options.job_family" aria-label="序列" placeholder="请选择" :disabled="disabled"
             @update:model-value="replaceRow(rowIndex, { ...row, values: Array.isArray($event) ? $event : [] })"
@@ -73,12 +69,12 @@ function addRow() {
             @update:model-value="replaceRow(rowIndex, { ...row, values: $event })"
           />
           <PerformanceIconButton
-            v-if="locked || card.rows.length > 1" class="aggregate-mapping-delete" icon="DeleteTrashOutlined" :label="`删除第 ${rowIndex + 1} 个映射`" :disabled="locked || disabled"
+            v-if="card.rows.length > 1" class="aggregate-mapping-delete" icon="DeleteTrashOutlined" :label="`删除第 ${rowIndex + 1} 个映射`" :disabled="disabled"
             @click="card = { ...card, rows: card.rows.filter((_, position) => position !== rowIndex) }"
           />
         </div>
       </div>
-      <PerformanceTextButton label="添加" :disabled="locked || disabled || card.rows.length >= 100" @click="addRow">
+      <PerformanceTextButton label="添加" :disabled="disabled || card.rows.length >= 100" @click="addRow">
         <template #icon><AddOutlinedIcon /></template>
       </PerformanceTextButton>
     </div>
@@ -86,9 +82,8 @@ function addRow() {
 </template>
 
 <style scoped>
-.aggregate-card { padding: var(--spacing-5); border-radius: var(--radius-lg); background: var(--perf-n-50); }
-.aggregate-card-heading { display: flex; justify-content: space-between; align-items: center; min-height: var(--performance-control-height); margin-bottom: var(--spacing-2); }
-.aggregate-card-heading h3 { margin: 0; font: var(--font-weight-semibold) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
+.aggregate-card { flex: 1; min-width: 0; padding: var(--spacing-5); border-radius: var(--radius-lg); background: var(--perf-n-50); }
+.aggregate-card-heading { display: flex; align-items: center; min-height: var(--performance-control-height); margin: 0 0 var(--spacing-2); font: var(--font-weight-semibold) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
 .aggregate-card :deep(.performance-form-item__label) { font-weight: var(--font-weight-normal); }
 .aggregate-mappings { margin-top: var(--spacing-4); }
 .aggregate-mapping-row { display: grid; grid-template-columns: minmax(0, var(--performance-aggregate-mapping-label-width)) minmax(0, 1fr); gap: var(--spacing-2); align-items: start; margin-bottom: var(--spacing-2); }
@@ -98,6 +93,7 @@ function addRow() {
 .aggregate-mapping-delete { flex: none; }
 @media (max-width: 42.5em) {
   .aggregate-mapping-row { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .aggregate-card--tenure .aggregate-mapping-row:not(.aggregate-mapping-labels) { grid-template-columns: minmax(0, 1fr); }
   .aggregate-mapping-values { flex-wrap: wrap; }
 }
 </style>

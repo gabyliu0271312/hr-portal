@@ -17,7 +17,7 @@
       <table class="ui-table__grid" :style="{ minWidth: tableMinWidth, width: splitTable ? `${gridWidth}px` : undefined }">
         <colgroup>
           <col v-if="selectable" :style="{ width: 'var(--ui-table-selection-width)' }">
-          <col v-for="column in columns" :key="column.key" :style="{ width: `${declaredWidth(column)}px` }">
+          <col v-for="column in columns" :key="column.key" :style="column.fill ? undefined : { width: `${declaredWidth(column)}px` }">
         </colgroup>
       <thead v-if="section !== 'body'">
         <tr>
@@ -146,6 +146,7 @@ export interface UiTableColumn {
   label: string
   width?: number
   minWidth?: number
+  fill?: boolean
   fitContent?: boolean
   align?: 'left' | 'right'
   fixed?: 'left' | 'right'

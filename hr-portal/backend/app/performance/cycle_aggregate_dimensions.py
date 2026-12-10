@@ -43,6 +43,8 @@ class TenureMapping(AggregateModel):
     names: dict[Language, Label]
     lower: Duration
     upper: Duration | None
+    lower_inclusive: StrictBool = True
+    upper_inclusive: StrictBool = False
 
 
 class DimensionCard(AggregateModel):
@@ -81,10 +83,6 @@ class DimensionOptions(AggregateModel):
 class DimensionCollection(AggregateModel):
     settings: list[DimensionSettings]
     options: DimensionOptions
-
-
-DEFAULT_TENURE_ID = "tenure-default"
-DEFAULT_TENURE_RANGES = ((0, 1), (1, 3), (3, 6), (6, 12), (12, 36), (36, None))
 
 
 def _setting(cycle: PerformanceCycle, kind: DimensionKind) -> DimensionSettings:
@@ -137,9 +135,6 @@ def _validate(kind: DimensionKind, payload: DimensionUpdate, previous: Dimension
         _invalid("启用后至少需要一个聚合维度")
     if len({card.id for card in payload.cards}) != len(payload.cards):
         _invalid("聚合维度标识不能重复")
-    if (any(card.id == DEFAULT_TENURE_ID for card in previous.cards)
-            and not any(card.id == DEFAULT_TENURE_ID for card in payload.cards)):
-        _invalid("不能删除默认司龄维度")
     previous_cards = {card.id: card for card in previous.cards}
     for card in payload.cards:
         ranges = []
@@ -157,7 +152,7 @@ def _validate(kind: DimensionKind, payload: DimensionUpdate, previous: Dimension
                 lower, upper = row.lower.months, row.upper.months if row.upper is not None else None
                 if upper is not None and lower >= upper:
                     _invalid("入职时间区间的上限必须大于下限")
-                ranges.append((lower, upper))
+                ranges.append((lower, upper, row.lower_inclusive, row.upper_inclusive))
             elif kind != "hire_date" and isinstance(row, ValueMapping):
                 values = set(row.values)
                 if not values.issubset(allowed | existing_keys):
@@ -167,11 +162,9 @@ def _validate(kind: DimensionKind, payload: DimensionUpdate, previous: Dimension
                 seen.update(values)
             else:
                 _invalid("映射类型与维度不匹配")
-        if card.id == DEFAULT_TENURE_ID and (kind != "hire_date" or tuple(ranges) != DEFAULT_TENURE_RANGES):
-            _invalid("默认司龄区间不能修改")
         ordered = sorted(ranges, key=lambda limits: limits[0])
-        for (_, upper), (next_lower, _) in zip(ordered, ordered[1:]):
-            if upper is None or upper > next_lower:
+        for (_, upper, _, upper_inclusive), (next_lower, _, next_lower_inclusive, _) in zip(ordered, ordered[1:]):
+            if upper is None or upper > next_lower or (upper == next_lower and upper_inclusive and next_lower_inclusive):
                 _invalid("入职时间区间不能重叠")
 
 
