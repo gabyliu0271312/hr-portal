@@ -108,6 +108,25 @@ it('does not bypass the task Read denial or accept mixed read and published targ
   expect(getPerformanceReferenceDetail).not.toHaveBeenCalled()
 })
 
+it.each(['stage-a', historyKey])('reserves the history detail frame while its first request is pending (%s)', async key => {
+  let finish!: (detail: PerformanceReferenceDetail) => void
+  vi.mocked(getPerformanceReferenceDetail).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const { wrapper } = await open(key)
+  const frame = wrapper.get('.reference-detail__frame')
+  const body = frame.get('.reference-detail__body')
+  expect(body.get('.reference-detail__surface > [role="progressbar"]').attributes('aria-label')).toBe('正在加载绩效详情')
+  expect(frame.get('.reference-detail__headline').attributes('aria-hidden')).toBe('true')
+  expect(wrapper.find('.reference-cycle-trigger').exists()).toBe(false)
+  expect(wrapper.find('[role="tab"]').exists()).toBe(false)
+
+  finish(data(key))
+  await flushPromises()
+  expect(wrapper.get('.reference-detail__body').element).toBe(body.element)
+  expect(wrapper.get('.reference-detail__headline').attributes('aria-hidden')).toBeUndefined()
+  expect(wrapper.get('.reference-cycle-heading').text()).toBe('历史评估周期')
+  expect(body.find('[role="progressbar"]').exists()).toBe(false)
+})
+
 it('opens the linked history tab on refresh and keeps historical record links independent of the source page', async () => {
   vi.mocked(getPerformanceReferenceDetail).mockResolvedValue(data(historyKey))
   const { wrapper } = await open()
@@ -235,11 +254,16 @@ it('rejects mixed task and management sources without an API call', async () => 
 })
 
 it('clears the previously loaded contents when the next read is denied', async () => {
-  vi.mocked(getPerformanceReferenceDetail).mockResolvedValueOnce(data(historyKey)).mockRejectedValueOnce({ response: { status: 404 } })
+  let deny!: (error: unknown) => void
+  vi.mocked(getPerformanceReferenceDetail).mockResolvedValueOnce(data(historyKey)).mockReturnValueOnce(new Promise((_, reject) => { deny = reject }))
   const { router, wrapper } = await open()
   await router.replace({ query: { task_id: '10', opening_id: '88', tab: historyKey } })
+  expect(wrapper.find('.reference-detail__body [role="progressbar"]').exists()).toBe(true)
+  expect(wrapper.text()).not.toContain('历史评估周期')
+  deny({ response: { status: 404 } })
   await flushPromises()
   expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
+  expect(wrapper.find('.reference-detail__frame').exists()).toBe(false)
   expect(wrapper.text()).not.toContain('历史评估周期')
   expect(wrapper.text()).not.toContain('重试')
 })
