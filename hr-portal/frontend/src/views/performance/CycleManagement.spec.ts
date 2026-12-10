@@ -151,7 +151,7 @@ async function mountView(path = '/performance/settings/cycles', attachTo?: HTMLE
 async function selectEnabledTemplate(wrapper: ReturnType<typeof mountView> extends Promise<infer T> ? T : never) {
   await wrapper.get('.evaluation-template-field .performance-select-shell__selector').trigger('click')
   await flushPromises()
-  ;(Array.from(document.body.querySelectorAll<HTMLButtonElement>('.evaluation-template-option')).at(-1)!).click()
+  ;(Array.from(document.body.querySelectorAll<HTMLButtonElement>('[aria-label="绩效模板选项"] [role="option"]')).at(-1)!).click()
   await flushPromises()
   expect(wrapper.getComponent(PerformanceSelectShell).props('modelValue')).toEqual(['101'])
 }
@@ -716,9 +716,11 @@ describe('CycleManagement', () => {
   })
 
   it('keeps used templates disabled through deselect, tags, clear and setter while permitting additions', async () => {
-    mocks.templateList.mockResolvedValue([101, 102, 103].map(template_id => ({ template_id, name: `模板${template_id}`, status: 'active' })))
+    mocks.templateList.mockResolvedValue([101, 102, 103].map(template_id => ({ template_id, name: `模板${template_id}`, description: `说明${template_id}`, status: 'active' })))
     mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], used_template_ids: [101] })
+    mocks.update.mockResolvedValue({ ...cycle, template_ids: [101, 103] })
     const wrapper = await mountView('/performance/settings/cycles/1/edit')
+    expect(mocks.templateList).toHaveBeenCalledWith('performance')
     const shell = wrapper.getComponent(PerformanceSelectShell)
     expect(shell.props('lockedValues')).toEqual(['101'])
     expect(wrapper.get('[aria-label="移除模板101"]').attributes('disabled')).toBeDefined()
@@ -727,13 +729,27 @@ describe('CycleManagement', () => {
     await flushPromises()
     expect(shell.props('modelValue')).toEqual(['101', '102'])
     await wrapper.get('.evaluation-template-field .performance-select-shell__selector').trigger('click')
-    const options = [...document.body.querySelectorAll<HTMLButtonElement>('.evaluation-template-option')]
-    expect(options[0]!.disabled).toBe(true)
-    options[2]!.click()
+    const list = document.body.querySelector('[role="listbox"][aria-label="绩效模板选项"]')!
+    const locked = list.querySelector<HTMLButtonElement>('[role="option"]')!
+    expect(locked.disabled).toBe(true)
+    expect(locked.title).toBe('模板已被项目使用，不能从周期中移除')
+    const input = wrapper.get<HTMLInputElement>('[role="combobox"][aria-label="绩效模板"]')
+    await input.setValue('说明103')
+    const matches = list.querySelectorAll<HTMLButtonElement>('[role="option"]')
+    expect(matches).toHaveLength(1)
+    expect(matches[0].textContent).toContain('模板103')
+    matches[0].click()
     await flushPromises()
+    expect(input.element.value).toBe('')
+    expect(input.attributes('aria-expanded')).toBe('true')
     expect(shell.props('modelValue')).toEqual(['101', '102', '103'])
+    expect(mocks.templateWorkflow).toHaveBeenCalledWith(103)
     await wrapper.get('[aria-label="移除模板102"]').trigger('click')
     expect(shell.props('modelValue')).toEqual(['101', '103'])
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(1, expect.objectContaining({ template_ids: [101, 103] }))
+    wrapper.unmount()
   })
 
   it('locks leaver range from original GET even when start time is delayed in the draft', async () => {

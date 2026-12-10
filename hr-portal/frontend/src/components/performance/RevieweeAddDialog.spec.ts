@@ -42,6 +42,27 @@ describe('RevieweeAddDialog', () => {
     wrapper.unmount()
   })
 
+  it('keeps the selected name when clearing the query also clears the remote candidates', async () => {
+    mocks.revieweeSearch.mockResolvedValueOnce({ items: [{ ...option('E1'), label: '研发甲' }] })
+      .mockResolvedValueOnce({ items: [{ ...option('E2'), label: '平台乙' }] })
+    const wrapper = dialog(true)
+    const input = wrapper.get<HTMLInputElement>('input[aria-label="选择被评估人"]')
+    for (const keyword of ['研发', '平台']) {
+      await input.setValue(keyword)
+      await flushPromises()
+      await wrapper.get('[role="option"]').trigger('click')
+      await flushPromises()
+      expect(input.element.value).toBe('')
+      expect(wrapper.getComponent(PerformancePersonSelect).props('options')).toEqual([])
+    }
+    expect(wrapper.getComponent(PerformancePersonSelect).findAll('.performance-select-shell__content .performance-select-shell__tag-content').map(tag => tag.text())).toEqual(['研发甲', '平台乙'])
+    expect(mocks.revieweeSearch.mock.calls).toEqual([[1, '研发'], [1, '平台']])
+    await confirm(wrapper).trigger('click')
+    await flushPromises()
+    expect(mocks.addReviewee.mock.calls).toEqual([[1, 'E1'], [1, 'E2']])
+    wrapper.unmount()
+  })
+
   it('refreshes partial success after a structured error and retries only failed and unprocessed people', async () => {
     mocks.addReviewee.mockResolvedValueOnce(option('E1')).mockRejectedValueOnce({ response: { data: { detail: { message: '范围外人员' } } } })
     const wrapper = dialog()

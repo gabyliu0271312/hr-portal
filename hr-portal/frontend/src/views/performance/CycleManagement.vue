@@ -221,37 +221,22 @@
               <h2>评估设置</h2>
               <div class="field-group evaluation-template-field">
                 <label for="evaluation-template"><span>绩效模板</span></label>
-                <PerformanceSelectShell
+                <PerformanceSearchSelect
                   id="evaluation-template"
-                  v-model="evaluationTemplateValue"
-                  :selected-items="selectedEvaluationTemplateItems"
+                  :model-value="evaluationTemplateValue"
+                  :options="evaluationTemplateOptions"
+                  :selected-options="selectedEvaluationTemplateItems"
                   :locked-values="lockedTemplateValues"
+                  multiple
+                  option-style="none"
+                  option-layout="detailed"
                   placeholder="请选择绩效模板"
                   aria-label="绩效模板"
-                  popup-label="绩效模板选项"
                   clear-label="清空绩效模板"
+                  empty-text="暂无已启用绩效模板"
                   :disabled="templateLoading || !evaluationTemplates.length"
-                >
-                  <template #default="{ query }">
-                    <div class="evaluation-template-options" role="listbox" aria-label="绩效模板选项" aria-multiselectable="true">
-                      <button
-                        v-for="template in filteredEvaluationTemplates(query)"
-                        :key="template.template_id"
-                        class="evaluation-template-option"
-                        type="button"
-                        role="option"
-                        :aria-selected="form.evaluation_templates.includes(String(template.template_id))"
-                        :disabled="lockedTemplateValues.includes(String(template.template_id))"
-                        :title="lockedTemplateValues.includes(String(template.template_id)) ? '模板已被项目使用，不能从周期中移除' : undefined"
-                        @click="selectEvaluationTemplate(template)"
-                      >
-                        <span class="evaluation-template-option__name">{{ template.name }}</span>
-                        <span class="evaluation-template-option__description">{{ template.description || '--' }}</span>
-                      </button>
-                      <div v-if="!filteredEvaluationTemplates(query).length" class="evaluation-template-options__empty">暂无已启用绩效模板</div>
-                    </div>
-                  </template>
-                </PerformanceSelectShell>
+                  @update:model-value="evaluationTemplateValue = Array.isArray($event) ? $event : []"
+                />
                 <small v-if="templateLoading" class="field-description">正在加载绩效模板...</small>
                 <small v-else-if="templateError" class="error" role="status">{{ templateError }} <button type="button" class="outline-button" @click="loadEvaluationTemplates">重试</button></small>
                 <small v-else-if="!evaluationTemplates.length" class="field-description">暂无已启用绩效模板，请先完成绩效模板配置。</small>
@@ -315,7 +300,7 @@ import PerformanceRequiredLabel from '@/components/performance/PerformanceRequir
 import PerformanceTextField from '@/components/performance/PerformanceTextField.vue'
 import PerformanceInfoPopover from '@/components/performance/PerformanceInfoPopover.vue'
 import PerformanceSearchInput from '@/components/performance/PerformanceSearchInput.vue'
-import PerformanceSelectShell from '@/components/performance/PerformanceSelectShell.vue'
+import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformanceCycleListItem from '@/components/performance/PerformanceCycleListItem.vue'
 import PerformanceCycleSettingsMenu from '@/components/performance/PerformanceCycleSettingsMenu.vue'
 import PerformanceCycleOverdueSubmissionDialog from '@/components/performance/PerformanceCycleOverdueSubmissionDialog.vue'
@@ -517,15 +502,14 @@ const requiredFields = computed(() => [
     { id: 'leaver-end', key: 'leaver_end_date', label: '离职截止日期' },
   ] : []),
 ])
-function filteredEvaluationTemplates(query: string) {
-  const keyword = query.trim().toLowerCase()
-  return evaluationTemplates.value.filter(template => !keyword || `${template.name} ${template.description}`.toLowerCase().includes(keyword))
-}
-function selectEvaluationTemplate(template: PerformanceTemplateListItem) {
-  const id = String(template.template_id)
-  if (lockedTemplateValues.value.includes(id)) return
-  evaluationTemplateValue.value = form.evaluation_templates.includes(id) ? form.evaluation_templates.filter((value: string) => value !== id) : [...form.evaluation_templates, id]
-}
+const evaluationTemplateOptions = computed(() => evaluationTemplates.value.map(template => ({
+  value: String(template.template_id),
+  label: template.name,
+  subLabel: template.description || '--',
+  searchText: `${template.name} ${template.description}`,
+  optionClass: 'cycle-evaluation-template-option',
+  title: lockedTemplateValues.value.includes(String(template.template_id)) ? '模板已被项目使用，不能从周期中移除' : undefined,
+})))
 async function loadEvaluationTemplates() {
   templateLoading.value = true
   templateError.value = ''
@@ -1137,13 +1121,7 @@ watch(() => [route.name, route.params.id], () => { void syncRoute() }); watch(ed
 }
 
 .evaluation-template-field { margin-top: 0; }
-.evaluation-template-field :deep(.performance-select-shell__selector) { min-height: 32px; }
-.evaluation-template-options { max-height: 320px; overflow: auto; padding: 4px 0; }
-.evaluation-template-option { display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-height: 56px; padding: 7px 12px; border: 0; background: transparent; color: var(--color-text-primary); font: 400 14px/22px var(--font-sans); text-align: left; cursor: pointer; }
-.evaluation-template-option:hover, .evaluation-template-option[aria-selected='true'] { background: var(--ui-page-background); }
-.evaluation-template-option__name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.evaluation-template-option__description { width: 100%; overflow: hidden; color: var(--color-text-placeholder); text-overflow: ellipsis; white-space: nowrap; }
-.evaluation-template-options__empty { padding: 10px 12px; color: var(--color-text-placeholder); font: 400 14px/22px var(--font-sans); }
+:global(.cycle-evaluation-template-option.is-selected) { background: var(--ui-page-background); }
 
 
 .error {
