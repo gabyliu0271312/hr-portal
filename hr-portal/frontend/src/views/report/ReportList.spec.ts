@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   datasets: vi.fn(),
   replace: vi.fn(),
   push: vi.fn(),
+  pushReport: vi.fn(),
+  route: { query: {}, fullPath: '/report/list' } as { query: Record<string, string>; fullPath: string },
 }))
 
 vi.mock('@/api/reports', async (importOriginal) => ({
@@ -32,7 +34,7 @@ vi.mock('@/api/reports', async (importOriginal) => ({
     bindExecution: mocks.bind,
     create: vi.fn(),
     remove: vi.fn(),
-    push: vi.fn(),
+    push: mocks.pushReport,
   },
   REPORT_VISIBILITY_LABELS: { private: '私密', scoped: '指定范围', public: '公开' },
 }))
@@ -44,13 +46,13 @@ vi.mock('@/stores/user', () => ({
   },
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, fullPath: '/report/list' }),
+  useRoute: () => mocks.route,
   useRouter: () => ({ replace: mocks.replace, push: mocks.push }),
 }))
 
 const stubs = {
   ElIcon: { template: '<span><slot /></span>' },
-  ElSelect: { props: ['modelValue'], emits: ['update:modelValue'], template: '<select class="dataset-select" :value="modelValue ?? \'\'" @change="$emit(\'update:modelValue\', $event.target.value ? Number($event.target.value) : null)"><slot /></select>' },
+  ElSelect: { props: ['modelValue'], emits: ['update:modelValue', 'change'], template: '<select class="dataset-select" :value="modelValue ?? \'\'" @change="$emit(\'update:modelValue\', $event.target.value ? Number($event.target.value) : null); $emit(\'change\', Number($event.target.value))"><slot /></select>' },
   ElOption: { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' },
   ElInput: { props: ['modelValue'], emits: ['update:modelValue'], template: '<label><input class="name-input" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" /><slot name="prefix" /></label>' },
   ElFormItem: { template: '<label><slot /></label>' },
@@ -239,6 +241,9 @@ describe('ReportList', () => {
     mocks.datasets.mockReset().mockResolvedValue([{ id: 8, name: '工资数据集' }])
     mocks.replace.mockReset().mockResolvedValue(undefined)
     mocks.push.mockReset()
+    mocks.pushReport.mockReset().mockResolvedValue([{ ok: true, rows: 2 }])
+    mocks.route.query = {}
+    mocks.route.fullPath = '/report/list'
   })
 
   afterEach(() => {
@@ -287,7 +292,8 @@ describe('ReportList', () => {
     expect(cells[1].text()).toBe('说明1')
     expect(wrapper.findAll('tbody tr')).toHaveLength(20)
     expect(wrapper.get('.result-count').text()).toBe('共 21 条')
-    expect(wrapper.find('.pagination-options').exists()).toBe(false)
+    expect(wrapper.get<HTMLSelectElement>('select[aria-label="每页条数"]').element.value).toBe('20')
+    expect(wrapper.find('[aria-label="跳至页码"]').exists()).toBe(false)
 
     await wrapper.get('button[aria-label="下一页"]').trigger('click')
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
@@ -295,12 +301,55 @@ describe('ReportList', () => {
     expect(mocks.replace).toHaveBeenLastCalledWith({ query: { page: '2' } })
     await wrapper.get('.report-name-link').trigger('click')
     expect(mocks.push).toHaveBeenLastCalledWith({ path: '/report/run/21', query: { returnTo: '/report/list' } })
+
+    await wrapper.get<HTMLSelectElement>('select[aria-label="每页条数"]').setValue('10')
+    expect(wrapper.get('[aria-current="page"]').text()).toBe('1')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(10)
+    expect(wrapper.get('.report-description').text()).toBe('说明1')
+    expect(mocks.replace).toHaveBeenLastCalledWith({ query: { page_size: '10' } })
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps the page-size selector available when only one page is needed', async () => {
+    mocks.route.query = { page_size: '50' }
+    mocks.list.mockResolvedValueOnce([fixture()])
+    const wrapper = mount(ReportList, { global: { stubs } })
+    await flushPromises()
+
+    expect(wrapper.get('[aria-current="page"]').text()).toBe('1')
+    expect(wrapper.get('button[aria-label="上一页"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[aria-label="下一页"]').attributes('disabled')).toBeDefined()
+    const size = wrapper.get<HTMLSelectElement>('select[aria-label="每页条数"]')
+    expect(size.element.value).toBe('50')
+    expect(size.findAll('option').map(option => option.text())).toEqual(['10 条/页', '20 条/页', '50 条/页', '100 条/页'])
+    await size.setValue('20')
+    expect(mocks.replace).toHaveBeenLastCalledWith({ query: {} })
+    wrapper.unmount()
+  })
+
+  it('puts push next to edit only for editable reports with an active target', async () => {
+    mocks.list.mockResolvedValue([
+      { ...fixture(), active_push_target_count: 1 },
+      { ...fixture(2), active_push_target_count: 0 },
+      { ...fixture(3), active_push_target_count: 1, can_edit: false },
+    ])
+    const wrapper = mount(ReportList, { global: { stubs } })
+    await flushPromises()
+
+    const [eligible, noTarget, readOnly] = wrapper.findAll('.row-actions')
+    expect(eligible.findAll('button').map(node => node.text())).toEqual(['编辑', '推送'])
+    expect(noTarget.text()).not.toContain('推送')
+    expect(readOnly.text()).not.toContain('推送')
+    await button(eligible, '推送').trigger('click')
+    await flushPromises()
+    expect(mocks.pushReport.mock.calls).toEqual([[1]])
     wrapper.unmount()
   })
 
   it('keeps the report link without exposing actions to a viewer without write permissions', async () => {
     mocks.permission = { menus: [{ code: 'report.list' }], hasOp: () => false }
-    mocks.list.mockResolvedValueOnce([fixture()])
+    mocks.list.mockResolvedValueOnce([{ ...fixture(), active_push_target_count: 1 }])
     const wrapper = mount(ReportList, { global: { stubs } })
     await flushPromises()
 

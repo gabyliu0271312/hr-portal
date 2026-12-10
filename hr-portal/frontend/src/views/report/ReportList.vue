@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CopyDocument, Delete, Document, InfoFilled, Plus, Position } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, Document, InfoFilled, Plus } from '@element-plus/icons-vue'
 import PermissionButton from '@/components/PermissionButton.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -16,16 +16,18 @@ import { formatDateTime } from '@/utils/datetime'
 import { reportsApi, REPORT_VISIBILITY_LABELS, type ReportItem, type ReportVisibility } from '@/api/reports'
 import { datasetsApi, type DatasetItem } from '@/api/datasets'
 
-const PAGE_SIZE = 20
+const DEFAULT_PAGE_SIZE = 20
+const PAGE_SIZES = [10, DEFAULT_PAGE_SIZE, 50, 100]
 const SEARCH_DEBOUNCE_MS = 300
-const metaColumnWidth = Number.parseFloat(getComputedStyle(document.documentElement)
-  .getPropertyValue('--ui-report-list-meta-column-width')) || undefined
+const tokens = getComputedStyle(document.documentElement)
+const metaColumnWidth = Number.parseFloat(tokens.getPropertyValue('--ui-report-list-meta-column-width')) || undefined
+const actionColumnWidth = Number.parseFloat(tokens.getPropertyValue('--ui-report-list-action-column-width')) || undefined
 const columns: UiTableColumn[] = [
   { key: 'name', label: '报表名称', fill: true },
   { key: 'description', label: '描述', fill: true },
   { key: 'dataset_name', label: '数据集', fill: true },
   { key: 'owner_name', label: '所有者', width: metaColumnWidth },
-  { key: 'actions', label: '操作', width: metaColumnWidth, fixed: 'right' },
+  { key: 'actions', label: '操作', width: actionColumnWidth, fixed: 'right' },
 ]
 
 const route = useRoute()
@@ -49,21 +51,29 @@ const copying = ref<number | null>(null)
 const filterDataset = ref<number | null>(route.query.dataset ? positiveInt(route.query.dataset, 0) || null : null)
 const filterKeyword = ref(typeof route.query.keyword === 'string' ? route.query.keyword : '')
 const page = ref(positiveInt(route.query.page, 1))
+const queryPageSize = positiveInt(route.query.page_size, DEFAULT_PAGE_SIZE)
+const pageSize = ref(PAGE_SIZES.includes(queryPageSize) ? queryPageSize : DEFAULT_PAGE_SIZE)
 let searchTimer: number | undefined
 let requestSequence = 0
 
 const hasFilters = computed(() => Boolean(filterDataset.value || filterKeyword.value.trim()))
-const pageCount = computed(() => Math.max(1, Math.ceil(list.value.length / PAGE_SIZE)))
+const pageCount = computed(() => Math.max(1, Math.ceil(list.value.length / pageSize.value)))
 const pagedList = computed(() => {
-  const start = (page.value - 1) * PAGE_SIZE
-  return list.value.slice(start, start + PAGE_SIZE)
+  const start = (page.value - 1) * pageSize.value
+  return list.value.slice(start, start + pageSize.value)
 })
+
+function changePageSize(size: number) {
+  pageSize.value = size
+  page.value = 1
+}
 
 function syncRouteQuery() {
   const query: Record<string, string> = {}
   if (filterDataset.value) query.dataset = String(filterDataset.value)
   if (filterKeyword.value.trim()) query.keyword = filterKeyword.value.trim()
   if (page.value > 1) query.page = String(page.value)
+  if (pageSize.value !== DEFAULT_PAGE_SIZE) query.page_size = String(pageSize.value)
   void router.replace({ query })
 }
 
@@ -78,7 +88,7 @@ async function load() {
     })
     if (sequence !== requestSequence) return
     list.value = result
-    if (page.value > Math.max(1, Math.ceil(result.length / PAGE_SIZE))) {
+    if (page.value > pageCount.value) {
       page.value = 1
       syncRouteQuery()
     }
@@ -111,7 +121,7 @@ function openRun(row: ReportItem) {
 }
 
 async function handlePush(row: ReportItem) {
-  if (!row.can_edit || !row.active_push_target_count) return
+  if (!canPush(row) || pushing.value === row.id) return
   pushing.value = row.id
   try {
     const results = await reportsApi.push(row.id)
@@ -194,12 +204,11 @@ function canDelete(row: ReportItem) {
 }
 
 function hasSecondaryActions(row: ReportItem) {
-  return canCopy() || canPush(row) || canDelete(row)
+  return canCopy() || canDelete(row)
 }
 
 function handleRowCommand(command: string, row: ReportItem) {
   if (command === 'copy') void handleCopy(row)
-  if (command === 'push') void handlePush(row)
   if (command === 'delete') void handleDelete(row)
 }
 
@@ -224,7 +233,7 @@ watch(filterKeyword, () => {
   }, SEARCH_DEBOUNCE_MS)
 })
 
-watch(page, () => {
+watch([page, pageSize], () => {
   syncRouteQuery()
   const body = reportTable.value?.$el.querySelector('.ui-table__body')
   if (body) body.scrollTop = 0
@@ -278,8 +287,8 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
               <UiTag :variant="visibilityTagVariants[row.visibility as ReportVisibility]" size="small">
                 {{ REPORT_VISIBILITY_LABELS[row.visibility as ReportVisibility] }}
               </UiTag>
-              <el-tooltip :content="`更新时间：${formatDateTime(row.updated_at)}`" placement="top">
-                <el-icon class="report-info-icon" aria-label="查看报表信息"><InfoFilled /></el-icon>
+              <el-tooltip :content="`更新时间：${formatDateTime(row.updated_at)}`" :trigger="['hover', 'focus']" placement="top">
+                <el-icon class="report-info-icon" tabindex="0" aria-label="查看报表信息"><InfoFilled /></el-icon>
               </el-tooltip>
             </div>
             <span v-else-if="column.key === 'description'" class="report-description" :title="value || undefined">{{ value || '—' }}</span>
@@ -288,15 +297,13 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
             <div v-else class="row-actions">
               <PermissionButton v-if="row.can_edit" menu="report.list" op="U" link @click="openDesigner(row)">编辑</PermissionButton>
               <PermissionButton v-else menu="report.list" op="C" link @click="openDesigner(row)">编辑为副本</PermissionButton>
+              <PermissionButton v-if="canPush(row)" menu="report.list" op="C" link :disabled="pushing === row.id" @click="handlePush(row)">推送</PermissionButton>
               <el-dropdown v-if="hasSecondaryActions(row)" trigger="click" @command="handleRowCommand($event, row)">
                 <UiButton variant="link" aria-label="更多操作">更多</UiButton>
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item v-if="canCopy()" command="copy" :disabled="copying === row.id">
                       <el-icon><CopyDocument /></el-icon>复制
-                    </el-dropdown-item>
-                    <el-dropdown-item v-if="canPush(row)" command="push" :disabled="pushing === row.id">
-                      <el-icon><Position /></el-icon>推送
                     </el-dropdown-item>
                     <el-dropdown-item v-if="canDelete(row)" command="delete" divided class="danger-menu-item">
                       <el-icon><Delete /></el-icon>删除
@@ -319,13 +326,13 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
         <footer class="report-pagination">
           <span class="result-count">共 {{ list.length }} 条</span>
           <UiPagination
-            v-if="pageCount > 1"
             :page="page"
-            :page-size="PAGE_SIZE"
+            :page-size="pageSize"
+            :sizes="PAGE_SIZES"
             :total="list.length"
-            :show-size="false"
             :show-jump="false"
             @page-change="page = $event"
+            @page-size-change="changePageSize"
           />
         </footer>
       </template>
@@ -362,12 +369,13 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
 .report-name-link:hover { text-decoration: underline; }
 .report-name-text, .report-description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .report-name-line .ui-tag, .report-info-icon { flex: none; }
-.report-info-icon { color: var(--color-primary-hover); cursor: help; }
-.report-info-icon:hover { color: var(--color-primary-active); }
+.report-info-icon { color: var(--color-primary-hover); }
+.report-info-icon:hover, .report-info-icon:focus-visible { color: var(--color-primary-active); }
 .report-description, .result-count { color: var(--color-text-tertiary); }
 .row-actions { display: flex; align-items: center; gap: var(--spacing-3); }
-.row-actions :deep(.el-button.is-link) { color: var(--color-primary-hover); }
-.row-actions :deep(.el-button.is-link:hover) { color: var(--color-primary-active); }
+.row-actions :deep(.el-button + .el-button) { margin-inline-start: 0; }
+.row-actions :deep(.el-button.is-link:not(.is-disabled)) { color: var(--color-primary-hover); }
+.row-actions :deep(.el-button.is-link:not(.is-disabled):hover) { color: var(--color-primary-active); }
 .danger-menu-item { color: var(--el-color-danger); }
 .report-empty { display: grid; justify-items: center; gap: var(--spacing-2); padding: var(--spacing-7) 0; color: var(--color-text-placeholder); }
 .report-empty .el-icon { font-size: var(--font-size-2xl); }
