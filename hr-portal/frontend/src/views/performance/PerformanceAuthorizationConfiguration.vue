@@ -39,6 +39,7 @@ const ruleOptions = usePerformanceAuthorizationRuleOptions(computed(() => isRule
 const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
+const isInitialRequest = ref(true)
 const loadError = ref('')
 const editing = ref<PerformanceUserAuthorization | null>(null)
 const editingRule = ref<PerformanceAuthRule | null>(null)
@@ -61,6 +62,7 @@ const columns = computed<PerformanceTableColumn[]>(() => [
 
 async function loadRows() {
   const current = ++sequence
+  isInitialRequest.value = current === 1
   if (isRuleTab.value) ruleRows.value = []
   else userRows.value = []
   total.value = 0
@@ -162,8 +164,8 @@ async function exportRows() {
           @page-change="page = $event; void loadRows()" @page-size-change="pageSize = $event; page = 1; void loadRows()"
         >
           <template #empty="{ loading: isLoading, text }">
-            <div class="authorization-empty">
-              <MetricTemplateEmptyIllustration v-if="!isLoading" />
+            <div class="authorization-empty" :class="{ 'authorization-empty--initial-loading': isLoading && isInitialRequest }">
+              <MetricTemplateEmptyIllustration v-if="!isLoading || isInitialRequest" />
               <span>{{ text }}</span>
             </div>
           </template>
@@ -200,5 +202,9 @@ async function exportRows() {
 .authorization-actions { display: inline-flex; align-items: center; gap: var(--spacing-4); white-space: nowrap; }
 .authorization-actions :deep(.performance-button--text) { height: var(--performance-button-line-height); padding: 0; border: 0; }
 .authorization-empty { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-3); padding: var(--spacing-8) 0; color: var(--color-text-secondary); }
+.authorization-empty--initial-loading { display: grid; place-items: center; }
+.authorization-empty--initial-loading::after { content: '\00a0'; grid-area: 2 / 1; }
+.authorization-empty--initial-loading > svg { grid-area: 1 / 1; visibility: hidden; }
+.authorization-empty--initial-loading > span { grid-area: 1 / 1 / span 2; }
 @media (max-width: 45rem) { .authorization-surface :deep(.list-toolbar) { flex-wrap: wrap; } }
 </style>

@@ -23,7 +23,7 @@ function mountPage() {
   ] })
   return mount(PerformanceAuthorizationConfiguration, {
     global: { plugins: [router], stubs: {
-      PerformanceManagementTable: { props: ['rows', 'columns', 'emptyText', 'total'], template: '<div class="management-table"><div v-for="column in columns" :key="column.key" class="column">{{ column.label }}</div><div v-for="row in rows" :key="row.id || row.user_id"><template v-for="column in columns" :key="column.key"><slot name="cell" :row="row" :column="column" /></template></div><slot v-if="!rows.length" name="empty" :loading="false" :text="emptyText" /></div>' },
+      PerformanceManagementTable: { props: ['rows', 'columns', 'emptyText', 'loadingText', 'loading', 'total'], template: '<div class="management-table"><div v-for="column in columns" :key="column.key" class="column">{{ column.label }}</div><div v-for="row in rows" :key="row.id || row.user_id"><template v-for="column in columns" :key="column.key"><slot name="cell" :row="row" :column="column" /></template></div><slot v-if="loading || !rows.length" name="empty" :loading="loading" :text="loading ? loadingText : emptyText" /></div>' },
       PerformancePermissionButton: { props: ['ariaLabel'], emits: ['click'], template: '<button :aria-label="ariaLabel" @click="$emit(\'click\')"><slot /></button>' },
       PerformanceAuthorizationDialog: { props: ['modelValue', 'mode', 'authorization', 'rule'], emits: ['update:modelValue', 'saved'], template: '<div v-if="modelValue" role="dialog">{{ mode }}</div>' },
       PerformanceConfirmDialog: { props: ['modelValue'], emits: ['update:modelValue', 'confirm'], template: '<div v-if="modelValue" role="alertdialog"><button class="confirm" @click="$emit(\'confirm\')">确认</button></div>' },
@@ -51,6 +51,33 @@ describe('PerformanceAuthorizationConfiguration', () => {
     expect(labels(wrapper)).toEqual(['选择用户', '授权角色', '更新人', '最近更新时间', '操作'])
     expect(wrapper.findComponent(PerformanceManagementTable).props('rows')).toEqual([])
     expect(wrapper.text()).toContain('暂无用户授权')
+  })
+
+  it('reserves the empty illustration space only during the first request', async () => {
+    const empty = { items: [], total: 0, page: 1, page_size: 10 }
+    let finish = () => {}
+    userApi.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(empty) }))
+    const wrapper = mountPage()
+    const surface = wrapper.get('.authorization-surface').element
+    expect(wrapper.get('.authorization-empty--initial-loading').text()).toBe('正在加载授权配置')
+    expect(wrapper.find('.empty-illustration').exists()).toBe(true)
+
+    finish()
+    await flushPromises()
+    expect(wrapper.get('.authorization-surface').element).toBe(surface)
+    expect(wrapper.find('.authorization-empty--initial-loading').exists()).toBe(false)
+    expect(wrapper.get('.authorization-empty').text()).toBe('暂无用户授权')
+    expect(wrapper.find('.empty-illustration').exists()).toBe(true)
+
+    userApi.list.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(empty) }))
+    wrapper.getComponent(PerformanceListToolbar).vm.$emit('update:keyword', '管理员')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.authorization-empty').text()).toBe('正在加载授权配置')
+    expect(wrapper.find('.authorization-empty--initial-loading').exists()).toBe(false)
+    expect(wrapper.find('.empty-illustration').exists()).toBe(false)
+    finish()
+    await flushPromises()
+    wrapper.unmount()
   })
 
   it('switches to rule authorization and loads the real rule list', async () => {
