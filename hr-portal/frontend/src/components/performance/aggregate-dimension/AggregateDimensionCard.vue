@@ -85,6 +85,7 @@ function addRow() {
 .aggregate-card { flex: 1; min-width: 0; padding: var(--spacing-5); border-radius: var(--radius-lg); background: var(--perf-n-50); }
 .aggregate-card-heading { display: flex; align-items: center; min-height: var(--performance-control-height); margin: 0 0 var(--spacing-2); font: var(--font-weight-semibold) var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }
 .aggregate-card :deep(.performance-form-item__label) { font-weight: var(--font-weight-normal); }
+.aggregate-card :deep(.performance-text-field > .feishu-input-wrap:not([aria-disabled])) { background: var(--color-bg-card); }
 .aggregate-mappings { margin-top: var(--spacing-4); }
 .aggregate-mapping-row { display: grid; grid-template-columns: minmax(0, var(--performance-aggregate-mapping-label-width)) minmax(0, 1fr); gap: var(--spacing-2); align-items: start; margin-bottom: var(--spacing-2); }
 .aggregate-mapping-labels { margin-bottom: 0; }
