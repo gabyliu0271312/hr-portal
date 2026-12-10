@@ -6,7 +6,8 @@
     :placeholder="placeholder"
     :aria-label="ariaLabel"
     :popup-label="`${ariaLabel}选项`"
-    :clear-label="`${ariaLabel}清空已选`"
+    :clear-label="clearLabel ?? `${ariaLabel}清空已选`"
+    :locked-values="lockedValues"
     :selection-style="selectionStyle"
     :tag-shape="tagShape"
     :search-prefix="searchPrefix"
@@ -28,45 +29,50 @@
     @keydown="onKeydown"
     @update:model-value="updateValues"
   >
-    <template #default="{ query, close, focus }">
-      <div ref="optionList" class="performance-flat-option-list" :class="{ 'performance-flat-option-list--checkmark': optionStyle === 'checkmark', 'performance-flat-option-list--detailed': optionLayout === 'detailed' }" role="listbox" :aria-label="`${ariaLabel}选项`" :aria-multiselectable="multiple || undefined">
+    <template #default="{ close }">
+      <div ref="optionList" class="performance-flat-option-list" :class="{ 'performance-flat-option-list--checkmark': optionStyle === 'checkmark', 'performance-flat-option-list--detailed': optionLayout === 'detailed' }" role="listbox" :aria-label="`${ariaLabel}选项`" :aria-multiselectable="multiple ? !singleChoice : undefined">
         <UiButton
           v-for="option in visibleOptions"
           :key="option.value"
           :data-active="activeValue === option.value || undefined"
+          :data-option-value="option.value"
           class="performance-flat-option-list__option"
           :class="[
-            { 'is-selected': selectedValues.includes(option.value), 'is-active': highlightActiveOption && activeValue === option.value, 'is-disabled': option.disabled, 'has-avatar': option.showAvatar, 'has-sublabel': Boolean(option.subLabel) },
+            { 'is-selected': selectedValues.includes(option.value), 'is-active': highlightActiveOption && activeValue === option.value, 'is-disabled': isOptionDisabled(option), 'has-avatar': option.showAvatar, 'has-sublabel': Boolean(option.subLabel) && !$slots['option-content'] },
             option.optionClass,
           ]"
           variant="text"
           role="option"
           :aria-selected="selectedValues.includes(option.value)"
-          :disabled="option.disabled"
+          :disabled="isOptionDisabled(option)"
+          :title="option.title"
           @focus="activeValue = option.value"
-          @mouseenter="activeValue = option.disabled ? activeValue : option.value"
-          @click="select(option.value, () => close(true, true), focus)"
+          @mouseenter="activeValue = isOptionDisabled(option) ? activeValue : option.value"
+          @click="select(option)"
         >
           <UiPersonAvatar v-if="option.showAvatar" class="performance-flat-option-list__avatar" v-bind="personAvatarProps(option)" />
           <span class="performance-flat-option-list__body">
-            <span class="performance-flat-option-list__name" :class="{ 'has-sub': Boolean(option.subLabel) }">
-              <template v-if="highlightQuery && searchQuery">
-                <template v-for="(part, index) in highlightParts(option.label)" :key="index">
-                  <mark v-if="part.match" class="performance-flat-option-list__highlight">{{ part.text }}</mark>
-                  <template v-else>{{ part.text }}</template>
+            <slot name="option-content" :option="option">
+              <span class="performance-flat-option-list__name" :class="{ 'has-sub': Boolean(option.subLabel) }">
+                <template v-if="highlightQuery && searchQuery">
+                  <template v-for="(part, index) in highlightParts(option.label)" :key="index">
+                    <mark v-if="part.match" class="performance-flat-option-list__highlight">{{ part.text }}</mark>
+                    <template v-else>{{ part.text }}</template>
+                  </template>
                 </template>
-              </template>
-              <template v-else>{{ option.label }}</template>
-            </span>
-            <span v-if="option.subLabel" class="performance-flat-option-list__sub">{{ option.subLabel }}</span>
+                <template v-else>{{ option.label }}</template>
+              </span>
+              <span v-if="option.subLabel" class="performance-flat-option-list__sub">{{ option.subLabel }}</span>
+            </slot>
           </span>
           <span v-if="option.disabled && option.disabledText" class="performance-flat-option-list__disabled-reason">{{ option.disabledText }}</span>
           <span v-if="optionStyle === 'checkmark'" class="performance-flat-option-list__check" aria-hidden="true"><PerformanceSymbol v-if="selectedValues.includes(option.value)" name="ListCheckBoldOutlined" selection class="performance-flat-option-list__checkmark" /></span>
         </UiButton>
         <slot v-if="loading && $slots.loading" name="loading" />
-        <div v-else-if="!visibleOptions.length" class="performance-flat-option-list__empty">{{ loading ? loadingText : emptyText }}</div>
+        <div v-else-if="!visibleOptions.length && (loading || emptyText)" class="performance-flat-option-list__empty">{{ loading ? loadingText : emptyText }}</div>
+        <slot name="status" />
       </div>
-      <div v-if="$slots.footer" class="performance-flat-option-list__footer"><slot name="footer" :close="close" /></div>
+      <div v-if="$slots.footer" class="performance-flat-option-list__footer"><slot name="footer" :close="close" :clear-query="clearQuery" /></div>
     </template>
   </PerformanceSelectShell>
 </template>
@@ -83,6 +89,8 @@ export type PerformanceSearchSelectOption = PerformanceSelectItem & {
   display_name?: string
   searchText?: string
   selectedLabel?: string
+  title?: string
+  color?: string | null
   disabled?: boolean
   /** 副标签（REA 员工搜索项部门行 12px #8F959E） */
   subLabel?: string
@@ -103,7 +111,10 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   loadingText?: string
   multiple?: boolean
+  singleChoice?: boolean
   closeOnSelect?: boolean
+  lockedValues?: string[]
+  clearLabel?: string
   keepSelectedOnSearch?: boolean
   inlinePopup?: boolean
   highlightActiveOption?: boolean
@@ -135,6 +146,7 @@ const props = withDefaults(defineProps<{
   loadingText: '搜索中',
   multiple: false,
   closeOnSelect: false,
+  lockedValues: () => [],
   highlightActiveOption: true,
   optionStyle: 'checkmark',
   optionLayout: 'default',
@@ -188,13 +200,17 @@ function highlightParts(label: string) {
 }
 const slots = useSlots()
 const visibleOptions = computed(() => props.loading && slots.loading ? [] : filteredOptions(searchQuery.value))
-watch(visibleOptions, options => {
-  if (!options.some(option => option.value === activeValue.value && !option.disabled)) {
-    activeValue.value = options.find(option => !option.disabled)?.value || null
+function isOptionDisabled(option: PerformanceSearchSelectOption) {
+  return option.disabled || props.lockedValues.includes(option.value)
+}
+const enabledOptions = computed(() => visibleOptions.value.filter(option => !isOptionDisabled(option)))
+watch(enabledOptions, options => {
+  if (!options.some(option => option.value === activeValue.value)) {
+    activeValue.value = options[0]?.value || null
   }
 })
 function onOpen() {
-  const enabled = visibleOptions.value.filter(option => !option.disabled)
+  const enabled = enabledOptions.value
   activeValue.value = enabled.find(option => selectedValues.value.includes(option.value))?.value || enabled[0]?.value || null
   emit('open')
 }
@@ -219,9 +235,10 @@ function onKeydown(event: KeyboardEvent) {
   event.preventDefault()
   event.stopPropagation()
   if (event.key === 'Escape') { shell.value.close(); return }
-  const options = visibleOptions.value.filter(option => !option.disabled)
+  const options = enabledOptions.value
   if (!options.length) return
-  const current = options.findIndex(option => option.value === activeValue.value)
+  const targetValue = event.target.dataset.optionValue ?? activeValue.value
+  const current = options.findIndex(option => option.value === targetValue)
   if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
       : (current + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length
@@ -233,8 +250,7 @@ function onKeydown(event: KeyboardEvent) {
     })
     return
   }
-  const option = options.find(item => item.value === activeValue.value)
-  if (option) select(option.value, () => shell.value?.close(true, true), () => shell.value?.focusSearch())
+  if (current >= 0) select(options[current])
 }
 function onQueryChange(query: unknown) {
   if (typeof query !== 'string') return
@@ -244,17 +260,27 @@ function onQueryChange(query: unknown) {
 function updateValues(values: string[]) {
   emit('update:modelValue', props.multiple ? values : (values[0] || null))
 }
-function select(value: string, close: () => void, focus: () => void) {
+function clearQuery() { shell.value?.clearQuery() }
+function select(option: PerformanceSearchSelectOption) {
+  if (props.disabled || isOptionDisabled(option)) return
+  const { value } = option
   if (props.multiple) {
     const values = new Set(selectedValues.value)
     if (values.has(value)) values.delete(value)
-    else values.add(value)
+    else if (props.singleChoice) {
+      if (props.lockedValues.length) return
+      values.clear()
+      values.add(value)
+    } else values.add(value)
     emit('update:modelValue', [...values])
-    if (props.closeOnSelect) close()
-    else focus()
+    if (props.closeOnSelect) shell.value?.close(true, true)
+    else void nextTick(() => {
+      clearQuery()
+      shell.value?.focusSearch()
+    })
   } else {
     emit('update:modelValue', value)
-    close()
+    shell.value?.close(true, true)
   }
 }
 </script>

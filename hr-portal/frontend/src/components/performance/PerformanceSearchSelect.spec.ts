@@ -87,9 +87,52 @@ describe('shared performance selectors', () => {
     await flushPromises()
     await search.get('input').trigger('keydown', { key: 'ArrowDown' })
     await search.get('input').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     expect(search.emitted('update:modelValue')?.at(-1)).toEqual([['7']])
+    expect(search.get('input').element.value).toBe('')
     expect(search.get('input').attributes('aria-expanded')).toBe('true')
+    expect(search.findAll('[role="option"]')).toHaveLength(options.length)
     search.unmount()
+  })
+
+  it('commits the focused option rather than the hovered option on Enter', async () => {
+    const { wrapper } = create([])
+    await wrapper.get('.performance-select-shell__selector').trigger('click')
+    const [first, second] = wrapper.findAll<HTMLButtonElement>('[role="option"]')
+    await first.trigger('focus')
+    await second.trigger('mouseenter')
+    await first.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.props('modelValue')).toEqual(['1'])
+    wrapper.unmount()
+  })
+
+  it('clears a remote multi-person query after picking but keeps the name for the next search', async () => {
+    const wrapper = mount(PerformancePersonSelect, {
+      props: {
+        modelValue: [], multiple: true, options: [{ value: 'E1', label: '成员一' }, { value: 'E2', label: '成员二' }],
+        'onUpdate:modelValue': value => { void wrapper.setProps({ modelValue: value }) },
+      },
+      global: { stubs }, attachTo: document.body,
+    })
+    const input = wrapper.get<HTMLInputElement>('[role="combobox"]')
+    await input.setValue('E1')
+    await wrapper.get('[role="option"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.props('modelValue')).toEqual(['E1'])
+    expect(visibleLabels(wrapper)).toEqual(['成员一'])
+    expect(input.element.value).toBe('')
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(input.element)
+    expect(wrapper.emitted('search')).toEqual([['E1']])
+
+    await wrapper.setProps({ options: [{ value: 'E2', label: '成员二' }] })
+    await input.setValue('E2')
+    await wrapper.get('[role="option"]').trigger('click')
+    expect(wrapper.props('modelValue')).toEqual(['E1', 'E2'])
+    expect(visibleLabels(wrapper)).toEqual(['成员一', '成员二'])
+    expect(input.element.value).toBe('')
+    expect(wrapper.emitted('search')).toEqual([['E1'], ['E2']])
+    wrapper.unmount()
   })
 
   it('keeps the input focused immediately after mouse-selecting a single value', async () => {

@@ -4,10 +4,8 @@ import { projectManagementApi, type PerformanceMemberFilterField, type Performan
 import PerformanceSearchSelect from './PerformanceSearchSelect.vue'
 import PerformanceOrganizationSelect from './PerformanceOrganizationSelect.vue'
 import PerformanceDateRangeField from './PerformanceDateRangeField.vue'
-import PerformanceSelectShell from './PerformanceSelectShell.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
 import PerformanceCheckbox from './PerformanceCheckbox.vue'
-import PerformanceSymbol from './PerformanceSymbol.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 
@@ -110,7 +108,6 @@ function search(query: string) {
     finally { if (request === sequence) loading.value = pending.value = false }
   }, 250)
 }
-const selected = computed(() => props.modelValue.map(value => options.value.find(option => option.value === value) || { value, label: value }))
 const nodes = computed(() => {
   function convert(items: PerformanceMemberFilterOption[], level = 0): PerformanceHrbpOrganizationNode[] {
     return items.map(item => ({ value: item.value, label: item.label, level, children: convert(item.children || [], level + 1) }))
@@ -131,11 +128,11 @@ const nodes = computed(() => {
 })
 const organizationFallbackLabel = (value: string) => value.startsWith('org:') ? value.slice(4).split('/').at(-1) || value : value
 const singleChoice = computed(() => props.field.operators.every(({ value }) => value === 'eq' || value === 'ne'))
-const selectableOptions = computed(() => props.quietLoading && (loading.value || error.value) ? [] : options.value)
+const isRatingField = computed(() => props.field.key.startsWith('rating:') || props.field.key.startsWith('history_rating:'))
+const selectableOptions = computed(() => props.quietLoading && (loading.value || error.value) ? [] : options.value.map(option => ({
+  ...option, searchText: `${option.label} ${option.subLabel || ''}`,
+})))
 const allSelected = computed(() => options.value.length > 0 && options.value.every(option => props.modelValue.includes(option.value)))
-function toggle(value: string) {
-  emit('update:modelValue', props.modelValue.includes(value) ? props.modelValue.filter(item => item !== value) : singleChoice.value ? [value] : [...props.modelValue, value])
-}
 </script>
 
 <template>
@@ -154,25 +151,24 @@ function toggle(value: string) {
         <div class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在搜索人员" /></div>
       </template>
     </PerformanceSearchSelect>
-    <PerformanceSelectShell v-else :model-value="modelValue" :selected-items="selected" :aria-label="field.label" :popup-label="`${field.label}选项`" placeholder="请选择" @open="loadOptions" @update:model-value="emit('update:modelValue', $event)">
-      <template #default="{ query }">
-        <div role="listbox" :aria-multiselectable="!singleChoice" :aria-label="`${field.label}选项`" class="member-filter-value__options">
-          <UiButton v-for="option in selectableOptions.filter(item => `${item.label} ${item.subLabel || ''}`.toLowerCase().includes(query.trim().toLowerCase()))" :key="option.value" variant="text" role="option" :aria-selected="modelValue.includes(option.value)" class="member-filter-value__option" @click="toggle(option.value)">
-            <PerformanceRatingTag v-if="field.key.startsWith('rating:') || field.key.startsWith('history_rating:')" :label="option.label" :color="option.color || undefined" />
-            <span v-else>{{ option.label }}</span>
-            <span v-if="option.subLabel" class="member-filter-value__description">{{ option.subLabel }}</span>
-            <PerformanceSymbol v-if="modelValue.includes(option.value)" name="ListCheckBoldOutlined" selection class="member-filter-value__check" />
-          </UiButton>
-          <div v-if="loading && quietLoading" class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在加载选项" /></div>
-          <p v-else-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
-          <p v-else-if="error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="loadOptions">重试</UiButton></p>
-          <p v-else-if="!options.length" class="member-filter-value__empty">暂无可选项</p>
-        </div>
-        <div v-if="!singleChoice && selectableOptions.length" class="member-filter-value__footer">
-          <PerformanceCheckbox :model-value="allSelected" :indeterminate="modelValue.length > 0 && !allSelected" :label="`全选 (${options.length})`" @update:model-value="emit('update:modelValue', $event ? options.map(option => option.value) : [])" />
-        </div>
+    <PerformanceSearchSelect v-else :model-value="modelValue" :options="selectableOptions" :selected-options="options" :single-choice="singleChoice" multiple :aria-label="field.label" placeholder="请选择" empty-text="" @open="loadOptions" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
+      <template #option-content="{ option }">
+        <span class="member-filter-value__option-content">
+          <PerformanceRatingTag v-if="isRatingField" :label="option.label" :color="option.color || undefined" />
+          <span v-else class="member-filter-value__option-label">{{ option.label }}</span>
+          <span v-if="option.subLabel" class="member-filter-value__description">{{ option.subLabel }}</span>
+        </span>
       </template>
-    </PerformanceSelectShell>
+      <template #status>
+        <div v-if="loading && quietLoading" class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在加载选项" /></div>
+        <p v-else-if="loading" role="status" class="member-filter-value__empty">正在加载选项…</p>
+        <p v-else-if="error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="loadOptions">重试</UiButton></p>
+        <p v-else-if="!options.length" class="member-filter-value__empty">暂无可选项</p>
+      </template>
+      <template v-if="!singleChoice && selectableOptions.length" #footer="{ clearQuery }">
+        <PerformanceCheckbox :model-value="allSelected" :indeterminate="modelValue.length > 0 && !allSelected" :label="`全选 (${options.length})`" @update:model-value="emit('update:modelValue', $event ? options.map(option => option.value) : []); clearQuery()" />
+      </template>
+    </PerformanceSearchSelect>
     <p v-if="field.kind === 'person' && error" role="alert" class="member-filter-value__error">{{ error }} <UiButton variant="text" @click="search(lastQuery)">重试</UiButton></p>
     <p v-if="resolutionFailed && unresolvedValues.length" role="alert" class="member-filter-value__error">已选人员姓名加载失败 <UiButton variant="text" @click="retryResolution++">重试</UiButton></p>
   </div>
@@ -182,13 +178,9 @@ function toggle(value: string) {
 .member-filter-value{min-width:0;flex:1}
 .member-filter-value__dates{display:flex;align-items:center;gap:var(--spacing-2);min-width:0}
 .member-filter-value__dates>*{min-width:0}
-.member-filter-value__options{display:flex;flex-direction:column;max-height:var(--performance-select-popup-max-height);overflow:auto;padding:var(--spacing-1)}
-.member-filter-value__option{display:flex;justify-content:flex-start;width:100%;min-height:var(--performance-select-option-height);gap:var(--spacing-3);text-align:left;font-size:var(--font-size-md);line-height:var(--performance-popover-line-height);color:var(--color-text-primary)}
-.member-filter-value__option :deep(.performance-button__content){display:flex;width:100%;gap:var(--spacing-3)}
-.member-filter-value__option:hover{background:var(--performance-select-option-hover)}
-.member-filter-value__description{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text-secondary)}
-.member-filter-value__check{margin-inline-start:auto}
-.member-filter-value__footer{padding:var(--performance-select-footer-padding);border-top:var(--performance-popover-border-width) solid var(--performance-popover-border)}
+.member-filter-value__option-content{display:flex;align-items:center;gap:var(--spacing-3);color:var(--color-text-primary)}
+.member-filter-value__option-label,.member-filter-value__description{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.member-filter-value__description{color:var(--color-text-secondary)}
 .member-filter-value__pending { display: grid; place-items: center; min-block-size: var(--performance-select-option-height); --performance-loading-size: var(--spacing-4); }
 .member-filter-value__pending :deep(circle) { animation: none; stroke-dasharray: 150 220; }
 .member-filter-value__empty{margin:0;padding:var(--spacing-2);color:var(--color-text-placeholder)}
