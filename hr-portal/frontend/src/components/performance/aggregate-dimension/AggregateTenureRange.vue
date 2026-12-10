@@ -3,7 +3,7 @@ import type { AggregateDuration, AggregateTenureMapping } from '@/api/performanc
 import PerformanceNumberInput from '../PerformanceNumberInput.vue'
 import PerformanceSearchSelect from '../PerformanceSearchSelect.vue'
 
-const props = defineProps<{ row: AggregateTenureMapping; disabled: boolean }>()
+const props = defineProps<{ row: AggregateTenureMapping; disabled: boolean; invalid: boolean }>()
 const emit = defineEmits<{ 'update:row': [row: AggregateTenureMapping] }>()
 const units = [{ value: 'month', label: '月' }, { value: 'year', label: '年' }]
 const upperUnits = [...units, { value: 'until', label: '至今' }]
@@ -37,6 +37,7 @@ function updateUpperAmount(value: string) {
     <PerformanceNumberInput
       class="aggregate-tenure-bound" :model-value="Number.isFinite(row.lower.amount) ? row.lower.amount : ''"
       aria-label="入职时长下限" :disabled="disabled" :max="1200" suffix-variant="addon"
+      :invalid="invalid && !Number.isInteger(row.lower.amount)"
       control-height="var(--performance-aggregate-range-bound-height)" @update:model-value="updateLower('amount', $event)"
     >
       <template #suffix>
@@ -53,6 +54,7 @@ function updateUpperAmount(value: string) {
     <PerformanceNumberInput
       class="aggregate-tenure-bound" :model-value="row.upper ? (Number.isFinite(row.upper.amount) ? row.upper.amount : '') : '--'"
       :aria-label="row.upper ? '入职时长上限' : '无入职时长上限'" :disabled="disabled || !row.upper" :max="1200" suffix-variant="addon"
+      :invalid="invalid && !!row.upper && !Number.isInteger(row.upper.amount)"
       control-height="var(--performance-aggregate-range-bound-height)" @update:model-value="updateUpperAmount"
     >
       <template #suffix>

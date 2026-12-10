@@ -1,4 +1,4 @@
-import type { AggregateDimensionCard, AggregateDimensionKind, AggregateDimensionLanguage, AggregateDimensionSettings, AggregateTenureMapping } from '@/api/performance'
+import type { AggregateDimensionCard, AggregateDimensionKind, AggregateDimensionLanguage, AggregateDimensionSettings, AggregateTenureMapping, AggregateValueMapping } from '@/api/performance'
 
 export const dimensionLabels: Record<AggregateDimensionKind, string> = { job_family: '序列', department: '部门', hire_date: '入职时间', position_level: '职级' }
 export const languageLabels: Record<AggregateDimensionLanguage, string> = { 'zh-CN': '中文', 'en-US': 'English' }
@@ -25,14 +25,17 @@ export function newCard(kind: AggregateDimensionKind): AggregateDimensionCard {
   return { id: `dim-${Array.from(crypto.getRandomValues(new Uint32Array(3)), part => part.toString(16)).join('-')}`, names: {}, rows: [newMapping(kind)] }
 }
 
-export function validationError(settings: AggregateDimensionSettings) {
-  if (!settings.enabled) return ''
-  for (const card of settings.cards) {
-    if (!card.names['zh-CN']?.trim() || card.rows.some(row => !row.names['zh-CN']?.trim())) return '请填写中文名称与聚合维度值名称'
-    if (card.rows.some(row => 'values' in row && !row.values.length)) return `请选择${dimensionLabels[settings.kind]}`
-    if (card.rows.some(row => 'lower' in row && (!Number.isInteger(row.lower.amount) || (row.upper !== null && !Number.isInteger(row.upper.amount))))) return '请填写完整的入职时间区间'
-  }
-  return ''
+export function missingChineseName(names: AggregateDimensionCard['names']) {
+  return !names['zh-CN']?.trim()
+}
+
+export function mappingValueError(row: AggregateValueMapping | AggregateTenureMapping, kind: AggregateDimensionKind) {
+  if ('values' in row) return row.values.length ? '' : `请选择${dimensionLabels[kind]}`
+  return !Number.isInteger(row.lower.amount) || (row.upper !== null && !Number.isInteger(row.upper.amount)) ? '请填写完整的入职时间区间' : ''
+}
+
+export function hasRequiredFieldErrors(settings: AggregateDimensionSettings) {
+  return settings.enabled && settings.cards.some(card => missingChineseName(card.names) || card.rows.some(row => missingChineseName(row.names) || mappingValueError(row, settings.kind)))
 }
 
 export function errorMessage(cause: unknown, fallback: string) {
