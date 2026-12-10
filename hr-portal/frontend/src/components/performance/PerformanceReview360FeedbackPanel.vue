@@ -14,6 +14,8 @@ import {
 } from '@/api/performance'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
 import PerformanceListToolbar from './PerformanceListToolbar.vue'
+import PerformancePopover from './PerformancePopover.vue'
+import PerformanceSearchInput from './PerformanceSearchInput.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
@@ -60,6 +62,8 @@ const feedbackReady = ref(false)
 const error = ref('')
 const invitationTips = ref<string[]>([])
 const keyword = ref('')
+const appliedKeyword = ref('')
+const keywordFilterAnchor = ref<HTMLElement | null>(null)
 const employeeNo = ref<string | null>(null)
 type FeedbackRow = Omit<PerformanceReview360FeedbackItem, 'status'> & Partial<Omit<PerformanceWorkbenchTaskPerson, 'employee_no' | 'task_id'>> & { status: string; project_id?: number; node_id?: string }
 const items = ref<FeedbackRow[]>([])
@@ -69,9 +73,10 @@ const voluntaryEnabled = ref(false)
 const voluntaryDisabledReason = ref('')
 const taskPeopleMode = computed(() => props.mode !== 'feedback')
 const communicationMode = computed(() => props.mode === 'communication')
+const confirmMode = computed(() => props.mode === 'taskPeople')
 const filterCycleId = computed(() => props.cycleId || projectContext.activeCycleId || undefined)
 const filterContextKey = computed(() => JSON.stringify(['communication', props.projectId, props.nodeId, props.phaseId, filterCycleId.value, employeeSwitchEpoch.value]))
-const taskScopeKey = computed(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources, ...(communicationMode.value ? [filterContextKey.value] : props.stableLoading ? [filterCycleId.value, employeeSwitchEpoch.value] : [])]))
+const taskScopeKey = computed(() => JSON.stringify([props.projectId, props.nodeId, props.mode, props.sources, filterCycleId.value, employeeSwitchEpoch.value, ...(communicationMode.value ? [filterContextKey.value] : [])]))
 const memberSearchKey = computed(() => JSON.stringify([taskScopeKey.value, filters.value]))
 const filterOptionsProvider = computed(() => {
   const projectId = Number(props.projectId), nodeId = props.nodeId, phaseId = props.phaseId ?? undefined
@@ -88,7 +93,7 @@ const filterPresetProvider = computed(() => {
 })
 const taskPeopleColumns = computed(() => props.mode === 'taskPeople' ? reviewer360ConfirmColumns : communicationColumns)
 const tableTitle = computed(() => props.mode === 'taskPeople' ? '360°邀请确认' : '结果沟通')
-const emptyText = computed(() => taskPeopleMode.value ? (props.mode === 'taskPeople' ? '暂无待确认人员' : '暂无可沟通人员') : '暂无 360° 评估邀请，可以自愿评估其他同事')
+const emptyText = computed(() => employeeNo.value || appliedKeyword.value ? '暂无符合条件的人员' : taskPeopleMode.value ? (confirmMode.value ? '暂无待确认人员' : '暂无可沟通人员') : '暂无 360° 评估邀请，可以自愿评估其他同事')
 const ratingColumns = ref<MemberColumnOption[]>([])
 function updateRatingColumns(next: MemberColumnOption[]) {
   const previousKeys = new Set(activeColumns.value.map(column => column.key))
@@ -141,15 +146,45 @@ const visibleColumns = computed(() => selectedColumnKeys.value.map(key => active
 const remotePaging = ref(true)
 let requestSequence = 0
 async function findMemberCandidates(keyword: string) {
-  const args = [Number(props.projectId), props.nodeId, 'all', keyword, props.phaseId ?? undefined, 1, 50] as const
-  const result = filters.value.conditions.length
-    ? await performanceWorkbenchApi.taskPeople(...args, undefined, undefined, filters.value)
-    : await performanceWorkbenchApi.taskPeople(...args)
+  if (aggregateMode.value) {
+    if (error.value) throw new Error(error.value)
+    const query = keyword.toLowerCase()
+    return items.value.filter(item => item.display_name.toLowerCase().includes(query) || item.employee_no.toLowerCase().includes(query))
+  }
+  if (!taskPeopleMode.value) return (await performanceReview360FeedbackApi.list(props.projectId, keyword, props.nodeId, 1, 50)).items
+  const args = [Number(props.projectId), props.nodeId, 'all', keyword, communicationMode.value ? props.phaseId ?? undefined : undefined, 1, 50] as const
+  const result = confirmMode.value
+    ? await performanceWorkbenchApi.taskPeople(...args, undefined, undefined, undefined, undefined, true)
+    : filters.value.conditions.length
+      ? await performanceWorkbenchApi.taskPeople(...args, undefined, undefined, filters.value)
+      : await performanceWorkbenchApi.taskPeople(...args)
   return Array.isArray(result) ? result : result.items
 }
 
 function onMemberPickerChange(value: string | null) {
   employeeNo.value = value
+  if (value) {
+    keyword.value = ''
+    appliedKeyword.value = ''
+    keywordFilterAnchor.value = null
+  }
+  page.value = 1
+  if (!aggregateMode.value) void load()
+}
+
+function openKeywordFilter(anchor?: HTMLElement) {
+  if (!confirmMode.value) {
+    ElMessage.info('筛选功能暂未开放')
+    return
+  }
+  keyword.value = appliedKeyword.value
+  keywordFilterAnchor.value = keywordFilterAnchor.value ? null : anchor ?? null
+}
+
+function applyKeywordFilter() {
+  appliedKeyword.value = keyword.value.trim()
+  if (appliedKeyword.value) employeeNo.value = null
+  keywordFilterAnchor.value = null
   page.value = 1
   void load()
 }
@@ -164,14 +199,14 @@ async function load() {
   voluntaryDisabledReason.value = ''
   try {
     if (taskPeopleMode.value) {
-      const args = [Number(props.projectId), props.nodeId, 'all', communicationMode.value ? undefined : keyword.value.trim() || undefined, communicationMode.value ? props.phaseId ?? undefined : undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
+      const args = [Number(props.projectId), props.nodeId, 'all', appliedKeyword.value || undefined, communicationMode.value ? props.phaseId ?? undefined : undefined, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
       const activeFilters = communicationMode.value && filters.value.conditions.length ? filters.value : undefined
-      const result = communicationMode.value && employeeNo.value
+      const result = employeeNo.value
         ? await performanceWorkbenchApi.taskPeople(...args, activeFilters, employeeNo.value)
         : activeFilters ? await performanceWorkbenchApi.taskPeople(...args, activeFilters) : await performanceWorkbenchApi.taskPeople(...args)
       if (sequence !== requestSequence) return
       remotePaging.value = !Array.isArray(result)
-      const rows = Array.isArray(result) ? result : result.items
+      const rows = Array.isArray(result) ? (employeeNo.value ? result.filter(item => item.employee_no === employeeNo.value) : result) : result.items
       if (!Array.isArray(result) && result.rating_columns) updateRatingColumns(result.rating_columns)
       else if (rows.some(item => Array.isArray(item.rating_columns))) {
         updateRatingColumns(Array.from(new Map(rows.flatMap(item => item.rating_columns || []).map(column => [column.key, column])).values()))
@@ -181,7 +216,7 @@ async function load() {
       allowVoluntary.value = false
     } else if (aggregateMode.value) {
       const sources = props.sources || []
-      const results = await Promise.all(sources.map(source => performanceReview360FeedbackApi.list(source.project_id, keyword.value.trim() || undefined, source.node_id)))
+      const results = await Promise.all(sources.map(source => performanceReview360FeedbackApi.list(source.project_id, undefined, source.node_id)))
       if (sequence !== requestSequence) return
       remotePaging.value = false
       invitationTips.value = [...new Set(results.flatMap(result => result.invitation_tip ? [result.invitation_tip.text] : []))]
@@ -192,7 +227,8 @@ async function load() {
       voluntaryEnabled.value = results.some(result => result.voluntary_evaluation_enabled ?? result.allow_voluntary_evaluation)
       voluntaryDisabledReason.value = results.find(result => result.voluntary_evaluation_disabled_reason)?.voluntary_evaluation_disabled_reason || ''
     } else {
-      const result = await performanceReview360FeedbackApi.list(props.projectId, keyword.value.trim() || undefined, props.nodeId, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined)
+      const args = [props.projectId, undefined, props.nodeId, page.value, pageSize.value, sortKey.value || undefined, sortOrder.value || undefined] as const
+      const result = employeeNo.value ? await performanceReview360FeedbackApi.list(...args, employeeNo.value) : await performanceReview360FeedbackApi.list(...args)
       if (sequence !== requestSequence) return
       remotePaging.value = true
       invitationTips.value = result.invitation_tip ? [result.invitation_tip.text] : []
@@ -221,6 +257,7 @@ async function load() {
 const dialogOpen = ref(false)
 const candidates = ref<Array<PerformanceReview360VoluntaryCandidate & { source?: PerformanceReview360Source }>>([])
 const candidateLoading = ref(false)
+const candidateError = ref(false)
 const selectedTarget = ref<string | null>(null)
 const submitting = ref(false)
 const candidateKey = (candidate: typeof candidates.value[number]) => candidate.source ? JSON.stringify([candidate.source.project_id, candidate.source.node_id, candidate.employee_no]) : candidate.employee_no
@@ -233,6 +270,7 @@ let candidateSequence = 0
 async function loadCandidates() {
   const sequence = ++candidateSequence
   candidateLoading.value = true
+  candidateError.value = false
   candidates.value = []
   try {
     const sources = aggregateMode.value ? voluntarySources.value : [{ project_id: Number(props.projectId), node_id: props.nodeId, project_name: '', node_name: '' }]
@@ -240,7 +278,7 @@ async function loadCandidates() {
     if (sequence !== candidateSequence) return
     candidates.value = results.flatMap((result, index) => result.items.map(candidate => ({ ...candidate, ...(aggregateMode.value ? { source: sources[index] } : {}) })))
   } catch {
-    if (sequence === candidateSequence) candidates.value = []
+    if (sequence === candidateSequence) candidateError.value = true
   } finally {
     if (sequence === candidateSequence) candidateLoading.value = false
   }
@@ -334,16 +372,16 @@ function onSortChange({ key, order }: { key: string; order: PerformanceSortOrder
   sortKey.value = order ? key : ''
   sortOrder.value = order
   page.value = 1
-  void load()
+  if (!aggregateMode.value) void load()
 }
 function changePage(nextPage: number) {
   page.value = nextPage
-  void load()
+  if (!aggregateMode.value) void load()
 }
 function changePageSize(size: number) {
   pageSize.value = size
   page.value = 1
-  void load()
+  if (!aggregateMode.value) void load()
 }
 function sortValue(item: FeedbackRow, key: string) {
   if (key.startsWith('rating:')) return item.ratings?.[key]?.label || ''
@@ -368,8 +406,10 @@ function sortValue(item: FeedbackRow, key: string) {
     default: return ''
   }
 }
-const sortedItems = computed(() => remotePaging.value ? items.value : sortPerformanceRows(items.value, sortKey.value, sortOrder.value, sortValue))
-const pagedItems = computed(() => remotePaging.value ? items.value : sortedItems.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+const matchingItems = computed(() => aggregateMode.value && employeeNo.value ? items.value.filter(item => item.employee_no === employeeNo.value) : items.value)
+const visibleTotal = computed(() => aggregateMode.value ? matchingItems.value.length : total.value)
+const sortedItems = computed(() => remotePaging.value ? matchingItems.value : sortPerformanceRows(matchingItems.value, sortKey.value, sortOrder.value, sortValue))
+const pagedItems = computed(() => remotePaging.value ? matchingItems.value : sortedItems.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 
 watch(filters, () => {
   if (!communicationMode.value) return
@@ -382,11 +422,14 @@ watch(taskScopeKey, () => {
   if (reset) filters.value = { logic: 'and', conditions: [] }
   page.value = 1
   employeeNo.value = null
+  keyword.value = ''
+  appliedKeyword.value = ''
+  keywordFilterAnchor.value = null
   dialogOpen.value = false
   candidates.value = []
-  ++candidateSequence
   if (!reset) void load()
 })
+watch(dialogOpen, open => { if (!open) ++candidateSequence }, { flush: 'sync' })
 onBeforeUnmount(() => { ++requestSequence; ++candidateSequence })
 onMounted(() => void load())
 
@@ -399,23 +442,26 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
     <div class="card-sticky-mask" aria-hidden="true"></div>
     <PerformancePromptNotice v-for="tip in invitationTips" :key="tip" class="feedback-invitation-tip" type="info" multiline role="status">{{ tip }}</PerformancePromptNotice>
     <PerformanceListToolbar
-      v-model:keyword="keyword"
+      :keyword="keyword"
       :employee-no="employeeNo"
-      :member-search="communicationMode ? findMemberCandidates : undefined"
+      :member-search="findMemberCandidates"
       :member-search-key="memberSearchKey"
       @update:employee-no="onMemberPickerChange"
       search-placeholder="搜索成员"
       search-aria-label="搜索成员"
       search-fill
-      @search="page = 1; load()"
-      @clear="page = 1; load()"
-      @filter="ElMessage.info('筛选功能暂未开放')"
+      :filter-label="confirmMode ? '关键词筛选' : '筛选'"
+      :filter-active="Boolean(appliedKeyword)"
+      @filter="openKeywordFilter"
     >
       <template v-if="communicationMode" #filters>
         <PerformanceWorkspaceFilter v-model="filters" :cycle-id="filterCycleId" :context-key="filterContextKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
       </template>
     </PerformanceListToolbar>
-    <PerformanceTableSummary :total="total" :hidden-column-count="hiddenColumnCount" @columns="columnDrawerOpen = true" />
+    <PerformancePopover v-if="confirmMode" :visible="Boolean(keywordFilterAnchor)" :anchor="keywordFilterAnchor" role="dialog" aria-label="关键词筛选" width="auto" align="end" side="bottom" close-on-outside @close="keywordFilterAnchor = null">
+      <PerformanceSearchInput v-model="keyword" placeholder="搜索姓名、工号或部门" aria-label="搜索姓名、工号或部门" @search="applyKeywordFilter" @clear="applyKeywordFilter" />
+    </PerformancePopover>
+    <PerformanceTableSummary :total="visibleTotal" :hidden-column-count="hiddenColumnCount" @columns="columnDrawerOpen = true" />
     <PerformanceManagementTable
       :rows="pagedItems"
       :loading="loading"
@@ -425,7 +471,7 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
       :pagination-aria-label="taskPeopleMode ? `${tableTitle}列表分页` : '360° 评估列表分页'"
       :page="page"
       :page-size="pageSize"
-      :total="total"
+      :total="visibleTotal"
       scroll-mode="page"
       :columns="tableColumns"
       row-key="task_id"
@@ -465,10 +511,14 @@ defineExpose({ allowVoluntary, voluntaryEnabled, voluntaryDisabledReason, openVo
 
     <PerformanceDialogShell v-if="!taskPeopleMode" v-model="dialogOpen" title="自愿评估" width="600px" :loading="submitting">
       <template #description>你可以自愿评估其他同事，为 Ta 本次绩效提供更加全面的 360° 评估信息</template>
+      <PerformanceLoadingIndicator v-if="candidateLoading" label="正在加载可评估人员" />
+      <div v-else-if="candidateError" role="alert">可评估人员加载失败，请稍后重试 <UiButton variant="secondary" @click="loadCandidates">重新加载</UiButton></div>
+      <div v-else-if="!candidates.length" role="status">暂无可评估的同事</div>
       <PerformancePersonSelect
+        v-else
         v-model="selectedTarget"
         :options="candidateOptions"
-        :empty-text="candidateLoading ? '正在加载成员…' : '暂无可评估的同事'"
+        empty-text="暂无匹配的同事"
         hide-arrow
         placeholder="搜索要评估的同事"
         aria-label="搜索要评估的同事"

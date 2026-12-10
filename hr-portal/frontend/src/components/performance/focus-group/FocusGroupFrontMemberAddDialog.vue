@@ -35,7 +35,7 @@ function resetSearch() {
   loading.value = false
 }
 
-watch(() => [props.modelValue, props.cycleId, props.groupId], () => {
+watch(() => [props.modelValue, props.cycleId, props.groupId, props.scope.management_role, props.scope.project_id], () => {
   dialogVersion += 1
   resetSearch()
   selected.value = []
@@ -46,8 +46,8 @@ onBeforeUnmount(() => { resetSearch(); dialogVersion += 1 })
 function searchPeople(keyword: string) {
   const { cycleId, groupId } = props
   const query = keyword.trim()
-  if (!props.modelValue || !cycleId || groupId == null || !query || saving.value) return
   resetSearch()
+  if (!props.modelValue || !cycleId || groupId == null || !query || saving.value) return
   const request = searchVersion
   error.value = ''
   loading.value = true
@@ -102,6 +102,8 @@ async function save() {
       <PerformancePersonSelect
         v-model="selected"
         :options="people"
+        open-on-search
+        options-source="remote"
         multiple
         remote-search
         aria-label="选择人员"

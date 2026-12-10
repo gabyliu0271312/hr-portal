@@ -290,24 +290,36 @@ async def get_focus_group_change_people(
     current: Annotated[int, Query(ge=1)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 10,
     keyword: Annotated[str | None, Query(max_length=100)] = None,
+    employee_no: Annotated[str | None, Query(max_length=128)] = None,
+    person_keyword: Annotated[str | None, Query(max_length=100)] = None,
 ):
-    """变更人员数展开弹窗的数据（对齐飞书 snapshot/simple 员工快照）。
-
-    user_ids 为逗号分隔员工编号（前端点击记录时回传本记录的 user_ids），返回当前快照画像：
-    姓名 / 直属上级 / 一级部门 / 末级部门 / 序列。
-    支持可选 current/size 分页与 keyword 搜索（姓名 / 工号 / 直属上级 / 部门 / 序列），
-    缺省按调用方传参行为不变（size 上限 100 覆盖旧的全量场景）。
-    """
+    """返回该变更记录人员的快照画像，支持筛选和分页。"""
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
-    employee_nos = [value for value in (user_ids or "").split(",") if value]
+    allowed_nos = None
+    if not (is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context)):
+        _, scoped_people = await _scope(db, context, cycle, group)
+        allowed_nos = {person.employee_no for person in scoped_people}
+    event = await db.get(PerformanceAuditEvent, event_id)
+    if (event is None or event.cycle_ref != cycle.cycle_ref or event.event_type != MEMBERS_UPDATED_EVENT
+            or event.subject_type != "PERFORMANCE_FOCUS_GROUP" or event.subject_ref != str(group.id)):
+        raise HTTPException(404, "人员组变更记录不存在")
+    changed_nos = set(event.before_state.get("employee_nos") or []) ^ set(event.after_state.get("employee_nos") or [])
+    employee_nos = [value for value in dict.fromkeys(user_ids.split(",")) if value in changed_nos
+                    and (allowed_nos is None or value in allowed_nos)
+                    and (not employee_no or value == employee_no)]
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     items = _change_people_items(snapshot_people, employee_nos)
     if keyword:
         fields = ("employee_no", "display_name", "direct_supervisor_name", "organization_ref",
                   "department", "department_2", "job_sequence", "leaf_department")
         items = [item for item in items if keyword in " ".join(item[field] for field in fields if item[field])]
-    return {"total": len(items), "items": items[(current - 1) * size: current * size]}
+    if person_keyword and (needle := person_keyword.strip().casefold()):
+        items = [item for item in items if needle in item["display_name"].casefold() or needle in item["employee_no"].casefold()]
+    page_items = items[(current - 1) * size: current * size]
+    if person_keyword:
+        await hydrate_avatar_rows(db, page_items)
+    return {"total": len(items), "items": page_items}
 
 
 MEMBER_FILTER_LIST_KEYS = ("leaderIds", "departmentIds", "categoryIds", "operator_ids")
@@ -388,6 +400,8 @@ async def get_focus_group_members(
     size: Annotated[int, Query(ge=0, le=1000)] = 0,
     keyword: Annotated[str | None, Query(max_length=100)] = None,
     filters: Annotated[str | None, Query(max_length=65536)] = None,
+    employee_no: Annotated[str | None, Query(max_length=128)] = None,
+    person_keyword: Annotated[str | None, Query(max_length=100)] = None,
 ):
     """成员列表（对齐飞书 emp_list：分页 + 搜索 + total）。
 
@@ -414,6 +428,10 @@ async def get_focus_group_members(
                 person.get("job_sequence"), person.get("leaf_department"),
             ) if value
         ).casefold()]
+    if employee_no:
+        result["people"] = [person for person in result["people"] if person["value"] == employee_no]
+    if person_keyword and (needle := person_keyword.strip().casefold()):
+        result["people"] = [person for person in result["people"] if needle in person["display_name"].casefold() or needle in person["value"].casefold()]
     member_filters = _parse_member_filters(filters)
     if member_filters:
         leader_set = set(member_filters.get("leaderIds") or [])

@@ -1,15 +1,18 @@
 <template>
   <PerformancePersonSelect
     :model-value="values"
-    :options="mergedOptions"
+    :options="options"
+    :selected-options="modelValue"
     multiple
-    remote-search
+    options-source="remote"
     option-style="none"
     tag-shape="round"
     :loading="loading"
+    :empty-text="failed ? '人员搜索失败，请重试' : undefined"
     :placeholder="placeholder"
     :aria-label="props['aria-label']"
     @search="onSearch"
+    @close="cancelSearch"
     @update:model-value="onChange"
   />
 </template>
@@ -18,6 +21,7 @@
 import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { projectManagementApi } from '@/api/performance'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import PerformancePersonSelect from './PerformancePersonSelect.vue'
 
 export type PerformancePersonFilterOption = PerformanceSearchSelectOption
@@ -31,59 +35,55 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: PerformancePersonFilterOption[]] }>()
 
 const loading = ref(false)
-const known = ref(new Map<string, PerformancePersonFilterOption>())
+const failed = ref(false)
+const options = ref<PerformancePersonFilterOption[]>([])
 const cache = new Map<string, PerformancePersonFilterOption[]>()
 const SEARCH_DEBOUNCE_MS = 250
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 let sequence = 0
-
-watch(() => props.modelValue, items => {
-  for (const item of items) known.value.set(item.value, item)
-}, { immediate: true, deep: true })
-
 const values = computed(() => props.modelValue.map(item => item.value))
-const mergedOptions = computed(() => [...known.value.values()])
-
-function remember(options: PerformancePersonFilterOption[]) {
-  for (const option of options) known.value.set(option.value, option)
-}
 
 function onChange(value: string | string[] | null) {
   const selected = Array.isArray(value) ? value : value ? [value] : []
-  emit('update:modelValue', selected.map(item => known.value.get(item) || props.modelValue.find(option => option.value === item) || { value: item, label: item }))
+  emit('update:modelValue', selected.map(item => options.value.find(option => option.value === item) || props.modelValue.find(option => option.value === item) || { value: item, label: item }))
 }
 
-function onSearch(keyword: string) {
-  if (searchTimer) clearTimeout(searchTimer)
-  const query = keyword.trim()
-  if (!query) return
-  searchTimer = setTimeout(() => void load(query), SEARCH_DEBOUNCE_MS)
+function cancelSearch() {
+  clearTimeout(searchTimer)
+  ++sequence
+  options.value = []
+  loading.value = failed.value = false
 }
 
-async function load(query: string) {
+function onSearch(query: string) {
+  cancelSearch()
   const cached = cache.get(query)
-  if (cached) { remember(cached); return }
-  const current = ++sequence
+  if (cached) { options.value = cached; return }
+  const current = sequence
   loading.value = true
+  searchTimer = setTimeout(() => void load(query, current), SEARCH_DEBOUNCE_MS)
+}
+
+async function load(query: string, current: number) {
   try {
     const result = await projectManagementApi.authorizationRecordEmployeeOptions(props.cycleId, query)
     if (current !== sequence) return
-    const options = result.items.map(item => ({
+    const items = result.items.map(item => ({
       value: item.value,
       label: item.label,
-      subLabel: item.sub_label || undefined,
-      searchText: `${item.label} ${item.value} ${item.sub_label || ''}`,
+      subLabel: [item.sub_label, item.value].filter(Boolean).join(' · '),
       showAvatar: true, avatar_url: item.avatar_url, avatar_fallback_text: item.avatar_fallback_text,
     }))
     if (cache.size > 50) cache.clear()
-    cache.set(query, options)
-    remember(options)
+    cache.set(query, items)
+    options.value = items
   } catch {
-    if (current !== sequence) return
+    if (current === sequence) failed.value = true
   } finally {
     if (current === sequence) loading.value = false
   }
 }
 
-onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer); ++sequence })
+watch([() => props.cycleId, employeeSwitchEpoch], () => { cache.clear(); cancelSearch() })
+onBeforeUnmount(cancelSearch)
 </script>

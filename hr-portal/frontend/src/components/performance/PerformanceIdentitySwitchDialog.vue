@@ -13,7 +13,7 @@
       </div>
       <p v-else-if="!adding" class="favorite-empty">暂无添加的用户，点击下方「+添加用户」添加</p>
       <div v-if="adding" class="favorite-row is-adding">
-        <PerformancePersonSelect :model-value="selected" :options="options" :disabled="savingFavorite" aria-label="添加人员" placeholder="搜索姓名或员工编号" @search="searchPeople" @update:model-value="pickPerson" />
+        <PerformancePersonSelect :model-value="selected" :options="options" options-source="remote" :disabled="savingFavorite" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重试' : undefined" aria-label="添加人员" placeholder="搜索姓名或员工编号" @search="searchPeople" @close="cancelSearch" @update:model-value="pickPerson" />
         <UiButton variant="text" size="small" :disabled="savingFavorite" @click="cancelAdd">删除</UiButton>
       </div>
       <p v-if="error" class="switch-error" role="alert">{{ error }}</p>
@@ -30,7 +30,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
@@ -49,8 +49,10 @@ const selected = ref<string | null>(null)
 const switching = ref(false)
 const savingFavorite = ref(false)
 const error = ref('')
+const searching = ref(false)
+const searchFailed = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-let lastKeyword = ''
+let searchVersion = 0
 
 function personLabel(person: SwitchPerson) {
   return `${person.display_name} · ${person.employee_no}${person.organization_label ? ' · ' + person.organization_label : ''}`
@@ -63,24 +65,37 @@ function errorMessage(e: any, fallback: string) {
 async function loadFavorites() {
   favorites.value = await identitySwitchApi.favorites()
 }
-async function loadPeople(keyword = '') {
-  const result = await identitySwitchApi.people(keyword, 1)
-  people.value = result.items
+function cancelSearch() {
+  clearTimeout(searchTimer)
+  searchVersion++
+  people.value = []
+  searching.value = false
+  searchFailed.value = false
 }
 function searchPeople(keyword: string) {
-  // 选项更新会触发重渲染并再次发出同一关键词，去重避免反复请求
-  if (keyword === lastKeyword) return
-  lastKeyword = keyword
-  clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => { void loadPeople(keyword).catch(() => { people.value = [] }) }, 300)
+  cancelSearch()
+  const term = keyword.trim()
+  if (!term || !props.modelValue || !adding.value) return
+  const version = searchVersion
+  searching.value = true
+  searchTimer = setTimeout(async () => {
+    try {
+      const result = await identitySwitchApi.people(term, 1)
+      if (version === searchVersion) people.value = result.items
+    } catch {
+      if (version === searchVersion) searchFailed.value = true
+    } finally {
+      if (version === searchVersion) searching.value = false
+    }
+  }, 300)
 }
 function startAdd() {
   adding.value = true
   selected.value = null
-  lastKeyword = ''
   error.value = ''
 }
 function cancelAdd() {
+  cancelSearch()
   adding.value = false
   selected.value = null
 }
@@ -135,14 +150,12 @@ async function switchTo(person: SwitchPerson) {
 }
 
 watch(() => props.modelValue, open => {
+  cancelAdd()
   if (!open) return
   error.value = ''
-  adding.value = false
-  selected.value = null
-  lastKeyword = ''
   void loadFavorites().catch((e: any) => { error.value = errorMessage(e, '常用人员加载失败，请重试') })
-  void loadPeople().catch(() => { people.value = [] })
 }, { immediate: true })
+onBeforeUnmount(cancelSearch)
 </script>
 
 <style scoped>

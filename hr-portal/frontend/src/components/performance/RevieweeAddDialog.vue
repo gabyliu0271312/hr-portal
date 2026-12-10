@@ -64,8 +64,9 @@ onBeforeUnmount(invalidateSearch)
 async function search(keyword: string) {
   const query = keyword.trim()
   const projectId = Number(projectValue.value)
-  const version = ++searchVersion
-  if (!query || !projectId || !props.modelValue) { searching.value = false; options.value = []; return }
+  invalidateSearch()
+  const version = searchVersion
+  if (!query || !projectId || !props.modelValue) return
   searching.value = true
   try {
     const result = await projectManagementApi.revieweeSearch(projectId, query)
@@ -146,14 +147,15 @@ async function submit() {
       <PerformancePersonSelect
         v-model="selected"
         :options="options"
-        :remote-search="true"
+        open-on-search
+        options-source="remote"
         multiple
         placeholder="请输入"
         aria-label="选择被评估人"
         :disabled="saving || !projectValue"
         :loading="searching"
         @search="search"
-        @update:query="!String($event || '').trim() && search('')"
+        @close="invalidateSearch"
       />
     </PerformanceFormItem>
     <template #footer>

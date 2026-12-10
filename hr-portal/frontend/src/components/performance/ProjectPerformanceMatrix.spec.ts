@@ -1,6 +1,6 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { projectManagementApi, type ProjectMatrix } from '@/api/performance'
+import { projectManagementApi, type MatrixPeopleSelection, type PeoplePageQuery, type ProjectMatrix } from '@/api/performance'
 
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
@@ -68,6 +68,35 @@ describe('ProjectPerformanceMatrix', () => {
       await wrapper.get('button[aria-label="查看J6高1人"]').trigger('click')
       await flushPromises()
       expect(peopleProvider.mock.calls[1][0]).toEqual({ level: 'J6', ratingKey: 'high', bu: null, indicatorKey: 'rating:potential' })
+    } finally { wrapper.unmount() }
+  })
+
+  it('searches the authorized cell provider when BU filtering hides an incomplete people pool', async () => {
+    const data = matrixOf()
+    const cell = data.completed_rows[0].cells.one
+    cell.count = 2
+    cell.people[0].bu = 'BU 1'
+    const match = {
+      id: 4, employee_no: 'E004', display_name: '未预载员工', avatar_url: null, rating: null, rating_tone: null, completion: null,
+      job_family: null, job_category: null, job_sequence: null, position_level: 'J6', hire_date: null, department: null, employee_type: null, employment_status: null,
+    }
+    const peopleProvider = vi.fn((_selection: MatrixPeopleSelection, { candidatesOnly }: PeoplePageQuery) => Promise.resolve({
+      items: candidatesOnly ? [match] : [], total: candidatesOnly ? 1 : 0, page: 1, page_size: 50,
+    }))
+    const wrapper = mount(ProjectPerformanceMatrix, {
+      props: { projectId: 7, provider: async () => data, peopleProvider },
+    })
+    try {
+      await flushPromises()
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('BU 1'))!.trigger('click')
+      wrapper.findAllComponents({ name: 'PerformanceSearchSelect' }).find(control => control.props('ariaLabel') === '展示方式')!.vm.$emit('update:modelValue', 'count')
+      await wrapper.vm.$nextTick()
+      await wrapper.get('button[aria-label="查看J61星1人"]').trigger('click')
+      const dialog = wrapper.getComponent(MatrixPeopleDialog)
+      expect(dialog.props('candidatePeople')).toBeUndefined()
+      const toolbar = dialog.getComponent(PerformanceListToolbar)
+      expect((await toolbar.props('memberSearch')!('E004')).map(person => person.display_name)).toEqual(['未预载员工'])
+      expect(peopleProvider).toHaveBeenLastCalledWith({ level: 'J6', ratingKey: 'one', bu: 'BU 1' }, { keyword: 'E004', page: 1, pageSize: 50, candidatesOnly: true })
     } finally { wrapper.unmount() }
   })
 
@@ -226,6 +255,23 @@ describe('ProjectPerformanceMatrix', () => {
       await wrapper.get('tbody tr').trigger('click')
       expect(wrapper.emitted('select-member')?.[0]?.[0]).toMatchObject({ employee_no: 'new' })
       expect(wrapper.props('modelValue')).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+  it('searches all people in a local cell and selects an exact ID', async () => {
+    const people = [...Array.from({ length: 55 }, (_, i) => ({ employee_no: `A${i}`, display_name: `阿${i}` })),
+      { employee_no: 'E001', display_name: '同名' }, { employee_no: 'E0010', display_name: '同名' }]
+      .map(person => ({ ...person, employment_status: null }))
+    const wrapper = mount(MatrixPeopleDialog, { props: { modelValue: true, projectId: 0, cycleName: '本期', people } })
+    try {
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('同名')
+      const toolbar = wrapper.getComponent(PerformanceListToolbar)
+      expect((await toolbar.props('memberSearch')!('同名')).map(person => person.employee_no)).toEqual(['E001', 'E0010'])
+      expect((await toolbar.props('memberSearch')!('e0010')).map(person => person.employee_no)).toEqual(['E0010'])
+      toolbar.vm.$emit('update:employeeNo', 'E001')
+      await flushPromises()
+      expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+      expect(wrapper.get('tbody').text()).toContain('同名')
     } finally { wrapper.unmount() }
   })
   beforeEach(() => {
@@ -539,17 +585,28 @@ describe('ProjectPerformanceMatrix', () => {
       await dialog.get('[aria-label="下一页"]').trigger('click')
       await flushPromises()
       expect(members).toHaveBeenLastCalledWith(7, undefined, 2, 50, 'name', 'asc', 'J6', 'one')
-      await dialog.get('.search-input input').setValue('钻取')
-      await dialog.get('.search-input input').trigger('keyup.enter')
+      const input = dialog.get('.search-input input')
+      await input.trigger('focus')
+      expect(input.attributes('aria-expanded')).toBe('false')
+      const requests = members.mock.calls.length
+      vi.useFakeTimers()
+      try {
+        await input.setValue('员工一')
+        await vi.advanceTimersByTimeAsync(250)
+        const options = new DOMWrapper(document.body).findAll('button[role="option"][data-option-value="E001"]')
+        expect(options).toHaveLength(1)
+        expect(members).toHaveBeenCalledTimes(requests)
+        await options[0].trigger('click')
+      } finally { vi.useRealTimers() }
       await flushPromises()
-      expect(members).toHaveBeenLastCalledWith(7, '钻取', 1, 50, 'name', 'asc', 'J6', 'one')
+      expect(members).toHaveBeenLastCalledWith(7, undefined, 1, 50, 'name', 'asc', 'J6', 'one', undefined, undefined, 'E001')
       table.vm.$emit('sort-change', { key: 'position_level', order: 'desc' })
       await flushPromises()
-      expect(members).toHaveBeenLastCalledWith(7, '钻取', 1, 50, 'position_level', 'desc', 'J6', 'one')
+      expect(members).toHaveBeenLastCalledWith(7, undefined, 1, 50, 'position_level', 'desc', 'J6', 'one', undefined, undefined, 'E001')
       table.vm.$emit('page-size-change', 20)
       await flushPromises()
-      const refresh = async () => { await dialog.get('.search-input input').trigger('keyup.enter'); await flushPromises() }
-      expect(members).toHaveBeenLastCalledWith(7, '钻取', 1, 20, 'position_level', 'desc', 'J6', 'one')
+      expect(members).toHaveBeenLastCalledWith(7, undefined, 1, 20, 'position_level', 'desc', 'J6', 'one', undefined, undefined, 'E001')
+      const refresh = async () => { table.vm.$emit('page-size-change', 20); await flushPromises() }
       members.mockResolvedValueOnce({ items: [{ ...member, can_view_detail: false }], total: 1 } as any)
       await refresh()
       await uiTable.get('tbody tr').trigger('click')

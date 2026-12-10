@@ -18,15 +18,17 @@
         <span class="performance-filter-drawer__label">{{ field.label }}</span>
         <PerformancePersonSelect
           v-if="field.type === 'person'"
-          :model-value="draft[field.key] || []"
+          :model-value="field.multiple === false ? draft[field.key]?.[0] ?? null : draft[field.key] || []"
           :options="personOptions[field.key] || []"
           :loading="personLoading[field.key] || false"
+          :empty-text="personError[field.key] ? '人员搜索失败，请重试' : undefined"
           :multiple="field.multiple !== false"
-          :remote-search="true"
+          options-source="remote"
           :tag-shape="'round'"
           :placeholder="field.placeholder || '请选择'"
           :aria-label="field.label"
           @search="keyword => searchPeople(field, keyword)"
+          @close="resetPersonSearch(field.key)"
           @update:model-value="value => setValue(field.key, Array.isArray(value) ? value : value ? [value] : [])"
         />
         <template v-else-if="field.type === 'tree'">
@@ -107,6 +109,7 @@ const visible = computed({ get: () => props.modelValue, set: value => emit('upda
 const draft = ref<PerformanceFilterDrawerValues>({})
 const personOptions = ref<Record<string, PerformanceSearchSelectOption[]>>({})
 const personLoading = ref<Record<string, boolean>>({})
+const personError = ref<Record<string, boolean>>({})
 const searchSequence: Record<string, number> = {}
 
 function cloneValues(values: PerformanceFilterDrawerValues) {
@@ -114,25 +117,32 @@ function cloneValues(values: PerformanceFilterDrawerValues) {
 }
 
 watch(() => props.modelValue, open => {
-  if (!open) return
-  draft.value = cloneValues(props.initialValues || {})
-  personOptions.value = {}
+  for (const key of Object.keys(searchSequence)) resetPersonSearch(key)
+  if (open) draft.value = cloneValues(props.initialValues || {})
 }, { immediate: true })
+
+function resetPersonSearch(key: string) {
+  searchSequence[key] = (searchSequence[key] || 0) + 1
+  personOptions.value[key] = []
+  personLoading.value[key] = false
+  personError.value[key] = false
+}
 
 function setValue(key: string, value: string[]) {
   draft.value = { ...draft.value, [key]: value }
 }
 
 async function searchPeople(field: Extract<PerformanceFilterDrawerField, { type: 'person' }>, keyword: string) {
-  const sequence = (searchSequence[field.key] || 0) + 1
-  searchSequence[field.key] = sequence
-  personLoading.value = { ...personLoading.value, [field.key]: true }
+  resetPersonSearch(field.key)
+  const sequence = searchSequence[field.key]
+  personLoading.value[field.key] = true
   try {
     const options = await field.loadOptions(keyword)
-    if (searchSequence[field.key] !== sequence) return
-    personOptions.value = { ...personOptions.value, [field.key]: options }
+    if (searchSequence[field.key] === sequence) personOptions.value[field.key] = options
+  } catch {
+    if (searchSequence[field.key] === sequence) personError.value[field.key] = true
   } finally {
-    if (searchSequence[field.key] === sequence) personLoading.value = { ...personLoading.value, [field.key]: false }
+    if (searchSequence[field.key] === sequence) personLoading.value[field.key] = false
   }
 }
 

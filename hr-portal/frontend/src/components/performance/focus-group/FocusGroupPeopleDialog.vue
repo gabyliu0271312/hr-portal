@@ -8,6 +8,7 @@ import UiFullScreenModal from '@/components/ui/UiFullScreenModal.vue'
 import PerformanceManagementTable from '../PerformanceManagementTable.vue'
 import UiSurface from '@/components/ui/UiSurface.vue'
 import PerformanceListToolbar from '../PerformanceListToolbar.vue'
+import PerformanceSearchInput from '../PerformanceSearchInput.vue'
 import MetricTemplateEmptyIllustration from '../MetricTemplateEmptyIllustration.vue'
 import type { PerformanceTableColumn } from '../performanceTableColumns'
 
@@ -34,31 +35,36 @@ const props = defineProps<{
   total?: number
   loading: boolean
   error: string
-  /** 数据源注入：当前页数据拉取（含 keyword）；不传则组件本地过滤分页 */
-  loadFn?: (keyword: string, page: number, pageSize: number) => Promise<{ total: number; items: PerformanceFocusGroupChangePerson[] }> | null
+  loadFn?: (keyword: string, page: number, pageSize: number, employeeNo?: string) => Promise<void>
+  candidateProvider?: (keyword: string, mixedKeyword: string) => Promise<PerformanceFocusGroupChangePerson[]>
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const keyword = ref('')
+const appliedKeyword = ref('')
 const employeeNo = ref<string | null>(null)
-const memberPickerEnabled = computed(() => props.useMemberPicker && !props.loadFn)
+const memberPickerEnabled = computed(() => !props.loadFn || !!props.candidateProvider)
 const page = ref(1)
 const pageSize = ref(10)
 const grouped = ref(false)
 const collapsed = ref(new Set<string>())
-const filteredRows = computed(() => {
-  if (memberPickerEnabled.value) return employeeNo.value ? props.rows.filter(row => row.employee_no === employeeNo.value) : props.rows
+const matchingRows = computed(() => {
   const query = keyword.value.trim()
-  return props.loadFn || !query ? props.rows : props.rows.filter(row => searchableText(row).includes(query))
+  return props.loadFn || props.useMemberPicker || !query ? props.rows : props.rows.filter(row => searchableText(row).includes(query))
 })
-function searchMembers(query: string) {
-  const normalized = query.trim().toLowerCase()
-  return props.rows.filter(row => row.display_name.toLowerCase().includes(normalized) || row.employee_no.toLowerCase().includes(normalized))
+const filteredRows = computed(() => !props.loadFn && employeeNo.value ? matchingRows.value.filter(row => row.employee_no === employeeNo.value) : matchingRows.value)
+const searchKey = computed(() => JSON.stringify([props.memberSearchKey, props.loadFn ? appliedKeyword.value : keyword.value.trim()]))
+async function searchMembers(query: string) {
+  const needle = query.toLowerCase()
+  return props.loadFn
+    ? await props.candidateProvider?.(query, appliedKeyword.value) ?? []
+    : matchingRows.value.filter(row => row.display_name.toLowerCase().includes(needle) || row.employee_no.toLowerCase().includes(needle))
 }
 function selectMember(value: string | null) {
   employeeNo.value = value
   page.value = 1
   collapsed.value = new Set()
+  loadPage()
 }
 const groupedRows = computed(() => {
   const people = new Map(filteredRows.value.map(person => [person.employee_no, person]))
@@ -95,7 +101,7 @@ function toggleGroup(id: string) {
   collapsed.value = next
 }
 watch(grouped, () => { page.value = 1; collapsed.value = new Set() })
-watch(keyword, () => { page.value = 1; collapsed.value = new Set() })
+watch(keyword, () => { if (!props.loadFn) { page.value = 1; collapsed.value = new Set() } })
 
 const defaultColumns: PerformanceTableColumn[] = [
   { key: 'display_name', label: '姓名', width: 312, fixed: 'left' },
@@ -137,35 +143,41 @@ function searchableText(row: PerformanceFocusGroupChangePerson) {
     .join(' ')
 }
 
+function loadPage() {
+  if (!props.loadFn) return
+  if (employeeNo.value) void props.loadFn(appliedKeyword.value, page.value, pageSize.value, employeeNo.value)
+  else void props.loadFn(appliedKeyword.value, page.value, pageSize.value)
+}
+
 function onSearch() {
+  appliedKeyword.value = keyword.value.trim()
   page.value = 1
-  if (props.loadFn) void props.loadFn?.(keyword.value.trim(), 1, pageSize.value)
+  loadPage()
 }
 
 function onClear() {
   keyword.value = ''
-  page.value = 1
-  if (props.loadFn) void props.loadFn?.('', 1, pageSize.value)
+  onSearch()
 }
 
 function changePage(value: number) {
   page.value = value
-  if (props.loadFn) void props.loadFn?.(keyword.value.trim(), value, pageSize.value)
+  loadPage()
 }
 function changePageSize(value: number) {
   pageSize.value = value
   page.value = 1
-  if (props.loadFn) void props.loadFn?.(keyword.value.trim(), 1, value)
-}
-
-function onFilter() {
-  onSearch()
+  loadPage()
 }
 
 watch([() => props.modelValue, () => props.memberSearchKey], ([open]) => {
   if (open) {
     keyword.value = ''
-    selectMember(null)
+    appliedKeyword.value = ''
+    employeeNo.value = null
+    page.value = 1
+    if (props.loadFn) pageSize.value = 10
+    collapsed.value = new Set()
     grouped.value = false
   }
 })
@@ -182,7 +194,12 @@ function close() {
     <div class="focus-group-people-page">
       <UiSurface class="focus-group-people-surface" radius="all" min-width="0" padding="var(--ui-surface-padding-spacious)">
       <p v-if="props.error" class="focus-group-people-error" role="alert">{{ props.error }}</p>
-      <PerformanceListToolbar v-model:keyword="keyword" :employee-no="employeeNo" :member-search="memberPickerEnabled ? searchMembers : undefined" :member-search-key="memberSearchKey" :member-search-disabled="loading || Boolean(error)" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill :filter-disabled="props.loading" @update:employee-no="selectMember" @search="onSearch" @clear="onClear" @filter="onFilter"><template v-if="$slots.actions" #actions><slot name="actions" /></template></PerformanceListToolbar>
+      <PerformanceListToolbar v-model:keyword="keyword" :employee-no="employeeNo" :member-search="memberPickerEnabled ? searchMembers : undefined" :member-search-key="searchKey" :member-search-disabled="!loadFn && (loading || Boolean(error))" :search-placeholder="memberPickerEnabled ? '搜索成员' : '按部门、上级等搜索'" :search-aria-label="memberPickerEnabled ? '搜索成员' : '按部门、上级等搜索'" search-fill :filter-disabled="loading" @update:employee-no="selectMember" @search="onSearch" @clear="onClear" @filter="onSearch">
+        <template v-if="$slots.actions || (memberPickerEnabled && !useMemberPicker)" #actions>
+          <PerformanceSearchInput v-if="memberPickerEnabled && !useMemberPicker" v-model="keyword" placeholder="按部门、上级等搜索" aria-label="按部门、上级等搜索" @search="onSearch" @clear="onClear" />
+          <slot name="actions" />
+        </template>
+      </PerformanceListToolbar>
       <div class="focus-group-people-result" aria-live="polite"><span>{{ resultCount }}个结果</span><PerformancePeopleGrouping v-if="props.groups" v-model="grouped" :disabled="props.loading || Boolean(props.error)" /></div>
       <PerformanceManagementTable
         :rows="displayedRows"
@@ -232,7 +249,7 @@ function close() {
 .focus-group-people-dialog {
   z-index: var(--performance-people-dialog-z-index);
   --ui-fullscreen-background: var(--performance-page-surface);
-  --performance-fullscreen-content-bottom-space: 0px;
+  --performance-fullscreen-content-bottom-space: 0;
 }
 .focus-group-people-dialog--calibration { --performance-header-title-desc-gap: var(--spacing-3); }
 .focus-group-people-dialog--calibration :deep(.full-screen-modal-header-subtitle) { color: var(--performance-text-secondary); font: 400 var(--font-size-md)/var(--performance-input-line-height) var(--font-sans); }

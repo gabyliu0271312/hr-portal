@@ -137,6 +137,8 @@
         <PerformancePersonSelect
           :model-value="reconsiderationSettings(node).handler_employee_nos"
           :options="reconsiderationPeopleOptions"
+          open-on-search
+          :options-source="reconsiderationSearchResults === null ? 'local' : 'remote'"
           class="reconsideration-handler-select"
           aria-label="兜底复议处理人"
           placeholder="请选择"
@@ -336,25 +338,28 @@ const first360NodeKey = computed(() => {
 const peopleOptions = computed(() => props.peopleOptions)
 const reconsiderationLocked = computed(() => Boolean(props.projectStatus && props.projectStatus !== 'DRAFT'))
 const reconsiderationSearching = ref(false)
-const reconsiderationSearchResults = ref<PerformanceSearchSelectOption[]>([])
+const reconsiderationSearchResults = ref<PerformanceSearchSelectOption[] | null>(null)
 const reconsiderationSelectedPeople = ref(new Map<string, PerformanceSearchSelectOption>())
 let reconsiderationSearchVersion = 0
 const reconsiderationPeopleOptions = computed(() => {
+  if (reconsiderationSearchResults.value !== null) return reconsiderationSearchResults.value
   const selected = new Set(props.nodes.flatMap(node => draft.value.node_settings[nodeKey(node)]?.result_reconsideration?.handler_employee_nos || []))
   const options = [...props.peopleOptions, ...reconsiderationSelectedPeople.value.values()].filter(option => selected.has(option.value)).map(option => ({ ...option, showAvatar: true }))
-  return Array.from(new Map([...options, ...reconsiderationSearchResults.value].map(option => [option.value, option])).values())
+  return Array.from(new Map(options.map(option => [option.value, option])).values())
 })
 
 function resetReconsiderationSearch() {
   reconsiderationSearchVersion++
   reconsiderationSearching.value = false
-  reconsiderationSearchResults.value = []
+  reconsiderationSearchResults.value = null
 }
+watch(() => [props.cycleId, props.projectId, reconsiderationLocked.value], resetReconsiderationSearch)
 async function searchReconsiderationHandlers(keyword: string) {
   resetReconsiderationSearch()
   const query = keyword.trim()
   if (!query || !props.cycleId || reconsiderationLocked.value) return
   const version = reconsiderationSearchVersion
+  reconsiderationSearchResults.value = []
   reconsiderationSearching.value = true
   try {
     const people = await performanceProjectApi.searchEvaluatorPeople(props.cycleId, query)
@@ -643,7 +648,7 @@ function addPhase(node: PerformanceWorkflowNode) {
 function setReconsiderationHandlers(node: PerformanceWorkflowNode, value: string | string[] | null) {
   if (reconsiderationLocked.value) return
   const values = Array.isArray(value) ? value : value ? [value] : []
-  for (const option of reconsiderationSearchResults.value) {
+  for (const option of reconsiderationSearchResults.value ?? []) {
     if (values.includes(option.value)) reconsiderationSelectedPeople.value.set(option.value, option)
   }
   reconsiderationSettings(node).handler_employee_nos = [...new Set(values.filter(Boolean))]

@@ -58,8 +58,7 @@ const emit = defineEmits<{
 const filterButton = ref<InstanceType<typeof PerformanceFilterButton> | null>(null)
 const memberOptions = ref<PerformanceSearchSelectOption[]>([])
 const selectedMember = ref<PerformanceSearchSelectOption>()
-const memberOptionsWithSelection = computed(() => selectedMember.value?.value === props.employeeNo && selectedMember.value && !memberOptions.value.some(option => option.value === props.employeeNo)
-  ? [...memberOptions.value, selectedMember.value] : memberOptions.value)
+const selectedMemberOptions = computed(() => selectedMember.value ? [selectedMember.value] : [])
 const memberLoading = ref(false)
 const memberError = ref(false)
 let memberRequest = 0
@@ -68,7 +67,9 @@ let memberTimer: ReturnType<typeof setTimeout> | undefined
 function cancelMemberSearch() {
   ++memberRequest
   clearTimeout(memberTimer)
+  memberOptions.value = []
   memberLoading.value = false
+  memberError.value = false
 }
 
 function searchMembers(input: string) {
@@ -77,9 +78,7 @@ function searchMembers(input: string) {
   const provider = props.memberSearch
   if (!provider || !keyword) return
   const request = memberRequest
-  memberOptions.value = []
   memberLoading.value = true
-  memberError.value = false
   memberTimer = setTimeout(async () => {
     try {
       const people = await provider(keyword)
@@ -90,8 +89,7 @@ function searchMembers(input: string) {
         options.set(person.employee_no, {
           value: person.employee_no,
           label: person.display_name,
-          searchText: keyword,
-          subLabel: person.department || undefined,
+          subLabel: [person.department, person.employee_no].filter(Boolean).join(' · '),
           showAvatar: true,
           avatar_url: person.avatar_url,
           avatar_fallback_text: person.avatar_fallback_text,
@@ -110,15 +108,11 @@ function searchMembers(input: string) {
 function selectMember(value: string | string[] | null) {
   const employeeNo = typeof value === 'string' ? value : null
   const option = memberOptions.value.find(item => item.value === employeeNo)
-  selectedMember.value = option ? { ...option, searchText: ' ' } : undefined
+  selectedMember.value = option
   emit('update:employeeNo', employeeNo)
 }
 
-watch([() => props.memberSearchKey, () => props.memberSearch], () => {
-  cancelMemberSearch()
-  memberOptions.value = []
-  memberError.value = false
-}, { flush: 'sync' })
+watch([() => props.memberSearchKey, () => props.memberSearch], cancelMemberSearch, { flush: 'sync' })
 watch(() => props.employeeNo, value => { if (value !== selectedMember.value?.value) selectedMember.value = undefined })
 onBeforeUnmount(cancelMemberSearch)
 
@@ -136,6 +130,7 @@ function onFilterClick() {
     :search-width="searchWidth"
     :search-variant="searchVariant"
     :search-fill="searchFill"
+    :wrap="Boolean(memberSearch)"
     :gap="gap"
     @update:keyword="emit('update:keyword', $event)"
     @search="emit('search')"
@@ -144,15 +139,17 @@ function onFilterClick() {
     <template v-if="$slots.left" #left><slot name="left" /></template>
     <template #search>
       <slot v-if="$slots.search" name="search" />
-      <div v-else-if="memberSearch" class="search-input" :class="{ 'search-input--fill': searchFill }" :style="{ width: searchFill ? undefined : searchWidth }">
+      <div v-else-if="memberSearch" class="search-input" :class="{ 'search-input--fill': searchFill }" :style="{ width: searchFill ? undefined : searchWidth, maxWidth: '100%' }">
         <PerformancePersonSelect
           :key="memberSearchKey"
           :model-value="employeeNo ?? null"
-          :options="memberOptionsWithSelection"
+          :options="memberOptions"
+          :selected-options="selectedMemberOptions"
+          options-source="remote"
           :placeholder="searchPlaceholder"
           :aria-label="searchAriaLabel"
           :loading="memberLoading"
-          :empty-text="memberError ? '成员搜索失败，请重试' : '暂无可选项'"
+          :empty-text="memberError ? '成员搜索失败，请重试' : '没有找到相关成员'"
           :disabled="memberSearchDisabled"
           option-style="none"
           option-layout="detailed"

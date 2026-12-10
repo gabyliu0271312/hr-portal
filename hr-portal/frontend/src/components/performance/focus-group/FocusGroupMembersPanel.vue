@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { performanceFocusGroupApi, type PerformanceFocusGroupMember } from '@/api/performance'
 import PerformanceManagementTable from '../PerformanceManagementTable.vue'
 import PerformanceSearchInput from '../PerformanceSearchInput.vue'
+import PerformanceListToolbar from '../PerformanceListToolbar.vue'
 import PerformanceConfirmDialog from '../PerformanceConfirmDialog.vue'
 import MetricTemplateEmptyIllustration from '../MetricTemplateEmptyIllustration.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -24,6 +25,9 @@ const rows = ref<PerformanceFocusGroupMember[]>([])
 const loading = ref(false)
 const error = ref('')
 const keyword = ref('')
+const employeeNo = ref<string | null>(null)
+const memberSearchKey = computed(() => `${props.cycleId}:${props.groupId}:${keyword.value.trim()}`)
+let requestId = 0
 const removeOpen = ref(false)
 const removeTarget = ref<PerformanceFocusGroupMember | null>(null)
 const removing = ref(false)
@@ -40,7 +44,7 @@ const columns = computed<PerformanceTableColumn[]>(() => [
   ...(props.removable ? [{ key: 'action', label: '操作', width: 102, fixed: 'right' } as PerformanceTableColumn] : []),
 ])
 
-const filteredRows = computed(() => {
+const matchingRows = computed(() => {
   const query = keyword.value.trim()
   if (!query) return rows.value
   return rows.value.filter(person =>
@@ -48,19 +52,29 @@ const filteredRows = computed(() => {
       .filter(Boolean)
       .some(value => String(value).includes(query)))
 })
+const filteredRows = computed(() => employeeNo.value ? matchingRows.value.filter(person => person.value === employeeNo.value) : matchingRows.value)
+
+function searchMembers(query: string) {
+  const needle = query.toLowerCase()
+  return matchingRows.value
+    .map(person => ({ ...person, employee_no: person.value, display_name: person.display_name || person.label }))
+    .filter(person => person.display_name.toLowerCase().includes(needle) || person.employee_no.toLowerCase().includes(needle))
+}
 
 async function load() {
-  if (!props.cycleId || !props.groupId) return
-  loading.value = true
+  const request = ++requestId
   error.value = ''
+  if (!props.cycleId || !props.groupId) { loading.value = false; return }
+  loading.value = true
   try {
     const result = await performanceFocusGroupApi.members(props.cycleId, props.groupId)
-    rows.value = result.people
+    if (request === requestId) rows.value = result.people
   } catch (e: any) {
+    if (request !== requestId) return
     rows.value = []
     error.value = e?.response?.data?.detail || '成员加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (request === requestId) loading.value = false
   }
 }
 
@@ -102,11 +116,13 @@ function formatDateTime(value: string | null | undefined) {
 
 function refreshAfterAdd() {
   keyword.value = ''
+  employeeNo.value = null
   void load()
 }
 
 watch(() => [props.cycleId, props.groupId], () => {
   keyword.value = ''
+  employeeNo.value = null
   addOpen.value = false
   removeOpen.value = false
   removeTarget.value = null
@@ -117,20 +133,13 @@ watch(() => [props.cycleId, props.groupId], () => {
 
 <template>
   <div class="focus-group-members-panel">
-    <div class="focus-group-members-toolbar">
-      <UiButton v-if="maintainable" variant="outline-primary" :disabled="!cycleId || !groupId" @click="addOpen = true">添加</UiButton>
-      <div v-else class="focus-group-members-toolbar__placeholder" />
-      <div class="focus-group-members-tools">
-        <PerformanceSearchInput
-          v-model="keyword"
-          placeholder="搜索成员"
-          aria-label="搜索成员"
-          @search="search"
-          @clear="clearSearch"
-        />
-        <UiButton variant="secondary" class="focus-group-members-filter" @click="search">筛选</UiButton>
-      </div>
-    </div>
+    <PerformanceListToolbar class="focus-group-members-toolbar" keyword="" :employee-no="employeeNo" :member-search="searchMembers" :member-search-key="memberSearchKey" :member-search-disabled="loading || Boolean(error)" search-placeholder="搜索成员" search-aria-label="搜索成员" search-width="var(--search-input-width-wide)" @update:employee-no="employeeNo = $event">
+      <template v-if="maintainable" #left>
+        <UiButton variant="outline-primary" :disabled="!cycleId || !groupId" @click="addOpen = true">添加</UiButton>
+      </template>
+      <template #filters><UiButton variant="secondary" class="focus-group-members-filter" @click="search">筛选</UiButton></template>
+      <template #actions><PerformanceSearchInput v-model="keyword" placeholder="按部门、上级等搜索" aria-label="按部门、上级等搜索" @clear="clearSearch" /></template>
+    </PerformanceListToolbar>
     <PerformanceManagementTable
       :rows="filteredRows"
       :columns="columns"
@@ -192,22 +201,8 @@ watch(() => [props.cycleId, props.groupId], () => {
   gap: var(--spacing-3);
 }
 .focus-group-members-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   flex: none;
-  min-height: var(--performance-button-height);
-}
-.focus-group-members-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  min-width: 0;
-}
-.focus-group-members-tools :deep(.performance-search-input) {
-  flex: 0 1 var(--search-input-width-wide);
-  width: var(--search-input-width-wide);
-  min-width: 0;
+  margin-bottom: 0;
 }
 .focus-group-members-filter {
   min-width: var(--performance-button-min-width);

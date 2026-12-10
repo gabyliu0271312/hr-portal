@@ -444,19 +444,67 @@ describe('PerformanceReminderPanel', () => {
     expect(wrapper.find('.performance-export-button').exists()).toBe(true)
     expect(wrapper.get('.performance-export-button').attributes('disabled')).toBeDefined()
     expect(wrapper.find('.performance-reminder-panel__heading').exists()).toBe(false)
-    expect(wrapper.get('.performance-search-input').attributes('style')).toContain('var(--search-input-width)')
+    expect(wrapper.get('.search-input').attributes('style')).toContain('var(--search-input-width)')
     expect(wrapper.findAll('thead th').map(cell => cell.text())).toEqual(['姓名', '标准职位'])
   })
 
-  it('exports all matching pages with the applied search and visible columns', async () => {
+  it('searches opening candidates outside the current page without granting eligibility', async () => {
+    const { projectManagementApi } = await import('@/api/performance')
+    const people = Array.from({ length: 54 }, (_, index) => ({ employee_no: `E${index}`, display_name: `员工${index}`, project_id: 3, project_name: '项目甲', can_open: index !== 53, unavailable_reason: index === 53 ? 'MANUAL_OPENING_DISABLED' : null }))
+    const target = people.at(-1)!
+    const openingPeople = vi.spyOn(projectManagementApi, 'openingPeople').mockImplementation(async (_cycle, keyword = '', page = 1, size = 50, employeeNo) => {
+      const matched = people.filter(row => (!employeeNo || row.employee_no === employeeNo) && (!keyword || row.employee_no.includes(keyword) || row.display_name.includes(keyword)))
+      return { items: matched.slice((page - 1) * size, page * size), total: matched.length, page, page_size: size }
+    })
+    const wrapper = mount(PerformanceReminderPanel, { attachTo: document.body, props: { context, mode: 'open-result' } })
+    await flushPromises()
+    const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
+    expect(table.props('rows')).not.toContainEqual(expect.objectContaining({ employee_no: target.employee_no }))
+    const input = wrapper.get('input[role="combobox"][aria-label="搜索成员"]')
+    await input.trigger('focus')
+    expect(document.body.querySelector('[role="listbox"][aria-label="搜索成员选项"]')).toBeNull()
+    await input.setValue(target.employee_no)
+    await vi.waitFor(() => expect(document.body.querySelector('[role="option"]')?.textContent).toContain(target.display_name))
+    expect(openingPeople).toHaveBeenLastCalledWith(1, target.employee_no, 1, 50)
+    expect(table.props('total')).toBe(54)
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(openingPeople).toHaveBeenLastCalledWith(1, '', 1, 50, target.employee_no)
+    expect(table.props('total')).toBe(1)
+    expect(table.props('selectedKeys')).toEqual([])
+    expect(wrapper.get('tbody input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    await wrapper.getComponent(PerformanceExportButton).props('loadRows')()
+    expect(openingPeople).toHaveBeenLastCalledWith(1, '', 1, 100, target.employee_no)
+    await wrapper.get('[aria-label="搜索成员清空已选"]').trigger('click')
+    await flushPromises()
+    expect(table.props('total')).toBe(54)
+    expect(table.props('selectedKeys')).toHaveLength(53)
+  })
+
+  it('searches and exports preview members by exact employee number', async () => {
+    const provider = vi.fn().mockImplementation(async query => {
+      const items = ['E1', 'E10'].map((employeeNo, index) => ({ ...result().items[0], employee_no: employeeNo, task_id: index + 1, display_name: '同名员工' }))
+        .filter(item => !query.employeeNo || item.employee_no === query.employeeNo)
+      return { ...result(), items, total: items.length, capabilities: { ...result().capabilities, canExport: true } }
+    })
+    const wrapper = mount(PerformanceReminderPanel, { props: { context, provider, mode: 'preview' } })
+    await flushPromises()
+    const toolbar = wrapper.getComponent({ name: 'PerformanceListToolbar' })
+    expect(await toolbar.props('memberSearch')('同名员工')).toHaveLength(2)
+    expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '同名员工', page: 1, pageSize: 50 }))
+    toolbar.vm.$emit('update:employeeNo', 'E1')
+    await flushPromises()
+    const exported = await wrapper.getComponent(PerformanceExportButton).props('loadRows')()
+    expect(exported).toHaveLength(2)
+    expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '', employeeNo: 'E1', page: 1, pageSize: 100 }))
+  })
+
+  it('exports all matching pages and visible columns', async () => {
     const provider = vi.fn().mockImplementation(async query => {
       const all = Array.from({ length: 101 }, (_, index) => ({ ...result().items[0], task_id: index + 1, display_name: `员工${index + 1}` }))
       return { ...result(), items: all.slice((query.page - 1) * query.pageSize, query.page * query.pageSize), total: all.length, selectableCount: all.filter(item => item.selectable !== false).length, capabilities: { ...result().capabilities, canExport: true } }
     })
     const wrapper = mount(PerformanceReminderPanel, { props: { context, provider, mode: 'preview' } })
-    await flushPromises()
-    await wrapper.get('input[aria-label="搜索成员"]').setValue('员工')
-    await wrapper.get('input[aria-label="搜索成员"]').trigger('keyup.enter')
     await flushPromises()
     const drawer = wrapper.getComponent(PerformanceColumnVisibilityDrawer)
     drawer.vm.$emit('confirm', ['display_name'])
@@ -466,7 +514,7 @@ describe('PerformanceReminderPanel', () => {
     expect(exported).toHaveLength(102)
     expect(exported[0]).toEqual(['被评估人'])
     expect(exported.at(-1)).toEqual(['员工101'])
-    expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '员工', page: 2, pageSize: 100 }))
+    expect(provider).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '', page: 2, pageSize: 100 }))
     provider.mockResolvedValueOnce({ ...result(), items: Array.from({ length: 100 }, (_, index) => ({ ...result().items[0], task_id: index + 1 })), total: 101 }).mockRejectedValueOnce(new Error('failed page'))
     await expect(loadRows()).rejects.toThrow('failed page')
     wrapper.unmount()

@@ -7,7 +7,7 @@
     <UiSurface class="calibration-surface" radius="all" padding="var(--spacing-6)" min-width="0">
       <PerformanceLoadingIndicator v-if="initialLoading" class="calibration-entry-loading" label="正在加载校准授权" />
       <PerformancePromptNotice v-else type="info" multiline class="info-banner">以下校准任务均在你的管理范围内，你可协助校准人再将相应任务授权他人校准。{{ stageWindow ? `本阶段起止时间：${stageWindow.start} – ${stageWindow.end}` : '校准任务阶段时间以当前周期流程配置为准。' }}</PerformancePromptNotice>
-      <PerformanceListToolbar v-if="!initialLoading" v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill filter-disabled @search="load" @clear="load" />
+      <PerformanceListToolbar v-if="!initialLoading" keyword="" :employee-no="employeeNo" :member-search="searchCalibrators" :member-search-key="calibratorSearchKey" :member-search-disabled="loading || Boolean(error)" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill filter-disabled @update:employee-no="selectCalibrator" />
       <PerformanceManagementTable
         v-if="!initialLoading"
         :rows="pageRows"
@@ -81,13 +81,15 @@ import PerformanceConfirmDialog from '@/components/performance/PerformanceConfir
 import PerformanceInfoPopover from '@/components/performance/PerformanceInfoPopover.vue'
 import PerformanceCalibrationRuleSummary from '@/components/performance/PerformanceCalibrationRuleSummary.vue'
 import FocusGroupPeopleDialog from '@/components/performance/focus-group/FocusGroupPeopleDialog.vue'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 
 const route = useRoute()
 const router = useRouter()
 const cycleStore = usePerformanceProjectContextStore()
 const cycleId = ref(Number(route.query.cycle_id || cycleStore.activeCycleId || 0))
 const cycleOptions = computed(() => cycleStore.cycles.map(item => ({ value: String(item.cycle_id), label: item.cycle_name })))
-const keyword = ref('')
+const employeeNo = ref<string | null>(null)
+const calibratorSearchKey = computed(() => JSON.stringify([cycleId.value, route.query.management_role, route.query.project_id, employeeSwitchEpoch.value]))
 const rows = ref<Array<ProjectCalibrationAuthorization & { allow: string }>>([])
 const loading = ref(false)
 const initialLoading = ref(true)
@@ -96,10 +98,28 @@ const notice = ref('')
 const stageWindow = ref<{ start: string; end: string } | null>(null)
 const page = ref(1)
 const collapsed = ref(new Set<string>())
+function searchCalibrators(keyword: string) {
+  const query = keyword.toLowerCase()
+  return rows.value.flatMap(row => {
+    const employeeNo = row.calibrator_employee_no
+    return employeeNo && [row.calibrator, employeeNo].some(value => value.toLowerCase().includes(query)) ? [{
+      employee_no: employeeNo,
+      display_name: row.calibrator,
+      avatar_url: row.calibrator_avatar_url,
+      avatar_fallback_text: row.calibrator_avatar_fallback_text,
+    }] : []
+  })
+}
+function selectCalibrator(value: string | null) {
+  employeeNo.value = value
+  page.value = 1
+  collapsed.value = new Set()
+}
 const visibleRows = computed(() => {
+  const matchingRows = employeeNo.value ? rows.value.filter(row => row.calibrator_employee_no === employeeNo.value) : rows.value
   const children = new Map<string | null, typeof rows.value>()
-  const ids = new Set(rows.value.map(row => row.id))
-  for (const row of rows.value) {
+  const ids = new Set(matchingRows.map(row => row.id))
+  for (const row of matchingRows) {
     const parent = row.parent_id && row.parent_id !== row.id && ids.has(row.parent_id) ? row.parent_id : null
     children.set(parent, [...(children.get(parent) || []), row])
   }
@@ -170,7 +190,7 @@ async function load() {
     if (current !== sequence) return
     stageWindow.value = result.start_at && result.end_at ? { start: formatDate(result.start_at), end: formatDate(result.end_at) } : null
     collapsed.value = new Set()
-    rows.value = result.items.filter(item => !keyword.value.trim() || item.calibrator.toLowerCase().includes(keyword.value.trim().toLowerCase())).map(item => ({ ...item, allow: item.allow_authorize ? '是' : '否' }))
+    rows.value = result.items.map(item => ({ ...item, allow: item.allow_authorize ? '是' : '否' }))
   } catch { if (current === sequence) error.value = '校准授权加载失败，请稍后重试' } finally {
     if (current === sequence) { loading.value = false; initialLoading.value = false }
   }
@@ -188,13 +208,14 @@ async function confirmRevoke() {
 function formatDate(value: string | null) { return value ? new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) + '（GMT+8）' : '--' }
 function selectCycle(value: string | string[] | null) {
   cycleId.value = Number(value)
-  page.value = 1
+  selectCalibrator(null)
   const { project_id: _project, ...query } = route.query
   void router.replace({ query: { ...query, cycle_id: String(cycleId.value) } })
 }
 function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id, from_authorization: '1' } }) }
-watch(() => [route.query.cycle_id, route.query.management_role, route.query.project_id], () => {
+watch(() => [route.query.cycle_id, route.query.management_role, route.query.project_id, employeeSwitchEpoch.value], () => {
   cycleId.value = Number(route.query.cycle_id || cycleStore.activeCycleId || 0)
+  selectCalibrator(null)
   peopleOpen.value = false
   peopleTarget.value = null
   dialogOpen.value = false

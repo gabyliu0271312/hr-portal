@@ -49,8 +49,8 @@ const descriptionEn = ref('')
 const nameHasEnglish = ref(false)
 const descriptionHasEnglish = ref(false)
 const followeeIds = ref<string[]>([])
-const searchOptions = ref<PerformanceSearchSelectOption[]>([])
-const followeeOptions = computed(() => personOptions(followeeIds.value))
+const searchOptions = ref<PerformanceSearchSelectOption[] | null>(null)
+const followeeOptions = computed(() => searchOptions.value ?? personOptions(followeeIds.value))
 const rulePersonOptions = computed(() => personOptions(scopeGroups.value.flatMap(group => group.conditions
   .filter(condition => ['employee', 'directLeader', 'superior'].includes(condition.field))
   .flatMap(condition => condition.values))))
@@ -102,7 +102,7 @@ function setRole(key: keyof typeof roles.value, value: boolean) {
 
 function personOptions(selectedValues: string[]) {
   const selected = new Set(selectedValues)
-  const people = new Map(searchOptions.value.map(person => [person.value, person]))
+  const people = new Map<string, PerformanceSearchSelectOption>()
   for (const person of options.value?.people || []) {
     if (selected.has(person.value)) people.set(person.value, {
       value: person.value, label: person.label, subLabel: person.sub_label || undefined,
@@ -113,12 +113,14 @@ function personOptions(selectedValues: string[]) {
 
 function searchPeople(keyword: string) {
   const query = keyword.trim()
-  if (!query || !cycleId.value) return
+  const cycle = cycleId.value
   if (peopleSearchTimer) clearTimeout(peopleSearchTimer)
   const version = ++peopleSearchVersion
+  searchOptions.value = query && cycle ? [] : null
+  if (!query || !cycle) return
   peopleSearchTimer = setTimeout(async () => {
     try {
-      const result = await performanceFocusGroupApi.searchPeople(cycleId.value!, query)
+      const result = await performanceFocusGroupApi.searchPeople(cycle, query)
       if (version !== peopleSearchVersion) return
       searchOptions.value = result.map(person => ({ value: person.value, label: person.label, subLabel: person.sub_label || undefined }))
     } catch {
@@ -239,10 +241,8 @@ function goBack() {
 }
 
 onMounted(() => { if (!isProjectTab.value) { void loadOptions(); void loadDetail() } })
-onBeforeUnmount(() => {
-  peopleSearchVersion += 1
-  if (peopleSearchTimer) clearTimeout(peopleSearchTimer)
-})
+watch([cycleId, groupId, isProjectTab, scopeMode, viewPermission], () => searchPeople(''))
+onBeforeUnmount(() => searchPeople(''))
 </script>
 
 <template>
@@ -256,7 +256,7 @@ onBeforeUnmount(() => {
         <PerformanceLocalizedInput v-model="descriptionZh" label="人员组说明" input-id="focus-group-description-zh" placeholder="请输入人员组说明" @add-language="descriptionHasEnglish = true" />
         <PerformanceLocalizedInput v-if="descriptionHasEnglish" v-model="descriptionEn" label="英文说明" input-id="focus-group-description-en" placeholder="请输入英文说明" />
         <PerformanceFormItem label="关注人">
-          <PerformancePersonSelect v-model="followeeIds" :options="followeeOptions" multiple aria-label="关注人" placeholder="搜索关注人" option-style="checkmark" @search="searchPeople" />
+          <PerformancePersonSelect v-model="followeeIds" :options="followeeOptions" multiple open-on-search :options-source="searchOptions === null ? 'local' : 'remote'" aria-label="关注人" placeholder="搜索关注人" option-style="checkmark" @search="searchPeople" @close="searchPeople('')" />
         </PerformanceFormItem>
         <PerformanceFormItem label="该人员组对谁可见" class="focus-group-create-visibility">
           <PerformanceRadioGroup v-model="viewPermission" :options="viewPermissionOptions" name="focus-group-view-permission" direction="horizontal" :gap="24" :style="{ gap: 'var(--spacing-6)' }" aria-label="该人员组对谁可见" />
@@ -300,6 +300,7 @@ onBeforeUnmount(() => {
                   :allowed-fields="[...allowedScopeFields]"
                   :organization-tree="organizationTree"
                   :person-options="rulePersonOptions"
+                  :remote-person-options="searchOptions"
                   :employee-type-options="employeeTypeOptions"
                   :snapshot-options="options || undefined"
                   group-title-pattern="条件组 {index}"

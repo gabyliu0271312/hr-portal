@@ -80,6 +80,36 @@ describe('FocusGroupChangeLogPanel', () => {
     expect(wrapper.text()).toContain('甲')
   })
 
+  it('looks up candidates outside the rendered page and updates the table on selection and clear', async () => {
+    vi.spyOn(performanceFocusGroupApi, 'changeLog').mockResolvedValue({ total: 1, items: [changeLogItem({ user_ids: ['E001', 'E0010'], count: 2 })] })
+    const first = { employee_no: 'E001', display_name: '页面内人员' }
+    const target = { employee_no: 'E0010', display_name: '另一页人员' }
+    const people = vi.spyOn(performanceFocusGroupApi, 'changePeople').mockImplementation(async (_cycle, _group, _event, _ids, _page, _size, _keyword, person) =>
+      person ? { total: 1, items: [target] } : { total: 2, items: [first] },
+    )
+    const wrapper = mount(FocusGroupChangeLogPanel, {
+      props: { cycleId: 1, groupId: 8 },
+      global: { stubs: { teleport: true, PerformanceManagementTable: managementTableStub } },
+    })
+    await flushPromises()
+    await wrapper.get('.focus-group-changelog-count').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('另一页人员')
+    await wrapper.get('input[aria-label="搜索成员"]').setValue('E0010')
+    await vi.waitFor(() => expect(wrapper.find('[aria-label="搜索成员选项"] [role="option"]').exists()).toBe(true))
+    expect(people).toHaveBeenLastCalledWith(1, 8, 1, ['E001', 'E0010'], 1, 50, '', { person_keyword: 'E0010' })
+    await wrapper.get('[aria-label="搜索成员选项"] [role="option"]').trigger('click')
+    await flushPromises()
+    expect(people).toHaveBeenLastCalledWith(1, 8, 1, ['E001', 'E0010'], 1, 10, '', { employee_no: 'E0010' })
+    expect(wrapper.get('.focus-group-people-result').text()).toContain('1个结果')
+    expect(wrapper.get('.focus-group-people-dialog').text()).not.toContain('页面内人员')
+    await wrapper.get('[aria-label="搜索成员清空已选"]').trigger('click')
+    await flushPromises()
+    expect(people).toHaveBeenLastCalledWith(1, 8, 1, ['E001', 'E0010'], 1, 10, '')
+    expect(wrapper.get('.focus-group-people-result').text()).toContain('2个结果')
+    wrapper.unmount()
+  })
+
   it('renders empty state when no records', async () => {
     vi.spyOn(performanceFocusGroupApi, 'changeLog').mockResolvedValue({ total: 0, items: [] })
     const wrapper = mount(FocusGroupChangeLogPanel, {

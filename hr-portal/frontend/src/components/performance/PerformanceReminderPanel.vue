@@ -12,7 +12,7 @@
           :employee-no="employeeNo"
           :member-search="memberPickerEnabled ? searchMembers : undefined"
           :member-search-key="memberSearchKey"
-          :member-search-disabled="actionLoading || remindConfirmOpen || delegationOpen"
+          :member-search-disabled="actionLoading || confirmOpen || remindConfirmOpen || delegationOpen"
           search-placeholder="搜索成员"
           search-aria-label="搜索成员"
           :filter-disabled="!filterOptionsProvider || actionLoading || remindConfirmOpen"
@@ -165,7 +165,7 @@ const searchKeyword = ref('')
 const loadedKeyword = ref('')
 const employeeNo = ref<string | null>(null)
 const loadedEmployeeNo = ref<string | null>(null)
-const memberPickerEnabled = computed(() => props.mode === 'cycle-remind' && props.useMemberPicker)
+const memberPickerEnabled = computed(() => props.mode === 'open-result' || props.mode === 'preview' || (props.mode === 'cycle-remind' && props.useMemberPicker))
 const columnsInitialized = ref(false)
 const rows = ref<ReminderListResult['items']>([])
 const columns = ref<ReminderColumn[]>(defaultReminderColumns)
@@ -331,7 +331,8 @@ async function defaultProvider(query: Parameters<ReminderProvider>[0], silent = 
     }
   }
   if (props.mode === 'open-result') {
-    const result = await projectManagementApi.openingPeople(props.context.cycleId, query.keyword.trim(), query.page, query.pageSize)
+    const args = [query.context.cycleId, query.keyword.trim(), query.page, query.pageSize] as const
+    const result = query.employeeNo ? await projectManagementApi.openingPeople(...args, query.employeeNo) : await projectManagementApi.openingPeople(...args)
     const items = result.items.map(item => ({
       job_family: null, job_category: null, standard_position: null, position_level: null,
       job_sequence: null, hire_date: null, department: null, employee_type: null, employment_status: null,
@@ -461,7 +462,7 @@ async function initialize() {
 }
 
 function selectMember(value: string | null) {
-  if (!memberPickerEnabled.value || value === employeeNo.value || actionLoading.value || remindConfirmOpen.value || delegationOpen.value) return
+  if (!memberPickerEnabled.value || value === employeeNo.value || actionLoading.value || confirmOpen.value || remindConfirmOpen.value || delegationOpen.value) return
   employeeNo.value = value
   searchKeyword.value = ''
   page.value = 1
@@ -657,24 +658,24 @@ onBeforeUnmount(() => { disposed = true; requestSequence++ })
 </script>
 
 <style scoped>
-.performance-reminder-panel :deep(.performance-sort-header) { height:22px; font-weight:400; }
-.reminder-target :deep(.member-avatar) { width:20px; height:20px; flex-basis:20px; }
+.performance-reminder-panel :deep(.performance-sort-header) { height:var(--ui-table-sort-header-height); font-weight:400; }
+.reminder-target :deep(.member-avatar) { width:var(--performance-member-avatar-size-sm); height:var(--performance-member-avatar-size-sm); flex-basis:var(--performance-member-avatar-size-sm); }
 .performance-reminder-panel__description.is-statistics { display:flex; align-items:center; flex-wrap:wrap; }
-.is-statistics > span + span::before { content:''; display:inline-block; height:12px; margin:0 12px; border-left:1px solid var(--perf-n-300); vertical-align:middle; }
+.is-statistics > span + span::before { content:''; display:inline-block; height:var(--spacing-3); margin:0 var(--spacing-3); border-left:var(--ui-control-border-width) solid var(--perf-n-300); vertical-align:middle; }
 
-.performance-reminder-panel :deep(.selection-bar) { left:0!important; right:0!important; bottom:0; width:100vw; z-index:30; height:60px; padding:0 20px; }
-.performance-reminder-panel :deep(.selection-bar-spacer) { height:60px; }
+.performance-reminder-panel :deep(.selection-bar) { left:0!important; right:0!important; bottom:0; width:100vw; z-index:30; height:calc(var(--spacing-5) * 3); padding:0 var(--spacing-5); }
+.performance-reminder-panel :deep(.selection-bar-spacer) { height:calc(var(--spacing-5) * 3); }
 .performance-reminder-panel :deep(thead .feishu-cell) { font-weight:400; }
 
 .cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .completion-text { color: var(--color-primary); }
-.performance-reminder-panel :deep(.performance-button svg) { display:inline-block; width:14px; height:14px; margin-right:4px; flex:none; }
-.reminder-target { display:inline-flex; max-width:100%; padding:2px 8px; border-radius:16px; background:var(--perf-n-200); }
-.table-state { display:grid; min-height:220px; place-content:center; gap:8px; color:var(--perf-n-600); }
+.performance-reminder-panel :deep(.performance-button svg) { display:inline-block; width:var(--performance-filter-icon-size); height:var(--performance-filter-icon-size); margin-right:var(--spacing-1); flex:none; }
+.reminder-target { display:inline-flex; max-width:100%; padding:var(--radius-xs) var(--spacing-2); border-radius:calc(var(--radius-lg) * 2); background:var(--perf-n-200); }
+.table-state { display:grid; min-height:var(--ui-table-empty-height); place-content:center; gap:var(--spacing-2); color:var(--perf-n-600); }
 .table-state--error { color:var(--performance-completion-error-color); }
 
 .performance-reminder-panel.is-preview .performance-reminder-card__toolbar :deep(.search-input) { flex: 0 1 var(--search-input-width); max-width: var(--search-input-width); }
 .performance-reminder-panel.is-preview .performance-reminder-card__toolbar :deep(.list-toolbar) { flex-wrap: wrap; }
-.performance-reminder-panel{display:flex;min-width:0;min-height:100%;flex-direction:column}.performance-reminder-panel__heading{margin:0 0 var(--spacing-4)}.performance-reminder-panel__heading h2{margin:0;color:var(--perf-n-900);font-size:var(--page-title-size);font-weight:600;line-height:var(--page-title-line-height)}.performance-reminder-panel__description{margin:0;color:var(--perf-n-600);font-size:var(--font-size-md);line-height:var(--page-title-desc-line-height)}.performance-reminder-card{position:relative;display:flex;min-width:0;min-height:0;flex:1 0 auto;flex-direction:column;padding:0 var(--spacing-6) var(--spacing-6);box-sizing:border-box;border:1px solid transparent;border-radius:var(--radius-lg);background:var(--color-bg-card);box-shadow:var(--performance-member-scope-shadow);--performance-table-container-padding:var(--performance-review-surface-inset)}.card-sticky-mask{position:sticky;top:calc(-1 * var(--performance-table-container-padding, 0px));z-index:19;flex:none;height:var(--spacing-5);margin:0 calc(-1 * var(--spacing-6));border-radius:var(--radius-lg) var(--radius-lg) 0 0;background:var(--color-bg-card)}.performance-reminder-card__toolbar{margin:0 calc(-1 * var(--spacing-6));padding:0 var(--spacing-6);background:var(--color-bg-card)}.performance-reminder-card__toolbar :deep(.list-toolbar){margin:0 calc(-1 * var(--spacing-6));padding:0 var(--spacing-6);background:var(--color-bg-card)}
-.performance-reminder-card__toolbar + .performance-table-summary{margin-top:16px;margin-bottom:6.666667px}.performance-reminder-card__toolbar :deep(.search-input){flex:1;min-width:0}.performance-reminder-notice{margin-top:var(--spacing-3);color:var(--color-primary);font-size:var(--font-size-md);line-height:var(--page-title-desc-line-height)}
+.performance-reminder-panel{display:flex;min-width:0;min-height:100%;flex-direction:column}.performance-reminder-panel__heading{margin:0 0 var(--spacing-4)}.performance-reminder-panel__heading h2{margin:0;color:var(--perf-n-900);font-size:var(--page-title-size);font-weight:600;line-height:var(--page-title-line-height)}.performance-reminder-panel__description{margin:0;color:var(--perf-n-600);font-size:var(--font-size-md);line-height:var(--page-title-desc-line-height)}.performance-reminder-card{position:relative;display:flex;min-width:0;min-height:0;flex:1 0 auto;flex-direction:column;padding:0 var(--spacing-6) var(--spacing-6);box-sizing:border-box;border:var(--ui-control-border-width) solid transparent;border-radius:var(--radius-lg);background:var(--color-bg-card);box-shadow:var(--performance-member-scope-shadow);--performance-table-container-padding:var(--performance-review-surface-inset)}.card-sticky-mask{position:sticky;top:calc(-1 * var(--performance-table-container-padding, 0));z-index:19;flex:none;height:var(--spacing-5);margin:0 calc(-1 * var(--spacing-6));border-radius:var(--radius-lg) var(--radius-lg) 0 0;background:var(--color-bg-card)}.performance-reminder-card__toolbar{margin:0 calc(-1 * var(--spacing-6));padding:0 var(--spacing-6);background:var(--color-bg-card)}.performance-reminder-card__toolbar :deep(.list-toolbar){margin:0 calc(-1 * var(--spacing-6));padding:0 var(--spacing-6);background:var(--color-bg-card)}
+.performance-reminder-card__toolbar + .performance-table-summary{margin-top:var(--page-gap-toolbar-table);margin-bottom:calc(var(--spacing-5) / 3)}.performance-reminder-card__toolbar :deep(.search-input){flex:1;min-width:0}.performance-reminder-notice{margin-top:var(--spacing-3);color:var(--color-primary);font-size:var(--font-size-md);line-height:var(--page-title-desc-line-height)}
 </style>

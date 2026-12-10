@@ -1144,6 +1144,7 @@ async def test_calibration_same_handler_rules_stay_separate_with_overlap(monkeyp
     roots = [row for row in rows if row["source"] == "BACKEND"]
     assert [row["source_rule_id"] for row in roots] == ["a", "b"]
     assert len({row["id"] for row in roots}) == 2 and [row["calibrator"] for row in roots] == ["H", "H"]
+    assert [row["calibrator_employee_no"] for row in roots] == ["H", "H"]
     assert [row["task_ids"] for row in roots] == [[7, 8], [7]]
     assert [row["authorized_count"] for row in roots] == [2, 1]
     assert [row["allow_authorize"] for row in roots] == [True, False]
@@ -1152,6 +1153,7 @@ async def test_calibration_same_handler_rules_stay_separate_with_overlap(monkeyp
     assert [row["distribution_info"]["rules"] for row in roots] == [[distributions[0]], [distributions[1]]]
     children = [row for row in rows if row["source"] == "DELEGATION"]
     assert len(children) == 1 and children[0]["source_rule_id"] == "a" and children[0]["task_ids"] == [7]
+    assert children[0]["calibrator_employee_no"] == "R"
     assert roots[0]["parent_id"] is None and children[0]["parent_id"] == roots[0]["id"]
     assert roots[0]["unauthorized_task_ids"] == [8]
     assert roots[1]["unauthorized_count"] == 1 and roots[1]["unauthorized_task_ids"] == [7]
@@ -6346,6 +6348,10 @@ def statistics_db(monkeypatch):
             elif model is PerformanceProjectMember:
                 snapshot_id = params.get("snapshot_id_1", self.snapshots.get(params.get("project_id_1")))
                 rows = [item for item in self.members if item.snapshot_id == snapshot_id]
+                if len(statement.column_descriptions) == 3:
+                    selected = sorted((item for item in rows if item.employee_no in params["employee_no_1"]),
+                                      key=lambda item: (item.display_name, item.employee_no))[:params["param_1"]]
+                    return SimpleNamespace(all=lambda: [(index, item.employee_no, item.display_name) for index, item in enumerate(selected, 1)])
             elif model is PerformanceProjectNodeSnapshot:
                 rows = sorted([item for item in self.nodes if item.project_id == params["project_id_1"] and ("node_type_1" not in params or item.node_type == params["node_type_1"])], key=lambda item: item.node_order)
             elif model is PerformanceNodeTask:
@@ -6482,6 +6488,31 @@ async def test_report_drilldown_statistics_search_sort_pagination(report_drilldo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("report_kind,selection", [("statistics", {"row_key": "level:J6", "rating_key": "five"}), ("comparison", {})])
+async def test_report_drilldown_candidates_and_exact_employee_preserve_cell(report_drilldown, report_kind, selection):
+    data = report_drilldown
+    _add_report_dimension(data.db)
+    data.db.members[0].display_name = "同名员工"
+    for employee, level, rating, potential in [("E0010", "J6", "five", "high"), ("HIDDEN", "J7", "one", "low"), ("OTHER", "J6", "five", "high")]:
+        data.db.members.append(_statistics_member(employee, display_name="同名员工" if employee != "OTHER" else "另一员工", position_level=level))
+        task = _statistics_task(employee, rating, task_id=101 + len(data.db.tasks))
+        task.answers["potential"] = potential
+        data.db.tasks.append(task)
+    data.db.tasks[0].answers["potential"] = "high"
+    read = getattr(data, report_kind)
+    result = await read(**selection, keyword="同名", candidates_only=True, page_size=200)
+    assert [item.employee_no for item in result.items] == ["E001", "E0010"]
+    assert result.page_size == 50 and not result.allowed_column_keys and data.calls == []
+    task_queries = [query.compile().params for query in data.db.queries if "target_employee_no_1" in query.compile().params]
+    assert task_queries and all(set(params["target_employee_no_1"]) == {"E001", "E0010", "HIDDEN"} for params in task_queries)
+    assert [item.employee_no for item in (await read(**selection, keyword=" e0010 ", candidates_only=True)).items] == ["E0010"]
+    assert not (await read(**selection, keyword="%", candidates_only=True)).items
+    assert not (await read(**selection, keyword=" ", candidates_only=True)).items
+    assert [item.employee_no for item in (await read(**selection, employee_no="E001", keyword="ignored")).items] == ["E001"]
+    assert not (await read(**selection, employee_no="HIDDEN")).items
+
+
+@pytest.mark.asyncio
 async def test_report_drilldown_comparison_dimension_and_invalid_axes(report_drilldown):
     from fastapi import HTTPException
     data = report_drilldown
@@ -6533,6 +6564,11 @@ async def test_report_drilldown_comparison_history_independent_permissions_and_c
         (1, {"E001", "HISTORY_HIDDEN"}, {"employee_nos": {"E001"}, "report_drilldown": True}),
     ]
     assert set(seen) == {(1, "performance.frontend.data-view"), (2, "performance.frontend.data-view")}
+    db.members[0].display_name = "本期姓名"
+    result = await data.comparison(kind="history", x_rating_key="one", y_rating_key="five", history_cycle_id=2, keyword="本期", candidates_only=True)
+    assert [item.employee_no for item in result.items] == ["E001"]
+    for employee_no in ["CURRENT_HIDDEN", "HISTORY_HIDDEN"]:
+        assert not (await data.comparison(kind="history", x_rating_key="one", y_rating_key="five", history_cycle_id=2, employee_no=employee_no)).items
     with pytest.raises(HTTPException) as raised:
         await data.comparison(kind="history", history_cycle_id=999)
     assert raised.value.detail == "INVALID_HISTORY_CYCLE"
@@ -6596,6 +6632,7 @@ async def test_report_drilldown_http_query_validation():
             ("statistics", {"cycle_id": 0}), ("statistics", {"dimension": "unknown"}),
             ("statistics", {"page": 0}), ("statistics", {"page_size": 201}),
             ("statistics", {"sort_order": "invalid"}), ("statistics", {"project_id": 0}),
+            ("statistics", {"employee_no": ""}), ("statistics", {"candidates_only": "invalid"}),
             ("comparison", {"kind": "unknown"}), ("comparison", {"history_cycle_id": 0}),
         ]:
             query = {"cycle_id": 1, **({"kind": "dimension", "x_rating_key": "five", "y_rating_key": "high"} if path == "comparison" else {}), **params}

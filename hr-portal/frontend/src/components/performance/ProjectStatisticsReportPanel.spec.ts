@@ -7,6 +7,7 @@ import ProjectReportMatrix from './ProjectReportMatrix.vue'
 import ProjectStatisticsReportPanel from './ProjectStatisticsReportPanel.vue'
 import ProjectReportDistribution from './ProjectReportDistribution.vue'
 import MatrixPeopleDialog from './MatrixPeopleDialog.vue'
+import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import { projectManagementApi, type ProjectMemberPage } from '@/api/performance'
 import ProjectReportNavigation from './ProjectReportNavigation.vue'
 import PerformanceReportCommentButton from './PerformanceReportCommentButton.vue'
@@ -207,6 +208,14 @@ describe('ProjectStatisticsReportPanel', () => {
       await flushPromises()
       expect(people).toHaveBeenCalledWith(7, { type: 'statistics', dimension: 'department', indicatorKey: 'chosen', rowKey: undefined, ratingKey: 'good' }, { keyword: undefined, page: 1, pageSize: 50, sortBy: 'name', sortOrder: 'asc' }, { management_role: 'hrbp', project_id: 9 })
       const dialog = wrapper.getComponent(MatrixPeopleDialog)
+      const toolbar = dialog.getComponent(PerformanceListToolbar)
+      expect((await toolbar.props('memberSearch')!('钻取')).map(item => item.employee_no)).toEqual(['E1'])
+      expect(people).toHaveBeenLastCalledWith(7, expect.objectContaining({ type: 'statistics', indicatorKey: 'chosen', ratingKey: 'good' }),
+        { keyword: '钻取', page: 1, pageSize: 50, candidatesOnly: true }, { management_role: 'hrbp', project_id: 9 })
+      toolbar.vm.$emit('update:employeeNo', 'E1')
+      await flushPromises()
+      expect(people).toHaveBeenLastCalledWith(7, expect.objectContaining({ type: 'statistics', ratingKey: 'good' }),
+        { keyword: undefined, employeeNo: 'E1', page: 1, pageSize: 50, sortBy: 'name', sortOrder: 'asc' }, { management_role: 'hrbp', project_id: 9 })
       expect(dialog.text()).toContain('钻取人员')
       expect(dialog.findAll('thead th').map(cell => cell.text())).toEqual(['姓名', '价值贡献', '价值观'])
       expect(dialog.findAll('tbody td').map(cell => cell.text())).toEqual(['钻取人员', '优秀', '符合预期'])
@@ -237,7 +246,7 @@ describe('ProjectStatisticsReportPanel', () => {
       await wrapper.setProps({ noteScope: { management_role: 'hrbp', project_id: 9 } })
       await flushPromises()
       expect(wrapper.getComponent(MatrixPeopleDialog).props('modelValue')).toBe(true)
-      expect(people).toHaveBeenCalledTimes(1)
+      expect(people).toHaveBeenCalledTimes(3)
       await wrapper.setProps({ cycleId: 8 })
       await flushPromises()
       expect(wrapper.findComponent(MatrixPeopleDialog).exists()).toBe(false)
@@ -256,7 +265,14 @@ describe('ProjectStatisticsReportPanel', () => {
       expect(peopleProvider).not.toHaveBeenCalled()
       component.vm.$emit('cell', { rowKey: 'B', columnKey: 'A', count: 2 })
       await flushPromises()
-      expect(peopleProvider).toHaveBeenCalledWith({ type: 'comparison', kind: 'history', xKey: 'historic', yKey: 'current', historyCycleId: 3, xRatingKey: 'A', yRatingKey: 'B' }, expect.objectContaining({ page: 1, pageSize: 50 }))
+      const selection = { type: 'comparison', kind: 'history', xKey: 'historic', yKey: 'current', historyCycleId: 3, xRatingKey: 'A', yRatingKey: 'B' }
+      expect(peopleProvider).toHaveBeenCalledWith(selection, expect.objectContaining({ page: 1, pageSize: 50 }))
+      const toolbar = wrapper.getComponent(MatrixPeopleDialog).getComponent(PerformanceListToolbar)
+      await toolbar.props('memberSearch')!('e1')
+      expect(peopleProvider).toHaveBeenLastCalledWith(selection, { keyword: 'e1', page: 1, pageSize: 50, candidatesOnly: true })
+      toolbar.vm.$emit('update:employeeNo', 'E1')
+      await flushPromises()
+      expect(peopleProvider).toHaveBeenLastCalledWith(selection, expect.objectContaining({ employeeNo: 'E1', keyword: undefined, page: 1 }))
     } finally { wrapper.unmount() }
   })
   it('saves private notes, cancels drafts, clears content and reloads persisted content', async () => {

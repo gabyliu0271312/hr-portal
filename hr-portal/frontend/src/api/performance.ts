@@ -325,6 +325,7 @@ export interface ProjectCalibrationAuthorization {
   can_authorize: boolean
   can_revoke: boolean
   calibrator: string
+  calibrator_employee_no?: string | null
   calibrator_avatar_url?: string | null
   calibrator_avatar_fallback_text?: string | null
   status: string
@@ -595,9 +596,9 @@ export interface PerformanceReview360VoluntaryResult {
 }
 
 export const performanceReview360FeedbackApi = {
-  async list(projectId: number | string, keyword?: string, nodeId?: string, page?: number, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc'): Promise<PerformanceReview360FeedbackList> {
+  async list(projectId: number | string, keyword?: string, nodeId?: string, page?: number, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc', employeeNo?: string): Promise<PerformanceReview360FeedbackList> {
     const { data } = await api.get<PerformanceReview360FeedbackList>(`/performance/review-360/feedback/projects/${projectId}`, {
-      params: { ...(keyword ? { keyword } : {}), ...(nodeId ? { node_id: nodeId } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) },
+      params: { ...(keyword ? { keyword } : {}), ...(nodeId ? { node_id: nodeId } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) },
     })
     return data
   },
@@ -1461,12 +1462,18 @@ export interface ReportPeopleQuery {
 }
 export interface PeoplePageQuery {
   keyword?: string
+  employeeNo?: string
+  candidatesOnly?: boolean
   page: number
   pageSize: number
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
 }
 export type PerformancePeopleProvider = (query: PeoplePageQuery) => Promise<ProjectMemberPage>
+const reportPeoplePageParams = (query: PeoplePageQuery) => ({
+  keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
+  ...(query.employeeNo ? { employee_no: query.employeeNo } : {}), ...(query.candidatesOnly ? { candidates_only: true } : {}),
+})
 export interface MatrixPeopleSelection {
   level: string
   ratingKey: string
@@ -1575,7 +1582,7 @@ function matrixPeopleParams(selection: MatrixPeopleSelection, query: PeoplePageQ
   return {
     ...memberFilterParams(filters), ...(selection.indicatorKey ? { indicator_key: selection.indicatorKey } : {}),
     matrix_level: selection.level, matrix_rating: selection.ratingKey, matrix_bu: selection.bu ?? undefined,
-    keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
+    ...reportPeoplePageParams({ ...query, candidatesOnly: false }),
   }
 }
 
@@ -1854,8 +1861,8 @@ export const projectManagementApi = {
     const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${encodeURIComponent(String(projectId))}/reminder-tasks/remind`, { node_id: nodeId, task_ids: taskIds })
     return data
   },
-  async openingPeople(cycleId: number, keyword = '', page = 1, pageSize = 50): Promise<PerformanceResultOpeningPage> {
-    const { data } = await api.get<PerformanceResultOpeningPage>(`/performance/cycles/${cycleId}/result-opening/people`, { params: { keyword: keyword || undefined, page, page_size: pageSize } })
+  async openingPeople(cycleId: number, keyword = '', page = 1, pageSize = 50, employeeNo?: string): Promise<PerformanceResultOpeningPage> {
+    const { data } = await api.get<PerformanceResultOpeningPage>(`/performance/cycles/${cycleId}/result-opening/people`, { params: { keyword: keyword || undefined, page, page_size: pageSize, ...(employeeNo ? { employee_no: employeeNo } : {}) } })
     return data
   },
   async openResults(cycleId: number, employeeNos: string[]): Promise<PerformanceResultOpeningResponse> {
@@ -1890,7 +1897,7 @@ export const projectManagementApi = {
   },
   async reportPeople(cycleId: number, selection: ReportPeopleQuery, query: PeoplePageQuery, scope?: PerformanceManagementScope & { result_kind?: 'team' | 'focus' }, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/${selection.type}/members`, { params: {
-      ...memberFilterParams(filters), cycle_id: cycleId, ...scope, keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
+      ...memberFilterParams(filters), cycle_id: cycleId, ...scope, ...reportPeoplePageParams(query),
       ...(selection.type === 'statistics' ? { dimension: selection.dimension, indicator_key: selection.indicatorKey, row_key: selection.rowKey, rating_key: selection.ratingKey }
         : { kind: selection.kind, x_key: selection.xKey, y_key: selection.yKey, history_cycle_id: selection.historyCycleId, x_rating_key: selection.xRatingKey, y_rating_key: selection.yRatingKey }),
     } })
@@ -2212,7 +2219,7 @@ export const performanceWorkbenchApi = {
   },
   async taskAnalysisPeople(projectId: number, nodeId: string, selection: ReportPeopleQuery, query: PeoplePageQuery, phaseId?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/${selection.type}-members`, { params: {
-      ...memberFilterParams(filters), project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
+      ...memberFilterParams(filters), project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), ...reportPeoplePageParams(query),
       ...(selection.type === 'statistics' ? { dimension: selection.dimension, indicator_key: selection.indicatorKey, row_key: selection.rowKey, rating_key: selection.ratingKey }
         : { kind: selection.kind, x_key: selection.xKey, y_key: selection.yKey, history_cycle_id: selection.historyCycleId, x_rating_key: selection.xRatingKey, y_rating_key: selection.yRatingKey }),
     } })
@@ -2258,9 +2265,9 @@ export const performanceWorkbenchApi = {
     const { data } = await api.get<PerformanceWorkbenchTaskGroup[]>('/performance/workbench/tasks', { params: { project_id: projectId, state } })
     return data
   },
-  async taskPeople<TPage extends number | undefined = undefined>(projectId: number, nodeId: string, state: 'pending' | 'completed' | 'all', keyword?: string, phaseId?: string | null, page?: TPage, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]> {
+  async taskPeople<TPage extends number | undefined = undefined>(projectId: number, nodeId: string, state: 'pending' | 'completed' | 'all', keyword?: string, phaseId?: string | null, page?: TPage, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, memberSearch?: boolean): Promise<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]> {
     const path = `/performance/workbench/tasks/${encodeURIComponent(nodeId)}/people`
-    const params = { ...memberFilterParams(filters), project_id: projectId, state, ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(phaseId ? { phase_id: phaseId } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) }
+    const params = { ...memberFilterParams(filters), project_id: projectId, state, ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(memberSearch ? { member_search: true } : {}), ...(phaseId ? { phase_id: phaseId } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) }
     return mergeInFlight(requestKey(path, params), async () => {
       const { data } = await api.get<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]>(path, { params })
       return data
@@ -3401,7 +3408,7 @@ export const performanceCycleApi = {
     const { data } = await api.get<PerformanceCyclePerson[]>(`/performance/cycles/${id}/people`)
     return data
   },
-  async listPeoplePage(id: number, params: { keyword?: string; offset?: number; limit?: number }): Promise<PerformanceCyclePersonPage> {
+  async listPeoplePage(id: number, params: { keyword?: string; employee_no?: string; offset?: number; limit?: number }): Promise<PerformanceCyclePersonPage> {
     const { data } = await api.get<PerformanceCyclePersonPage>(`/performance/cycles/${id}/people/page`, { params })
     return data
   },
@@ -3491,8 +3498,8 @@ export const performanceProjectApi = {
     const { data } = await api.post(`/performance/cycles/${cycleId}/evaluator-conflicts`, payload)
     return data
   },
-  async evaluatorConflictPeople(cycleId: number, payload: PerformanceEvaluatorPreviewPayload, keyword = '', page = 1, pageSize = 50): Promise<PerformanceEvaluatorPreviewPeoplePage> {
-    const { data } = await api.post(`/performance/cycles/${cycleId}/evaluator-conflicts/people`, payload, { params: { ...(keyword ? { keyword } : {}), page, page_size: pageSize } })
+  async evaluatorConflictPeople(cycleId: number, payload: PerformanceEvaluatorPreviewPayload, keyword = '', page = 1, pageSize = 50, employeeNo?: string): Promise<PerformanceEvaluatorPreviewPeoplePage> {
+    const { data } = await api.post(`/performance/cycles/${cycleId}/evaluator-conflicts/people`, payload, { params: { ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), page, page_size: pageSize } })
     return data
   },
   async excludeEvaluatorConflicts(cycleId: number, payload: PerformanceEvaluatorPreviewPayload): Promise<{ evaluator_rules: PerformanceAudienceRules; excluded_count: number; people: Array<{ value: string; label: string }> }> {
@@ -3503,8 +3510,8 @@ export const performanceProjectApi = {
     const { data } = await api.post<PerformanceEvaluatorPreviewSummary>(`/performance/cycles/${cycleId}/evaluator-preview`, payload)
     return data
   },
-  async previewEvaluatorPeople(cycleId: number, payload: PerformanceEvaluatorPreviewPayload, keyword = '', page = 1, pageSize = 50): Promise<PerformanceEvaluatorPreviewPeoplePage> {
-    const { data } = await api.post<PerformanceEvaluatorPreviewPeoplePage>(`/performance/cycles/${cycleId}/evaluator-preview/people`, payload, { params: { ...(keyword ? { keyword } : {}), page, page_size: pageSize } })
+  async previewEvaluatorPeople(cycleId: number, payload: PerformanceEvaluatorPreviewPayload, keyword = '', page = 1, pageSize = 50, employeeNo?: string): Promise<PerformanceEvaluatorPreviewPeoplePage> {
+    const { data } = await api.post<PerformanceEvaluatorPreviewPeoplePage>(`/performance/cycles/${cycleId}/evaluator-preview/people`, payload, { params: { ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), page, page_size: pageSize } })
     return data
   },
   async getTemplateWorkflow(cycleId: number, templateId: number): Promise<Pick<PerformanceWorkflowResponse, 'template_id' | 'nodes' | 'distribution_assessment_options'>> {
@@ -3807,15 +3814,10 @@ export interface PerformanceFocusGroupOverview {
 }
 
 export const performanceFocusGroupApi = {
-  async members(cycleId: number, groupId: number, params?: { current?: number; size?: number; keyword?: string; filters?: PerformanceFocusGroupMemberFilters }, scope?: PerformanceManagementScope): Promise<PerformanceFocusGroupMembers> {
+  async members(cycleId: number, groupId: number, params?: { current?: number; size?: number; keyword?: string; person_keyword?: string; employee_no?: string; filters?: PerformanceFocusGroupMemberFilters }, scope?: PerformanceManagementScope): Promise<PerformanceFocusGroupMembers> {
+    const { filters, ...query } = params ?? {}
     const { data } = await api.get<PerformanceFocusGroupMembers>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/members`, {
-      params: scope || params ? {
-        ...scope,
-        current: params?.current,
-        size: params?.size,
-        ...(params?.keyword ? { keyword: params.keyword } : {}),
-        ...(params?.filters && Object.keys(params.filters).length ? { filters: JSON.stringify(params.filters) } : {}),
-      } : undefined,
+      params: scope || params ? { ...scope, ...query, ...(filters && Object.keys(filters).length ? { filters: JSON.stringify(filters) } : {}) } : undefined,
     })
     return data
   },
@@ -3844,9 +3846,9 @@ export const performanceFocusGroupApi = {
     })
     return data
   },
-  async changePeople(cycleId: number, groupId: number, eventId: number, userIds: string[], current = 1, size = 10, keyword = ''): Promise<PerformanceFocusGroupChangePersonPage> {
+  async changePeople(cycleId: number, groupId: number, eventId: number, userIds: string[], current = 1, size = 10, keyword = '', person?: { employee_no?: string; person_keyword?: string }): Promise<PerformanceFocusGroupChangePersonPage> {
     const { data } = await api.get<PerformanceFocusGroupChangePersonPage>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/change-log/${eventId}/people`, {
-      params: { user_ids: userIds.join(','), current, size, ...(keyword ? { keyword } : {}) },
+      params: { user_ids: userIds.join(','), current, size, ...(keyword ? { keyword } : {}), ...person },
     })
     return data
   },
