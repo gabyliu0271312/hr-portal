@@ -156,6 +156,7 @@ async def test_project_list_hydrates_only_authorized_current_page(monkeypatch):
     monkeypatch.setattr(routes, "_get_project", AsyncMock(return_value=project))
     scope = AsyncMock(return_value={"E1", "E2", "E3"})
     monkeypatch.setattr(routes, "_project_data_scope", scope)
+    monkeypatch.setattr(routes, "_management_member_schema", AsyncMock(return_value={}))
     rows = AsyncMock(return_value=(items, []))
     monkeypatch.setattr(routes, "_project_member_rows", rows)
     hydrate = AsyncMock()
@@ -222,7 +223,10 @@ async def test_replaced_child_operation_uses_existing_parent_revocation_audit(id
 @pytest.mark.asyncio
 async def test_reminder_endpoint_hydrates_only_selected_page(monkeypatch, identity_db):
     from app.performance import projects_router as routes
-    items = [{"project_id": 1, "task_id": 1, "employee_no": "E1"}, {"project_id": 2, "task_id": 2, "employee_no": "E1"}]
+    items = [
+        {"project_id": 1, "task_id": 1, "employee_no": "E1", "selectable": True},
+        {"project_id": 2, "task_id": 2, "employee_no": "E1", "selectable": False},
+    ]
     monkeypatch.setattr(routes, "_completion_reminder_rows", AsyncMock(return_value=items))
     page = await routes.project_management_reminder_people(1, "manager-review", None, None, 1, 1, object(), identity_db)
     assert page["total"] == 2 and len(page["items"]) == 1
@@ -235,8 +239,9 @@ async def test_result_opening_hydrates_reviewee_after_permission_and_paging(monk
     from app.performance import projects_router as routes
     project = SimpleNamespace(id=1, name="项目")
     member = SimpleNamespace(snapshot_id=10, employee_no="E1", display_name="员工")
+    similar = SimpleNamespace(snapshot_id=11, employee_no="E10", display_name="同名员工")
     denied = SimpleNamespace(snapshot_id=11, employee_no="DENIED", display_name="隐藏人员")
-    monkeypatch.setattr(routes, "_opening_project_members", AsyncMock(return_value=[(project, member), (project, denied)]))
+    monkeypatch.setattr(routes, "_opening_project_members", AsyncMock(return_value=[(project, member), (project, similar), (project, denied)]))
     monkeypatch.setattr(routes, "_opening_access_grants", AsyncMock(return_value=[(SimpleNamespace(is_active=True, function_permission_keys=["performance.frontend.result-open"]), None)]))
     monkeypatch.setattr(routes, "_result_opening_candidates", AsyncMock(return_value=([], {(1, "DENIED"): "RESULT_OPEN_FORBIDDEN"})))
     monkeypatch.setattr(routes, "_opening_state", AsyncMock(return_value=None))
@@ -244,10 +249,17 @@ async def test_result_opening_hydrates_reviewee_after_permission_and_paging(monk
         return [routes.ResultOpeningPerson(employee_no=person.employee_no, display_name=person.display_name, project_id=project.id, project_name=project.name, can_open=True) for project, person in rows], []
     monkeypatch.setattr(routes, "_result_opening_rows", opening_rows)
     identity_db.get = AsyncMock(return_value=None)
-    result = await routes.result_opening_people(1, page=1, page_size=1, keyword=None, context=SimpleNamespace(management_role=None), db=identity_db)
-    assert result.total == 1
+    scope = dict(context=SimpleNamespace(management_role=None), db=identity_db)
+    unfiltered = await routes.result_opening_people(1, page=1, page_size=1, keyword=None, **scope)
+    assert unfiltered.total == 2 and len(unfiltered.items) == 1
+    result = await routes.result_opening_people(1, page=1, page_size=1, keyword=None, employee_no="E1", **scope)
+    assert result.total == 1 and [item.employee_no for item in result.items] == ["E1"]
     assert result.items[0].identity_status["live_employment_status"] == "离职"
     assert {record["id"] for record in result.items[0].identity_status["delegations"]} == {1, 2, 3, 7}
+    candidates = await routes.result_opening_people(1, page=1, page_size=50, keyword="E1", **scope)
+    assert {item.employee_no for item in candidates.items} == {"E1", "E10"}
+    forbidden = await routes.result_opening_people(1, page=1, page_size=50, keyword=None, employee_no="DENIED", **scope)
+    assert forbidden.total == 0 and not forbidden.items
 
 
 @pytest.mark.asyncio
@@ -266,13 +278,21 @@ async def test_feedback_reviewee_and_invite_reviewer_use_different_history_bound
                              ("_latest_member_snapshot_id", 10), ("_snapshot_people", [person])]:
             monkeypatch.setattr(module, name, AsyncMock(return_value=result))
     monkeypatch.setattr(feedback, "_resolve_cycle_member_employee", AsyncMock(return_value="ACTOR"))
-    monkeypatch.setattr(feedback, "_reviewer_tasks", AsyncMock(return_value=[task]))
+    monkeypatch.setattr(feedback, "_reviewer_tasks", AsyncMock(return_value=[task,
+        SimpleNamespace(**{**vars(task), "id": 2}),
+        SimpleNamespace(**{**vars(task), "id": 3, "target_employee_no": "E10"}),
+        SimpleNamespace(**{**vars(task), "id": 4, "member_snapshot_id": 11}),
+    ]))
     monkeypatch.setattr(feedback, "_feedback_source_labels", AsyncMock(return_value={}))
     monkeypatch.setattr(feedback, "_voluntary_permission_error", AsyncMock(return_value=(403, "VOLUNTARY_NOT_ALLOWED")))
+    monkeypatch.setattr(feedback, "reviewer_360_invitation_tip", AsyncMock(return_value=None))
     _insert_tag(identity_db)
-    result = await feedback.list_feedback(1, keyword=None, context=_tag_context(), db=identity_db)
+    result = await feedback.list_feedback(1, keyword=None, context=_tag_context(), db=identity_db, employee_no="E1")
+    assert result.total == 2 and [item.task_id for item in result.items] == [1, 2]
     assert result.items[0].identity_status["delegations"]
     assert result.items[0].identity_status["group_tags"][0]["name"] == "人才组"
+    page = await feedback.list_feedback(1, keyword="E1", context=_tag_context(), db=identity_db, page=3, page_size=1)
+    assert page.total == 3 and [item.task_id for item in page.items] == [3]
     monkeypatch.setattr(invites, "_resolve_reviewee_employee", AsyncMock(return_value="ACTOR"))
     monkeypatch.setattr(invites, "_invite_tasks", AsyncMock(return_value=[task]))
     monkeypatch.setattr(invites, "_invite_audit_events", AsyncMock(return_value=[SimpleNamespace(
@@ -500,6 +520,7 @@ async def test_daily_status_engine_records_failure_rolls_back_and_retries(monkey
             self.session = Session(bind, expire_on_commit=False)
             return SimpleNamespace(
                 get=AsyncMock(side_effect=self.session.get), add=self.session.add,
+                scalar=AsyncMock(side_effect=self.session.scalar),
                 execute=AsyncMock(side_effect=self.session.execute), flush=AsyncMock(side_effect=self.session.flush),
                 commit=AsyncMock(side_effect=self.session.commit), rollback=AsyncMock(side_effect=self.session.rollback),
                 refresh=AsyncMock(side_effect=self.session.refresh))

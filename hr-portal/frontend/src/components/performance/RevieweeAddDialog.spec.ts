@@ -47,7 +47,7 @@ describe('RevieweeAddDialog', () => {
       .mockResolvedValueOnce({ items: [{ ...option('E2'), label: '平台乙' }] })
     const wrapper = dialog(true)
     const input = wrapper.get<HTMLInputElement>('input[aria-label="选择被评估人"]')
-    for (const keyword of ['研发', '平台']) {
+    for (const keyword of ['研发别名', '平台别名']) {
       await input.setValue(keyword)
       await flushPromises()
       await wrapper.get('[role="option"]').trigger('click')
@@ -56,7 +56,7 @@ describe('RevieweeAddDialog', () => {
       expect(wrapper.getComponent(PerformancePersonSelect).props('options')).toEqual([])
     }
     expect(wrapper.getComponent(PerformancePersonSelect).findAll('.performance-select-shell__content .performance-select-shell__tag-content').map(tag => tag.text())).toEqual(['研发甲', '平台乙'])
-    expect(mocks.revieweeSearch.mock.calls).toEqual([[1, '研发'], [1, '平台']])
+    expect(mocks.revieweeSearch.mock.calls).toEqual([[1, '研发别名'], [1, '平台别名']])
     await confirm(wrapper).trigger('click')
     await flushPromises()
     expect(mocks.addReviewee.mock.calls).toEqual([[1, 'E1'], [1, 'E2']])

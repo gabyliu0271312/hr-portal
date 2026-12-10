@@ -108,6 +108,7 @@
         :rating-label="drilldown.rating.label"
         :provider="drilldownProvider"
         :people="drilldownProvider ? undefined : props.cycleId ? drilldownPeople : undefined"
+        :candidate-people="drilldownCandidatePeople"
         :bu="selectedBu"
         @select-member="onDialogSelectMember"
       />
@@ -187,6 +188,12 @@ const rootEl = ref<HTMLElement | null>(null)
 const peopleOpen = ref(false)
 const drilldown = ref<{ level: string; rating: ProjectMatrixRating } | null>(null)
 const drilldownPeople = computed(() => drilldown.value ? matrix.value.completed_rows.find(row => row.level === drilldown.value!.level)?.cells[drilldown.value.rating.key]?.people || [] : [])
+const drilldownCandidatePeople = computed(() => {
+  const selected = drilldown.value
+  if (!selected) return undefined
+  const cell = sourceMatrix.value.completed_rows.find(row => row.level === selected.level)?.cells[selected.rating.key]
+  return cell && cell.people.length === cell.count ? drilldownPeople.value : undefined
+})
 
 const drilldownProvider = computed<PerformancePeopleProvider | undefined>(() => {
   const provider = props.peopleProvider, selected = drilldown.value, bu = selectedBu.value
@@ -196,7 +203,7 @@ const drilldownProvider = computed<PerformancePeopleProvider | undefined>(() => 
   if (provider) return query => provider(selection, query)
   if (!props.cycleId && (indicatorKey || filters.value.conditions.length)) {
     const projectId = props.projectId, appliedFilters = filters.value
-    return query => projectManagementApi.members(projectId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, selection.level, selection.ratingKey, bu, appliedFilters, undefined, undefined, indicatorKey)
+    return query => projectManagementApi.members(projectId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, selection.level, selection.ratingKey, bu, appliedFilters, query.employeeNo, undefined, indicatorKey)
   }
   return undefined
 })

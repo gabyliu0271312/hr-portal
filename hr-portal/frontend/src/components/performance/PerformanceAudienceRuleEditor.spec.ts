@@ -365,12 +365,35 @@ describe('PerformanceAudienceRuleEditor', () => {
     const wrapper = mount(PerformanceAudienceRuleEditor, { props: {
       modelValue: [{ conditions: [{ field, operator: 'include', values: ['M1'] }] }], allowedFields: [field],
       personOptions: [{ value: 'M1', label: '经理' }],
-    } })
+    }, global: { stubs: { Teleport: true } } })
     const picker = wrapper.getComponent(PerformancePersonSelect)
     expect(picker.props('multiple')).toBe(true)
-    expect(picker.props('remoteSearch')).toBe(true)
-    picker.vm.$emit('search', '经理')
-    expect(wrapper.emitted('search-people')).toEqual([['经理']])
+    expect(picker.props('remoteSearch')).toBe(false)
+    const input = picker.get('input[role="combobox"]')
+    await input.trigger('focus')
+    expect(picker.find('[role="listbox"]').exists()).toBe(false)
+    await input.setValue('M1')
+    expect(picker.get('[role="option"]').text()).toContain('经理')
+    expect(wrapper.emitted('search-people')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('shows server matches without treating saved names as remote candidates', async () => {
+    const wrapper = mount(PerformanceAudienceRuleEditor, { props: {
+      modelValue: [{ conditions: [{ field: 'employee', operator: 'include', values: ['M1'] }] }],
+      allowedFields: ['employee'], personOptions: [{ value: 'M1', label: '已有人员' }], remotePersonOptions: null,
+    }, global: { stubs: { Teleport: true } } })
+    const picker = wrapper.getComponent(PerformancePersonSelect)
+    const input = picker.get('input[role="combobox"]')
+    expect(picker.text()).toContain('已有人员')
+    await input.setValue('别名')
+    expect(wrapper.emitted('search-people')).toEqual([['别名']])
+    await wrapper.setProps({ remotePersonOptions: [{ value: 'M2', label: '接口返回人员' }] })
+    expect(picker.findAll('[role="option"]').map(option => option.text())).toEqual(['接口返回人员'])
+    await input.setValue('  ')
+    expect(wrapper.emitted('search-people')).toEqual([['别名'], ['']])
+    expect(picker.find('[role="listbox"]').exists()).toBe(false)
+    expect(picker.text()).toContain('已有人员')
     wrapper.unmount()
   })
 

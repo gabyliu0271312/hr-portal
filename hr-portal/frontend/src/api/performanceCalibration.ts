@@ -46,6 +46,7 @@ const scopeParams = (scope: PerformanceCalibrationTaskScope) => ({ project_id: s
 const completionPayload = (scope: PerformanceCalibrationTaskScope) => ({ node_id: scope.node_id, scope_key: scope.scope_key, ...(scope.phase_id ? { phase_id: scope.phase_id } : {}) })
 const analysisParams = (scopes: CalibrationAnalysisScope[], cycleId: number, filters?: PerformanceMemberFilters) => ({ cycle_id: cycleId, scope_keys: JSON.stringify(scopes.map(scope => scope.scope_key)), ...(filters?.conditions.length ? { filters: JSON.stringify(filters) } : {}) })
 const pageParams = (query: PeoplePageQuery) => ({ keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder })
+const drilldownPageParams = (query: PeoplePageQuery) => ({ ...pageParams(query), ...(query.employeeNo ? { employee_no: query.employeeNo } : {}), ...(query.candidatesOnly ? { candidates_only: true } : {}) })
 export const performanceCalibrationApi = {
   async scopeMembers(scopes: CalibrationAnalysisScope[], cycleId: number, query: CalibrationPeopleQuery): Promise<ProjectMemberPage> {
     return readPerformanceOnce('/performance/review/calibration-analysis/members', { ...analysisParams(scopes, cycleId, query.filters), ...pageParams(query), ...(query.employeeNo ? { employee_no: query.employeeNo } : {}) })
@@ -67,14 +68,14 @@ export const performanceCalibrationApi = {
     return data
   },
   async scopeReportPeople(scopes: CalibrationAnalysisScope[], cycleId: number, selection: ReportPeopleQuery, query: PeoplePageQuery, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/review/calibration-analysis/${selection.type}-members`, { params: { ...analysisParams(scopes, cycleId, filters), ...pageParams(query),
+    const { data } = await api.get<ProjectMemberPage>(`/performance/review/calibration-analysis/${selection.type}-members`, { params: { ...analysisParams(scopes, cycleId, filters), ...drilldownPageParams(query),
       ...(selection.type === 'statistics' ? { dimension: selection.dimension, indicator_key: selection.indicatorKey, row_key: selection.rowKey, rating_key: selection.ratingKey }
         : { kind: selection.kind, x_key: selection.xKey, y_key: selection.yKey, history_cycle_id: selection.historyCycleId, x_rating_key: selection.xRatingKey, y_rating_key: selection.yRatingKey }),
     } })
     return data
   },
   async scopeMatrixPeople(scopes: CalibrationAnalysisScope[], cycleId: number, selection: { level: string; ratingKey: string; bu: string | null }, query: PeoplePageQuery, indicatorKey?: string, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>('/performance/review/calibration-analysis/matrix-members', { params: { ...analysisParams(scopes, cycleId, filters), ...pageParams(query), indicator_key: indicatorKey, matrix_level: selection.level, matrix_rating: selection.ratingKey, ...(selection.bu !== null ? { matrix_bu: selection.bu } : {}) } })
+    const { data } = await api.get<ProjectMemberPage>('/performance/review/calibration-analysis/matrix-members', { params: { ...analysisParams(scopes, cycleId, filters), ...drilldownPageParams(query), indicator_key: indicatorKey, matrix_level: selection.level, matrix_rating: selection.ratingKey, ...(selection.bu !== null ? { matrix_bu: selection.bu } : {}) } })
     return data
   },
   async tasks(cycleId: number): Promise<{ tasks: PerformanceCalibrationTaskScope[]; pending_member_count: number }> {

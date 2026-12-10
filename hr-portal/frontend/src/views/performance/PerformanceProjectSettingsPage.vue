@@ -364,8 +364,8 @@ function openAudiencePreview(kind: 'matched' | 'task' | 'report_only', groupInde
 const audiencePreviewProvider: ReminderProvider = async query => {
   if (!cycleId.value) return { items: [], total: 0, columns: [], capabilities: { canRemind: false, canAuthorize: false, canTransfer: false, canExport: false } }
   const result = audiencePreviewKind.value === 'conflicts'
-    ? await performanceProjectApi.evaluatorConflictPeople(cycleId.value, previewPayload(), query.keyword.trim(), query.page, query.pageSize)
-    : await performanceProjectApi.previewEvaluatorPeople(cycleId.value, previewPayload(audiencePreviewKind.value, audiencePreviewGroup.value), query.keyword.trim(), query.page, query.pageSize)
+    ? await performanceProjectApi.evaluatorConflictPeople(cycleId.value, previewPayload(), query.keyword.trim(), query.page, query.pageSize, ...(query.employeeNo ? [query.employeeNo] as const : []))
+    : await performanceProjectApi.previewEvaluatorPeople(cycleId.value, previewPayload(audiencePreviewKind.value, audiencePreviewGroup.value), query.keyword.trim(), query.page, query.pageSize, ...(query.employeeNo ? [query.employeeNo] as const : []))
   return {
     items: result.items.map(person => ({ ...person, task_id: person.employee_no, job_sequence: null, position_level: null, hire_date: null, department: person.department, employee_type: null, employment_status: person.live_employment_status ?? person.employment_status ?? null, due_at: null, selectable: false })),
     total: result.total,

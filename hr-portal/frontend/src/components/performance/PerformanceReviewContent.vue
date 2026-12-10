@@ -112,6 +112,7 @@
               :filter-options-provider="reviewFilterOptionsProvider"
               :filter-preset-provider="analysisPresetProvider"
               variant="review"
+              member-picker
               :show-export="false"
               @select-member="emit('open-member', { node, member: $event, memberListEntry: true })"
               @remind-evaluate="emit('remind-evaluate', { node, ...$event })"

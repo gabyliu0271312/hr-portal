@@ -17,6 +17,7 @@ const page = ref(1)
 const pageSize = ref(10)
 const loading = ref(false)
 const error = ref('')
+let logRequest = 0
 
 const columns = computed<PerformanceTableColumn[]>(() => [
   { key: 'operator', label: '操作人', width: 264 },
@@ -27,19 +28,22 @@ const columns = computed<PerformanceTableColumn[]>(() => [
 ])
 
 async function load() {
-  if (!props.cycleId || !props.groupId) return
-  loading.value = true
+  const request = ++logRequest
   error.value = ''
+  if (!props.cycleId || !props.groupId) { loading.value = false; return }
+  loading.value = true
   try {
     const result = await performanceFocusGroupApi.changeLog(props.cycleId, props.groupId, page.value, pageSize.value)
+    if (request !== logRequest) return
     rows.value = result.items
     total.value = result.total
   } catch (e: any) {
+    if (request !== logRequest) return
     rows.value = []
     total.value = 0
     error.value = e?.response?.data?.detail || '变更记录加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (request === logRequest) loading.value = false
   }
 }
 
@@ -71,38 +75,52 @@ const detailLoading = ref(false)
 const detailError = ref('')
 let detailVersion = 0
 
-async function loadDetailPeople(keyword: string, page: number, pageSize: number) {
+const detailScopeKey = computed(() => `${props.cycleId}:${props.groupId}:${detailItem.value?.id ?? ''}`)
+
+async function searchDetailPeople(keyword: string, mixedKeyword: string) {
   const item = detailItem.value
-  if (!props.cycleId || !props.groupId || !item) return { total: 0, items: [] }
-  const result = await performanceFocusGroupApi.changePeople(props.cycleId, props.groupId, item.event_id, item.user_ids, page, pageSize, keyword)
-  return { total: result.total, items: result.items }
+  if (!props.cycleId || !props.groupId || !item) return []
+  const result = await performanceFocusGroupApi.changePeople(props.cycleId, props.groupId, item.event_id, item.user_ids, 1, 50, mixedKeyword, { person_keyword: keyword })
+  return result.items
 }
 
-async function openCountDetail(item: PerformanceFocusGroupChangeLogItem) {
-  if (!props.cycleId || !props.groupId || detailLoading.value) return
+async function loadDetailPeople(keyword: string, page: number, pageSize: number, employeeNo?: string) {
+  const item = detailItem.value
+  if (!props.cycleId || !props.groupId || !item) return
   const version = ++detailVersion
-  detailItem.value = item
-  detailOpen.value = true
-  detailTitle.value = '人员列表'
-  detailRows.value = []
-  detailTotal.value = 0
   detailLoading.value = true
   detailError.value = ''
   try {
-    const result = await loadDetailPeople('', 1, 10)
-    if (version !== detailVersion || !result) return
+    const args = [props.cycleId, props.groupId, item.event_id, item.user_ids, page, pageSize, keyword] as const
+    const result = employeeNo ? await performanceFocusGroupApi.changePeople(...args, { employee_no: employeeNo }) : await performanceFocusGroupApi.changePeople(...args)
+    if (version !== detailVersion) return
     detailRows.value = result.items
     detailTotal.value = result.total
   } catch (e: any) {
-    if (version === detailVersion) detailError.value = e?.response?.data?.detail || '人员加载失败，请稍后重试'
+    if (version !== detailVersion) return
+    detailRows.value = []
+    detailTotal.value = 0
+    detailError.value = e?.response?.data?.detail || '人员加载失败，请稍后重试'
   } finally {
     if (version === detailVersion) detailLoading.value = false
   }
 }
 
+function openCountDetail(item: PerformanceFocusGroupChangeLogItem) {
+  if (!props.cycleId || !props.groupId || detailLoading.value) return
+  detailItem.value = item
+  detailOpen.value = true
+  detailTitle.value = '人员列表'
+  detailRows.value = []
+  detailTotal.value = 0
+  void loadDetailPeople('', 1, 10)
+}
+
 function closeCountDetail() {
   detailVersion += 1
   detailOpen.value = false
+  detailLoading.value = false
+  detailItem.value = null
 }
 
 function updateDetailOpen(value: boolean) {
@@ -111,6 +129,7 @@ function updateDetailOpen(value: boolean) {
 }
 
 watch(() => [props.cycleId, props.groupId], () => {
+  closeCountDetail()
   page.value = 1
   rows.value = []
   total.value = 0
@@ -165,6 +184,8 @@ watch(() => [props.cycleId, props.groupId], () => {
       :loading="detailLoading"
       :error="detailError"
       :load-fn="loadDetailPeople"
+      :candidate-provider="searchDetailPeople"
+      :member-search-key="detailScopeKey"
       @update:model-value="updateDetailOpen"
     />
   </div>
@@ -182,22 +203,22 @@ watch(() => [props.cycleId, props.groupId], () => {
 .focus-group-changelog-table {
   flex: 1 1 auto;
   min-height: 0;
-  --ui-table-header-background: #ffffff;
-  --ui-table-header-height: 47px;
+  --ui-table-header-background: var(--color-bg-card);
+  --ui-table-header-height: var(--performance-people-group-height);
 }
 .focus-group-changelog-table :deep(.ui-table__cell--head) {
-  color: #646a73;
+  color: var(--performance-text-secondary);
   font-weight: 500;
 }
 .focus-group-changelog-count {
-  padding: 2px 4px;
+  padding: var(--performance-people-group-button-padding-y) var(--spacing-1);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--performance-button-radius);
   background: transparent;
   color: var(--performance-button-link-disabled-color);
   font: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--font-size-md);
+  line-height: var(--performance-input-line-height);
   cursor: pointer;
 }
 .focus-group-changelog-count:not(:disabled) {
@@ -205,7 +226,7 @@ watch(() => [props.cycleId, props.groupId], () => {
   cursor: pointer;
 }
 .focus-group-changelog-count:hover:not(:disabled) {
-  background: #eff0f1;
+  background: var(--color-surface-disabled);
 }
 .focus-group-changelog-count:disabled {
   cursor: not-allowed;
@@ -214,12 +235,12 @@ watch(() => [props.cycleId, props.groupId], () => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 20px 0;
+  gap: var(--spacing-2);
+  padding: var(--spacing-5) 0;
 }
 .focus-group-empty__text {
-  color: #646a73;
-  font-size: 14px;
-  line-height: 22px;
+  color: var(--performance-text-secondary);
+  font-size: var(--font-size-md);
+  line-height: var(--performance-input-line-height);
 }
 </style>

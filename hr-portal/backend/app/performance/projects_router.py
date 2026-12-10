@@ -3101,6 +3101,7 @@ async def result_opening_people(
     keyword: str | None = Query(default=None, max_length=100),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
     rows = await _opening_project_members(db, cycle_id)
     if context.management_role:
@@ -3118,6 +3119,7 @@ async def result_opening_people(
     _eligible, reasons = await _result_opening_candidates(rows, grants, db, states=states, manual_opening_enabled=manual_opening_enabled)
     filtered = [(project, member) for project, member in rows
                 if reasons.get((project.id, member.employee_no)) not in {"ALREADY_OPENED", "RESULT_OPEN_FORBIDDEN"}
+                and (employee_no is None or member.employee_no == employee_no)
                 and (not keyword or keyword.casefold() in f"{member.display_name} {member.employee_no}".casefold())]
     total = len(filtered)
     rating_columns = []
@@ -4749,10 +4751,14 @@ async def result_view_matrix_members(
     sort_by: Annotated[str | None, Query(max_length=256)] = None,
     sort_order: Literal["asc", "desc"] | None = None,
     indicator_key: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     projects, scopes = await _result_view_matrix_scope(kind, cycle_id, context, db, filters)
     matrix = await _aggregate_project_matrix(projects, scopes, context, db, indicator_key=indicator_key, hydrate_people=False)
     selected = _completed_matrix_cell_scope(matrix, matrix_level, matrix_rating, matrix_bu)
+    if employee_no is not None:
+        selected = {project_id: employees & {employee_no} for project_id, employees in selected.items()}
+        keyword = None
     return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)
 
 
@@ -4909,6 +4915,7 @@ async def project_management_matrix_members(
     sort_by: Annotated[str | None, Query(max_length=256)] = None,
     sort_order: Literal["asc", "desc"] | None = None,
     indicator_key: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     projects, scopes = await _management_matrix_scope(cycle_id, project_id, context, db, filters)
     matrix = await _aggregate_project_matrix(
@@ -4920,6 +4927,9 @@ async def project_management_matrix_members(
     if matrix_rating not in {rating.key for rating in matrix.ratings}:
         raise HTTPException(422, "INVALID_RATING_KEY")
     selected = _matrix_cell_scope(matrix.completed_rows, matrix_level, matrix_rating, matrix_bu)
+    if employee_no is not None:
+        selected = {project_id: employees & {employee_no} for project_id, employees in selected.items()}
+        keyword = None
     return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db)
 
 
@@ -6917,8 +6927,11 @@ async def evaluator_conflicts_people(
     keyword: str | None = Query(default=None, max_length=100),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
     people, report_nos = await _evaluator_conflict_people(db, cycle_id, payload, context)
+    if employee_no is not None:
+        people = [person for person in people if person.employee_no == employee_no]
     if keyword and keyword.strip():
         needle = keyword.strip().casefold()
         people = [person for person in people if needle in f"{person.display_name} {person.employee_no}".casefold()]
@@ -7005,6 +7018,7 @@ async def evaluator_preview_people(
     keyword: str | None = Query(default=None, max_length=100),
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
     cycle, project = await _evaluator_preview_context(db, cycle_id, payload, context)
     try:
@@ -7023,6 +7037,8 @@ async def evaluator_preview_people(
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     selected = matched if payload.list_kind == "matched" else task_people if payload.list_kind == "task" else report_only
+    if employee_no is not None:
+        selected = [person for person in selected if person.employee_no == employee_no]
     if keyword and keyword.strip():
         needle = keyword.strip().casefold()
         selected = [person for person in selected if needle in f"{person.display_name} {person.employee_no}".casefold()]
@@ -9454,6 +9470,7 @@ async def project_management_calibration_authorization(
                     "notify_original": None,
                     "project_id": project.id, "node_id": node.node_id, "phase_id": phase_id,
                     "calibrator": names.get(handler, handler),
+                    "calibrator_employee_no": handler,
                     "status": "已校准" if all(rule_completed(task, rule_id) for task in group) else "待校准",
                     "scope": _calibration_scope_label(rules), "scope_rules": rules,
                     "authorized_count": len(group), "allow_authorize": allow_authorize,
@@ -9507,6 +9524,7 @@ async def project_management_calibration_authorization(
                         **base, "id": delegation_row_ids[delegated[0].id], "parent_id": parent_row_id, "source": "DELEGATION",
                         "source_rule_id": settings.get("source_rule_id"), "notify_original": notify_original,
                         "calibrator": names.get(delegated[0].recipient_employee_no, delegated[0].recipient_employee_no),
+                        "calibrator_employee_no": delegated[0].recipient_employee_no,
                         "status": "已校准" if all((record.authorization_settings or {}).get("calibration_completed_at") for record in delegated) else "待校准",
                         "scope": child_scope,
                         "scope_rules": child_scope_rules, "authorized_count": len(child_tasks), "allow_authorize": can_continue,
@@ -9687,6 +9705,15 @@ async def _report_filtered_scope(authorized, context, db, filters, *, readonly, 
     return scope
 
 
+def _report_people_filter(keyword, employee_no, candidates_only):
+    if employee_no is not None:
+        return lambda member: member.employee_no == employee_no
+    if candidates_only:
+        term = keyword.strip().casefold() if isinstance(keyword, str) else ""
+        return lambda member: bool(term) and (term in member.display_name.casefold() or term in member.employee_no.casefold())
+    return None
+
+
 async def _report_statistics_data(
     cycle_id: int = Query(..., ge=1),
     dimension: str = Query(default="level", pattern="^(level|tenure|department|team|sequence)$"),
@@ -9695,7 +9722,7 @@ async def _report_statistics_data(
     result_kind: Literal["team", "focus"] | None = Query(default=None),
     project_id: int | None = None,
     indicator_key: str | None = None,
-    *, authorized_scope=None, filters=None, use_scoped_team_roots=False,
+    *, authorized_scope=None, filters=None, use_scoped_team_roots=False, people_filter=None,
 ):
     cycle, projects, scopes = authorized_scope if authorized_scope is not None else await _report_project_scope(cycle_id, context, db, result_kind, project_id)
     if filters is not None:
@@ -9738,8 +9765,11 @@ async def _report_statistics_data(
         if employee_nos.intersection(project_employee_nos):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="CYCLE_MEMBER_OVERLAP_UNRESOLVED")
         employee_nos.update(project_employee_nos)
+        rated_employee_nos = (
+            {member.employee_no for member in members if people_filter(member)} if people_filter is not None else project_employee_nos
+        )
         project_ratings, final_values, scales = await _project_final_ratings(
-            project, project_employee_nos, db, member_snapshot_id=snapshot_id,
+            project, rated_employee_nos, db, member_snapshot_id=snapshot_id,
             indicator_key=selected_indicator["key"] if selected_indicator else None,
         )
         rating_scale = _merge_project_rating_scales(rating_scale, scales, ignore_cross_project_color=ignore_cross_project_color)
@@ -9861,7 +9891,7 @@ async def project_management_statistics(
     return report
 
 
-async def _report_comparison_axis(projects, scopes, db, *, self_only=False, legacy=False, ignore_cross_project_color=False):
+async def _report_comparison_axis(projects, scopes, db, *, self_only=False, legacy=False, ignore_cross_project_color=False, people_filter=None):
     options = []
     for project in projects:
         _merge_report_indicators(options, await _project_report_indicators(project, db, self_only=self_only))
@@ -9877,6 +9907,8 @@ async def _report_comparison_axis(projects, scopes, db, *, self_only=False, lega
         if employees.intersection(project_employees):
             raise HTTPException(409, "CYCLE_MEMBER_OVERLAP_UNRESOLVED")
         employees.update(project_employees)
+        if people_filter is not None:
+            project_employees = {member.employee_no for member in members if member.employee_no in project_employees and people_filter(member)}
         loader = _project_self_ratings if self_only else _project_final_ratings
         for key in axes or ([None] if legacy else []):
             kwargs = {"member_snapshot_id": snapshot_id}
@@ -9931,7 +9963,7 @@ async def _report_comparison_data(
     x_key: str | None = None,
     y_key: str | None = None,
     history_cycle_id: int | None = None,
-    *, authorized_scope=None, history_scope_loader=None, filters=None,
+    *, authorized_scope=None, history_scope_loader=None, filters=None, people_filter=None,
 ):
     cycle, projects, scopes = authorized_scope if authorized_scope is not None else await _report_project_scope(cycle_id, context, db, result_kind, project_id)
     if filters is not None:
@@ -9941,7 +9973,8 @@ async def _report_comparison_data(
             readonly=readonly, history_scope_loader=filter_history_loader,
             management_mode="members" if authorized_scope is None and not readonly else None)
     scale_options = {"ignore_cross_project_color": authorized_scope is None and result_kind not in ("team", "focus")}
-    y_options, y_axes = await _report_comparison_axis(projects, scopes, db, **scale_options)
+    current_options = {**scale_options, **({"people_filter": people_filter} if people_filter is not None else {})}
+    y_options, y_axes = await _report_comparison_axis(projects, scopes, db, **current_options)
 
     def finish(x, y, x_options, y_options, **kwargs):
         return _report_comparison_response(x, y, x_options, y_options, **kwargs), projects, scopes, x, y
@@ -9956,7 +9989,7 @@ async def _report_comparison_data(
         )
     y = _report_choose_axis(y_options, y_axes, y_key)
     if kind == "self-final":
-        x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True, **scale_options)
+        x_options, x_axes = await _report_comparison_axis(projects, scopes, db, self_only=True, **current_options)
         return finish(_report_choose_axis(x_options, x_axes, x_key), y, x_options, y_options)
     historical_context = context if history_scope_loader is not None else replace(context, management_project_id=None, management_cycle_id=None)
     candidates = list((await db.execute(select(PerformanceCycle).where(
@@ -9982,6 +10015,9 @@ async def _report_comparison_data(
             raise HTTPException(422, "INVALID_COMPARISON_KEY")
         return finish(None, y, [], y_options, empty_reason="NO_HISTORY")
     previous_projects, previous_scopes = permitted[selected_history]
+    if people_filter is not None:
+        current_employees = y["values"].keys() if y else set()
+        scale_options["people_filter"] = lambda member: member.employee_no in current_employees
     x_options, x_axes = await _report_comparison_axis(previous_projects, previous_scopes, db, **scale_options)
     return finish(
         _report_choose_axis(x_options, x_axes, x_key), y, x_options, y_options,
@@ -10043,6 +10079,25 @@ async def _report_member_page(projects, scopes, employee_nos, keyword, page, pag
     return ProjectMemberPage(**schema, items=items, total=total, page=page, page_size=page_size, rating_columns=rating_columns)
 
 
+async def _report_candidate_page(projects, scopes, employees, page_size, db):
+    size = min(page_size, 50)
+    items = []
+    member = PerformanceProjectMember
+    for project in projects:
+        scope = scopes[project.id]
+        selected = employees if scope is None else employees & scope
+        if not selected:
+            continue
+        statement = select(member.id, member.employee_no, member.display_name).where(
+            member.snapshot_id == _latest_member_snapshot_statement(project.id), member.employee_no.in_(selected),
+        ).order_by(member.display_name, member.employee_no, member.id).limit(size)
+        for member_id, employee_no, display_name in (await db.execute(statement)).all():
+            items.append(ProjectMemberResponse(id=member_id, root_review_id=member_id, project_id=project.id,
+                                               employee_no=employee_no, display_name=display_name))
+    items.sort(key=lambda item: (item.display_name, item.employee_no, item.project_id, item.id))
+    return ProjectMemberPage(items=items[:size], total=min(len(items), size), page=1, page_size=size)
+
+
 @router.get("/project-management/statistics/members", response_model=ProjectMemberPage)
 async def project_management_statistics_members(
     cycle_id: int = Query(..., ge=1),
@@ -10060,10 +10115,14 @@ async def project_management_statistics_members(
     sort_by: str | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    candidates_only: bool = False,
 ):
+    people_filter = _report_people_filter(keyword, employee_no, candidates_only)
     report, projects, scopes, rated, rows, summary = await _report_statistics_data(
         cycle_id, dimension, context, db, result_kind, project_id, indicator_key,
         **({"filters": filters} if filters is not None else {}),
+        **({"people_filter": people_filter} if people_filter is not None else {}),
     )
     if row_key is not None and row_key not in rows:
         raise HTTPException(422, "INVALID_STATISTICS_ROW_KEY")
@@ -10072,7 +10131,9 @@ async def project_management_statistics_members(
     employees = summary if row_key is None else rows[row_key]
     if rating_key is not None:
         employees = {employee for employee in employees if rated[employee] == rating_key}
-    return await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=result_kind is not None)
+    if candidates_only:
+        return await _report_candidate_page(projects, scopes, employees, page_size, db)
+    return await _report_member_page(projects, scopes, employees, None if employee_no is not None else keyword, page, page_size, sort_by, sort_order, context, db, readonly=result_kind is not None)
 
 
 @router.get("/project-management/comparison/members", response_model=ProjectMemberPage)
@@ -10094,16 +10155,22 @@ async def project_management_comparison_members(
     sort_by: str | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
     filters: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    candidates_only: bool = False,
 ):
+    people_filter = _report_people_filter(keyword, employee_no, candidates_only)
     report, projects, scopes, x, y = await _report_comparison_data(
         cycle_id, kind, context, db, result_kind, project_id, x_key, y_key, history_cycle_id,
         **({"filters": filters} if filters is not None else {}),
+        **({"people_filter": people_filter} if people_filter is not None else {}),
     )
     if x_rating_key not in {rating.key for rating in report.xRatings} or y_rating_key not in {rating.key for rating in report.yRatings}:
         raise HTTPException(422, "INVALID_RATING_KEY")
     employees = {employee for employee in x["values"].keys() & y["values"].keys()
                  if x["values"][employee] == x_rating_key and y["values"][employee] == y_rating_key}
-    return await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=result_kind is not None)
+    if candidates_only:
+        return await _report_candidate_page(projects, scopes, employees, page_size, db)
+    return await _report_member_page(projects, scopes, employees, None if employee_no is not None else keyword, page, page_size, sort_by, sort_order, context, db, readonly=result_kind is not None)
 
 
 @router.get("/project-management/self-final-comparison", response_model=ProjectSelfFinalComparisonResponse)
@@ -11072,6 +11139,7 @@ async def calibration_analysis(
     sort_order: Literal["asc", "desc"] | None = None,
     employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
     fields_only: bool = False,
+    candidates_only: bool = False,
 ):
     from app.performance import calibration_workspace_service as workspace
     from app.performance.member_filters_service import member_filter_fields, member_filter_options
@@ -11089,6 +11157,7 @@ async def calibration_analysis(
     cycle, projects, scopes = authorized
     if analysis_kind == "filter-options":
         return {"fields": member_filter_fields(filter_schema)} if fields_only else member_filter_options(filter_items, filter_schema, key=key, keyword=keyword)
+    people_filter = _report_people_filter(keyword, employee_no, candidates_only) if analysis_kind in {"statistics-members", "comparison-members"} else None
     employees = None
     if analysis_kind in {"matrix", "matrix-members"}:
         matrix = await _aggregate_project_matrix(
@@ -11108,10 +11177,13 @@ async def calibration_analysis(
         if matrix_rating is None or matrix_rating not in {"pending", *(rating.key for rating in matrix.ratings)}:
             raise HTTPException(422, "INVALID_RATING_KEY")
         employees = _matrix_cell_scope(all_rows, matrix_level, matrix_rating, matrix_bu)
+        if employee_no is not None:
+            employees = {project_id: people & {employee_no} for project_id, people in employees.items()}
     elif analysis_kind in {"statistics", "statistics-members"}:
         report, _, _, rated, rows, summary = await _report_statistics_data(
             cycle.id, dimension, context, db, None, None, indicator_key,
             authorized_scope=authorized, use_scoped_team_roots=True,
+            **({"people_filter": people_filter} if people_filter is not None else {}),
         )
         if analysis_kind == "statistics":
             return report
@@ -11128,6 +11200,7 @@ async def calibration_analysis(
         report, _, _, x, y = await _report_comparison_data(
             cycle.id, kind, context, db, None, None, x_key, y_key, history_cycle_id,
             authorized_scope=authorized, history_scope_loader=history_scope_loader,
+            **({"people_filter": people_filter} if people_filter is not None else {}),
         )
         if analysis_kind == "comparison":
             return report
@@ -11136,6 +11209,10 @@ async def calibration_analysis(
         employees = {employee for employee in x["values"].keys() & y["values"].keys() if x["values"][employee] == x_rating_key and y["values"][employee] == y_rating_key}
     if analysis_kind == "members" and employee_no is not None:
         employees = {employee_no}
+    if candidates_only and analysis_kind in {"statistics-members", "comparison-members"}:
+        return await _report_candidate_page(projects, scopes, employees, page_size, db)
+    if employee_no is not None and analysis_kind != "members":
+        keyword = None
     result = (await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)).model_dump()
     for item in result["items"]:
         item.update(task_contexts[(item["project_id"], item["employee_no"])])
@@ -11173,12 +11250,16 @@ async def workbench_task_matrix_members(
     sort_by: Annotated[str | None, Query(max_length=256)] = None,
     sort_order: Literal["asc", "desc"] | None = None,
     indicator_key: str | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
     cycle = await _workbench_task_analysis_cycle(project_id, db)
     authorized = await _review_analysis_scope(cycle.id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
     _, projects, scopes = await _filtered_workbench_task_analysis_scope(authorized, context, db, filters)
     matrix = await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key, hydrate_people=False)
     selected = _completed_matrix_cell_scope(matrix, matrix_level, matrix_rating, matrix_bu)
+    if employee_no is not None:
+        selected = {project_id: employees & {employee_no} for project_id, employees in selected.items()}
+        keyword = None
     return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)
 
 
@@ -11208,6 +11289,8 @@ async def workbench_task_analysis(
     page_size: int = Query(default=50, ge=1, le=200),
     sort_by: str | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
+    employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    candidates_only: bool = False,
 ):
     cycle = await _workbench_task_analysis_cycle(project_id, db)
     if analysis_kind == "filter-options":
@@ -11236,10 +11319,12 @@ async def workbench_task_analysis(
     _, projects, scopes = authorized
     if analysis_kind == "matrix":
         return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True, indicator_key=indicator_key)
+    people_filter = _report_people_filter(keyword, employee_no, candidates_only) if analysis_kind in {"statistics-members", "comparison-members"} else None
     if analysis_kind in {"statistics", "statistics-members"}:
         report, _, _, rated, rows, summary = await _report_statistics_data(
             cycle.id, dimension, context, db, None, project_id, indicator_key,
             authorized_scope=authorized, use_scoped_team_roots=True,
+            **({"people_filter": people_filter} if people_filter is not None else {}),
         )
         if analysis_kind == "statistics":
             return report
@@ -11256,6 +11341,7 @@ async def workbench_task_analysis(
         report, _, _, x, y = await _report_comparison_data(
             cycle.id, kind, context, db, None, project_id, x_key, y_key, history_cycle_id,
             authorized_scope=authorized, history_scope_loader=history_scope_loader,
+            **({"people_filter": people_filter} if people_filter is not None else {}),
         )
         if analysis_kind == "comparison":
             return report
@@ -11263,7 +11349,9 @@ async def workbench_task_analysis(
             raise HTTPException(422, "INVALID_RATING_KEY")
         employees = {employee for employee in x["values"].keys() & y["values"].keys()
                      if x["values"][employee] == x_rating_key and y["values"][employee] == y_rating_key}
-    return await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)
+    if candidates_only:
+        return await _report_candidate_page(projects, scopes, employees, page_size, db)
+    return await _report_member_page(projects, scopes, employees, None if employee_no is not None else keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)
 
 
 async def _workbench_rating_metadata(schema_rows, db):
@@ -11305,7 +11393,7 @@ async def _workbench_member_column_schema(rows, project, context, handler, db, r
 
 
 @router.get("/workbench/tasks/{node_id}/people")
-async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None):
+async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None, member_search: bool = False):
     paged = isinstance(page, int)
     page_size = page_size if isinstance(page_size, int) else 50
     sort_by = sort_by if isinstance(sort_by, str) else "task_id"
@@ -11348,7 +11436,13 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
             rows = [row for row in rows if row[0].target_employee_no in matched]
     if isinstance(keyword, str) and keyword.strip():
         search = keyword.strip().casefold()
-        rows = [row for row in rows if any(search in str(value or "").casefold() for value in (getattr(row[2], "display_name", None), getattr(row[2], "employee_no", None), getattr(row[2], "organization_ref", None), row[0].target_employee_no))]
+        search_fields = ("display_name", "employee_no") if member_search else ("display_name", "employee_no", "organization_ref")
+        rows = [row for row in rows if search in str(row[0].target_employee_no or "").casefold() or any(search in str(getattr(row[2], field, None) or "").casefold() for field in search_fields)]
+        if member_search:
+            distinct = {}
+            for row in rows:
+                distinct.setdefault(row[0].target_employee_no, row)
+            rows = list(distinct.values())
     if employee_no is not None:
         rows = [row for row in rows if row[0].target_employee_no == employee_no]
     aggregate_task_id = rows[0][0].id if rows else None

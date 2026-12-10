@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import toolbarSource from '../ui/UiListToolbar.vue?raw'
 import SearchInput from '../common/SearchInput.vue'
@@ -38,6 +38,43 @@ describe('PerformanceListToolbar', () => {
     await wrapper.find('button[aria-label="清除搜索"]').trigger('click')
     expect(wrapper.emitted('update:keyword')?.at(-1)).toEqual([''])
     expect(wrapper.emitted('clear')).toEqual([[]])
+  })
+
+  it('queries only nonempty input, ignores old scope results, and clears exact member selection', async () => {
+    vi.useFakeTimers()
+    let resolveOld!: (people: Array<{ employee_no: string; display_name: string }>) => void
+    const provider = vi.fn().mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      .mockResolvedValueOnce([{ employee_no: 'E1', display_name: '同名' }, { employee_no: 'E2', display_name: '同名' }])
+      .mockRejectedValueOnce(new Error('failed'))
+      .mockResolvedValueOnce([])
+    const wrapper = mountToolbar({ keyword: '', memberSearch: provider, memberSearchKey: 'first' }, {})
+    try {
+      await wrapper.get('input').trigger('focus')
+      await wrapper.get('input').setValue('  ')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(provider).not.toHaveBeenCalled()
+      await wrapper.get('input').setValue('旧范围')
+      await vi.advanceTimersByTimeAsync(200)
+      await wrapper.setProps({ memberSearchKey: 'second' })
+      await wrapper.get('input').setValue('同名')
+      await vi.advanceTimersByTimeAsync(200)
+      resolveOld([{ employee_no: 'OLD', display_name: '旧候选' }])
+      await wrapper.vm.$nextTick()
+      const options = document.querySelectorAll<HTMLButtonElement>('[aria-label="搜索成员选项"] [role="option"]')
+      expect([...options].map(option => option.textContent)).toEqual(['同名E1', '同名E2'])
+      options[1].click()
+      expect(wrapper.emitted('update:employeeNo')).toEqual([['E2']])
+      await wrapper.setProps({ employeeNo: 'E2' })
+      expect(wrapper.text()).toContain('同名')
+      await wrapper.get('button[aria-label="搜索成员清空已选"]').trigger('click')
+      expect(wrapper.emitted('update:employeeNo')).toEqual([['E2'], [null]])
+      await wrapper.get('input').setValue('失败')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(document.body.textContent).toContain('成员搜索失败，请重试')
+      await wrapper.get('input').setValue('无匹配')
+      await vi.advanceTimersByTimeAsync(200)
+      expect(document.body.textContent).toContain('没有找到相关成员')
+    } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
   it('keeps the admin search fixed-width and reserves flexible space before it', async () => {

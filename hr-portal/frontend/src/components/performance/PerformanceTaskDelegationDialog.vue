@@ -6,7 +6,7 @@
       <div class="reviewee-tags"><PerformanceMemberIdentity v-for="reviewee in reviewees" :key="`${reviewee.project_id}:${reviewee.employee_no}`" v-bind="personAvatarProps(reviewee)" :display-name="reviewee.display_name || reviewee.employee_no || ''" size="sm" tag /></div>
     </PerformanceFormItem>
     <PerformanceFormItem :label="calibration ? '授权给' : `${verb}给`" required>
-      <PerformanceSearchSelect v-model="recipient" :options="options" :placeholder="calibration ? '请选择被授权人' : '搜索成员'" aria-label="选择授权接收人" :disabled="locked || (loading && !allowRecipientSearchWhileLoading)" :loading="loading" />
+      <PerformanceSearchSelect v-model="recipient" :options="options" open-on-search :placeholder="calibration ? '请选择被授权人' : '搜索成员'" aria-label="选择授权接收人" :disabled="locked || (loading && !allowRecipientSearchWhileLoading)" :loading="loading" />
     </PerformanceFormItem>
     <PerformanceFormItem v-if="!calibration && mapped" :label="`${verb}环节`" class="stage-field">
       <PerformancePromptNotice v-if="hasNoOriginReviewer" class="stage-notice" type="warning">存在无原处理人的任务：授权前需选择是否授权；无原处理人的任务不可转交。</PerformancePromptNotice>
@@ -23,7 +23,7 @@
               <template #after-option="{ option: kind }">
                 <div v-if="scopeKind === kind.value && kind.value !== 'DIRECT_SUBORDINATES'" class="scope-picker">
                   <PerformanceOrganizationTreeSelect v-if="kind.value === 'DEPARTMENT'" v-model="departments" :nodes="departmentNodes" placeholder="" aria-label="指定部门" popup-label="指定部门组织架构" description="筛选所选部门及其下级部门内的员工" selection-indicator="checkbox" :default-expanded="false" :disabled="locked" />
-                  <PerformancePersonSelect v-else v-model="employees" :options="personOptions" multiple aria-label="指定人员" placeholder="请选择" :disabled="locked" />
+                  <PerformancePersonSelect v-else v-model="employees" :options="personOptions" multiple aria-label="指定人员" placeholder="请选择" open-on-search :remote-search="false" :disabled="locked" />
                 </div>
               </template>
             </PerformanceRadioGroup>
@@ -73,7 +73,7 @@ const verb = computed(() => props.action === 'TRANSFER' ? '转交' : '授权')
 const recipient = ref<string | string[] | null>(null)
 type Person = { employee_no: string; display_name: string; department_path?: string; direct_supervisor_employee_no?: string }
 const people = ref<Person[]>([])
-const options = computed(() => people.value.map(person => ({ value: person.employee_no, label: person.display_name, subLabel: person.department_path })))
+const options = computed(() => people.value.map(person => ({ value: person.employee_no, label: person.display_name, subLabel: person.department_path, searchText: `${person.display_name} ${person.employee_no} ${person.department_path || ''}` })))
 const scopeMode = ref('PARTIAL'), scopeKind = ref('DIRECT_SUBORDINATES'), distribution = ref('INHERIT')
 const distributionOptions = computed(() => [{ value: 'INHERIT', label: '沿用此任务的分布规则', showInfo: true, info: (props.distributionLines?.length ? props.distributionLines : ['该任务未配置分布规则']) } as const, { value: 'NONE', label: '无需满足分布规则' } as const])
 const departments = ref<string[]>([]), employees = ref<string | string[] | null>([])

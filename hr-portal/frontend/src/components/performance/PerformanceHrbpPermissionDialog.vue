@@ -15,6 +15,7 @@
           aria-label="HRBP"
           :options="props.hrbpOptions"
           placeholder="请选择"
+          open-on-search
           :remote-search="false"
         />
       </PerformanceFormItem>
@@ -43,6 +44,7 @@
         :options="props.invisiblePeopleOptions"
         placeholder="请选择"
         multiple
+        open-on-search
         :remote-search="false"
       />
     </div>

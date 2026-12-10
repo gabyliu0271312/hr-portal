@@ -8,10 +8,15 @@ describe('PerformanceMultiExecutorField', () => {
     const wrapper = mount(PerformanceMultiExecutorField, { props: {
       modelValue: { mode: 'MULTI_ROLE', roles: [{ type: 'SPECIFIED_PERSON', people: [{ employee_no: 'old', display_name: '历史人员' }] }] },
       peopleOptions: [{ employee_no: 'new', display_name: '新人员' }],
-    } })
+    }, global: { stubs: { Teleport: true } } })
     const picker = wrapper.getComponent(PerformancePersonSelect)
     expect(picker.props('multiple')).toBe(true)
     expect(picker.props('options')).toContainEqual({ value: 'old', label: '历史人员' })
+    const input = picker.get('input[role="combobox"]')
+    await input.trigger('focus')
+    expect(picker.find('[role="listbox"]').exists()).toBe(false)
+    await input.setValue('new')
+    expect(picker.get('[role="option"]').text()).toContain('新人员')
     picker.vm.$emit('update:modelValue', ['old', 'new'])
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ mode: 'MULTI_ROLE', roles: [{ type: 'SPECIFIED_PERSON', people: [{ employee_no: 'old', display_name: '历史人员' }, { employee_no: 'new', display_name: '新人员' }] }] })
     picker.vm.$emit('update:modelValue', [])

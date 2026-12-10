@@ -240,6 +240,37 @@ describe('FrontFocusGroupManagementDialog', () => {
     wrapper.unmount()
   })
 
+  it('searches the whole scoped group and applies an exact member without dropping mixed search', async () => {
+    const target = member({ value: 'E009', display_name: '同名人员' })
+    const members = vi.spyOn(performanceFocusGroupApi, 'members').mockImplementation(async (_cycle, groupId, params) => ({
+      group_id: groupId, employee_nos: [], total: params?.employee_no ? 1 : 12,
+      people: params?.person_keyword || params?.employee_no ? [target] : [member()],
+    }))
+    const wrapper = mount(FrontFocusGroupManagementDialog, {
+      props: { modelValue: true, cycleId: 7, scope, teleport: false, initialGroups: overview.groups },
+      global: { stubs: { ...stubs, teleport: true } },
+    })
+    await flushPromises()
+    const mixed = wrapper.get('input[aria-label="按部门、上级等搜索"]')
+    await mixed.setValue('部门A')
+    await mixed.trigger('keyup.enter')
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, keyword: '部门A' }, scope)
+    const search = wrapper.get('input[aria-label="搜索成员"]')
+    await search.trigger('focus')
+    expect(wrapper.find('[aria-label="搜索成员选项"]').exists()).toBe(false)
+    expect(members).toHaveBeenCalledTimes(2)
+    await search.setValue('E009')
+    await vi.waitFor(() => expect(wrapper.find('[aria-label="搜索成员选项"] [role="option"]').exists()).toBe(true))
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 50, person_keyword: 'E009', keyword: '部门A' }, scope)
+    await wrapper.get('[aria-label="搜索成员选项"] [role="option"]').trigger('click')
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, employee_no: 'E009', keyword: '部门A' }, scope)
+    await wrapper.get('[aria-label="搜索成员清空已选"]').trigger('click')
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, keyword: '部门A' }, scope)
+    await wrapper.findAll('.line-tab')[1].trigger('click')
+    expect(members).toHaveBeenLastCalledWith(7, 2, { current: 1, size: 10, keyword: undefined }, scope)
+    wrapper.unmount()
+  })
+
   it('searches for a new member, appends only the selection, and refreshes the table', async () => {
     const result = { group_id: 1, employee_nos: ['E001', 'E002'], people: [member(), member({ value: 'E002', display_name: '乙' })], total: 2 }
     vi.spyOn(performanceFocusGroupApi, 'overview').mockResolvedValue(overview)

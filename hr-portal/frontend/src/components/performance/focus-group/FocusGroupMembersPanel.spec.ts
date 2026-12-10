@@ -132,6 +132,29 @@ describe('FocusGroupMembersPanel', () => {
     expect(wrapper.find('.ui-button').text()).toBe('筛选')
   })
 
+  it('selects by employee number but preserves mixed department search', async () => {
+    const first = member({ display_name: '同名人员' })
+    const second = member({ value: 'E0010', display_name: '同名人员', department: '部门B' })
+    vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 8, employee_nos: ['E001', 'E0010'], people: [first, second] })
+    const wrapper = mount(FocusGroupMembersPanel, {
+      props: { cycleId: 1, groupId: 8, groupName: '重点人员' },
+      global: { stubs: { teleport: true, PerformanceManagementTable: managementTableStub, PerformanceSearchInput: searchInputStub, PerformanceConfirmDialog: confirmDialogStub, FocusGroupMemberAddDialog: addDialogStub } },
+    })
+    await flushPromises()
+    const table = wrapper.getComponent(managementTableStub)
+    const search = wrapper.get('input[aria-label="搜索成员"]')
+    await search.setValue('同名')
+    const options = () => wrapper.findAll('[aria-label="搜索成员选项"] [role="option"]')
+    await vi.waitFor(() => expect(options()).toHaveLength(2))
+    await options().find(option => option.text().includes('部门B'))!.trigger('click')
+    expect(table.props('rows')).toEqual([second])
+    await wrapper.get('[aria-label="搜索成员清空已选"]').trigger('click')
+    expect(table.props('rows')).toEqual([first, second])
+    await wrapper.get('input[aria-label="按部门、上级等搜索"]').setValue('部门A')
+    expect(table.props('rows')).toEqual([first])
+    wrapper.unmount()
+  })
+
   it('renders empty state 暂无人员', async () => {
     vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 8, employee_nos: [], people: [] })
     const wrapper = mount(FocusGroupMembersPanel, {

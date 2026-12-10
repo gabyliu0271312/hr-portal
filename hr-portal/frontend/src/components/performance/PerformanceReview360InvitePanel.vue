@@ -113,7 +113,8 @@ async function load() {
   }
 }
 async function loadCandidates(keyword: string) {
-  if (!canInvite.value || inviting.value || !keyword.trim()) return
+  if (!keyword.trim()) { closeSearch(); return }
+  if (!canInvite.value || inviting.value) return
   const version = contextVersion
   const request = ++candidateRequest
   candidateKeyword.value = keyword.trim()
@@ -212,7 +213,7 @@ onBeforeUnmount(() => {
   <section class="invite-panel" aria-label="360° 评估邀请" :aria-busy="inviting || loading">
     <PerformanceReviewer360InviteBody :items="items" :total="roster?.total ?? 0" :minimum-hint="minimumHint" :editable="canEdit" :show-editor="!readonly" interactive>
       <template #search>
-        <PerformanceSearchSelect class="invite-panel__search" :key="searchKey" :model-value="null" :options="candidateOptions" remote-search hide-arrow option-style="none" option-layout="detailed" placeholder="搜索成员" aria-label="搜索可邀请成员" :loading="candidateLoading" loading-text="正在加载成员…" :empty-text="candidateError || '暂无可以邀请的成员'" :disabled="!canInvite || inviting" @search="loadCandidates" @close="closeSearch" @update:model-value="inviteCandidate">
+        <PerformanceSearchSelect class="invite-panel__search" :key="searchKey" :model-value="null" :options="candidateOptions" remote-search open-on-search options-source="remote" hide-arrow option-style="none" option-layout="detailed" placeholder="搜索成员" aria-label="搜索可邀请成员" :loading="candidateLoading" loading-text="正在加载成员…" :empty-text="candidateError || '暂无可以邀请的成员'" :disabled="!canInvite || inviting" @search="loadCandidates" @close="closeSearch" @update:model-value="inviteCandidate">
           <template v-if="candidateError" #footer><UiButton variant="text" @click="loadCandidates(candidateKeyword)">重试</UiButton></template>
         </PerformanceSearchSelect>
         <div v-if="error" class="invite-panel__error" role="alert">

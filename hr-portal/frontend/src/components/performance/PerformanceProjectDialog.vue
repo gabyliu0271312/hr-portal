@@ -50,7 +50,7 @@ const administratorOptions = computed<PerformanceSearchSelectOption[]>(() => {
     const name = person.label.endsWith(suffix) ? person.label.slice(0, -suffix.length) : person.label
     if (!name || seen.has(name)) continue
     seen.add(name)
-    options.push({ value: name, label: name })
+    options.push({ value: name, label: name, searchText: `${name} ${person.value}` })
   }
   const saved = form.administrators.filter(value => !options.some(option => option.value === value))
   for (const value of saved) options.push({ value, label: value })
@@ -128,6 +128,7 @@ watch(() => [props.modelValue, props.project], () => {
           placeholder="请选择项目管理员"
           empty-text="周期人员快照中暂无匹配人员"
           :disabled="saving"
+          open-on-search
           :remote-search="false"
           multiple
           @open="emit('open-options')"

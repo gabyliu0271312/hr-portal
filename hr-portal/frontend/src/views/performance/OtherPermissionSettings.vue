@@ -121,6 +121,7 @@
       :saving="savingTarget === 'scope-editor'"
       :organization-tree="organizationTree"
       :person-options="invisiblePeopleOptions"
+      :remote-person-options="scopePeopleSearchResults"
       :initial-value="scopeEditorInitialValue"
       @open-options="loadSettings"
       @search-people="searchScopePeople"
@@ -130,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   performanceOtherPermissionSettingsApi,
@@ -160,6 +161,7 @@ const hrbpPermissions = ref<PerformanceOtherPermissionHrbpPermission[]>([])
 const organizationTree = ref<PerformanceHrbpOrganizationNode[]>([])
 const hrbpOptions = ref<PerformanceSearchSelectOption[]>([])
 const invisiblePeopleOptions = ref<PerformanceSearchSelectOption[]>([])
+const scopePeopleSearchResults = ref<PerformanceSearchSelectOption[] | null>(null)
 const managerReminderEnabled = ref(true)
 const managerReminderNodeTypes = ref<string[]>([])
 const reminderOptions = [
@@ -232,11 +234,19 @@ async function loadSettings() {
 
 let peopleSearchVersion = 0
 
-function searchScopePeople(keyword: string) {
-  const trimmed = keyword.trim()
-  const version = ++peopleSearchVersion
+function resetScopePeopleSearch() {
+  peopleSearchVersion++
   clearTimeout(peopleSearchTimer)
-  if (!trimmed) return
+  scopePeopleSearchResults.value = null
+}
+watch(scopeEditorVisible, resetScopePeopleSearch, { flush: 'sync' })
+
+function searchScopePeople(keyword: string) {
+  resetScopePeopleSearch()
+  const trimmed = keyword.trim()
+  if (!trimmed || !scopeEditorVisible.value) return
+  const version = peopleSearchVersion
+  scopePeopleSearchResults.value = []
   peopleSearchTimer = setTimeout(async () => {
     try {
       const result = await identitySwitchApi.people(trimmed, 1)
@@ -247,7 +257,7 @@ function searchScopePeople(keyword: string) {
         showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
         subLabel: person.organization_label ?? '',
       }))
-      invisiblePeopleOptions.value = [...new Map([...invisiblePeopleOptions.value, ...options].map(option => [option.value, option])).values()]
+      scopePeopleSearchResults.value = options
     } catch {
       if (version === peopleSearchVersion) ElMessage.error('人员搜索失败，请重试')
     }
@@ -331,10 +341,7 @@ async function saveReminderNodeTypes() {
   ElMessage.success('保存成功')
 }
 
-onBeforeUnmount(() => {
-  clearTimeout(peopleSearchTimer)
-  peopleSearchVersion += 1
-})
+onBeforeUnmount(resetScopePeopleSearch)
 onMounted(loadSettings)
 </script>
 

@@ -18,6 +18,7 @@
       :allowed-fields="[...HRBP_BLACKLIST_FIELDS]"
       :organization-tree="organizationTree"
       :person-options="personOptions"
+      :remote-person-options="remotePersonOptions"
       :loading="loadingOptions"
       :disabled="saving"
       @open-options="$emit('open-options')"
@@ -38,6 +39,7 @@ import { computed, ref, watch } from 'vue'
 import type { PerformanceAudienceGroup, PerformanceHrbpOrganizationNode } from '@/api/performance'
 import PerformanceAudienceRuleEditor from './PerformanceAudienceRuleEditor.vue'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
+import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import { HRBP_BLACKLIST_FIELDS } from './performanceConditionFields'
 import UiButton from '../ui/UiButton.vue'
 
@@ -50,7 +52,8 @@ const props = withDefaults(defineProps<{
   saving?: boolean
   loadingOptions?: boolean
   organizationTree?: PerformanceHrbpOrganizationNode[]
-  personOptions?: { value: string; label: string }[]
+  personOptions?: PerformanceSearchSelectOption[]
+  remotePersonOptions?: PerformanceSearchSelectOption[] | null
   initialValue?: PerformanceAudienceGroup[]
 }>(), {
   saving: false,

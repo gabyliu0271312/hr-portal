@@ -101,7 +101,13 @@ const peopleProvider = computed<PerformancePeopleProvider>(() => {
   const selection = peopleSelection.value?.query
   const scope = JSON.parse(peopleScopeKey.value) as ReportNoteScope
   const provider = props.peopleProvider
-  return query => selection ? provider ? provider(selection, query) : activeFilters.value ? projectManagementApi.reportPeople(cycleId, selection, query, scope, activeFilters.value) : projectManagementApi.reportPeople(cycleId, selection, query, scope) : Promise.reject(new Error('REPORT_SELECTION_REQUIRED'))
+  const filters = activeFilters.value
+  return query => {
+    if (!selection) return Promise.reject(new Error('REPORT_SELECTION_REQUIRED'))
+    if (provider) return provider(selection, query)
+    return filters ? projectManagementApi.reportPeople(cycleId, selection, query, scope, filters)
+      : projectManagementApi.reportPeople(cycleId, selection, query, scope)
+  }
 })
 function openStatisticsPeople(dimension: ProjectReportDimension, selection: { rowKey?: string; rowLabel: string; ratingKey?: string; ratingLabel?: string; count?: number }) {
   const report = reports.value[dimension]

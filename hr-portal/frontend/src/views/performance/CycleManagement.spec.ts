@@ -1,9 +1,9 @@
-﻿import { flushPromises, mount } from '@vue/test-utils'
+﻿import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { useUserStore } from '@/stores/user'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ElTableColumn } from 'element-plus'
 import CycleManagement from './CycleManagement.vue'
 import PerformancePeopleListPanel from '@/components/performance/PerformancePeopleListPanel.vue'
@@ -336,7 +336,11 @@ describe('周期人员和部门快照表格', () => {
     { component: PerformanceDepartmentListPanel, api: mocks.listDepartmentsPage, row: { department_name: '平台组', parent_department: '研发', people_count: 1 }, text: '平台组', columns: 4 },
   ])('使用真实表格展示 $text，并固定右侧操作列', async ({ component, api, row, text, columns }) => {
     api.mockReset().mockResolvedValue({ items: [row], total: 21 })
-    const wrapper = mount(component as typeof PerformancePeopleListPanel, { props: { cycleId: 1 } })
+    const wrapper = mount(component as typeof PerformancePeopleListPanel, {
+      props: { cycleId: 1 },
+      attachTo: 'employee_no' in row ? document.body : undefined,
+    })
+    onTestFinished(() => wrapper.unmount())
     await flushPromises()
 
     const table = wrapper.findComponent({ name: 'ElTable' })
@@ -368,12 +372,30 @@ describe('周期人员和部门快照表格', () => {
     if (table.exists()) wrapper.getComponent(PerformanceManagementTable).vm.$emit('page-change', 2)
     else await wrapper.get('[aria-label="周期部门分页"] [aria-label="下一页"]').trigger('click')
     await flushPromises()
-    expect(api).toHaveBeenLastCalledWith(1, { keyword: undefined, offset: 10, limit: 10 })
-    wrapper.getComponent(PerformanceSearchInput).vm.$emit('update:modelValue', text)
-    wrapper.getComponent(PerformanceSearchInput).vm.$emit('search')
-    await flushPromises()
-    expect(api).toHaveBeenLastCalledWith(1, { keyword: text, offset: 0, limit: 10 })
-    wrapper.unmount()
+    if ('employee_no' in row) {
+      expect(api).toHaveBeenLastCalledWith(1, { offset: 10, limit: 10 })
+      const search = wrapper.get('input[aria-label="搜索姓名或工号"]')
+      const body = new DOMWrapper(document.body)
+      const listbox = '[role="listbox"][aria-label="搜索姓名或工号选项"]'
+      const callsBeforeFocus = api.mock.calls.length
+      await search.trigger('focus')
+      expect(body.find(listbox).exists()).toBe(false)
+      expect(api).toHaveBeenCalledTimes(callsBeforeFocus)
+      await search.setValue('E001')
+      const option = await vi.waitFor(() => body.get(`${listbox} [role="option"]`))
+      expect(option.text()).toContain('快照人员')
+      expect(api).toHaveBeenLastCalledWith(1, { keyword: 'E001', offset: 0, limit: 50 })
+      await option.trigger('click')
+      expect(api).toHaveBeenLastCalledWith(1, { employee_no: 'E001', offset: 0, limit: 10 })
+      await wrapper.get('[aria-label="搜索姓名或工号清空已选"]').trigger('click')
+      expect(api).toHaveBeenLastCalledWith(1, { offset: 0, limit: 10 })
+    } else {
+      expect(api).toHaveBeenLastCalledWith(1, { keyword: undefined, offset: 10, limit: 10 })
+      wrapper.getComponent(PerformanceSearchInput).vm.$emit('update:modelValue', text)
+      wrapper.getComponent(PerformanceSearchInput).vm.$emit('search')
+      await flushPromises()
+      expect(api).toHaveBeenLastCalledWith(1, { keyword: text, offset: 0, limit: 10 })
+    }
   })
 })
 
