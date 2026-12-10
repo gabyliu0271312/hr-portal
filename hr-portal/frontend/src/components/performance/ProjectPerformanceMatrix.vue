@@ -1,5 +1,5 @@
 <template>
-  <PerformanceSurfaceCard ref="rootEl" :embedded="embedded" class="project-matrix" role="region" aria-label="矩阵分析">
+  <PerformanceSurfaceCard ref="rootEl" :embedded="embedded || fillSurface" class="project-matrix" :class="{ 'project-matrix--fill-surface': fillSurface, 'project-matrix--reserve-height': loadingSpace }" :style="loadingSpace ? { '--performance-matrix-loading-height': `${loadingSpace.height}px`, '--performance-matrix-loading-center': `${loadingSpace.center}px` } : undefined" role="region" aria-label="矩阵分析">
     <PerformanceLoadingIndicator v-if="loading && stableLoading" class="matrix-loading" label="正在加载矩阵分析" />
     <div v-else-if="loading" class="matrix-state">正在加载矩阵分析…</div>
     <div v-else-if="error" class="matrix-state matrix-state-error">
@@ -129,7 +129,7 @@ import type { PerformanceMemberFilters } from '@/api/performance'
 import type { PerformanceFilterOptionsProvider, PerformanceFilterPresetProvider } from './performanceFilterTypes'
 import { performanceLevelBackground } from './performanceColorOptions'
 
-const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: (indicatorKey?: string) => Promise<ProjectMatrix>; peopleProvider?: (selection: MatrixPeopleSelection, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
+const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: (indicatorKey?: string) => Promise<ProjectMatrix>; peopleProvider?: (selection: MatrixPeopleSelection, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; fillSurface?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const peopleColumnKeys = defineModel<string[] | null>('peopleColumnKeys', { default: null })
 const emit = defineEmits<{ filter: [event: MouseEvent]; 'open-member': [member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }] }>()
@@ -169,6 +169,7 @@ const matrix = computed(() => {
   return { ...sourceMatrix.value, pending_rows, completed_rows, pending_count, completed_count, total: pending_count + completed_count }
 })
 const loading = ref(Boolean(props.stableLoading && (props.provider || props.projectId)))
+const loadingSpace = ref<{ height: number; center: number } | null>(null)
 const error = ref('')
 const displayMode = ref<'name' | 'count'>('name')
 const populatedRatings = computed(() => new Set(matrix.value.ratings
@@ -216,9 +217,23 @@ function onPersonSelect(person: ProjectMatrixPerson) {
   emit('open-member', { project_id: person.project_id ?? props.projectId, employee_no: person.employee_no, root_review_id: person.root_review_id, can_view_detail: true })
 }
 
-function syncPendingColumnWidths() {
+function matrixElement() {
   const target = rootEl.value
-  const root = target instanceof Element ? target : (target as { $el?: Element } | null)?.$el
+  return target instanceof Element ? target : (target as { $el?: Element } | null)?.$el
+}
+
+function measureLoadingSpace() {
+  const root = matrixElement()
+  const box = root?.getBoundingClientRect()
+  if (!box?.height) return null
+  const content = root?.closest('.management-content')?.getBoundingClientRect()
+  const top = Math.max(box.top, content?.top ?? 0, 0)
+  const bottom = Math.min(box.bottom, content?.bottom ?? window.innerHeight, window.innerHeight)
+  return { height: box.height, center: bottom > top ? (top + bottom) / 2 - box.top : box.height / 2 }
+}
+
+function syncPendingColumnWidths() {
+  const root = matrixElement()
   const header = root?.querySelector<HTMLTableElement>('.pending-header-table')
   const body = root?.querySelector<HTMLTableElement>('.pending-body-table')
   if (!header || !body) return
@@ -251,11 +266,12 @@ function resetIndicator() {
 
 async function load(keepBu = false) {
   const request = ++requestId
+  if (props.fillSurface && !loading.value && !error.value) loadingSpace.value = measureLoadingSpace()
   const indicatorKey = requestedIndicatorKey.value
   peopleOpen.value = false
   drilldown.value = null
   if (!keepBu) selectedBu.value = null
-  if (!props.provider && !props.projectId) { loading.value = false; return }
+  if (!props.provider && !props.projectId) { loading.value = false; loadingSpace.value = null; return }
   const appliedFilters = filters.value.conditions.length ? filters.value : undefined
   loading.value = true
   error.value = ''
@@ -271,7 +287,10 @@ async function load(keepBu = false) {
   } catch {
     if (request === requestId) error.value = '矩阵分析加载失败，请稍后重试'
   } finally {
-    if (request === requestId) loading.value = false
+    if (request === requestId) {
+      loading.value = false
+      loadingSpace.value = null
+    }
   }
   if (request !== requestId) return
   await nextTick()
@@ -441,6 +460,9 @@ export default { components: { PeopleCell } }
 .matrix-table td.completed-empty-cell { box-sizing: border-box; height: var(--performance-matrix-empty-height); vertical-align: middle; }
 .completed-empty-content { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-4); color: var(--color-text-secondary); }
 .matrix-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
+.project-matrix.surface-card.project-matrix--fill-surface { position: relative; display: flex; flex: 1 0 auto; min-block-size: var(--performance-matrix-loading-height, 0); }
+.project-matrix--fill-surface .matrix-loading { flex: 1; min-block-size: var(--performance-loading-size); background: transparent; }
+.project-matrix--reserve-height .matrix-loading { position: absolute; inset-inline: 0; inset-block-start: var(--performance-matrix-loading-center); transform: translateY(-50%); }
 .matrix-state { display: grid; place-items: center; min-height: var(--performance-completion-state-min-height); color: var(--color-text-secondary); }
 .matrix-state-error { color: var(--color-danger); }
 .matrix-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--spacing-2); }
