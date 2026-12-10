@@ -101,6 +101,38 @@ describe('single calibration real content analysis routing', () => {
 })
 
 describe('calibration workspace route and scope isolation', () => {
+  it.each([false, true])('keeps the home card while the first task request settles (denied=%s)', async denied => {
+    let finish!: () => void
+    vi.mocked(performanceCalibrationApi.tasks).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => denied ? reject({ response: { status: 403 } }) : resolve({ tasks: [], pending_member_count: 0 })
+    }))
+    const { wrapper } = await setup()
+    const surface = wrapper.get('.calibration-home__surface')
+    expect(surface.get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载校准任务')
+    expect(surface.find('[role="radiogroup"]').exists()).toBe(false)
+    expect(surface.find('table').exists()).toBe(false)
+    expect(wrapper.findComponent(CalibrationSingleTask).exists()).toBe(false)
+    finish()
+    await flushPromises()
+    expect(wrapper.get('.calibration-home__surface').element).toBe(surface.element)
+    expect(surface.find('[role="progressbar"]').exists()).toBe(false)
+    if (denied) expect(surface.get('[role="alert"]').text()).toContain('你没有校准任务的访问权限。')
+    else expect(surface.text()).toContain('暂无数据')
+    wrapper.unmount()
+  })
+  it('shows the fullscreen white surface before resolving the explicitly requested scope', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof performanceCalibrationApi.tasks>>) => void
+    vi.mocked(performanceCalibrationApi.tasks).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { wrapper, router } = await setup('/performance/review?calibration_open=1&calibration_scope=b&calibration_tab=matrix')
+    expect(document.querySelector('.calibration-fullscreen .calibration-content-surface [role="progressbar"]')?.getAttribute('aria-label')).toBe('正在加载校准任务')
+    expect(wrapper.findComponent(CalibrationScopeContent).exists()).toBe(false)
+    finish({ tasks: [a, b], pending_member_count: 2 })
+    await flushPromises()
+    expect(document.querySelector('.calibration-fullscreen-entry')).toBeNull()
+    expect(wrapper.getComponent(CalibrationScopeContent).props()).toMatchObject({ scope: b, tab: 'matrix' })
+    expect(router.currentRoute.value.query).toMatchObject({ calibration_open: '1', calibration_scope: 'b', calibration_tab: 'matrix' })
+    wrapper.unmount()
+  })
   it('locally outranks the shared scoped dialog overlay without raising global drawer layers', async () => {
     expect(dialogSource).toMatch(/\.performance-dialog-overlay\s*\{/)
     expect(workspaceSource).toContain(':global(.performance-dialog-overlay.calibration-workspace-overlay.calibration-workspace-overlay) { z-index: var(--z-index-drawer); }')
@@ -204,7 +236,9 @@ describe('calibration workspace route and scope isolation', () => {
     let resolveOld: (value: any) => void = () => {}
     vi.mocked(performanceCalibrationApi.tasks).mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
     await wrapper.setProps({ cycleId: 2 })
-    expect(wrapper.findComponent(CalibrationTaskHome).exists()).toBe(false)
+    expect(wrapper.findAll('[data-scope]')).toHaveLength(0)
+    expect(wrapper.findComponent(CalibrationSingleTask).exists()).toBe(false)
+    expect(wrapper.get('.calibration-home__surface [role="progressbar"]').attributes('aria-label')).toBe('正在加载校准任务')
     vi.mocked(performanceCalibrationApi.tasks).mockResolvedValueOnce({ tasks: [b], pending_member_count: 1 })
     employeeSwitchEpoch.value++; await flushPromises()
     resolveOld({ tasks: [a], pending_member_count: 99 }); await flushPromises()
