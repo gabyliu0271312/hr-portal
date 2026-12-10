@@ -295,9 +295,9 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
             <template v-else-if="column.key === 'dataset_name'">{{ value || `#${row.dataset_id}` }}</template>
             <template v-else-if="column.key === 'owner_name'">{{ value || '—' }}</template>
             <div v-else class="row-actions">
-              <PermissionButton v-if="row.can_edit" menu="report.list" op="U" link @click="openDesigner(row)">编辑</PermissionButton>
-              <PermissionButton v-else menu="report.list" op="C" link @click="openDesigner(row)">编辑为副本</PermissionButton>
-              <PermissionButton v-if="canPush(row)" menu="report.list" op="C" link :disabled="pushing === row.id" @click="handlePush(row)">推送</PermissionButton>
+              <PermissionButton v-if="row.can_edit" menu="report.list" op="U" variant="link" @click="openDesigner(row)">编辑</PermissionButton>
+              <PermissionButton v-else menu="report.list" op="C" variant="link" @click="openDesigner(row)">编辑为副本</PermissionButton>
+              <PermissionButton v-if="canPush(row)" menu="report.list" op="C" variant="link" :disabled="pushing === row.id" @click="handlePush(row)">推送</PermissionButton>
               <el-dropdown v-if="hasSecondaryActions(row)" trigger="click" @command="handleRowCommand($event, row)">
                 <UiButton variant="link" aria-label="更多操作">更多</UiButton>
                 <template #dropdown>
@@ -373,9 +373,6 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer))
 .report-info-icon:hover, .report-info-icon:focus-visible { color: var(--color-primary-active); }
 .report-description, .result-count { color: var(--color-text-tertiary); }
 .row-actions { display: flex; align-items: center; gap: var(--spacing-3); }
-.row-actions :deep(.el-button + .el-button) { margin-inline-start: 0; }
-.row-actions :deep(.el-button.is-link:not(.is-disabled)) { color: var(--color-primary-hover); }
-.row-actions :deep(.el-button.is-link:not(.is-disabled):hover) { color: var(--color-primary-active); }
 .danger-menu-item { color: var(--el-color-danger); }
 .report-empty { display: grid; justify-items: center; gap: var(--spacing-2); padding: var(--spacing-7) 0; color: var(--color-text-placeholder); }
 .report-empty .el-icon { font-size: var(--font-size-2xl); }

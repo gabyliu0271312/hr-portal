@@ -9,7 +9,9 @@
  * 无权限时：默认隐藏；mode="disable" 改为置灰
  */
 import { computed } from 'vue'
+import { ElButton } from 'element-plus'
 import { useUserStore } from '@/stores/user'
+import UiButton from './ui/UiButton.vue'
 
 const props = defineProps<{
   menu: string
@@ -17,6 +19,7 @@ const props = defineProps<{
   mode?: 'hide' | 'disable'
   type?: 'primary' | 'success' | 'warning' | 'danger' | 'info' | 'default' | 'text'
   size?: 'large' | 'default' | 'small'
+  variant?: 'link'
   link?: boolean
   plain?: boolean
   disabled?: boolean
@@ -36,15 +39,13 @@ const internalDisabled = computed(
 </script>
 
 <template>
-  <el-button
+  <component
+    :is="variant === 'link' ? UiButton : ElButton"
     v-if="visible"
-    :type="type"
-    :size="size"
-    :link="link"
-    :plain="plain"
+    v-bind="variant === 'link' ? { variant, size: size === 'small' ? 'small' : 'default' } : { type, size, link, plain }"
     :disabled="internalDisabled"
     :title="!allowed ? '无权限' : undefined"
   >
     <slot />
-  </el-button>
+  </component>
 </template>
