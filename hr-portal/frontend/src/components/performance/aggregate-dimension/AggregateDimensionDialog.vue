@@ -149,8 +149,6 @@ watch(() => props.cycleId, load, { immediate: true })
   --ui-table-header-height: var(--performance-aggregate-table-row-height);
   --ui-table-row-height: var(--performance-aggregate-table-row-height);
   --ui-table-header-background: var(--color-bg-card);
-  outline: var(--ui-control-border-width) solid var(--ui-table-border-color);
-  outline-offset: calc(-1 * var(--ui-control-border-width));
 }
 .aggregate-list-tags, .aggregate-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 .aggregate-status::before { content: ''; flex: none; width: var(--performance-role-status-dot-size); height: var(--performance-role-status-dot-size); border-radius: var(--radius-pill); background: var(--color-text-tertiary); }
