@@ -7,7 +7,7 @@
         <CompletionRatePanel v-else :embedded="true" :loading="loading || !overview" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
       </template>
       <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" stable-loading member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
-      <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" @open-member="openMember" />
+      <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" :people-provider="matrixPeopleProvider" @open-member="openMember" />
       <ProjectStatisticsReportPanel v-else :cache-scope="filterContextKey" stable-loading v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
     </PerformanceTabbedSurface>
     <PerformanceReviewEvaluationDrawer
@@ -37,7 +37,7 @@ import { getActivePinia } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
-import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
+import { resultViewApi, projectManagementApi, performanceFilterPresetApi, type MatrixPeopleSelection, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReferenceTab, type PerformanceResultViewOverview, type ProjectMember, type ReportPeopleQuery } from '@/api/performance'
 import { providePerformanceFilterPreparation, usePerformanceWorkspaceFilters } from '@/composables/usePerformanceWorkspaceFilters'
 import PerformanceMemberReminderDialog from './PerformanceMemberReminderDialog.vue'
 import { usePerformanceMemberReminder } from '@/composables/usePerformanceMemberReminder'
@@ -150,6 +150,10 @@ const matrixProvider = computed(() => {
       : filters ? resultViewApi.matrix(kind, cycleId, filters) : resultViewApi.matrix(kind, cycleId)
     return projectContext ? projectContext.loadTeamReview(['result', kind, cycleId, 'matrix', filters, indicatorKey], load) : load()
   }
+})
+const matrixPeopleProvider = computed(() => {
+  const kind = props.kind, cycleId = props.cycleId
+  return (selection: MatrixPeopleSelection, query: PeoplePageQuery) => resultViewApi.matrixPeople(kind, cycleId, selection, query, analysisFilters.value)
 })
 const statisticsProvider = computed(() => {
   const kind = props.kind, cycleId = props.cycleId

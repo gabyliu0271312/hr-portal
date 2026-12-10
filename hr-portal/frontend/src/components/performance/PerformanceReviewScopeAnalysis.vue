@@ -1,12 +1,12 @@
 <template>
-  <ProjectPerformanceMatrix v-if="tab === 'matrix'" v-model:filters="filters" :key="scopeKey" :stable-loading="stableLoading" embedded readonly :project-id="projectId" :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="matrixProvider" @open-member="openMember" />
+  <ProjectPerformanceMatrix v-if="tab === 'matrix'" v-model:filters="filters" :key="scopeKey" :stable-loading="stableLoading" embedded readonly :project-id="projectId" :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="matrixProvider" :people-provider="matrixPeopleProvider" @open-member="openMember" />
   <ProjectStatisticsReportPanel v-else v-model:filters="filters" :key="scopeKey" :stable-loading="stableLoading" :cache-scope="stableLoading ? `evaluation:${scopeKey}` : undefined" embedded :hide-empty-classification-rows="node.node_type === 'evaluation'" :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
-import { performanceFilterPresetApi, performanceWorkbenchApi, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReviewMemberContext, type PerformanceReviewNode, type ReportPeopleQuery } from '@/api/performance'
+import { performanceFilterPresetApi, performanceWorkbenchApi, type MatrixPeopleSelection, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReviewMemberContext, type PerformanceReviewNode, type ReportPeopleQuery } from '@/api/performance'
 import { getActivePinia } from 'pinia'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
@@ -48,6 +48,10 @@ const matrixProvider = computed(() => {
         : performanceWorkbenchApi.taskAnalysisMatrix(projectId, nodeId, phaseId)
     return props.stableLoading && projectContext ? projectContext.loadTeamReview(['evaluation', key, 'matrix', activeFilters, indicatorKey], load) : load()
   }
+})
+const matrixPeopleProvider = computed(() => {
+  const { projectId, nodeId, phaseId } = scope.value
+  return (selection: MatrixPeopleSelection, query: PeoplePageQuery) => performanceWorkbenchApi.taskAnalysisMatrixPeople(projectId, nodeId, selection, query, phaseId, filters.value)
 })
 const statisticsProvider = computed<ProjectReportProvider>(() => {
   const { projectId, nodeId, phaseId } = scope.value

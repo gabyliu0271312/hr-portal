@@ -397,6 +397,162 @@ def test_result_view_matrix_uses_only_team_and_focus_authorized_dimensions(scope
         assert (denied.status_code, denied.json()["detail"]) == (403, "RESULT_VIEW_FORBIDDEN")
 
 
+@pytest.mark.parametrize("entry", ["team", "focus", "task"])
+def test_readonly_matrix_members_matches_filtered_cell_and_preserves_access(entry, scope_db, monkeypatch):
+    from fastapi import FastAPI, Request
+    from fastapi.testclient import TestClient
+    from app.performance import result_view_scope as views
+
+    db = scope_db
+    seed_review_analysis(db, monkeypatch)
+    for task_id in (1, 2, 3):
+        db.session.get(PerformanceNodeTask, task_id).task_kind = "evaluation"
+    primary = db.session.get(PerformanceProjectMember, 10)
+    primary.bu = " 工程 "
+    primary.department = "不可披露部门"
+    second_project, second = {"team": (2, "VISIBLE2"), "focus": (2, "OUTSIDE2"), "task": (1, "VISIBLE10")}[entry]
+    db.insert(PerformanceProjectMember, id=19, snapshot_id=10, employee_no="VISIBLE10", display_name="VISIBLE10", position_level="P5")
+    db.insert(PerformanceNodeTask, id=8, project_id=1, cycle_ref="C1", node_snapshot_id=11, member_snapshot_id=10,
+              target_employee_no="VISIBLE10", handler_ref="ADMIN", phase_id="P1", task_kind="evaluation", status="pending")
+    db.insert(PerformanceFocusGroup, id=1, cycle_ref="C1", tab="semester", view_permission=1,
+              employee_nos=["VISIBLE1", "OUTSIDE2"])
+    for project_id in (1, 2):
+        seed_matrix_ratings(db, project_id, ("grade", "绩效", ("A", "B")), ("potential", "潜力", ("high", "low")))
+    for index, (project_id, employee, potential) in enumerate([
+        (1, "VISIBLE1", "high"), (1, "VISIBLE10", "low"), (1, "OUTSIDE1", "high"), (1, "HIDDEN", "high"),
+        (2, "VISIBLE2", "low"), (2, "OUTSIDE2", "low"),
+    ], 200):
+        db.insert(PerformanceNodeTask, id=index, project_id=project_id, cycle_ref="C1", node_snapshot_id=100 + project_id,
+                  member_snapshot_id=project_id * 10, target_employee_no=employee, task_kind="evaluation", status="completed",
+                  submitted_at=datetime(2026, 1, 2, tzinfo=UTC), answers={"grade": "A", "potential": potential})
+    db.session.commit()
+    actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ADMIN")
+    monkeypatch.setattr(views, "resolve_trusted_performance_actor", AsyncMock(return_value=actor))
+    assignments = AsyncMock(return_value={
+        views.DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER: [SimpleNamespace(target_ref=employee, target_type=views.DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE)
+            for employee in ("VISIBLE1", "VISIBLE2")],
+        views.DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [SimpleNamespace(target_ref="OUTSIDE2", target_type=views.DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE)],
+    })
+    monkeypatch.setattr(views.PerformanceAuthorizationSnapshotService, "resolve_scopes_batch", assignments)
+    monkeypatch.setattr(views, "load_cycle_hrbp_scopes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(router, "load_subject_visibility_rules", AsyncMock(return_value={"leader": ["position_level"]}))
+    monkeypatch.setattr(router, "hydrate_member_identities", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_avatar_rows", AsyncMock())
+    monkeypatch.setattr(router, "hydrate_project_member_rows", AsyncMock())
+    monkeypatch.setattr(router, "_communication_progress_detail", AsyncMock(return_value={}))
+    monkeypatch.setattr(router, "_previous_published_position_levels", AsyncMock(return_value={}))
+    resolve_result_detail = router._project_member_detail
+    result_detail = AsyncMock(return_value={})
+    monkeypatch.setattr(router, "_project_member_detail", result_detail)
+    task_detail = AsyncMock(return_value={})
+    monkeypatch.setattr(router, "_template_task_detail", task_detail)
+    monkeypatch.setattr(router, "_project_data_scope", AsyncMock(side_effect=AssertionError("management data scope must not be called")))
+    monkeypatch.setattr(router, "_task_management_scope_or_empty", AsyncMock(side_effect=AssertionError("member actions must not be checked")))
+    app = FastAPI()
+    app.include_router(router.router, prefix="/api/v1")
+    app.dependency_overrides[router.get_session] = lambda: db
+
+    async def request_context(request: Request):
+        return context(request.query_params.get("management_role"))
+
+    app.dependency_overrides[router.get_performance_access_context] = request_context
+    url = f"/api/v1/performance/result-views/{entry}/matrix"
+    scope = {"cycle_id": 1}
+    if entry == "task":
+        url = "/api/v1/performance/workbench/tasks/N11/analysis/matrix"
+        scope = {"project_id": 1, "phase_id": "P1"}
+    selected = {"matrix_level": "P5", "matrix_rating": "A"}
+    filters = json.dumps({"logic": "or", "conditions": [
+        {"key": "name", "op": "eq", "values": ["VISIBLE1"]},
+        {"key": "name", "op": "eq", "values": ["OUTSIDE1"]},
+    ]})
+    with TestClient(app) as client:
+        def get(url, params):
+            response = client.get(url, params={**scope, **params})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        def members(**params):
+            return get(url + "/members", {**selected, **params})
+
+        matrix = get(url, {})
+        page = members(page_size=1, sort_by="name", sort_order="asc")
+        assert page["total"] == matrix["completed_rows"][0]["cells"]["A"]["count"] == 2
+        assert (page["page"], page["page_size"]) == (1, 1)
+        expected = sorted([(1, "VISIBLE1"), (second_project, second)], key=lambda pair: pair[1])
+        assert [(item["project_id"], item["employee_no"]) for item in page["items"]] == expected[:1]
+        second_page = members(page=2, page_size=1, sort_by="name", sort_order="asc")
+        assert second_page["total"] == 2
+        assert [(item["project_id"], item["employee_no"]) for item in second_page["items"]] == expected[1:]
+        all_items = members(sort_by="name", sort_order="desc")["items"]
+        assert [(item["project_id"], item["employee_no"]) for item in all_items] == expected[::-1]
+        assert next(item for item in all_items if item["employee_no"] == "VISIBLE1")["root_review_id"] == 10
+        for item in all_items:
+            assert item["visible_profile_fields"] == ["position_level"] and item["department"] is None
+            assert item["can_view_detail"] and item["task_id"] is None and item["task_map"] == []
+            assert not item["can_authorize"] and not item["can_remind"]
+        assert [item["employee_no"] for item in members(matrix_bu="")["items"]] == [second]
+        assert [item["employee_no"] for item in members(matrix_bu="工程")["items"]] == ["VISIBLE1"]
+        assert members(keyword="OUTSIDE1")["total"] == 0
+        assert members(matrix_rating="B")["total"] == 0
+        assert members(indicator_key="rating:potential", matrix_rating="high")["total"] == get(url, {"indicator_key": "rating:potential"})["completed_rows"][0]["cells"]["high"]["count"] == 1
+        filtered = members(filters=filters)
+        assert filtered["total"] == get(url, {"filters": filters})["completed_rows"][0]["cells"]["A"]["count"] == 1
+        assert [item["employee_no"] for item in filtered["items"]] == ["VISIBLE1"]
+        rejected = [({"matrix_level": "forged"}, 422, "INVALID_MATRIX_LEVEL"), ({"matrix_rating": "forged"}, 422, "INVALID_RATING_KEY"),
+                    ({"indicator_key": "forged"}, 422, "INVALID_INDICATOR_KEY"), ({"filters": "invalid"}, 422, "INVALID_MEMBER_FILTER"),
+                    ({"management_role": "project_admin"}, 422, "MANAGEMENT_REVIEW_SCOPE_CONFLICT" if entry == "task" else "MANAGEMENT_RESULT_SCOPE_CONFLICT")]
+        if entry == "task":
+            rejected += [({"project_id": 2}, 403, "REVIEW_ANALYSIS_FORBIDDEN"), ({"phase_id": "missing"}, 403, "REVIEW_ANALYSIS_FORBIDDEN")]
+        else:
+            rejected += [({"cycle_id": 999}, 404, "CYCLE_NOT_FOUND"), ({"cycle_id": 2}, 403, "RESULT_VIEW_FORBIDDEN")]
+        for overrides, status, detail in rejected:
+            response = client.get(url + "/members", params={**scope, **selected, **overrides})
+            assert (response.status_code, response.json()["detail"]) == (status, detail)
+        if entry == "task":
+            detail_url = "/api/v1/performance/tasks/1/template-task"
+            assert client.get(detail_url, params={"view": "drawer", "employee_no": "VISIBLE1"}).status_code == 200
+            assert task_detail.await_args.args[0].id == 1
+            for other_employee in ("OUTSIDE1", "HIDDEN"):
+                denied = client.get(detail_url, params={"view": "drawer", "employee_no": other_employee})
+                assert (denied.status_code, denied.json()["detail"]) == (404, "TASK_NOT_FOUND")
+            for task_id in (1, 8):
+                db.session.get(PerformanceNodeTask, task_id).revoked_at = datetime(2026, 1, 3, tzinfo=UTC)
+            db.session.commit()
+            assert client.get(detail_url, params={"view": "drawer"}).status_code == 404
+        else:
+            detail_root = f"/api/v1/performance/result-views/{entry}/projects"
+            assert client.get(f"{detail_root}/1/members/VISIBLE1/detail", params={"cycle_id": 1, "view": "drawer", "root_review_id": 10}).status_code == 200
+            assert result_detail.await_args.kwargs["visibility_role"] == "leader"
+            denied = client.get(f"{detail_root}/1/members/OUTSIDE1/detail", params={"cycle_id": 1, "view": "drawer"})
+            assert (denied.status_code, denied.json()["detail"]) == (404, "PROJECT_MEMBER_NOT_FOUND")
+
+            duplicate_id, duplicate_task_id = (20, 204) if entry == "team" else (21, 205)
+            db.session.get(PerformanceProjectMember, duplicate_id).employee_no = "VISIBLE1"
+            db.session.get(PerformanceNodeTask, duplicate_task_id).target_employee_no = "VISIBLE1"
+            db.session.commit()
+            same_employee_page = members()
+            assert same_employee_page["total"] == 2
+            assert {(row["project_id"], row["employee_no"], row["root_review_id"]) for row in same_employee_page["items"]} == {
+                (1, "VISIBLE1", 10), (2, "VISIBLE1", duplicate_id),
+            }
+            assert [row["project_id"] for row in members(indicator_key="rating:potential", matrix_rating="high")["items"]] == [1]
+            assert [row["project_id"] for row in members(matrix_bu="")["items"]] == [2]
+            duplicate_detail_url = f"{detail_root}/2/members/VISIBLE1/detail"
+            assert client.get(duplicate_detail_url, params={"cycle_id": 1, "view": "drawer", "root_review_id": duplicate_id}).status_code == 200
+            assert result_detail.await_args.args[4] == duplicate_id
+            with monkeypatch.context() as detail_patch:
+                detail_patch.setattr(router, "_project_member_detail", resolve_result_detail)
+                denied = client.get(duplicate_detail_url, params={"cycle_id": 1, "view": "drawer", "root_review_id": 10})
+            assert (denied.status_code, denied.json()["detail"]) == (404, "PROJECT_MEMBER_NOT_FOUND")
+            db.session.get(PerformanceProjectMember, duplicate_id).position_level = "P6"
+            db.session.commit()
+            assert [row["project_id"] for row in members()["items"]] == [1]
+            assert [row["project_id"] for row in members(matrix_level="P6")["items"]] == [2]
+            assignments.return_value = {}
+        assert client.get(url + "/members", params={**scope, **selected}).status_code == 403
+
+
 def test_management_matrix_drilldown_uses_actual_scoped_api_and_exact_cell_counts(scope_db, monkeypatch):
     from fastapi import FastAPI, Request
     from fastapi.testclient import TestClient

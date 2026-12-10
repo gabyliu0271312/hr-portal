@@ -656,7 +656,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       :selectable="!reviewContext && !readonly"
       :selection-key="cycleId ? 'root_review_id' : 'employee_no'"
       :show-selection-bar="!reviewContext && !readonly"
-      :row-key="cycleId ? 'root_review_id' : 'employee_no'"
+      :row-key="drilldown ? 'id' : cycleId ? 'root_review_id' : 'employee_no'"
       :clickable-rows="Boolean(reviewContext) || members.some(member => member.can_view_detail)"
       @page-change="changePage"
       @page-size-change="changePageSize"

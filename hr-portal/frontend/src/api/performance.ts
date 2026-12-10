@@ -1571,6 +1571,14 @@ function memberFilterParams(filters?: PerformanceMemberFilters) {
   return filters?.conditions.length ? { filters: JSON.stringify(filters) } : {}
 }
 
+function matrixPeopleParams(selection: MatrixPeopleSelection, query: PeoplePageQuery, filters?: PerformanceMemberFilters) {
+  return {
+    ...memberFilterParams(filters), ...(selection.indicatorKey ? { indicator_key: selection.indicatorKey } : {}),
+    matrix_level: selection.level, matrix_rating: selection.ratingKey, matrix_bu: selection.bu ?? undefined,
+    keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
+  }
+}
+
 export type ProjectMemberWorkbookKind = 'members' | 'assessment' | 'changes'
 export interface ProjectMemberWorkbookQuery {
   kind: ProjectMemberWorkbookKind
@@ -1628,6 +1636,10 @@ export const resultViewApi = {
   },
   async matrix(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
     const { data } = await api.get<ProjectMatrix>(`/performance/result-views/${kind}/matrix`, { params: { cycle_id: cycleId, ...memberFilterParams(filters), ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } })
+    return data
+  },
+  async matrixPeople(kind: 'team' | 'focus', cycleId: number, selection: MatrixPeopleSelection, query: PeoplePageQuery, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/result-views/${kind}/matrix/members`, { params: { cycle_id: cycleId, ...matrixPeopleParams(selection, query, filters) } })
     return data
   },
   async detail(kind: 'team' | 'focus', cycleId: number, projectId: number, employeeNo: string, rootReviewId?: number, activeTab?: string): Promise<PerformanceManagementDetail> {
@@ -1872,8 +1884,7 @@ export const projectManagementApi = {
   },
   async managementMatrixPeople(cycleId: number, selection: MatrixPeopleSelection, query: PeoplePageQuery, scope?: PerformanceManagementScope, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
     const { data } = await api.get<ProjectMemberPage>('/performance/project-management/matrix/members', { params: {
-      cycle_id: cycleId, ...scope, ...memberFilterParams(filters), ...(selection.indicatorKey ? { indicator_key: selection.indicatorKey } : {}), matrix_level: selection.level, matrix_rating: selection.ratingKey,
-      matrix_bu: selection.bu ?? undefined, keyword: query.keyword, page: query.page, page_size: query.pageSize, sort_by: query.sortBy, sort_order: query.sortOrder,
+      cycle_id: cycleId, ...scope, ...matrixPeopleParams(selection, query, filters),
     } })
     return data
   },
@@ -2183,6 +2194,12 @@ export const performanceWorkbenchApi = {
   },
   async taskAnalysisMatrix(projectId: number, nodeId: string, phaseId?: string | null, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
     const { data } = await api.get<ProjectMatrix>(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/matrix`, { params: { project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), ...memberFilterParams(filters), ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } })
+    return data
+  },
+  async taskAnalysisMatrixPeople(projectId: number, nodeId: string, selection: MatrixPeopleSelection, query: PeoplePageQuery, phaseId?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/workbench/tasks/${encodeURIComponent(nodeId)}/analysis/matrix/members`, { params: {
+      project_id: projectId, ...(phaseId ? { phase_id: phaseId } : {}), ...matrixPeopleParams(selection, query, filters),
+    } })
     return data
   },
   async taskAnalysisStatistics(projectId: number, nodeId: string, dimension: ProjectStatisticsReport['dimension'] = 'department', indicatorKey?: string, phaseId?: string | null, filters?: PerformanceMemberFilters): Promise<ProjectStatisticsReport> {
