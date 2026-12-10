@@ -76,6 +76,30 @@ describe('cycle member advanced filters', () => {
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
   })
 
+  it.each([true, false])('reserves the previous table body only for opted-in filter refreshes (%s)', async preserveFilterHeight => {
+    const member = { id: 1, root_review_id: 1, employee_no: 'E1', display_name: '筛选前成员' } as ProjectMember
+    const filters = { logic: 'and' as const, conditions: [] }
+    vi.mocked(projectManagementApi.cycleMembers).mockResolvedValueOnce({ items: [member], total: 1, page: 1, page_size: 50 })
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, filters, preserveFilterHeight, stableLoading: true, showExport: false } })
+    expect(wrapper.find('.member-entry-loading').exists()).toBe(true)
+    expect(wrapper.find('.member-filter-refresh').exists()).toBe(false)
+    await flushPromises()
+    const heading = wrapper.get('thead').element
+    vi.spyOn(wrapper.get('tbody').element, 'getBoundingClientRect').mockReturnValue({ height: 450, top: 0, bottom: 450 } as DOMRect)
+    let resolvePage!: (value: ProjectMemberPage) => void
+    vi.mocked(projectManagementApi.cycleMembers).mockImplementationOnce(() => new Promise(done => { resolvePage = done }))
+    await wrapper.setProps({ filters: applied })
+    expect(wrapper.get('thead').element).toBe(heading)
+    expect(wrapper.find('.member-filter-refresh').exists()).toBe(preserveFilterHeight)
+    expect((wrapper.get('.performance-management-table').element as HTMLElement).style.getPropertyValue('--performance-member-filter-body-height')).toBe(preserveFilterHeight ? '450px' : '')
+    expect(wrapper.text()).not.toContain(member.display_name)
+    expect(wrapper.findAll('tbody [role="progressbar"]')).toHaveLength(1)
+    resolvePage({ items: [], total: 0, page: 1, page_size: 50 })
+    await flushPromises()
+    expect(wrapper.find('.member-filter-refresh').exists()).toBe(false)
+    expect(wrapper.text()).toContain('暂无成员')
+  })
+
   it.each([true, false])('keeps fallback columns hidden after a column-preference rejection and until retry succeeds (stableLoading=%s)', async stableLoading => {
     const scope: PerformanceColumnPreferenceScope = { cycle_ref: 7, scene: 'management' }
     const member = { id: 1, root_review_id: 1, employee_no: 'E1', display_name: '重试后显示的成员' } as ProjectMember

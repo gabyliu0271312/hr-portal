@@ -54,6 +54,7 @@ const props = withDefaults(defineProps<{
   managerReviewRatio?: boolean
   managerReturn?: ManagerEvaluationReturn
   stableLoading?: boolean
+  preserveFilterHeight?: boolean
   provider?: (query: MemberQuery) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
 }>(), {
   reviewContext: undefined,
@@ -110,18 +111,17 @@ function openMemberFilter() {
 function applyMemberFilters(filters: PerformanceMemberFilters) {
   if (props.filters !== undefined) { emit('update:filters', filters); return }
   memberFilters.value = filters
-  page.value = 1
-  selectedKeys.value = []
-  selectedRows.value = {}
-  void loadMembers()
+  void reloadAfterFilter()
 }
 watch(() => props.filters, () => {
-  if (props.filters === undefined) return
+  if (props.filters !== undefined) void reloadAfterFilter()
+})
+function reloadAfterFilter() {
   page.value = 1
   selectedKeys.value = []
   selectedRows.value = {}
-  void loadMembers()
-})
+  return loadMembers('filter')
+}
 const members = ref<MemberRow[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -303,10 +303,24 @@ async function findMemberCandidates(keyword: string): Promise<MemberSearchPerson
 }
 
 let requestSequence = 0
-const loadMembers = async () => {
+const filterLoadingSpace = ref<{ height: number; center: number } | null>(null)
+function measureFilterLoadingSpace() {
+  const body = panel.value?.querySelector('tbody')?.getBoundingClientRect()
+  if (!body?.height) return null
+  const headerBottom = panel.value?.querySelector('thead')?.getBoundingClientRect().bottom ?? 0
+  const scrollBottom = panel.value?.closest('.management-content')?.getBoundingClientRect().bottom ?? window.innerHeight
+  const top = Math.max(body.top, headerBottom, 0)
+  const bottom = Math.min(body.bottom, scrollBottom, window.innerHeight)
+  const center = bottom > top ? (top + bottom) / 2 - body.top : body.height / 2
+  return { height: body.height, center }
+}
+const loadMembers = async (reason?: 'filter') => {
   const sequence = ++requestSequence
   const scope = memberScopeKey.value
   const query = { ...memberCriteria(), page: page.value, pageSize: pageSize.value }
+  filterLoadingSpace.value = reason === 'filter' && props.preserveFilterHeight && loadedMemberScope.value === scope && showMemberTable.value
+    ? (loading.value ? filterLoadingSpace.value : measureFilterLoadingSpace())
+    : null
   loading.value = true
   error.value = ''
   try {
@@ -383,7 +397,10 @@ const loadMembers = async () => {
       error.value = cause?.response?.status === 403 ? '你没有当前成员范围的访问权限' : `${drilldown.value ? '人员' : '成员'}列表加载失败，请稍后重试`
     }
   } finally {
-    if (sequence === requestSequence) loading.value = false
+    if (sequence === requestSequence) {
+      loading.value = false
+      filterLoadingSpace.value = null
+    }
   }
 }
 
@@ -634,9 +651,11 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
     <PerformanceTableSummary v-if="showMemberTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError && !preferenceLoading" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
     <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" :label="drilldown ? '正在加载人员列表' : '正在加载成员列表'" />
-    <div v-else-if="awaitingTable && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
+    <div v-else-if="awaitingTable && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers()">重试</UiButton></div>
     <PerformanceManagementTable
       v-else-if="showMemberTable"
+      :class="{ 'member-filter-refresh': filterLoadingSpace }"
+      :style="filterLoadingSpace ? { '--performance-member-filter-body-height': `${filterLoadingSpace.height}px`, '--performance-member-filter-spinner-center': `${filterLoadingSpace.center}px` } : undefined"
       v-model:selected-keys="selectedKeys"
       :rows="stableLoading && error ? [] : displayRows"
       :loading="loading || preferenceLoading"
@@ -676,12 +695,12 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <span v-else class="table-text">{{ cellValue(row, column.key) || '--' }}</span>
       </template>
       <template #empty>
-        <PerformanceLoadingIndicator v-if="stableLoading && loading" label="正在加载成员列表" />
+        <PerformanceLoadingIndicator v-if="stableLoading && loading" class="member-filter-spinner" label="正在加载成员列表" />
         <div v-else-if="loading || preferenceLoading" role="status">
           {{ preferenceLoading ? '正在加载列设置…' : '正在加载成员…' }}
           <el-skeleton :rows="2" animated aria-hidden="true" />
         </div>
-        <div v-else-if="error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
+        <div v-else-if="error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers()">重试</UiButton></div>
         <slot v-else name="empty"><div class="member-state">{{ drilldown ? '暂无人员' : '暂无成员' }}</div></slot>
       </template>
       <template #selection-actions>
@@ -707,6 +726,8 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 .member-list-panel.member-list-panel--drilldown { padding: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .member-list-toolbar{height:var(--control-height)}
 .member-entry-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
+.member-list-panel :deep(.member-filter-refresh .ui-table__row--loading > .ui-table__state) { height: var(--performance-member-filter-body-height); vertical-align: top; }
+.member-list-panel :deep(.member-filter-refresh .member-filter-spinner) { position: absolute; inset-inline: 0; inset-block-start: var(--performance-member-filter-spinner-center); transform: translateY(-50%); }
 .rating-badge{display:inline-flex;align-items:center;justify-content:center;min-width:var(--performance-member-rating-min-width);height:var(--spacing-6);padding:0 var(--performance-comparison-detail-gap);box-sizing:border-box;border-radius:var(--radius-pill);font-size:var(--font-size-md);line-height:var(--spacing-6)}.rating-badge--teal{background:var(--performance-member-rating-teal-background);color:var(--performance-member-rating-teal-color)}.rating-badge--blue{background:var(--performance-member-rating-blue-background);color:var(--performance-member-rating-blue-color)}.rating-badge--green{background:var(--performance-member-rating-green-background);color:var(--performance-member-rating-green-color)}
 .table-text{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .completion-text{color:var(--color-primary)}
