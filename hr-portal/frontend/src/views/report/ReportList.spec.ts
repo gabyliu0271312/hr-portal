@@ -292,7 +292,7 @@ describe('ReportList', () => {
     expect(cells[1].text()).toBe('说明1')
     expect(wrapper.findAll('tbody tr')).toHaveLength(20)
     expect(wrapper.get('.result-count').text()).toBe('共 21 条')
-    expect(wrapper.get('select[aria-label="每页条数"]').element.value).toBe('20')
+    expect(wrapper.get<HTMLSelectElement>('select[aria-label="每页条数"]').element.value).toBe('20')
     expect(wrapper.find('[aria-label="跳至页码"]').exists()).toBe(false)
 
     await wrapper.get('button[aria-label="下一页"]').trigger('click')
@@ -302,7 +302,7 @@ describe('ReportList', () => {
     await wrapper.get('.report-name-link').trigger('click')
     expect(mocks.push).toHaveBeenLastCalledWith({ path: '/report/run/21', query: { returnTo: '/report/list' } })
 
-    await wrapper.get('select[aria-label="每页条数"]').setValue('10')
+    await wrapper.get<HTMLSelectElement>('select[aria-label="每页条数"]').setValue('10')
     expect(wrapper.get('[aria-current="page"]').text()).toBe('1')
     expect(wrapper.findAll('tbody tr')).toHaveLength(10)
     expect(wrapper.get('.report-description').text()).toBe('说明1')
@@ -320,7 +320,7 @@ describe('ReportList', () => {
     expect(wrapper.get('[aria-current="page"]').text()).toBe('1')
     expect(wrapper.get('button[aria-label="上一页"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('button[aria-label="下一页"]').attributes('disabled')).toBeDefined()
-    const size = wrapper.get('select[aria-label="每页条数"]')
+    const size = wrapper.get<HTMLSelectElement>('select[aria-label="每页条数"]')
     expect(size.element.value).toBe('50')
     expect(size.findAll('option').map(option => option.text())).toEqual(['10 条/页', '20 条/页', '50 条/页', '100 条/页'])
     await size.setValue('20')
