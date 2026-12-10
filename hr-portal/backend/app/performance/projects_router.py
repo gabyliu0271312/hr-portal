@@ -4817,8 +4817,8 @@ async def _management_matrix_scope(cycle_id, project_id, context, db, filters):
     projects, scopes = [project for project, _scope in permitted], {project.id: scope for project, scope in permitted}
     if filters is not None:
         cycle = await _get_cycle(db, cycle_id)
-        (_, projects, scopes), _, _ = await _filtered_authorized_scope(
-            (cycle, projects, scopes), context, db, filters, management_mode="members",
+        _, projects, scopes = await _report_filtered_scope(
+            (cycle, projects, scopes), context, db, filters, readonly=False, management_mode="members",
         )
     return projects, scopes
 
