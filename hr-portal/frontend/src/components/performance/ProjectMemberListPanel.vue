@@ -55,7 +55,7 @@ const props = withDefaults(defineProps<{
   managerReturn?: ManagerEvaluationReturn
   stableLoading?: boolean
   preserveFilterHeight?: boolean
-  reserveInitialEmptyHeight?: boolean
+  fillSurface?: boolean
   provider?: (query: MemberQuery) => Promise<Partial<PerformanceMemberColumnSchema> & { items: ProjectMember[]; total: number; rating_columns?: Array<{ key: string; label: string }> }>
 }>(), {
   reviewContext: undefined,
@@ -258,8 +258,6 @@ const memberSearchKey = computed(() => JSON.stringify([memberScopeKey.value, eff
 const loadedMemberScope = ref('')
 const awaitingTable = computed(() => (props.stableLoading && loadedMemberScope.value !== memberScopeKey.value) || (preferenceLoading.value && Boolean(props.stableLoading || preferenceError.value)))
 const showMemberTable = computed(() => !preferenceError.value && !awaitingTable.value)
-const useInitialEmptyHeight = ref(props.reserveInitialEmptyHeight)
-watch(showMemberTable, ready => { if (ready) useInitialEmptyHeight.value = false }, { immediate: true })
 
 function memberCriteria() {
   return {
@@ -590,7 +588,6 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
   void loadPreference()
 }, { immediate: !returned })
 watch(memberScopeKey, () => {
-  useInitialEmptyHeight.value = false
   managerInviteTaskId.value = null
   loadedMemberScope.value = ''
   page.value = 1
@@ -621,7 +618,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 </script>
 
 <template>
-  <section ref="panel" class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review', 'member-list-panel--drilldown': drilldown }" :aria-label="drilldown ? '人员列表' : '成员列表'">
+  <section ref="panel" class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review', 'member-list-panel--drilldown': drilldown, 'member-list-panel--fill-surface': fillSurface }" :aria-label="drilldown ? '人员列表' : '成员列表'">
     <div v-if="!drilldown" class="card-sticky-mask" aria-hidden="true"></div>
     <PerformanceListToolbar
       v-if="!drilldown || !awaitingTable"
@@ -654,7 +651,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
     <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
     <PerformanceTableSummary v-if="showMemberTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError && !preferenceLoading" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
-    <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" :class="{ 'member-entry-loading--empty-height': useInitialEmptyHeight }" :label="drilldown ? '正在加载人员列表' : '正在加载成员列表'" />
+    <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" :label="drilldown ? '正在加载人员列表' : '正在加载成员列表'" />
     <div v-else-if="awaitingTable && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers()">重试</UiButton></div>
     <PerformanceManagementTable
       v-else-if="showMemberTable"
@@ -728,9 +725,10 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 .member-list-panel.member-list-panel--review { padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: var(--performance-review-table-sticky-top, 0rem); }
 .member-list-panel--review .card-sticky-mask { top: calc(var(--performance-table-sticky-top) - var(--performance-review-surface-inset)); height: var(--performance-review-surface-inset); margin: calc(-1 * var(--performance-review-surface-inset)) calc(-1 * var(--performance-review-surface-inset)) 0; }
 .member-list-panel.member-list-panel--drilldown { padding: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.member-list-panel--fill-surface { display: flex; flex: 1 0 auto; flex-direction: column; background: transparent; box-shadow: none; }
 .member-list-toolbar{height:var(--control-height)}
 .member-entry-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
-.member-entry-loading.member-entry-loading--empty-height { min-block-size: var(--performance-project-members-entry-content-min-height); }
+.member-list-panel--fill-surface .member-entry-loading { flex: 1; min-block-size: var(--performance-loading-size); background: transparent; }
 .member-list-panel :deep(.member-filter-refresh .ui-table__row--loading > .ui-table__state) { height: var(--performance-member-filter-body-height); vertical-align: top; }
 .member-list-panel :deep(.member-filter-refresh .member-filter-spinner) { position: absolute; inset-inline: 0; inset-block-start: var(--performance-member-filter-spinner-center); transform: translateY(-50%); }
 .rating-badge{display:inline-flex;align-items:center;justify-content:center;min-width:var(--performance-member-rating-min-width);height:var(--spacing-6);padding:0 var(--performance-comparison-detail-gap);box-sizing:border-box;border-radius:var(--radius-pill);font-size:var(--font-size-md);line-height:var(--spacing-6)}.rating-badge--teal{background:var(--performance-member-rating-teal-background);color:var(--performance-member-rating-teal-color)}.rating-badge--blue{background:var(--performance-member-rating-blue-background);color:var(--performance-member-rating-blue-color)}.rating-badge--green{background:var(--performance-member-rating-green-background);color:var(--performance-member-rating-green-color)}

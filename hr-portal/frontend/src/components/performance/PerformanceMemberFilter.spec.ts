@@ -49,12 +49,12 @@ describe('cycle member advanced filters', () => {
     let resolveColumns!: (value: Awaited<ReturnType<typeof fetchPerformanceColumnPreference>>) => void
     vi.mocked(fetchPerformanceColumnPreference).mockImplementationOnce(() => new Promise(done => { resolveColumns = done }))
     vi.mocked(projectManagementApi.cycleMembers).mockResolvedValueOnce({ ...schema, items: [member], total: 1, page: 1, page_size: 50 })
-    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, preferenceScope: scope, stableLoading: true, reserveInitialEmptyHeight: true, showExport: false } })
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, preferenceScope: scope, stableLoading: true, fillSurface: true, showExport: false } })
     await flushPromises()
     expect(fetchPerformanceColumnPreference).toHaveBeenCalledWith(scope)
     expect(vi.mocked(fetchPerformanceColumnPreference).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(projectManagementApi.cycleMembers).mock.invocationCallOrder[0])
     expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(1)
-    expect(wrapper.get('.member-entry-loading').classes()).toContain('member-entry-loading--empty-height')
+    expect(wrapper.classes()).toContain('member-list-panel--fill-surface')
     expect(wrapper.find('thead').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('首行员工')
     resolveColumns({ ...schema, column_keys: ['name'] })
@@ -77,23 +77,19 @@ describe('cycle member advanced filters', () => {
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
   })
 
-  it.each([true, false])('uses the empty-state height only on the opted-in first entry (%s)', async reserveInitialEmptyHeight => {
+  it.each([true, false])('uses the parent surface layout only when opted in (%s)', async fillSurface => {
     const emptyPage = { items: [], total: 0, page: 1, page_size: 50 }
     let resolvePage!: (value: ProjectMemberPage) => void
     vi.mocked(projectManagementApi.cycleMembers).mockImplementation(() => new Promise(done => { resolvePage = done }))
-    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, stableLoading: true, reserveInitialEmptyHeight, showExport: false } })
-    const loading = () => wrapper.get('.member-entry-loading')
-    expect(loading().classes().includes('member-entry-loading--empty-height')).toBe(reserveInitialEmptyHeight)
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, stableLoading: true, fillSurface, showExport: false } })
+    expect(wrapper.classes().includes('member-list-panel--fill-surface')).toBe(fillSurface)
+    expect(wrapper.find('.member-entry-loading').exists()).toBe(true)
     expect(wrapper.find('thead').exists()).toBe(false)
     resolvePage(emptyPage)
     await flushPromises()
     expect(wrapper.find('.member-entry-loading').exists()).toBe(false)
     expect(wrapper.text()).toContain('暂无成员')
-
-    await wrapper.setProps({ cycleId: 8 })
-    expect(loading().classes()).not.toContain('member-entry-loading--empty-height')
-    resolvePage(emptyPage)
-    await flushPromises()
+    expect(wrapper.classes().includes('member-list-panel--fill-surface')).toBe(fillSurface)
   })
 
   it.each([true, false])('reserves the previous table body only for opted-in filter refreshes (%s)', async preserveFilterHeight => {
