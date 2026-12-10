@@ -6,6 +6,16 @@
 
 ## 任务清单
 
+- [ ] PM-T003-I18 周期自定义聚合维度配置
+  - 确认范围（2026-12-09）：按[已确认 DOM 蓝图](../../ui-blueprints/PM-T003-cycle-creation.md)还原前端并真实保存，项目启动后仍可修改。仅周期设置内列表与四类编辑；不接入报表/校准计算，不改历史结果、快照、权限注册、UCP 或外部系统。
+  - 契约：`GET /performance/cycles/{id}/aggregate-dimensions` 返回四类配置及当前周期快照候选；`PUT /performance/cycles/{id}/aggregate-dimensions/{kind}` 原子更新单类，携带版本；403 无权、404 周期不存在、422 字段/映射非法、409 版本冲突。禁用保留已保存配置。缺配置返回未启用，开启入职时间时预填实采六档；已有范围槽位不改写。仅配置 JSONB 与同事务审计写入，报表/校准和项目生命周期不参与。
+  - 文件：周期路由与模型、`cycle_aggregate_dimensions.py`、`0335_cycle_aggregate_dims.py`（接 `0334_performance_cycle_stages`）、周期前端入口/API/token、`components/performance/aggregate-dimension/`、既有周期前后端测试、本交互与蓝图。共享文件仅局部增量，不覆盖并行改动。
+  - 验收：Given 有权限且项目已启动，When 编辑确认并刷新重开，Then 只写当前周期该维度并回显；取消不写，错误保留草稿，过期版本拒绝。执行周期 Vitest、pytest、Alembic 双向验证及浏览器截图；迁移与真实回读分别记录，未验不得勾选。Spec 012 N000 通用要求，非数仓任务。
+  - 后端：`python -m pytest tests/test_performance_cycles.py -q --tb=short`，113 项通过、1 项跳过。独立 SQLite 经实际 HTTP 路由验证权限、周期候选隔离、已启动项目保存、落库与重开回读、版本冲突、禁用保留和审计写入；不作为 PostgreSQL 行锁或迁移证据。基于远端 main 的发布候选复跑周期后端测试：107 项通过、1 项跳过。
+  - 前端：周期页及设置菜单 Vitest 共 82 项通过，覆盖入口、提交、异常保留草稿、重开与取消；4 个新增 Vue 组件 UI 规范检查 0 违规。2026-12-10 复验：`performanceReviewRelations.ts` 已使用具名导入，`PerformanceAssessmentContentLayers.spec.ts` 改用 `find().exists()`，相关定向用例通过；`npm --prefix hr-portal/frontend run build` 的 `vue-tsc --noEmit` 和 Vite 生产构建均通过。
+  - 浏览器：隔离 Chrome 渲染实际 Vue 组件与本地夹具；实测主弹窗 1024px、编辑弹窗 840px，正文独立滚动，底栏保持可见；390px 无横向溢出，「月／年／至今」均未裁切，无未捕获页面异常。已查看[入职时间编辑实测图](../../ui-blueprints/PM-T003-I18-aggregate-dimension-implemented.png)。未做原站逐像素比对。
+  - 数据库／发布：Alembic 唯一 head `0335_cycle_aggregate_dims`，与 `0334_performance_cycle_stages` 的双向离线 SQL 生成通过。无可用隔离 PostgreSQL，实际升降级、回读及并发未验；未执行部署或向飞书写入，整卡保持未勾选。
+
 - [ ] PM-T003-I17 双模板周期环节配置与评估入口
   - 范围已确认（2026-12-07）：评估设置内按真实模板流程归组、调整、保存回显；工作台待办与绩效评估左侧消费同一分组。周期概览、催办、专用 360°／校准入口、任务填写与权限模型不改。
   - 用户于 2026-12-07 确认[蓝图 v1](../../ui-blueprints/PM-T003-cycle-creation.md#7-pm-t003-i17-双模板周期环节配置与评估入口--v1)及[独立预览图](../../ui-blueprints/PM-T003-I17-cycle-stage-blueprint-v1.png)。新建／编辑沿用原路由；说明使用绩效共享全屏弹窗。项目启动中暂锁分组，首个项目成功启动后锁定，旧周期不回填。

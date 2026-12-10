@@ -655,6 +655,10 @@
   --performance-confirm-submit-viewport-height: 120px;
   --performance-dialog-wide-width: 600px;
   --performance-dialog-md-width: 840px;
+  --performance-aggregate-dialog-width: 1024px;
+  --performance-aggregate-mapping-label-width: 200px;
+  --performance-aggregate-range-number-width: 80px;
+  --performance-aggregate-range-unit-width: 56px;
   --performance-assessment-group-card-padding-inline: calc(var(--spacing-5) + var(--spacing-2));
   --performance-assessment-group-field-min-width: 12rem;
   --performance-assessment-group-add-padding-top: 22px;

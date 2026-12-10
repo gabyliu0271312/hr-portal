@@ -3313,7 +3313,30 @@ export interface PerformanceCyclePage {
 
 export type PerformanceCyclePayload = Omit<PerformanceCycle, 'id' | 'cycle_ref' | 'created_at' | 'status' | 'people_count' | 'department_count' | 'project_count' | 'projects' | 'comparison_rules_editable' | 'comparison_rules_editable_reason' | 'semester_stages_editable'>
 
+export type AggregateDimensionKind = 'job_family' | 'department' | 'hire_date' | 'position_level'
+export type AggregateDimensionLanguage = 'zh-CN' | 'en-US'
+export type AggregateDimensionNames = Partial<Record<AggregateDimensionLanguage, string>>
+export type AggregateDuration = { amount: number; unit: 'month' | 'year' }
+export type AggregateValueMapping = { names: AggregateDimensionNames; values: string[] }
+export type AggregateTenureMapping = { names: AggregateDimensionNames; lower: AggregateDuration; upper: AggregateDuration | null }
+export type AggregateDimensionCard = { id: string; names: AggregateDimensionNames; rows: Array<AggregateValueMapping | AggregateTenureMapping> }
+export type AggregateDimensionSettings = { kind: AggregateDimensionKind; revision: number; enabled: boolean; languages: AggregateDimensionLanguage[]; cards: AggregateDimensionCard[] }
+export type AggregateDimensionOptions = {
+  job_family: Array<{ value: string; label: string }>
+  department: PerformanceHrbpOrganizationNode[]
+  position_level: Array<{ value: string; label: string }>
+}
+export type AggregateDimensionCollection = { settings: AggregateDimensionSettings[]; options: AggregateDimensionOptions }
+
 export const performanceCycleApi = {
+  async aggregateDimensions(id: number): Promise<AggregateDimensionCollection> {
+    const { data } = await api.get<AggregateDimensionCollection>(`/performance/cycles/${id}/aggregate-dimensions`, { suppressErrorToast: true })
+    return data
+  },
+  async saveAggregateDimension(id: number, { kind, ...payload }: AggregateDimensionSettings): Promise<AggregateDimensionSettings> {
+    const { data } = await api.put<AggregateDimensionSettings>(`/performance/cycles/${id}/aggregate-dimensions/${kind}`, payload, { suppressErrorToast: true })
+    return data
+  },
   async stageOptions(payload: { template_ids: number[]; cycle_id?: number }): Promise<PerformanceCycleStageOptions> {
     const { data } = await api.post<PerformanceCycleStageOptions>('/performance/cycles/stage-options', payload)
     return data

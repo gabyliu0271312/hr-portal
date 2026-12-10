@@ -846,6 +846,7 @@ class PerformanceCycle(Base):
         CheckConstraint("lock_rule = 'IMMEDIATE' OR lock_at IS NOT NULL", name="ck_performance_cycle_scheduled_lock_at"),
         CheckConstraint("jsonb_typeof(semester_diff_rules) = 'array'", name="ck_pm_cycle_comparison_rules"),
         CheckConstraint("comparison_rules_revision >= 0", name="ck_pm_cycle_comparison_revision"),
+        CheckConstraint("jsonb_typeof(aggregate_dimension_settings) = 'object'", name="ck_pm_cycle_aggregate_dims_object"),
         CheckConstraint("jsonb_typeof(semester_stages) = 'array'", name="ck_pm_cycle_stages_array"),
         CheckConstraint("semester_stages_revision >= 0", name="ck_pm_cycle_stages_revision"),
         CheckConstraint("lock_policy_version IN (1,2)", name="ck_pm_cycle_lock_policy"),
@@ -869,6 +870,7 @@ class PerformanceCycle(Base):
     template_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     semester_diff_rules: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     comparison_rules_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    aggregate_dimension_settings: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     semester_stages: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     semester_stages_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
