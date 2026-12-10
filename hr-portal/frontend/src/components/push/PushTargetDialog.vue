@@ -12,6 +12,9 @@ import PushFieldMapper from './PushFieldMapper.vue'
 import ApiExposeQueryParameters from './ApiExposeQueryParameters.vue'
 import ServiceSourcePicker from '@/components/warehouse/ServiceSourcePicker.vue'
 import PermissionButton from '@/components/PermissionButton.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiDialogShell from '@/components/ui/UiDialogShell.vue'
+import UiSwitch from '@/components/ui/UiSwitch.vue'
 
 const props = withDefaults(defineProps<{ sourceTable: string; sourceColumns?: ColumnInfo[]; permissionMenu?: string }>(), {
   permissionMenu: 'warehouse.service',
@@ -27,6 +30,10 @@ const revealedSecrets = ref<Record<string, string>>({})
 const revealing = ref(false)
 const fieldMapper = ref<InstanceType<typeof PushFieldMapper> | null>(null)
 
+function notify(type: 'success' | 'warning' | 'error', message: string) {
+  ElMessage[type]({ message, customClass: 'push-target-dialog-message' })
+}
+
 async function revealSecret(key: string) {
   if (!currentTarget.value) return
   if (revealedSecrets.value[key] !== undefined) {
@@ -39,7 +46,7 @@ async function revealSecret(key: string) {
     const secrets = await pushTargetsApi.reveal(currentTarget.value.id)
     revealedSecrets.value[key] = secrets[key] ?? '（未设置）'
   } catch {
-    ElMessage.error('获取失败')
+    notify('error','获取失败')
   } finally {
     revealing.value = false
   }
@@ -125,6 +132,11 @@ async function open(target?: PushTargetOut | null) {
   await loadSourceCapabilities()
   currentTarget.value = target ?? null
   revealedSecrets.value = {}
+  Object.assign(form, {
+    feishu_app_id: '', feishu_app_secret: '', feishu_wiki_url_or_token: '',
+    feishu_spreadsheet_token: '', feishu_sheet_id: '', feishu_start_cell: 'A1',
+    feishu_include_header: true, feishu_batch_size: '1000',
+  })
   sourceColumns.value = props.sourceColumns?.length
     ? [...props.sourceColumns]
     : props.sourceTable
@@ -164,13 +176,14 @@ async function open(target?: PushTargetOut | null) {
       form.batch_size = String(s.batch_size ?? 500)
     } else if (target.push_type === 'api_expose') {
       form.app_id = s.app_id ?? ''
-    } else if (target.push_type === 'db_snapshot' || target.push_type === 'db_realtime') {
-      form.feishu_wiki_url_or_token = s.wiki_url_or_token ?? ''
-      form.feishu_spreadsheet_token = s.spreadsheet_token ?? ''
-      form.feishu_sheet_id = s.sheet_id ?? ''
-      form.feishu_start_cell = s.start_cell ?? 'A1'
-      form.feishu_include_header = s.include_header ?? true
-      form.feishu_batch_size = String(s.batch_size ?? 1000)
+    } else if (target.push_type === 'feishu_sheet') {
+      form.feishu_wiki_url_or_token = String(s.wiki_url_or_token ?? '').trim() || String(s.FEISHU_WIKI_URL_OR_TOKEN ?? '')
+      form.feishu_spreadsheet_token = String(s.spreadsheet_token ?? '').trim() || String(s.FEISHU_SPREADSHEET_TOKEN ?? '')
+      form.feishu_sheet_id = s.sheet_id ?? s.FEISHU_SHEET_ID ?? ''
+      form.feishu_start_cell = s.start_cell ?? s.FEISHU_START_CELL ?? 'A1'
+      const includeHeader = String(s.include_header ?? '').trim() || String(s.FEISHU_INCLUDE_HEADER ?? '').trim()
+      form.feishu_include_header = !includeHeader || ['true', '1', 'yes', 'y', '是'].includes(includeHeader.toLowerCase())
+      form.feishu_batch_size = String(s.batch_size ?? s.FEISHU_BATCH_SIZE ?? 1000)
     }
   } else {
     if (isMultiSource) {
@@ -182,9 +195,6 @@ async function open(target?: PushTargetOut | null) {
       dialect: 'mysql', host: '', port: '3306', database: '', db_user: '', password: '', target_table: '',
       url: '', method: 'POST', bearer_token: '', batch_size: '500',
       app_id: '', app_secret: '', readonly_password: '',
-      feishu_app_id: '', feishu_app_secret: '', feishu_wiki_url_or_token: '',
-      feishu_spreadsheet_token: '', feishu_sheet_id: '', feishu_start_cell: 'A1',
-      feishu_include_header: true, feishu_batch_size: '1000',
     })
   }
   visible.value = true
@@ -197,7 +207,7 @@ function parseIpWhitelist(): string[] {
 function resetPassword(field: 'password' | 'readonly_password' | 'app_secret' | 'feishu_app_secret') {
   form[field] = generateStrongPassword(20)
   if (field === 'readonly_password') delete revealedSecrets.value.readonly_password
-  ElMessage.success('已生成随机强密码')
+  notify('success','已生成随机强密码')
 }
 
 const sourceRef = ref({ source_type: 'table', source_id: props.sourceTable, source_label: '' })
@@ -273,24 +283,28 @@ function buildPayload(): PushTargetIn {
   } else if (form.push_type === 'feishu_sheet') {
     base.settings = {
       period_ym: form.period_ym,
-      wiki_url_or_token: form.feishu_wiki_url_or_token,
-      spreadsheet_token: form.feishu_spreadsheet_token,
+      wiki_url_or_token: form.feishu_wiki_url_or_token.trim(),
+      spreadsheet_token: form.feishu_spreadsheet_token.trim(),
       sheet_id: form.feishu_sheet_id,
       start_cell: form.feishu_start_cell || 'A1',
       include_header: form.feishu_include_header,
       batch_size: Number(form.feishu_batch_size || 1000),
     }
-    if (form.feishu_app_id || form.feishu_app_secret) {
-      base.secrets = { app_id: form.feishu_app_id, app_secret: form.feishu_app_secret }
-    }
+    const appId = form.feishu_app_id.trim()
+    const appSecret = form.feishu_app_secret.trim()
+    base.secrets = { ...(appId && { app_id: appId }), ...(appSecret && { app_secret: appSecret }) }
   }
   return base
 }
 
 async function confirm() {
-  if (!form.name.trim()) { ElMessage.warning('请填写推送目标名称'); return }
+  if (!form.name.trim()) { notify('warning','请填写推送目标名称'); return }
+  if (form.push_type === 'feishu_sheet' && !form.feishu_wiki_url_or_token.trim() && !form.feishu_spreadsheet_token.trim()) {
+    notify('warning','请填写 Spreadsheet Token 或 Wiki 链接/节点 Token')
+    return
+  }
   if (isIpWhitelistType(form.push_type) && form.ip_whitelist_enabled && !parseIpWhitelist().length) {
-    ElMessage.warning('已开启 IP 白名单限制，请至少配置一个 IP 或 CIDR')
+    notify('warning','已开启 IP 白名单限制，请至少配置一个 IP 或 CIDR')
     return
   }
   saving.value = true
@@ -299,11 +313,11 @@ async function confirm() {
     const result = currentTarget.value
       ? await pushTargetsApi.update(currentTarget.value.id, payload)
       : await pushTargetsApi.create(payload)
-    ElMessage.success(currentTarget.value ? '已更新' : '已创建')
+    notify('success',currentTarget.value ? '已更新' : '已创建')
     visible.value = false
     emit('done', result)
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || e?.message || '保存失败')
+    notify('error',e?.response?.data?.detail || e?.message || '保存失败')
   } finally {
     saving.value = false
   }
@@ -320,13 +334,13 @@ async function downloadDocumentation() {
     link.click()
     URL.revokeObjectURL(url)
   } catch {
-    ElMessage.error('下载对接文档失败')
+    notify('error','下载对接文档失败')
   }
 }
 
 function copyUrl(id: number) {
   const url = `${window.location.origin}/api/v1/push-targets/${id}/data`
-  navigator.clipboard.writeText(url).then(() => ElMessage.success('已复制')).catch(() => ElMessage.error('复制失败'))
+  navigator.clipboard.writeText(url).then(() => notify('success','已复制')).catch(() => notify('error','复制失败'))
 }
 
 const apiBaseUrl = window.location.origin
@@ -337,11 +351,12 @@ defineExpose({ open })
 </script>
 
 <template>
-  <el-dialog
+  <UiDialogShell
     v-model="visible"
     :title="currentTarget ? '编辑推送目标' : '新建推送目标'"
-    width="680px"
-    :close-on-click-modal="false"
+    width="var(--performance-notification-dialog-width)"
+    :close-on-outside="false"
+    :loading="saving"
   >
     <el-form :model="form" label-position="top">
       <!-- 多来源模式：选择来源资产 -->
@@ -356,11 +371,11 @@ defineExpose({ open })
           <el-input v-model="form.name" placeholder="如 推送到IT系统" />
         </el-form-item>
         <el-form-item label="状态">
-          <el-switch v-model="form.is_active" active-text="启用" />
+          <UiSwitch v-model="form.is_active" aria-label="启用推送" />
         </el-form-item>
       </div>
       <el-form-item label="推送方式" required>
-        <el-select v-model="form.push_type" style="width: 100%">
+        <el-select popper-class="ui-dialog-tree-popper" v-model="form.push_type" style="width: 100%">
           <el-option v-for="t in availablePushTypes" :key="t.value" :label="t.label" :value="t.value" />
         </el-select>
       </el-form-item>
@@ -368,7 +383,7 @@ defineExpose({ open })
       <!-- 调度 + 月份：仅主动推送类型显示 -->
       <template v-if="!isExposeType(form.push_type)">
         <el-form-item label="调度计划">
-          <el-select v-model="form.schedule" style="width: 240px">
+          <el-select popper-class="ui-dialog-tree-popper" v-model="form.schedule" style="width: 240px">
             <el-option v-for="s in SCHEDULE_OPTIONS" :key="s.value" :label="s.label" :value="s.value" />
           </el-select>
         </el-form-item>
@@ -382,7 +397,7 @@ defineExpose({ open })
         <div class="section-title">数据库连接</div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px">
           <el-form-item label="数据库类型">
-            <el-select v-model="form.dialect" style="width: 100%">
+            <el-select popper-class="ui-dialog-tree-popper" v-model="form.dialect" style="width: 100%">
               <el-option v-for="d in DIALECTS" :key="d.value" :label="d.label" :value="d.value" />
             </el-select>
           </el-form-item>
@@ -423,7 +438,7 @@ defineExpose({ open })
             <el-input v-model="form.url" placeholder="https://..." />
           </el-form-item>
           <el-form-item label="方法">
-            <el-select v-model="form.method" style="width: 100%">
+            <el-select popper-class="ui-dialog-tree-popper" v-model="form.method" style="width: 100%">
               <el-option value="POST" label="POST" />
               <el-option value="PUT" label="PUT" />
             </el-select>
@@ -446,7 +461,7 @@ defineExpose({ open })
           <!-- 编辑已有记录：显示已保存值 + 眼睛 -->
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px">
             <el-form-item label="AppID">
-              <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+              <div style="display: flex; align-items: center; gap: var(--spacing-2); width: 100%">
                 <el-input
                   :model-value="revealedSecrets['app_id'] !== undefined ? revealedSecrets['app_id'] : '******'"
                   readonly style="flex: 1"
@@ -457,7 +472,7 @@ defineExpose({ open })
               </div>
             </el-form-item>
             <el-form-item label="AppSecret">
-              <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+              <div style="display: flex; align-items: center; gap: var(--spacing-2); width: 100%">
                 <el-input
                   :model-value="revealedSecrets['app_secret'] !== undefined ? revealedSecrets['app_secret'] : '******'"
                   readonly style="flex: 1"
@@ -479,7 +494,7 @@ defineExpose({ open })
           </el-alert>
         </template>
         <el-form-item label="IP 白名单限制">
-          <el-switch v-model="form.ip_whitelist_enabled" active-text="开启" inactive-text="关闭" />
+          <UiSwitch v-model="form.ip_whitelist_enabled" aria-label="IP 白名单限制" />
         </el-form-item>
         <el-form-item v-if="form.ip_whitelist_enabled" label="IP 白名单（必填，支持 IP 或 CIDR）" required>
           <el-input v-model="form.ip_whitelist" type="textarea" :rows="3" placeholder="192.168.1.100, 10.0.0.0/24" />
@@ -512,11 +527,11 @@ defineExpose({ open })
           将当前业务表数据写入飞书在线表格。请确保飞书应用已开通 sheets 读写权限，并已获得目标表格编辑权限。
         </el-alert>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px">
-          <el-form-item label="App ID" required>
-            <el-input v-model="form.feishu_app_id" placeholder="飞书开放平台应用 App ID" />
+          <el-form-item label="App ID" :required="currentTarget?.push_type !== 'feishu_sheet'">
+            <el-input v-model="form.feishu_app_id" :placeholder="currentTarget?.push_type === 'feishu_sheet' ? '不修改可留空' : '飞书开放平台应用 App ID'" />
           </el-form-item>
-          <el-form-item label="App Secret" required>
-            <el-input v-model="form.feishu_app_secret" type="password" show-password placeholder="不修改可留空" />
+          <el-form-item label="App Secret" :required="currentTarget?.push_type !== 'feishu_sheet'">
+            <el-input v-model="form.feishu_app_secret" type="password" show-password :placeholder="currentTarget?.push_type === 'feishu_sheet' ? '不修改可留空' : '飞书开放平台应用 App Secret'" />
           </el-form-item>
         </div>
         <el-form-item label="Wiki 链接或节点 Token">
@@ -537,7 +552,7 @@ defineExpose({ open })
           </el-form-item>
         </div>
         <el-form-item label="写入表头">
-          <el-switch v-model="form.feishu_include_header" active-text="是" inactive-text="否" />
+          <UiSwitch v-model="form.feishu_include_header" aria-label="写入表头" />
         </el-form-item>
       </template>
 
@@ -545,7 +560,7 @@ defineExpose({ open })
       <template v-else-if="form.push_type === 'db_realtime' || form.push_type === 'db_snapshot'">
         <div class="section-title">访问控制</div>
         <el-form-item label="IP 白名单限制">
-          <el-switch v-model="form.ip_whitelist_enabled" active-text="开启" inactive-text="关闭" />
+          <UiSwitch v-model="form.ip_whitelist_enabled" aria-label="IP 白名单限制" />
         </el-form-item>
         <el-form-item v-if="form.ip_whitelist_enabled" label="IP 白名单（必填，支持 IP 或 CIDR）" required>
           <el-input v-model="form.ip_whitelist" type="textarea" :rows="3" placeholder="192.168.1.100, 10.0.0.0/24" />
@@ -604,41 +619,45 @@ defineExpose({ open })
     </el-form>
 
     <template #footer>
-      <PermissionButton v-if="currentTarget" :menu="props.permissionMenu" op="E" @click="downloadDocumentation">下载对接文档</PermissionButton>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" @click="confirm">保存</el-button>
+      <div class="dialog-actions">
+        <PermissionButton v-if="currentTarget" :menu="props.permissionMenu" op="E" @click="downloadDocumentation">下载对接文档</PermissionButton>
+        <UiButton :disabled="saving" @click="visible = false">取消</UiButton>
+        <UiButton variant="primary" :loading="saving" @click="confirm">保存</UiButton>
+      </div>
     </template>
-  </el-dialog>
+  </UiDialogShell>
 </template>
 
 <style scoped>
+:global(.push-target-dialog-message) { z-index: var(--ui-dialog-popper-z-index) !important; }
+.dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--spacing-2); }
 .section-title {
-  font-size: 12px; font-weight: 600; color: var(--color-text-secondary);
-  text-transform: uppercase; letter-spacing: 0.5px;
-  margin: 16px 0 12px; padding-bottom: 6px;
-  border-bottom: 1px solid var(--color-border-light);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-secondary);
+  text-transform: uppercase;
+  margin: var(--spacing-4) 0 var(--spacing-3); padding-bottom: var(--spacing-2);
+  border-bottom: var(--ui-control-border-width) solid var(--color-border-light);
 }
 .password-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
+  gap: var(--spacing-2);
   width: 100%;
 }
 .password-hint {
-  margin-top: 4px;
+  margin-top: var(--spacing-1);
   color: var(--color-text-placeholder);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   line-height: 1.5;
 }
 .secret-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--spacing-2);
   min-width: 0;
 }
 .secret-value {
-  min-width: 160px;
-  max-width: 320px;
+  min-width: 0;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

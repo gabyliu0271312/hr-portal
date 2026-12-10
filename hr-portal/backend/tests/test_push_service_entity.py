@@ -7,14 +7,15 @@ import pytest
 from fastapi import HTTPException, Request
 from sqlalchemy import BigInteger, Column, Date, DateTime, MetaData, Numeric, String, Table
 
-from app.core.secret_box import encrypt
+from app.core.secret_box import decrypt, encrypt
 from app.data.dynamic_loader import _make_model_from_table
 from app.data.models import DATA_TABLES, TableColumn
 from app.datasources.sync_service import PERIOD_TABLES
 from app.push import push_service
 from app.push.models import PushTarget
 from app.push.pg_hba import build_rules
-from app.push.router import _build_integration_documentation, _normalize_query_parameters, _runtime_filters_from_request, _to_out, _validate_ip_whitelist_settings, expose_data
+from app.push.router import PushTargetIn, _build_integration_documentation, _normalize_query_parameters, _runtime_filters_from_request, _to_out, _validate_ip_whitelist_settings, create_push_target, expose_data, update_push_target
+from app.reports.models import Report
 from tests.entity_helpers import make_legacy_raw_model
 from uvicorn import Config
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -540,6 +541,105 @@ async def test_ip_whitelist_settings_validate_disabled_and_cidr_modes():
     _validate_ip_whitelist_settings("api_expose", {"ip_whitelist_enabled": True, "ip_whitelist": ["10.0.0.0/24"]})
     with pytest.raises(HTTPException, match="至少配置一个"):
         _validate_ip_whitelist_settings("api_expose", {"ip_whitelist_enabled": True, "ip_whitelist": []})
+
+
+class ReportPushSession(FakeSession):
+    async def get(self, model, obj_id):
+        if model is Report:
+            return SimpleNamespace(id=obj_id, name="测试报表", owner_id=7)
+        return self.get_obj
+
+    async def flush(self):
+        pass
+
+    async def refresh(self, obj):
+        pass
+
+
+def feishu_push_target():
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    return PushTarget(
+        id=18, source_table="report:3", source_type="report", source_id="3", source_label="测试报表",
+        name="原配置", push_type="feishu_sheet", settings={"spreadsheet_token": "sheet-fixture", "sheet_id": "tab-fixture"},
+        secrets_encrypted={"app_id": encrypt("app-fixture"), "app_secret": encrypt("old-fixture")},
+        is_active=True, last_status="pending", created_at=now, updated_at=now,
+    )
+
+
+@pytest.mark.parametrize("secrets,expected_secret", [({}, "old-fixture"), ({"app_id": " ", "app_secret": "new-fixture"}, "new-fixture")])
+async def test_feishu_report_push_update_preserves_unsubmitted_credentials_and_uses_saved_destination(monkeypatch, secrets, expected_secret):
+    target = feishu_push_target()
+    db = ReportPushSession(get_obj=target)
+    old_app_id = target.secrets_encrypted["app_id"]
+    result = await update_push_target(18, PushTargetIn(
+        source_table="report:3", name="重命名", push_type="feishu_sheet", settings=target.settings, secrets=secrets,
+    ), SimpleNamespace(id=7), db)
+    assert result.settings["spreadsheet_token"] == "sheet-fixture"
+    assert result.settings["sheet_id"] == "tab-fixture"
+    assert "secrets" not in result.model_dump()
+    assert "secrets_encrypted" not in result.model_dump()
+    assert target.secrets_encrypted["app_id"] == old_app_id
+    assert target.secrets_encrypted["app_secret"] != expected_secret
+    assert decrypt(target.secrets_encrypted["app_secret"]) == expected_secret
+    assert db.commits == 1
+
+    async def token(base_url, token_url, app_id, app_secret):
+        assert (app_id, app_secret) == ("app-fixture", expected_secret)
+        return "tenant-fixture"
+
+    writes = []
+
+    async def put(base_url, tenant_token, spreadsheet_token, write_range, values):
+        assert (tenant_token, spreadsheet_token) == ("tenant-fixture", "sheet-fixture")
+        writes.append((write_range, values))
+
+    monkeypatch.setattr(push_service, "_get_feishu_tenant_token", token)
+    monkeypatch.setattr(push_service, "_put_feishu_values", put)
+    monkeypatch.setattr(push_service, "_ensure_feishu_sheet_id", lambda *args: _async_value(args[-1]))
+    monkeypatch.setattr(push_service, "_load_source_rows", lambda *args: _async_value([{"amount": 100}]))
+    monkeypatch.setattr(push_service, "_load_source_columns_meta", lambda *args: _async_value((["amount"], {"amount": "金额"}, {})))
+    monkeypatch.setattr(push_service, "_resolve_push_mapping_policy", lambda *args, **kwargs: _async_value({}))
+    monkeypatch.setattr(push_service, "execute_push_mapping", lambda rows, *args, **kwargs: _async_value(rows))
+    rows, _ = await push_service.execute_push(18, db)
+    assert rows == 1
+    assert writes == [("tab-fixture!A1:A1", [["金额"]]), ("tab-fixture!A2:A2", [[100]])]
+
+
+@pytest.mark.parametrize("create", [False, True])
+async def test_feishu_target_rejects_blank_destination_before_commit(create):
+    target = feishu_push_target()
+    db = ReportPushSession(get_obj=target)
+    payload = PushTargetIn(source_table="report:3", name="不能保存", push_type="feishu_sheet", settings={"spreadsheet_token": " "})
+    user = SimpleNamespace(id=7)
+    with pytest.raises(HTTPException, match="Spreadsheet Token") as error:
+        if create:
+            await create_push_target(payload, user, db)
+        else:
+            await update_push_target(18, payload, user, db)
+    assert error.value.status_code == 400
+    assert db.commits == 0
+    assert target.settings["spreadsheet_token"] == "sheet-fixture"
+
+
+@pytest.mark.parametrize("restricted_id", [3, 4])
+async def test_feishu_update_requires_edit_access_to_both_report_sources(restricted_id):
+    class RestrictedSession(ReportPushSession):
+        async def get(self, model, obj_id):
+            if model is Report and obj_id == restricted_id:
+                return SimpleNamespace(id=obj_id, owner_id=10)
+            return await super().get(model, obj_id)
+
+    target = feishu_push_target()
+    db = RestrictedSession(get_obj=target)
+    payload = PushTargetIn(
+        source_table="report:4", name="迁移配置", push_type="feishu_sheet",
+        settings=target.settings, secrets={"app_secret": "new-fixture"},
+    )
+    with pytest.raises(HTTPException) as error:
+        await update_push_target(18, payload, SimpleNamespace(id=7), db)
+    assert error.value.status_code == 403
+    assert db.commits == 0
+    assert decrypt(target.secrets_encrypted["app_secret"]) == "old-fixture"
 
 
 async def test_api_expose_endpoint_rejects_ip_outside_whitelist():
