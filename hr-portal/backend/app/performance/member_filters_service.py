@@ -303,7 +303,11 @@ def filter_member_rows(items, filters, schema):
 
     combine = all if filters["logic"] == "and" else any
     management = bool(schema.get("_management_filter_fields"))
-    return [item for item in items if combine(matches(member_filter_values(item, management=management), condition) for condition in filters["conditions"])]
+    def matches_row(item):
+        values = member_filter_values(item, management=management)
+        return combine(matches(values, condition) for condition in filters["conditions"])
+
+    return [item for item in items if matches_row(item)]
 
 
 def member_filter_options(items, schema, *, key=None, keyword=None, selected_values=(), keys=None):
