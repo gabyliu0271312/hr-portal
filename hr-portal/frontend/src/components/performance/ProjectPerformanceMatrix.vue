@@ -101,7 +101,6 @@
         v-if="drilldown && (!props.readonly || props.peopleProvider)"
         v-model="peopleOpen"
         v-model:column-keys="peopleColumnKeys"
-        :legacy-columns="embedded"
         :project-id="props.projectId"
         :cycle-name="props.cycleName || '当前周期'"
         :level="drilldown.level"
@@ -384,17 +383,17 @@ export default { components: { PeopleCell } }
 </script>
 
 <style scoped>
-.project-matrix.surface-card { display: block; flex: none; padding: 0 20px 20px; }
+.project-matrix.surface-card { display: block; flex: none; padding: 0 var(--spacing-5) var(--spacing-5); }
 .project-matrix.surface-card.surface-card--embedded { padding: 0; border-radius: 0; box-shadow: none; }
-.matrix-toolbar { position: sticky; top: calc(var(--performance-tab-area-height) - var(--performance-review-surface-inset)); z-index: 4; display: flex; align-items: center; justify-content: space-between; min-height: 72px; background: var(--color-bg-card); }
-.matrix-filter { flex: none; height: 32px; padding: 0 14px; border: 1px solid var(--color-border); border-radius: 6px; background: var(--color-bg-card); color: var(--color-text-secondary); font-size: 14px; }
-.matrix-filter { display: inline-flex; align-items: center; gap: 6px; }
+.matrix-toolbar { position: sticky; top: calc(var(--performance-tab-area-height) - var(--performance-review-surface-inset)); z-index: 4; display: flex; align-items: center; justify-content: space-between; min-height: var(--performance-matrix-toolbar-height); background: var(--color-bg-card); }
+.matrix-filter { flex: none; height: var(--control-height); padding: 0 var(--performance-matrix-filter-padding-x); border: var(--ui-control-border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-text-secondary); font-size: var(--font-size-md); }
+.matrix-filter { display: inline-flex; align-items: center; gap: var(--performance-matrix-filter-gap); }
 .matrix-filter:disabled { opacity: 1; cursor: default; }
 .matrix-block { min-width: 0; }
 .completed-block { margin-top: 0; }
-.pending-block + .completed-block { margin-top: 24px; }
-.matrix-title { position: relative; margin: 0 0 12px; padding-left: 8px; font-size: 16px; font-weight: 600; line-height: 24px; }
-.matrix-title::before { content: ''; position: absolute; left: 0; top: 5px; width: 2px; height: 14px; background: var(--color-success); }
+.pending-block + .completed-block { margin-top: var(--spacing-6); }
+.matrix-title { position: relative; margin: 0 0 var(--spacing-3); padding-left: var(--spacing-2); font-size: var(--font-size-lg); font-weight: 600; line-height: var(--performance-header-title-line-height); }
+.matrix-title::before { content: ''; position: absolute; left: 0; top: var(--performance-matrix-title-mark-top); width: var(--performance-content-item-border-width); height: var(--performance-matrix-title-mark-height); background: var(--color-success); }
 .pending-block .matrix-title::before { background: var(--color-warning); }
 .matrix-title span { font-weight: 600; }
 .completed-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-5); margin: 0 0 var(--spacing-3); }
@@ -403,47 +402,47 @@ export default { components: { PeopleCell } }
 .matrix-display-select, .matrix-dimension-label { inline-size: calc(var(--spacing-8) * 5); min-inline-size: 0; }
 .completed-heading .matrix-title, .matrix-dimension-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .matrix-dimension-label { color: var(--color-text-primary); font-size: var(--font-size-md); }
-.matrix-table-wrap { overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 6px; }
-.matrix-table { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.matrix-table-wrap { overflow-x: auto; border: var(--ui-control-border-width) solid var(--color-border-light); border-radius: var(--radius-md); }
+.matrix-table { width: 100%; min-width: var(--performance-matrix-table-min-width); border-collapse: separate; border-spacing: 0; font-size: var(--font-size-md); }
 .completed-table { width: var(--matrix-completed-name-width, 100%); min-width: 0; table-layout: fixed; }
-.matrix-table th, .matrix-table td { border-right: 1px solid var(--color-border-light); border-bottom: 1px solid var(--color-border-light); text-align: left; vertical-align: top; }
+.matrix-table th, .matrix-table td { border-right: var(--ui-control-border-width) solid var(--color-border-light); border-bottom: var(--ui-control-border-width) solid var(--color-border-light); text-align: left; vertical-align: top; }
 .matrix-table th:last-child, .matrix-table td:last-child { border-right: 0; }
 .matrix-table tbody tr:last-child td { border-bottom: 0; }
-.matrix-table th { height: 49px; padding: 0 12px; background: var(--ui-page-background); color: var(--color-text-secondary); font-weight: 500; vertical-align: middle; }
-.matrix-table td { min-height: 55px; padding: 12px; line-height: 22px; }
+.matrix-table th { height: var(--performance-matrix-header-height); padding: 0 var(--spacing-3); background: var(--ui-page-background); color: var(--color-text-secondary); font-weight: 500; vertical-align: middle; }
+.matrix-table td { min-height: var(--performance-matrix-row-height); padding: var(--spacing-3); line-height: var(--ui-table-line-height); }
 .pending-level-col, .completed-level-col { width: var(--performance-matrix-level-column-width); }
 .pending-people-col { width: auto; }
 .completed-rating-col { width: auto; }
 .completed-rating-col--empty { width: var(--performance-matrix-empty-rating-width); }
 .completed-rating-col .rating-chip { white-space: nowrap; }
-.matrix-measure-row td { height: 0; padding: 0; border-width: 0 0 1px 0; overflow: hidden; visibility: hidden; }
-.sticky-level { position: sticky; left: 0; z-index: 2; background: var(--ui-page-background); box-shadow: 1px 0 0 var(--color-border-light); }
+.matrix-measure-row td { height: 0; padding: 0; border-width: 0 0 var(--ui-control-border-width) 0; overflow: hidden; visibility: hidden; }
+.sticky-level { position: sticky; left: 0; z-index: 2; background: var(--ui-page-background); box-shadow: var(--ui-control-border-width) 0 0 var(--color-border-light); }
 .matrix-header-table thead .sticky-level { z-index: 4; background: var(--ui-page-background); }
 .matrix-table tbody .level-cell { background: var(--ui-page-background); }
 .level-cell { color: var(--color-text-primary); font-weight: 500; white-space: nowrap; }
-.people-cell { position: relative; max-height: 156px; overflow: hidden; }
+.people-cell { position: relative; max-height: var(--performance-matrix-collapsed-people-height); overflow: hidden; }
 .people-cell.expanded { max-height: none; }
-.people-cell :deep(.people-list) { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: flex-start; }
-.people-cell :deep(.person-name) { min-width: 0; min-height: 0; max-width: 100%; box-sizing: border-box; padding: 0; border: 0; background: transparent; font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: 14px; font-weight: 400; line-height: 22px; text-align: left; word-break: keep-all; color: var(--color-text-primary); list-style-type: none; cursor: pointer; }
+.people-cell :deep(.people-list) { display: flex; flex-wrap: wrap; gap: 0 var(--spacing-25); align-items: flex-start; }
+.people-cell :deep(.person-name) { min-width: 0; min-height: 0; max-width: 100%; box-sizing: border-box; padding: 0; border: 0; background: transparent; font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: var(--font-size-md); font-weight: 400; line-height: var(--ui-table-line-height); text-align: left; word-break: keep-all; color: var(--color-text-primary); list-style-type: none; cursor: pointer; }
 .people-cell :deep(.person-name:hover) { color: var(--performance-count-link-color); }
 .people-cell :deep(.is-detail-link) { cursor: pointer; text-decoration: none; }
-.people-cell :deep(.people-toggle) { position: absolute; right: 0; bottom: 0; width: 59px; height: 23px; padding-left: 14px; border: 0; background: linear-gradient(to right, transparent, var(--color-bg-card) 20%, var(--color-bg-card)); color: var(--performance-count-link-color); font: inherit; cursor: pointer; text-align: left; }
-.people-cell.expanded :deep(.people-toggle) { position: static; width: auto; height: auto; padding: 0; margin-left: 8px; background: transparent; }
-.rating-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 24px; padding: 0 10px; border-radius: 9999px; background: var(--rating-bg); color: var(--color-text-primary); font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: 14px; font-weight: 400; line-height: 22px; }
-.rating-cell { min-height: 57px; }
+.people-cell :deep(.people-toggle) { position: absolute; right: 0; bottom: 0; width: var(--performance-matrix-people-toggle-width); height: var(--performance-matrix-people-toggle-height); padding-left: var(--performance-matrix-filter-padding-x); border: 0; background: linear-gradient(to right, transparent, var(--color-bg-card) 20%, var(--color-bg-card)); color: var(--performance-count-link-color); font: inherit; cursor: pointer; text-align: left; }
+.people-cell.expanded :deep(.people-toggle) { position: static; width: auto; height: auto; padding: 0; margin-left: var(--spacing-2); background: transparent; }
+.rating-chip { display: inline-flex; align-items: center; justify-content: center; min-width: var(--performance-member-rating-min-width); height: var(--ui-tag-height); padding: 0 var(--spacing-25); border-radius: var(--performance-readonly-rating-radius); background: var(--rating-bg); color: var(--color-text-primary); font-family: LarkHackSafariFont, LarkEmojiFont, LarkChineseQuote, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Tahoma, "PingFang SC", "Microsoft Yahei", Arial, "Hiragino Sans GB", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"; font-size: var(--font-size-md); font-weight: 400; line-height: var(--ui-tag-line-height); }
+.rating-cell { min-height: var(--performance-matrix-rating-cell-height); }
 .count-cell { padding: 0 !important; }
-.count-value { display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; width: 100%; min-height: 31px; height: 55px; padding: 0 8px; border: 0; border-radius: 4px; background: var(--count-bg); color: var(--count-fg); font: inherit; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; }
+.count-value { display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; width: 100%; min-height: var(--performance-matrix-count-min-height); height: var(--performance-matrix-row-height); padding: 0 var(--spacing-2); border: 0; border-radius: var(--radius-sm); background: var(--count-bg); color: var(--count-fg); font: inherit; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; }
 .count-value:hover { background: var(--count-bg-hover); color: var(--count-fg-hover); }
-.count-value:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
-.count-ratio { display: block; font-size: 14px; line-height: 22px; }
-.count-number { display: block; font-size: 14px; line-height: 22px; }
+.count-value:focus-visible { outline: var(--ui-radio-focus-width) solid var(--color-primary); outline-offset: var(--ui-radio-focus-width); }
+.count-ratio { display: block; font-size: var(--font-size-md); line-height: var(--ui-table-line-height); }
+.count-number { display: block; font-size: var(--font-size-md); line-height: var(--ui-table-line-height); }
 .matrix-zero, .matrix-empty { color: var(--color-text-placeholder); }
-.matrix-empty { padding: 20px !important; text-align: center !important; }
+.matrix-empty { padding: var(--spacing-5) !important; text-align: center !important; }
 .matrix-table td.completed-empty-cell { box-sizing: border-box; height: var(--performance-matrix-empty-height); vertical-align: middle; }
 .completed-empty-content { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-4); color: var(--color-text-secondary); }
 .matrix-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
 .matrix-state { display: grid; place-items: center; min-height: var(--performance-completion-state-min-height); color: var(--color-text-secondary); }
 .matrix-state-error { color: var(--color-danger); }
 .matrix-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--spacing-2); }
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.sr-only { position: absolute; width: var(--ui-visually-hidden-size); height: var(--ui-visually-hidden-size); padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 </style>

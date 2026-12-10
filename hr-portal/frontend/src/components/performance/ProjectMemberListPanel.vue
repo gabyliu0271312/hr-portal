@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { personAvatarProps } from '@/components/ui/personAvatar'
+import { formatDisplayDateTime } from '@/utils/datetime'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { projectManagementApi, performanceWorkbenchApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceMemberColumnSchema, type PerformanceColumnPreferenceScope, type ProjectMember, type PerformanceWorkbenchTaskPerson } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
@@ -36,7 +37,7 @@ type MemberQuery = {
 }
 
 const props = withDefaults(defineProps<{
-  variant?: 'default' | 'calibration' | 'embedded' | 'review'
+  variant?: 'default' | 'calibration' | 'embedded' | 'review' | 'drilldown'
   projectId: number | string
   cycleId?: number
   managementRole?: import('@/api/performance').PerformanceManagementRole
@@ -69,6 +70,8 @@ const emit = defineEmits<{
   'transfer-selected': [members: MemberRow[]]
   'remind-evaluate': [payload: { member: MemberRow; pendingCount: number }]
 }>()
+const columnKeys = defineModel<string[] | null>('columnKeys', { default: null })
+const drilldown = computed(() => props.variant === 'drilldown')
 const selectedKeys = ref<string[]>([])
 const memberSelectionKey = (member: MemberRow) => props.cycleId ? String(member.root_review_id || `${member.project_id}:${member.employee_no}`) : member.employee_no
 const selectedRows = ref<Record<string, MemberRow>>({})
@@ -158,7 +161,9 @@ const schema = computed(() => props.columnSchema?.columns ? props.columnSchema :
 const baseColumns = computed(() => props.reviewContext ? reviewColumns : projectColumns)
 const columns = computed(() => baseColumns.value.flatMap(column => column.key === 'rating' && ratingColumns.value !== null ? ratingColumns.value : [column]))
 function updateRatingColumns(next: MemberColumnOption[] | null) { ratingColumns.value = next }
-function updateSchema(value: Partial<PerformanceMemberColumnSchema>) { if (Array.isArray(value.columns)) responseSchema.value = value }
+function updateSchema(value: Partial<PerformanceMemberColumnSchema>) {
+  if (Array.isArray(value.columns) || (drilldown.value && value.allowed_column_keys)) responseSchema.value = value
+}
 const profileColumnKeys: Record<string, string> = {
   department: 'department',
   direct_supervisor: 'direct_supervisor',
@@ -182,7 +187,7 @@ const availableColumns = computed<MemberColumnOption[]>(() => {
     if (!source && fallbackProfileKeys.value && Object.values(profileColumnKeys).includes(column.key) && !fallbackProfileKeys.value.has(column.key)) return false
     seen.add(column.key)
     return true
-  }).map(column => ({ ...column, locked: column.locked || locked.has(column.key) }))
+  }).map(column => ({ ...column, locked: column.key === 'name' || column.locked || locked.has(column.key) }))
 })
 const columnDrawerOpen = ref(false)
 const selectedColumnKeys = ref<string[]>([])
@@ -192,8 +197,8 @@ function normalizeColumnKeys(keys: string[]) {
   const allowed = new Set(availableColumns.value.map(column => column.key))
   return [...new Set([...availableColumns.value.filter(column => column.locked).map(column => column.key), ...keys.filter(key => allowed.has(key) && !availableColumns.value.find(column => column.key === key)?.locked)])]
 }
-watch([availableColumns, defaultColumnKeys], () => {
-  selectedColumnKeys.value = normalizeColumnKeys(usesDefaultColumns ? defaultColumnKeys.value : selectedColumnKeys.value)
+watch([availableColumns, defaultColumnKeys, columnKeys], () => {
+  selectedColumnKeys.value = normalizeColumnKeys(columnKeys.value ?? (usesDefaultColumns ? defaultColumnKeys.value : selectedColumnKeys.value))
   if (sortBy.value && !sortableColumnKeys.value.has(sortBy.value)) { sortBy.value = ''; sortOrder.value = '' }
 }, { immediate: true })
 const sortableColumnKeys = computed(() => new Set(schema.value?.sort_keys || availableColumns.value.filter(column => schema.value ? column.sortable === true : column.sortable !== false).map(column => column.key)))
@@ -373,13 +378,16 @@ const loadMembers = async () => {
     }
     loadedMemberScope.value = scope
   } catch (cause: any) {
-    if (sequence === requestSequence) error.value = cause?.response?.status === 403 ? '你没有当前成员范围的访问权限' : '成员列表加载失败，请稍后重试'
+    if (sequence === requestSequence) {
+      if (drilldown.value) { members.value = []; total.value = 0 }
+      error.value = cause?.response?.status === 403 ? '你没有当前成员范围的访问权限' : `${drilldown.value ? '人员' : '成员'}列表加载失败，请稍后重试`
+    }
   } finally {
     if (sequence === requestSequence) loading.value = false
   }
 }
 
-const displayValue = (value: string | null) => value || ''
+const displayValue = (value: unknown) => value == null ? '' : String(value)
 const ratingClass = (member: MemberRow) => member.rating_tone ? `rating-badge--${member.rating_tone}` : ''
 function stageStatus(member: MemberRow, key: string) {
   const value = member.column_values?.[key]
@@ -396,11 +404,10 @@ const cellValue = (member: MemberRow, key: string) => {
     return status ? performanceTaskStatusLabel(status) : '--'
   }
   if (key === 'due_at') return member.due_at ? new Date(member.due_at).toLocaleString('zh-CN', { hour12: false }) : '--'
-  if (member.column_values && Object.prototype.hasOwnProperty.call(member.column_values, key)) {
-    const value = member.column_values[key]
-    return String(value && typeof value === 'object' ? (value as { label?: unknown; status?: unknown }).label ?? (value as { status?: unknown }).status ?? '' : value ?? '')
-  }
-  return displayValue(member[key as keyof MemberRow] as string | null)
+  const value = member.column_values && Object.prototype.hasOwnProperty.call(member.column_values, key)
+    ? member.column_values[key] : member[key as keyof MemberRow]
+  if (key === 'final_review_modified_at') return formatDisplayDateTime(typeof value === 'string' ? value : null, '--')
+  return displayValue(value && typeof value === 'object' ? (value as { label?: unknown; status?: unknown }).label ?? (value as { status?: unknown }).status : value)
 }
 async function applyColumns(keys: string[]) {
   if (columnSaving.value || preferenceLoading.value || preferenceError.value) return
@@ -416,6 +423,7 @@ async function applyColumns(keys: string[]) {
     usesDefaultColumns = false
     selectedColumnKeys.value = normalizeColumnKeys(result.column_keys)
     emit('columns-change', [...selectedColumnKeys.value])
+    if (drilldown.value) columnKeys.value = [...selectedColumnKeys.value]
     columnDrawerOpen.value = false
   } catch {
     if (sequence === saveRequest && scopeKey === preferenceScopeKey.value) columnSaveError.value = '列设置保存失败，请重试'
@@ -556,9 +564,9 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
   ratingColumns.value = null
   fallbackProfileKeys.value = null
   usesDefaultColumns = true
-  selectedColumnKeys.value = normalizeColumnKeys(defaultColumnKeys.value)
-  sortBy.value = ''
-  sortOrder.value = ''
+  selectedColumnKeys.value = normalizeColumnKeys(columnKeys.value ?? defaultColumnKeys.value)
+  sortBy.value = drilldown.value ? 'name' : ''
+  sortOrder.value = drilldown.value ? 'asc' : ''
   void loadPreference()
 }, { immediate: !returned })
 watch(memberScopeKey, () => {
@@ -592,11 +600,13 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 </script>
 
 <template>
-  <section ref="panel" class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review' }" aria-label="成员列表">
-    <div class="card-sticky-mask" aria-hidden="true"></div>
+  <section ref="panel" class="member-list-panel" :class="{ 'member-list-panel--calibration': variant === 'calibration', 'member-list-panel--embedded': variant === 'embedded', 'member-list-panel--review': variant === 'review', 'member-list-panel--drilldown': drilldown }" :aria-label="drilldown ? '人员列表' : '成员列表'">
+    <div v-if="!drilldown" class="card-sticky-mask" aria-hidden="true"></div>
     <PerformanceListToolbar
+      v-if="!drilldown || !awaitingTable"
       ref="memberToolbar"
       filter-label="筛选"
+      :show-filter="!drilldown"
       :filter-active="effectiveFilters.conditions.length > 0"
       :filter-count="effectiveFilters.conditions.length"
       v-model:keyword="keyword"
@@ -623,7 +633,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
     <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
     <PerformanceTableSummary v-if="showMemberTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError && !preferenceLoading" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
-    <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" label="正在加载成员列表" />
+    <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" :label="drilldown ? '正在加载人员列表' : '正在加载成员列表'" />
     <div v-else-if="awaitingTable && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
     <PerformanceManagementTable
       v-else-if="showMemberTable"
@@ -631,9 +641,9 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       :rows="stableLoading && error ? [] : displayRows"
       :loading="loading || preferenceLoading"
       loading-text="正在加载成员…"
-      :empty-text="error || '暂无成员'"
-      table-aria-label="成员列表"
-      pagination-aria-label="成员列表分页"
+      :empty-text="error || (drilldown ? '暂无人员' : '暂无成员')"
+      :table-aria-label="drilldown ? '人员列表' : '成员列表'"
+      :pagination-aria-label="drilldown ? '人员列表分页' : '成员列表分页'"
       :page="page"
       :page-size="pageSize"
       :total="total"
@@ -642,7 +652,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       sort-mode="remote"
       scroll-mode="page"
       :columns="tableColumns"
-      sticky-header-top="var(--performance-table-sticky-top, 0px)"
+      :sticky-header-top="drilldown ? 0 : 'var(--performance-table-sticky-top, 0px)'"
       :selectable="!reviewContext && !readonly"
       :selection-key="cycleId ? 'root_review_id' : 'employee_no'"
       :show-selection-bar="!reviewContext && !readonly"
@@ -660,10 +670,10 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
         <PerformanceRatingTag v-else-if="column.key.startsWith('rating:') && row.ratings?.[column.key]" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
         <span v-else-if="column.key === 'rating' && row.rating" class="rating-badge" :class="ratingClass(row)">{{ row.rating }}</span>
         <span v-else-if="column.key === 'completion'" class="table-text completion-text">
-          <PerformanceEvaluateRatioPopover v-if="row.evaluate_ratio" :completion="cellValue(row, column.key)" :ratio="row.evaluate_ratio" :can-remind="row.can_remind === true" :manager-review="managerReviewRatio && Boolean(row.task_id)" @manage="managerInviteTaskId = row.task_id || null" @remind="onEvaluateRemind(row, $event)" />
+          <PerformanceEvaluateRatioPopover v-if="row.evaluate_ratio" :completion="cellValue(row, column.key)" :ratio="row.evaluate_ratio" :can-remind="!drilldown && row.can_remind === true" :manager-review="!drilldown && managerReviewRatio && Boolean(row.task_id)" @manage="managerInviteTaskId = row.task_id || null" @remind="onEvaluateRemind(row, $event)" />
           <template v-else>{{ cellValue(row, column.key) }}</template>
         </span>
-        <span v-else class="table-text">{{ cellValue(row, column.key) }}</span>
+        <span v-else class="table-text">{{ cellValue(row, column.key) || '--' }}</span>
       </template>
       <template #empty>
         <PerformanceLoadingIndicator v-if="stableLoading && loading" label="正在加载成员列表" />
@@ -672,7 +682,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
           <el-skeleton :rows="2" animated aria-hidden="true" />
         </div>
         <div v-else-if="error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers">重试</UiButton></div>
-        <slot v-else name="empty"><div class="member-state">暂无成员</div></slot>
+        <slot v-else name="empty"><div class="member-state">{{ drilldown ? '暂无人员' : '暂无成员' }}</div></slot>
       </template>
       <template #selection-actions>
         <UiButton variant="outline-primary" aria-label="授权他人处理" :disabled="!selectedMembers.some(member => member.can_authorize)" @click="emit('authorize-selected', selectedMembers)">授权他人处理</UiButton>
@@ -686,14 +696,15 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 </template>
 
 <style scoped>
-.member-list-panel.member-list-panel--embedded { padding: 0; margin: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-container-padding: 0px; --performance-table-sticky-top: var(--performance-calibration-table-sticky-top); }
+.member-list-panel.member-list-panel--embedded { padding: 0; margin: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-container-padding: 0rem; --performance-table-sticky-top: var(--performance-calibration-table-sticky-top); }
 .member-list-panel--embedded .card-sticky-mask { display: block; top: var(--performance-calibration-tabs-height); height: var(--performance-calibration-content-inset); margin: 0 calc(-1 * var(--performance-calibration-content-inset)); border-radius: var(--radius-lg); background: var(--color-bg-card); }
 .member-list-panel.member-list-panel--calibration { padding: var(--spacing-5); margin-top: var(--spacing-4); border-radius: var(--radius-lg); background: var(--color-bg-card); box-shadow: none; --performance-table-sticky-top: 0; }
 .member-list-panel--calibration .card-sticky-mask { display: none; }
 .member-list-panel { min-width:0; border-radius:var(--radius-lg); background:var(--color-bg-card); box-shadow:var(--performance-member-scope-shadow); padding:0 var(--spacing-5) var(--spacing-5); color:var(--color-text-primary); --performance-table-container-padding: var(--performance-review-surface-inset); --performance-table-sticky-top: calc(var(--performance-tab-area-height) - var(--performance-button-height-small)); }
 .card-sticky-mask { position: sticky; top: calc(var(--performance-table-sticky-top, 0) - var(--spacing-5)); z-index: var(--performance-member-sticky-mask-z-index); flex: none; height: var(--spacing-5); margin: 0 calc(-1 * var(--spacing-5)); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--color-bg-card); }
-.member-list-panel.member-list-panel--review { padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: var(--performance-review-table-sticky-top, 0px); }
+.member-list-panel.member-list-panel--review { padding: 0; border-radius: 0; background: transparent; box-shadow: none; --performance-table-sticky-top: var(--performance-review-table-sticky-top, 0rem); }
 .member-list-panel--review .card-sticky-mask { top: calc(var(--performance-table-sticky-top) - var(--performance-review-surface-inset)); height: var(--performance-review-surface-inset); margin: calc(-1 * var(--performance-review-surface-inset)) calc(-1 * var(--performance-review-surface-inset)) 0; }
+.member-list-panel.member-list-panel--drilldown { padding: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .member-list-toolbar{height:var(--control-height)}
 .member-entry-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
 .rating-badge{display:inline-flex;align-items:center;justify-content:center;min-width:var(--performance-member-rating-min-width);height:var(--spacing-6);padding:0 var(--performance-comparison-detail-gap);box-sizing:border-box;border-radius:var(--radius-pill);font-size:var(--font-size-md);line-height:var(--spacing-6)}.rating-badge--teal{background:var(--performance-member-rating-teal-background);color:var(--performance-member-rating-teal-color)}.rating-badge--blue{background:var(--performance-member-rating-blue-background);color:var(--performance-member-rating-blue-color)}.rating-badge--green{background:var(--performance-member-rating-green-background);color:var(--performance-member-rating-green-color)}

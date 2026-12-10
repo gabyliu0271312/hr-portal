@@ -58,7 +58,7 @@
         </div>
       </div>
     </PerformanceSurfaceCard>
-    <MatrixPeopleDialog v-if="peopleSelection" v-model="peopleOpen" v-model:column-keys="peopleColumnKeys" :legacy-columns="embedded" :project-id="0" :cycle-name="cycleName || '当前周期'" :description="peopleSelection.description" :provider="peopleProvider" @select-member="selectPerson" />
+    <MatrixPeopleDialog v-if="peopleSelection" v-model="peopleOpen" v-model:column-keys="peopleColumnKeys" :project-id="0" :cycle-name="cycleName || '当前周期'" :description="peopleSelection.description" :provider="peopleProvider" @select-member="selectPerson" />
   </section>
 </template>
 
