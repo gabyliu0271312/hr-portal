@@ -58,6 +58,7 @@
             :save-error="overdueSubmissionError"
             @confirm="saveOverdueSubmission"
           />
+          <AggregateDimensionDialog v-if="canManageCycles && aggregateCycleId !== null" :cycle-id="aggregateCycleId" @close="aggregateCycleId = null" />
           <h3>基本信息</h3>
           <div class="metrics"><div><label>人员</label><strong><button v-if="selected" class="metric-link" type="button" @click="openPeopleDepartment('employee')">{{ selected.people_count }}</button><template v-else>--</template></strong></div><div><label>部门</label><strong><button v-if="selected" class="metric-link" type="button" @click="openPeopleDepartment('department')">{{ selected.department_count }}</button><template v-else>--</template></strong></div><div><label>周期起止时间</label><span>{{ selected ? formatRange(selected.start_at, selected.end_at) : '--' }}</span></div><div><label>周期创建时间</label><span>{{ formatDisplayDateTime(selected?.created_at, '--') }}</span></div><div><label>离职人员可在本周期成为被评估人</label><span>{{ selected ? (selected.leaver_enabled ? '是' : '否') : '--' }}</span></div></div>
           <PerformanceProjectSettings
@@ -318,6 +319,7 @@ import PerformanceSelectShell from '@/components/performance/PerformanceSelectSh
 import PerformanceCycleListItem from '@/components/performance/PerformanceCycleListItem.vue'
 import PerformanceCycleSettingsMenu from '@/components/performance/PerformanceCycleSettingsMenu.vue'
 import PerformanceCycleOverdueSubmissionDialog from '@/components/performance/PerformanceCycleOverdueSubmissionDialog.vue'
+import AggregateDimensionDialog from '@/components/performance/aggregate-dimension/AggregateDimensionDialog.vue'
 import PerformanceCycleLeaverSettings from '@/components/performance/PerformanceCycleLeaverSettings.vue'
 import { parseDateString } from '@/components/performance/performanceDateRange'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
@@ -336,6 +338,7 @@ const projectTargetCycle = ref<PerformanceCycle | null>(null)
 const projectSaveError = ref('')
 const projectDialogCycleId = computed(() => projectDialogMode.value === 'copy' ? projectTargetCycle.value?.id : selected.value?.id)
 const overdueSubmissionDialogOpen = ref(false); const overdueSubmissionSaving = ref(false); const overdueSubmissionError = ref(''); const overdueSubmissionAllowed = ref(false)
+const aggregateCycleId = ref<number | null>(null)
 const projectEvaluatorOptions = ref<import('@/api/performance').PerformanceEvaluatorOptions>({ organization_tree: [], people: [], employee_types: [] })
 const projectOptionsLoaded = ref(false)
 const projectOptionsLoading = ref(false)
@@ -568,6 +571,10 @@ function openPeopleDepartment(activeKey: 'employee' | 'department') {
   })
 }
 function openCycleSettings(key: string) {
+  if (key === 'aggregate-dimension') {
+    if (selected.value && canManageCycles.value) aggregateCycleId.value = selected.value.id
+    return
+  }
   if (key === 'overdue-submission') {
     if (!selected.value || !overdueSubmissionAllowed.value) return
     overdueSubmissionError.value = ''

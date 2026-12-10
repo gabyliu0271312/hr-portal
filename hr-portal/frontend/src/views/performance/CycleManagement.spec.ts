@@ -43,6 +43,8 @@ const mocks = vi.hoisted(() => ({
   otherSettingsGet: vi.fn(),
   comparisonOptions: vi.fn(),
   stageOptions: vi.fn(),
+  aggregateDimensions: vi.fn(),
+  saveAggregateDimension: vi.fn(),
 }))
 
 vi.mock('@/api/performance', () => ({
@@ -55,6 +57,8 @@ vi.mock('@/api/performance', () => ({
     update: mocks.update,
     comparisonOptions: mocks.comparisonOptions,
     stageOptions: mocks.stageOptions,
+    aggregateDimensions: mocks.aggregateDimensions,
+    saveAggregateDimension: mocks.saveAggregateDimension,
     listPeople: mocks.listPeople,
     listPeoplePage: mocks.listPeoplePage,
     listDepartmentsPage: mocks.listDepartmentsPage,
@@ -1717,6 +1721,90 @@ describe('CycleManagement', () => {
     const wrapper = await mountView()
     expect(wrapper.get('[role="alert"]').text()).toContain('加载失败')
     expect(wrapper.get('[role="alert"] button').text()).toBe('重试')
+  })
+
+  it('saves an aggregate dimension after a project has started, retains failed drafts and reloads the real result', async () => {
+    const startedCycle = { ...cycle, projects: [{ ...project, status: 'STARTED' }] }
+    mocks.list.mockResolvedValue({ items: [startedCycle], total: 1, page: 1, page_size: 20 })
+    const options = { job_family: [{ value: '工程', label: '工程' }], department: [], position_level: [] }
+    let settings = ['job_family', 'department', 'hire_date', 'position_level'].map(kind => ({ kind, enabled: false, revision: 0, languages: ['zh-CN'], cards: [] }))
+    mocks.aggregateDimensions.mockImplementation(async () => ({ settings, options }))
+    mocks.saveAggregateDimension.mockRejectedValueOnce({ response: { status: 422, data: { detail: { message: '映射不可用，请重试' } } } })
+    mocks.saveAggregateDimension.mockImplementation(async (_cycleId, draft) => {
+      const saved = { ...draft, revision: draft.revision + 1 }
+      settings = settings.map(setting => setting.kind === saved.kind ? saved : setting)
+      return saved
+    })
+    const wrapper = await mountView()
+    async function openList() {
+      await wrapper.get('[aria-label="设置周期"]').trigger('click')
+      ;[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('自定义聚合维度'))!.click()
+      await flushPromises()
+    }
+    const findButton = (selector: string, text: string) => [...document.querySelectorAll<HTMLButtonElement>(`${selector} button`)].find(item => item.textContent?.trim() === text)!
+    const editor = '.aggregate-dimension-editor'
+    await openList()
+    expect(mocks.aggregateDimensions).toHaveBeenCalledWith(1)
+    expect(document.querySelectorAll('.aggregate-dimension-list tbody tr')).toHaveLength(4)
+    document.querySelector<HTMLButtonElement>('.aggregate-dimension-list tbody tr button')!.click()
+    await flushPromises()
+    expect(document.querySelector(`${editor} h2`)?.textContent).toBe('编辑-序列')
+    document.querySelector<HTMLButtonElement>(`${editor} [role="switch"]`)!.click()
+    await flushPromises()
+    findButton(editor, '确定').click()
+    await flushPromises()
+    expect(mocks.saveAggregateDimension).not.toHaveBeenCalled()
+    for (const [label, value] of [['名称', '技术族'], ['聚合维度值名称', '开发']]) {
+      const field = document.querySelector<HTMLInputElement>(`${editor} input[aria-label="${label}"]`)!
+      field.value = value
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushPromises()
+    }
+    const trigger = document.querySelector<HTMLElement>(`${editor} .performance-select-shell__selector`)!
+    trigger.click()
+    await flushPromises()
+    ;[...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.trim() === '工程')!.click()
+    await flushPromises()
+    findButton(editor, '确定').click()
+    await flushPromises()
+    expect(document.querySelector(`${editor} [role="alert"]`)?.textContent).toContain('映射不可用，请重试')
+    expect(document.querySelector<HTMLInputElement>(`${editor} input[aria-label="名称"]`)?.value).toBe('技术族')
+    findButton(editor, '确定').click()
+    await flushPromises()
+    expect(mocks.saveAggregateDimension).toHaveBeenLastCalledWith(1, expect.objectContaining({ kind: 'job_family', revision: 0, enabled: true, cards: [expect.objectContaining({ names: { 'zh-CN': '技术族' }, rows: [{ names: { 'zh-CN': '开发' }, values: ['工程'] }] })] }))
+    expect(document.querySelector(editor)).toBeNull()
+    expect(document.querySelector('.aggregate-dimension-list tbody tr')?.textContent).toContain('已启用')
+    findButton('.aggregate-dimension-list', '返回').click()
+    await flushPromises()
+    await openList()
+    expect(mocks.aggregateDimensions).toHaveBeenCalledTimes(2)
+    document.querySelector<HTMLButtonElement>('.aggregate-dimension-list tbody tr button')!.click()
+    await flushPromises()
+    expect(document.querySelector<HTMLInputElement>(`${editor} input[aria-label="名称"]`)?.value).toBe('技术族')
+    expect(mocks.update).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('renders all six preset tenure rows locked and discards the draft on cancel', async () => {
+    mocks.aggregateDimensions.mockResolvedValue({ settings: [{ kind: 'hire_date', enabled: false, languages: ['zh-CN'], cards: [], revision: 0 }], options: { job_family: [], department: [], position_level: [] } })
+    const wrapper = await mountView()
+    await wrapper.get('[aria-label="设置周期"]').trigger('click')
+    ;[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('自定义聚合维度'))!.click()
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.aggregate-dimension-list tbody tr button')!.click()
+    await flushPromises()
+    const editor = document.querySelector('.aggregate-dimension-editor')!
+    editor.querySelector<HTMLButtonElement>('[role="switch"]')!.click()
+    await flushPromises()
+    expect(editor.querySelectorAll('.aggregate-tenure-range.is-disabled')).toHaveLength(6)
+    expect(editor.querySelector<HTMLInputElement>('input[aria-label="名称"]')?.value).toBe('司龄')
+    expect(editor.querySelector<HTMLButtonElement>('button[aria-label="添加"]')?.disabled).toBe(true)
+    expect(editor.querySelector<HTMLButtonElement>('button[aria-label="添加聚合维度"]')?.disabled).toBe(false)
+    ;[...editor.querySelectorAll('button')].find(item => item.textContent?.trim() === '取消')!.click()
+    await flushPromises()
+    expect(document.querySelector('.aggregate-dimension-editor')).toBeNull()
+    expect(mocks.saveAggregateDimension).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })
 

@@ -23,6 +23,7 @@ from app.performance.member_identity_service import PersonAvatarFields, hydrate_
 from app.performance.scope_options import build_organization_tree
 from app.performance.comparison_schema import ComparisonCandidatesPayload, ComparisonRule
 from app.performance.comparison_config_service import PerformanceComparisonConfigService
+from app.performance.cycle_aggregate_dimensions import router as aggregate_dimension_router
 from app.performance.cycle_stage_service import CycleStage, CycleStageOptions, CycleStageOptionsPayload
 from app.performance.models import (
     CYCLE_LEAVER_MODE_CREATE_TASK,
@@ -39,6 +40,7 @@ from app.performance.models import (
 )
 
 router = APIRouter(prefix="/performance/cycles", tags=["performance-cycles"])
+router.include_router(aggregate_dimension_router)
 
 
 CyclePeriodType = Literal["YEAR", "HALF_YEAR", "QUARTER", "BIMONTH", "MONTH", "CUSTOM", "ANNUAL"]

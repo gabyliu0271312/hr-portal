@@ -28,6 +28,117 @@ def _payload(**overrides):
     return value
 
 
+@pytest.mark.asyncio
+async def test_aggregate_dimensions_sql_roundtrip_permission_and_version():
+    import httpx
+    from fastapi import FastAPI
+    from sqlalchemy import JSON, Integer, create_engine, func, select
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from app.data.employee_roster_contract import ORGANIZATION_FIELDS
+    from app.performance import cycles_router
+    from app.performance.auth_context import PerformanceAccessContext
+    from app.performance.models import PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle
+
+    engine = create_engine("sqlite://")
+    metadata = MetaData()
+    def clone(model, fields=None):
+        return Table(model.__tablename__, metadata, *(Column(
+            c.name, Integer() if c.primary_key else JSON() if isinstance(c.type, JSONB) else c.type,
+            primary_key=c.primary_key,
+            server_default=func.now() if c.name == "event_at" else None,
+        ) for c in model.__table__.columns if fields is None or c.name in fields))
+
+    cycles = clone(PerformanceCycle)
+    snapshots = clone(PerformanceAuthorizationSnapshot, {"id", "cycle_ref"})
+    people = clone(PerformanceAuthorizationSnapshotPerson, {"id", "snapshot_id", "job_family", "position_level", *ORGANIZATION_FIELDS})
+    audits = clone(PerformanceAuditEvent)
+    projects = Table("performance_projects", metadata, Column("id", Integer, primary_key=True), Column("cycle_ref", String), Column("status", String))
+    metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(cycles.insert(), [{"id": 1, "cycle_ref": "cycle:1", "aggregate_dimension_settings": {}, "status": "LOCKED"}, {"id": 2, "cycle_ref": "cycle:2", "aggregate_dimension_settings": {}, "status": "LOCKED"}])
+        conn.execute(snapshots.insert(), [{"id": 1, "cycle_ref": "cycle:1"}, {"id": 2, "cycle_ref": "cycle:2"}])
+        conn.execute(people.insert(), [{"id": 1, "snapshot_id": 1, "job_family": "工程", "position_level": "P3", ORGANIZATION_FIELDS[0]: "研发"}, {"id": 2, "snapshot_id": 2, "job_family": "其他周期", "position_level": "P4", ORGANIZATION_FIELDS[0]: "运营"}])
+        conn.execute(projects.insert(), {"id": 1, "cycle_ref": "cycle:1", "status": "STARTED"})
+
+    class TestSession(Session):
+        async def scalar(self, *args, **kwargs):
+            return super().scalar(*args, **kwargs)
+
+        async def execute(self, *args, **kwargs):
+            return super().execute(*args, **kwargs)
+
+        async def commit(self):
+            super().commit()
+
+    async def session():
+        with TestSession(engine) as db:
+            yield db
+
+    app = FastAPI()
+    app.include_router(cycles_router.router)
+    app.dependency_overrides[cycles_router.get_session] = session
+    permissions = ("performance.projects.manage",)
+    app.dependency_overrides[cycles_router.get_performance_access_context] = lambda: PerformanceAccessContext(
+        subject_type="PORTAL_USER", subject_id=1, display_name="测试", account_type=None,
+        portal_entry_permissions=("performance.admin",), role_grants=(), permission_codes=permissions,
+    )
+    url = "/performance/cycles/1/aggregate-dimensions"
+    payload = {
+        "enabled": True, "revision": 0, "languages": ["zh-CN"], "cards": [{
+            "id": "group-1", "names": {"zh-CN": "技术"}, "rows": [{"names": {"zh-CN": "开发"}, "values": ["工程"]}],
+        }],
+    }
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(url)).status_code == 403
+        assert (await client.put(f"{url}/job_family", json=payload)).status_code == 403
+        permissions = ("performance.cycles.manage",)
+        assert (await client.get(url.replace("/1/", "/3/"))).status_code == 404
+        loaded = (await client.get(url)).json()
+        assert [item["kind"] for item in loaded["settings"]] == ["job_family", "department", "hire_date", "position_level"]
+        assert all(item["revision"] == 0 and not item["enabled"] for item in loaded["settings"])
+        assert loaded["options"]["job_family"] == [{"value": "工程", "label": "工程"}]
+        assert loaded["options"]["department"][0]["value"] == "研发"
+        value = payload["cards"][0]["rows"][0]
+        value["values"] = ["其他周期"]
+        assert (await client.put(f"{url}/job_family", json=payload)).status_code == 422
+        value["values"] = ["工程"]
+        response = await client.put(f"{url}/job_family", json=payload)
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        assert saved["revision"] == 1 and saved["cards"] == payload["cards"]
+        assert (await client.get(url)).json()["settings"][0] == saved
+        assert (await client.put(f"{url}/job_family", json=payload)).status_code == 409
+        assert not (await client.get(url.replace("/1/", "/2/"))).json()["settings"][0]["enabled"]
+        payload.update(enabled=False, revision=1, cards=[])
+        disabled = (await client.put(f"{url}/job_family", json=payload)).json()
+        assert disabled["revision"] == 2 and not disabled["enabled"] and disabled["cards"] == saved["cards"]
+    with engine.connect() as conn:
+        record = conn.execute(select(cycles.c.aggregate_dimension_settings).where(cycles.c.id == 1)).scalar_one()
+        assert record == {"job_family": {key: value for key, value in disabled.items() if key != "kind"}}
+        events = conn.execute(select(audits.c.before_state, audits.c.after_state).order_by(audits.c.id)).all()
+        assert [(before["revision"], after["revision"]) for before, after in events] == [(0, 1), (1, 2)]
+        assert conn.execute(select(projects.c.status)).scalar_one() == "STARTED"
+    engine.dispose()
+
+
+def test_aggregate_tenure_validates_range_type_and_overlap():
+    from app.performance.cycle_aggregate_dimensions import DimensionSettings, DimensionUpdate, _validate
+
+    base = {"enabled": True, "revision": 0, "languages": ["zh-CN"], "cards": [{"id": "card-1", "names": {"zh-CN": "司龄"}, "rows": [
+        {"names": {"zh-CN": "一组"}, "lower": {"amount": 0, "unit": "month"}, "upper": {"amount": 1, "unit": "year"}},
+        {"names": {"zh-CN": "二组"}, "lower": {"amount": 6, "unit": "month"}, "upper": None},
+    ]}]}
+    previous = DimensionSettings(kind="hire_date", revision=0, enabled=False, languages=["zh-CN"], cards=[])
+    with pytest.raises(HTTPException, match="不能重叠"):
+        _validate("hire_date", DimensionUpdate(**base), previous, set())
+    base["cards"][0]["rows"][1]["lower"]["amount"] = 12
+    _validate("hire_date", DimensionUpdate(**base), previous, set())
+    base["cards"][0]["id"] = "tenure-default"
+    with pytest.raises(HTTPException, match="默认司龄区间不能修改"):
+        _validate("hire_date", DimensionUpdate(**base), previous, set())
+
+
 def _manager_stage_node(template_id, node_id, level="DIRECT_MANAGER", **fields):
     from app.performance.cycle_stage_service import _node_option
 
