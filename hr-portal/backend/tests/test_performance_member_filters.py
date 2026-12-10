@@ -1645,7 +1645,7 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
     ({"grade": "<B>"}, {"grade": "<A>"}, ["VISIBLE2"]),
     ({"historical_note": ["同意"]}, {"historical_note": ["同意", "&lt;p&gt;&lt;br&gt;&lt;/p&gt;"]}, []),
 ])
-async def test_management_member_calibration_filters_net_formal_results(management_filter_api, baseline, end_answers, changed):
+async def test_management_member_calibration_filters_net_formal_results(management_filter_api, monkeypatch, baseline, end_answers, changed):
     api = management_filter_api
     for project_id, employee, start, final_answers in (
         (1, "VISIBLE1", {"grade": "B"}, {"grade": "B"}), (2, "VISIBLE2", baseline, end_answers),
@@ -1657,6 +1657,10 @@ async def test_management_member_calibration_filters_net_formal_results(manageme
                               {"id": "note", "kind": "fill"},
                           ]}],
                       }})
+        api.db.insert(PerformanceNodeTask, id=100 + project_id, project_id=project_id, cycle_ref="C1",
+                      member_snapshot_id=project_id * 10, node_snapshot_id=100 + project_id, target_employee_no=employee,
+                      task_kind="evaluation", status="completed", submitted_at=datetime(2026, 1, 1, tzinfo=UTC),
+                      answers={"grade": "B" if project_id == 1 else "C"})
         for phase, before, after in ((1, start, {"grade": "A"}), (2, {"grade": "A"}, final_answers)):
             identity = project_id * 10 + phase
             timestamp = datetime(2026, 1, phase, tzinfo=UTC)
@@ -1679,3 +1683,23 @@ async def test_management_member_calibration_filters_net_formal_results(manageme
                 assert [item["employee_no"] for item in response.json()["items"]] == expected
         absent = await client.get("project-management/filter-options", params={"cycle_id": 1, "overview": True, "key": "calibration_result_changed"})
         assert absent.status_code == 422
+
+        api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context("project_admin", project=2)
+        rows = AsyncMock(wraps=routes._project_member_rows)
+        monkeypatch.setattr(routes, "_project_member_rows", rows)
+        url = "project-management/matrix"
+        params = {"cycle_id": 1, "project_id": 2, "management_role": "project_admin",
+                  "filters": payload(("calibration_result_changed", "eq", ["yes"]))}
+        matrix = await client.get(url, params=params)
+        assert matrix.status_code == 200, matrix.text
+        rows.assert_awaited_once()
+        assert rows.await_args.kwargs.get("filter_keys") == {"calibration_result_changed"}
+        assert matrix.json()["total"] == matrix.json()["completed_count"] == len(changed)
+        if changed:
+            rows.reset_mock()
+            cell = matrix.json()["completed_rows"][0]["cells"]["C"]
+            drilldown = await client.get(f"{url}/members", params={**params, "matrix_level": "P5", "matrix_rating": "C"})
+            assert drilldown.status_code == 200, drilldown.text
+            assert rows.await_args_list[0].kwargs.get("filter_keys") == {"calibration_result_changed"}
+            assert drilldown.json()["total"] == cell["count"] == 1
+            assert [item["employee_no"] for item in drilldown.json()["items"]] == changed
