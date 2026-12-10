@@ -3,6 +3,7 @@ import SearchInput from '@/components/common/SearchInput.vue'
 
 withDefaults(defineProps<{
   keyword: string
+  showSearch?: boolean
   searchPlaceholder?: string
   searchAriaLabel?: string
   searchWidth?: string
@@ -11,6 +12,7 @@ withDefaults(defineProps<{
   wrap?: boolean
   gap?: number | string
 }>(), {
+  showSearch: true,
   searchPlaceholder: '通过名称、备注搜索',
   searchAriaLabel: '搜索',
   searchWidth: 'var(--search-input-width)',
@@ -32,6 +34,7 @@ const emit = defineEmits<{
     <div v-if="!searchFill" class="toolbar-spacer"></div>
     <slot name="search">
     <SearchInput
+      v-if="showSearch"
       :model-value="keyword"
       class="search-input"
       :class="{ 'search-input--fill': searchFill }"

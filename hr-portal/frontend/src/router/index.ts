@@ -515,6 +515,12 @@ const routes: RouteRecordRaw[] = [
         meta: { label: '人员组管理' },
       },
       {
+        path: 'cycles/:cycleId/review-relation-manage',
+        name: 'PerformanceCycleReviewRelationManagement',
+        component: () => import('@/views/performance/CycleReviewRelationManagement.vue'),
+        meta: { label: '评估关系管理', hideAside: true, requiredPerformancePermission: 'performance.cycles.manage' },
+      },
+      {
         path: 'cycles/:cycleId/focus-people/create',
         name: 'PerformanceCycleFocusPeopleCreate',
         component: () => import('@/views/performance/FocusPeopleGroupCreate.vue'),
@@ -926,6 +932,8 @@ router.beforeEach(async (to) => {
     try {
       const context = await performanceApi.getAccessContext()
       if (!canManagePerformanceSettings(menuCodes, context)) return { name: 'Home' }
+      const permission = to.meta.requiredPerformancePermission
+      if (typeof permission === 'string' && !context.permission_codes.includes(permission)) return { name: 'Home' }
     } catch {
       return { name: 'Home' }
     }

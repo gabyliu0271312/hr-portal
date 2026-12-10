@@ -911,6 +911,23 @@ class PerformanceCycleProjectManager(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class PerformanceCycleReviewRelationDetail(Base):
+    __tablename__ = "performance_cycle_review_relation_details"
+    __table_args__ = (
+        UniqueConstraint("mapping_id", "project_name_zh", "project_name_en", name="uq_pm_review_relation_project"),
+        CheckConstraint("project_name_zh <> '' OR project_name_en <> ''", name="ck_pm_review_relation_project_name"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    mapping_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("performance_cycle_project_managers.id", ondelete="CASCADE"), nullable=False,
+    )
+    project_name_zh: Mapped[str] = mapped_column(String(256), nullable=False)
+    project_name_en: Mapped[str] = mapped_column(String(256), nullable=False)
+    member_role: Mapped[str | None] = mapped_column(String(128))
+    manager_role: Mapped[str | None] = mapped_column(String(128))
+
+
 class PerformanceTemplateWorkflow(Base):
     """Node-level workflow draft persisted independently from cycle snapshots."""
 

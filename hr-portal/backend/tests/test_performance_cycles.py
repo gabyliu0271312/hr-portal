@@ -2097,3 +2097,249 @@ async def test_person_info_guard_postgres_roundtrip_and_transaction_isolation():
         async with engine.begin() as conn:
             await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         await engine.dispose()
+
+
+def _review_relation_file(*data, mutate=None):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from app.performance.review_relations_workbook import build_template
+
+    workbook = load_workbook(BytesIO(build_template()))
+    for row in data:
+        workbook.active.append(row)
+    if mutate:
+        mutate(workbook.active)
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
+
+@pytest.mark.parametrize(("kind", "expected"), [
+    ("formula", "第 4 行不能包含公式"),
+    ("column", "第 4 行：模板仅允许 12 列"),
+    ("header", "第 3 行"),
+    ("numeric", "第 4 行：E 列"),
+    ("external", "外部链接"),
+    ("empty", "没有可导入"),
+])
+def test_review_relation_workbook_validation(kind, expected):
+    from app.performance.review_relations_workbook import ReviewRelationWorkbookError, parse_upload
+
+    def mutate(sheet):
+        if kind == "external":
+            sheet["A4"].hyperlink = "https://example.invalid"
+        elif kind == "empty":
+            sheet.delete_rows(4)
+        else:
+            address, value = {
+                "formula": ("A4", "=1+1"), "column": ("M4", "多余"),
+                "header": ("B3", "修改"), "numeric": ("E4", 123),
+            }[kind]
+            sheet[address] = value
+
+    data = _review_relation_file(["项目", None, None, None, "001", None, None, None, None, "002"], mutate=mutate)
+    with pytest.raises(ReviewRelationWorkbookError, match=expected):
+        parse_upload(data, "上传.xlsx")
+
+
+@pytest.mark.asyncio
+async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
+    from io import BytesIO
+    from urllib.parse import unquote
+    from openpyxl import load_workbook
+    import httpx
+    from fastapi import FastAPI
+    from sqlalchemy import JSON, Integer, create_engine, func, select
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from app.performance import cycles_router, models
+    from app.performance.auth_context import PerformanceAccessContext
+    from app.users.models import User
+
+    engine = create_engine("sqlite://")
+    metadata = MetaData()
+
+    def clone(model):
+        return Table(model.__tablename__, metadata, *(Column(
+            c.name, Integer() if c.primary_key else JSON() if isinstance(c.type, JSONB) else c.type,
+            primary_key=c.primary_key,
+            server_default=func.now() if c.name == "event_at" else None,
+        ) for c in model.__table__.columns))
+
+    cycles, snapshots, people, mappings, details, audits, projects, users, links = [clone(model) for model in (
+        models.PerformanceCycle, models.PerformanceAuthorizationSnapshot, models.PerformanceAuthorizationSnapshotPerson,
+        models.PerformanceCycleProjectManager, models.PerformanceCycleReviewRelationDetail, models.PerformanceAuditEvent,
+        models.PerformanceProject, User, models.PerformanceIdentityLink,
+    )]
+    metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(cycles.insert(), [{"id": n, "cycle_ref": f"cycle:{n}"} for n in (1, 2)])
+        conn.execute(snapshots.insert(), [{"id": n, "cycle_ref": f"cycle:{n}"} for n in (1, 2)])
+        conn.execute(people.insert(), [
+            {"id": n, "snapshot_id": cycle, "employee_no": number, "display_name": name, "portal_user_id": uid, "is_manually_maintained": False}
+            for n, (cycle, number, name, uid) in enumerate([
+                (1, "001", "快照成员", 11), (1, "002", "快照上级", None), (1, "003", "其他上级", None),
+                (1, "004", "旧关系成员", None), (1, "005", "未导入成员", None),
+                (2, "101", "其他周期员工", 21), (2, "001", "其他周期同工号", None),
+            ], 1)
+        ])
+        conn.execute(users.insert(), [
+            {"id": 11, "email": "member@example.invalid", "feishu_user_id": "member-user", "is_active": True},
+            {"id": 12, "email": "manager@example.invalid", "feishu_user_id": "manager-user", "is_active": True},
+            {"id": 21, "email": "other@example.invalid", "feishu_user_id": "other-user", "is_active": True},
+        ])
+        conn.execute(links.insert(), {"id": 1, "portal_user_id": 12, "employee_no": "002", "is_active": True})
+        conn.execute(mappings.insert(), {"id": 1, "cycle_ref": "cycle:1", "target_employee_no": "004", "manager_employee_no": "002"})
+
+    writes = []
+
+    class TestSession:
+        def __init__(self, db):
+            self.db = db
+            self.add = db.add
+
+        async def scalar(self, statement):
+            if statement._for_update_arg is not None:
+                writes.append(str(statement.compile(dialect=postgresql.dialect())))
+            return self.db.scalar(statement)
+
+        async def execute(self, *args, **kwargs):
+            return self.db.execute(*args, **kwargs)
+
+        async def get(self, *args, **kwargs):
+            return self.db.get(*args, **kwargs)
+
+        async def scalars(self, *args, **kwargs):
+            return self.db.scalars(*args, **kwargs)
+
+        async def flush(self):
+            self.db.flush()
+
+        async def commit(self):
+            self.db.commit()
+
+    async def session():
+        with Session(engine, autoflush=False, expire_on_commit=False) as db:
+            yield TestSession(db)
+
+    app = FastAPI()
+    app.include_router(cycles_router.router, prefix="/api/v1")
+    app.dependency_overrides[cycles_router.get_session] = session
+    permissions = ("performance.projects.manage",)
+    app.dependency_overrides[cycles_router.get_performance_access_context] = lambda: PerformanceAccessContext(
+        subject_type="PORTAL_USER", subject_id=11, display_name="导入人", account_type=None,
+        portal_entry_permissions=("performance.admin",), role_grants=(), permission_codes=permissions,
+    )
+    root = "/api/v1/performance/cycles/1/review-relations"
+    other_cycle = root.replace("/1/", "/2/")
+    valid = _review_relation_file(
+        ["平台", "Platform", "研发", "忽略上传姓名", "001", "unused@example.invalid", None, "直属", "忽略上传姓名", "002"],
+        [None, "=literal", None, None, None, "member@example.invalid", None, None, None, None, None, "manager-user"],
+        mutate=lambda sheet: setattr(sheet["B5"], "data_type", "s"),
+    )
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async def submit(content, url=root, filename="导入.xlsx"):
+            return await client.post(f"{url}/import", files={"file": (filename, content)})
+
+        for route in ("", "/export", "/template", "/logs"):
+            assert (await client.get(root + route)).status_code == 403
+        assert (await submit(valid)).status_code == 403
+        permissions = ("performance.cycles.manage",)
+        for route in ("", "/export", "/template", "/logs"):
+            assert (await client.get(root.replace("/1/", "/9/") + route)).status_code == 404
+        assert (await submit(valid, root.replace("/1/", "/9/"))).status_code == 404
+        invalid = await client.get(root, params={"page_size": 101})
+        assert invalid.status_code == 422 and isinstance(invalid.json()["detail"], str)
+        invalid = await client.post(f"{root}/import")
+        assert invalid.status_code == 422 and isinstance(invalid.json()["detail"], str)
+        initial = (await client.get(root)).json()
+        assert initial["total"] == 1 and initial["items"][0]["project_name_zh"] is None
+        assert initial["can_import"]
+        response = await client.get(f"{root}/template")
+        sheet = load_workbook(BytesIO(response.content)).active
+        assert sheet.max_row == 3 and sheet.max_column == 12
+        assert {str(merge) for merge in sheet.merged_cells.ranges} == {"A1:L1", "A2:B2", "C2:G2", "H2:L2"}
+        assert sheet["A1"].value.startswith("填写须知：\n1.")
+        assert "不参与绩效任务派发" in sheet["A1"].value and "整批拒绝导入并提示行号" in sheet["A1"].value
+        assert [sheet[cell].value for cell in ("A2", "C2", "H2", "E3", "L3")] == ["业务项目", "项目成员", "直属项目上级", "工号*", "用户 ID*"]
+        assert sheet.column_dimensions["E"].number_format == "@"
+        for _ in range(2):
+            response = await submit(valid)
+            assert response.status_code == 200, response.text
+            assert response.json() == {"imported_count": 2}
+        assert writes and all("performance_cycles" in sql and "FOR UPDATE" in sql for sql in writes)
+        filtered = (await client.get(root, params={"member": "001", "manager": "002", "page_size": 1})).json()
+        assert filtered["total"] == 2 and len(filtered["items"]) == 1
+        assert filtered["items"][0]["member_name"] == "快照成员" and filtered["items"][0]["manager_name"] == "快照上级"
+        assert {option["value"] for option in filtered["options"]["members"]} == {"001", "004"}
+        projects_options = filtered["options"]["projects"]
+        chosen = next(option["value"] for option in projects_options if option["label"] == "平台 / Platform")
+        params = {"project": chosen, "member": "001", "manager": "002"}
+        assert (await client.get(root, params=params)).json()["total"] == 1
+        assert (await client.get(root, params={**params, "manager": "003"})).json()["total"] == 0
+        assert (await client.get(root, params={"page": 2, "page_size": 1})).json()["items"][0]["project_name_en"] == "=literal"
+        response = await client.get(f"{root}/export", params={"member": "001", "page_size": 1})
+        assert "直属项目上级评估关系.xlsx" in unquote(response.headers["content-disposition"])
+        sheet = load_workbook(BytesIO(response.content)).active
+        assert list(sheet.values) == [
+            ("项目名称_简体中文", "项目名称_英文", "成员姓名", "成员工号", "成员角色", "项目上级姓名", "项目上级工号", "项目上级角色"),
+            ("平台", "Platform", "快照成员", "001", "研发", "快照上级", "002", "直属"),
+            (None, "=literal", "快照成员", "001", None, "快照上级", "002", None),
+        ]
+        assert sheet["D2"].data_type == sheet["G2"].data_type == sheet["B3"].data_type == "s"
+        exact = await client.get(f"{root}/export", params=params)
+        assert load_workbook(BytesIO(exact.content)).active.max_row == 2
+        empty = await client.get(f"{other_cycle}/export")
+        assert load_workbook(BytesIO(empty.content)).active["A1"].value is None
+        assert (await client.get(other_cycle)).json()["options"] == {"projects": [], "members": [], "managers": []}
+
+        def relate(project, member, manager):
+            return [project, None, None, None, member, None, None, None, None, manager]
+
+        conflict = await submit(_review_relation_file(relate("A", "005", "002"), [None], [None], relate("B", "005", "003")))
+        assert conflict.status_code == 422 and "第 7 行" in conflict.json()["detail"] and "第 4 行" in conflict.json()["detail"]
+        conflict = await submit(_review_relation_file(relate("A", "005", "002"), relate("B", "001", "003")))
+        assert conflict.status_code == 422 and "第 5 行" in conflict.json()["detail"]
+        invalid = await submit(_review_relation_file(relate("A", "005", "005")))
+        assert invalid.status_code == 422 and "第 4 行" in invalid.json()["detail"]
+        invalid = await submit(_review_relation_file(["A", None, None, None, None, "other@example.invalid", None, None, None, "002"]))
+        assert invalid.status_code == 422 and "无法唯一匹配" in invalid.json()["detail"]
+        with engine.begin() as conn:
+            conn.execute(links.insert(), {"id": 2, "portal_user_id": 11, "employee_no": "004", "is_active": True})
+        invalid = await submit(valid)
+        assert invalid.status_code == 422 and "第 5 行" in invalid.json()["detail"] and "无法唯一匹配" in invalid.json()["detail"]
+        with engine.begin() as conn:
+            conn.execute(links.delete().where(links.c.id == 2))
+        invalid = await submit(valid, filename="旧表.xls")
+        assert invalid.status_code == 422 and ".xlsx" in invalid.json()["detail"]
+        invalid = await submit(b"x" * (6 * 1024 * 1024))
+        assert invalid.status_code == 422 and "5 MB" in invalid.json()["detail"]
+        assert (await client.get(root)).json()["total"] == 3
+        assert (await client.get(root, params={"member": "005"})).json()["total"] == 0
+        history = (await client.get(f"{root}/logs", params={"page_size": 1})).json()
+        assert history["total"] == 2 and len(history["items"]) == 1
+        assert history["items"][0]["filename"] == "导入.xlsx" and history["items"][0]["result"] == "成功"
+        assert history["items"][0]["imported_by"] == "导入人" and history["items"][0]["imported_at"]
+        assert (await client.get(f"{other_cycle}/logs")).json() == {"items": [], "total": 0}
+
+        patch = root.replace("/review-relations", "/people/project-managers")
+        response = await client.patch(patch, json={"reason": "旧入口更正", "people": [{"target_employee_no": "001", "manager_employee_no": "003"}]})
+        assert response.status_code == 200, response.text
+        updated = (await client.get(root, params={"member": "001"})).json()["items"]
+        assert len(updated) == 1 and updated[0]["manager_employee_no"] == "003"
+        assert all(updated[0][field] is None for field in ("project_name_zh", "project_name_en", "member_role", "manager_role"))
+        assert (await client.get(f"{root}/logs", params={"page_size": 1})).json() == history
+        for project_status in ("STARTING", "STARTED"):
+            with engine.begin() as conn:
+                conn.execute(projects.delete())
+                conn.execute(projects.insert(), {"id": 1, "cycle_ref": "cycle:1", "status": project_status})
+            assert (await client.get(root)).json()["can_import"] is False
+            assert (await submit(_review_relation_file(relate("A", "005", "002")))).status_code == 409
+    with engine.connect() as conn:
+        assert conn.execute(select(mappings.c.target_employee_no).order_by(mappings.c.target_employee_no)).scalars().all() == ["001", "004"]
+        assert conn.execute(select(func.count()).select_from(details)).scalar_one() == 0
+        assert conn.execute(select(func.count()).select_from(audits)).scalar_one() == 3
+    engine.dispose()

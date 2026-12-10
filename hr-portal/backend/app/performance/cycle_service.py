@@ -9,7 +9,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.data.employee_roster_contract import (
@@ -41,6 +41,7 @@ from app.performance.models import (
     PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle,
     PerformanceCycleProjectManager,
+    PerformanceCycleReviewRelationDetail,
     PerformanceOtherSetting,
     PerformanceProject,
     PerformanceTemplate,
@@ -593,16 +594,22 @@ class PerformanceCycleService:
             raise CycleValidationError("直属项目上级导入的员工编号不在本周期、与本人相同或目标重复")
         existing = {row.target_employee_no: row for row in (await self.db.execute(select(PerformanceCycleProjectManager).where(PerformanceCycleProjectManager.cycle_ref == locked.cycle_ref))).scalars().all()}
         changes = []
+        changed_mapping_ids = []
         for target, mapping in zip(targets, mappings):
             manager = mapping["manager_employee_no"].strip()
             before = existing[target].manager_employee_no if target in existing else None
             if before == manager:
                 continue
             if target in existing:
+                changed_mapping_ids.append(existing[target].id)
                 existing[target].manager_employee_no = manager
             else:
                 self.db.add(PerformanceCycleProjectManager(cycle_ref=locked.cycle_ref, target_employee_no=target, manager_employee_no=manager))
             changes.append({"target_employee_no": target, "before": before, "after": manager})
+        if changed_mapping_ids:
+            await self.db.execute(delete(PerformanceCycleReviewRelationDetail).where(
+                PerformanceCycleReviewRelationDetail.mapping_id.in_(changed_mapping_ids),
+            ))
         if changes:
             self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_PROJECT_MANAGERS_UPDATED", cycle_ref=locked.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), after_state={"reason": reason.strip(), "changes": changes}))
             await self.db.commit()

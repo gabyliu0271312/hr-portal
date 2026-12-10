@@ -586,6 +586,11 @@ function openCycleSettings(key: string) {
     void router.push({ name: 'PerformanceCycleFocusPeople', params: { cycleId: selected.value.id } })
     return
   }
+  if (key === 'review-relation') {
+    if (!selected.value || !canManageCycles.value) return
+    void router.push({ name: 'PerformanceCycleReviewRelationManagement', params: { cycleId: selected.value.id }, query: { tab: 'pdt_manager' } })
+    return
+  }
   if (key !== 'hrbp-permission' || !selected.value) return
   void router.push({ name: 'PerformanceCycleHrbpPermissions', params: { cycleId: selected.value.id }, query: { activeKey: 'auth-list' } })
 }

@@ -68,9 +68,9 @@ const props = withDefaults(defineProps<{
   items: () => [
     { key: 'hrbp-permission', title: 'HRBP 权限管理', description: '可管理该周期内角色成员的数据权限' },
     { key: 'people-group', title: '人员组管理', description: '可管理周期内的人员组' },
+    { key: 'review-relation', title: '评估关系管理', description: '可管理该周期内各成员之间的评估关系' },
     { key: 'aggregate-dimension', title: '自定义聚合维度', description: '可自定义该周期内的人员聚合维度' },
     { key: 'report', title: '报表配置', description: '可配置该周期内的报表内容' },
-    { key: 'review-relation', title: '评估关系管理', description: '可管理该周期内各成员之间的评估关系' },
     { key: 'overdue-submission', title: '逾期任务提交机会设置', description: '可关闭逾期任务提交机会，关闭后在本周期内生效' },
   ],
 })

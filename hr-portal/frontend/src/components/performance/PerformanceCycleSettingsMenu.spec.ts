@@ -28,9 +28,9 @@ describe('PerformanceCycleSettingsMenu', () => {
     }))).toEqual([
       { title: 'HRBP 权限管理', description: '可管理该周期内角色成员的数据权限' },
       { title: '人员组管理', description: '可管理周期内的人员组' },
+      { title: '评估关系管理', description: '可管理该周期内各成员之间的评估关系' },
       { title: '自定义聚合维度', description: '可自定义该周期内的人员聚合维度' },
       { title: '报表配置', description: '可配置该周期内的报表内容' },
-      { title: '评估关系管理', description: '可管理该周期内各成员之间的评估关系' },
     ])
     expect(items.every(item => item.classList.contains('cycle-settings-menu__item'))).toBe(true)
   })
@@ -38,10 +38,10 @@ describe('PerformanceCycleSettingsMenu', () => {
   it('emits a stable key and closes without owning navigation', async () => {
     wrapper = mount(PerformanceCycleSettingsMenu, { attachTo: document.body })
     await wrapper.get('[aria-label="设置周期"]').trigger('click')
-    document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[3].click()
+    document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[2].click()
     await nextTick()
 
-    expect(wrapper.emitted('select')).toEqual([['report']])
+    expect(wrapper.emitted('select')).toEqual([['review-relation']])
     expect(document.body.querySelector('[role="menu"]')).toBeNull()
     expect(wrapper.get('[aria-label="设置周期"]').attributes('aria-expanded')).toBe('false')
   })
