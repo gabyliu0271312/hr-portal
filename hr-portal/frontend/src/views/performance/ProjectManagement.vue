@@ -1,9 +1,9 @@
 <template>
   <div class="project-management-page">
-    <PerformanceLoadingIndicator v-if="entryLoading && !memberEntryLoading" page label="正在加载项目管理" />
+    <PerformanceLoadingIndicator v-if="entryLoading && !tabSurfaceEntryLoading" page label="正在加载项目管理" />
     <PerformanceReviewCategorySidebar
-      v-show="!entryLoading || memberEntryLoading"
-      :class="{ 'management-sidebar--pending': memberEntryLoading }"
+      v-show="!entryLoading || tabSurfaceEntryLoading"
+      :class="{ 'management-sidebar--pending': tabSurfaceEntryLoading }"
       :categories="categories"
       :selected-node-id="selectedKey"
       :loading="loading"
@@ -14,19 +14,19 @@
       @select-cycle="selectCycle"
       @select-node="selectNode"
     />
-    <section v-show="!entryLoading || memberEntryLoading" ref="managementContent" class="management-content" aria-live="polite">
-      <PerformanceLoadingIndicator v-if="loading && !memberEntryLoading" class="management-loading" label="正在加载项目管理" />
+    <section v-show="!entryLoading || tabSurfaceEntryLoading" ref="managementContent" class="management-content" aria-live="polite">
+      <PerformanceLoadingIndicator v-if="loading && !tabSurfaceEntryLoading" class="management-loading" label="正在加载项目管理" />
       <div v-else-if="error" class="state-message error-state">
         <p>{{ error }}</p>
         <button type="button" @click="retryOverview()">重新加载</button>
       </div>
-      <div v-else-if="!activeCycle && !memberEntryLoading" class="state-message">
+      <div v-else-if="!activeCycle && !tabSurfaceEntryLoading" class="state-message">
         <p>当前没有你作为项目管理员参与的已启动项目</p>
       </div>
       <template v-else>
-        <div class="cycle-overview" :class="{ 'cycle-overview--members': activeTab === 'members' }">
+        <div class="cycle-overview" :class="{ 'cycle-overview--fill-tab': fillTabSurface }">
           <PerformancePageTitle :title="selectedProject?.project_name || '周期概览'">
-            <template v-if="!memberEntryLoading" #actions>
+            <template v-if="!tabSurfaceEntryLoading" #actions>
               <UiButton variant="secondary" class="reviewee-add-trigger" @click="revieweeAddOpen = true"><MemberAddIcon class="reviewee-add-trigger__icon" />添加被评估人</UiButton>
               <PerformanceManagementMemberScope v-if="managementRole === 'hrbp'" :key="scopeKey" />
             </template>
@@ -48,10 +48,13 @@
               <AuthorizationManagementPanel v-if="canManageFocusGroups" title="其他" :authorizations="otherModules" @view="handleOtherView" />
             </template>
             <UiSurface v-else-if="activeTab === 'members'" class="management-members-surface" padding="0" min-width="0" radius="all" :style="{ boxShadow: 'var(--performance-member-scope-shadow)' }">
-              <PerformanceLoadingIndicator v-if="memberEntryLoading" class="management-members-loading" label="正在加载项目管理" />
+              <PerformanceLoadingIndicator v-if="tabSurfaceEntryLoading" class="management-tab-loading" label="正在加载项目管理" />
               <ProjectMemberListPanel v-else-if="activeCycle" ref="memberList" stable-loading preserve-filter-height fill-surface workbook-export :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :management-role="managementScope.management_role" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
             </UiSurface>
-            <ProjectPerformanceMatrix v-else-if="activeCycle && activeTab === 'matrix'" stable-loading :key="`${contentKey}:${employeeSwitchEpoch}`" v-model:filters="analysisFilters" v-model:people-column-keys="peopleColumnKeys" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
+            <UiSurface v-else-if="activeTab === 'matrix'" class="management-matrix-surface" padding="0 var(--spacing-5) var(--spacing-5)" min-width="0" radius="all" :style="{ boxShadow: 'var(--shadow-dialog)' }">
+              <PerformanceLoadingIndicator v-if="tabSurfaceEntryLoading" class="management-tab-loading" label="正在加载项目管理" />
+              <ProjectPerformanceMatrix v-else-if="activeCycle" stable-loading fill-surface :key="`${contentKey}:${employeeSwitchEpoch}`" v-model:filters="analysisFilters" v-model:people-column-keys="peopleColumnKeys" :project-id="memberProjectId" :cycle-id="activeCycle.cycle_id" :scope-key="scopeKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :cycle-name="activeCycle.cycle_name" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" @open-member="openMatrixMember" />
+            </UiSurface>
             <ProjectStatisticsReportPanel v-else-if="activeCycle && activeTab === 'reports'" stable-loading hide-empty-rows :key="contentKey" v-model:filters="analysisFilters" v-model:people-column-keys="peopleColumnKeys" :cycle-id="activeCycle.cycle_id" :cycle-name="activeCycle.cycle_name" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :filter-context-key="`${scopeKey}:analysis`" :note-scope="managementScope" @open-member="openMatrixMember" />
             <p v-else class="pane-hint">该页签内容将在后续迭代中开发</p>
           </PerformanceLineTabs>
@@ -124,7 +127,11 @@ import PerformanceReviewCategorySidebar from '@/components/performance/Performan
 import PerformanceLineTabs, { type PerformanceLineTab } from '@/components/performance/PerformanceLineTabs.vue'
 import PerformancePageTitle from '@/components/performance/PerformancePageTitle.vue'
 const ProjectStatisticsReportPanel = defineAsyncComponent(() => import('@/components/performance/ProjectStatisticsReportPanel.vue'))
-const ProjectPerformanceMatrix = defineAsyncComponent(() => import('@/components/performance/ProjectPerformanceMatrix.vue'))
+const ProjectPerformanceMatrix = defineAsyncComponent({
+  loader: () => import('@/components/performance/ProjectPerformanceMatrix.vue'),
+  loadingComponent: () => h(PerformanceLoadingIndicator, { class: 'management-tab-loading', label: '正在加载矩阵分析' }),
+  delay: 0,
+})
 import ProjectMemberListPanel from '@/components/performance/ProjectMemberListPanel.vue'
 import CompletionRatePanel from '@/components/performance/CompletionRatePanel.vue'
 import AuthorizationManagementPanel from '@/components/performance/AuthorizationManagementPanel.vue'
@@ -278,8 +285,9 @@ function restoreMember() {
 watch(() => [route.query.rootReviewId, route.query.activeTab, route.query.employee_no, route.query.member_project_id], () => { if (!loading.value) restoreMember() })
 const loading = ref(true)
 const entryLoading = computed(() => loading.value && !overview.value)
-const memberEntryLoading = computed(() => entryLoading.value && activeTab.value === 'members')
-const overviewTabs = computed(() => memberEntryLoading.value ? OVERVIEW_TABS.map(tab => ({ ...tab, disabled: true })) : OVERVIEW_TABS)
+const fillTabSurface = computed(() => activeTab.value === 'members' || activeTab.value === 'matrix')
+const tabSurfaceEntryLoading = computed(() => entryLoading.value && fillTabSurface.value)
+const overviewTabs = computed(() => tabSurfaceEntryLoading.value ? OVERVIEW_TABS.map(tab => ({ ...tab, disabled: true })) : OVERVIEW_TABS)
 const error = ref('')
 const overviewViewMode = ref(String(route.query.view || 'by-person'))
 watch(overviewViewMode, (value) => {
@@ -973,13 +981,15 @@ onBeforeUnmount(() => { disposed = true; closeDelegationToast(); overviewRequest
 .management-timeline button { border: 0; background: transparent; color: var(--color-primary); cursor: pointer; }
 .cycle-overview { display: flex; min-width: 0; flex-direction: column; }
 .management-sidebar--pending { visibility: hidden; }
-.cycle-overview--members,
-.cycle-overview--members > .line-tabs,
-.cycle-overview--members > .line-tabs > :deep(.line-tabs-content),
-.cycle-overview--members > .line-tabs > :deep(.line-tabs-content > .line-tabs-pane),
-.management-members-surface { display: flex; flex: 1 0 auto; flex-direction: column; }
+.cycle-overview--fill-tab,
+.cycle-overview--fill-tab > .line-tabs,
+.cycle-overview--fill-tab > .line-tabs > :deep(.line-tabs-content),
+.cycle-overview--fill-tab > .line-tabs > :deep(.line-tabs-content > .line-tabs-pane),
+.management-members-surface,
+.management-matrix-surface { display: flex; flex: 1 0 auto; flex-direction: column; }
 .management-members-surface { min-block-size: var(--performance-project-members-surface-min-height); }
-.management-members-loading { flex: 1; background: transparent; }
+.management-matrix-surface { min-block-size: var(--performance-project-matrix-surface-min-height); }
+.management-tab-loading { flex: 1; background: transparent; }
 .pane-hint { margin: var(--spacing-4) 0 0; color: var(--color-text-placeholder); font-size: var(--font-size-sm); }
 .state-message { display: grid; flex: 1; place-content: center; gap: var(--spacing-2); color: var(--color-text-tertiary); font-size: var(--font-size-md); text-align: center; }
 .state-message.error-state { color: var(--performance-completion-error-color); }

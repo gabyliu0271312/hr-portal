@@ -666,16 +666,36 @@ describe('ProjectManagement', () => {
     expect(wrapper.findComponent(ProjectMemberListPanel).exists()).toBe(true)
   })
 
-  it('starts matrix navigation with a lightweight overview', async () => {
+  it('keeps the matrix surface mounted while overview and matrix data load', async () => {
     Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'matrix' })
-    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({ completion_nodes: [] }))
+    let resolveOverview!: (value: ProjectManagementOverview) => void
+    let resolveMatrix!: (value: Awaited<ReturnType<typeof mockedApi.managementMatrix>>) => void
+    vi.mocked(mockedApi.overview).mockImplementationOnce(() => new Promise(resolve => { resolveOverview = resolve }))
+    vi.mocked(mockedApi.managementMatrix).mockImplementationOnce(() => new Promise(resolve => { resolveMatrix = resolve }))
     const wrapper = mountView()
+    await flushPromises()
+    const surface = () => wrapper.get('.management-matrix-surface')
+    const element = surface().element
+    expect(surface().get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载项目管理')
+    expect(mockedApi.managementMatrix).not.toHaveBeenCalled()
+
+    resolveOverview(overviewOf({ completion_nodes: [] }))
+    await flushPromises()
     await vi.dynamicImportSettled()
     await flushPromises()
     expect(mockedApi.overview).toHaveBeenCalledWith(1, { management_role: 'project_admin' }, false)
     expect(mockedApi.managementMatrix).toHaveBeenCalledTimes(1)
     expect(mockedApi.cycleMembers).not.toHaveBeenCalled()
     expect(wrapper.findComponent({ name: 'CompletionRatePanel' }).exists()).toBe(false)
+    expect(surface().element).toBe(element)
+    expect(surface().findAll('[role="progressbar"]')).toHaveLength(1)
+    expect(surface().get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载矩阵分析')
+    expect(surface().find('thead').exists()).toBe(false)
+
+    resolveMatrix({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], completed_rows: [], pending_rows: [] })
+    await flushPromises()
+    expect(surface().element).toBe(element)
+    expect(surface().text()).toContain('暂无数据')
   })
 
   it('loads the project timeline in parallel and keeps member entry available when statistics fail', async () => {

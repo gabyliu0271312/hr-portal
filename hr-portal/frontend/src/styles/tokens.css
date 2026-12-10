@@ -325,6 +325,7 @@
   --performance-table-scrollbar-size: 8px;
   --performance-table-scrollbar-thumb: rgba(31, 35, 41, 0.28);
   --performance-project-members-surface-min-height: calc(var(--ui-table-empty-height) + 154px + var(--control-height) + 2 * var(--spacing-5) + var(--page-gap-toolbar-table));
+  --performance-project-matrix-surface-min-height: calc(var(--performance-matrix-empty-height) + var(--performance-matrix-toolbar-height) + var(--performance-matrix-header-height) + max(var(--control-height), var(--performance-header-title-line-height)) + var(--spacing-3) + var(--spacing-5) + 3 * var(--ui-control-border-width));
   --performance-page-surface: #f2f3f5;
   --performance-review-surface-inset: var(--spacing-5);
   --performance-review-page-bg: var(--performance-page-surface);

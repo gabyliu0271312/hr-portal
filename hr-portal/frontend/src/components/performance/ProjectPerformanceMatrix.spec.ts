@@ -337,6 +337,38 @@ describe('ProjectPerformanceMatrix', () => {
     wrapper.unmount()
   })
 
+  it.each([true, false])('keeps the previous matrix height only for opted-in refreshes (%s)', async fillSurface => {
+    const replies: Array<(value: ProjectMatrix) => void> = []
+    const provider = vi.fn().mockResolvedValueOnce(matrixOf()).mockImplementation(() => new Promise<ProjectMatrix>(resolve => replies.push(resolve)))
+    const content = document.createElement('div')
+    content.className = 'management-content'
+    vi.spyOn(content, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 60, 900, 600))
+    const wrapper = mount(ProjectPerformanceMatrix, { attachTo: content, props: { projectId: 7, provider, stableLoading: true, fillSurface } })
+    try {
+      await flushPromises()
+      const root = wrapper.get<HTMLElement>('.project-matrix').element
+      vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -360, 900, 960))
+      const assertPending = () => {
+        expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(1)
+        expect(wrapper.find('thead').exists()).toBe(false)
+        expect(wrapper.text()).not.toContain('员工一')
+        expect(root.style.getPropertyValue('--performance-matrix-loading-height')).toBe(fillSurface ? '960px' : '')
+        expect(root.style.getPropertyValue('--performance-matrix-loading-center')).toBe(fillSurface ? '690px' : '')
+      }
+      await wrapper.setProps({ filters: { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['one'] }] } })
+      assertPending()
+      await wrapper.setProps({ filters: { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['two'] }] } })
+      replies[0](matrixOf())
+      await flushPromises()
+      assertPending()
+      replies[1](matrixOf({ total: 0, completed_count: 0, pending_count: 0, completed_rows: [], pending_rows: [] }))
+      await flushPromises()
+      expect(wrapper.text()).toContain('暂无数据')
+      expect(root.style.getPropertyValue('--performance-matrix-loading-height')).toBe('')
+      expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('loads final-result groups and renders pending and completed sections', async () => {
     vi.mocked(mockedApi.matrix).mockResolvedValue(matrixOf())
     const wrapper = mount(ProjectPerformanceMatrix, { props: { projectId: 7 } })
