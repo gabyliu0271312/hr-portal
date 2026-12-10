@@ -121,6 +121,55 @@ describe('ProjectStatisticsReportPanel', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each([[true, true], [true, false], [false, true]])('reserves the surface only for an opted-in filter below the overview (%s, %s)', async (preserveFilterHeight, scrolled) => {
+    const overview = apiReport(await mockProjectReportProvider({ cycleId: 7, dimension: 'department' }))
+    const pending: Array<(value: ProjectStatisticsReport) => void> = []
+    let fail!: (reason: unknown) => void
+    const provider = vi.fn<ProjectReportProvider>().mockResolvedValueOnce(overview).mockImplementation(() => new Promise((resolve, reject) => {
+      pending.push(resolve)
+      fail = reject
+    }))
+    const viewport = document.createElement('div')
+    viewport.className = 'management-content'
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 60, 900, 600))
+    const wrapper = mount(ProjectStatisticsReportPanel, { attachTo: viewport, props: { cycleId: 7, provider, stableLoading: true, preserveFilterHeight, allowComments: false }, global })
+    try {
+      await flushPromises()
+      const surface = wrapper.get<HTMLElement>('.report-surface').element
+      vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, scrolled ? -1000 : 168, 900, 2000))
+      vi.spyOn(wrapper.get('[data-report-section="overview"]').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, scrolled ? -900 : 230, 900, 400))
+      const reserved = preserveFilterHeight && scrolled
+      const assertPending = () => {
+        expect(wrapper.get('.report-surface').element).toBe(surface)
+        expect(wrapper.find('.report-entry-loading--filter').exists()).toBe(reserved)
+        expect(wrapper.get('.report-layout').attributes('inert') !== undefined).toBe(reserved)
+        expect(wrapper.findComponent(ProjectReportDistribution).exists()).toBe(false)
+        expect(surface.style.getPropertyValue('--performance-report-filter-height')).toBe(reserved ? '2000px' : '')
+        expect(surface.style.getPropertyValue('--performance-report-filter-center')).toBe(reserved ? '1360px' : '')
+      }
+      await wrapper.setProps({ filters: { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['one'] }] } })
+      assertPending()
+      await wrapper.setProps({ filters: { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['two'] }] } })
+      pending[0](overview)
+      await flushPromises()
+      assertPending()
+      pending[1](overview)
+      await flushPromises()
+      expect(wrapper.find('.report-entry-loading--filter').exists()).toBe(false)
+      expect(surface.style.getPropertyValue('--performance-report-filter-height')).toBe('')
+      expect(wrapper.findComponent(ProjectReportDistribution).exists()).toBe(true)
+      if (reserved) {
+        await wrapper.setProps({ filters: { logic: 'and', conditions: [{ key: 'department', op: 'in', values: ['three'] }] } })
+        assertPending()
+        fail(new Error('Failed report'))
+        await flushPromises()
+        expect(wrapper.find('.report-entry-loading--filter').exists()).toBe(false)
+        expect(surface.style.getPropertyValue('--performance-report-filter-height')).toBe('')
+        expect(wrapper.get('[data-report-section="overview"] [role="alert"]').text()).toContain('统计报表加载失败')
+      }
+    } finally { wrapper.unmount() }
+  })
+
   it('does not mount comments or call note APIs when comments are disabled', async () => {
     const provider = vi.fn(async query => apiReport(await mockProjectReportProvider(query)))
     const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, provider, allowComments: false }, global })
