@@ -499,6 +499,24 @@ def test_readonly_matrix_members_matches_filtered_cell_and_preserves_access(entr
         filtered = members(filters=filters)
         assert filtered["total"] == get(url, {"filters": filters})["completed_rows"][0]["cells"]["A"]["count"] == 1
         assert [item["employee_no"] for item in filtered["items"]] == ["VISIBLE1"]
+        if entry != "task":
+            list_url = f"/api/v1/performance/result-views/{entry}/members"
+            visible = get(list_url, {"filters": filters, "page_size": 1, "sort_by": "name", "sort_order": "desc"})
+            assert visible["total"] == 1
+            assert [item["employee_no"] for item in visible["items"]] == ["VISIBLE1"]
+            assert visible["items"][0]["department"] is None and not visible["items"][0]["can_authorize"]
+            assert not get(list_url, {"filters": filters, "page_size": 1, "page": 2})["items"]
+        if entry == "team":
+            async def managers(_db, items):
+                for item in items:
+                    item.filter_values["is_manager"] = "manager" if item.employee_no == "VISIBLE1" else "not_manager"
+
+            completion = AsyncMock(return_value=[])
+            monkeypatch.setattr(router, "_inject_is_manager_values", managers)
+            monkeypatch.setattr(router, "_project_completion_nodes", completion)
+            overview_filter = json.dumps({"logic": "and", "conditions": [{"key": "is_manager", "op": "eq", "values": ["manager"]}]})
+            overview = get("/api/v1/performance/result-views/team/overview", {"filters": overview_filter})
+            assert overview["member_count"] == 1 and completion.await_args.kwargs["scopes"] == {1: {"VISIBLE1"}, 2: set()}
         rejected = [({"matrix_level": "forged"}, 422, "INVALID_MATRIX_LEVEL"), ({"matrix_rating": "forged"}, 422, "INVALID_RATING_KEY"),
                     ({"indicator_key": "forged"}, 422, "INVALID_INDICATOR_KEY"), ({"filters": "invalid"}, 422, "INVALID_MEMBER_FILTER"),
                     ({"management_role": "project_admin"}, 422, "MANAGEMENT_REVIEW_SCOPE_CONFLICT" if entry == "task" else "MANAGEMENT_RESULT_SCOPE_CONFLICT")]

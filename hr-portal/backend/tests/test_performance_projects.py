@@ -6392,13 +6392,13 @@ def report_drilldown(statistics_db, monkeypatch):
 
     async def rows(project, scope, keyword, sort_by, sort_order, account, session, **kwargs):
         calls.append((project.id, scope, kwargs))
-        members = [member for member in db.members if member.snapshot_id == db.snapshots[project.id]
+        members = [(index, member) for index, member in enumerate(db.members) if member.snapshot_id == db.snapshots[project.id]
                    and (scope is None or member.employee_no in scope)
                    and (kwargs.get("employee_nos") is None or member.employee_no in kwargs["employee_nos"])
                    and (not keyword or keyword.casefold() in (member.display_name + member.employee_no).casefold())]
         return [routes.ProjectMemberResponse(id=index + 1, root_review_id=index + 100, project_id=project.id,
                     employee_no=member.employee_no, display_name=member.display_name, can_view_detail=True,
-                    column_values={"name": member.display_name}) for index, member in enumerate(members)], []
+                    column_values={"name": member.display_name}) for index, member in members], []
 
     monkeypatch.setattr(routes, "_project_member_rows", rows)
     monkeypatch.setattr(routes, "_task_authorization_members", AsyncMock(side_effect=AssertionError("no task fallback")))
@@ -6528,7 +6528,10 @@ async def test_report_drilldown_comparison_history_independent_permissions_and_c
     monkeypatch.setattr(data.routes, "_project_data_scope", scope)
     result = await data.comparison(kind="history", x_rating_key="one", y_rating_key="five", history_cycle_id=2)
     assert result.total == 1 and result.items[0].employee_no == "E001" and result.items[0].project_id == 1
-    assert data.calls == [(1, {"E001", "HISTORY_HIDDEN"}, {"employee_nos": {"E001"}, "readonly": False, "report_drilldown": True})]
+    assert data.calls == [
+        (1, {"E001", "HISTORY_HIDDEN"}, {"employee_nos": {"E001"}, "readonly": False, "report_drilldown": True, "filter_keys": {"name"}}),
+        (1, {"E001", "HISTORY_HIDDEN"}, {"employee_nos": {"E001"}, "report_drilldown": True}),
+    ]
     assert set(seen) == {(1, "performance.frontend.data-view"), (2, "performance.frontend.data-view")}
     with pytest.raises(HTTPException) as raised:
         await data.comparison(kind="history", history_cycle_id=999)
@@ -6547,7 +6550,10 @@ async def test_report_drilldown_result_scope_readonly_and_project_selection(repo
     monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", resolver)
     result = await data.statistics(context=context(), result_kind=result_kind, project_id=1)
     assert result.total == 1 and result.items[0].employee_no == "E001"
-    assert data.calls == [(1, {"E001"}, {"employee_nos": {"E001"}, "readonly": True})]
+    assert data.calls == [
+        (1, {"E001"}, {"employee_nos": {"E001"}, "readonly": True, "filter_keys": {"name"}}),
+        (1, {"E001"}, {"employee_nos": {"E001"}, "readonly": True}),
+    ]
     resolver.assert_awaited_once()
 
 

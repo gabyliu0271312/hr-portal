@@ -325,8 +325,12 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
     schema = await routes._management_member_schema(context, db, authorized=[(project, scopes[project.id]) for project in projects], readonly=True)
     items = []
     if not fields_only:
-        page = await routes._report_member_page(projects, scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
-        items = page.items
+        permitted = [(project, scopes[project.id]) for project in projects]
+        routes._enable_member_read_reuse(db)
+        projection = {} if options else {"filter_keys": keys}
+        items, _, _ = await routes._authorized_member_rows(permitted, None, None, None, context, db, schema, readonly=True, **projection)
+        if options:
+            await routes.hydrate_project_member_rows(db, items, context=context, verified_view=True)
     if any(key.startswith("history_rating:") for key in keys) or (
         options and (field_key is None or field_key.startswith("history_rating:"))
     ):
@@ -347,9 +351,12 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
                     schema.setdefault("_filter_fields", []).append({**field, "key": f"history_rating:{previous.id}:{field['key'].removeprefix('rating:')}", "group": ["历史周期绩效结果", previous.name]})
             if fields_only:
                 continue
-            historical = await routes._report_member_page(previous_projects, previous_scopes, None, None, 1, 2147483647, None, None, context, db, readonly=True)
+            previous_authorized = [(project, previous_scopes[project.id]) for project in previous_projects]
+            rating_keys = {field["key"] for field in historical_schema.get("_filter_fields", []) if field["key"].startswith("rating:")}
+            historical, _, _ = await routes._authorized_member_rows(previous_authorized, None, None, None, context, db,
+                historical_schema, readonly=True, filter_keys=rating_keys)
             by_employee, ambiguous = {}, set()
-            for item in historical.items:
+            for item in historical:
                 if item.employee_no in by_employee:
                     ambiguous.add(item.employee_no)
                 by_employee[item.employee_no] = {f"history_rating:{previous.id}:{key.removeprefix('rating:')}": value for key, value in member_filter_values(item).items() if key.startswith("rating:")}

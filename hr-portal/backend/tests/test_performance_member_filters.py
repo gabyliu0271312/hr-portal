@@ -239,6 +239,7 @@ async def test_real_member_rows_keep_snapshot_supervisor_ids_and_effective_ratin
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key,value,columns,task_nodes", [
+    ("name", "E1", {"name"}, None),
     ("department", "org:集团/研发", {"department", "department_path"}, None),
     ("job_sequence_descendants", '["技术"]', {"job_family", "job_category", "job_sequence"}, None),
     ("direct_supervisor", "M1", {"direct_supervisor"}, None),
@@ -268,6 +269,9 @@ async def test_report_filter_projection_preserves_values_without_member_actions(
     current_schema = await routes._project_member_column_schema(data.project, None, account, data.db)
     items, _ = await routes._project_member_rows(data.project, None, None, None, None, account, data.db, filter_keys={key})
     assert all(set(item.column_values) == columns for item in items)
+    assert all(not isinstance(item, routes.ProjectMemberResponse) for item in items)
+    member_query = next(query for query in data.db.queries if query.column_descriptions[0]["entity"] is PerformanceProjectMember)
+    assert ("performance_project_members.shared_result_state" in str(member_query)) == (key == "rating:grade")
     assert [item.employee_no for item in filter_member_rows(items, parse_member_filters(payload((key, "in", [value]))), current_schema)] == ["E1"]
     task_queries = [query for query in data.db.queries if query.column_descriptions[0]["entity"] is PerformanceNodeTask]
     if task_nodes is None:
@@ -346,12 +350,14 @@ def api(scope_db, monkeypatch):
     monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
     visits = []
 
-    async def member_rows(project, scope, keyword, sort_by, sort_order, actor, session, readonly=False):
+    async def member_rows(project, scope, keyword, sort_by, sort_order, actor, session, readonly=False, *, filter_keys=None, employee_nos=None):
         visits.append((project.id, scope))
         statement = routes.select(PerformanceProjectMember).where(
             PerformanceProjectMember.snapshot_id == routes._latest_member_snapshot_statement(project.id))
         if scope is not None:
             statement = statement.where(PerformanceProjectMember.employee_no.in_(scope))
+        if employee_nos is not None:
+            statement = statement.where(PerformanceProjectMember.employee_no.in_(employee_nos))
         if keyword:
             statement = statement.where(PerformanceProjectMember.employee_no.contains(keyword))
         members = db.session.execute(statement).scalars().all()
@@ -1156,6 +1162,34 @@ def management_filter_api(scope_db, monkeypatch):
     app.dependency_overrides[routes.get_session] = lambda: db
     app.dependency_overrides[routes.get_performance_access_context] = lambda: context()
     return SimpleNamespace(app=app, db=db)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sort_key,expected", [("name", "VISIBLE2"), ("completion", "VISIBLE1")])
+async def test_filtered_management_page_builds_display_rows_only_for_the_selected_page(management_filter_api, monkeypatch, sort_key, expected):
+    api = management_filter_api
+    rows = AsyncMock(wraps=routes._project_member_rows)
+    monkeypatch.setattr(routes, "_project_member_rows", rows)
+
+    async def progress(_db, _project, employees, **_kwargs):
+        return {employee: {"completion": "1/1" if employee == "VISIBLE1" else "0/1"} for employee in employees}
+
+    monkeypatch.setattr(routes, "_communication_progress_detail", progress)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        filters = payload(("name", "in", ["VISIBLE1", "VISIBLE2", "OUTSIDE1"]))
+        response = await client.get("project-management/cycles/1/members", params={
+            "filters": filters, "page_size": 1, "sort_by": sort_key, "sort_order": "desc",
+        })
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 2
+    item, = response.json()["items"]
+    assert item["employee_no"] == expected and item["can_view_detail"]
+    assert item["completion"] == ("1/1" if expected == "VISIBLE1" else "0/1")
+    projection_calls = [call for call in rows.await_args_list if "filter_keys" in call.kwargs]
+    display_call, = [call for call in rows.await_args_list if "filter_keys" not in call.kwargs]
+    assert len(projection_calls) == 2 and all(call.kwargs["filter_keys"] == {"name", sort_key} for call in projection_calls)
+    assert display_call.kwargs["employee_nos"] == {expected}
+    assert display_call.args[1] == {expected}
 
 
 @pytest.mark.asyncio
