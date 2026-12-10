@@ -1014,6 +1014,8 @@
   --performance-button-continue-text: var(--color-primary-hover);
   --performance-button-text-color: var(--color-primary-hover);
   --performance-button-link-hover-color: #336df4;
+  --performance-button-link-active-color: #0442d2;
+  --performance-button-spin-duration: 700ms;
   --performance-button-link-disabled-color: #bbbfc4;
   --performance-button-text-hover-background: rgba(20, 86, 240, 0.1);
   --performance-button-text-active-background: rgba(20, 86, 240, 0.2);

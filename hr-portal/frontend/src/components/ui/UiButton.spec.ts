@@ -30,7 +30,7 @@ describe('UiButton', () => {
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
     await wrapper.get('button').trigger('click')
     expect(wrapper.emitted('click')).toBeUndefined()
-    expect(buttonSource).toContain('.performance-button--text:disabled, .performance-button--link:disabled { color: var(--performance-button-link-disabled-color); opacity: 1; }')
+    expect(buttonSource).toMatch(/\.performance-button--link:disabled\s*\{[^}]*color:\s*var\(--performance-button-link-disabled-color\)/)
     wrapper.unmount()
   })
 

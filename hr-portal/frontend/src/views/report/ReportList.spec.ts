@@ -334,11 +334,12 @@ describe('ReportList', () => {
       { ...fixture(2), active_push_target_count: 0 },
       { ...fixture(3), active_push_target_count: 1, can_edit: false },
     ])
-    const wrapper = mount(ReportList, { global: { stubs } })
+    const wrapper = mount(ReportList, { global: { stubs: { ...stubs, ElDropdown: { template: '<div><slot /></div>' } } } })
     await flushPromises()
 
     const [eligible, noTarget, readOnly] = wrapper.findAll('.row-actions')
-    expect(eligible.findAll('button').map(node => node.text())).toEqual(['编辑', '推送'])
+    expect(eligible.findAll('button.performance-button--link').map(node => node.text())).toEqual(['编辑', '推送', '更多'])
+    expect(readOnly.get('button.performance-button--link').text()).toBe('编辑为副本')
     expect(noTarget.text()).not.toContain('推送')
     expect(readOnly.text()).not.toContain('推送')
     await button(eligible, '推送').trigger('click')
