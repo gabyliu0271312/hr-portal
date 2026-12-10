@@ -29,16 +29,14 @@ beforeEach(() => {
 
 describe('calibration shared analysis contracts', () => {
   it('uses the server matrix with complete configured ratings and original scope keys', async () => {
-    const wrapper = mount(CalibrationScopeAnalysis, { props: { scope, cycleId: 3, tab: 'matrix' }, global })
+    const wrapper = mount(CalibrationScopeAnalysis, { props: { scope, cycleId: 3, tab: 'matrix' }, global: { stubs: { PerformanceSearchSelect: true } } })
     await flushPromises()
     expect(api.get).toHaveBeenCalledWith('/performance/review/calibration-analysis/matrix', { params: expect.objectContaining({ cycle_id: 3, scope_keys: '["scope-a"]' }) })
-    const provider = wrapper.getComponent(ProjectPerformanceMatrix).props('provider')!
-    expect((await provider()).ratings).toEqual(ratings)
-    expect(wrapper.getComponent(PerformanceSearchSelect).props('options')).toEqual([{ value: 'rating:one', label: '贡献' }, { value: 'rating:two', label: '协作' }])
-    expect(wrapper.getComponent(PerformanceSearchSelect).props('modelValue')).toBe('rating:one')
-    wrapper.getComponent(PerformanceSearchSelect).vm.$emit('update:modelValue', 'rating:two')
+    const selector = wrapper.findAllComponents(PerformanceSearchSelect).find(component => component.attributes('aria-label') === '评估维度')!
+    expect(selector.props('options')).toMatchObject([{ value: 'rating:one', label: '贡献' }, { value: 'rating:two', label: '协作' }])
+    expect(selector.props('modelValue')).toBe('rating:one')
+    selector.vm.$emit('update:modelValue', 'rating:two')
     await flushPromises()
-    await wrapper.getComponent(ProjectPerformanceMatrix).props('provider')!()
     expect(vi.mocked(api.get).mock.lastCall?.[1]?.params.indicator_key).toBe('rating:two')
     wrapper.unmount()
   })

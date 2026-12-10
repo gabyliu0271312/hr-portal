@@ -130,7 +130,7 @@ describe('ProjectStatisticsReportPanel', () => {
       expect(reportNotesApi.read).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }
   })
-  it('shares the matrix people list, preserves scope and opens only permitted people', async () => {
+  it.each([false, true])('shares the people list and honors column and detail permissions (embedded=%s)', async (embedded) => {
     const provider = vi.fn(async query => ({ ...apiReport(await mockProjectReportProvider(query)), indicatorKey: 'chosen', indicatorLabel: '价值贡献' }))
     const member = {
       id: 1, employee_no: 'E1', display_name: '钻取人员', project_id: 9, root_review_id: 91, can_view_detail: true,
@@ -150,7 +150,7 @@ describe('ProjectStatisticsReportPanel', () => {
       allowed_column_keys: columns.filter(column => column.key !== 'hire_date').map(column => column.key),
       default_column_keys: defaults, locked_column_keys: ['name'], sort_keys: ['name'],
     } as unknown as ProjectMemberPage)
-    const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, provider, noteScope: { management_role: 'hrbp', project_id: 9 } }, global })
+    const wrapper = mount(ProjectStatisticsReportPanel, { props: { cycleId: 7, provider, embedded, noteScope: { management_role: 'hrbp', project_id: 9 } }, global })
     const getDrawer = () => new DOMWrapper(document.body).get('[role="dialog"][aria-label="自定义列"]')
     try {
       await flushPromises()
