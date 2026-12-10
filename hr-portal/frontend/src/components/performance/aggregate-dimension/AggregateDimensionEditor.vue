@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { performanceCycleApi, type AggregateDimensionLanguage, type AggregateDimensionOptions, type AggregateDimensionSettings } from '@/api/performance'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiSwitch from '@/components/ui/UiSwitch.vue'
@@ -9,7 +9,7 @@ import PerformanceIconButton from '../PerformanceIconButton.vue'
 import PerformanceLineTabs from '../PerformanceLineTabs.vue'
 import PerformanceTextButton from '../PerformanceTextButton.vue'
 import AggregateDimensionCard from './AggregateDimensionCard.vue'
-import { dimensionLabels, errorMessage, initialTenureCard, languageLabels, newCard, validationError } from './aggregateDimensions'
+import { dimensionLabels, errorMessage, hasRequiredFieldErrors, initialTenureCard, languageLabels, newCard } from './aggregateDimensions'
 
 const props = defineProps<{ cycleId: number; setting: AggregateDimensionSettings; options: AggregateDimensionOptions }>()
 const emit = defineEmits<{ close: []; reload: []; saved: [value: AggregateDimensionSettings] }>()
@@ -20,6 +20,7 @@ const saving = ref(false)
 const submitted = ref(false)
 const conflict = ref(false)
 const error = ref('')
+const form = ref<HTMLFormElement | null>(null)
 
 function toggle(enabled: boolean) {
   draft.value.enabled = enabled
@@ -41,8 +42,13 @@ function addLanguage() {
 async function confirm() {
   if (saving.value || conflict.value) return
   submitted.value = true
-  error.value = validationError(draft.value)
-  if (error.value) { selectLanguage('zh-CN'); return }
+  error.value = ''
+  if (hasRequiredFieldErrors(draft.value)) {
+    selectLanguage('zh-CN')
+    await nextTick()
+    form.value?.querySelector('.performance-form-item--invalid')?.scrollIntoView?.({ block: 'nearest' })
+    return
+  }
   saving.value = true
   try {
     const value = await performanceCycleApi.saveAggregateDimension(props.cycleId, draft.value)
@@ -65,7 +71,7 @@ async function confirm() {
     :loading="saving"
     @close="emit('close')"
   >
-    <form @submit.prevent="confirm">
+    <form ref="form" novalidate @submit.prevent="confirm">
       <div class="aggregate-enable">
         <span>启用聚合维度</span>
         <UiSwitch :model-value="draft.enabled" size="medium" aria-label="启用聚合维度" :disabled="saving" @update:model-value="toggle" />
