@@ -1783,6 +1783,7 @@ describe('ProjectManagement', () => {
     const report = wrapper.findComponent({ name: 'ProjectStatisticsReportPanel' })
     expect(report.props('cycleId')).toBe(1)
     expect(report.props('cycleName')).toBe('2026上半年')
+    expect(report.props('preserveFilterHeight')).toBe(true)
     expect(wrapper.text()).not.toContain('模拟数据')
     expect(wrapper.findAll('[data-report-section]')).toHaveLength(9)
     expect(statistics).toHaveBeenCalledWith(1, 'department', { management_role: 'project_admin' }, undefined)

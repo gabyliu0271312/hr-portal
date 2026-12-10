@@ -1,6 +1,6 @@
 <template>
   <section ref="root" class="project-report-root" aria-label="统计报表" :aria-busy="reportLoading">
-    <PerformanceSurfaceCard class="report-surface" :embedded="embedded">
+    <PerformanceSurfaceCard class="report-surface" :class="{ 'report-surface--filter-loading': filterSpace }" :style="filterSpace ? { '--performance-report-filter-height': `${filterSpace.height}px`, '--performance-report-filter-center': `${filterSpace.center}px` } : undefined" :embedded="embedded">
       <div class="report-wrapper" :class="{ 'directory-collapsed': collapsed }">
         <div class="report-top-spacer" aria-hidden="true" />
         <div v-if="filterOptionsProvider" v-show="reportScopeReady" class="report-filter-overlay">
@@ -8,8 +8,8 @@
             <PerformanceWorkspaceFilter class="report-filter-control" :cycle-id="cycleId" :context-key="filterContextKey" v-model="filters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" />
           </div>
         </div>
-        <PerformanceLoadingIndicator v-if="initialReportLoading" class="report-entry-loading" label="正在加载统计报表" />
-        <div class="report-layout" :class="{ 'report-layout--pending': initialReportLoading, 'report-layout--stable': stableLoading }" :inert="initialReportLoading">
+        <PerformanceLoadingIndicator v-if="blockingLoading" class="report-entry-loading" :class="{ 'report-entry-loading--filter': filterSpace }" label="正在加载统计报表" />
+        <div class="report-layout" :class="{ 'report-layout--pending': blockingLoading, 'report-layout--stable': stableLoading }" :inert="blockingLoading || undefined">
           <div class="report-contents">
             <template v-for="group in reportGroups" :key="group.key">
               <h2 class="report-primary-heading"><span>{{ group.label }}</span></h2>
@@ -17,7 +17,7 @@
                 <PerformanceReportSectionTitle :label="section.label" :info="reportSectionInfo[section.key]" />
                 <template v-if="section.key === 'overview'">
                   <div v-if="stableLoading && loadingDimensions.department && !reports.department" class="report-state report-overview-pending">
-                    <PerformanceLoadingIndicator v-if="!initialReportLoading" label="正在加载统计报表" />
+                    <PerformanceLoadingIndicator v-if="!blockingLoading" label="正在加载统计报表" />
                   </div>
                   <p v-else-if="loadingDimensions.department && !reports.department" class="report-state" role="status">正在加载统计报表…</p>
                   <div v-else-if="errors.department" class="report-state" role="alert"><p>{{ errors.department }}</p><button type="button" @click="loadDimension('department')">重新加载</button></div>
@@ -28,7 +28,7 @@
                 </template>
                 <template v-else-if="isDimension(section.key)">
                   <div v-if="stableLoading && loadingDimensions[section.key] && !reports[section.key]" class="report-placeholder report-placeholder--loading">
-                    <PerformanceLoadingIndicator v-if="!initialReportLoading" :label="`正在加载${section.label}`" />
+                    <PerformanceLoadingIndicator v-if="!blockingLoading" :label="`正在加载${section.label}`" />
                   </div>
                   <p v-else-if="!stableLoading && loadingDimensions[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
                   <div v-else-if="errors[section.key]" class="report-state" role="alert"><p>{{ errors[section.key] }}</p><button type="button" @click="loadDimension(section.key)">重新加载</button></div>
@@ -40,7 +40,7 @@
                 </template>
                 <template v-else-if="isComparison(section.key)">
                   <div v-if="stableLoading && comparisonLoading[section.key] && !comparisons[section.key]" class="report-placeholder report-placeholder--loading">
-                    <PerformanceLoadingIndicator v-if="!initialReportLoading" :label="`正在加载${section.label}`" />
+                    <PerformanceLoadingIndicator v-if="!blockingLoading" :label="`正在加载${section.label}`" />
                   </div>
                   <p v-else-if="!stableLoading && comparisonLoading[section.key]" class="report-placeholder" role="status">正在加载{{ section.label }}…</p>
                   <div v-else-if="comparisonErrors[section.key]" class="report-state" role="alert"><p>{{ comparisonErrors[section.key] }}</p><button type="button" @click="loadComparison(section.key)">重新加载</button></div>
@@ -84,7 +84,7 @@ import { reportGroups, reportSectionInfo, type ProjectReportComparisonData, type
 import { useProjectReportNavigation } from './useProjectReportNavigation'
 
 const classificationDimensions = new Set<ProjectReportDimension>(['sequence', 'level', 'tenure'])
-const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; embedded?: boolean; stableLoading?: boolean; hideEmptyRows?: boolean; hideEmptyClassificationRows?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
+const props = withDefaults(defineProps<{ cycleId: number; cycleName?: string; provider?: ProjectReportProvider; selfFinalProvider?: () => Promise<ProjectReportComparisonData>; comparisonProvider?: ProjectReportComparisonProvider; allowExamples?: boolean; allowComments?: boolean; embedded?: boolean; stableLoading?: boolean; preserveFilterHeight?: boolean; hideEmptyRows?: boolean; hideEmptyClassificationRows?: boolean; cacheScope?: string; noteScope?: ReportNoteScope; peopleProvider?: (selection: ReportPeopleQuery, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>(), { allowExamples: true, allowComments: true, noteScope: () => ({}) })
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const peopleColumnKeys = defineModel<string[] | null>('peopleColumnKeys', { default: null })
 const activeFilters = computed(() => filters.value.conditions.length ? filters.value : undefined)
@@ -138,6 +138,20 @@ let generation = 0
 const reportLoading = computed(() => Object.values(loadingDimensions.value).some(Boolean) || Object.values(comparisonLoading.value).some(Boolean))
 const firstReportSettled = ref(false)
 const initialReportLoading = computed(() => props.stableLoading && !reportScopeReady.value && Boolean(loadingDimensions.value.department))
+const filterKey = computed(() => JSON.stringify(filters.value))
+const filterSpace = ref<{ height: number; center: number } | null>(null)
+const blockingLoading = computed(() => initialReportLoading.value || Boolean(filterSpace.value))
+
+function measureFilterSpace() {
+  const surface = root.value?.querySelector('.report-surface')?.getBoundingClientRect()
+  const viewport = root.value?.closest('.management-content')?.getBoundingClientRect()
+  const overview = root.value?.querySelector('[data-report-section="overview"]')?.getBoundingClientRect()
+  if (!surface || !viewport || !overview || overview.bottom > Math.max(viewport.top, 0)) return null
+  const top = Math.max(surface.top, viewport.top, 0)
+  const bottom = Math.min(surface.bottom, viewport.bottom, window.innerHeight)
+  return bottom > top ? { height: surface.height, center: (top + bottom) / 2 - surface.top } : null
+}
+
 function isDimension(key: string): key is ProjectReportDimension { return key in requestIds }
 function isComparison(key: string): key is ProjectReportComparisonKind { return key in comparisonIds }
 function failureMessage(cause: unknown, label: string) {
@@ -178,7 +192,10 @@ async function loadDimension(dimension: ProjectReportDimension, preserve = false
     if (id === requestIds[dimension]) errors.value = { ...errors.value, [dimension]: failureMessage(cause, '统计报表') }
   } finally {
     if (id === requestIds[dimension]) {
-      if (dimension === 'department') firstReportSettled.value = true
+      if (dimension === 'department') {
+        firstReportSettled.value = true
+        filterSpace.value = null
+      }
       loadingDimensions.value = { ...loadingDimensions.value, [dimension]: false }
       void refresh()
     }
@@ -253,7 +270,10 @@ async function loadComparisonDimension(dimension: 'team' | 'department' | 'seque
   comparisonDimensionLoading.value = false
   comparisonDimensionError.value = errors.value[dimension] || ''
 }
-watch([reportScope, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, () => props.cacheScope, () => reportStore.cacheVersion, () => JSON.stringify(filters.value)], () => {
+watch([reportScope, () => reportStore.cacheVersion, filterKey, () => props.provider, () => props.selfFinalProvider, () => props.comparisonProvider, () => props.peopleProvider, () => props.cacheScope], ([scope, cacheVersion, key], [previousScope, previousCacheVersion, previousKey]) => {
+  const sameScope = scope === previousScope && cacheVersion === previousCacheVersion
+  if (!sameScope) filterSpace.value = null
+  else if (props.preserveFilterHeight && key !== previousKey && reportScopeReady.value) filterSpace.value ??= measureFilterSpace()
   generation++
   if (!reportScopeReady.value) readyReportScope.value = ''
   peopleOpen.value = false
@@ -302,11 +322,13 @@ onBeforeUnmount(() => {
 .project-report-root { --report-sticky-offset: var(--performance-header-back-width); --report-sticky-top: calc(var(--report-sticky-offset) - var(--report-scroll-padding, 0rem)); min-width: 0; margin-bottom: var(--spacing-5); }
 .report-surface { padding: 0 var(--spacing-5) var(--spacing-5); }
 .report-surface.surface-card--embedded { padding: 0; border-radius: 0; box-shadow: none; }
+.report-surface--filter-loading { min-block-size: var(--performance-report-filter-height); overflow-anchor: none; }
 .report-wrapper { position: relative; min-width: 0; }
 .report-top-spacer { position: sticky; top: calc(var(--ui-dialog-fullscreen-header-height) - var(--report-scroll-padding, 0rem)); z-index: calc(var(--performance-member-sticky-mask-z-index) - 9); height: var(--spacing-5); background: var(--color-bg-card); }
 .report-layout { display: flex; align-items: flex-start; min-width: 0; }
 .report-layout--pending, .report-layout--stable .report-placeholder--idle { visibility: hidden; }
 .report-entry-loading { position: absolute; inset: 0 0 auto; min-block-size: min(var(--performance-report-entry-loading-height), 60dvh); }
+.report-entry-loading--filter { inset-block-start: var(--performance-report-filter-center); min-block-size: var(--performance-loading-size); transform: translateY(-50%); background: transparent; }
 .report-overview-pending { margin-block: 1em; }
 .report-overview-pending, .report-placeholder--loading { position: relative; }
 .report-overview-pending::before, .report-placeholder--loading::before { content: '\00a0'; }
