@@ -9,7 +9,7 @@
     role="dialog"
     close-on-outside
     content-class="performance-filter-popover__content"
-    :aria-label="props['aria-label']"
+    :aria-label="ariaLabel"
     @close="emit('close')"
   >
     <div class="performance-filter-popover__body" :style="bodyStyle"><slot /></div>
@@ -21,8 +21,8 @@
 import { computed } from 'vue'
 import PerformancePopover from './PerformancePopover.vue'
 
-const props = withDefaults(defineProps<{ visible: boolean; anchor: HTMLElement | null; 'aria-label'?: string; width?: string; bodyPadding?: string }>(), {
-  'aria-label': '筛选',
+const props = withDefaults(defineProps<{ visible: boolean; anchor: HTMLElement | null; ariaLabel?: string; width?: string; bodyPadding?: string }>(), {
+  ariaLabel: '筛选',
   width: 'var(--performance-filter-popover-width)',
   bodyPadding: undefined,
 })

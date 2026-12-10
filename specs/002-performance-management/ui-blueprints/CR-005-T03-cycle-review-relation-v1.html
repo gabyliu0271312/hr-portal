@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>评估关系管理蓝图</title>
+<link rel="stylesheet" href="../../../hr-portal/frontend/src/styles/tokens.css">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 100rem; padding: var(--spacing-5); background: var(--ui-page-background); color: var(--color-text-primary); font: 400 var(--font-size-md)/1.55 var(--font-sans); }
+h1, h2, p { margin: 0; }
+h1 { font-size: var(--font-size-xl); }
+h2 { font-size: var(--font-size-md); }
+small, .muted { color: var(--ui-table-header-color); }
+.context { margin-bottom: var(--spacing-4); }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-4); }
+.panel { overflow: hidden; border: var(--ui-control-border-width) solid var(--color-line-divider); border-radius: var(--radius-lg); background: var(--ui-page-background); }
+.caption { display: flex; align-items: center; gap: var(--spacing-2); padding: var(--spacing-2) var(--spacing-4); background: var(--color-bg-card); border-bottom: var(--ui-control-border-width) solid var(--color-line-divider); }
+.caption b { color: var(--color-primary-hover); }
+.viewport { position: relative; min-height: 27rem; overflow: hidden; }
+.bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-3); min-height: var(--ui-dialog-fullscreen-header-height); padding: var(--spacing-2) var(--spacing-4); background: var(--color-bg-card); border-bottom: var(--ui-control-border-width) solid var(--color-line-divider); }
+.bar strong { font-size: var(--ui-dialog-title-size); }
+.back { padding-right: var(--spacing-3); border-right: var(--ui-control-border-width) solid var(--color-line-divider); }
+.tab { display: inline-block; padding: var(--spacing-2) 0; margin-inline: var(--spacing-4); color: var(--color-primary-hover); border-bottom: var(--spacing-1) solid currentColor; }
+.card { margin: var(--spacing-3) var(--spacing-4); padding: var(--ui-surface-padding); border-radius: var(--ui-surface-radius-all); background: var(--ui-surface-background); }
+.toolbar, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); }
+.toolbar { margin-bottom: var(--spacing-3); }
+.toolbar strong { margin-right: auto; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: var(--performance-control-height); padding: 0 var(--spacing-3); border: var(--ui-control-border-width) solid var(--performance-control-border); border-radius: var(--performance-control-radius); background: var(--color-bg-card); white-space: nowrap; }
+.primary { background: var(--color-primary-hover); border-color: var(--color-primary-hover); color: var(--color-bg-card); }
+.disabled { background: var(--color-border); border-color: var(--color-border); color: var(--color-bg-card); }
+.link { color: var(--color-primary-hover); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { border-top: var(--ui-control-border-width) solid var(--color-line-divider); padding: var(--ui-table-cell-padding-inline); }
+th { min-height: var(--ui-table-header-height); color: var(--ui-table-header-color); font-weight: 400; background: var(--ui-table-header-background); }
+.log th { background: var(--color-bg-card); }
+.empty { padding: var(--spacing-8); text-align: center; color: var(--ui-table-header-color); border-bottom: var(--ui-control-border-width) solid var(--color-line-divider); }
+.empty svg { display: block; margin: 0 auto var(--spacing-3); width: 9rem; max-width: 100%; height: auto; }
+.viewport:has(.filter) { min-height: 30.5rem; }
+.filter { position: absolute; top: 10.75rem; right: clamp(var(--spacing-4), calc(100% - 23rem), 17.4rem); width: var(--performance-filter-popover-width); max-width: calc(100% - var(--spacing-8)); padding: var(--spacing-6); border: var(--performance-popover-border-width) solid var(--performance-popover-border); border-radius: var(--performance-popover-radius); box-shadow: var(--performance-popover-shadow); background: var(--color-bg-card); }
+.filter::before { content: ''; position: absolute; right: var(--spacing-5); top: calc(-1 * var(--spacing-1)); width: var(--spacing-2); height: var(--spacing-2); background: var(--color-bg-card); border: var(--performance-popover-border-width) solid var(--performance-popover-border); border-right: 0; border-bottom: 0; transform: rotate(45deg); }
+.filter .field { display: grid; gap: var(--performance-field-label-gap); margin-bottom: var(--performance-filter-field-gap); }
+.field span { display: flex; align-items: center; justify-content: space-between; min-height: var(--performance-control-height); padding-inline: var(--spacing-3); border: var(--ui-control-border-width) solid var(--performance-control-border); border-radius: var(--performance-control-radius); color: var(--color-text-placeholder); }
+.actions { justify-content: flex-end; }
+.shade { position: absolute; inset: 0; display: grid; align-items: center; justify-items: center; padding: var(--spacing-4); background: var(--ui-dialog-overlay); }
+.modal { width: var(--performance-dialog-wide-width); max-width: 100%; padding: var(--ui-dialog-padding); background: var(--color-bg-card); border-radius: var(--ui-dialog-radius); }
+.modal header { display: flex; justify-content: space-between; font-size: var(--ui-dialog-title-size); font-weight: var(--ui-dialog-title-weight); line-height: var(--ui-dialog-title-line-height); }
+.modal .muted { margin-block: var(--spacing-1) var(--spacing-6); }
+.drop { display: grid; place-content: center; min-height: 10rem; gap: var(--spacing-1); text-align: center; border: var(--ui-control-border-width) dashed var(--performance-control-border); border-radius: var(--radius-lg); }
+.drop svg { display: block; margin: 0 auto var(--spacing-2); width: var(--spacing-8); height: var(--spacing-8); }
+.drop small { color: var(--color-text-placeholder); }
+.modal .actions { margin-top: var(--spacing-6); }
+.note { margin: var(--spacing-3) var(--spacing-4); color: var(--ui-table-header-color); }
+.alert { display: grid; gap: var(--spacing-1); padding: var(--spacing-3) var(--spacing-4); margin: var(--spacing-4) 0 0; border-radius: var(--radius-lg); background: var(--performance-prompt-error-background); color: var(--performance-field-error-color); }
+@media (max-width: 58rem) { .grid { grid-template-columns: 1fr; } }
+@media (max-width: 32rem) { .viewport, .viewport:has(.filter) { min-height: 33rem; } .filter { top: 11.5rem; right: var(--spacing-4); } .filter::before { display: none; } .modal { padding: var(--spacing-4); } }
+</style>
+</head>
+<body>
+<header class="context"><h1>评估关系管理 · UI 蓝图 v1</h1><p class="muted">CR-005-T03 · 周期与项目 → 设置 → 人员组管理下方「评估关系管理」 · 使用示例数据，不连接业务系统</p></header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="empty-art" viewBox="0 0 160 80"><path fill="var(--performance-empty-illustration-body)" d="M7 69 21 15h100l-9 54Z"/><rect x="23" y="12" width="93" height="54" rx="5" fill="var(--performance-empty-illustration-accent)"/><rect x="29" y="21" width="80" height="39" rx="3" fill="var(--color-bg-card)"/><path d="M36 32h43m-43 10h32m-32 10h27" stroke="var(--performance-empty-illustration-accent)" stroke-width="4" stroke-linecap="round"/><circle cx="115" cy="40" r="11" fill="var(--performance-empty-illustration-accent)"/><path d="M86 72c2-19 11-23 27-23s26 4 29 23Z" fill="var(--color-primary)"/><path d="m114 59 5 6 11-13" fill="none" stroke="var(--color-bg-card)" stroke-width="3" stroke-linecap="round"/></symbol></svg>
+<main class="grid">
+<section class="panel" aria-labelledby="relation-caption">
+  <header class="caption"><b>01</b><h2 id="relation-caption">关系管理 · 有数据</h2></header>
+  <div class="viewport"><div class="bar"><b class="back">← 返回</b><strong>评估关系管理</strong></div><div class="tab">直属项目上级</div>
+    <div class="card">
+      <div class="toolbar"><strong>手动导入</strong><span class="btn">筛选</span><span class="btn">导出</span><span class="btn">查看导入记录</span><span class="btn primary">导入</span></div>
+      <div class="scroll"><table aria-label="关系明细示意"><thead><tr><th>项目</th><th>成员</th><th>成员角色</th><th>项目上级</th><th>项目上级角色</th><th>操作</th></tr></thead><tbody><tr><td>示例项目 A</td><td>成员 A</td><td>研发</td><td>上级 A</td><td>负责人</td><td>—</td></tr><tr><td>示例项目 B</td><td>成员 A</td><td>研发</td><td>上级 A</td><td>负责人</td><td>—</td></tr></tbody></table></div>
+    </div>
+    <p class="note">同一成员可出现在多个业务项目中，但直属项目上级必须相同。项目列为设计补充，便于区分记录和理解筛选结果。导出下载符合当前筛选的全部真实记录，不只下载当前页。</p>
+  </div>
+</section>
+<section class="panel" aria-labelledby="filter-caption">
+  <header class="caption"><b>02</b><h2 id="filter-caption">筛选 · 按钮下方浮层</h2></header>
+  <div class="viewport"><div class="bar"><b class="back">← 返回</b><strong>评估关系管理</strong></div><div class="tab">直属项目上级</div>
+    <div class="card"><div class="toolbar"><strong>手动导入</strong><span class="btn link">筛选</span><span class="btn">导出</span><span class="btn">查看导入记录</span><span class="btn primary">导入</span></div><div class="empty"><svg viewBox="0 0 160 80" aria-hidden="true"><use href="#empty-art"/></svg>暂无内容</div></div>
+    <div class="filter"><div class="field"><b>项目</b><span>请选择 <i>⌄</i></span></div><div class="field"><b>项目成员</b><span>请选择 <i>⌄</i></span></div><div class="field"><b>项目上级</b><span>请选择 <i>⌄</i></span></div><div class="actions"><span class="btn link">清除</span><span class="btn">取消</span><span class="btn primary">确定</span></div></div>
+  </div>
+</section>
+<section class="panel" aria-labelledby="import-caption">
+  <header class="caption"><b>03</b><h2 id="import-caption">导入 · 下载模板及选择文件</h2></header>
+  <div class="viewport"><div class="bar"><b class="back">← 返回</b><strong>评估关系管理</strong></div><div class="tab">直属项目上级</div><div class="card"><b>手动导入</b></div><div class="shade"><div class="modal">
+    <header><strong>导入项目合作关系</strong><span aria-label="关闭">×</span></header>
+    <p class="muted">可导入合作项目名称、项目经理和项目成员，本周期将依据此信息展示人员之间的项目合作关系。周期内项目启动前可导入。<br>请先<span class="link">下载模板</span>，填写后上传</p>
+    <div class="drop"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="var(--color-primary)" d="M4 1h10l6 6v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path stroke="var(--color-bg-card)" stroke-width="2" stroke-linecap="round" d="M8 14h8m-4-4v8"/></svg><div>将文件拖拽至此区域或 <span class="link">选择文件上传</span></div><small>仅支持 Excel，最多上传 1 个文件</small></div>
+    <div class="actions"><span class="btn">取消</span><span class="btn disabled" aria-disabled="true">确定</span></div>
+  </div></div></div>
+</section>
+<section class="panel" aria-labelledby="log-caption">
+  <header class="caption"><b>04</b><h2 id="log-caption">导入记录 · 同一标签页</h2></header>
+  <div class="viewport log"><div class="bar"><b class="back">← 返回</b><strong>导入记录</strong><span class="muted">评估角色：直属项目上级</span></div>
+    <div class="card"><div class="scroll"><table aria-label="导入记录示意"><thead><tr><th>导入文件</th><th>导入人</th><th>导入时间</th><th>导入结果</th><th>操作</th></tr></thead><tbody><tr><td colspan="5" class="empty"><svg viewBox="0 0 160 80" aria-hidden="true"><use href="#empty-art"/></svg>暂无内容</td></tr></tbody></table></div></div>
+    <p class="note">打开时，原地址保留 <code>tab=pdt_manager</code>，新增 <code>view=log</code>。返回关系管理恢复已应用筛选。</p>
+    <div class="note alert" role="note"><strong>导入失败示例（显示在导入弹窗内）</strong><span>第 7 行：该成员的直属项目上级与第 4 行不一致。未导入任何关系，请修正后重新上传。</span></div>
+  </div>
+</section>
+</main>
+</body>
+</html>
