@@ -1,6 +1,6 @@
 <template>
   <div class="performance-form-item" :class="{ 'performance-form-item--invalid': invalid, 'performance-form-item--compact': compact }">
-    <div class="performance-form-item__label"><label v-if="inputId" :for="inputId"><PerformanceRequiredLabel :label="label" :required="required" /></label><PerformanceRequiredLabel v-else :label="label" :required="required" /><slot name="label-extra" /></div>
+    <div v-if="label !== undefined || $slots['label-extra']" class="performance-form-item__label"><label v-if="inputId" :for="inputId"><PerformanceRequiredLabel :label="label ?? ''" :required="required" /></label><PerformanceRequiredLabel v-else :label="label ?? ''" :required="required" /><slot name="label-extra" /></div>
     <div v-if="$slots.description" class="performance-form-item__description"><slot name="description" /></div>
     <div class="performance-form-item__control" :aria-describedby="describedBy">
       <slot />
@@ -15,7 +15,7 @@
 import PerformanceRequiredLabel from './PerformanceRequiredLabel.vue'
 
 withDefaults(defineProps<{
-  label: string
+  label?: string
   inputId?: string
   required?: boolean
   invalid?: boolean
@@ -46,5 +46,5 @@ withDefaults(defineProps<{
 .performance-form-item__control { min-width: 0; }
 .performance-form-item__hint { display: block; margin-top: var(--performance-field-error-gap); color: var(--performance-field-help-color); font-size: var(--font-size-sm); line-height: var(--performance-field-error-line-height); }
 .performance-form-item__error { display: block; margin-top: var(--performance-field-error-gap); color: var(--performance-field-error-color); font-size: var(--performance-field-error-font-size); line-height: var(--performance-field-error-line-height); }
-.performance-form-item--invalid :deep(.performance-search-select__trigger) { border-color: var(--performance-field-border-invalid); }
+.performance-form-item--invalid:where(:has(> .performance-form-item__label)) :deep(.performance-search-select__trigger) { border-color: var(--performance-field-border-invalid); }
 </style>

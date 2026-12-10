@@ -807,20 +807,36 @@ describe('CycleManagement', () => {
     expect(document.querySelector(`${editor} h2`)?.textContent).toBe('编辑-序列')
     document.querySelector<HTMLButtonElement>(`${editor} [role="switch"]`)!.click()
     await flushPromises()
+    const field = (label: string) => document.querySelector<HTMLInputElement>(`${editor} input[aria-label="${label}"]`)!
+    const fieldError = (label: string) => field(label).closest('.performance-form-item')?.querySelector('.performance-form-item__error')
+    expect(document.querySelector(`${editor} [role="alert"]`)).toBeNull()
+    document.querySelector<HTMLButtonElement>(`${editor} button[aria-label="添加多语言"]`)!.click()
+    await flushPromises()
+    expect(document.querySelector(`${editor} [role="tab"][aria-selected="true"]`)?.textContent?.trim()).toBe('English')
     findButton(editor, '确定').click()
     await flushPromises()
     expect(mocks.saveAggregateDimension).not.toHaveBeenCalled()
+    expect(document.querySelector(`${editor} [role="tab"][aria-selected="true"]`)?.textContent?.trim()).toBe('中文')
+    expect(document.querySelector(`${editor} .aggregate-editor-error`)).toBeNull()
+    for (const [label, message] of [['名称', '此项为必填'], ['聚合维度值名称', '此项为必填'], ['序列', '请选择序列']]) {
+      expect(fieldError(label)?.textContent).toBe(message)
+      expect(field(label).getAttribute('aria-invalid')).toBe('true')
+      const described = label === '序列' ? field(label).closest('[role="group"]') : field(label)
+      expect(described?.getAttribute('aria-describedby')).toBe(fieldError(label)?.id)
+    }
     for (const [label, value] of [['名称', '技术族'], ['聚合维度值名称', '开发']]) {
-      const field = document.querySelector<HTMLInputElement>(`${editor} input[aria-label="${label}"]`)!
-      field.value = value
-      field.dispatchEvent(new Event('input', { bubbles: true }))
+      field(label).value = value
+      field(label).dispatchEvent(new Event('input', { bubbles: true }))
       await flushPromises()
+      expect(fieldError(label)).toBeNull()
+      expect(field(label).hasAttribute('aria-describedby')).toBe(false)
     }
     const trigger = document.querySelector<HTMLElement>(`${editor} .performance-select-shell__selector`)!
     trigger.click()
     await flushPromises()
     ;[...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.trim() === '工程')!.click()
     await flushPromises()
+    expect(fieldError('序列')).toBeNull()
     findButton(editor, '确定').click()
     await flushPromises()
     expect(document.querySelector(`${editor} [role="alert"]`)?.textContent).toContain('映射不可用，请重试')
@@ -838,6 +854,30 @@ describe('CycleManagement', () => {
     await flushPromises()
     expect(document.querySelector<HTMLInputElement>(`${editor} input[aria-label="名称"]`)?.value).toBe('技术族')
     expect(mocks.update).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([['department', '部门'], ['position_level', '职级']])('shows the required %s selector error at the field', async (kind, label) => {
+    const options = { job_family: [], department: [], position_level: [] }
+    const cards = [{ id: 'dimension', names: { 'zh-CN': '名称' }, rows: [{ names: { 'zh-CN': '映射' }, values: [] }] }]
+    mocks.aggregateDimensions.mockResolvedValue({ settings: [{ kind, enabled: true, languages: ['zh-CN'], cards, revision: 1 }], options })
+    const wrapper = await mountView()
+    await wrapper.get('[aria-label="设置周期"]').trigger('click')
+    ;[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('自定义聚合维度'))!.click()
+    await flushPromises()
+    const row = [...document.querySelectorAll<HTMLTableRowElement>('.aggregate-dimension-list tbody tr')].find(item => item.cells[0].textContent?.trim() === label)!
+    row.querySelector('button')!.click()
+    await flushPromises()
+    const editor = document.querySelector('.aggregate-dimension-editor')!
+    ;[...editor.querySelectorAll('button')].find(button => button.textContent?.trim() === '确定')!.click()
+    await flushPromises()
+    const field = editor.querySelector(`[role="combobox"][aria-label="${label}"]`)!
+    const message = field.closest('.performance-form-item')?.querySelector('.performance-form-item__error')
+    expect(message?.textContent).toBe(`请选择${label}`)
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(field.closest('[role="group"]')?.getAttribute('aria-describedby')).toBe(message?.id)
+    expect(editor.querySelector('.aggregate-editor-error')).toBeNull()
+    expect(mocks.saveAggregateDimension).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -918,8 +958,22 @@ describe('CycleManagement', () => {
     expect(input('入职时长下限比较符').closest('.performance-select-shell__selector')?.textContent).toBe('≤')
     expect(input('入职时长上限比较符').closest('.performance-select-shell__selector')?.textContent).toBe('<')
     expect(range().querySelector<HTMLButtonElement>('button[aria-label="入职时长下限减少"]')?.disabled).toBe(true)
+    const confirm = () => [...document.querySelectorAll<HTMLButtonElement>('.aggregate-dimension-editor button')].find(button => button.textContent?.trim() === '确定')!.click()
+    input('入职时长下限').value = ''
+    input('入职时长下限').dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    confirm()
+    await flushPromises()
+    const rangeError = range().closest('.performance-form-item')?.querySelector('.performance-form-item__error')
+    expect(rangeError?.textContent).toBe('请填写完整的入职时间区间')
+    expect(input('入职时长下限').getAttribute('aria-invalid')).toBe('true')
+    expect(range().closest('[role="group"]')?.getAttribute('aria-describedby')).toBe(rangeError?.id)
+    expect(input('入职时长上限').hasAttribute('aria-invalid')).toBe(false)
+    expect(input('入职时长下限比较符').hasAttribute('aria-invalid')).toBe(false)
+    expect(mocks.saveAggregateDimension).not.toHaveBeenCalled()
     range().querySelector<HTMLButtonElement>('button[aria-label="入职时长下限增加"]')!.click()
     await flushPromises()
+    expect(range().closest('.performance-form-item')?.querySelector('.performance-form-item__error')).toBeNull()
     range().querySelector<HTMLButtonElement>('button[aria-label="入职时长上限减少"]')!.click()
     await flushPromises()
     expect(input('入职时长下限').value).toBe('1')
@@ -930,7 +984,7 @@ describe('CycleManagement', () => {
     await select('入职时长上限单位', '年')
     await select('入职时长下限比较符', '<')
     await select('入职时长上限比较符', '≤')
-    ;[...document.querySelectorAll<HTMLButtonElement>('.aggregate-dimension-editor button')].find(button => button.textContent?.trim() === '确定')!.click()
+    confirm()
     await flushPromises()
     expect(mocks.saveAggregateDimension).toHaveBeenCalledTimes(1)
     expect(mocks.saveAggregateDimension.mock.calls[0][1].cards[0].rows[0]).toEqual({ ...initialRow, lower: { amount: 1, unit: 'month' }, upper: { amount: 1, unit: 'year' }, lower_inclusive: false, upper_inclusive: true })
