@@ -1,14 +1,15 @@
 <template>
   <div class="calibration-authorization">
     <UiPageHeader title="校准任务授权" @back="goBack" />
-    <PerformanceLoadingIndicator v-if="initialLoading" class="calibration-entry-loading" label="正在加载校准授权" />
-    <div v-else class="calibration-toolbar">
-      <div class="cycle-picker"><PerformanceSearchSelect class="cycle-select" selection-style="plain" :model-value="String(cycleId)" :options="cycleOptions" aria-label="选择绩效周期" placeholder="选择绩效周期" @update:model-value="selectCycle" /></div>
+    <div class="calibration-toolbar">
+      <div class="cycle-picker"><PerformanceSearchSelect v-if="!initialLoading" class="cycle-select" selection-style="plain" :model-value="String(cycleId)" :options="cycleOptions" aria-label="选择绩效周期" placeholder="选择绩效周期" @update:model-value="selectCycle" /></div>
     </div>
-    <section v-if="!initialLoading" class="calibration-surface">
-      <PerformancePromptNotice type="info" multiline class="info-banner">以下校准任务均在你的管理范围内，你可协助校准人再将相应任务授权他人校准。{{ stageWindow ? `本阶段起止时间：${stageWindow.start} – ${stageWindow.end}` : '校准任务阶段时间以当前周期流程配置为准。' }}</PerformancePromptNotice>
-      <PerformanceListToolbar v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill filter-disabled @search="load" @clear="load" />
+    <UiSurface class="calibration-surface" radius="all" padding="var(--spacing-6)" min-width="0">
+      <PerformanceLoadingIndicator v-if="initialLoading" class="calibration-entry-loading" label="正在加载校准授权" />
+      <PerformancePromptNotice v-else type="info" multiline class="info-banner">以下校准任务均在你的管理范围内，你可协助校准人再将相应任务授权他人校准。{{ stageWindow ? `本阶段起止时间：${stageWindow.start} – ${stageWindow.end}` : '校准任务阶段时间以当前周期流程配置为准。' }}</PerformancePromptNotice>
+      <PerformanceListToolbar v-if="!initialLoading" v-model:keyword="keyword" search-placeholder="搜索成员" search-aria-label="搜索成员" search-fill filter-disabled @search="load" @clear="load" />
       <PerformanceManagementTable
+        v-if="!initialLoading"
         :rows="pageRows"
         :columns="columns"
         :loading="loading"
@@ -50,8 +51,8 @@
           <span v-else>{{ row[column.key] || '--' }}</span>
         </template>
       </PerformanceManagementTable>
-      <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    </section>
+      <p v-if="!initialLoading && notice" class="notice" role="status">{{ notice }}</p>
+    </UiSurface>
     <FocusGroupPeopleDialog v-model="peopleOpen" use-member-picker :member-search-key="peopleScopeKey" :title="peopleUnauthorized ? '未授权人员' : '可校准人员'" :subtitle="peopleSubtitle" :columns="peopleColumns" :rows="peopleRows" :groups="peopleContext?.people_groups || []" :loading="loading" :error="error">
       <template v-if="peopleUnauthorized" #actions><UiButton variant="primary" class="people-authorize" :disabled="!peopleContext?.can_authorize || !peopleContext?.allow_authorize || !peopleContext?.task_ids.length || loading || saving" @click="peopleContext && openAuthorization(peopleContext)"><AddOutlinedIcon />协助授权</UiButton></template>
     </FocusGroupPeopleDialog>
@@ -68,6 +69,7 @@ import { usePerformanceProjectContextStore } from '@/stores/performanceProjectCo
 import UiButton from '@/components/ui/UiButton.vue'
 import AddOutlinedIcon from '@/components/performance/AddOutlinedIcon.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
+import UiSurface from '@/components/ui/UiSurface.vue'
 import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformancePromptNotice from '@/components/performance/PerformancePromptNotice.vue'
 import PerformanceMemberIdentity from '@/components/performance/PerformanceMemberIdentity.vue'
@@ -216,11 +218,11 @@ onMounted(async () => {
 :where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
 
 .calibration-authorization { position:relative; display:flex; width:100vw; height:100vh; min-width:0; min-height:0; flex-direction:column; overflow:auto; background:var(--ui-page-background); color:var(--color-text-primary); }
-.calibration-entry-loading { flex: 1; margin-top: var(--layout-topbar-height); background: transparent; }
+.calibration-entry-loading { block-size: 100%; background: transparent; }
 .calibration-toolbar { display:flex; justify-content:flex-end; padding:calc(var(--layout-topbar-height) + var(--spacing-5)) var(--spacing-6) var(--spacing-3); }
-.cycle-picker { flex:0 0 var(--performance-calibration-authorization-cycle-picker-width); width:var(--performance-calibration-authorization-cycle-picker-width); margin-left:auto; }
+.cycle-picker { flex:0 0 var(--performance-calibration-authorization-cycle-picker-width); width:var(--performance-calibration-authorization-cycle-picker-width); min-block-size:var(--performance-select-height); margin-left:auto; }
 .cycle-picker :deep(.performance-select-shell) { width:100%; }
-.calibration-surface { min-width:0; min-height:0; flex:1; margin:0 var(--spacing-5) var(--spacing-6); padding:var(--spacing-6); border-radius:var(--radius-lg); background:var(--ui-surface-background); }
+.calibration-surface { min-height:0; flex:1; margin:0 var(--spacing-5) var(--spacing-6); }
 .info-banner { margin-bottom:var(--spacing-4); }
 .authorization-person { display:flex; align-items:center; min-width:0; }
 .authorization-expand, .authorization-expand-placeholder { display:inline-flex; align-items:center; justify-content:center; flex:0 0 var(--spacing-4); width:var(--spacing-4); height:var(--spacing-6); margin-right:var(--spacing-1); padding:0; border:0; background:transparent; color:var(--color-text-secondary); }

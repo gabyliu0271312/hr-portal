@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { projectManagementApi } from '@/api/performance'
+import { performanceNavigationApi, projectManagementApi } from '@/api/performance'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import ProjectAuthorizationRecords from './ProjectAuthorizationRecords.vue'
 import ProjectCalibrationAuthorization from './ProjectCalibrationAuthorization.vue'
@@ -20,11 +20,12 @@ beforeEach(() => {
   vi.mocked(projectManagementApi.overview).mockResolvedValue({ completion_nodes: [] } as any)
 })
 
-async function setup(component: any) {
+const navigation = { cycles: [], active_cycle: { cycle_id: 9, cycle_name: '测试周期', cycle_start_at: '', cycle_end_at: '' }, can_manage: true, can_review: true, review_projects: [] }
+
+async function setup(component: any, navigationReady = true) {
   const pinia = createPinia()
   setActivePinia(pinia)
-  const context = usePerformanceProjectContextStore()
-  context.setNavigation({ cycles: [], active_cycle: { cycle_id: 9, cycle_name: '测试周期', cycle_start_at: '', cycle_end_at: '' }, can_manage: true, can_review: true, review_projects: [] })
+  if (navigationReady) usePerformanceProjectContextStore().setNavigation(navigation)
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component }, { path: '/performance/project-management', name: 'PerformanceProjectManagement', component: { template: '<div />' } }] })
   await router.push('/?cycle_id=9&management_role=hrbp&project_id=29&node_key=self-review')
   await router.isReady()
@@ -70,18 +71,42 @@ describe('management child page context', () => {
     wrapper.unmount()
   })
 
-  it('keeps the calibration header usable while the first list is loading', async () => {
-    let finish!: (value: Awaited<ReturnType<typeof projectManagementApi.calibrationAuthorization>>) => void
-    vi.mocked(projectManagementApi.calibrationAuthorization).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const { wrapper } = await setup(ProjectCalibrationAuthorization)
-    expect(wrapper.getComponent({ name: 'UiPageHeader' }).props('title')).toBe('校准任务授权')
-    expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe('正在加载校准授权')
-    expect(wrapper.findComponent({ name: 'PerformanceManagementTable' }).exists()).toBe(false)
-    finish({ cycle_id: 9, cycle_name: '测试周期', items: [] })
-    await flushPromises()
-    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
-    expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('loading')).toBe(false)
-    wrapper.unmount()
+  it.each([false, true])('keeps the calibration surface through navigation and the first list request (denied=%s)', async denied => {
+    let finishNavigation!: (value: Awaited<ReturnType<typeof performanceNavigationApi.get>>) => void
+    let finishList!: () => void
+    const loadNavigation = vi.spyOn(performanceNavigationApi, 'get').mockImplementationOnce(() => new Promise(resolve => { finishNavigation = resolve }))
+    vi.mocked(projectManagementApi.calibrationAuthorization).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishList = () => denied ? reject({ response: { status: 403 } }) : resolve({ cycle_id: 9, cycle_name: '测试周期', items: [] })
+    }))
+    const { wrapper } = await setup(ProjectCalibrationAuthorization, false)
+    try {
+      const surface = wrapper.get('.calibration-surface').element
+      const expectPending = () => {
+        expect(wrapper.get('.calibration-surface').element).toBe(surface)
+        expect(wrapper.get('.calibration-surface [role="progressbar"]').attributes('aria-label')).toBe('正在加载校准授权')
+        expect(wrapper.findComponent({ name: 'PerformanceSearchSelect' }).exists()).toBe(false)
+        expect(wrapper.findComponent({ name: 'PerformanceManagementTable' }).exists()).toBe(false)
+      }
+      expect(wrapper.getComponent({ name: 'UiPageHeader' }).props('title')).toBe('校准任务授权')
+      expect(loadNavigation).toHaveBeenCalledWith(9)
+      expect(projectManagementApi.calibrationAuthorization).not.toHaveBeenCalled()
+      expectPending()
+      finishNavigation(navigation)
+      await flushPromises()
+      expect(projectManagementApi.calibrationAuthorization).toHaveBeenCalledWith(9)
+      expectPending()
+      finishList()
+      await flushPromises()
+      expect(wrapper.get('.calibration-surface').element).toBe(surface)
+      expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+      const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
+      expect(table.props('loading')).toBe(false)
+      expect(table.props('emptyText')).toBe(denied ? '校准授权加载失败，请稍后重试' : '暂无校准授权记录')
+      expect(table.props('showPagination')).toBe(!denied)
+    } finally {
+      wrapper.unmount()
+      loadNavigation.mockRestore()
+    }
   })
 
   it('does not report zero records while the first authorization request is pending', async () => {
