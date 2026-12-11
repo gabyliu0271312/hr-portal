@@ -410,6 +410,7 @@ async def test_exact_result_view_scope_matches_list_intersection_in_sqlite(scope
 
     db = scope_db
     Assignment.__table__.create(db.session.get_bind())
+    db.session.get(PerformanceProject, 1).administrator_employee_nos = ["ADMIN"]
     for i, (employee, manager) in enumerate((("VISIBLE1", "ADMIN"), ("LEAD", "ADMIN"), ("VISIBLE2", "LEAD"),
                                              ("OLD", "ADMIN"), ("LOOP", "BACK"), ("BACK", "LOOP")), 2):
         db.insert(PerformanceAuthorizationSnapshotPerson, id=i, snapshot_id=1, employee_no=employee,
@@ -452,6 +453,7 @@ async def test_exact_result_view_scope_matches_list_intersection_in_sqlite(scope
     assert [(p, m.employee_no) for p, m in db.session.execute(queries[PerformanceProjectMemberSnapshot])] == [(2, "VISIBLE2")]
 
     db.insert(PerformanceAuthorizationSnapshotPerson, id=20, snapshot_id=1, employee_no="NAMESAKE", display_name="管理人")
+    db.session.get(PerformanceProject, 1).administrator_employee_nos = ["NAMESAKE"]
     db.session.commit()
     assert (await scope("focus", project_id=1, employee_no="OUTSIDE1")).scopes == {}
     assert (await scope("focus")).scopes == {1: {"VISIBLE1", "OUTSIDE2", "HR_ONLY"}}
