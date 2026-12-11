@@ -35,6 +35,11 @@
 - 最终五文件联合后端回归 135 项通过（SSO、应用切换、通知、定时刷新、旧登录/头像、富文本权限）；五文件通知专项 321 项通过，两组用例有重叠，不叠加。前端 8 文件 109 项定向回归通过，UI 检查 0 违规。原共享工作树因其他任务的测试报 TS2339；将本次改动单独移植到 `origin/main` 基线 `9d252c7c` 后，重新运行 `npm run build`，类型检查与 Vite 打包通过。该主线候选另复跑后端 135 项、前端切换/布局 37 项，均通过。旧未登录绩效书签仍走 Portal 登录并保留原地址；新应用的工作台和通知链接走显式绩效 OAuth 入口。
 - 不使用真实凭证，未接真实飞书客户端扫码、未验证真实机器人送达或全员网络可达性。
 
+### T02 页签标题：绩效入口、业务页与专属回调（2026-12-11，仅开发环境）
+
+- 本站绩效入口、业务页以及 `/auth/performance/feishu/callback` 在 Vue 加载前即显示「创梦绩效」，路由就绪后保持。Portal 登录和旧飞书回调仍显示「HR 提效工具」；绩效后台仍取路由菜单名。未更改登录、会话、飞书授权站点或生产配置。
+- 本机 Chrome 对实际构建产物暂停主 JS 后读取标题，再放行并读取路由就绪后的标题：独立入口、绩效回调、绩效评估页两次均为「创梦绩效」；Portal 登录和旧回调两次均为「HR 提效工具」；绩效后台周期页就绪后为「周期与项目」。API 使用本地替身。`npm run test -- src/stores/performanceFeishu.spec.ts src/layouts/PerformanceLayout.spec.ts src/components/app-switcher/AppSwitcher.spec.ts`：3 文件 45 项通过；`npm run build` 通过。
+
 ### T02 当前规则：飞书转交 Chrome 时隔离已有 Portal 会话（2026-12-11，仅开发环境）
 
 - `open_in_browser=true` 的绩效业务链接以当前标签的绩效会话为准：已有则按原权限继续；没有则走独立 OAuth，即便 Chrome 同时登录了 Portal。标记不授权。普通 Portal 标签及无标记书签不变。

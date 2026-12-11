@@ -20,6 +20,17 @@ beforeEach(() => { sessionStorage.clear(); localStorage.clear(); setActivePinia(
 afterEach(() => { api.defaults.adapter = originalAdapter; setToken(null); vi.restoreAllMocks() })
 
 describe('绩效飞书双应用', () => {
+  it('绩效入口和回调使用绩效页签标题，返回 Portal 后恢复平台标题', async () => {
+    const router = (await import('@/router')).default
+    for (const path of ['/performance/feishu/entry', '/auth/performance/feishu/callback/?code=test']) {
+      await router.push(path)
+      expect(document.title).toBe('创梦绩效')
+    }
+    for (const path of ['/auth/feishu/callback', '/login?redirect=/performance/review']) {
+      await router.push(path)
+      expect(document.title).toBe('HR 提效工具')
+    }
+  }, 30_000)
   it('绩效 state 独立且一次性，保留任务参数及锚点', () => {
     const task = '/performance/review/template-task?task_id=3&name=%E4%BA%BA#section'
     sessionStorage.setItem('feishu_oauth_state', 'portal-state')
