@@ -92,12 +92,20 @@ describe('cycle member advanced filters', () => {
     expect(wrapper.classes().includes('member-list-panel--fill-surface')).toBe(fillSurface)
   })
 
-  it.each([true, false])('reserves the previous table body only for opted-in filter refreshes (%s)', async preserveFilterHeight => {
+  it.each([
+    { variant: 'default', stableLoading: true, preserveFilterHeight: true, reserve: true },
+    { variant: 'default', stableLoading: true, preserveFilterHeight: false, reserve: false },
+    { variant: 'review', stableLoading: true, preserveFilterHeight: false, reserve: true },
+    { variant: 'embedded', stableLoading: true, preserveFilterHeight: false, reserve: true },
+    { variant: 'review', stableLoading: false, preserveFilterHeight: false, reserve: false },
+    { variant: 'drilldown', stableLoading: true, preserveFilterHeight: false, reserve: false },
+  ] as const)('reserves the filter height for $variant (stable=$stableLoading, opt-in=$preserveFilterHeight)', async ({ variant, stableLoading, preserveFilterHeight, reserve }) => {
     const member = { id: 1, root_review_id: 1, employee_no: 'E1', display_name: '筛选前成员' } as ProjectMember
     const filters = { logic: 'and' as const, conditions: [] }
     vi.mocked(projectManagementApi.cycleMembers).mockResolvedValueOnce({ items: [member], total: 1, page: 1, page_size: 50 })
-    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, filters, preserveFilterHeight, stableLoading: true, showExport: false } })
-    expect(wrapper.find('.member-entry-loading').exists()).toBe(true)
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, cycleId: 7, filters, variant, preserveFilterHeight, stableLoading, showExport: false } })
+    expect(wrapper.find('.member-entry-loading').exists()).toBe(stableLoading)
+    expect(wrapper.find('.member-entry-loading--team').exists()).toBe(stableLoading && (variant === 'review' || variant === 'embedded'))
     expect(wrapper.find('.member-filter-refresh').exists()).toBe(false)
     await flushPromises()
     const heading = wrapper.get('thead').element
@@ -106,14 +114,40 @@ describe('cycle member advanced filters', () => {
     vi.mocked(projectManagementApi.cycleMembers).mockImplementationOnce(() => new Promise(done => { resolvePage = done }))
     await wrapper.setProps({ filters: applied })
     expect(wrapper.get('thead').element).toBe(heading)
-    expect(wrapper.find('.member-filter-refresh').exists()).toBe(preserveFilterHeight)
-    expect((wrapper.get('.performance-management-table').element as HTMLElement).style.getPropertyValue('--performance-member-filter-body-height')).toBe(preserveFilterHeight ? '450px' : '')
+    expect(wrapper.find('.member-filter-refresh').exists()).toBe(reserve)
+    expect((wrapper.get('.performance-management-table').element as HTMLElement).style.getPropertyValue('--performance-member-filter-body-height')).toBe(reserve ? '450px' : '')
     expect(wrapper.text()).not.toContain(member.display_name)
-    expect(wrapper.findAll('tbody [role="progressbar"]')).toHaveLength(1)
+    expect(wrapper.findAll('tbody [role="progressbar"]')).toHaveLength(stableLoading ? 1 : 0)
     resolvePage({ items: [], total: 0, page: 1, page_size: 50 })
     await flushPromises()
     expect(wrapper.find('.member-filter-refresh').exists()).toBe(false)
-    expect(wrapper.text()).toContain('暂无成员')
+    expect(wrapper.text()).toContain(variant === 'drilldown' ? '暂无人员' : '暂无成员')
+  })
+
+  it('keeps the spinner in the visible part of a team list until the latest filter settles', async () => {
+    const viewport = document.createElement('div')
+    viewport.style.overflowY = 'auto'
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ top: 200, bottom: 450 } as DOMRect)
+    const empty = { items: [], total: 0, page: 1, page_size: 50 }
+    let finishOld!: (value: ProjectMemberPage) => void
+    let denyLatest!: (cause: unknown) => void
+    const provider = vi.fn().mockResolvedValueOnce(empty)
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { denyLatest = reject }))
+    const wrapper = mount(ProjectMemberListPanel, { attachTo: viewport, props: { projectId: 0, cycleId: 7, filters: { logic: 'and', conditions: [] }, variant: 'review', stableLoading: true, provider, showExport: false } })
+    await flushPromises()
+    vi.spyOn(wrapper.get('tbody').element, 'getBoundingClientRect').mockReturnValue({ height: 900, top: -100, bottom: 800 } as DOMRect)
+    await wrapper.setProps({ filters: applied })
+    await wrapper.setProps({ filters: { logic: 'and', conditions: [] } })
+    finishOld(empty)
+    await flushPromises()
+    const style = (wrapper.get('.member-filter-refresh').element as HTMLElement).style
+    expect(style.getPropertyValue('--performance-member-filter-spinner-center')).toBe('425px')
+    expect(style.getPropertyValue('--performance-member-filter-body-height')).toBe('900px')
+    denyLatest({ response: { status: 403 } })
+    await flushPromises()
+    expect(wrapper.find('.member-filter-refresh').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('你没有当前成员范围的访问权限')
   })
 
   it.each([true, false])('keeps fallback columns hidden after a column-preference rejection and until retry succeeds (stableLoading=%s)', async stableLoading => {

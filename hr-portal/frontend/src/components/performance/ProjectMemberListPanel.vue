@@ -75,6 +75,7 @@ const emit = defineEmits<{
 }>()
 const columnKeys = defineModel<string[] | null>('columnKeys', { default: null })
 const drilldown = computed(() => props.variant === 'drilldown')
+const stableTeamList = computed(() => props.stableLoading && (props.variant === 'review' || props.variant === 'embedded'))
 const selectedKeys = ref<string[]>([])
 const memberSelectionKey = (member: MemberRow) => props.cycleId ? String(member.root_review_id || `${member.project_id}:${member.employee_no}`) : member.employee_no
 const selectedRows = ref<Record<string, MemberRow>>({})
@@ -311,9 +312,15 @@ function measureFilterLoadingSpace() {
   const body = panel.value?.querySelector('tbody')?.getBoundingClientRect()
   if (!body?.height) return null
   const headerBottom = panel.value?.querySelector('thead')?.getBoundingClientRect().bottom ?? 0
-  const scrollBottom = panel.value?.closest('.management-content')?.getBoundingClientRect().bottom ?? window.innerHeight
-  const top = Math.max(body.top, headerBottom, 0)
-  const bottom = Math.min(body.bottom, scrollBottom, window.innerHeight)
+  let top = Math.max(body.top, headerBottom, 0)
+  let bottom = Math.min(body.bottom, window.innerHeight)
+  for (let parent = panel.value?.parentElement; parent; parent = parent.parentElement) {
+    if (['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(parent).overflowY)) {
+      const bounds = parent.getBoundingClientRect()
+      top = Math.max(top, bounds.top)
+      bottom = Math.min(bottom, bounds.bottom)
+    }
+  }
   const center = bottom > top ? (top + bottom) / 2 - body.top : body.height / 2
   return { height: body.height, center }
 }
@@ -321,7 +328,7 @@ const loadMembers = async (reason?: 'filter') => {
   const sequence = ++requestSequence
   const scope = memberScopeKey.value
   const query = { ...memberCriteria(), page: page.value, pageSize: pageSize.value }
-  filterLoadingSpace.value = reason === 'filter' && props.preserveFilterHeight && loadedMemberScope.value === scope && showMemberTable.value
+  filterLoadingSpace.value = reason === 'filter' && (props.preserveFilterHeight || stableTeamList.value) && loadedMemberScope.value === scope && showMemberTable.value
     ? (loading.value ? filterLoadingSpace.value : measureFilterLoadingSpace())
     : null
   loading.value = true
@@ -653,7 +660,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
     <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />
     <PerformanceTableSummary v-if="showMemberTable" :total="total" :hidden-column-count="hiddenColumnCount" @columns="openColumnDrawer" />
     <p v-if="preferenceError && !preferenceLoading" role="alert">{{ preferenceError }} <UiButton variant="text" @click="loadPreference">重试</UiButton></p>
-    <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" :label="drilldown ? '正在加载人员列表' : '正在加载成员列表'" />
+    <PerformanceLoadingIndicator v-else-if="awaitingTable && (!error || preferenceLoading)" class="member-entry-loading" :class="{ 'member-entry-loading--team': stableTeamList }" :label="drilldown ? '正在加载人员列表' : '正在加载成员列表'" />
     <div v-else-if="awaitingTable && error" class="member-state member-state--error" role="alert">{{ error }} <UiButton variant="text" @click="loadMembers()">重试</UiButton></div>
     <PerformanceManagementTable
       v-else-if="showMemberTable"
@@ -730,6 +737,7 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
 .member-list-panel--fill-surface { display: flex; flex: 1 0 auto; flex-direction: column; background: transparent; box-shadow: none; }
 .member-list-toolbar{height:var(--control-height)}
 .member-entry-loading { min-block-size: min(var(--performance-tab-loading-content-height), 65dvh); }
+.member-entry-loading--team { min-block-size: max(var(--performance-member-list-entry-min-height), min(var(--performance-tab-loading-content-height), 65dvh)); }
 .member-list-panel--fill-surface .member-entry-loading { flex: 1; min-block-size: var(--performance-loading-size); background: transparent; }
 .member-list-panel :deep(.member-filter-refresh .ui-table__row--loading > .ui-table__state) { height: var(--performance-member-filter-body-height); vertical-align: top; }
 .member-list-panel :deep(.member-filter-refresh .member-filter-spinner) { position: absolute; inset-inline: 0; inset-block-start: var(--performance-member-filter-spinner-center); transform: translateY(-50%); }
