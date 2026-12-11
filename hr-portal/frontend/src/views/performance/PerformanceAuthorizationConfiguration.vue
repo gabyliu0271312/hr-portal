@@ -34,6 +34,7 @@ const searchPlaceholder = computed(() => isRuleTab.value ? '通过角色名称�
 const dialogVisible = ref(false)
 const dialogMode = ref<'users' | 'rules'>('users')
 const userRows = ref<PerformanceUserAuthorization[]>([])
+const keyedUserRows = computed(() => userRows.value.map(row => ({ ...row, subjectKey: `${row.subject_type ?? 'PORTAL_USER'}:${row.user_id}` })))
 const ruleRows = ref<PerformanceAuthRule[]>([])
 const ruleOptions = usePerformanceAuthorizationRuleOptions(computed(() => isRuleTab.value && ruleRows.value.length > 0))
 const total = ref(0)
@@ -102,7 +103,7 @@ async function revoke() {
   if (!pendingRevoke.value || revoking.value) return
   revoking.value = true
   try {
-    await performanceUserAuthorizationApi.revoke(pendingRevoke.value.user_id)
+    await performanceUserAuthorizationApi.revoke(pendingRevoke.value.user_id, pendingRevoke.value.subject_type)
     revokeVisible.value = false
     if (userRows.value.length === 1 && page.value > 1) page.value -= 1
     await loadRows()
@@ -139,7 +140,7 @@ async function exportRows() {
   const result = await performanceUserAuthorizationApi.exportAll(keyword.value)
   return [
     ['选择用户', '授权角色', '更新人', '最近更新时间'],
-    ...result.items.map(item => [`${item.display_name}（${item.employee_no}）`, item.roles.map(role => role.name).join('、'), item.updated_by || '--', formatDisplayDateTime(item.updated_at)]),
+    ...result.items.map(item => [`${item.display_name}（${item.employee_no}）${item.subject_type === 'PORTAL_USER' ? '（旧 Portal 授权）' : ''}`, item.roles.map(role => role.name).join('、'), item.updated_by || '--', formatDisplayDateTime(item.updated_at)]),
   ]
 }
 
@@ -157,7 +158,7 @@ async function exportRows() {
         </PerformanceListToolbar>
         <p v-if="loadError" role="alert">{{ loadError }} <UiButton variant="text" @click="loadRows">重试</UiButton></p>
         <PerformanceManagementTable
-          :key="activeTab" :rows="isRuleTab ? ruleRows : userRows" :columns="columns" :row-key="isRuleTab ? 'id' : 'user_id'" :loading="loading" loading-text="正在加载授权配置"
+          :key="activeTab" :rows="isRuleTab ? ruleRows : keyedUserRows" :columns="columns" :row-key="isRuleTab ? 'id' : 'subjectKey'" :loading="loading" loading-text="正在加载授权配置"
           :empty-text="keyword.trim() ? '暂无匹配结果' : isRuleTab ? '暂无授权规则' : '暂无用户授权'"
           :table-aria-label="`${isRuleTab ? '按规则授权' : '指定用户授权'}列表`" pagination-aria-label="授权配置分页"
           :page="page" :page-size="pageSize" :total="total"
@@ -172,7 +173,7 @@ async function exportRows() {
           <template #cell="{ row, column }">
             <template v-if="column.key === 'subject'">
               <PerformanceAuthorizationRuleSummary v-if="isRuleTab" :scope="row.or_scope" :options="ruleOptions" />
-              <PerformanceMemberIdentity v-else size="sm" record tag :display-name="row.display_name" />
+              <PerformanceMemberIdentity v-else size="sm" record tag :display-name="row.subject_type === 'PORTAL_USER' ? `${row.display_name}（旧 Portal 授权）` : row.display_name" />
             </template>
             <PerformanceAuthorizationRoleLinks v-else-if="column.key === 'roles'" :roles="isRuleTab ? [{ id: row.role_id, name: row.role_name }] : row.roles" />
             <template v-else-if="column.key === 'updated_by'">

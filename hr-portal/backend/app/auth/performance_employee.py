@@ -31,7 +31,7 @@ REFRESH = Table("performance_feishu_directory_refresh", Base.metadata,
                 Column("retry_after", DateTime(timezone=True), nullable=False))
 
 
-def _roster():
+def employee_identity_roster():
     try:
         table = employee_roster_table()
         cols = require_employee_roster_columns(table, ("employee_no", "display_name", "employment_status"))
@@ -55,16 +55,24 @@ def _denied():
     return HTTPException(403, "未能唯一匹配在职员工")
 
 
+def eligible_employee_identities():
+    roster = employee_identity_roster()
+    other = roster.alias()
+    identity_conflict = select(other.c.id).where(other.c.id != roster.c.id, or_(
+        other.c.employee_no == roster.c.employee_no,
+        (roster.c.email != "") & (other.c.email == roster.c.email),
+        (roster.c.mobile != "") & (other.c.mobile == roster.c.mobile),
+    )).exists()
+    return roster, select(roster).where(
+        roster.c.employee_no != "", roster.c.status == "在职",
+        or_(roster.c.email != "", roster.c.mobile != ""), ~identity_conflict,
+    )
+
+
 async def live_employee(db, roster_id, binding=None):
-    roster = _roster()
-    person = (await db.execute(select(roster).where(roster.c.id == roster_id))).one_or_none()
-    if not person or not person.employee_no or person.status != "在职" or (not person.email and not person.mobile):
-        raise _denied()
-    if binding is not None and not hmac.compare_digest(binding, _binding(person)):
-        raise _denied()
-    collisions = [roster.c.employee_no == person.employee_no]
-    collisions.extend(roster.c[field] == person._mapping[field] for field in ("email", "mobile") if person._mapping[field])
-    if await db.scalar(select(roster.c.id).where(roster.c.id != person.id, or_(*collisions)).limit(1)) is not None:
+    roster, eligible = eligible_employee_identities()
+    person = (await db.execute(eligible.where(roster.c.id == roster_id))).one_or_none()
+    if not person or (binding is not None and not hmac.compare_digest(binding, _binding(person))):
         raise _denied()
     return person
 
@@ -110,7 +118,7 @@ async def refresh_directory(db):
     await db.commit()
     if claimed != lease:
         raise HTTPException(429, "员工索引刷新中或尚在冷却期")
-    roster = _roster()
+    roster = employee_identity_roster()
     people = (await db.execute(select(roster))).all()
     await db.commit()
     active = [p for p in people if p.status == "在职" and p.employee_no]
@@ -190,7 +198,7 @@ async def trusted_portal_user(db, person):
     if user_link and (not user_link.is_active or user_link.employee_no != person.employee_no):
         return None
     if user.email and binding:
-        roster = _roster()
+        roster = employee_identity_roster()
         if await db.scalar(select(roster.c.id).where(roster.c.email == user.email.strip().lower(), roster.c.id != person.id).limit(1)) is not None:
             return None
     return user
@@ -203,7 +211,7 @@ async def can_enter_independently(db, user):
     try:
         require_app()
         async with db.begin_nested():
-            roster = _roster()
+            roster = employee_identity_roster()
             link = await db.scalar(select(PerformanceIdentityLink.employee_no).where(
                 PerformanceIdentityLink.portal_user_id == user.id, PerformanceIdentityLink.is_active.is_(True)))
             conditions = []

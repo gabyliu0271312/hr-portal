@@ -123,6 +123,10 @@ PM-001-T02 + PM-001-T03 -> PM-001-T04 -> PM-001-T05
   - 修复版验证：授权 API 42 passed、3 failed，仍为上文三个系统角色目录基线失败。隔离 FastAPI + SQLite 通过身份冲突、分页、过期编辑、保存回读回归；撤销锁范围只做 PostgreSQL 方言编译验证。授权弹窗和共享选择器 31 passed，类型检查通过，`check:ui-diff -- origin/main` 检查 7 个变更文件、0 新增违规，Vite 构建成功。
   - 修复版浏览器：Chromium（390×844，隔离 API）验证焦点进入/返回、Shift+Tab、Esc 分层、加载下一页、输入长关键词时保留已选工号，以及编辑带版本收到 409 后保留表单；无页面异常。已查看[窄屏实现截图](../../ui-blueprints/PM-001-T09-single-user-authorization-review-fixes-20261209.png)。未做真实 PostgreSQL 并发、生产登录或部署验收，T09 整卡仍未勾选。
   - 2026-12-09 白色容器对齐：飞书只读实测「选择用户」「授权角色」同处一张白卡，卡宽 800px、距页头 20px、内边距 20px、圆角 8px。添加/编辑复用规则授权所用的 `UiSurface` 和既有 token，不改接口及权限。授权弹窗 8 项回归通过，UI 门禁无新增违规，Vite 构建通过。Chromium（隔离 API）实测 1280px 下卡宽 800px、390px 下卡宽 350px，均无横向溢出，角色下拉可用键盘打开和关闭；已查看[桌面实现截图](../../ui-blueprints/PM-001-T09-single-user-authorization-white-surface-20261209.png)。
+  - 2026-12-11 标签对齐：原位置、全屏壳、必填、搜索及保存行为不变；两字段启用共享 `PerformanceFormItem` 的全局标签 token，其他调用保持默认样式，不涉 UCP、数据库或权限。`vitest run --no-cache` 定向运行授权弹窗、共享选择器、授权列表三个测试文件，48 项通过（包含两个真实标签和必填标记）；两个改动 Vue 文件 `check-ui-rules.mjs --files` 0 违规。无独立浏览器视觉或生产验收，T09 整卡仍未完成。
+  - 2026-12-11 主体纠正（用户确认，覆盖上文主体和不改模型约束）：复用 CR-022 实时花名册身份校验、`RoleAssignment` 与原授权 API。新增仅有效 `EMPLOYEE/GLOBAL`，使用花名册 ID 及工号双校验；现有 Portal、独立管理员、规则与其他作用域不迁移、不同 ID 空间不互相撤销。绩效会话逐请求读取，已有快照不回写。修改范围：员工身份查询、访问上下文、项目授权实时读取、角色授权路由/模型、原前端 API、授权表单/列表/角色详情、对应测试与本文档，不做新入口、外部系统或生产操作。
+  - 迁移：`0339_perf_lifecycle_notices` 先独立合入 `main`（PR #113）；`0340_perf_employee_grants` 接 0339，仅增加列与约束，无旧数据回填。`alembic heads` 仅有 0340，0338↔0340 PostgreSQL 离线 SQL 均生成；有员工授权时旧约束会阻止降级，不删除授权证据。未执行真实 PostgreSQL 迁移或部署。
+  - 主干基线复验：`pytest tests/test_performance_user_authorization.py tests/test_performance_feishu_sso.py -q --tb=short` 共 61 项通过、3 项既有系统角色 PATCH 失败（400「系统角色不可编辑」，非本次路径）。覆盖无 Portal 选人、碰撞/离职拒绝、新旧隔离、精确工号优先和分页、过期编辑拒绝、提交前回读、绩效会话逐请求授予与撤销、Portal 权限不变。前端授权弹窗/选择器/授权配置/角色配置 4 文件 78 项通过；`vue-tsc --noEmit`、Vite 构建通过，UI 本地门禁 0 新增违规。未做真实浏览器复验，T09 整卡未勾选。
 
 ## PM-001-T11 授权/转交采集对齐修复（2026-11-09 用户确认）
 
