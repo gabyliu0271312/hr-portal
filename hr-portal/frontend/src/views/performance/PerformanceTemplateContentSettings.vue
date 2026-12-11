@@ -302,6 +302,7 @@ import { resolveRatingOptions } from '@/components/performance/performanceRating
 const props = defineProps<{ templateId?: number | null }>()
 
 const selectedStage = ref<string | null>(null)
+let initialStageDraft: string | null = null
 const activeTab = ref('fill')
 const loading = ref(false)
 const stages = ref<Array<{ id: string; nodeType: string; icon: string; title: string; executor: string; executorRoleCode: string | null }>>([])
@@ -871,6 +872,7 @@ function handleContentAction(key: string) {
 }
 function handleTabChange(tab: string) {
   syncSelectedStageContents()
+  initialStageDraft = null
   activeTab.value = tab
   loadSelectedStageContents()
 }
@@ -910,6 +912,10 @@ function setConfiguredContents(contents: PerformanceTemplateContent[], preserveR
     const allowView = reference ? supportsResultViewSettings(content, item) : (activeTab.value === 'fill' || isCalibration.value) && supportsStageItemView(selectedStageData.value?.nodeType, content, item)
     return [`${content.id}:${item.id}`, preserveReferenceSettings && reference && itemSettings.value[`${content.id}:${item.id}`] || (reference ? { ...normalizeItemSettings(item.settings, true), mode: 'view' as const, required: false } : normalizeItemSettings(item.settings, allowView))]
   })))
+  if (initialStageDraft !== null) initialStageDraft = stageDraftSnapshot()
+}
+function stageDraftSnapshot() {
+  return JSON.stringify([configuredContents.value, resultReferenceContents.value, rootSettings.value, itemSettings.value])
 }
 // 内容库为唯一权威（对齐飞书共享 templateItem）：库内只保留内容定义，
 // 节点侧只保存引用（content_bindings）与本环节的显示设置，切换环节时按库重新投影。
@@ -1019,6 +1025,7 @@ function syncSelectedStageContents() {
   // 校准/复议处理的供调整内容由 settings/运行时投影承载（无需同步 node.content）；
   // 参考内容页签与其他环节一致，需把 reference 关系同步回节点。
   if (!selectedStage.value || ((isCalibration.value || isResultReconsiderationFill.value) && !isReferenceTab.value)) return
+  if (initialStageDraft !== null && initialStageDraft === stageDraftSnapshot()) return
   const node = workflowNodes.value.find((item) => item.node_id === selectedStage.value)
   if (!node) return
   if (isReferenceTab.value || isResultView.value) {
@@ -1043,6 +1050,7 @@ function loadSelectedStageContents() {
 function selectStage(id: string) {
   clearContentSelection()
   syncSelectedStageContents()
+  initialStageDraft = null
   selectedStage.value = id
   const node = workflowNodes.value.find((item) => item.node_id === id)
   activeTab.value = getStageContentTabs(node?.node_type, getEvaluationExecutorKind(node?.executor_role_code))[0]?.key || 'fill'
@@ -1311,7 +1319,16 @@ onMounted(async () => {
   void loadRatingOptions()
   void loadTagOptions()
   loading.value = true
-  try { const data = await performanceTemplateApi.getWorkflow(props.templateId); updateEditableScope(data); applyWorkflowNodes(data.nodes || [], data.content_library || []) } finally { loading.value = false }
+  try {
+    const data = await performanceTemplateApi.getWorkflow(props.templateId)
+    updateEditableScope(data)
+    applyWorkflowNodes(data.nodes || [], data.content_library || [])
+    const firstStage = stages.value[0]
+    if (firstStage) {
+      selectStage(firstStage.id)
+      initialStageDraft = stageDraftSnapshot()
+    }
+  } finally { loading.value = false }
 })
 </script>
 
