@@ -686,7 +686,21 @@ async def _handler_people_avatar_refresh(job, db, triggered_by):
         raise RuntimeError("Avatar cache database update failed") from None
 
 
+async def _handler_performance_feishu_directory(job, db, triggered_by):
+    from app.auth.performance_employee import refresh_directory
+    from app.core.config import settings
+    from app.core.db import get_session_factory
+    from app.identity_switch.service import current_switch
+
+    if not settings.PERFORMANCE_FEISHU_ENABLED or not job.enabled or job.business_id != 0 or current_switch.get() is not None:
+        return 0, "绩效员工索引刷新未执行"
+    async with get_session_factory()() as directory_db:
+        result = await refresh_directory(directory_db)
+    return result["matched"], f"未匹配 {result['unmatched']} 人"
+
+
 JOB_HANDLERS: dict[str, HandlerFn] = {
+    "performance_feishu_directory": _handler_performance_feishu_directory,
     "people_avatar_refresh": _handler_people_avatar_refresh,
     "performance_project_start": _handler_performance_project_start,
     "performance_start_recovery": _handler_performance_start_recovery,

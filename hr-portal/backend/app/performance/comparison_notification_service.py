@@ -6,7 +6,7 @@ import json
 from sqlalchemy import select
 
 from app.performance.models import (
-    PerformanceComparisonNotification, PerformanceCycle, PerformanceIdentityLink,
+    PerformanceComparisonNotification, PerformanceCycle,
     PerformanceNodeTask, PerformanceNotificationSetting, PerformanceProject,
     PerformanceProjectNodeSnapshot, PROJECT_STATUS_STARTED,
 )
@@ -253,6 +253,8 @@ def _delivery_outcome(result, log):
         if not any(item.get("message_id") for item in snapshots):
             return "skipped", "NOTIFICATION_BLOCKED"
         return "sent", None
+    if snapshots and all(item.get("status") == "resolve_error" for item in snapshots):
+        return "retrying", "; ".join(result.errors) or "TASK_HANDLER_IDENTITY_NOT_FOUND"
     # The shared transport swallows timeouts as generic failed rows. Only an
     # explicit Feishu API rejection is safe to retry; all other results are unknown.
     errors = [item.get("msg", "") for item in snapshots if item.get("status") != "success"]
@@ -265,8 +267,8 @@ async def dispatch_notifications(db, claimed_ids, run_id):
     from app.core.config import settings
     from app.integrations.feishu.models import FeishuNotificationLog
     from app.integrations.feishu.notification_service import send_notification
-    from app.integrations.feishu.schemas import CardButtonConfig, FixedUsersRule, MessageConfig, NotificationConfig
-    from app.users.models import User
+    from app.integrations.feishu.receiver_resolver import performance_notification_config, performance_task_url
+    from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 
     processed = 0
     for notification_id in claimed_ids:
@@ -285,21 +287,17 @@ async def dispatch_notifications(db, claimed_ids, run_id):
                 or not await _still_authorized(db, row, cycle, project, tasks)):
             row.status, row.last_error = "skipped", "COMPARISON_NO_LONGER_AUTHORIZED"
             continue
-        user = await db.scalar(select(User).join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id).where(
-            PerformanceIdentityLink.employee_no == row.recipient_ref,
-            PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True),
-        ))
         now = datetime.now(UTC)
-        if user is None or not user.feishu_user_id:
+        url = performance_task_url(row.recipient_task_id, row.project_id)
+        config = await performance_notification_config(db, row.recipient_ref,
+            message=MessageConfig(title_template="绩效评估差异提醒", content_template="相关环节的正式评估结果存在差异，请进入绩效任务查看授权内容。"),
+            card_button=CardButtonConfig(enabled=bool(settings.PUBLIC_BASE_URL), text="查看评估", url=url),
+        )
+        if config is None:
             _retry(row, "TASK_HANDLER_IDENTITY_NOT_FOUND", now)
             continue
-        url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/performance/review/template-task?task_id={row.recipient_task_id}&project_id={row.project_id}"
         try:
-            result = await send_notification(NotificationConfig(
-                receivers=[FixedUsersRule(type="fixed_users", user_ids=[user.id])],
-                message=MessageConfig(title_template="绩效评估差异提醒", content_template="相关环节的正式评估结果存在差异，请进入绩效任务查看授权内容。"),
-                card_button=CardButtonConfig(enabled=bool(settings.PUBLIC_BASE_URL), text="查看评估", url=url),
-            ), {}, db, biz_type="performance_comparison", biz_id=row.event_key)
+            result = await send_notification(config, {}, db, biz_type="performance_comparison", biz_id=row.event_key)
             row.notification_log_id = result.log_id
             log = await db.get(FeishuNotificationLog, result.log_id) if result.log_id is not None else None
             outcome, error = _delivery_outcome(result, log)

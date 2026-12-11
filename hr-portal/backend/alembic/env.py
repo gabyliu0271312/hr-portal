@@ -21,6 +21,7 @@ from app.core.db import Base
 from app.identity_switch import models as _identity_switch_models
 from app.users import models as _users_models  # noqa: F401
 from app.auth import feishu_user_grant as _feishu_user_grant  # noqa: F401
+from app.auth import performance_employee as _performance_employee, performance_feishu_oauth as _performance_oauth  # noqa: F401
 from app.field_category import models as _field_cat_models  # noqa: F401
 from app.datasources import models as _datasources_models  # noqa: F401
 from app.data import models as _data_models  # noqa: F401

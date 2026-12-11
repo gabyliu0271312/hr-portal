@@ -1,7 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { useUserStore } from '@/stores/user'
-import { getToken, setUnauthorizedHandler } from '@/api/client'
+import { getPerformanceToken, getToken, PORTAL_TOKEN_KEY, setUnauthorizedHandler } from '@/api/client'
+import { performanceEntry, performanceHome, performanceReturnPath } from '@/utils/performanceFeishu'
 import { performanceApi } from '@/api/performance'
 import { canManagePerformanceSettings } from '@/utils/performanceSettingsAccess'
 import { resolvePageTitle } from '@/utils/pageTitle'
@@ -24,6 +25,18 @@ const routes: RouteRecordRaw[] = [
     path: '/login',
     name: 'Login',
     component: () => import('@/views/auth/Login.vue'),
+    meta: { public: true },
+  },
+  {
+    path: performanceEntry,
+    name: 'PerformanceFeishuEntry',
+    component: () => import('@/views/auth/FeishuCallback.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/auth/performance/feishu/callback',
+    name: 'PerformanceFeishuCallback',
+    component: () => import('@/views/auth/FeishuCallback.vue'),
     meta: { public: true },
   },
   {
@@ -903,6 +916,26 @@ router.beforeEach(async (to) => {
   if (to.meta.public) return true
 
   const userStore = useUserStore()
+  const isPerformance = to.path.startsWith('/performance/')
+  const entry = { path: performanceEntry, query: { redirect: performanceReturnPath(to.fullPath) } }
+  if (getPerformanceToken()) {
+    if (!isPerformance) return performanceHome
+    try {
+      const context = userStore.performanceContext || await userStore.refreshPerformance()
+      const requirement = to.meta.requiredMenuCode || to.meta.menuCode
+      if (typeof requirement === 'string' && !context.portal_entry_permissions.includes(requirement)) {
+        return requirement === 'performance.app' ? entry : performanceHome
+      }
+      if (to.meta.requiresPerformanceSettingsAccess) {
+        if (!canManagePerformanceSettings(context.portal_entry_permissions, context)) return performanceHome
+        const permission = to.meta.requiredPerformancePermission
+        if (typeof permission === 'string' && !context.permission_codes.includes(permission)) return performanceHome
+      }
+      return true
+    } catch {
+      return entry
+    }
+  }
   const token = getToken()
 
   if (!token) {
@@ -951,10 +984,17 @@ router.afterEach((to) => {
   document.title = resolvePageTitle(to)
 })
 
-// 401 时让 client 通知路由跳到 /login
-setUnauthorizedHandler(() => {
-  if (router.currentRoute.value.name !== 'Login') {
-    router.push({ name: 'Login' })
+window.addEventListener('storage', event => {
+  if ((event.key === PORTAL_TOKEN_KEY || event.key === null) && !getPerformanceToken()) window.location.reload()
+})
+
+setUnauthorizedHandler(standalone => {
+  useUserStore().clearIdentity()
+  const route = router.currentRoute.value
+  if (standalone) {
+    if (!route.meta.public) void router.replace({ path: performanceEntry, query: { redirect: performanceReturnPath(route.fullPath) } })
+  } else if (route.name !== 'Login') {
+    void router.push({ name: 'Login' })
   }
 })
 

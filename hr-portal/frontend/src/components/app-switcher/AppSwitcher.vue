@@ -15,7 +15,7 @@
     <Teleport to="body">
       <transition name="app-switcher">
         <div
-          v-if="open"
+          v-if="open && availableApps.length > 1"
           ref="panel"
           class="app-switcher__panel"
           role="dialog"
@@ -48,6 +48,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { APP_CATALOG, type AppMeta } from '@/constants/appCatalog'
+import { performanceEntry } from '@/utils/performanceFeishu'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{ current: string }>()
@@ -59,10 +60,14 @@ const trigger = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const open = ref(false)
 
-/** 当前用户有权访问的应用；portal 恒可进入，其余按入口/后台权限码过滤 */
+const canExchange = ref(false)
+let generation = 0
+
 const availableApps = computed<AppMeta[]>(() => {
+  if (userStore.standalone) return APP_CATALOG.filter(app => app.key === 'performance' || (app.key === 'portal' && canExchange.value && userStore.performanceContext?.can_switch_to_portal === true))
   const codes = new Set(userStore.menus.map((m) => m.code))
   return APP_CATALOG.filter((app) => {
+    if (app.key === 'performance' && userStore.canEnterPerformanceIndependently) return true
     if (app.key === 'portal') return true
     if (app.menuCode && codes.has(app.menuCode)) return true
     if (app.adminCode && codes.has(app.adminCode)) return true
@@ -72,8 +77,15 @@ const availableApps = computed<AppMeta[]>(() => {
 
 const current = computed<AppMeta | null>(() => APP_CATALOG.find((a) => a.key === props.current) ?? null)
 
-function toggle() {
+async function toggle() {
   if (open.value) { close(); return }
+  const attempt = ++generation
+  canExchange.value = false
+  try {
+    const allowed = await userStore.refreshAppAccess(props.current === 'performance')
+    if (generation !== attempt || !allowed) return
+    canExchange.value = props.current === 'performance'
+  } catch { return }
   // 单应用时点击无反应：不打开弹窗、不跳转
   if (availableApps.value.length <= 1) return
   open.value = true
@@ -95,6 +107,15 @@ function close() {
 async function openApp(app: AppMeta) {
   open.value = false
   if (app.key === current.value?.key) return
+  if (props.current === 'performance' && app.key === 'portal') {
+    if (!canExchange.value) return
+    canExchange.value = false
+    try { if (!await userStore.switchToPortal()) return } catch { return }
+  }
+  if (app.key === 'performance' && userStore.canEnterPerformanceIndependently && !userStore.menus.some(m => m.code === app.menuCode)) {
+    await router.push(performanceEntry)
+    return
+  }
   await router.push(app.entryPath)
 }
 
@@ -111,19 +132,19 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onOutsideClick))
 
 <style scoped>
 .app-switcher { display: inline-flex; }
-.app-switcher__trigger { display: grid; width: 32px; height: 32px; grid-template-columns: repeat(3, 4px); grid-template-rows: repeat(3, 4px); place-content: center; gap: 4px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #646a73; cursor: pointer; }
-.app-switcher__trigger i { display: block; width: 4px; height: 4px; border-radius: 1px; background: currentColor; }
-.app-switcher__trigger:hover { background: #f1f2f4; color: var(--color-primary); }
-.app-switcher__trigger:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.app-switcher__trigger { display: grid; width: var(--control-height); height: var(--control-height); grid-template-columns: repeat(3, var(--spacing-1)); grid-template-rows: repeat(3, var(--spacing-1)); place-content: center; gap: var(--spacing-1); padding: 0; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--perf-n-600); cursor: pointer; }
+.app-switcher__trigger i { display: block; width: var(--spacing-1); height: var(--spacing-1); border-radius: var(--ui-control-border-width); background: currentColor; }
+.app-switcher__trigger:hover { background: var(--ui-app-switcher-hover); color: var(--color-primary); }
+.app-switcher__trigger:focus-visible { outline: var(--radius-xs) solid var(--color-primary); outline-offset: var(--radius-xs); }
 
-.app-switcher__panel { position: fixed; top: 48px; left: 16px; z-index: 3000; width: 312px; max-width: calc(100vw - 24px); padding: 12px; border: 1px solid var(--color-border); border-radius: var(--radius-lg, 8px); background: var(--color-bg-card); box-shadow: var(--shadow-popover, 0 8px 20px rgba(31, 35, 41, 0.10)); }
-.app-switcher__title { padding: 0 4px 8px; color: var(--color-text-secondary); font-size: 12px; }
-.app-switcher__grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
-.app-switcher__item { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px 8px; border: 0; border-radius: var(--radius-md, 6px); background: transparent; color: var(--color-text-primary); cursor: pointer; font-size: 12px; text-align: center; }
+.app-switcher__panel { position: fixed; top: calc(2 * var(--spacing-6)); left: var(--spacing-4); z-index: 3000; width: var(--ui-app-switcher-width); max-width: calc(100vw - var(--spacing-6)); padding: var(--spacing-3); border: var(--ui-control-border-width) solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-bg-card); box-shadow: var(--shadow-popover); }
+.app-switcher__title { padding: 0 var(--spacing-1) var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-xs); }
+.app-switcher__grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: calc(var(--spacing-1) / 2); }
+.app-switcher__item { display: flex; flex-direction: column; align-items: center; gap: calc(var(--spacing-3) / 2); padding: var(--spacing-25) calc(var(--spacing-3) / 2) var(--spacing-2); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--color-text-primary); cursor: pointer; font-size: var(--font-size-xs); text-align: center; }
 .app-switcher__item:hover { background: var(--color-bg-hover); color: var(--color-primary); }
 .app-switcher__item--active { background: var(--color-primary-light); color: var(--color-primary); }
-.app-switcher__item-icon { width: 36px; height: 36px; }
+.app-switcher__item-icon { width: var(--ui-app-switcher-icon-size); height: var(--ui-app-switcher-icon-size); }
 
 .app-switcher-enter-active, .app-switcher-leave-active { transition: opacity 140ms ease, transform 140ms ease; }
-.app-switcher-enter-from, .app-switcher-leave-to { opacity: 0; transform: translateY(-4px); }
+.app-switcher-enter-from, .app-switcher-leave-to { opacity: 0; transform: translateY(calc(-1 * var(--spacing-1))); }
 </style>

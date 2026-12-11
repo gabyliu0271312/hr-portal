@@ -19,7 +19,7 @@ vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
   return { ...actual, performanceApi: { ...actual.performanceApi, getAccessContext: vi.fn().mockResolvedValue({ permission_codes: [], portal_entry_permissions: ['performance.app'] }) } }
 })
-vi.mock('@/api/client', () => ({ api: { get: vi.fn() }, getToken: () => null }))
+vi.mock('@/api/client', () => ({ api: { get: vi.fn() }, getToken: () => null, getPerformanceToken: () => null }))
 
 function navigation(canReview: boolean, canManage: boolean) {
   const cycle = { cycle_id: 2, cycle_name: '2026周期', cycle_start_at: '2026-01-01', cycle_end_at: '2026-12-31' }
@@ -56,6 +56,19 @@ describe('PerformanceLayout cycle navigation', () => {
     Object.assign(route, { path: '/performance/workbench', name: 'PerformanceWorkbench', meta: { hideAside: false } })
     push.mockReset()
     replace.mockReset()
+  })
+
+  it('独立员工显示绩效身份，不调用 Portal 专用身份接口或助手', async () => {
+    const user = useUserStore()
+    user.standalone = true
+    user.performanceContext = { subject_type: 'EMPLOYEE', subject_id: 2, display_name: '员工', account_type: null, portal_entry_permissions: ['performance.app'], permission_codes: [] }
+    vi.mocked(identitySwitchApi.capability).mockClear()
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.get('.user-name').text()).toBe('员工')
+    expect(wrapper.text()).not.toContain('消息测试记录')
+    expect(wrapper.findComponent({ name: 'GlobalAiAssistant' }).exists()).toBe(false)
+    expect(identitySwitchApi.capability).not.toHaveBeenCalled()
   })
 
   it('shows tabs only from the selected cycle navigation context', async () => {

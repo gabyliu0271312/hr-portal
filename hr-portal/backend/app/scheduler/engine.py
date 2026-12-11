@@ -19,6 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import settings
 from app.scheduler.handlers import get_handler
 from app.scheduler.models import JobRun, ScheduledJob
 from app.scheduler.schedule_parser import ScheduleParseError, parse_schedule
@@ -70,8 +71,12 @@ class SchedulerEngine:
                 ("performance_start_recovery", {}),
                 ("performance_employment_sync", {}),
                 ("people_avatar_refresh", {}),
+                ("performance_feishu_directory", {}),
             ):
+                if kind == "performance_feishu_directory" and not settings.PERFORMANCE_FEISHU_ENABLED:
+                    continue
                 cron = {
+                    "performance_feishu_directory": "17 */6 * * *",
                     "people_avatar_refresh": "*/2 * * * *",
                     "performance_cycle_lifecycle": "*/5 * * * *",
                     "performance_employment_sync": "0 9 * * *",
@@ -379,7 +384,7 @@ class SchedulerEngine:
 
         Scheduler 自身不直接发飞书消息；通过事件让自动化引擎决定动作。
         """
-        if kind == "people_avatar_refresh":
+        if kind in {"people_avatar_refresh", "performance_feishu_directory"}:
             return
         try:
             from app.automation.events import AutomationEvent, publish_event

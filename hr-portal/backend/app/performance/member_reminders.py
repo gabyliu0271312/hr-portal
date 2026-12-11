@@ -18,14 +18,12 @@ from app.performance.models import (
     PROJECT_STATUS_STARTED,
     PerformanceAuthorizationSnapshot,
     PerformanceAuthorizationSnapshotPerson,
-    PerformanceIdentityLink,
     PerformanceNodeTask,
     PerformanceNodeTaskAuthorization,
     PerformanceProjectMember,
     PerformanceProjectMemberSnapshot,
     PerformanceProjectNodeSnapshot,
 )
-from app.users.models import User
 
 router = APIRouter()
 
@@ -397,12 +395,8 @@ async def _member_tasks(project, employee_no, context, db, source_task_id=None, 
         delivery_mode = await _global_delivery_mode(db)
         deliverable = active_people
         if delivery_mode == "normal":
-            deliverable = set((await db.execute(select(PerformanceIdentityLink.employee_no).join(
-                User, User.id == PerformanceIdentityLink.portal_user_id,
-            ).where(
-                PerformanceIdentityLink.employee_no.in_(active_people), PerformanceIdentityLink.is_active.is_(True),
-                User.is_active.is_(True), User.feishu_user_id.is_not(None), User.feishu_user_id != "",
-            ))).scalars().all()) & active_people
+            from app.integrations.feishu.receiver_resolver import deliverable_performance_employees
+            deliverable = await deliverable_performance_employees(db, active_people) & active_people
         people_data = (people_by_no, deliverable)
         people_cache[people_key] = people_data
     people_by_no, deliverable = people_data

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef, watch } from 'vue'
 import { employeeSwitchEpoch, employeeSwitchSession } from './identitySwitch'
+import { getPerformanceToken } from '@/utils/performanceFeishu'
 import { getToken } from '@/api/client'
 import { performanceNavigationApi, clearPerformanceInFlightRequests, type ProjectManagementOverview, type ProjectManagementDepartmentCompletion, type PerformanceCycleNavigationItem, type PerformanceNavigationContext, type PerformanceProjectPayload, type PerformanceReviewOverview, type PerformanceWorkbenchProject, type PerformanceWorkbenchTaskGroup, type PerformanceWorkbenchTimelineNode } from '@/api/performance'
 
@@ -61,9 +62,11 @@ export interface PerformanceManagementReturnSnapshot {
   }
 }
 
+function cycleStorage() { return getPerformanceToken() ? sessionStorage : localStorage }
+
 function storedCycleId() {
   try {
-    const value = Number(localStorage.getItem(STORAGE_KEY))
+    const value = Number(cycleStorage().getItem(STORAGE_KEY))
     return Number.isFinite(value) && value > 0 ? value : null
   } catch {
     return null
@@ -89,7 +92,7 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
   const reportRequests = new Map<string, Promise<unknown>>()
   let managementReturn: { key: string; expiresAt: number; value: PerformanceManagementReturnSnapshot } | null = null
   function managementReturnKey(cycleId: number, role: string, projectId?: number) {
-    return JSON.stringify([getToken(), employeeSwitchEpoch.value, cycleId, role, projectId ?? null])
+    return JSON.stringify([getToken('performance'), employeeSwitchEpoch.value, cycleId, role, projectId ?? null])
   }
   function saveManagementReturn(cycleId: number, role: string, projectId: number | undefined, value: PerformanceManagementReturnSnapshot) {
     managementReturn = { key: managementReturnKey(cycleId, role, projectId), expiresAt: Date.now() + 300_000, value }
@@ -145,7 +148,7 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
   const teamReviewVersion = ref(0)
   const teamReviewPrefix = 'team-review:'
   function resourceScope(key: string) {
-    return `${JSON.stringify([getToken(), employeeSwitchEpoch.value, activeCycleId.value, cacheVersion.value])}:${key}`
+    return `${JSON.stringify([getToken('performance'), employeeSwitchEpoch.value, activeCycleId.value, cacheVersion.value])}:${key}`
   }
   async function loadResource<T>(key: string, loader: () => Promise<T>, ttlMs = 15_000, shouldCache?: (value: T) => boolean): Promise<T> {
     const scopedKey = resourceScope(key)
@@ -230,8 +233,8 @@ export const usePerformanceProjectContextStore = defineStore('performance-projec
     navigationReady.value = true
     if (employeeSwitchSession.value) return
     try {
-      if (cycleId) localStorage.setItem(STORAGE_KEY, String(cycleId))
-      else localStorage.removeItem(STORAGE_KEY)
+      if (cycleId) cycleStorage().setItem(STORAGE_KEY, String(cycleId))
+      else cycleStorage().removeItem(STORAGE_KEY)
     } catch {}
   }
   function setNavigation(value: PerformanceNavigationContext) {

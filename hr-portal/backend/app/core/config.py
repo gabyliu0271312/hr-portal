@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     FEISHU_DOCUMENT_TITLE_ENABLED: bool = False
     FEISHU_APP_ID: str = ""
     FEISHU_APP_SECRET: str = ""
+    PERFORMANCE_FEISHU_ENABLED: bool = False
+    PERFORMANCE_FEISHU_APP_ID: str = ""
+    PERFORMANCE_FEISHU_APP_SECRET: str = Field(default="", repr=False)
+    PERFORMANCE_FEISHU_REDIRECT_URI: str = ""
     # 绩效「OKR」参考内容的数据源：none（默认，不接入，前端展示空态）/ feishu（飞书 OKR v1 接口）
     PERFORMANCE_OKR_PROVIDER: str = "none"
     # 只取指定 OKR 周期（逗号分隔的 period_id）；为空时取该用户最近的一个 OKR

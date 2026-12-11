@@ -1023,6 +1023,50 @@ async def test_batch_accept_persists_scope_without_list_or_send(environment, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_disabled_user", [False, True])
+async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(environment, monkeypatch, has_disabled_user):
+    from app.core.config import settings
+    from app.integrations.feishu import receiver_resolver as resolver
+    from sqlalchemy import column, table
+    db, context, sender = environment
+    db.user = SimpleNamespace(id=8, is_active=False, feishu_user_id="ou_old") if has_disabled_user else None
+    db.mapped = set()
+    monkeypatch.setattr(settings, "PERFORMANCE_FEISHU_ENABLED", True)
+    monkeypatch.setattr(settings, "FEISHU_NOTIFICATION_DELIVERY_ENABLED", True)
+    monkeypatch.setattr(resolver, "employee_roster_table", lambda: table("emp_realtime_roster", column("employee_no"), column("corporate_email"), column("employment_status")))
+    execute = db.execute
+
+    async def roster_rows(stmt):
+        if "emp_realtime_roster" in str(stmt):
+            return result(["R1"])
+        return await execute(stmt)
+
+    db.execute = roster_rows
+    lookup = AsyncMock(return_value="ou_new_R1")
+    client = SimpleNamespace(send_interactive_card_to_user=AsyncMock(return_value={"data": {"message_id": "mock"}}))
+    monkeypatch.setattr(notification_service, "get_performance_feishu_client", lambda: client)
+    monkeypatch.setattr(notification_service, "resolve_performance_open_id", lookup)
+    monkeypatch.setattr(shared, "_send_performance_task_reminder", sender.real_sender)
+    response = await sending(db, context, [2])
+    assert response["accepted_task_ids"] == [2]
+    lookup.assert_awaited_once_with(db, "R1", client)
+    assert client.send_interactive_card_to_user.await_args.args[0] == "ou_new_R1"
+
+
+@pytest.mark.asyncio
+async def test_employee_only_batch_initiator_is_not_an_impersonation_or_a_portal_owner(environment):
+    from dataclasses import replace
+    from app.performance import batch_reminders as batch
+    db, context, sender = environment
+    employee = replace(context, subject_type="EMPLOYEE", subject_id=0, effective_employee_no="R1")
+    with pytest.raises(HTTPException) as exc:
+        await batch.accept_request(batch_request(), employee, db)
+    assert exc.value.status_code == 403 and exc.value.detail == "REMINDER_OWNER_FORBIDDEN"
+    sender.assert_not_awaited()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["permission", "commit"])
 async def test_batch_accept_failure_never_sends(environment, monkeypatch, failure):
     from app.performance import batch_reminders as batch

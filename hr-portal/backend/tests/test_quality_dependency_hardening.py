@@ -85,6 +85,33 @@ async def test_internal_quality_queue_creation_is_atomic_upsert():
 
 
 @pytest.mark.asyncio
+async def test_performance_directory_job_respects_rollout_and_never_uses_automation(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.auth import performance_employee
+    from app.core import db as database
+    from app.core.config import settings
+
+    db = _InternalJobDb()
+    engine = SchedulerEngine(lambda: _SessionContext(db))
+    job = SimpleNamespace(kind='performance_feishu_directory', business_id=0, enabled=True)
+    handler = get_handler(job.kind)
+    refresh = AsyncMock(return_value={'matched': 2, 'unmatched': 1})
+    monkeypatch.setattr(performance_employee, 'refresh_directory', refresh)
+    monkeypatch.setattr(database, 'get_session_factory', lambda: lambda: _SessionContext(db))
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
+    assert (await handler(job, None, 'cron'))[0] == 0
+    refresh.assert_not_awaited()
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', True)
+    await engine._ensure_internal_jobs()
+    jobs = [s.compile().params for s in db.statements if s.compile().params['kind'] == job.kind]
+    assert len(jobs) == 1 and jobs[0]['cron'] == '17 */6 * * *' and jobs[0]['business_id'] == 0
+    assert (await handler(job, None, 'cron'))[0] == 2
+    refresh.assert_awaited_once_with(db)
+    engine._session_factory = lambda: pytest.fail('目录维护不应触发自动通知')
+    await engine._publish_job_events(job_id=1, kind=job.kind, run_id=1, status='success', rows=2, message='', db=db)
+
+
+@pytest.mark.asyncio
 async def test_avatar_read_uses_current_roster_and_rejects_an_old_binding(monkeypatch):
     from datetime import UTC, datetime
     from unittest.mock import AsyncMock, Mock

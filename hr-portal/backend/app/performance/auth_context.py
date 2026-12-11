@@ -16,6 +16,7 @@ from app.core.db import get_session
 from app.core.config import settings
 from app.core.deps import bearer_scheme, user_has_op
 from app.core.jwt import (
+    TOKEN_SUBJECT_TYPE_PERFORMANCE_EMPLOYEE,
     TOKEN_SUBJECT_TYPE_PERFORMANCE_SYSTEM_ACCOUNT,
     TOKEN_SUBJECT_TYPE_PORTAL_USER,
     decode_token_payload,
@@ -59,6 +60,8 @@ class PerformanceAccessContext:
     management_role: str | None = None
     management_cycle_id: int | None = None
     management_project_id: int | None = None
+    can_switch_to_portal: bool = False
+    feishu_employee_session: bool = False
 
 
 def management_request_context(request, context):
@@ -187,6 +190,8 @@ def employee_no_in_cycle(context: PerformanceAccessContext, employee_no: str | N
     if context.subject_type == SUBJECT_TYPE_SYSTEM_ACCOUNT:
         return None
     if context.effective_employee_no:
+        if context.feishu_employee_session:
+            return employee_no if sum(p.employee_no == employee_no for p in people) == 1 else None
         return employee_no
     bound_refs = {person.employee_no for person in people if getattr(person, "portal_user_id", None) == context.subject_id}
     if employee_no is None:
@@ -218,7 +223,7 @@ async def resolve_trusted_performance_actor(
         if require_employee_identity:
             raise
         return TrustedPerformanceActor(actor_type=SUBJECT_TYPE_PORTAL_USER, actor_ref=str(context.subject_id))
-    if cycle_ref is not None and not context.effective_employee_no:
+    if cycle_ref is not None and (context.feishu_employee_session or not context.effective_employee_no):
         people = (await db.execute(select(PerformanceAuthorizationSnapshotPerson).join(
             PerformanceAuthorizationSnapshot,
             PerformanceAuthorizationSnapshot.id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
@@ -233,7 +238,9 @@ async def resolve_trusted_performance_actor(
     if employee_no:
         return TrustedPerformanceActor(actor_type="EMPLOYEE", actor_ref=employee_no)
     if require_employee_identity:
-        raise PerformanceIdentityMappingNotFound("当前 Portal 用户未映射到该周期的绩效员工快照")
+        raise PerformanceIdentityMappingNotFound("当前员工不在该周期的绩效员工快照中")
+    if context.subject_type == "EMPLOYEE":
+        raise HTTPException(403, "当前员工不在该周期的绩效员工快照中")
     return TrustedPerformanceActor(actor_type=SUBJECT_TYPE_PORTAL_USER, actor_ref=str(context.subject_id))
 
 
@@ -330,6 +337,27 @@ async def load_active_authorization(
     return role_grants, tuple(permission_rows)
 
 
+async def _portal_context(db, user, employee=None):
+    from app.auth.performance_employee import login_allowed
+
+    entries = []
+    for code in ("performance.app", "performance.admin"):
+        if await user_has_op(user, db, code, "V"):
+            entries.append(code)
+    if employee is not None and "performance.app" not in entries:
+        entries.insert(0, "performance.app")
+    if not entries and employee is None:
+        raise HTTPException(403, "无绩效应用入口权限")
+    grants, codes = await load_active_authorization(db, SUBJECT_TYPE_PORTAL_USER, user.id)
+    if "performance.admin" in entries:
+        codes = tuple(dict.fromkeys((*codes, *PERFORMANCE_PORTAL_ADMIN_PERMISSIONS)))
+    return PerformanceAccessContext(
+        SUBJECT_TYPE_PORTAL_USER, user.id, (employee.name or employee.employee_no) if employee else user.display_name, None,
+        tuple(entries), grants, codes, effective_employee_no=employee.employee_no if employee else None,
+        can_switch_to_portal=login_allowed(user), feishu_employee_session=employee is not None,
+    )
+
+
 async def get_performance_access_context(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
@@ -345,7 +373,23 @@ async def get_performance_access_context(
         raise _unauthorized("登录态无效或已过期") from exc
 
     token_subject_type = payload.get("subject_type", TOKEN_SUBJECT_TYPE_PORTAL_USER)
-    if token_subject_type == TOKEN_SUBJECT_TYPE_PERFORMANCE_SYSTEM_ACCOUNT:
+    secret = getattr(request, "headers", {}).get("X-App-Switch-Session")
+    if secret and token_subject_type != TOKEN_SUBJECT_TYPE_PORTAL_USER:
+        raise _unauthorized("身份切换仅支持 Portal 操作者")
+    if token_subject_type == TOKEN_SUBJECT_TYPE_PERFORMANCE_EMPLOYEE:
+        from app.auth.performance_employee import session_employee, trusted_portal_user
+        from app.auth.performance_feishu_oauth import require_app
+        require_app()
+        binding = payload.get("roster_binding")
+        if not isinstance(binding, str) or len(binding) != 64:
+            raise _unauthorized("员工身份凭证无效")
+        employee = await session_employee(db, subject_id, binding)
+        user = await trusted_portal_user(db, employee)
+        context = await _portal_context(db, user, employee) if user else PerformanceAccessContext(
+            "EMPLOYEE", -employee.id, employee.name or employee.employee_no, None, ("performance.app",), (), (),
+            effective_employee_no=employee.employee_no, feishu_employee_session=True,
+        )
+    elif token_subject_type == TOKEN_SUBJECT_TYPE_PERFORMANCE_SYSTEM_ACCOUNT:
         account = await db.get(PerformanceSystemAccount, subject_id)
         if account is None:
             raise _unauthorized("账号不存在")
@@ -372,50 +416,17 @@ async def get_performance_access_context(
         if not user.is_active:
             raise _unauthorized("账号已被禁用")
 
-        secret = getattr(request, "headers", {}).get("X-App-Switch-Session")
         if secret:
             from app.identity_switch.context import switched_context
             context = await switched_context(db, user, secret, request)
-            context = management_request_context(request, context)
-            request.state.performance_access_context = context
-            return context
-        portal_entry_permissions = []
-        for code in ("performance.app", "performance.admin"):
-            if await user_has_op(user, db, code, "V"):
-                portal_entry_permissions.append(code)
-        portal_entry_permissions = tuple(portal_entry_permissions)
-        if not portal_entry_permissions:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="无绩效应用入口权限",
-            )
-        role_grants, permission_codes = await load_active_authorization(
-            db,
-            SUBJECT_TYPE_PORTAL_USER,
-            user.id,
-        )
-        if "performance.admin" in portal_entry_permissions:
-            permission_codes = tuple(dict.fromkeys((*permission_codes, *PERFORMANCE_PORTAL_ADMIN_PERMISSIONS)))
-        context = PerformanceAccessContext(
-            subject_type=SUBJECT_TYPE_PORTAL_USER,
-            subject_id=user.id,
-            display_name=user.display_name,
-            account_type=None,
-            portal_entry_permissions=portal_entry_permissions,
-            role_grants=role_grants,
-            permission_codes=permission_codes,
-        )
+        else:
+            context = await _portal_context(db, user)
     else:
         raise _unauthorized("登录态主体无效")
 
-    secret = getattr(request, "headers", {}).get("X-App-Switch-Session")
-    if secret:
-        if context.subject_type != SUBJECT_TYPE_PORTAL_USER:
-            raise _unauthorized("身份切换仅支持 Portal 操作者")
-        from app.identity_switch.context import switched_context
-        context = await switched_context(db, user, secret, request)
     context = management_request_context(request, context)
     request.state.performance_access_context = context
+    request.state.performance_token_payload = payload
     return context
 
 

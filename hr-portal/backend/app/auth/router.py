@@ -63,6 +63,7 @@ class MenuItem(BaseModel):
 
 
 class MeOut(BaseModel):
+    can_enter_performance_independently: bool = False
     user: UserOut
     roles: list[str]
     menus: list[MenuItem]
@@ -146,7 +147,9 @@ async def me(
     """返回当前用户 + 角色 + 可见菜单（含操作权限四件套）"""
     menus = await get_user_menus(user, db)
     avatars = await load_avatar_fields(db, portal_user_ids=[user.id])
+    from app.auth.performance_employee import can_enter_independently
     return MeOut(
+        can_enter_performance_independently=await can_enter_independently(db, user),
         user=UserOut(
             id=user.id,
             login_name=user.login_name,

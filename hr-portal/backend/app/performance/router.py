@@ -1,7 +1,8 @@
 """Backend-only authentication contract for the performance application."""
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.password import hash_password, is_strong_enough, verify_password
 from app.core.config import settings
 from app.core.db import get_session
-from app.core.jwt import create_performance_system_access_token
+from app.auth import performance_feishu_oauth as oauth
+from app.auth.performance_employee import match_open_id, refresh_directory
+from app.auth.router import FeishuUrlOut
+from app.core.deps import bearer_scheme
+from app.core.jwt import (TOKEN_SUBJECT_TYPE_PORTAL_USER, create_access_token, create_performance_employee_token,
+                          create_performance_system_access_token, decode_token_payload)
 from app.performance.auth_context import (
     PerformanceAccessContext,
     get_performance_access_context,
@@ -63,6 +69,7 @@ class PerformanceAccessContextOut(BaseModel):
     portal_entry_permissions: list[str]
     role_grants: list[PerformanceRoleGrantOut]
     permission_codes: list[str]
+    can_switch_to_portal: bool = False
     dev_admin_debug: bool = False
     effective_employee_no: str | None = None
     operator_user_id: int | None = None
@@ -142,6 +149,60 @@ async def login_performance_system_account(
     )
 
 
+class PerformanceFeishuCallback(BaseModel):
+    code: str = Field(min_length=1, max_length=2048)
+    state: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/feishu/directory/refresh")
+async def refresh_performance_feishu_directory(context: PerformanceAccessContext = Depends(require_performance_permission("performance.authorization.manage")),
+                                               db: AsyncSession = Depends(get_session)):
+    if context.operator_user_id or context.switch_session_id:
+        raise HTTPException(403, "模拟身份不可刷新员工索引")
+    return await refresh_directory(db)
+
+
+def _reject_switch_header(request):
+    if "X-App-Switch-Session" in request.headers:
+        raise HTTPException(403, "模拟身份不可执行此操作")
+
+
+@router.get("/feishu/url", response_model=FeishuUrlOut)
+async def performance_feishu_url(request: Request, response: Response, db: AsyncSession = Depends(get_session)):
+    _reject_switch_header(request)
+    return await oauth.start_login(db, response)
+
+
+@router.post("/feishu/callback", response_model=PerformanceLoginOut)
+async def performance_feishu_callback(payload: PerformanceFeishuCallback, request: Request, response: Response,
+                                      db: AsyncSession = Depends(get_session)):
+    _reject_switch_header(request)
+    verifier = request.cookies.get(oauth.COOKIE)
+    await oauth.consume_challenge(db, payload.state, verifier)
+    open_id = await oauth.exchange_open_id(payload.code, verifier)
+    roster_id, binding = await match_open_id(db, open_id)
+    token = create_performance_employee_token(roster_id, binding)
+    response.delete_cookie(oauth.COOKIE, path=oauth.COOKIE_PATH)
+    response.headers["Cache-Control"] = "no-store"
+    return PerformanceLoginOut(access_token=token, expires_at=datetime.fromtimestamp(decode_token_payload(token)["exp"], UTC))
+
+
+@router.post("/switch-to-portal", response_model=PerformanceLoginOut)
+async def switch_to_portal(request: Request, response: Response,
+                           creds: HTTPAuthorizationCredentials = Depends(bearer_scheme), db: AsyncSession = Depends(get_session)):
+    _reject_switch_header(request)
+    context = await get_performance_access_context(request, creds, db)
+    if context.subject_type != "PORTAL_USER" or not context.can_switch_to_portal or context.switch_session_id or context.operator_user_id:
+        raise HTTPException(403, "当前身份不能登录 Portal")
+    payload = request.state.performance_token_payload
+    expires = datetime.fromtimestamp(payload["exp"], UTC)
+    if expires <= datetime.now(UTC):
+        raise HTTPException(401, "登录态已过期")
+    token = creds.credentials if payload.get("subject_type", TOKEN_SUBJECT_TYPE_PORTAL_USER) == TOKEN_SUBJECT_TYPE_PORTAL_USER else create_access_token(context.subject_id, expires_at=expires)
+    response.headers["Cache-Control"] = "no-store"
+    return PerformanceLoginOut(access_token=token, expires_at=expires)
+
+
 @router.get("/context", response_model=PerformanceAccessContextOut)
 async def get_context(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
@@ -161,6 +222,7 @@ async def get_context(
             for grant in context.role_grants
         ],
         permission_codes=list(context.permission_codes),
+        can_switch_to_portal=context.can_switch_to_portal,
         dev_admin_debug=performance_admin_preview_enabled(context),
         effective_employee_no=context.effective_employee_no,
         operator_user_id=context.operator_user_id,

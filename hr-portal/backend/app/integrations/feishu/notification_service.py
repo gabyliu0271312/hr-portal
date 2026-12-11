@@ -27,16 +27,21 @@ from app.integrations.feishu.feishu_client import (
     build_completion_card,
     build_markdown_card,
     get_feishu_client,
+    get_performance_feishu_client,
 )
 from app.integrations.feishu.models import (
     FeishuNotificationCompletion,
     FeishuNotificationLog,
 )
-from app.integrations.feishu.receiver_resolver import resolve_receivers
+from app.integrations.feishu.receiver_resolver import (
+    PerformanceEmployeeNotification, employee_preview, performance_test_employee, resolve_performance_open_id, resolve_receivers,
+)
 from app.integrations.feishu.schemas import (
     CompletionRecord,
     NotificationConfig,
     NotificationSendResponse,
+    ResolveError,
+    ResolveResult,
     ResolvedReceiver,
 )
 from app.integrations.feishu.template_renderer import render_template
@@ -81,7 +86,8 @@ async def resolve_and_preview(
     db: AsyncSession,
 ) -> dict:
     """预览接收人，不发送消息。"""
-    result = await resolve_receivers(config.receivers, context, db)
+    result = (employee_preview(config.recipient_employee_no) if isinstance(config, PerformanceEmployeeNotification)
+              else await resolve_receivers(config.receivers, context, db))
     return {
         "ok": result.ok,
         "receivers": [r.model_dump() for r in result.receivers],
@@ -161,10 +167,31 @@ async def send_notification(
         return NotificationSendResponse(ok=True, status="skipped", log_id=log.id)
 
     # 1. 解析接收人
-    resolve_result = await resolve_receivers(config.receivers, context, db)
+    performance = isinstance(config, PerformanceEmployeeNotification)
+    client = None
+    if performance:
+        employee_no = config.recipient_employee_no
+        if delivery_mode == "test_receiver":
+            test_no = await performance_test_employee(db)
+            if test_no:
+                employee_no = test_no
+            else:
+                delivery_mode = "blocked"
+        resolve_result = employee_preview(employee_no)
+        if delivery_mode != "blocked" and settings.FEISHU_NOTIFICATION_DELIVERY_ENABLED:
+            try:
+                client = get_performance_feishu_client()
+                receiver = resolve_result.receivers[0]
+                receiver.receiver_id = await resolve_performance_open_id(db, employee_no, client)
+                if delivery_mode == "test_receiver":
+                    receiver.source = "global_test_receiver"
+            except FeishuClientError as exc:
+                resolve_result = ResolveResult(ok=False, errors=[ResolveError(rule_type="performance_employee", message=str(exc))])
+    else:
+        resolve_result = await resolve_receivers(config.receivers, context, db)
 
     # 1.2 仅发指定人模式：整体替换为全局测试接收人（测试接收人在原名单也照发）
-    if delivery_mode == "test_receiver":
+    if not performance and delivery_mode == "test_receiver":
         receiver = await _global_test_receiver(db)
         if receiver is None:
             logger.warning("[feishu] test_receiver 模式但未配置有效测试接收人，按 blocked 处理 biz=%s/%s", biz_type, biz_id)
@@ -257,7 +284,8 @@ async def send_notification(
         logger.info("[feishu] 全局投递关闭(blocked)，已记录未发送 biz=%s/%s receivers=%d", biz_type, biz_id, log.success_count)
         return NotificationSendResponse(ok=True, status="success", success_count=log.success_count, failed_count=0, log_id=log.id)
 
-    client = get_feishu_client()
+    if not performance:
+        client = get_feishu_client()
     success_count = 0
     failed_count = 0
     result_snapshot: list[dict] = []

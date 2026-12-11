@@ -1,0 +1,347 @@
+import base64
+import hashlib
+import importlib.util
+import json
+from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, inspect, select
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles, deregister
+from sqlalchemy.orm import Session
+
+from app.auth import router as portal_auth
+from app.auth import performance_employee, performance_feishu_oauth as oauth
+from app.core.config import settings
+from app.core.db import Base, get_session
+from app.core.deps import current_user
+from app.core.jwt import create_access_token, create_performance_system_access_token, decode_token_payload
+from app.performance.auth_context import get_performance_access_context, require_performance_permission, resolve_trusted_performance_actor
+from app.performance.models import PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
+from app.performance.models import PerformanceAuthRule, PerformanceIdentityLink, PerformancePermission, PerformanceRole, PerformanceRoleAssignment, PerformanceRolePermission, PerformanceSystemAccount
+from app.identity_switch.models import IdentitySwitchSetting
+from app.performance.router import router
+from app.users.models import Menu, Role, RoleMenu, User, UserRole
+
+AUTH = '/api/v1/performance/auth'
+CONTACTS = {'person@example.test': 'ou_performance', '13800000000': 'ou_performance'}
+
+
+class Db:
+    def __init__(self, session):
+        self.session = session
+
+    async def execute(self, statement, *args):
+        return self.session.execute(statement, *args)
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        with self.session.begin_nested():
+            yield
+
+    async def get(self, model, key):
+        return self.session.get(model, key)
+
+    async def scalar(self, statement):
+        return self.session.scalar(statement)
+
+    async def scalars(self, statement):
+        return self.session.scalars(statement)
+
+    async def commit(self):
+        self.session.commit()
+
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    compiles(JSONB, 'sqlite')(lambda *args, **kwargs: 'JSON')
+    engine = create_engine(f'sqlite:///{tmp_path / "test.db"}', connect_args={'check_same_thread': False})
+    roster = Table('roster', MetaData(), Column('id', Integer, primary_key=True), *[Column(k, String) for k in
+                   ('employee_no', 'full_name', 'employment_status', 'corporate_email', 'mobile_phone')])
+    roster.create(engine)
+    monkeypatch.setattr(performance_employee, 'employee_roster_table', lambda: roster)
+    models = (PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, IdentitySwitchSetting, User, Role, Menu, RoleMenu, UserRole, PerformanceRole, PerformanceRoleAssignment,
+              PerformanceAuthRule, PerformanceIdentityLink, PerformanceSystemAccount, PerformanceRolePermission, PerformancePermission)
+    Base.metadata.create_all(engine, tables=[m.__table__ for m in models])
+    path = Path(__file__).resolve().parents[1] / 'alembic/versions/0337_perf_feishu_state.py'
+    spec = importlib.util.spec_from_file_location('perf_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with engine.begin() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            migration.upgrade()
+            assert inspect(conn).get_indexes(oauth.STATE.name)[0]['column_names'] == ['expires_at']
+    seed = dict(id=91, employee_no='0009', full_name='同名', employment_status='在职', corporate_email='Person@Example.test', mobile_phone='+8613800000000')
+    with engine.begin() as conn:
+        conn.execute(roster.insert().values(**seed))
+    for key, value in {'PERFORMANCE_FEISHU_ENABLED': True, 'PERFORMANCE_FEISHU_APP_ID': 'new-app',
+                       'PERFORMANCE_FEISHU_APP_SECRET': 'new-secret', 'PERFORMANCE_FEISHU_REDIRECT_URI': 'https://testserver/auth/performance/feishu/callback',
+                       'FEISHU_APP_ID': 'old-app', 'FEISHU_APP_SECRET': 'old-secret'}.items():
+        monkeypatch.setattr(settings, key, value)
+    state = SimpleNamespace(contacts=CONTACTS.copy(), open_id='ou_performance', token_calls=0, contact_calls=0, roster=roster, seed=seed, verifiers=set())
+    original = httpx.AsyncClient
+
+    def provider(req):
+        assert req.url.host == 'open.feishu.cn'
+        path = req.url.path
+        if path.endswith('/oauth/token'):
+            data = json.loads(req.content)
+            assert data['client_id'] == 'new-app' and data['client_secret'] == 'new-secret'
+            assert data['redirect_uri'] == settings.PERFORMANCE_FEISHU_REDIRECT_URI
+            assert data['code_verifier'] in state.verifiers
+            state.token_calls += 1
+            return httpx.Response(200, json={'code': 0, 'access_token': 'user-token'})
+        if path.endswith('/user_info'):
+            assert req.headers['Authorization'] == 'Bearer user-token'
+            return httpx.Response(200, json={'code': 0, 'data': {'open_id': state.open_id, 'name': '同名'}})
+        if path.endswith('/tenant_access_token/internal'):
+            assert json.loads(req.content) == {'app_id': 'new-app', 'app_secret': 'new-secret'}
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 'tenant-token'})
+        assert path.endswith('/users/batch_get_id') and req.url.params['user_id_type'] == 'open_id'
+        state.contact_calls += 1
+        assert req.headers['Authorization'] == 'Bearer tenant-token'
+        data = json.loads(req.content)
+        assert not data.pop('include_resigned')
+        (field, values), = data.items()
+        return httpx.Response(200, json={'code': 0, 'data': {'user_list': [
+            {field[:-1]: v, 'user_id': state.contacts[v]} for v in reversed(values) if v in state.contacts]}})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(transport=httpx.MockTransport(provider), **kw))
+    app = FastAPI()
+    app.include_router(router, prefix='/api/v1')
+    app.include_router(portal_auth.router, prefix='/api/v1')
+
+    async def avatars(*args, **kwargs):
+        return {}
+    monkeypatch.setattr(portal_auth, 'load_avatar_fields', avatars)
+
+    async def database():
+        with Session(engine) as s:
+            yield Db(s)
+    app.dependency_overrides[get_session] = database
+
+    @app.get('/portal')
+    async def portal(user=Depends(current_user)):
+        return user.id
+
+    @app.get('/manage')
+    async def manage(context=Depends(require_performance_permission('performance.configuration.manage'))):
+        return context.subject_id
+
+    @app.get('/actor')
+    async def actor(cycle: str | None = None, context=Depends(get_performance_access_context), db=Depends(get_session)):
+        return await resolve_trusted_performance_actor(db, context, cycle_ref=cycle)
+
+    with TestClient(app, base_url='https://testserver') as client, Session(engine) as session:
+        state.client, state.session = client, session
+        session.add_all([
+            PerformanceSystemAccount(id=501, username='directory-admin', display_name='Admin', account_type='PERFORMANCE_SUPER_ADMIN', password_hash='unused', is_active=True),
+            PerformanceRole(id=501, code='directory-role', name='Directory admin'),
+            PerformancePermission(id=501, name='manage', category='admin', code='performance.authorization.manage'),
+            PerformanceRoleAssignment(id=501, subject_type='SYSTEM_ACCOUNT', subject_id=501, role_id=501),
+            PerformanceRolePermission(role_id=501, permission_id=501),
+        ]); session.commit()
+        state.admin = auth(create_performance_system_access_token(501))
+        assert client.post(AUTH + '/feishu/directory/refresh', headers=state.admin).json()['matched'] == 1
+        yield state
+    with engine.begin() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            migration.downgrade()
+            assert not inspect(conn).has_table(oauth.STATE.name)
+    engine.dispose()
+    deregister(JSONB)
+
+
+def start(api):
+    response = api.client.get(AUTH + '/feishu/url')
+    assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+    url, state = response.json()['url'], response.json()['state']
+    q = parse_qs(urlsplit(url).query)
+    assert q['client_id'] == ['new-app'] and q['state'] == [state] and 'scope' not in q
+    cookie = response.headers['set-cookie']
+    assert all(v in cookie for v in ('HttpOnly', 'Secure', 'SameSite=lax', oauth.COOKIE_PATH))
+    api.verifier = api.client.cookies.get(oauth.COOKIE)
+    api.verifiers.add(api.verifier)
+    assert q['code_challenge'] == [base64.urlsafe_b64encode(hashlib.sha256(api.verifier.encode()).digest()).decode().rstrip('=')]
+    return {'code': 'oauth-code', 'state': state}
+
+
+def callback(api):
+    return api.client.post(AUTH + '/feishu/callback', json=start(api))
+
+
+def auth(token):
+    return {'Authorization': 'Bearer ' + token}
+
+
+def test_one_time_state_bound_to_browser_and_pkce(api):
+    body = start(api)
+    with TestClient(api.client.app, base_url='https://testserver') as other:
+        assert other.post(AUTH + '/feishu/callback', json=body).status_code == 403
+    assert api.client.post(AUTH + '/feishu/callback', json={**body, 'state': 'wrong'}).status_code == 403
+    assert api.token_calls == 0
+    assert api.client.post(AUTH + '/feishu/callback', json=body, headers={'X-App-Switch-Session': 'simulated'}).status_code == 403
+    assert api.client.post(AUTH + '/feishu/callback', json=body).status_code == 200
+    assert api.client.post(AUTH + '/feishu/callback', json=body, headers={'Cookie': f'{oauth.COOKIE}={api.verifier}'}).status_code == 403
+    assert api.token_calls == 1
+    body = start(api)
+    api.session.execute(oauth.STATE.update().values(expires_at=datetime.now(UTC) - timedelta(seconds=1)))
+    api.session.commit()
+    assert api.client.post(AUTH + '/feishu/callback', json=body).status_code == 403 and api.token_calls == 1
+
+
+def test_live_employee_without_portal_and_no_confusion(api, monkeypatch):
+    token = callback(api).json()['access_token']
+    h = auth(token)
+    assert decode_token_payload(token)['subject_type'] == 'PERFORMANCE_EMPLOYEE'
+    ctx = api.client.get(AUTH + '/context', headers=h).json()
+    assert (ctx['subject_type'], ctx['effective_employee_no'], ctx['portal_entry_permissions']) == ('EMPLOYEE', '0009', ['performance.app'])
+    assert not ctx['can_switch_to_portal'] and not ctx['permission_codes'] and not ctx['operator_user_id'] and not ctx['switch_session_id']
+    assert api.client.get('/actor', headers=h).json() == {'actor_type': 'EMPLOYEE', 'actor_ref': '0009'}
+    api.session.add(PerformanceAuthorizationSnapshot(id=1, cycle_ref='mine'))
+    api.session.add(PerformanceAuthorizationSnapshotPerson(id=2, snapshot_id=1, employee_no='0009', display_name='同名'))
+    api.session.commit()
+    assert api.client.get('/actor?cycle=mine', headers=h).json()['actor_ref'] == '0009'
+    assert api.client.get('/actor?cycle=another', headers=h).status_code == 403
+    assert api.client.get('/portal', headers=h).status_code == 401
+    assert api.client.get('/manage', headers=h).status_code == 403
+    assert api.client.post(AUTH + '/switch-to-portal', headers=h, json={'portal_user_id': 91}).status_code == 403
+    assert api.client.get(AUTH + '/context', headers={**h, 'X-App-Switch-Session': 'bogus'}).status_code == 401
+    assert not api.session.scalars(select(User)).all()
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
+    assert api.client.get(AUTH + '/context', headers=h).status_code == 403
+    assert api.client.get(AUTH + '/feishu/url').status_code == 403
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', True)
+    api.session.execute(api.roster.update().values(employment_status='离职')); api.session.commit()
+    assert api.client.get(AUTH + '/context', headers=h).status_code == 403 and callback(api).status_code == 403
+
+
+def add_portal(api, *, active=True, email='person@example.test'):
+    u = User(id=7, display_name='同名', login_name='test7', password_hash='unused', is_active=active, email=email, feishu_user_id='ou_old')
+    api.session.add_all([u, Role(id=5, name='role'), UserRole(user_id=7, role_id=5), Menu(id=2, code='performance.admin', label='Admin'), RoleMenu(id=8, role_id=5, menu_id=2, can_view=True)])
+    api.session.commit()
+    return u
+
+
+def test_live_switch_and_admin_eligibility(api):
+    u = add_portal(api, active=False)
+    login = callback(api)
+    token = login.json()['access_token']; h = auth(token)
+    url, switch = AUTH + '/context', AUTH + '/switch-to-portal'
+    assert not api.client.get(url, headers=h).json()['can_switch_to_portal']
+    assert api.client.get('/manage', headers=h).status_code == 403
+    u.is_active = True; api.session.commit()
+    assert api.client.get(url, headers=h).json()['can_switch_to_portal']
+    assert api.client.get('/manage', headers=h).status_code == 200
+    target = api.client.post(switch, headers=h).json()['access_token']
+    assert api.client.get('/portal', headers=auth(target)).json() == 7
+    assert decode_token_payload(target)['exp'] == decode_token_payload(token)['exp']
+    assert api.client.get('/portal', headers=h).status_code == 401
+    u.is_active = False; api.session.commit()
+    assert api.client.post(switch, headers=h).status_code == 403
+    ctx = api.client.get(url, headers=h).json()
+    assert ctx['subject_type'] == 'EMPLOYEE' and not ctx['permission_codes'] and not ctx['can_switch_to_portal']
+    assert api.client.get('/portal', headers=auth(target)).status_code == 401
+    u.is_active = True; u.locked_until = datetime.now(UTC) + timedelta(minutes=2); api.session.commit()
+    assert not api.client.get(url, headers=h).json()['can_switch_to_portal']
+    assert api.client.post(switch, headers=h).status_code == 403 and api.client.get('/manage', headers=h).status_code == 403
+    u.locked_until = None; api.session.commit()
+    assert api.client.post(switch, headers={**auth(create_access_token(7)), 'X-App-Switch-Session': 'admin-test-session'}).status_code == 403
+    assert u.feishu_user_id == 'ou_old'
+
+
+def test_trusted_binding_conflict_and_revocation(api):
+    u = add_portal(api, email='different@example.test')
+    h = auth(callback(api).json()['access_token'])
+    assert not api.client.get(AUTH + '/context', headers=h).json()['can_switch_to_portal']
+    link = PerformanceIdentityLink(id=1, portal_user_id=u.id, employee_no='0009', is_active=True)
+    api.session.add(link); api.session.commit()
+    assert api.client.get(AUTH + '/context', headers=h).json()['can_switch_to_portal']
+    link.is_active = False; u.email = 'person@example.test'; api.session.commit()
+    assert api.client.post(AUTH + '/switch-to-portal', headers=h).status_code == 403
+    link.is_active = True; link.employee_no = 'different'; api.session.commit()
+    assert api.client.post(AUTH + '/switch-to-portal', headers=h).status_code == 403
+    assert api.client.get('/actor', headers=h).json()['actor_ref'] == '0009'
+
+
+@pytest.mark.parametrize('conflict', ['phone_disagrees', 'duplicate_contact', 'duplicate_no', 'old_app_only', 'no_match', 'changed_contact'])
+def test_roster_conflicts_fail_closed(api, conflict):
+    h = auth(callback(api).json()['access_token'])
+    if conflict == 'phone_disagrees':
+        api.contacts['13800000000'] = 'ou_other'
+        api.session.execute(performance_employee.REFRESH.update().values(retry_after=datetime.now(UTC) - timedelta(hours=1))); api.session.commit()
+        assert api.client.post(AUTH + '/feishu/directory/refresh', headers=api.admin).json()['matched'] == 0
+        assert api.client.get(AUTH + '/context', headers=h).status_code == 403
+    elif conflict in ('duplicate_contact', 'duplicate_no'):
+        row = dict(api.seed, id=92, corporate_email='other@example.test', employee_no='0009' if conflict == 'duplicate_no' else '0010', mobile_phone=None if conflict == 'duplicate_no' else '13800000000')
+        api.session.execute(api.roster.insert().values(**row)); api.session.commit()
+        assert api.client.get(AUTH + '/context', headers=h).status_code == 403
+    elif conflict == 'changed_contact':
+        api.session.execute(api.roster.update().values(corporate_email=None, mobile_phone='18800000000')); api.session.commit()
+        assert api.client.get(AUTH + '/context', headers=h).status_code == 403
+    else:
+        api.open_id = 'ou_old' if conflict == 'old_app_only' else 'ou_unknown'
+        add_portal(api)
+    assert callback(api).status_code == 403
+
+
+def test_system_account_cannot_exchange_and_normal_portal_can(api):
+    user = add_portal(api)
+    api.session.add(PerformanceSystemAccount(id=user.id, username='test-system', account_type='PERFORMANCE_ADMIN', password_hash='unused', display_name='同名', is_active=True)); api.session.commit()
+    system = auth(create_performance_system_access_token(user.id))
+    assert not api.client.get(AUTH + '/context', headers=system).json()['can_switch_to_portal']
+    assert api.client.post(AUTH + '/switch-to-portal', headers=system).status_code == 403
+    portal_token = create_access_token(user.id)
+    assert api.client.post(AUTH + '/switch-to-portal', headers=auth(portal_token)).json()['access_token'] == portal_token
+
+
+def test_concurrent_login_is_local_and_refresh_is_single_flight(api):
+    path = AUTH + '/feishu/directory/refresh'
+    assert api.contact_calls == 2
+    assert api.client.post(path, headers=api.admin).status_code == 429
+    def login(_):
+        with TestClient(api.client.app, base_url='https://testserver') as browser:
+            data = browser.get(AUTH + '/feishu/url').json()
+            api.verifiers.add(browser.cookies.get(oauth.COOKIE))
+            return browser.post(AUTH + '/feishu/callback', json={'state': data['state'], 'code': 'code'}).status_code
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(login, range(4))) == [200] * 4
+    assert api.contact_calls == 2
+    token = callback(api).json()['access_token']
+    assert api.client.post(path, headers=auth(token)).status_code == 403
+    api.session.execute(performance_employee.REFRESH.update().values(retry_after=datetime.now(UTC) - timedelta(hours=1))); api.session.commit()
+    with ThreadPoolExecutor(2) as pool:
+        statuses = list(pool.map(lambda _: api.client.post(path, headers=api.admin).status_code, range(2)))
+    assert sorted(statuses) == [200, 429] and api.contact_calls == 4
+    api.session.execute(performance_employee.DIRECTORY.update().values(verified_until=datetime.now(UTC) - timedelta(minutes=1))); api.session.commit()
+    assert callback(api).status_code == 403 and api.contact_calls == 4
+    assert api.client.get(AUTH + '/context', headers=auth(token)).status_code == 403
+
+
+def test_portal_switcher_checks_independent_entry_without_granting_menus(api, monkeypatch):
+    u = add_portal(api)
+    api.session.execute(RoleMenu.__table__.delete()); api.session.commit()
+    def me():
+        response = api.client.get('/api/v1/auth/me', headers=auth(create_access_token(u.id)))
+        assert response.status_code == 200, response.text
+        return response.json()
+    assert me()['can_enter_performance_independently'] and not me()['menus']
+    u.email = None; api.session.commit()
+    assert not me()['can_enter_performance_independently']
+    api.session.add(PerformanceIdentityLink(id=1, portal_user_id=u.id, employee_no='0009', is_active=True)); api.session.commit()
+    assert me()['can_enter_performance_independently']
+    api.session.execute(api.roster.update().values(employment_status='离职')); api.session.commit()
+    assert not me()['can_enter_performance_independently']
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
+    monkeypatch.setattr(performance_employee, '_roster', lambda: pytest.fail('disabled independent entry queried the roster'))
+    assert not me()['can_enter_performance_independently']

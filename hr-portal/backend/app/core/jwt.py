@@ -14,14 +14,18 @@ from app.core.config import settings
 
 TOKEN_SUBJECT_TYPE_PORTAL_USER = "PORTAL_USER"
 TOKEN_SUBJECT_TYPE_PERFORMANCE_SYSTEM_ACCOUNT = "PERFORMANCE_SYSTEM_ACCOUNT"
+TOKEN_SUBJECT_TYPE_PERFORMANCE_EMPLOYEE = "PERFORMANCE_EMPLOYEE"
 
 
 def _create_token(
     subject_id: int,
     subject_type: str,
     expires_minutes: int | None = None,
+    *,
+    roster_binding: str | None = None,
+    expires_at: datetime | None = None,
 ) -> str:
-    expire = datetime.now(UTC) + timedelta(
+    expire = expires_at or datetime.now(UTC) + timedelta(
         minutes=expires_minutes or settings.JWT_EXPIRE_MINUTES
     )
     payload: dict[str, Any] = {
@@ -30,14 +34,21 @@ def _create_token(
         "exp": expire,
         "jti": uuid4().hex,
     }
+    if roster_binding is not None:
+        payload["roster_binding"] = roster_binding
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
-def create_access_token(user_id: int, expires_minutes: int | None = None) -> str:
+def create_performance_employee_token(roster_id: int, binding: str) -> str:
+    return _create_token(roster_id, TOKEN_SUBJECT_TYPE_PERFORMANCE_EMPLOYEE, roster_binding=binding)
+
+
+def create_access_token(user_id: int, expires_minutes: int | None = None, *, expires_at: datetime | None = None) -> str:
     return _create_token(
         user_id,
         TOKEN_SUBJECT_TYPE_PORTAL_USER,
         expires_minutes,
+        expires_at=expires_at,
     )
 
 

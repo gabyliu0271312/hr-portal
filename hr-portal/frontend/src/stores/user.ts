@@ -1,13 +1,56 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { authApi, type MeResp, type MenuItem, type UserInfo } from '@/api/auth'
-import { setToken } from '@/api/client'
+import { getToken, setToken } from '@/api/client'
+import { getPerformanceToken } from '@/utils/performanceFeishu'
+import { performanceApi, type PerformanceAccessContext } from '@/api/performance'
 
 export const useUserStore = defineStore('user', () => {
   const user = ref<UserInfo | null>(null)
   const roles = ref<string[]>([])
   const menus = ref<MenuItem[]>([])
+  const canEnterPerformanceIndependently = ref(false)
+  const standalone = ref(Boolean(getPerformanceToken()))
+  const performanceContext = ref<PerformanceAccessContext | null>(null)
   const loading = ref(false)
+
+  function installSession(token: string, app: 'portal' | 'performance') {
+    if (!token) throw new Error('登录响应缺少令牌')
+    clearIdentity()
+    setToken(token, app)
+    standalone.value = app === 'performance'
+  }
+
+  async function loginPerformance(code: string, state: string, isCurrent = () => true) {
+    const result = await authApi.performanceFeishuCallback(code, state)
+    if (!isCurrent()) return
+    installSession(result.access_token, 'performance')
+    const context = await refreshPerformance()
+    if (!context.portal_entry_permissions.includes('performance.app')) throw new Error('当前身份没有绩效应用权限')
+  }
+
+  async function refreshPerformance() {
+    const token = getPerformanceToken()
+    if (!token) throw new Error('绩效会话不存在')
+    if (performanceContext.value) performanceContext.value.can_switch_to_portal = false
+    const context = await performanceApi.getAccessContext()
+    if (getPerformanceToken() !== token) throw new Error('绩效会话已变更')
+    performanceContext.value = context
+    return context
+  }
+
+  async function switchToPortal() {
+    const independent = getPerformanceToken()
+    const source = getToken('performance')
+    if (!source) return false
+    const result = await authApi.switchToPortal()
+    if (!result.access_token || source !== getToken('performance') || result.access_token === independent) return false
+    const me = await authApi.me(result.access_token)
+    if (source !== getToken('performance') || !me.user.is_active) return false
+    installSession(result.access_token, 'portal')
+    applyMe(me)
+    return true
+  }
 
   const isLoggedIn = computed(() => user.value !== null)
   const isSuperAdmin = computed(() => roles.value.includes('超级管理员'))
@@ -43,7 +86,7 @@ export const useUserStore = defineStore('user', () => {
     loading.value = true
     try {
       const resp = await authApi.login(login_name, password)
-      setToken(resp.access_token)
+      installSession(resp.access_token, 'portal')
       await refresh()
     } finally {
       loading.value = false
@@ -54,43 +97,71 @@ export const useUserStore = defineStore('user', () => {
     loading.value = true
     try {
       const resp = await authApi.feishuCallback(code)
-      setToken(resp.access_token)
+      installSession(resp.access_token, 'portal')
       await refresh()
     } finally {
       loading.value = false
     }
   }
 
+  function applyMe(me: MeResp) {
+    user.value = me.user
+    roles.value = me.roles
+    menus.value = me.menus
+    canEnterPerformanceIndependently.value = me.can_enter_performance_independently === true
+  }
+
+  async function refreshAppAccess(fromPerformance: boolean) {
+    if (standalone.value) return (await refreshPerformance()).can_switch_to_portal === true
+    if (fromPerformance && (await performanceApi.getAccessContext()).can_switch_to_portal !== true) return false
+    const token = getToken()
+    if (!token) return false
+    const me = await authApi.me()
+    if (token !== getToken() || !me.user.is_active) return false
+    applyMe(me)
+    return true
+  }
+
   async function refresh(): Promise<MeResp | null> {
+    const token = getToken()
+    if (!token) return null
     try {
       const me = await authApi.me()
-      user.value = me.user
-      roles.value = me.roles
-      menus.value = me.menus
+      if (getToken() !== token) return null
+      applyMe(me)
       return me
     } catch {
-      reset()
+      if (getToken() === token) reset()
       return null
     }
   }
 
   async function logout() {
+    const token = getToken('performance')
     try {
-      await authApi.logout()
+      if (!standalone.value) await authApi.logout()
     } catch {
       /* 忽略 */
     }
-    reset()
+    if (token === getToken('performance')) reset()
   }
 
-  function reset() {
+  function clearIdentity() {
+    canEnterPerformanceIndependently.value = false
+    standalone.value = false
+    performanceContext.value = null
     user.value = null
     roles.value = []
     menus.value = []
+  }
+
+  function reset() {
+    clearIdentity()
     setToken(null)
   }
 
   return {
+    refreshAppAccess, standalone, performanceContext, refreshPerformance, loginPerformance, switchToPortal, clearIdentity, canEnterPerformanceIndependently,
     user,
     roles,
     menus,
