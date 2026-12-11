@@ -14482,6 +14482,7 @@ async def test_final_history_is_shared_by_authorized_entries_after_calibration_t
     for view in (None, "edit"):
         write = await data.routes.get_template_task(final.id, context=ctx, db=data.db, employee_no="E1", view=view)
         assert write["result_history"] == expected
+        assert terminal(write)["result_history"] == expected
     monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(current, calibration)))
     for view in ("drawer", "edit"):
         view_payload = await data.routes.get_template_task(current.id, context=ctx, db=data.db, employee_no="E1", view=view)
@@ -14506,11 +14507,16 @@ async def test_final_history_is_shared_by_authorized_entries_after_calibration_t
     monkeypatch.setattr(data.routes, "_self_summary_task", AsyncMock(return_value=(communication, communication_node)))
     reference = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="drawer", tab=tab_key)
     assert terminal(reference)["result_history"] == expected
-    reference = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit")
-    assert reference["reference_tabs"][0]["result_history"] == expected
+    legacy = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit")
+    assert legacy["reference_tabs"][0]["content_loaded"] and legacy["reference_tabs"][0]["result_history"] == expected
+    reference = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit", defer_references=True)
+    metadata, = reference["reference_tabs"]
+    assert not metadata["content_loaded"] and not metadata.get("result_history") and not metadata["answers"]
+    reference = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit", tab=metadata["key"])
+    assert reference["reference_tabs"][0]["content_loaded"] and reference["reference_tabs"][0]["result_history"] == expected
     relation["reference_settings"] = {"content_settings": {"content": {"items": {"text": {"allowView": False}}}}}
-    restricted = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit")
-    assert not restricted["reference_tabs"][0].get("result_history")
+    restricted = await data.routes.get_template_task(communication.id, context=ctx, db=data.db, employee_no="E1", view="edit", tab=metadata["key"])
+    assert restricted["reference_tabs"][0]["content_loaded"] and not restricted["reference_tabs"][0].get("result_history")
     assert "秘密" not in str(restricted["reference_tabs"][0])
 
 
@@ -14579,6 +14585,28 @@ async def test_management_drawer_nonstarted_skips_action_scope_and_authorization
     assert all(query.column_descriptions[0]["entity"] is not PerformanceNodeTaskAuthorization for query in data.db.queries)
     assert all("max(performance_project_member_snapshots.id)" not in str(query) for query in data.db.queries)
     data.routes._project_data_scope.assert_awaited_once_with(context(), data.project, data.db, "performance.frontend.data-view")
+
+
+@pytest.mark.asyncio
+async def test_management_deferred_actions_revalidate_member_and_scope(management_member_data, monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    data = management_member_data
+    data.project.status = "STARTED"
+    data.tasks[:] = [data.task(2)]
+    delegation = AsyncMock(return_value=set())
+    monkeypatch.setattr(data.routes, "_task_management_scope_or_empty", delegation)
+    detail = await data.routes.project_member_detail(1, "E1", context(), data.db, root_review_id=1, view="drawer", include_actions=False)
+    assert detail["member_actions_deferred"] and "member_actions" not in detail
+    delegation.assert_not_awaited()
+    assert await data.routes.project_member_actions(1, "E1", 1, context(), data.db) == {"can_remove": True, "task_map": []}
+    delegation.assert_awaited_once()
+    for root, scope in [(999, None), (1, {"E2"})]:
+        data.routes._project_data_scope.return_value = scope
+        with pytest.raises(HTTPException) as denied:
+            await data.routes.project_member_actions(1, "E1", root, context(), data.db)
+        assert denied.value.status_code == 404
+    delegation.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -14905,6 +14933,89 @@ async def test_management_detail_denies_before_content_read(management_member_da
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind,scenario", [("work_summary", "draft"), ("evaluation", "draft"), ("evaluation", "other_actor"), ("evaluation", "readonly"), ("evaluation", "locked"), ("evaluation", "revoked"), ("evaluation", "reason"), ("evaluation", "removed_rule")])
+async def test_task_draft_check_returns_only_live_eligibility_and_own_draft(management_member_data, monkeypatch, kind, scenario):
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI, HTTPException
+    from httpx import ASGITransport, AsyncClient
+
+    data = management_member_data
+    task, node = (data.tasks[0], data.nodes[0]) if kind == "work_summary" else (data.tasks[1], data.nodes[1])
+    task.comparison_state = None
+    task.actor_drafts = {"OTHER": {"answers": {"text": "private"}}}
+    if scenario in {"reason", "removed_rule"}:
+        task.draft_answers = None
+        task.comparison_state = {"actor_drafts": {task.handler_ref: {"groups": {"r": {"reason": "private reason"}}}}}
+    access = AsyncMock(return_value=(task, node))
+    if scenario == "revoked":
+        access.side_effect = HTTPException(404, "TASK_NOT_FOUND")
+    monkeypatch.setattr(data.routes, "_self_summary_task", access)
+    monkeypatch.setattr(data.routes, "_overdue_submission_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(data.routes, "_final_result_locked", AsyncMock(return_value=scenario == "locked"))
+    monkeypatch.setattr(data.routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="DELEGATE" if scenario == "other_actor" else task.handler_ref)))
+    monkeypatch.setattr(data.routes, "_task_edit_allowed", AsyncMock(return_value=scenario != "readonly"))
+    for name in ("_project_member_detail", "_reference_tabs", "_snapshot_supervisor_names", "_final_result_history"):
+        monkeypatch.setattr(data.routes, name, AsyncMock(side_effect=AssertionError(name)))
+    visible = AsyncMock(return_value=([], {}))
+    compare = AsyncMock(return_value=(None, {"active": True, "groups": [{"rule_id": "r"}]} if scenario == "reason" else None))
+    monkeypatch.setattr(data.routes, "_task_visible_content", visible)
+    monkeypatch.setattr(data.routes.comparison_service, "evaluate_task", compare)
+    app = FastAPI()
+    app.include_router(data.routes.router)
+    app.dependency_overrides[data.routes.get_session] = lambda: data.db
+    app.dependency_overrides[data.routes.get_performance_access_context] = lambda: context()
+    path = "self-summary" if kind == "work_summary" else "template-task"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(f"/performance/tasks/{task.id}/{path}", params={"view": "draft-check", "employee_no": "E1"})
+    if scenario == "revoked":
+        assert response.status_code == 404
+    else:
+        assert response.status_code == 200, response.text
+        assert response.json() == {"task_id": task.id, "task_kind": kind, "version": 1, "has_draft": scenario in {"draft", "reason"},
+                                   "editable": scenario not in {"readonly", "locked"}, "submit_allowed": scenario not in {"readonly", "locked"}, "final_result_locked": scenario == "locked"}
+    assert visible.await_count == compare.await_count == int(scenario in {"reason", "removed_rule"})
+
+
+@pytest.mark.asyncio
+async def test_manager_write_loads_only_selected_reference_and_rechecks_task(management_member_data, monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.performance import okr_provider
+
+    data = management_member_data
+    task, node = data.tasks[1], data.nodes[1]
+    node.config["template"]["content"].extend([
+        {"content_slot": "reference", "reference_kind": "node", "reference_value": "node-10"},
+        {"content_slot": "reference", "reference_kind": "more", "reference_value": "okr"},
+    ])
+    access = AsyncMock(return_value=(task, node))
+    monkeypatch.setattr(data.routes, "_self_summary_task", access)
+    monkeypatch.setattr(data.routes, "_overdue_submission_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="activity_manager"))
+    management = AsyncMock(side_effect=AssertionError("write must not build management detail"))
+    monkeypatch.setattr(data.routes, "_project_member_detail", management)
+    fetch = AsyncMock(side_effect=AssertionError("write must not fetch OKR"))
+    monkeypatch.setattr(okr_provider, "fetch_employee_okrs", fetch)
+    async def read(tab=None):
+        return await data.routes.get_template_task(task.id, context(), data.db, "E1", view="edit", tab=tab, defer_references=True)
+
+    first = await read()
+    assert "management_tabs" not in first and first["answers"] == {"text": "已提交2"}
+    assert first["draft_answers"] == {"text": "草稿秘密"}
+    summary, okr = first["reference_tabs"]
+    assert summary["content_loaded"] is False and summary["answers"] == {} and summary["form_schema"] == []
+    assert okr["kind"] == "okr" and okr["task_id"] == task.id and okr["okr"] is None
+    opened = (await read(summary["key"]))["reference_tabs"][0]
+    assert opened["content_loaded"] and opened["answers"] == {"text": "已提交1"}
+    access.side_effect = HTTPException(404, "TASK_NOT_FOUND")
+    with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
+        await read(summary["key"])
+    assert access.await_count == 3
+    management.assert_not_awaited()
+    fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reference", [None, "visible", "hidden"])
 async def test_final_evaluation_drawer_uses_task_references_without_changing_management(management_member_data, monkeypatch, reference):
     from unittest.mock import AsyncMock
@@ -15012,8 +15123,16 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
         assert current["answers"] == {"text": "已提交6"}
         expected = [feedback_node.node_id] if scenario not in {"unconfigured", "hidden_tab"} else []
         assert [tab["node_id"] for tab in write.json()["reference_tabs"]] == expected
+        edit = await client.get(path + "?view=edit&defer_references=true")
+        assert edit.status_code == 200 and [tab["node_id"] for tab in edit.json()["reference_tabs"]] == expected
         assert [tab["node_id"] for tab in references] == expected
         if references:
+            meta, = edit.json()["reference_tabs"]
+            assert not meta["content_loaded"] and not meta.get("reviewers") and "expected_count" not in meta
+            selected = await client.get(path, params={"view": "edit", "tab": meta["key"]})
+            assert selected.status_code == 200, selected.text
+            selected_tab, = selected.json()["reference_tabs"]
+            assert selected_tab["content_loaded"]
             assert not references[0]["content_loaded"]
             write_tab = write.json()["reference_tabs"][0]
             assert write_tab["deadline_at"].startswith("2026-12-02T15:59:00")
@@ -15022,6 +15141,8 @@ async def test_configured_360_reference_matches_task_drawer_in_member_views(mana
             assert response.status_code == 200, response.text
             tab = response.json()["management_tabs"][1]
             assert tab["content_loaded"] and tab["kind"] == "reviewer_360" and tab["node_name"] == "360°评估参考"
+            for key in ("visibility", "detail_mode", "reviewers", "expected_count"):
+                assert selected_tab.get(key) == tab.get(key)
             if scenario == "anonymous":
                 assert tab["visibility"] == "anonymous" and "expected_count" not in tab
                 reviewer, = tab["reviewers"]

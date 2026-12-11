@@ -40,6 +40,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     localStorage.clear()
     vi.stubGlobal('innerWidth', 1280)
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(structuredClone(task))
+    vi.spyOn(performanceReviewApi, 'taskDraftCheck').mockResolvedValue({ task_id: 145, task_kind: 'evaluation', version: 1, has_draft: false, editable: true, submit_allowed: true })
   })
 
   it('adds the eligible adjusters to the calibration notice and exposes completed dates on hover and focus', async () => {
@@ -263,6 +264,27 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(Boolean(document.body.querySelector('[aria-label="更多成员操作"]'))).toBe(allowed)
     expect(document.body.querySelector('.performance-review-completion-notice button')).toBeNull()
     managed.unmount()
+  })
+
+  it('loads actions only on menu open and never applies late permissions to the next member', async () => {
+    let finish!: (value: { can_remove: boolean; task_map: [] }) => void
+    const actions = vi.spyOn(projectManagementApi, 'memberActions').mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue({ can_remove: false, task_map: [] })
+    const detailLoader = vi.fn().mockResolvedValue({ ...task, root_review_id: 7, member_actions_deferred: true })
+    const member = { project_id: 1, employee_no: 'E001', can_remove: true }
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, memberManagement: true, employeeNo: 'E001', member, detailLoader } })
+    const more = () => new DOMWrapper(document.body).get('[aria-label="更多成员操作"]')
+    await flushPromises()
+    expect(actions).not.toHaveBeenCalled()
+    await more().trigger('click')
+    expect(actions).toHaveBeenCalledWith(1, 'E001', 7)
+    expect(document.querySelector('[role=menuitem]')).toBeNull()
+    await wrapper.setProps({ employeeNo: 'E002', member: { ...member, employee_no: 'E002' } })
+    finish({ can_remove: true, task_map: [] })
+    await flushPromises()
+    await more().trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('暂无可用操作')
+    expect(document.querySelector('[role=menuitem]')).toBeNull()
   })
 
   it('fails closed when capabilities are missing and clears a pending delete on member change', async () => {
@@ -665,7 +687,8 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(wrapper.get('[aria-label="编辑已提交内容"]').classes()).toContain('performance-button--secondary')
     await wrapper.get('[aria-label="编辑已提交内容"]').trigger('click')
     await flushPromises()
-    expect(performanceReviewApi.templateTask).toHaveBeenCalledWith(901, 'E001')
+    expect(performanceReviewApi.taskDraftCheck).toHaveBeenCalledWith(901, 'result_reconsideration', 'E001')
+    expect(performanceReviewApi.templateTask).not.toHaveBeenCalled()
     expect(wrapper.emitted('edit')).toHaveLength(1)
     await wrapper.setProps({ detail: { ...detail, can_edit: false, edit_task_id: null } })
     expect(wrapper.find('[aria-label="编辑已提交内容"]').exists()).toBe(false)

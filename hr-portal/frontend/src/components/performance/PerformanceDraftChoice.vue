@@ -9,12 +9,12 @@
 </template>
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { performanceReviewApi, type PerformanceTemplateTask } from '@/api/performance'
+import { performanceReviewApi, type PerformanceTaskDraftCheck, type PerformanceTemplateTask } from '@/api/performance'
 import PerformancePopover from './PerformancePopover.vue'
 import UiButton from '../ui/UiButton.vue'
 import { promptDefinitions } from './PerformancePromptNotice.vue'
-const props = defineProps<{ visible: boolean; anchor: HTMLElement | null; task: PerformanceTemplateTask; employeeNo?: string }>()
-const emit = defineEmits<{ close: []; choose: [choice: 'use' | 'discard'] }>()
+const props = defineProps<{ visible: boolean; anchor: HTMLElement | null; task: PerformanceTaskDraftCheck | PerformanceTemplateTask; employeeNo?: string }>()
+const emit = defineEmits<{ close: []; choose: [choice: 'use' | 'discard', task?: PerformanceTemplateTask] }>()
 const dialog = ref<HTMLElement | null>(null)
 const busy = ref(false)
 const error = ref('')
@@ -46,8 +46,12 @@ async function choose(choice: 'use' | 'discard') {
   busy.value = true
   error.value = ''
   try {
-    if (choice === 'discard') await performanceReviewApi.discardTaskDraft(props.task.task_id, props.task.task_kind, props.task.version!, props.employeeNo)
-    emit('choose', choice)
+    const task = props.task
+    if (choice === 'use') { emit('choose', choice, 'form_schema' in task ? task : undefined); return }
+    const result = await performanceReviewApi.discardTaskDraft(task.task_id, task.task_kind, task.version!, props.employeeNo)
+    if (!props.visible || props.task !== task) return
+    if (!('form_schema' in task) || 'result_version' in result && result.result_version !== task.result_version) { emit('choose', choice); return }
+    emit('choose', choice, { ...task, version: result.version, has_draft: false, draft_answers: {}, draft_base_result_version: null, draft_diff_reason: null, draft_comparison_reasons: [], draft_comparison_context: null, keep_result: task.answers?.keep_result === 'keep' ? 'keep' : 'change' })
   } catch { error.value = '草稿处理失败，请重试' }
   finally { busy.value = false }
 }

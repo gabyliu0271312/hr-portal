@@ -2,7 +2,7 @@
   <component :is="referencePage ? UiSurface : UiDrawerShell" v-bind="shellProps" @update:model-value="open = $event" @close="emit('close')" @closed="emit('closed')">
     <template v-if="!referencePage" #header>
       <div class="performance-review-evaluation-drawer__person">
-        <PerformanceReviewPersonHeader :person="displayPerson" @translate="notifyTranslationUnavailable" @translate-menu="notifyTranslationUnavailable" @copy-link="emit('copy-link')"><template #actions-end><PerformanceMemberMoreMenu v-if="managementMember" :member="managementMember" @authorize="onMoreAuthorize" @transfer="onMoreTransfer" @delete="deleteOpen = true" /></template></PerformanceReviewPersonHeader>
+        <PerformanceReviewPersonHeader :person="displayPerson" @translate="notifyTranslationUnavailable" @translate-menu="notifyTranslationUnavailable" @copy-link="emit('copy-link')"><template #actions-end><PerformanceMemberMoreMenu v-if="managementMember" :member="managementMember" :deferred="task?.member_actions_deferred" :status-text="actionsStatus" @request="loadActions" @authorize="onMoreAuthorize" @transfer="onMoreTransfer" @delete="deleteOpen = true" /></template></PerformanceReviewPersonHeader>
         <PerformancePromptNotice v-if="showResultNotices && task?.opened_at" type="info" multiline class="performance-review-evaluation-drawer__opening">
           <template v-if="task.opening_method === 'manual' && task.opened_by">本次绩效结果已由 <PerformanceMemberIdentity notice :display-name="task.opened_by" /> 在 {{ formatDate(task.opened_at) }} 开通。</template>
           <template v-else>本次绩效结果已于 {{ formatDate(task.opened_at) }} 开通</template>
@@ -95,7 +95,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { ElMessage } from 'element-plus'
-import { FINAL_RESULT_LOCKED_MESSAGE, performanceReviewApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
+import { FINAL_RESULT_LOCKED_MESSAGE, performanceReviewApi, projectManagementApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
 import UiSurface from '../ui/UiSurface.vue'
 import PerformanceLineTabs, { type PerformanceLineTab } from './PerformanceLineTabs.vue'
@@ -153,9 +153,31 @@ const task = ref<PerformanceManagementDetail | null>(null)
 const loading = ref(false)
 const error = ref('')
 const readDenied = computed(() => props.referencePage && error.value === '该绩效详情不可查看')
-const managementMember = computed(() => props.memberManagement && props.member && !loading.value && !error.value && task.value?.member_actions
-  ? { ...props.member, ...task.value.member_actions }
-  : null)
+const deferredActions = ref<PerformanceManagementDetail['member_actions']>()
+const actionsStatus = ref('')
+let actionsSequence = 0
+const managementMember = computed(() => {
+  if (!props.memberManagement || !props.member || loading.value || error.value || !task.value) return null
+  const actions = task.value.member_actions_deferred ? deferredActions.value : task.value.member_actions
+  if (!actions && !task.value.member_actions_deferred) return null
+  return { ...props.member, root_review_id: task.value.root_review_id ?? props.member.root_review_id, can_remove: actions?.can_remove === true, task_map: actions?.task_map ?? [] }
+})
+async function loadActions() {
+  const member = managementMember.value
+  const root = task.value?.root_review_id
+  if (!task.value?.member_actions_deferred || !member || !root) return
+  const sequence = ++actionsSequence
+  deferredActions.value = undefined
+  actionsStatus.value = '正在加载操作…'
+  try {
+    const actions = await projectManagementApi.memberActions(member.project_id, member.employee_no, root)
+    if (sequence !== actionsSequence) return
+    deferredActions.value = actions
+    actionsStatus.value = actions.can_remove || actions.task_map.some(option => option.can_authorize) ? '' : '暂无可用操作'
+  } catch {
+    if (sequence === actionsSequence) actionsStatus.value = '操作加载失败，请重新打开'
+  }
+}
 const activeTab = ref(props.activeTab || 'evaluation')
 const deleteOpen = ref(false)
 const selectedTab = computed({ get: () => activeReference.value?.key || activeTab.value, set: value => { activeTab.value = value; emit('update:activeTab', value) } })
@@ -416,6 +438,9 @@ function confirmDelete() {
 watch(() => [props.modelValue, props.taskId, props.employeeNo, props.projectId, props.detailLoader, employeeSwitchEpoch.value], () => {
   ++contextSequence
   ++loadSequence
+  ++actionsSequence
+  deferredActions.value = undefined
+  actionsStatus.value = ''
   pendingDetails.clear()
   task.value = null
   deleteOpen.value = false
@@ -428,7 +453,7 @@ watch(() => [props.modelValue, props.taskId, props.employeeNo, props.projectId, 
 }, { immediate: true })
 watch(activeTab, () => { if (props.modelValue) void load() })
 watch(() => props.activeTab, value => { activeTab.value = value || 'evaluation' })
-onBeforeUnmount(() => { ++contextSequence; ++loadSequence; pendingDetails.clear() })
+onBeforeUnmount(() => { ++contextSequence; ++loadSequence; ++actionsSequence; pendingDetails.clear() })
 </script>
 
 <style scoped>

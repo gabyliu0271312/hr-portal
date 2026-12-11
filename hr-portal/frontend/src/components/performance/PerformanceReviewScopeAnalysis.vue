@@ -4,7 +4,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { performanceFilterPresetApi, performanceWorkbenchApi, type MatrixPeopleSelection, type PeoplePageQuery, type PerformanceMemberFilters, type PerformanceReviewMemberContext, type PerformanceReviewNode, type ReportPeopleQuery } from '@/api/performance'
 import { getActivePinia } from 'pinia'
@@ -79,22 +79,20 @@ const peopleProvider = computed(() => {
     : performanceWorkbenchApi.taskAnalysisPeople(projectId, nodeId, selection, query, phaseId)
 })
 let memberRequest = 0
+watch([scopeKey, filters, () => props.tab], () => { memberRequest++ }, { deep: true, flush: 'sync' })
 onBeforeUnmount(() => { memberRequest++ })
 async function openMember(member: { employee_no: string; project_id?: number; can_view_detail?: boolean }) {
-  if (!member.can_view_detail || member.project_id !== props.projectId) return
-  const { key, projectId, nodeId, phaseId } = scope.value
   const request = ++memberRequest
-  const current = () => request === memberRequest && key === scopeKey.value
+  if (!member.can_view_detail || !member.employee_no || member.project_id !== props.projectId) return
+  const { projectId, nodeId, phaseId } = scope.value
+  const current = () => request === memberRequest
   try {
-    for (let page = 1; ; page++) {
-      const result = await performanceWorkbenchApi.taskPeople(projectId, nodeId, 'all', member.employee_no, phaseId, page, 50)
-      if (!current()) return
-      const person = result.items.find(person => person.employee_no === member.employee_no)
-      if (person?.task_id) {
-        emit('open-member', { ...person, project_id: projectId, phase_id: phaseId, task_id: person.task_id })
-        return
-      }
-      if (!result.items.length || page * 50 >= result.total) break
+    const result = await performanceWorkbenchApi.taskPeople(projectId, nodeId, 'all', undefined, phaseId, 1, 1, undefined, undefined, filters.value.conditions.length ? filters.value : undefined, member.employee_no)
+    if (!current()) return
+    const person = result.items[0]
+    if (result.total === 1 && person?.employee_no === member.employee_no && (person.phase_id ?? null) === (phaseId ?? null) && person.task_id > 0) {
+      emit('open-member', { ...person, project_id: projectId })
+      return
     }
     ElMessage.warning('当前成员暂无可查看的评估任务')
   } catch {

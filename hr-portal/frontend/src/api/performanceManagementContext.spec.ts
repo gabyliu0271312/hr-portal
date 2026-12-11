@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
 import { api } from './client'
-import { performanceFilterPresetApi, performanceFocusGroupApi, performanceWorkbenchApi, projectManagementApi, performanceReview360InviteApi, resultViewApi } from './performance'
+import { performanceFilterPresetApi, performanceFocusGroupApi, performanceWorkbenchApi, projectManagementApi, performanceReviewApi, performanceReview360InviteApi, resultViewApi } from './performance'
 import { performanceCalibrationApi } from './performanceCalibration'
 import { getPerformanceFilterConditions } from './performanceFieldSettings'
 
@@ -242,6 +242,27 @@ describe('management request scope', () => {
     await projectManagementApi.overview(9, { management_role: 'project_admin', project_id: 30 })
     expect(requests[0].params).toMatchObject({ cycle_id: '9', project_id: '29', management_role: 'hrbp' })
     expect(requests[1].params).toMatchObject({ cycle_id: 9, project_id: 30, management_role: 'project_admin' })
+  })
+
+  it('uses the lightweight draft check before navigation and opts the editor into lazy references', async () => {
+    const requests: Parameters<AxiosAdapter>[0][] = []
+    api.defaults.adapter = async config => { requests.push(config); return response(config) }
+    await performanceReviewApi.taskDraftCheck(3, 'evaluation', 'E1')
+    await performanceReviewApi.taskDraftCheck(4, 'work_summary', 'E1')
+    await performanceReviewApi.templateTask(3, 'E1', { view: 'edit' })
+    expect(requests.map(r => r.url)).toEqual(['/performance/tasks/3/template-task', '/performance/tasks/4/self-summary', '/performance/tasks/3/template-task'])
+    expect(requests[0].params).toMatchObject({ view: 'draft-check', employee_no: 'E1', management_role: 'hrbp' })
+    expect(requests[2].params).toMatchObject({ view: 'edit', defer_references: true, employee_no: 'E1', management_role: 'hrbp' })
+  })
+
+  it('requests drawer content without actions and scopes the separate action lookup to the same snapshot', async () => {
+    const requests: Parameters<AxiosAdapter>[0][] = []
+    api.defaults.adapter = async config => { requests.push(config); return response(config) }
+    await projectManagementApi.memberDetail(29, 'E1', 7, '')
+    await projectManagementApi.memberActions(29, 'E1', 7)
+    expect(requests[0].params).toMatchObject({ include_actions: false, view: 'drawer', root_review_id: 7 })
+    expect(requests[1].url).toBe('/performance/projects/29/members/E1/actions')
+    expect(requests[1].params).toMatchObject({ root_review_id: 7, project_id: '29', management_role: 'hrbp', cycle_id: '9' })
   })
 
   it('does not scope navigation, authentication or ordinary review requests', async () => {

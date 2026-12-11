@@ -1859,7 +1859,7 @@ describe('PerformanceReview', () => {
     expect(wrapper.text()).not.toContain('暂未填写')
     expect(wrapper.text()).not.toContain('去完成')
 
-    vi.spyOn(performanceReviewApi, 'selfSummary').mockResolvedValue({ task_id: 11, has_draft: false, editable: true, submit_allowed: true } as any)
+    vi.spyOn(performanceReviewApi, 'taskDraftCheck').mockResolvedValue({ task_id: 11, task_kind: 'work_summary', version: 1, has_draft: false, editable: true, submit_allowed: true })
     await wrapper.get('.performance-review-completion-notice__edit').trigger('click')
     await flushPromises()
     expect(replace).toHaveBeenLastCalledWith({ query: { project_id: '1', node: 'summary', task_id: '11' } })
@@ -1964,10 +1964,10 @@ describe('PerformanceReview', () => {
       dialog.vm.$emit('select-member', { ...member, can_view_detail: false })
       await flushPromises()
       expect(wrapper.findComponent(PerformanceReviewEvaluationDrawer).exists()).toBe(false)
-      vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue({ items: [{ task_id: 707, employee_no: 'E091', display_name: '范围内成员', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null, status: 'completed', due_at: null }], total: 1, rating_columns: [] })
+      vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue({ items: [{ task_id: 707, phase_id: 'phase-a', employee_no: 'E091', display_name: '范围内成员', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null, status: 'completed', due_at: null }], total: 1, rating_columns: [] })
       dialog.vm.$emit('select-member', member)
       await flushPromises()
-      expect(performanceWorkbenchApi.taskPeople).toHaveBeenLastCalledWith(1, 'manager-review', 'all', 'E091', 'phase-a', 1, 50)
+      expect(performanceWorkbenchApi.taskPeople).toHaveBeenLastCalledWith(1, 'manager-review', 'all', undefined, 'phase-a', 1, 1, undefined, undefined, undefined, 'E091')
       expect(wrapper.getComponent(PerformanceReviewEvaluationDrawer).props()).toMatchObject({ modelValue: true, taskId: 707, employeeNo: 'E091' })
       await wrapper.get('[data-key="history"]').trigger('click'); await flushPromises()
       const comparisonView = wrapper.getComponent(ProjectReportComparison)
@@ -2048,19 +2048,27 @@ describe('PerformanceReview', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('成员解析按工号精准分页，不使用root_review_id且拒绝跨phase迟到回调', async () => {
+  it.each(['matrix', 'reports'] as const)('上级评估 %s 按精确工号请求一次并拒绝错绑或迟到的任务', async tab => {
     const node = { ...overview.categories[0].nodes[0], node_type: 'evaluation', phase_id: 'phase-a' }
-    const person = { task_id: 707, employee_no: 'E091', display_name: '范围内成员', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null, status: 'completed', due_at: null }
-    const people = vi.mocked(performanceWorkbenchApi.taskPeople)
-    people.mockResolvedValueOnce({ items: [{ ...person, employee_no: 'E0910', task_id: 808 }], total: 51, rating_columns: [] })
-      .mockResolvedValueOnce({ items: [person], total: 51, rating_columns: [] })
+    const filters = { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E091'] }] }
+    const person = { task_id: 707, phase_id: 'phase-a', employee_no: 'E091', display_name: '范围内成员', job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null, status: 'completed', due_at: null }
+    const people = vi.mocked(performanceWorkbenchApi.taskPeople).mockClear()
     const opened = vi.fn()
-    const wrapper = mount(PerformanceReviewScopeAnalysis, { props: { projectId: 1, cycleId: 2, node, tab: 'matrix', onOpenMember: opened }, global: { stubs: { ProjectPerformanceMatrix: true } } })
+    const wrapper = mount(PerformanceReviewScopeAnalysis, { props: { projectId: 1, cycleId: 2, node, tab, filters, onOpenMember: opened }, global: { stubs: { ProjectPerformanceMatrix: true, ProjectStatisticsReportPanel: true } } })
     try {
-      const select = () => wrapper.getComponent(ProjectPerformanceMatrix).vm.$emit('open-member', { project_id: 1, employee_no: 'E091', root_review_id: 91, can_view_detail: true })
+      const select = (project_id = 1, can_view_detail = true) => wrapper.getComponent({ name: tab === 'matrix' ? 'ProjectPerformanceMatrix' : 'ProjectStatisticsReportPanel' }).vm.$emit('open-member', { project_id, employee_no: 'E091', root_review_id: 91, can_view_detail })
+      select(2); select(1, false); expect(people).not.toHaveBeenCalled()
+      for (const [item, total] of [[{ ...person, employee_no: 'E0910' }, 51], [{ ...person, phase_id: 'phase-b' }, 1], [{ ...person, task_id: 0 }, 1], [person, 2]] as const) {
+        people.mockResolvedValueOnce({ items: [item], total, rating_columns: [] })
+        const count = people.mock.calls.length
+        select(); await flushPromises()
+        expect(people).toHaveBeenCalledTimes(count + 1)
+        expect(opened).not.toHaveBeenCalled()
+      }
+      people.mockResolvedValueOnce({ items: [person], total: 1, rating_columns: [] })
       select(); await flushPromises()
-      expect(people).toHaveBeenNthCalledWith(2, 1, node.node_id, 'all', 'E091', 'phase-a', 2, 50)
-      expect(wrapper.emitted('open-member')?.[0]?.[0]).toMatchObject({ employee_no: 'E091', task_id: 707, status: 'completed' })
+      expect(people).toHaveBeenLastCalledWith(1, node.node_id, 'all', undefined, 'phase-a', 1, 1, undefined, undefined, filters, 'E091')
+      expect(wrapper.emitted('open-member')?.[0]?.[0]).toMatchObject({ project_id: 1, employee_no: 'E091', phase_id: 'phase-a', task_id: 707, status: 'completed' })
       let finish!: (value: any) => void
       people.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
       select(); await flushPromises()
