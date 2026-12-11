@@ -174,7 +174,7 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     await wrapper.findAll('.popover-stage').find(option => option.text() === '360°邀请环节')!.trigger('click')
     await wrapper.vm.save()
     expect(wrapper.findAll('.workflow-validation-error span:last-child').map(row => row.text())).toEqual([
-      '「绩效结果查看环节」前只能是工作总结型、评估型、校准型环节',
+      '「绩效结果查看环节」必须紧接在工作总结型、评估型、校准型或结果沟通环节之后',
       '请至少指定 1 个最终结果的评估型环节',
       expect.stringContaining('该环节后并没有 360° 评估环节'),
     ])
@@ -198,6 +198,30 @@ describe('PerformanceTemplateWorkflowSettings', () => {
     expect(update).not.toHaveBeenCalled()
     await wrapper.vm.save()
     expect(update).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('next')).toHaveLength(1)
+    wrapper.unmount()
+    get.mockRestore()
+    update.mockRestore()
+  })
+
+  it('saves a workflow with result communication immediately before result view', async () => {
+    const get = vi.spyOn(performanceTemplateApi, 'getWorkflow').mockResolvedValue({
+      template_id: 99, usage_summary: { cycle_count: 0, project_count: 0 }, nodes: [],
+    })
+    const update = vi.spyOn(performanceTemplateApi, 'updateWorkflow').mockImplementation(async (_id, payload) => ({
+      template_id: 99, usage_summary: { cycle_count: 0, project_count: 0 }, nodes: payload.nodes,
+    }))
+    const wrapper = mount(PerformanceTemplateWorkflowSettings, { props: { templateId: 99 } })
+    await flushPromises()
+    await wrapper.get('.stage-node').trigger('click')
+    await wrapper.get('.final-result-row .performance-switch').trigger('click')
+    await wrapper.findAll('button.flow-connector')[1].trigger('mouseenter')
+    await wrapper.findAll('.popover-stage').find(option => option.text() === '结果沟通环节')!.trigger('click')
+    await wrapper.vm.save()
+
+    expect(wrapper.find('.workflow-errors').exists()).toBe(false)
+    expect(update).toHaveBeenCalledOnce()
+    expect(update.mock.calls[0][1].nodes.map(node => node.node_type)).toEqual(['evaluation', 'result_communication', 'result_view'])
     expect(wrapper.emitted('next')).toHaveLength(1)
     wrapper.unmount()
     get.mockRestore()
