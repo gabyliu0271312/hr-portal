@@ -73,12 +73,35 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     let finish!: (value: typeof task) => void
     const detailLoader = vi.fn(() => new Promise<typeof task>(resolve => { finish = resolve }))
     mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, detailLoader } })
-    expect(document.body.querySelector('[role="progressbar"][aria-label="正在加载评估内容"]')?.textContent).toBe('')
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__card[role="progressbar"][aria-label="正在加载评估内容"]')?.textContent).toBe('')
     expect(document.body.querySelector('button[aria-label="关闭"]')).not.toBeNull()
     finish(structuredClone(task))
     await flushPromises()
     expect(document.body.querySelector('[role="progressbar"]')).toBeNull()
     expect(document.body.querySelector('.performance-template-renderer--readonly')?.textContent).toContain('做得好的')
+  })
+
+  it('uses the drawer card while an uncached tab loads but not for a cached tab', async () => {
+    const tab = (key: string, loaded: boolean): PerformanceReferenceTab => ({ key, node_id: key, node_name: key, employee_no: 'E001', status: 'completed', can_remind: false, form_schema: [], answers: {}, content_loaded: loaded })
+    const detail = (loaded: boolean) => ({ ...task, management_tabs: [tab('first', true), tab('second', loaded)], default_active_tab: 'first' })
+    let finish!: () => void
+    const detailLoader = vi.fn().mockResolvedValueOnce(detail(false)).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(detail(true)) }))
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, detailLoader } })
+    await flushPromises()
+    await wrapper.setProps({ activeTab: 'second' })
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__card[role="progressbar"]')).not.toBeNull()
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__card-title')).toBeNull()
+    finish()
+    await flushPromises()
+    expect(document.body.querySelector('.performance-review-evaluation-drawer__card-title')?.textContent).toContain('second')
+    await wrapper.setProps({ activeTab: 'first' })
+    expect(document.body.querySelector('[role="progressbar"]')).toBeNull()
+    expect(detailLoader).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the standalone reference page loading style separate from the drawer card', () => {
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, referencePage: true, detailLoader: () => new Promise(() => {}) } })
+    expect(wrapper.get('[role="progressbar"]').classes()).not.toContain('performance-review-evaluation-drawer__card')
   })
 
   it.each([false, true])('uses the 360° tab deadline rather than the main task deadline (read-only result scope: %s)', async readonly => {
