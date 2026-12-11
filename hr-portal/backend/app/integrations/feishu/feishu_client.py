@@ -16,6 +16,7 @@ import time
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote
@@ -693,6 +694,25 @@ def build_action_card(
 # ===== 模块级单例 =====
 
 _client: FeishuClient | None = None
+
+
+def performance_feishu_enabled() -> bool:
+    return getattr(settings, "PERFORMANCE_FEISHU_ENABLED", False)
+
+
+@lru_cache(maxsize=1)
+def _performance_client(app_id: str, secret: str) -> FeishuClient:
+    return FeishuClient(app_id, secret)
+
+
+def get_performance_feishu_client() -> FeishuClient:
+    app_id = (getattr(settings, "PERFORMANCE_FEISHU_APP_ID", "") or "").strip()
+    secret = (getattr(settings, "PERFORMANCE_FEISHU_APP_SECRET", "") or "").strip()
+    if not app_id or not secret:
+        raise FeishuClientError("PERFORMANCE_FEISHU_CREDENTIALS_MISSING")
+    if app_id == (settings.FEISHU_APP_ID or "").strip():
+        raise FeishuClientError("PERFORMANCE_FEISHU_APP_NOT_INDEPENDENT")
+    return _performance_client(app_id, secret)
 
 
 def get_feishu_client() -> FeishuClient:

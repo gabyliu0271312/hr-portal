@@ -19,11 +19,17 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlencode
 
-from sqlalchemy import select, text
+import httpx
+from sqlalchemy import String, case, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.data.employee_roster_contract import EmployeeRosterContractError, employee_roster_table, resolve_employee_roster_source_column
+from app.integrations.feishu.feishu_client import FeishuClientError, performance_feishu_enabled
 from app.integrations.feishu.schemas import (
+    NotificationConfig,
     EmployeeDepartmentManagerRule,
     EmployeeFieldUserRule,
     FixedChatsRule,
@@ -40,6 +46,135 @@ from app.users.models import User
 
 
 logger = logging.getLogger("feishu.receiver_resolver")
+
+
+class PerformanceEmployeeNotification(NotificationConfig):
+    """Internal target selected by authorized performance code, not a public receiver rule."""
+    recipient_employee_no: str
+
+
+def performance_task_url(task_id, project_id):
+    path = f"/performance/review/template-task?{urlencode({'task_id': task_id, 'project_id': project_id})}"
+    if performance_feishu_enabled():
+        path = "/performance/feishu/entry?" + urlencode({"redirect": path})
+    return settings.PUBLIC_BASE_URL.rstrip("/") + path
+
+
+async def performance_notification_config(db, employee_no, *, snapshot_people=None, **message_config):
+    employee_no = str(employee_no or "").strip()
+    if not employee_no:
+        return None
+    if performance_feishu_enabled():
+        if snapshot_people is not None and await db.scalar(snapshot_people) is None:
+            return None
+        return PerformanceEmployeeNotification(recipient_employee_no=employee_no, **message_config)
+
+    from app.performance.models import PerformanceIdentityLink as Link
+    stmt = select(User).join(Link, Link.portal_user_id == User.id).where(
+        Link.employee_no == employee_no, Link.is_active.is_(True), User.is_active.is_(True),
+    )
+    if snapshot_people is not None:
+        stmt = stmt.where(Link.employee_no.in_(snapshot_people))
+    user = await db.scalar(stmt)
+    if not user or not user.feishu_user_id or (snapshot_people is not None and not user.is_active):
+        return None
+    return NotificationConfig(receivers=[FixedUsersRule(type="fixed_users", user_ids=[user.id])], **message_config)
+
+
+def employee_preview(employee_no):
+    return ResolveResult(ok=True, receivers=[ResolvedReceiver(receiver_type="user", receiver_id=f"employee:{employee_no}",
+        display_name=employee_no, source="performance_employee")])
+
+
+def _roster_contacts():
+    try:
+        table = employee_roster_table()
+    except EmployeeRosterContractError:
+        return None, None, {}
+    status_key = resolve_employee_roster_source_column(table, "employment_status")
+    if status_key is None or "employee_no" not in table.c:
+        return None, None, {}
+    columns = {}
+    if "corporate_email" in table.c:
+        columns["emails"] = func.lower(func.trim(cast(table.c.corporate_email, String)))
+    if "mobile_phone" in table.c:
+        mobile = func.trim(cast(table.c.mobile_phone, String))
+        columns["mobiles"] = case(((func.length(mobile) == 11) & mobile.startswith("1"), "+86" + mobile), else_=mobile)
+    return func.trim(cast(table.c.employee_no, String)), table.c[status_key], columns
+
+
+async def performance_test_employee(db):
+    from app.identity_switch.models import IdentitySwitchSetting
+    from app.performance.models import PerformanceIdentityLink as Link
+    row = (await db.execute(select(User.id, Link.employee_no, User.email).select_from(User)
+        .join(IdentitySwitchSetting, IdentitySwitchSetting.test_receiver_user_id == User.id)
+        .outerjoin(Link, (Link.portal_user_id == User.id) & Link.is_active.is_(True))
+        .where(IdentitySwitchSetting.id == 1, User.is_active.is_(True)))).one_or_none()
+    if not row:
+        return None
+    uid, linked, email = row
+    no, _, columns = _roster_contacts()
+    matches = {linked} if linked else set()
+    if email and no is not None and "emails" in columns:
+        matches.update((await db.execute(select(no).where(columns["emails"] == email.strip().lower()).limit(2))).scalars())
+    if len(matches) != 1:
+        return None
+    target = matches.pop()
+    if await db.scalar(select(Link.id).where(Link.employee_no == target, Link.is_active.is_(True), Link.portal_user_id != uid)):
+        return None
+    return target
+
+
+async def deliverable_performance_employees(db, employee_nos):
+    if performance_feishu_enabled():
+        no, status, columns = _roster_contacts()
+        if no is None or not columns or not employee_nos:
+            return set()
+        stmt = select(no).where(no.in_(employee_nos), status == "在职", or_(*(col != "" for col in columns.values())))
+    else:
+        from app.performance.models import PerformanceIdentityLink as Link
+        stmt = select(Link.employee_no).join(User, User.id == Link.portal_user_id).where(
+            Link.employee_no.in_(employee_nos), Link.is_active.is_(True), User.is_active.is_(True),
+            User.feishu_user_id.is_not(None), User.feishu_user_id != "",
+        )
+    return set((await db.execute(stmt)).scalars().all())
+
+
+async def resolve_performance_open_id(db, employee_no, client):
+    no, status, columns = _roster_contacts()
+    if no is None or not columns:
+        raise FeishuClientError("PERFORMANCE_FEISHU_ROSTER_UNAVAILABLE")
+    rows = (await db.execute(select(status.label("employment_status"), *(col.label(key) for key, col in columns.items()))
+                             .where(no == employee_no).limit(2))).mappings().all()
+    if len(rows) != 1 or rows[0]["employment_status"] != "在职":
+        raise FeishuClientError("PERFORMANCE_FEISHU_ACTIVE_EMPLOYEE_UNRESOLVED")
+    contacts = {key: [rows[0][key]] for key in columns if rows[0][key]}
+    if not contacts:
+        raise FeishuClientError("PERFORMANCE_FEISHU_CONTACT_MISSING_OR_AMBIGUOUS")
+    shared = await db.scalar(select(no).where(no != employee_no, or_(
+        *(columns[key] == values[0] for key, values in contacts.items())
+    )).limit(1))
+    if shared is not None:
+        raise FeishuClientError("PERFORMANCE_FEISHU_CONTACT_AMBIGUOUS")
+    try:
+        result = await client.resolve_user_ids(contacts)
+        users = result["data"]["user_list"]
+        ids = set()
+        for item in users:
+            if not (uid := item.get("user_id")):
+                continue
+            email = str(item.get("email") or "").strip().lower()
+            mobile = str(item.get("mobile") or "").strip()
+            if len(mobile) == 11 and mobile.startswith("1"):
+                mobile = "+86" + mobile
+            if email not in contacts.get("emails", ()) and mobile not in contacts.get("mobiles", ()):
+                raise ValueError("unexpected contact")
+            ids.add(uid)
+    except (FeishuClientError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        raise FeishuClientError("PERFORMANCE_FEISHU_LOOKUP_FAILED") from None
+    if len(ids) != 1 or not isinstance(open_id := next(iter(ids)), str) or not open_id.startswith("ou_"):
+        raise FeishuClientError("PERFORMANCE_FEISHU_OPEN_ID_UNRESOLVED")
+    return open_id
 
 
 # ===== PersonResolver =====

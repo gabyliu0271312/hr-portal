@@ -30,6 +30,7 @@ export interface MenuItem {
 }
 
 export interface MeResp {
+  can_enter_performance_independently?: boolean
   user: UserInfo
   roles: string[]
   menus: MenuItem[]
@@ -43,12 +44,16 @@ export interface FeishuUrlResp {
 export const authApi = {
   login: (login_name: string, password: string) =>
     api.post<LoginResp>('/auth/login', { login_name, password }).then((r) => r.data),
-  me: () => api.get<MeResp>('/auth/me').then((r) => r.data),
+  me: (exchangedPortalToken?: string) => api.get<MeResp>('/auth/me', { exchangedPortalToken }).then((r) => r.data),
   logout: () => api.post('/auth/logout').then((r) => r.data),
   changePassword: (old_password: string, new_password: string) =>
     api
       .post('/auth/change-password', { old_password, new_password })
       .then((r) => r.data),
+  performanceFeishuUrl: () => api.get<FeishuUrlResp>('/performance/auth/feishu/url').then(r => r.data),
+  performanceFeishuCallback: (code: string, state: string) =>
+    api.post<LoginResp>('/performance/auth/feishu/callback', { code, state }).then(r => r.data),
+  switchToPortal: () => api.post<LoginResp>('/performance/auth/switch-to-portal').then(r => r.data),
   feishuUrl: () => api.get<FeishuUrlResp>('/auth/feishu/url').then((r) => r.data),
   feishuCallback: (code: string) =>
     api

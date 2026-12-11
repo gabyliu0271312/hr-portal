@@ -1,24 +1,37 @@
 import axios, { CanceledError, type AxiosInstance, type InternalAxiosRequestConfig, AxiosError } from 'axios'
 import { employeeSwitchSession, employeeSwitchEpoch, employeeSwitchRequests, clearEmployeeSwitch } from '@/stores/identitySwitch'
 
-type SwitchRequestConfig = InternalAxiosRequestConfig & { switchEpoch?: number; switchAbort?: AbortController; managementContextKey?: string; suppressServerErrorToast?: boolean }
+type SwitchRequestConfig = InternalAxiosRequestConfig & { authStamp?: string | null; switchEpoch?: number; switchAbort?: AbortController; managementContextKey?: string; suppressServerErrorToast?: boolean }
+import { clearPerformanceOAuth, getPerformanceToken, performanceTokenKey } from '@/utils/performanceFeishu'
+export { getPerformanceToken }
 import { ElMessage } from 'element-plus'
 
 declare module 'axios' {
   interface AxiosRequestConfig {
     suppressErrorToast?: boolean
+    exchangedPortalToken?: string
   }
 }
 
-const TOKEN_KEY = 'hr_portal.token'
-
-export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY)
+export const PORTAL_TOKEN_KEY = 'hr_portal.token'
+export function getToken(app: 'portal' | 'performance' = 'portal'): string | null {
+  const performance = getPerformanceToken()
+  return performance ? (app === 'performance' ? performance : null) : localStorage.getItem(PORTAL_TOKEN_KEY)
 }
-export function setToken(t: string | null) {
-  if (!t) clearEmployeeSwitch()
-  if (t) localStorage.setItem(TOKEN_KEY, t)
-  else localStorage.removeItem(TOKEN_KEY)
+function authStamp() {
+  return getPerformanceToken() || getToken()
+}
+export function setToken(t: string | null, app: 'portal' | 'performance' = 'portal') {
+  clearPerformanceOAuth()
+  sessionStorage.removeItem('feishu_oauth_state')
+  sessionStorage.removeItem('feishu_oauth_redirect')
+  sessionStorage.removeItem(performanceTokenKey)
+  if (t && app === 'performance') sessionStorage.setItem(performanceTokenKey, t)
+  if (t && app === 'portal') localStorage.setItem(PORTAL_TOKEN_KEY, t)
+  else localStorage.removeItem(PORTAL_TOKEN_KEY)
+  sessionStorage.removeItem('performance.active-cycle-id')
+  localStorage.removeItem('performance.active-cycle-id')
+  clearEmployeeSwitch()
 }
 
 function managementRouteContext() {
@@ -39,13 +52,18 @@ export const api: AxiosInstance = axios.create({
 })
 
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = getToken()
-  if (token) {
-    config.headers = config.headers || {}
-    config.headers.Authorization = `Bearer ${token}`
-  }
-  const isPerformanceRequest = config.url?.startsWith('/performance/')
-  const session = employeeSwitchSession.value
+  const path = config.url || ''
+  const isPerformanceRequest = path.startsWith('/performance/')
+  const performanceSession = getPerformanceToken()
+  const publicOAuth = path === '/performance/auth/feishu/url' || path === '/performance/auth/feishu/callback'
+  const supportsPerformance = isPerformanceRequest && !path.startsWith('/performance/identity-switch/')
+  const portalLogin = ['/auth/login', '/auth/feishu/url', '/auth/feishu/callback'].includes(path)
+  const exchanged = path === '/auth/me' && config.exchangedPortalToken !== performanceSession ? config.exchangedPortalToken : undefined
+  if (performanceSession && !supportsPerformance && !portalLogin && !exchanged) throw new CanceledError('此接口需要 Portal 会话')
+  const token = publicOAuth ? null : exchanged || (supportsPerformance && performanceSession) || getToken()
+  if (token) config.headers.Authorization = `Bearer ${token}`
+  ;(config as SwitchRequestConfig).authStamp = authStamp()
+  const session = performanceSession || publicOAuth ? null : employeeSwitchSession.value
   if (isPerformanceRequest) {
     const tracked = config as SwitchRequestConfig
     const management = managementRouteContext()
@@ -72,8 +90,8 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config
 })
 
-let onUnauthorized: (() => void) | null = null
-export function setUnauthorizedHandler(fn: () => void) {
+let onUnauthorized: ((performance: boolean) => void) | null = null
+export function setUnauthorizedHandler(fn: (performance: boolean) => void) {
   onUnauthorized = fn
 }
 
@@ -99,6 +117,7 @@ api.interceptors.response.use(
   (resp) => {
     const config = resp.config as SwitchRequestConfig
     if (config.switchAbort) employeeSwitchRequests.delete(config.switchAbort)
+    if (config.authStamp !== authStamp()) throw new CanceledError('旧登录响应已丢弃')
     if (config.switchEpoch !== undefined && config.switchEpoch !== employeeSwitchEpoch.value) throw new CanceledError('旧身份响应已丢弃')
     if (config.managementContextKey !== undefined && config.managementContextKey !== managementContextKey()) throw new CanceledError('旧管理范围响应已丢弃')
     return resp
@@ -106,7 +125,7 @@ api.interceptors.response.use(
   (error: AxiosError<any>) => {
     const config = error.config as SwitchRequestConfig | undefined
     if (config?.switchAbort) employeeSwitchRequests.delete(config.switchAbort)
-    if (axios.isCancel(error) || (config?.switchEpoch !== undefined && config.switchEpoch !== employeeSwitchEpoch.value) || (config?.managementContextKey !== undefined && config.managementContextKey !== managementContextKey())) return Promise.reject(new CanceledError('身份或管理范围已变化'))
+    if (axios.isCancel(error) || (config && config.authStamp !== authStamp()) || (config?.switchEpoch !== undefined && config.switchEpoch !== employeeSwitchEpoch.value) || (config?.managementContextKey !== undefined && config.managementContextKey !== managementContextKey())) return Promise.reject(new CanceledError('身份或管理范围已变化'))
     const rawDetail = (error.response?.data as any)?.detail
     const status = error.response?.status
     // 5xx 属于服务端瞬时故障，不能据此结束切换会话；只有明确拒绝才作废
@@ -122,9 +141,10 @@ api.interceptors.response.use(
       }
     }
 
-    if (status === 401) {
+    if (status === 401 && config?.headers.Authorization && !config.exchangedPortalToken && config.url !== '/performance/auth/switch-to-portal') {
+      const standalone = Boolean(getPerformanceToken())
       setToken(null)
-      if (onUnauthorized) onUnauthorized()
+      onUnauthorized?.(standalone)
     } else if (!config?.suppressErrorToast) {
       if (status === 403) {
         ElMessage.error(`无权限：${detail}`)

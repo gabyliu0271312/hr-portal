@@ -1,0 +1,213 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from sqlalchemy import Column, MetaData, String, Table, create_engine, update
+
+from app.core.config import settings
+from app.identity_switch import notifications as switch_notifications
+from app.identity_switch.models import IdentitySwitchSetting
+from app.identity_switch.service import current_switch
+from app.integrations.feishu import feishu_client, notification_service as service, receiver_resolver as resolver
+from app.integrations.feishu.schemas import FixedUsersRule, MessageConfig, NotificationConfig
+from app.performance.models import PerformanceIdentityLink
+from app.users.models import User
+
+
+@pytest.fixture
+def env(monkeypatch):
+    roster = Table('emp_realtime_roster', MetaData(), *(Column(key, String) for key in ('employee_no', 'corporate_email', 'mobile_phone', 'employment_status')))
+    engine = create_engine('sqlite://')
+    conn = engine.connect()
+    for table in (roster, User.__table__, PerformanceIdentityLink.__table__, IdentitySwitchSetting.__table__):
+        table.create(conn)
+    conn.execute(roster.insert(), [
+        dict(employee_no='NOUSER', corporate_email=' N@example.invalid ', mobile_phone=None),
+        dict(employee_no='DISABLED', corporate_email=None, mobile_phone='13800000000'),
+        dict(employee_no='TEST', corporate_email='tester@example.invalid', mobile_phone=None),
+    ])
+    conn.execute(roster.update().values(employment_status='在职'))
+    for uid, emp, enabled in ((1, 'DISABLED', False), (2, 'TEST', True)):
+        conn.execute(User.__table__.insert().values(id=uid, login_name=emp, display_name=emp, password_hash='dummy', is_active=enabled,
+            email='tester@example.invalid' if enabled else None, feishu_user_id=f'ou_old_{emp}'))
+        conn.execute(PerformanceIdentityLink.__table__.insert().values(id=uid, employee_no=emp, portal_user_id=uid, is_active=True))
+    conn.execute(IdentitySwitchSetting.__table__.insert().values(id=1, test_receiver_user_id=2, delivery_mode='normal'))
+    monkeypatch.setattr(resolver, 'employee_roster_table', lambda: roster)
+    for key, value in dict(PERFORMANCE_FEISHU_ENABLED=True, PERFORMANCE_FEISHU_APP_ID='perf', PERFORMANCE_FEISHU_APP_SECRET='fixture',
+                           FEISHU_NOTIFICATION_DELIVERY_ENABLED=True, PUBLIC_BASE_URL='https://app.invalid').items():
+        monkeypatch.setattr(settings, key, value)
+    legacy = Mock(side_effect=AssertionError('legacy app must not be used'))
+    monkeypatch.setattr(service, 'get_feishu_client', legacy)
+    requests = []
+
+    def response(request):
+        body = json.loads(request.content)
+        requests.append((request.url.path, body))
+        if request.url.path.endswith('/internal'):
+            assert body == {'app_id': 'perf', 'app_secret': 'fixture'}
+            return httpx.Response(200, json={'code': 0, 'tenant_access_token': 'fixture-new-token'})
+        assert request.headers['authorization'] == 'Bearer fixture-new-token'
+        if request.url.path.endswith('/batch_get_id'):
+            assert request.url.params['user_id_type'] == 'open_id'
+            field, value = next((key[:-1], vals[0]) for key, vals in body.items())
+            no = {'n@example.invalid': 'NOUSER', '+8613800000000': 'DISABLED', 'tester@example.invalid': 'TEST'}[value]
+            data = {'user_list': [{field: value, 'user_id': 'ou_new_' + no}]}
+        else:
+            assert request.url.path.endswith('/im/v1/messages') and request.url.params['receive_id_type'] == 'open_id'
+            data = {'message_id': 'mock-message'}
+        return httpx.Response(200, json={'code': 0, 'data': data})
+
+    feishu_client._performance_client.cache_clear()
+    actual_client = httpx.AsyncClient
+    monkeypatch.setattr(feishu_client.httpx, 'AsyncClient', lambda **kwargs: actual_client(transport=httpx.MockTransport(response), **kwargs))
+    logs = []
+    db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), scalar=AsyncMock(side_effect=conn.scalar),
+                         add=logs.append, flush=AsyncMock())
+    yield SimpleNamespace(db=db, conn=conn, roster=roster, requests=requests, logs=logs, legacy=legacy)
+    feishu_client._performance_client.cache_clear()
+    conn.close()
+    engine.dispose()
+
+
+async def send(env, no='NOUSER'):
+    config = await resolver.performance_notification_config(env.db, no, message=MessageConfig(content_template='待办'))
+    return await service.send_notification(config, {}, env.db, biz_type='performance_task_reminder', biz_id='1')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('no', ['NOUSER', 'DISABLED'])
+async def test_independent_credentials_and_delivery_without_enabled_portal_account(env, no):
+    assert await resolver.deliverable_performance_employees(env.db, [no]) == {no}
+    result = await send(env, no)
+    assert result.status == 'success' and result.success_count == 1
+    assert env.requests[-1][1]['receive_id'] == 'ou_new_' + no
+    assert env.logs[0].receiver_snapshot[0]['receiver_id'] == 'ou_new_' + no
+    assert all('users' not in str(call.args[0]).split('FROM')[-1] for call in env.db.execute.await_args_list)
+    env.legacy.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['preview', 'blocked', 'test_only', 'missing_test_receiver', 'test_unresolvable', 'switch'])
+async def test_delivery_protections_before_original_contact_lookup(env, monkeypatch, scenario):
+    mode = {'test_only': 'test_receiver', 'missing_test_receiver': 'test_receiver', 'test_unresolvable': 'test_receiver', 'blocked': 'blocked'}.get(scenario, 'normal')
+    env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode=mode, test_receiver_user_id=1 if scenario == 'missing_test_receiver' else 2))
+    if scenario == 'test_unresolvable':
+        env.conn.execute(env.roster.delete().where(env.roster.c.employee_no == 'TEST'))
+    if scenario == 'preview':
+        monkeypatch.setattr(settings, 'FEISHU_NOTIFICATION_DELIVERY_ENABLED', False)
+    record = AsyncMock(return_value=SimpleNamespace(id='run'))
+    monkeypatch.setattr(switch_notifications, 'record_notification', record)
+    token = current_switch.set(object() if scenario == 'switch' else None)
+    try:
+        result = await send(env)
+    finally:
+        current_switch.reset(token)
+    if scenario == 'test_only':
+        assert result.status == 'success' and env.requests[-1][1]['receive_id'] == 'ou_new_TEST'
+        assert env.requests[1][1] == {'emails': ['tester@example.invalid']}
+    else:
+        assert env.requests == []
+        if scenario == 'switch':
+            assert record.await_args.args[2] == ['employee:NOUSER'] and result.status == 'skipped'
+        elif scenario == 'preview':
+            assert 'NOTIFICATION_PREVIEW_ONLY' in result.errors and result.status == 'skipped'
+        elif scenario == 'test_unresolvable':
+            assert result.status == 'failed'
+        else:
+            assert result.status == 'success'
+    env.legacy.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['no_secret', 'no_id', 'missing', 'duplicate_no', 'shared_email', 'shared_mobile', 'two_ids', 'foreign_contact', 'no_match', 'lookup_error'])
+async def test_unresolved_identity_never_sends_or_uses_legacy_binding(env, monkeypatch, scenario):
+    no = 'DISABLED' if scenario == 'shared_mobile' else 'NOUSER'
+    if scenario in ('no_secret', 'no_id'):
+        monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_APP_SECRET' if scenario == 'no_secret' else 'PERFORMANCE_FEISHU_APP_ID', '')
+    elif scenario == 'missing':
+        no = 'UNKNOWN'
+    elif scenario in ('duplicate_no', 'shared_email', 'shared_mobile'):
+        env.conn.execute(env.roster.insert().values(employee_no=no if scenario == 'duplicate_no' else 'OTHER', corporate_email='n@example.invalid', mobile_phone='+8613800000000'))
+    else:
+        rows = {'two_ids': [{'email': 'n@example.invalid', 'user_id': i} for i in ('ou_one', 'ou_two')],
+                'foreign_contact': [{'email': 'other@example.invalid', 'user_id': 'ou_other'}]}.get(scenario, [])
+        monkeypatch.setattr(feishu_client.FeishuClient, 'resolve_user_ids', AsyncMock(return_value={'data': {'user_list': rows}},
+                            side_effect=feishu_client.FeishuClientError('sensitive API detail') if scenario == 'lookup_error' else None))
+    result = await send(env, no)
+    assert result.status == 'failed' and result.failed_count == 1 and env.requests == []
+    assert result.errors[0].startswith('PERFORMANCE_FEISHU_') and 'sensitive' not in str(env.logs[0].result_snapshot)
+    env.legacy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_new_app_id_must_not_equal_portal_app_id(env, monkeypatch):
+    monkeypatch.setattr(settings, 'FEISHU_APP_ID', 'perf')
+    result = await send(env)
+    assert result.status == 'failed' and result.errors == ['PERFORMANCE_FEISHU_APP_NOT_INDEPENDENT']
+    assert env.requests == []
+    env.legacy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_nonperformance_and_generic_request_cannot_select_new_robot(env, monkeypatch):
+    legacy = SimpleNamespace(send_interactive_card_to_user=AsyncMock(return_value={'data': {'message_id': 'legacy'}}))
+    monkeypatch.setattr(service, 'get_feishu_client', lambda: legacy)
+    env.db.get = AsyncMock(return_value=SimpleNamespace(feishu_user_id='ou_old_TEST', display_name='TEST'))
+    config = NotificationConfig(receivers=[FixedUsersRule(type='fixed_users', user_ids=[2])], message=MessageConfig(content_template='message'))
+    for biz in ('report', 'performance_task_reminder'):
+        assert (await service.send_notification(config, {}, env.db, biz_type=biz)).status == 'success'
+    assert env.requests == [] and legacy.send_interactive_card_to_user.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('live_status', ['离职', '已离职', '', None, '未知'])
+async def test_live_roster_blocks_former_or_unverified_employee_before_any_feishu_call(env, live_status):
+    assert await resolver.deliverable_performance_employees(env.db, ['NOUSER']) == {'NOUSER'}
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template='冻结项目提醒'))
+    env.conn.execute(env.roster.update().where(env.roster.c.employee_no == 'NOUSER').values(employment_status=live_status))
+    assert await resolver.deliverable_performance_employees(env.db, ['NOUSER']) == set()
+    result = await service.send_notification(config, {}, env.db, biz_type='performance_task_reminder')
+    assert result.status == 'failed' and result.errors == ['PERFORMANCE_FEISHU_ACTIVE_EMPLOYEE_UNRESOLVED']
+    assert env.requests == []
+    env.legacy.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stored,echoed', [('13800000000', '+8613800000000'), ('+8613800000000', '13800000000')])
+@pytest.mark.parametrize('reverse', [True, False])
+async def test_phone_round_trip_normalizes_and_never_uses_result_order(env, monkeypatch, stored, echoed, reverse):
+    env.conn.execute(env.roster.update().where(env.roster.c.employee_no == 'DISABLED').values(mobile_phone=stored, corporate_email='employee@example.invalid'))
+    rows = [{'email': 'employee@example.invalid'}, {'mobile': echoed, 'user_id': 'ou_new_DISABLED'}]
+    lookup = AsyncMock(return_value={'data': {'user_list': rows[::-1] if reverse else rows}})
+    monkeypatch.setattr(feishu_client.FeishuClient, 'resolve_user_ids', lookup)
+    result = await send(env, 'DISABLED')
+    lookup.assert_awaited_once_with({'emails': ['employee@example.invalid'], 'mobiles': ['+8613800000000']})
+    assert result.status == 'success' and env.requests[-1][1]['receive_id'] == 'ou_new_DISABLED'
+
+
+@pytest.mark.asyncio
+async def test_revoked_calibrator_receives_via_new_robot(env):
+    from app.performance.calibration_service import notify_revoked_calibrators
+    env.db.commit, env.db.rollback = AsyncMock(), AsyncMock()
+    results = await notify_revoked_calibrators(env.db, SimpleNamespace(id=1, name='项目'), ['DISABLED', 'NOUSER'])
+    assert [r['status'] for r in results] == ['success', 'success']
+    assert [body['receive_id'] for path, body in env.requests if path.endswith('/messages')] == ['ou_new_DISABLED', 'ou_new_NOUSER']
+
+
+@pytest.mark.asyncio
+async def test_contactable_employee_outside_task_snapshot_is_not_a_reminder_target(env):
+    from sqlalchemy import literal, select
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', snapshot_people=select(literal('NOUSER')).where(False),
+                                                           message=MessageConfig(content_template='任务提醒'))
+    assert config is None and env.requests == []
+
+
+def test_task_links_use_employee_entry_only_for_new_robot(env, monkeypatch):
+    path = '/performance/review/template-task?task_id=7&project_id=9'
+    parts = urlsplit(resolver.performance_task_url(7, 9))
+    assert parts.path == '/performance/feishu/entry' and parse_qs(parts.query)['redirect'] == [path]
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
+    assert resolver.performance_task_url(7, 9) == settings.PUBLIC_BASE_URL + path

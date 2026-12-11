@@ -124,6 +124,10 @@
   --font-weight-normal: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
+  --ui-app-switcher-width: 312px;
+  --ui-app-switcher-icon-size: 36px;
+  --ui-app-switcher-hover: #f1f2f4;
+  --performance-app-compact-aside-width: 180px;
   --ui-control-border-width: 1px;
   --ui-visually-hidden-size: 1px;
   --ui-control-disabled-opacity: .6;

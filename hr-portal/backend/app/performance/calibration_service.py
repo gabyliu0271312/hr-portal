@@ -335,19 +335,17 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
 
 
 async def notify_revoked_calibrators(db, project, handlers):
-    from sqlalchemy import select
-    from app.users.models import User
-    from app.performance.models import PerformanceIdentityLink
     from app.integrations.feishu.notification_service import send_notification
-    from app.integrations.feishu.schemas import FixedUsersRule, MessageConfig, NotificationConfig
+    from app.integrations.feishu.receiver_resolver import performance_notification_config
+    from app.integrations.feishu.schemas import MessageConfig
     results = []
     for handler in sorted(handlers):
         try:
-            user = await db.scalar(select(User).join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id).where(PerformanceIdentityLink.employee_no == handler, PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True)))
-            if user is None or not user.feishu_user_id:
+            config = await performance_notification_config(db, handler, message=MessageConfig(title_template="校准任务已删除", content_template="绩效项目“{{project_name}}”中你的部分校准任务已删除，请查看最新任务。"))
+            if config is None:
                 results.append({"employee_no": handler, "status": "recipient_unmapped"})
                 continue
-            result = await send_notification(NotificationConfig(receivers=[FixedUsersRule(type="fixed_users", user_ids=[user.id])], message=MessageConfig(title_template="校准任务已删除", content_template="绩效项目“{{project_name}}”中你的部分校准任务已删除，请查看最新任务。")), {"project_name": project.name}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
+            result = await send_notification(config, {"project_name": project.name}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
             await db.commit()
             results.append({"employee_no": handler, "status": result.status, "errors": result.errors})
         except Exception:

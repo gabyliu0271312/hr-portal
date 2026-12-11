@@ -8,7 +8,7 @@ watch(employeeSwitchEpoch, () => inFlightRequests.clear(), { flush: 'sync' })
 
 function requestKey(path: string, params?: Record<string, unknown>) {
   const management = typeof window === 'undefined' ? [] : ['management_role', 'cycle_id', 'project_id'].map(key => [key, new URLSearchParams(window.location.search).get(key)])
-  return JSON.stringify([employeeSwitchEpoch.value, getToken(), management, path, Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null).sort(([a], [b]) => a.localeCompare(b))])
+  return JSON.stringify([employeeSwitchEpoch.value, getToken('performance'), management, path, Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null).sort(([a], [b]) => a.localeCompare(b))])
 }
 
 function mergeInFlight<T>(key: string, loader: () => Promise<T>): Promise<T> {
@@ -2303,6 +2303,9 @@ export interface PerformanceDistributionTips {
 }
 
 export interface PerformanceAccessContext {
+  can_switch_to_portal?: boolean
+  avatar_url?: string | null
+  avatar_fallback_text?: string | null
   subject_type: 'PORTAL_USER' | 'SYSTEM_ACCOUNT' | 'EMPLOYEE'
   subject_id: number
   display_name: string

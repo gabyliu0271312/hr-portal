@@ -20,8 +20,8 @@
       <div class="header-right">
         <el-dropdown trigger="click" @command="handleUserCommand">
           <button class="user-trigger" type="button">
-            <UiPersonAvatar v-bind="personAvatarProps(employeeSwitchSession?.effective_identity ?? userStore.user)" size="var(--ui-person-avatar-account-size)" />
-            <span class="user-name">{{ employeeSwitchSession?.effective_identity.display_name || userStore.user?.display_name }}</span>
+            <UiPersonAvatar v-bind="personAvatarProps(employeeSwitchSession?.effective_identity ?? account)" size="var(--ui-person-avatar-account-size)" />
+            <span class="user-name">{{ employeeSwitchSession?.effective_identity.display_name || account?.display_name }}</span>
             <el-icon><ArrowDown /></el-icon>
           </button>
           <template #dropdown>
@@ -29,7 +29,7 @@
               <el-dropdown-item v-if="canAdmin && !employeeSwitchSession" command="settings">后台管理</el-dropdown-item>
               <el-dropdown-item v-if="switchCapability?.can_switch" command="switch">切换用户</el-dropdown-item>
               <el-dropdown-item v-if="employeeSwitchSession" command="restore">恢复本人</el-dropdown-item>
-              <el-dropdown-item command="switch-records">消息测试记录</el-dropdown-item>
+              <el-dropdown-item v-if="!userStore.standalone" command="switch-records">消息测试记录</el-dropdown-item>
               <el-dropdown-item command="logout" :divided="canAdmin">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -63,7 +63,7 @@
         <router-view v-else :key="employeeSwitchEpoch" />
       </el-main>
     </el-container>
-    <GlobalAiAssistant v-if="!employeeSwitchSession && !isReferenceDetail" />
+    <GlobalAiAssistant v-if="!userStore.standalone && !employeeSwitchSession && !isReferenceDetail" />
   </el-container>
 </template>
 
@@ -108,8 +108,9 @@ const userStore = useUserStore()
 const projectContext = usePerformanceProjectContextStore()
 
 const performanceContext = ref<PerformanceAccessContext | null>(null)
+const account = computed(() => userStore.standalone ? userStore.performanceContext : userStore.user)
 const canAdmin = computed(() =>
-  canManagePerformanceSettings(userStore.menus.map((menu) => menu.code), performanceContext.value),
+  canManagePerformanceSettings(userStore.standalone ? performanceContext.value?.portal_entry_permissions || [] : userStore.menus.map((menu) => menu.code), performanceContext.value),
 )
 const isWorkbench = computed(() => route.path === '/performance/workbench')
 const isReview = computed(() => route.path === '/performance/review')
@@ -192,7 +193,7 @@ async function refreshIdentity() {
     const context = await projectContext.loadResource('access-context', () => performanceApi.getAccessContext(), 30_000)
     if (version === employeeSwitchEpoch.value) performanceContext.value = context
   } catch { if (version === employeeSwitchEpoch.value) performanceContext.value = null }
-  if (version !== employeeSwitchEpoch.value) return
+  if (version !== employeeSwitchEpoch.value || userStore.standalone) { switchCapability.value = null; return }
   try {
     const capability = await identitySwitchApi.capability()
     if (version === employeeSwitchEpoch.value) switchCapability.value = capability
@@ -232,7 +233,7 @@ onMounted(() => void refreshIdentity())
 
 <style scoped>
 :global(html:has(.performance-app)) { scrollbar-gutter: auto; }
-.identity-switch-banner { display: flex; gap: 12px; justify-content: space-between; align-items: center; flex-wrap: wrap; padding: 12px 16px; background: var(--color-warning-light); color: var(--color-text-primary); font-size: 13px; }
+.identity-switch-banner { display: flex; gap: var(--spacing-3); justify-content: space-between; align-items: center; flex-wrap: wrap; padding: var(--spacing-3) var(--spacing-4); background: var(--color-warning-light); color: var(--color-text-primary); font-size: var(--font-size-sm); }
 .performance-app {
   height: 100vh;
   flex-direction: column;
@@ -302,12 +303,12 @@ onMounted(() => void refreshIdentity())
 }
 .user-name {
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 .user-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--spacing-2);
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
@@ -319,23 +320,23 @@ onMounted(() => void refreshIdentity())
   min-height: 0;
 }
 .performance-aside {
-  border-right: 1px solid var(--color-border);
+  border-right: var(--ui-control-border-width) solid var(--color-border);
   background: var(--color-bg-card);
-  padding: 14px 0;
+  padding: var(--font-size-md) 0;
   overflow-y: auto;
 }
 .aside-title {
-  padding: 0 20px 10px;
+  padding: 0 var(--spacing-5) var(--spacing-25);
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
 }
 .menu-item {
-  padding: 9px 20px;
-  border-left: 2px solid transparent;
+  padding: calc(var(--spacing-2) + var(--ui-control-border-width)) var(--spacing-5);
+  border-left: calc(2 * var(--ui-control-border-width)) solid transparent;
   color: var(--color-text-regular);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--font-size-md);
 }
 .menu-item:hover {
   background: var(--color-bg-hover);
@@ -364,17 +365,17 @@ onMounted(() => void refreshIdentity())
   overflow: hidden;
   scrollbar-gutter: auto;
 }
-@media (max-width: 900px) {
+@media (max-width: 56.25em) {
   .performance-header { padding-inline: var(--font-size-md); }
   .performance-tabs {
     overflow-x: auto;
     max-width: calc(100vw - var(--performance-app-header-compact-nav-reserve));
   }
   .performance-aside {
-    width: 180px !important;
+    width: var(--performance-app-compact-aside-width) !important;
   }
 }
-@media (max-width: 640px) {
+@media (max-width: 40em) {
   .performance-header { padding-inline: var(--spacing-25); }
   .header-left { overflow: hidden; }
   .header-right { flex: 0 0 auto; }

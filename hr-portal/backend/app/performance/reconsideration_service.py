@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.performance.models import (
-    PerformanceAuthorizationSnapshotPerson, PerformanceIdentityLink, PerformanceNodeTask,
+    PerformanceAuthorizationSnapshotPerson, PerformanceNodeTask,
     PerformanceNotificationSetting, PerformanceProject, PerformanceProjectMember,
     PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot,
     PerformanceReconsiderationNotification, PerformanceResultOpening,
@@ -380,8 +380,8 @@ async def withdraw_reconsideration(db, project_id, employee_no, version, actor):
 async def dispatch_notifications(db):
     from app.core.config import settings
     from app.integrations.feishu.notification_service import send_notification
-    from app.integrations.feishu.schemas import CardButtonConfig, FixedUsersRule, MessageConfig, NotificationConfig
-    from app.users.models import User
+    from app.integrations.feishu.receiver_resolver import performance_notification_config, performance_task_url
+    from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 
     now = datetime.now(UTC)
     rows = list((await db.execute(select(PerformanceReconsiderationNotification).where(
@@ -427,18 +427,14 @@ async def dispatch_notifications(db):
                     row.status, row.last_error = "skipped", "TASK_NOT_FOUND"
                     continue
                 row.attempts += 1
-                user = await db.scalar(select(User).join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id).where(
-                    PerformanceIdentityLink.employee_no == task.handler_ref,
-                    PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True),
-                ))
-                if user is None or not user.feishu_user_id:
-                    raise ValueError("TASK_HANDLER_IDENTITY_NOT_FOUND")
-                url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/performance/review/template-task?task_id={task.id}&project_id={task.project_id}"
-                result = await send_notification(NotificationConfig(
-                    receivers=[FixedUsersRule(type="fixed_users", user_ids=[user.id])],
+                url = performance_task_url(task.id, task.project_id)
+                config = await performance_notification_config(db, task.handler_ref,
                     message=MessageConfig(title_template="绩效结果复议待处理", content_template="项目“{{project_name}}”有新的结果复议，请进入绩效任务查看并处理。"),
                     card_button=CardButtonConfig(enabled=bool(settings.PUBLIC_BASE_URL), text="处理复议", url=url),
-                ), {"project_name": project.name, "task_id": task.id}, db,
+                )
+                if config is None:
+                    raise ValueError("TASK_HANDLER_IDENTITY_NOT_FOUND")
+                result = await send_notification(config, {"project_name": project.name, "task_id": task.id}, db,
                     biz_type="performance_reconsideration", biz_id=str(task.id))
                 if result.status != "success" or result.success_count < 1:
                     raise ValueError("; ".join(result.errors) or result.status)

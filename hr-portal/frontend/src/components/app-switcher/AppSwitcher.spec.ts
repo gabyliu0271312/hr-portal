@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive } from 'vue'
 import AppSwitcher from './AppSwitcher.vue'
 import { APP_CATALOG } from '@/constants/appCatalog'
@@ -10,7 +10,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push }),
 }))
 
-const userStore = reactive({ menus: [] as { code: string }[] })
+const userStore = reactive({ menus: [] as { code: string }[], standalone: false, performanceContext: { can_switch_to_portal: true }, canEnterPerformanceIndependently: false, refreshAppAccess: vi.fn<() => Promise<boolean>>(), switchToPortal: vi.fn() })
 
 vi.mock('@/stores/user', () => ({
   useUserStore: () => userStore,
@@ -22,6 +22,53 @@ const TeleportStub = defineComponent({
 })
 
 describe('AppSwitcher', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    userStore.standalone = false
+    userStore.canEnterPerformanceIndependently = false
+    userStore.refreshAppAccess.mockResolvedValue(true)
+  })
+  it('独立绩效每次开框重新核验；等待、失效和失败不展示旧 Portal 项', async () => {
+    userStore.standalone = true
+    userStore.menus = [{ code: 'people.app' }]
+    const wrapper = mount(AppSwitcher, { props: { current: 'performance' }, global: { stubs: { Teleport: TeleportStub } } })
+    const trigger = wrapper.get('.app-switcher__trigger')
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.app-switcher__item').map(i => i.text())).toEqual(['HR Portal', '创梦绩效'])
+    await trigger.trigger('click')
+    let resolve!: (value: boolean) => void
+    userStore.refreshAppAccess.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    await trigger.trigger('click')
+    expect(wrapper.text()).not.toContain('HR Portal')
+    resolve(false)
+    await flushPromises()
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+    userStore.refreshAppAccess.mockRejectedValueOnce(new Error('offline'))
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+  })
+  it.each([true, false])('先兑换再决定能否导航：%s', async allowed => {
+    userStore.standalone = true
+    userStore.switchToPortal.mockResolvedValue(allowed)
+    const wrapper = mount(AppSwitcher, { props: { current: 'performance' }, global: { stubs: { Teleport: TeleportStub } } })
+    await wrapper.get('.app-switcher__trigger').trigger('click')
+    await flushPromises()
+    await wrapper.get('.app-switcher__item').trigger('click')
+    await flushPromises()
+    expect(userStore.switchToPortal).toHaveBeenCalledOnce()
+    expect(push.mock.calls).toEqual(allowed ? [['/home']] : [])
+  })
+  it('Portal 无菜单的有效员工只能从独立 OAuth 入口进入绩效', async () => {
+    userStore.menus = []
+    userStore.canEnterPerformanceIndependently = true
+    const wrapper = mount(AppSwitcher, { props: { current: 'portal' }, global: { stubs: { Teleport: TeleportStub } } })
+    await wrapper.get('.app-switcher__trigger').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.app-switcher__item')[1].trigger('click')
+    expect(push).toHaveBeenCalledWith('/performance/feishu/entry')
+  })
   it('仅当前一个应用时不弹窗（点击无反应）', async () => {
     userStore.menus = []
     const wrapper = mount(AppSwitcher, { props: { current: 'portal' }, global: { stubs: { Teleport: TeleportStub } } })

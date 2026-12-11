@@ -27,10 +27,11 @@ from app.performance.authorization_service import AuditEventInput, ObjectAuthori
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.calibration_service import calibration_task_scope, calibration_phase_window, distribution_summary, CalibrationConflict, extend_calibration_member
 from app.performance.cycle_service import PerformanceCycleService, normalize_cycle_datetime
-from app.performance.models import PerformanceReportNote, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle, PerformanceCycleProjectManager, PerformanceHrbpPermission, PerformanceIdentityLink, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherPermissionSetting, PerformanceOtherSetting, PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceResultOpening, PerformanceResultReconsideration, PerformanceRole, PerformanceRoleAssignment, PerformanceTemplate, PerformanceTemplateWorkflow, AUTHORIZATION_SNAPSHOT_STATUS_LOCKED, PROJECT_STATUS_STARTED
+from app.performance.models import PerformanceReportNote, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle, PerformanceCycleProjectManager, PerformanceHrbpPermission, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherPermissionSetting, PerformanceOtherSetting, PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceResultOpening, PerformanceResultReconsideration, PerformanceRole, PerformanceRoleAssignment, PerformanceTemplate, PerformanceTemplateWorkflow, AUTHORIZATION_SNAPSHOT_STATUS_LOCKED, PROJECT_STATUS_STARTED
 from app.integrations.feishu.models import FeishuNotificationLog
 from app.integrations.feishu.notification_service import send_notification
-from app.integrations.feishu.schemas import FixedUsersRule, MessageConfig, NotificationConfig
+from app.integrations.feishu.receiver_resolver import deliverable_performance_employees, performance_notification_config
+from app.integrations.feishu.schemas import MessageConfig
 from app.users.models import User
 from app.performance.self_summary_service import build_self_summary_schema, hydrate_self_summary_template, iter_self_summary_field_instances, project_reference_content, project_result_view_contents, result_view_content_sources, project_self_summary_answers, resolve_self_summary_content, sanitize_self_summary_answers, self_summary_field_requires_value, self_summary_instance_unknown, self_summary_value_empty
 from app.performance.subject_visibility_service import load_subject_visibility_rules, mask_profile_values, resolve_subject_visibility_role, subject_profile_items, subject_read_batch
@@ -7823,11 +7824,9 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
             PerformanceNodeTaskAuthorization.status == "ACTIVE").order_by(
                 PerformanceNodeTaskAuthorization.created_at, PerformanceNodeTaskAuthorization.id))).scalars().all():
             handler_authorizations.setdefault(record.task_id, []).append(record)
-        delivery_handlers = set((await db.execute(select(PerformanceIdentityLink.employee_no).join(
-            User, User.id == PerformanceIdentityLink.portal_user_id,
-        ).where(PerformanceIdentityLink.employee_no.in_(list(people_by_no)), PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True), User.feishu_user_id.is_not(None), User.feishu_user_id != ""))).scalars().all())
         from app.integrations.feishu.notification_service import _global_delivery_mode
         delivery_mode = await _global_delivery_mode(db)
+        delivery_handlers = await deliverable_performance_employees(db, list(people_by_no)) if delivery_mode == "normal" else set()
         nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
         for node in nodes:
             template = await _completion_node_template(db, project, node)
@@ -8313,14 +8312,12 @@ async def create_task_delegation(
     ))
     notification_status = "not_requested"
     if payload.notify_original and str(task.handler_ref or "").strip():
-        original_user = await db.scalar(select(User).join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id).where(
-            PerformanceIdentityLink.employee_no == task.handler_ref, PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True),
+        config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(
+            title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知",
+            content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。",
         ))
-        if original_user and original_user.feishu_user_id:
-            notice_result = await send_notification(NotificationConfig(
-                receivers=[FixedUsersRule(type="fixed_users", user_ids=[original_user.id])],
-                message=MessageConfig(title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知", content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。"),
-            ), {"project_name": project.name, "node_name": node.name, "recipient_name": recipient.display_name}, db,
+        if config:
+            notice_result = await send_notification(config, {"project_name": project.name, "node_name": node.name, "recipient_name": recipient.display_name}, db,
                 biz_type="performance_task_authorization", biz_id=str(record.id))
             notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
         else:
@@ -8412,14 +8409,9 @@ async def revoke_task_delegation(
     if getattr(node, "node_type", None) == "calibration" and (record.authorization_settings or {}).get("notify_original") is True:
         notification_status = "recipient_unmapped"
         if str(task.handler_ref or "").strip():
-            original_user = await db.scalar(select(User).join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id).where(
-                PerformanceIdentityLink.employee_no == task.handler_ref, PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True),
-            ))
-            if original_user and original_user.feishu_user_id:
-                notice_result = await send_notification(NotificationConfig(
-                    receivers=[FixedUsersRule(type="fixed_users", user_ids=[original_user.id])],
-                    message=MessageConfig(title_template="绩效校准任务授权撤销通知", content_template="项目“{{project_name}}”中的“{{node_name}}”授权已撤销，被授权人的校准任务和由该任务授权产生的子任务已回收。"),
-                ), {"project_name": project.name, "node_name": node.name}, db,
+            config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(title_template="绩效校准任务授权撤销通知", content_template="项目“{{project_name}}”中的“{{node_name}}”授权已撤销，被授权人的校准任务和由该任务授权产生的子任务已回收。"))
+            if config:
+                notice_result = await send_notification(config, {"project_name": project.name, "node_name": node.name}, db,
                     biz_type="performance_task_authorization_revoke", biz_id=str(record.id))
                 notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
         record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": notification_status}
@@ -8584,8 +8576,13 @@ async def _performance_task_reminder_message(task, project, node, actor, db):
 
 
 async def _send_performance_task_reminder(task: PerformanceNodeTask, project: PerformanceProject, node: PerformanceProjectNodeSnapshot, actor: PerformanceAccessContext, db: AsyncSession) -> tuple[bool, str | None]:
-    user = await db.scalar(select(User).join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id).join(PerformanceAuthorizationSnapshotPerson, PerformanceAuthorizationSnapshotPerson.employee_no == PerformanceIdentityLink.employee_no).join(PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id).where(PerformanceIdentityLink.employee_no == str(task.handler_ref), PerformanceIdentityLink.is_active.is_(True), PerformanceAuthorizationSnapshotPerson.snapshot_id == PerformanceProjectMemberSnapshot.source_snapshot_id, PerformanceProjectMemberSnapshot.project_id == project.id, PerformanceProjectMemberSnapshot.id == task.member_snapshot_id))
-    if user is None or not user.is_active or not user.feishu_user_id:
+    snapshot_people = select(PerformanceAuthorizationSnapshotPerson.employee_no).join(
+        PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
+    ).where(PerformanceAuthorizationSnapshotPerson.employee_no == str(task.handler_ref),
+            PerformanceProjectMemberSnapshot.project_id == project.id, PerformanceProjectMemberSnapshot.id == task.member_snapshot_id)
+    config = await performance_notification_config(db, task.handler_ref, snapshot_people=snapshot_people,
+        message=MessageConfig(title_template="{{title}}", content_template="{{content}}"))
+    if config is None:
         from app.integrations.feishu.notification_service import _global_delivery_mode
         if await _global_delivery_mode(db) == "normal":
             return False, "TASK_HANDLER_IDENTITY_NOT_FOUND"
@@ -8599,25 +8596,18 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
             result_snapshot=[{"employee_no": str(task.handler_ref), "status": "preview_only"}],
             status="skipped", success_count=0, failed_count=0,
             error_message="NOTIFICATION_PREVIEW_ONLY",
-            triggered_by=int(actor.subject_id) if str(actor.subject_id).isdigit() else None,
+            triggered_by=int(actor.subject_id) if actor.subject_type != "EMPLOYEE" and str(actor.subject_id).isdigit() else None,
         ))
         await db.flush()
         return False, "NOTIFICATION_PREVIEW_ONLY"
     message = await _performance_task_reminder_message(task, project, node, actor, db)
-    config = NotificationConfig(
-        receivers=[FixedUsersRule(type="fixed_users", user_ids=[user.id])],
-        message=MessageConfig(
-            title_template="{{title}}",
-            content_template="{{content}}",
-        ),
-    )
     result = await send_notification(
         config,
         {**message, "employee_no": task.target_employee_no, "project_id": project.id, "task_id": task.id, "project_name": project.name, "node_name": node.name},
         db,
         biz_type="performance_task_reminder",
         biz_id=str(task.id),
-        triggered_by=int(actor.subject_id) if str(actor.subject_id).isdigit() else None,
+        triggered_by=int(actor.subject_id) if actor.subject_type != "EMPLOYEE" and str(actor.subject_id).isdigit() else None,
     )
     if "NOTIFICATION_PREVIEW_ONLY" in getattr(result, "errors", []):
         return False, "NOTIFICATION_PREVIEW_ONLY"

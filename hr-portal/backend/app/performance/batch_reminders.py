@@ -75,6 +75,9 @@ async def accept_request(payload, context, db):
 
     if payload.node_key not in {key for key, _ in shared._COMPLETION_NODE_DEFINITIONS} or payload.node_key == "view-result":
         raise HTTPException(422, "REMINDER_NODE_NOT_SUPPORTED")
+    switched = current_switch.get() is not None or bool(context.switch_session_id or context.operator_user_id)
+    if context.subject_type == "EMPLOYEE" and not switched:
+        raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
     owner = {"subject_type": context.subject_type, "subject_id": context.subject_id,
         "management_role": context.management_role, "management_cycle_id": context.management_cycle_id,
         "management_project_id": context.management_project_id,
@@ -106,7 +109,6 @@ async def accept_request(payload, context, db):
         if snapshot_id is not None:
             frozen.append({"project_id": project.id, "snapshot_id": snapshot_id,
                 "employee_nos": sorted(scope) if scope is not None else None})
-    switched = current_switch.get() is not None or bool(context.switch_session_id) or context.subject_type == "EMPLOYEE"
     state = {"owner": owner, "request": request, "fingerprint": fingerprint, "projects": frozen,
         "state": "skipped" if switched else "queued", "reason": "IDENTITY_SWITCH" if switched else None}
     statement = pg_insert(ScheduledJob).values(kind=KIND, business_id=business_id, cron="* * * * *",

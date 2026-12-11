@@ -231,6 +231,7 @@ def response(status="success", success_count=1, errors=None):
     (response(), SimpleNamespace(result_snapshot=[{"status": "success", "message_id": "real-id"}]), "sent"),
     (response(), SimpleNamespace(result_snapshot=[{"status": "success", "message_id": None}]), "skipped"),
     (response("skipped", 0, ["NOTIFICATION_PREVIEW_ONLY"]), None, "skipped"),
+    (response("failed", 0, ["PERFORMANCE_FEISHU_LOOKUP_FAILED"]), SimpleNamespace(result_snapshot=[{"status": "resolve_error"}]), "retrying"),
     (response("failed", 0, ["内部错误"]), SimpleNamespace(result_snapshot=[{"status": "failed", "msg": "内部错误"}]), "unknown"),
     (response("failed", 0), SimpleNamespace(result_snapshot=[{"status": "failed", "msg": "飞书接口错误: rate limited (code=999)"}]), "retrying"),
 ])
@@ -277,6 +278,22 @@ async def test_dispatch_uses_shared_transport_without_sensitive_grade_reason_con
     assert context == {} and db is data.db
     assert "difference" not in config.model_dump_json() and "reason" not in config.model_dump_json()
     assert data.transport.call_args.kwargs == {"biz_type": "performance_comparison", "biz_id": "event"}
+
+
+@pytest.mark.asyncio
+async def test_dispatch_uses_employee_target_and_independent_task_link(delivery, monkeypatch):
+    from urllib.parse import urlsplit, parse_qs
+    from app.core.config import settings
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', True)
+    monkeypatch.setattr(settings, 'PUBLIC_BASE_URL', 'https://app.invalid')
+    delivery.db.scalar.side_effect = AssertionError('must not resolve a Portal account')
+    await service.dispatch_notifications(delivery.db, [1], 7)
+    config = delivery.transport.await_args.args[0]
+    url = urlsplit(config.card_button.url)
+    assert config.recipient_employee_no == 'recipient' and config.receivers == []
+    assert url.path == '/performance/feishu/entry'
+    assert parse_qs(url.query)['redirect'] == ['/performance/review/template-task?task_id=20&project_id=1']
+    assert delivery.row.status == 'sent'
 
 
 @pytest.mark.asyncio
@@ -350,6 +367,10 @@ async def test_engine_owns_durable_claim_before_transport_and_preserves_unknown_
         def __init__(self):
             self.info, self.runs, self.events = {}, [], []
             self.commits, self.durable_status = 0, "pending"
+
+        async def scalar(self, statement):
+            assert statement.column_descriptions[0]["expr"] is ScheduledJob.kind
+            return job.kind
 
         async def get(self, model, identity):
             if model is ScheduledJob:
