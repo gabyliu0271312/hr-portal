@@ -35,7 +35,14 @@
 - 最终五文件联合后端回归 135 项通过（SSO、应用切换、通知、定时刷新、旧登录/头像、富文本权限）；五文件通知专项 321 项通过，两组用例有重叠，不叠加。前端 8 文件 109 项定向回归通过，UI 检查 0 违规。原共享工作树因其他任务的测试报 TS2339；将本次改动单独移植到 `origin/main` 基线 `9d252c7c` 后，重新运行 `npm run build`，类型检查与 Vite 打包通过。该主线候选另复跑后端 135 项、前端切换/布局 37 项，均通过。旧未登录绩效书签仍走 Portal 登录并保留原地址；新应用的工作台和通知链接走显式绩效 OAuth 入口。
 - 不使用真实凭证，未接真实飞书客户端扫码、未验证真实机器人送达或全员网络可达性。
 
-### T02 补验：飞书转交外部浏览器（2026-12-11，仅开发环境）
+### T02 当前规则：飞书转交 Chrome 时隔离已有 Portal 会话（2026-12-11，仅开发环境）
+
+- `open_in_browser=true` 的绩效业务链接以当前标签的绩效会话为准：已有则按原权限继续；没有则走独立 OAuth，即便 Chrome 同时登录了 Portal。标记不授权。普通 Portal 标签及无标记书签不变。
+- 独立入口、员工登录、退出及 401 不删除或覆盖共享 Portal 令牌；当前标签不回落为共享管理员。显式切回 Portal 仍需兑换并核验目标，兑换结果只留在该独立标签。
+- 双标签实测：本机隔离 Chrome 使用实际前端构建，同源模拟 OAuth 与 API。A 显示管理员；B 从带标记 `/performance/review` 独立授权回原地址，保留语言、周期 19、项目 42，刷新仍显示员工。B 未发送管理员令牌，A 无共享令牌变更事件、未自动刷新，手动刷新后仍以管理员身份通过 `/auth/me`。
+- 本地 `npm run test -- src/stores/performanceFeishu.spec.ts src/stores/performanceProjectContext.spec.ts src/stores/identitySwitch.spec.ts src/layouts/PerformanceLayout.spec.ts src/components/app-switcher/AppSwitcher.spec.ts`：5 文件 65 项通过，覆盖授权拒绝、过期、退出和显式兑换。`npm run build` 通过。本次未改后端、未调用真实飞书、未操作生产。
+
+### T02 前一版验证：飞书转交外部浏览器（2026-12-11，仅开发环境）
 
 - 修复前，同一条带 `open_in_browser=true` 的工作台地址在无会话时复现跳到 Portal Login。修复后仅在无绩效及 Portal 令牌且目标为绩效业务路由、标记严格等于 `true` 时选择绩效独立入口；不改变授权或已有会话。无标记、标记为 `false`、普通 Portal 地址仍走原登录。
 - 本地 Vitest 使用实际路由守卫、回调组件和登录 store，模拟飞书与后端响应：授权后返回原工作台，保留 `lang=zh-CN`、`cycle_id=19`、`project_id=42` 和锚点，仅建立绩效会话。已有 Portal 会话缺少绩效菜单时，带标记仍不能进入。

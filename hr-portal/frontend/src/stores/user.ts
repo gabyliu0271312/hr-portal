@@ -155,9 +155,9 @@ export const useUserStore = defineStore('user', () => {
     menus.value = []
   }
 
-  function reset() {
+  function reset(app: 'portal' | 'performance' = 'portal') {
     clearIdentity()
-    setToken(null)
+    setToken(null, app)
   }
 
   return {
