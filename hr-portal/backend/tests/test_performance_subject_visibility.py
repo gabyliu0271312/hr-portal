@@ -146,6 +146,22 @@ async def test_role_resolution_prefers_subject_and_direct_manager_without_databa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind,number,expected", [("EMPLOYEE", "01", "activity_manager"), ("EMPLOYEE", "02", "other"), ("PORTAL_USER", "01", "other")])
+async def test_project_admin_visibility_requires_trusted_employee_not_name_or_numeric_portal_id(monkeypatch, kind, number, expected):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from app.performance import subject_visibility_service as visibility
+    from app.performance.auth_context import TrustedPerformanceActor
+
+    project = SimpleNamespace(cycle_ref="C1", administrator_employee_nos=["01"], administrators=["同名"], unresolved_administrators=["同名"])
+    monkeypatch.setattr(visibility, "resolve_trusted_performance_actor", AsyncMock(return_value=TrustedPerformanceActor(kind, number)))
+    for role in (None, "project_admin"):
+        ctx = replace(context(), display_name="同名", management_role=role)
+        result = await resolve_subject_visibility_role(object(), ctx, number, None, SimpleNamespace(config={}), project)
+        assert result == expected
+
+
+@pytest.mark.asyncio
 async def test_hrbp_profile_visibility_requires_cycle_scope_not_roster_or_template():
     member = SimpleNamespace(employee_no="E001", organization_ref="A/Team", hrbp_employee_no="H001")
     node = SimpleNamespace(node_type="result_reconsideration", config={"template": {"executor_types": ["HRBP"]}})

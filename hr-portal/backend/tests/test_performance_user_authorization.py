@@ -589,7 +589,7 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     PerformanceCycle.__table__.create(session.get_bind(), checkfirst=True)
     session.add(PerformanceCycle(id=1, cycle_ref='C1', name='周期', period_year=2026, period_type='YEAR', start_at=now, end_at=now + timedelta(days=365), lock_rule='IMMEDIATE', created_by_type='PORTAL_USER', created_by_ref='8'))
     target_project = session.get(PerformanceProject, 1)
-    target_project.administrators = ['授权管理员']
+    target_project.administrator_employee_nos = ['E8']
     target_project.settings = {'data_managers': ['PROJECT_ADMIN']}
     session.add(PerformanceRole(id=16, code='performance.project_admin', name='项目管理员', role_type='MANAGEMENT', is_active=True, function_permission_keys=['performance.frontend.progress', 'performance.frontend.data-view']))
     session.commit()
@@ -619,7 +619,7 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     session.commit()
     assert client.delete(calibration + f'/delegations/{authorization.id}').status_code == 403
     assert session.get(PerformanceNodeTaskAuthorization, authorization.id).status == 'ACTIVE'
-    target_project.administrators = []
+    target_project.administrator_employee_nos = []
     session.commit()
     assert client.get('/api/v1/performance/project-management/authorization-records?cycle_id=1').status_code == 403
     assert client.get('/api/v1/performance/project-management/calibration-authorization?cycle_id=1').status_code == 403
@@ -715,7 +715,7 @@ def member_actions_api(api):
         PerformanceAuthorizationSnapshot(id=1, cycle_ref='C1', status='LOCKED'),
         PerformanceAuthorizationSnapshotPerson(id=1, snapshot_id=1, employee_no='E8', display_name='管理员'),
         PerformanceAuthorizationSnapshotPerson(id=2, snapshot_id=1, employee_no='OWNER', display_name='原处理人'),
-        PerformanceProject(id=1, project_ref='P1', cycle_ref='C1', name='项目', status='STARTED', administrators=['管理员'], settings={'data_managers': ['PROJECT_ADMIN', 'HRBP']}),
+        PerformanceProject(id=1, project_ref='P1', cycle_ref='C1', name='项目', status='STARTED', administrator_employee_nos=['E8'], administrators=['管理员'], settings={'data_managers': ['PROJECT_ADMIN', 'HRBP']}),
         PerformanceProjectMemberSnapshot(id=1, project_id=1, cycle_ref='C1', snapshot_version=1, source_snapshot_id=1),
         PerformanceProjectMemberSnapshot(id=2, project_id=1, cycle_ref='C1', snapshot_version=2, source_snapshot_id=1),
         PerformanceProjectMember(id=1, snapshot_id=1, employee_no='TARGET', display_name='历史人员', organization_ref='集团/旧部门'),
@@ -831,12 +831,12 @@ def test_member_detail_empty_tabs_remove_capability_and_live_role_revocation(mem
         role.is_active = True
         project = session.get(PerformanceProject, 1)
         project.settings = {'data_managers': ['PROJECT_ADMIN']}
-        project.administrators = ['管理员']
+        project.administrator_employee_nos = ['E8']
         if change == 'function':
             role.function_permission_keys = ['performance.frontend.data-view', 'performance.frontend.progress']
         if change == 'role': role.is_active = False
         if change == 'selection': project.settings = {'data_managers': []}
-        if change == 'administrator': project.administrators = []
+        if change == 'administrator': project.administrator_employee_nos = []
         session.commit()
         result = client.get(detail_path)
         if change == 'function':

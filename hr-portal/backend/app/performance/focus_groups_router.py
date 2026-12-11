@@ -29,6 +29,7 @@ from app.performance.authorization_service import (
 )
 from app.performance.focus_group_members_router import resolve_focus_group_append_candidates
 from app.performance.models import (
+    PerformanceAuthorizationSnapshot,
     PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle,
     PerformanceFocusGroup,
@@ -181,6 +182,15 @@ class FocusGroupOut(BaseModel):
         if value == 2:
             return 0
         return value
+
+
+class FolloweePerson(BaseModel):
+    value: str
+    label: str
+
+
+class FocusGroupDetailOut(FocusGroupOut):
+    followee_people: list[FolloweePerson] = Field(default_factory=list)
 
 
 class ResolveScopePayload(BaseModel):
@@ -497,6 +507,16 @@ def _job_sequence_tree(people: list[PerformanceAuthorizationSnapshotPerson]) -> 
     return serialize(roots)
 
 
+class _FocusGroupOptionsService(PerformanceProjectService):
+    """Keep the unfiltered snapshot for both option builders in this request only."""
+
+    async def _cycle_snapshot_people(self, cycle):
+        if getattr(self, "_snapshot_cycle", None) is not cycle:
+            self._snapshot_rows = await super()._cycle_snapshot_people(cycle)
+            self._snapshot_cycle = cycle
+        return self._snapshot_rows
+
+
 @router.get("/{cycle_id}/focus-groups/options", response_model=FocusGroupOptionsOut)
 async def focus_group_options(
     cycle_id: int,
@@ -509,8 +529,9 @@ async def focus_group_options(
     组织/序列数据对成员列表访问者本就可见（成员行已返回部门路径），此处不扩大信息面。
     """
     cycle = await _require_cycle(db, cycle_id)
-    options = await PerformanceProjectService(db).evaluator_options(cycle)
-    people = await _cycle_people(db, cycle)
+    service = _FocusGroupOptionsService(db)
+    options = await service.evaluator_options(cycle)
+    _, people = await service._cycle_snapshot_people(cycle)
     template_ids = [value for value in (cycle.template_ids or []) if isinstance(value, int)]
     communication_enabled = False
     if template_ids:
@@ -701,24 +722,50 @@ async def list_focus_groups(
     return FocusGroupPage(total=total, items=payloads)
 
 
-@router.get("/{cycle_id}/focus-groups/{group_id}", response_model=FocusGroupOut)
+async def _followee_people(db, context, cycle, group) -> list[FolloweePerson]:
+    ids = group.followee_user_ids
+    if not ids:
+        return []
+    if context.management_role:
+        try:
+            _, people, scopes = await PerformanceObjectAuthorizationService(db).resolve_managed_focus_group_scopes(
+                context, cycle=cycle, groups=[group],
+            )
+        except PerformanceObjectAuthorizationDenied:
+            return []
+        scope = scopes.get(group.id)
+        if scope is None:
+            return []
+        names = {no: people[no].display_name for no in ids if no in scope.employee_nos and no in people}
+    else:
+        person = PerformanceAuthorizationSnapshotPerson
+        rows = await db.execute(
+            select(person.employee_no, person.display_name)
+            .join(PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshot.id == person.snapshot_id)
+            .where(PerformanceAuthorizationSnapshot.cycle_ref == cycle.cycle_ref, person.employee_no.in_(ids))
+        )
+        names = dict(rows.all())
+    return [FolloweePerson(value=no, label=names[no]) for no in ids if names.get(no)]
+
+
+@router.get("/{cycle_id}/focus-groups/{group_id}", response_model=FocusGroupDetailOut)
 async def get_focus_group(
     cycle_id: int,
     group_id: int,
-    _: PerformanceAccessContext = Depends(require_performance_permission(FOCUS_GROUP_PERMISSION)),
+    context: PerformanceAccessContext = Depends(require_performance_permission(FOCUS_GROUP_PERMISSION)),
     db: AsyncSession = Depends(get_session),
-) -> FocusGroupOut:
+) -> FocusGroupDetailOut:
     cycle = await _require_cycle(db, cycle_id)
     group = await db.get(PerformanceFocusGroup, group_id)
     if group is None or group.cycle_ref != cycle.cycle_ref:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="人员组不存在")
-    payload = FocusGroupOut.model_validate(group).model_dump()
+    detail = FocusGroupDetailOut.model_validate(group)
     if group.tab == "project":
         names_by_id = await _project_names(db, group.activity_ids or [])
-        payload["activity_names"] = [names_by_id.get(value, value) for value in (group.activity_ids or [])]
-    else:
-        payload["activity_names"] = []
-    return FocusGroupOut.model_validate(payload)
+        detail.activity_names = [names_by_id.get(value, value) for value in (group.activity_ids or [])]
+    elif group.tab == "semester":
+        detail.followee_people = await _followee_people(db, context, cycle, group)
+    return detail
 
 
 @router.post("/{cycle_id}/focus-groups", response_model=FocusGroupOut, status_code=status.HTTP_201_CREATED)

@@ -1038,24 +1038,26 @@ async def test_search_cycle_member_people_filters_and_maps(preset_api, monkeypat
 
     api = preset_api
     url = "/api/v1/performance/project-management/cycles/1/members/search-people"
-    people = [
-        SimpleNamespace(employee_no="sam.yu", display_name="喻舵", department_path="美术组", department="美术组"),
-        SimpleNamespace(employee_no="zhang.san", display_name="张三", department_path="研发", department="研发"),
-    ]
-    authorized = AsyncMock(return_value=(people, [], len(people)))
-    monkeypatch.setattr(routes, "_cycle_member_rows", authorized)
-    monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", AsyncMock(side_effect=AssertionError("不得搜索完整周期快照")))
-    api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context()
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
-        result = await client.post(url, json={"keyword": "sam"})
+    api.db.session.connection().connection.driver_connection.create_collation('C', lambda a, b: (a > b) - (a < b))
+    for i in range(65):
+        api.db.insert(PerformanceProjectMember, id=1000+i, snapshot_id=10, employee_no=f'sam_{i:02}',
+                      display_name='员工', organization_ref='集团/A/美术组')
+    rules = {'hrbp': ['department']}
+    monkeypatch.setattr(routes, 'load_subject_visibility_rules', AsyncMock(return_value=rules))
+    monkeypatch.setattr(routes, 'hydrate_avatar_rows', AsyncMock())
+    monkeypatch.setattr(routes, '_cycle_member_rows', AsyncMock(side_effect=AssertionError('不得构造成员业务行')))
+    monkeypatch.setattr(PerformanceProjectService, '_cycle_snapshot_people', AsyncMock(side_effect=AssertionError('不得搜索完整周期快照')))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url='http://test') as client:
+        result = await client.post(url, json={'keyword': 'SAM_64'})
         assert result.status_code == 200, result.text
-        assert result.json() == [{"value": "sam.yu", "label": "喻舵", "sub_label": "美术组", "department": "美术组", "display_name": "喻舵"}]
-        all_result = await client.post(url, json={"keyword": ""})
-        assert all_result.status_code == 200
-        assert [item["label"] for item in all_result.json()] == ["喻舵", "张三"]
-        unknown = await client.post(url, json={"keyword": "不在"})
-        assert unknown.status_code == 200 and unknown.json() == []
-        authorized.assert_awaited_with(1, None, None, None, context(), api.db)
+        assert result.json() == [{'value': 'sam_64', 'label': '员工', 'sub_label': '集团/A/美术组', 'department': '集团/A/美术组', 'display_name': '员工'}]
+        all_result = await client.post(url, json={'keyword': '美术组'})
+        assert [item['value'] for item in all_result.json()] == [f'sam_{i:02}' for i in range(50)]
+        for keyword in ('%', 'OUTSIDE', 'HIDDEN', 'OLD', 'VISIBLE3'):
+            assert (await client.post(url, json={'keyword': keyword})).json() == []
+        rules['hrbp'] = []
+        assert (await client.post(url, json={'keyword': '美术组'})).json() == []
+        assert (await client.post(url, json={'keyword': 'SAM_64'})).json()[0]['department'] is None
 
 
 @pytest.mark.parametrize("op,expected", [("eq", ["LIVE"]), ("ne", ["LEFT"])])
@@ -1099,8 +1101,26 @@ def test_overview_filter_fields_are_strict_allowlist_and_no_hidden_current_statu
 
 
 @pytest.mark.asyncio
+async def test_member_search_hidden_department_hits_do_not_consume_visible_limit(scope_db, monkeypatch):
+    from app.performance.member_service import search_visible_members
+    db = scope_db
+    db.session.connection().connection.driver_connection.create_collation('C', lambda a, b: (a > b) - (a < b))
+    for i in range(52):
+        db.insert(PerformanceProjectMember, id=2000+i, snapshot_id=10, employee_no=f'T{i:02}',
+                  display_name=f'A{i:02}', organization_ref='target-department')
+    project = db.session.get(routes.PerformanceProject, 1)
+    monkeypatch.setattr(routes, 'load_subject_visibility_rules', AsyncMock(return_value={'leader': ['department'], 'other': []}))
+    monkeypatch.setattr(routes, 'resolve_trusted_performance_actor', AsyncMock(return_value=SimpleNamespace(actor_ref='ADMIN')))
+    async def visibility(ctx, proj, member, scope, actor, session):
+        return 'leader' if member.employee_no == 'T51' else 'other'
+    monkeypatch.setattr(routes, '_member_visibility_role', visibility)
+    result = await search_visible_members(db, context(None), [(project, None)], 'target-department')
+    assert [(item.value, item.department) for item in result] == [('T51', 'target-department')]
+
+
+@pytest.mark.asyncio
 async def test_search_people_rejects_original_scope_denial(preset_api, monkeypatch):
-    monkeypatch.setattr(routes, "_cycle_member_rows", AsyncMock(side_effect=HTTPException(403, "PROJECT_DATA_FORBIDDEN")))
+    monkeypatch.setattr(routes, "_cycle_member_scope", AsyncMock(side_effect=HTTPException(403, "PROJECT_DATA_FORBIDDEN")))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=preset_api.app), base_url="http://test") as client:
         response = await client.post("/api/v1/performance/project-management/cycles/1/members/search-people", json={"keyword": ""})
     assert response.status_code == 403

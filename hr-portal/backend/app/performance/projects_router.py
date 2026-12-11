@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from app.performance.project_administrators import confirmed_project_administrator
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -1981,6 +1982,7 @@ class ProjectPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    administrator_employee_nos: list[str] = Field(default_factory=list, max_length=50)
     administrators: list[str] = Field(default_factory=list, max_length=50)
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] | None = Field(default=None, min_length=1)
     scope_limited: bool | None = None
@@ -2003,6 +2005,8 @@ class ProjectPatchPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    administrator_employee_nos: list[str] = Field(default_factory=list, max_length=50)
+    unresolved_administrators: list[str] = Field(default_factory=list, max_length=50)
     administrators: list[str] | None = Field(default=None, max_length=50)
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] | None = Field(default=None, min_length=1)
     scope_limited: bool | None = None
@@ -2024,6 +2028,8 @@ class ProjectCopyPayload(BaseModel):
     target_cycle_id: int | None = Field(default=None, ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    administrator_employee_nos: list[str] = Field(default_factory=list, max_length=50)
+    unresolved_administrators: list[str] = Field(default_factory=list, max_length=50)
     administrators: list[str] | None = Field(default=None, max_length=50)
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] | None = Field(default=None, min_length=1)
     scope_limited: bool | None = None
@@ -2042,6 +2048,8 @@ class ProjectResponse(BaseModel):
     name: str
     description: str | None
     administrators: list[str]
+    administrator_employee_nos: list[str]
+    unresolved_administrators: list[str]
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] = Field(default_factory=lambda: ["HRBP"])
     scope_limited: bool = False
     scope_employee_nos: list[str] = Field(default_factory=list)
@@ -2906,13 +2914,8 @@ async def _opening_access_grants(db: AsyncSession, context: PerformanceAccessCon
             continue
         selected = (project.settings or {}).get("data_managers", ["HRBP"])
         role = result_open_roles.get("performance.project_admin")
-        if "PROJECT_ADMIN" in selected and role and _person_in_project_administrators(project, context.display_name) and actor.actor_type == "EMPLOYEE":
-            identity_matches = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson.employee_no)
-                .join(PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshot.id == PerformanceAuthorizationSnapshotPerson.snapshot_id)
-                .where(PerformanceAuthorizationSnapshot.cycle_ref == project.cycle_ref,
-                       PerformanceAuthorizationSnapshotPerson.display_name == context.display_name))).scalars())
-            if identity_matches == [actor.actor_ref]:
-                grants.append((role, SimpleNamespace(scope_type="PROJECT", scope_ref=project.project_ref, project_ref=project.project_ref)))
+        if "PROJECT_ADMIN" in selected and role and actor.actor_type == "EMPLOYEE" and await confirmed_project_administrator(db, project, actor.actor_ref, cycle_identity_verified=not context.effective_employee_no):
+            grants.append((role, SimpleNamespace(scope_type="PROJECT", scope_ref=project.project_ref, project_ref=project.project_ref)))
         role = result_open_roles.get("performance.hrbp")
         if "HRBP" in selected and role and actor.actor_type == "EMPLOYEE":
             permissions = await _person_hrbp_permissions(db, actor.actor_ref, project.cycle_ref)
@@ -4978,29 +4981,9 @@ async def search_cycle_member_people(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ) -> list[CycleMemberSearchItem]:
-    """成员列表「搜索成员」人员模糊搜索（对齐飞书 review/snapshot/emp/query）。
-
-    搜索池 = 周期授权快照全部人员；按 账号/姓名/部门 子串匹配（忽略大小写），
-    返回 value=账号（用于按人过滤）、label=中文名（需求：下拉与已选均不显示工号）。
-    鉴权与成员列表同源。
-    """
-    people, _columns, _total = await _cycle_member_rows(cycle_id, None, None, None, context, db)
-    keyword = payload.keyword.strip().casefold()
-    result: list[CycleMemberSearchItem] = []
-    for person in people:
-        department = person.department_path or person.department
-        searchable = " ".join(value for value in (person.employee_no, person.display_name, department) if value).casefold()
-        if keyword and keyword not in searchable:
-            continue
-        result.append(CycleMemberSearchItem(
-            value=person.employee_no,
-            label=person.display_name,
-            sub_label=department,
-            department=department,
-            display_name=person.display_name,
-        ))
-        if len(result) == 50:
-            break
+    from app.performance.member_service import search_visible_members
+    authorized = await _cycle_member_scope(cycle_id, context, db)
+    result = await search_visible_members(db, context, authorized, payload.keyword.strip())
     await hydrate_avatar_rows(db, result, id_field="value")
     return result
 
@@ -6714,16 +6697,10 @@ async def _resolve_project_data_scope(context: PerformanceAccessContext, project
         PerformanceRole.is_active.is_(True),
     ))).scalars().all())
     enabled = {role.code for role in roles if function_key in (role.function_permission_keys or [])}
-    if "PROJECT_ADMIN" in selected and "performance.project_admin" in enabled and _person_in_project_administrators(project, context.display_name):
-        if getattr(context, "effective_employee_no", None):
-            from app.performance.models import PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
-            matches = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson.employee_no)
-                .join(PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshot.id == PerformanceAuthorizationSnapshotPerson.snapshot_id)
-                .where(PerformanceAuthorizationSnapshot.cycle_ref == project.cycle_ref,
-                       PerformanceAuthorizationSnapshotPerson.display_name == context.display_name))).scalars())
-            if matches != [context.effective_employee_no]:
-                raise HTTPException(status_code=403, detail="PROJECT_ADMIN_IDENTITY_AMBIGUOUS")
-        return None
+    if "PROJECT_ADMIN" in selected and "performance.project_admin" in enabled:
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
+        if actor.actor_type == "EMPLOYEE" and await confirmed_project_administrator(db, project, actor.actor_ref, cycle_identity_verified=not context.effective_employee_no):
+            return None
     if "HRBP" in selected and "performance.hrbp" in enabled:
         actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
         if actor.actor_type == "EMPLOYEE":
@@ -7061,7 +7038,7 @@ async def create_project(
     if not _is_cycle_manager(context):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅周期管理员可创建项目")
     cycle = await _get_cycle(db, cycle_id)
-    data = payload.model_dump()
+    data = payload.model_dump(exclude_unset=True)
     try:
         if data.get("evaluator_rules") is not None:
             data["evaluator_rules"] = PerformanceProjectService._validate_rules(data.get("evaluator_rules"))
@@ -7538,13 +7515,6 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
     return result
 
 
-def _person_in_project_administrators(project: PerformanceProject, display_name: str | None) -> bool:
-    """Match the actor against project administrators (stored by display name today)."""
-    if not display_name:
-        return False
-    return display_name in (project.administrators or [])
-
-
 def _organization_in_scope(organization: str | None, scopes: list[str]) -> bool:
     value = str(organization or '').strip()
     return bool(value and any(value == scope or value.startswith(f'{scope}/') for scope in scopes))
@@ -7743,7 +7713,9 @@ async def _completion_reconsideration_valid(db, task, *, lock=False):
     return appeal.withdrawn_at is None and appeal.closed_at is None
 
 
-async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None, employee_no: str | None = None) -> list[dict]:
+async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None, employee_no: str | None = None, snapshot_cache=None) -> list[dict]:
+    from app.performance.member_reminders import reminder_snapshot_inputs
+
     if node_key not in {key for key, _title in _COMPLETION_NODE_DEFINITIONS} or node_key == "view-result":
         raise HTTPException(status_code=422, detail="REMINDER_NODE_NOT_SUPPORTED")
     if permitted_projects is not None:
@@ -7765,7 +7737,7 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
         snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
         if snapshot_id is None or (expected_snapshot_ids is not None and expected_snapshot_ids.get(project.id) != snapshot_id):
             continue
-        members = list((await db.execute(select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == snapshot_id))).scalars().all())
+        members, people_by_no = await reminder_snapshot_inputs(db, snapshot_id, snapshot_cache)
         if scope is not None:
             members = [member for member in members if member.employee_no in scope]
         if employee_no is not None:
@@ -7773,12 +7745,7 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
         if department_filter is not None:
             members = [member for member in members if department_filter(member)]
         member_by_employee = {member.employee_no: member for member in members}
-        snapshot = await db.get(PerformanceProjectMemberSnapshot, snapshot_id)
-        people = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
-            PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.source_snapshot_id,
-        ))).scalars().all())
-        people_by_no = {person.employee_no: person for person in people}
-        handler_names = {person.employee_no: person.display_name for person in people}
+        handler_names = {} if display_task_ids == set() else {no: person.display_name for no, person in people_by_no.items()}
         display_employees = set(member_by_employee)
         if display_task_ids is not None:
             display_employees = set((await db.execute(select(PerformanceNodeTask.target_employee_no).where(
@@ -8493,11 +8460,12 @@ async def project_management_reminder_people(
         if parse_member_filters(filters)["conditions"]:
             projects = await _managed_completion_projects(cycle_id, context, db)
             scope["permitted_projects"] = await _filter_reminder_projects(cycle_id, projects, context, db, filters)
+    scope["snapshot_cache"] = {}
     rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=set(), **scope)
     start = (page - 1) * page_size
     selected = {row["task_id"] for row in rows[start:start + page_size]}
     avatar_bindings = []
-    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, avatar_bindings=avatar_bindings, **scope) if selected else []
+    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, candidate_task_ids=selected, avatar_bindings=avatar_bindings, **scope) if selected else []
     items = [row for row in display_rows if row["task_id"] in selected]
     await hydrate_task_people_rows(db, items, context=context)
     await hydrate_avatar_bindings(db, avatar_bindings)

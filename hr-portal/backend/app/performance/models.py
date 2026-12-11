@@ -827,6 +827,8 @@ class PerformanceProject(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=PROJECT_STATUS_DRAFT)
+    administrator_employee_nos: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'"))
+    unresolved_administrators: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'"))
     administrators: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     settings: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     evaluated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -131,6 +131,10 @@ describe('copied project configuration', () => {
     await button(wrapper, '下一步').trigger('click')
     await flushPromises()
     expect(mocks.update).toHaveBeenCalledWith(2, expect.objectContaining({ evaluator_rules: rules }))
+    for (const key of ['administrators', 'administrator_employee_nos', 'unresolved_administrators']) {
+      expect(mocks.update.mock.calls[0][1]).not.toHaveProperty(key)
+      expect(wrapper.getComponent(PerformanceProjectFlowSettings).props('projectPayload')).not.toHaveProperty(key)
+    }
     expect(wrapper.get('.project-status-badge').text()).toBe('待完成配置')
     await button(wrapper, '返回').trigger('click')
     await flushPromises()
@@ -1244,7 +1248,7 @@ describe('project 360° default invite scope', () => {
 })
 
 describe('project administrator person picker', () => {
-  it('loads cycle snapshot people and submits the chosen names', async () => {
+  it('loads same-name cycle people separately and submits the selected employee numbers', async () => {
     mocks.get.mockResolvedValue({ ...await mocks.get(), administrators: [] })
     mocks.listEvaluatorOptions.mockResolvedValueOnce({ organization_tree: [], employee_types: [], people: [
       { value: 'E001', label: '张三（E001）' }, { value: 'E003', label: '张三（E003）' }, { value: 'E002', label: '李四（E002）' },
@@ -1260,28 +1264,45 @@ describe('project administrator person picker', () => {
     expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
     expect(wrapper.findAll('[role="option"]')).toEqual([])
     await input.setValue('张三')
-    expect(wrapper.findAll('[role="option"]').map(option => option.text())).toEqual(['张三'])
+    expect(wrapper.findAll('[role="option"]').map(option => option.text())).toEqual(['张三E001', '张三E003'])
+    await wrapper.get('[role="option"][data-option-value="E003"]').trigger('click')
     await input.setValue('E001')
-    const options = wrapper.findAll('[role="option"]')
-    expect(options.map(option => option.text())).toEqual(['张三'])
-    await options[0].trigger('click')
+    await wrapper.get('[role="option"][data-option-value="E001"]').trigger('click')
+    expect(wrapper.find('[aria-label="移除张三（E003）"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="移除张三（E001）"]').exists()).toBe(true)
     await button(wrapper, '确定').trigger('click')
     await flushPromises()
-    expect(mocks.update).toHaveBeenCalledWith(2, expect.objectContaining({ administrators: ['张三'] }))
+    expect(mocks.update).toHaveBeenCalledWith(2, { administrator_employee_nos: ['E003', 'E001'] })
     wrapper.unmount()
   })
 
-  it('keeps saved names that are absent from the snapshot selected', async () => {
-    mocks.get.mockResolvedValue({ ...await mocks.get(), administrators: ['王五'] })
+  it('shows old name-only responses as unauthorized even if a matching person is available', async () => {
+    mocks.get.mockResolvedValue({ ...await mocks.get(), administrators: ['张三'] })
     const wrapper = page(true)
     await flushPromises()
     await wrapper.get('[aria-label="编辑基本信息"]').trigger('click')
+    await wrapper.get('input[aria-label="项目管理员"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('.performance-select-shell__content').text()).toContain('王五')
+    expect(wrapper.get('[aria-label="待确认旧姓名"]').text()).toContain('尚未授权')
+    expect(wrapper.get('[aria-label="待确认旧姓名"]').text()).toContain('张三')
+    expect(wrapper.get('.performance-select-shell__content').text()).not.toContain('张三')
+    await wrapper.get('#project-name').setValue('仅更名')
     await button(wrapper, '确定').trigger('click')
     await flushPromises()
-    expect(mocks.update).not.toHaveBeenCalled()
-    expect(wrapper.find('.administrator-tags').exists()).toBe(true)
+    expect(mocks.update).toHaveBeenCalledWith(2, { name: '仅更名' })
+    wrapper.unmount()
+  })
+
+  it('removes an unresolved name only by explicit action, without changing stable assignments', async () => {
+    mocks.get.mockResolvedValue({ ...await mocks.get(), administrators: ['张三'], administrator_employee_nos: ['E001'], unresolved_administrators: ['张三', '王五'] })
+    const wrapper = page(true)
+    await flushPromises()
+    await wrapper.get('[aria-label="编辑基本信息"]').trigger('click')
+    expect(wrapper.get('.performance-select-shell__content .performance-select-shell__tag-content').text()).toBe('张三')
+    await wrapper.get('[aria-label="待确认旧姓名"] [aria-label="移除张三"]').trigger('click')
+    await button(wrapper, '确定').trigger('click')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(2, { unresolved_administrators: ['王五'] })
     wrapper.unmount()
   })
 })

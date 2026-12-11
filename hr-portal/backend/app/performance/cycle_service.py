@@ -27,6 +27,7 @@ from app.performance.cycle_stage_service import (
     CycleStageOptions, auto_group_stages, check_stage_update, cycle_stage_project_states,
     stage_error, stage_node_options, validate_stages,
 )
+from app.performance.project_administrators import admin_fields
 from app.performance.models import (
     AUTHORIZATION_SNAPSHOT_STATUS_LOCKED,
     CYCLE_LEAVER_MODE_CREATE_TASK,
@@ -189,7 +190,7 @@ class PerformanceCycleService:
         node_times = (flow_settings.get("node_times") or {}) if isinstance(flow_settings, dict) else {}
         expired_nodes = _expired_flow_nodes(node_times, node_names, now)
         base = {
-            "id": project.id, "project_ref": project.project_ref, "name": project.name, "description": project.description, "administrators": project.administrators or [], "status": project.status, "evaluated_count": project.evaluated_count, "configuration_completed": bool(settings.get("configuration_completed", False)), "template_id": template_id, "start_at": settings.get("start_at"), "end_at": settings.get("end_at"), "evaluator_rules": settings.get("evaluator_rules", {"groups": []}), "flow_settings": flow_settings, "node_meta": node_names,
+            "id": project.id, "project_ref": project.project_ref, "name": project.name, "description": project.description, **admin_fields(project), "status": project.status, "evaluated_count": project.evaluated_count, "configuration_completed": bool(settings.get("configuration_completed", False)), "template_id": template_id, "start_at": settings.get("start_at"), "end_at": settings.get("end_at"), "evaluator_rules": settings.get("evaluator_rules", {"groups": []}), "flow_settings": flow_settings, "node_meta": node_names,
         }
         if project.status == "DRAFT" and not base["configuration_completed"]:
             base["start_blocked_reason"] = "项目未配置完成，无法启动"

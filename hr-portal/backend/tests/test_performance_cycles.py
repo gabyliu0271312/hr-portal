@@ -941,7 +941,7 @@ async def test_cycle_list_and_detail_share_configuration_completed_and_project_f
     assert summaries[cycle.cycle_ref] == (5, 2, detail)
     assert detail[0] == {
         "id": 1, "project_ref": "project:1", "name": "项目1", "description": "项目描述",
-        "administrators": [], "status": "DRAFT", "evaluated_count": 3,
+        "administrator_employee_nos": [], "unresolved_administrators": [], "administrators": [], "status": "DRAFT", "evaluated_count": 3,
         "configuration_completed": completed is True, "template_id": None,
         "start_at": None, "end_at": None, "evaluator_rules": {"groups": []},
         "flow_settings": {}, "node_meta": {},

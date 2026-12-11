@@ -25,6 +25,7 @@ from app.performance.assessment_roles import ROLE_CALIBRATOR, ROLE_DOTTED_MANAGE
 from app.performance.calibration_service import calibration_template, resolve_calibration, match_calibration_rule, canonical_flow, calibration_digest, editing_policy, validate_calibration_change, apply_calibration_delta, CalibrationConflict
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.self_summary_service import hydrate_self_summary_template, resolve_self_summary_content
+from app.performance.project_administrators import ProjectValidationError, admin_fields, resolve_admin_fields, administrator_strings
 from app.performance.scope_options import build_organization_tree
 from app.performance.models import (
     CYCLE_LEAVER_MODE_REPORT_ONLY,
@@ -45,9 +46,6 @@ from app.performance.models import (
     AUTHORIZATION_SNAPSHOT_STATUS_LOCKED,
 )
 
-
-class ProjectValidationError(ValueError):
-    pass
 
 
 INVITE_LOCKED_FIELDS = {
@@ -489,24 +487,6 @@ class PerformanceProjectService:
 
     @staticmethod
     def serialize(project: PerformanceProject) -> dict[str, Any]:
-        return {
-            "id": project.id,
-            "project_ref": project.project_ref,
-            "cycle_ref": project.cycle_ref,
-            "name": project.name,
-            "description": project.description,
-            "administrators": project.administrators or [],
-            "data_managers": (project.settings or {}).get("data_managers", ["HRBP"]),
-            "scope_limited": (project.settings or {}).get("scope_limited", False),
-            "scope_employee_nos": (project.settings or {}).get("scope_employee_nos", []),
-            "scope_rules": (project.settings or {}).get("scope_rules", {"groups": []}),
-            "status": project.status,
-            "evaluated_count": project.evaluated_count,
-            "configuration_completed": bool((project.settings or {}).get("configuration_completed", False)),
-        }
-
-    @staticmethod
-    def serialize(project: PerformanceProject) -> dict[str, Any]:
         settings = project.settings or {}
         return {
             "id": project.id,
@@ -514,7 +494,7 @@ class PerformanceProjectService:
             "cycle_ref": project.cycle_ref,
             "name": project.name,
             "description": project.description,
-            "administrators": project.administrators or [],
+            **admin_fields(project),
             "data_managers": (project.settings or {}).get("data_managers", ["HRBP"]),
             "scope_limited": (project.settings or {}).get("scope_limited", False),
             "scope_employee_nos": (project.settings or {}).get("scope_employee_nos", []),
@@ -1121,18 +1101,7 @@ class PerformanceProjectService:
             description = str(description).strip() or None
             if description and len(description) > 500:
                 raise ProjectValidationError("项目描述不能超过 500 个字符")
-        administrators = payload.get("administrators") or []
-        if not isinstance(administrators, list) or len(administrators) > 50:
-            raise ProjectValidationError("项目管理员数量不能超过 50 人")
-        normalized = []
-        for administrator in administrators:
-            value = str(administrator).strip()
-            if not value:
-                continue
-            if len(value) > 128:
-                raise ProjectValidationError("项目管理员名称不能超过 128 个字符")
-            if value not in normalized:
-                normalized.append(value)
+        normalized = administrator_strings(payload.get("administrators") or [], legacy=True)
         settings = dict(existing_settings or {})
         if payload.get("data_managers") is not None:
             managers = payload["data_managers"]
@@ -1287,7 +1256,7 @@ class PerformanceProjectService:
             raise ProjectValidationError("只能选择已启用的绩效模板")
 
     async def create_project(self, cycle_ref: str, payload: dict[str, Any], *, actor_type: str, actor_id: int) -> PerformanceProject:
-        name, description, administrators, settings = self._validate_payload(payload)
+        name, description, _, settings = self._validate_payload(payload)
         self._validate_schedule(PROJECT_STATUS_DRAFT, {}, settings["flow_settings"])
         avatar_employee_nos = set()
         if payload.get("configuration_completed") is True:
@@ -1298,12 +1267,13 @@ class PerformanceProjectService:
         await self._validate_manual_opening_policy(settings["flow_settings"])
         if settings.get("evaluator_rules", {}).get("groups") or payload.get("configuration_completed") is not None:
             await self._validate_draft_conflicts(cycle_ref, settings)
+        admins = await resolve_admin_fields(self.db, cycle_ref, payload)
         project = PerformanceProject(
             project_ref=f"project:{uuid4().hex}",
             cycle_ref=cycle_ref,
             name=name,
             description=description,
-            administrators=administrators,
+            **admins,
             settings=settings,
             status=PROJECT_STATUS_DRAFT,
             evaluated_count=int(payload.get("evaluated_count") or 0),
@@ -1342,7 +1312,8 @@ class PerformanceProjectService:
         values = {**before, **payload}
         if "flow_settings" not in payload:
             values.pop("flow_settings", None)
-        name, description, administrators, settings = self._validate_payload(values, project.settings or {})
+        name, description, _, settings = self._validate_payload(values, project.settings or {})
+        admins = await resolve_admin_fields(self.db, project.cycle_ref, payload, source=project)
         if project.status != PROJECT_STATUS_DRAFT and "flow_settings" in payload:
             before_nodes = old_flow.get("node_settings") or {}
             after_nodes = settings["flow_settings"]["node_settings"]
@@ -1392,7 +1363,8 @@ class PerformanceProjectService:
             notify = set()
         project.name = name
         project.description = description
-        project.administrators = administrators
+        for key, value in admins.items():
+            setattr(project, key, value)
         project.settings = settings
         if project.status == PROJECT_STATUS_DRAFT and "evaluated_count" in payload:
             project.evaluated_count = int(payload.get("evaluated_count") or 0)
@@ -2049,12 +2021,11 @@ class PerformanceProjectService:
             **source_settings,
             "name": f"{project.name}（副本）"[:128],
             "description": project.description,
-            "administrators": list(project.administrators or []),
             **(payload or {}),
             "evaluator_rules": {"groups": []},
             "configuration_completed": False,
         }
-        name, description, administrators, settings = self._validate_payload(values, source_settings)
+        name, description, _, settings = self._validate_payload(values, source_settings)
         for node_settings in (settings["flow_settings"].get("node_settings") or {}).values():
             invite = node_settings.get("invite") or {}
             invite.pop("imported_default_invites", None)
@@ -2064,12 +2035,13 @@ class PerformanceProjectService:
         await self.validate_template(cycle_ref, settings.get("template_id"))
         await self._validate_distribution_template_options(settings.get("template_id"), settings["flow_settings"])
         await self._validate_manual_opening_policy(settings["flow_settings"])
+        admins = await resolve_admin_fields(self.db, cycle_ref, payload or {}, source=project, copying=True)
         copied = PerformanceProject(
             project_ref=f"project:{uuid4().hex}",
             cycle_ref=cycle_ref,
             name=name,
             description=description,
-            administrators=administrators,
+            **admins,
             settings=settings,
             status=PROJECT_STATUS_DRAFT,
             evaluated_count=0,

@@ -611,7 +611,7 @@ async def test_focus_private_follower_uses_authorized_project_admin_read_per_sta
         DYNAMIC_IDENTITY_TYPE_HRBP: [grant(no) for no in ("FROZEN_A", "EXCLUDED_B", "INDEPENDENT_A", "PUBLIC_FROZEN")],
     }))
     projects = [SimpleNamespace(id=i, cycle_ref="C1", project_ref=f"P{i}", status=scopes.PROJECT_STATUS_STARTED,
-                               settings={"data_managers": ["PROJECT_ADMIN"]}, administrators=[admin])
+                               settings={"data_managers": ["PROJECT_ADMIN"]}, administrator_employee_nos=["H1" if i != 2 else "H2"], administrators=[admin])
                 for i, admin in enumerate(("Follower", "Different Admin", "Follower"), start=1)]
 
     def group(mode, project, people, follower="H1"):

@@ -92,6 +92,59 @@ async def test_multiple_projects_phases_and_rules_have_distinct_scopes(data, mon
 
 
 @pytest.mark.asyncio
+async def test_list_scopes_reads_only_referenced_snapshot_names_in_first_seen_order(data, monkeypatch):
+    person = models.PerformanceAuthorizationSnapshotPerson
+    data.session.add(models.PerformanceAuthorizationSnapshot(id=2, cycle_ref="other", status="LOCKED"))
+    for identity, source in ((101, 2), (102, 1)):
+        data.session.add(models.PerformanceProjectMemberSnapshot(id=identity, project_id=1, cycle_ref="c", snapshot_version=identity, source_snapshot_id=source))
+    for employee in ("H", "B_ONLY", "E2", "SECRET"):
+        data.session.add(person(snapshot_id=2, employee_no=employee, display_name=f"B-{employee}"))
+    for task in (data.tasks[1], data.tasks[3]):
+        task.member_snapshot_id = 101
+    data.session.add(models.PerformanceNodeTask(project_id=1, cycle_ref="c", member_snapshot_id=102, node_snapshot_id=10, target_employee_no="E1", handler_ref="H", phase_id="p1", task_kind="calibration", status="pending"))
+    config = deepcopy(data.nodes[0].config)
+    for phase in config["calibration"]["phases"]:
+        phase["rule_sources"][0]["rule"]["scope_groups"] = [{"conditions": [{"field": "person", "values": ["B_ONLY", "MISSING"]}]}]
+    data.nodes[0].config = config
+    config = deepcopy(data.nodes[1].config)
+    config["calibration"]["phases"][0]["rule_sources"][0]["rule"]["subject_groups"][0]["conditions"][0]["values"].append("SECRET")
+    data.nodes[1].config = config
+    data.session.commit()
+
+    name_reads = []
+    execute = data.db.execute
+    async def capture(statement):
+        rows = await execute(statement)
+        if person.__tablename__ in str(statement):
+            frozen = rows.freeze()
+            name_reads.append(frozen().all())
+            return frozen()
+        return rows
+    monkeypatch.setattr(data.db, "execute", capture)
+    context = SimpleNamespace(management_role="manager")
+    monkeypatch.setattr(routes, "_project_data_scope", AsyncMock(side_effect=lambda _, project, *args: {"E1", "E2"} if project.id == 1 else set()))
+    rows = (await workspace.list_scopes(data.db, 1, context))["tasks"]
+    assert [(row["phase_id"], row["source_rule_id"]) for row in rows] == [("p1", "a"), ("p1", "b"), ("p2", "a"), ("p2", "b")]
+    assert [[(p["employee_no"], p["display_name"]) for p in row["people_options"]] for row in rows] == [
+        [("E1", "姓名E1"), ("E2", "姓名E2"), ("H", "姓名H"), ("B_ONLY", "B-B_ONLY")],
+        [("E1", "姓名E1"), ("H", "姓名H")],
+        [("E1", "姓名E1"), ("E2", "B-E2"), ("H", "B-H"), ("B_ONLY", "B-B_ONLY")],
+        [("E1", "姓名E1"), ("H", "姓名H")],
+    ]
+    assert len(name_reads) == 1
+    assert len(name_reads[0]) == 6
+    assert sorted(row[:3] for row in name_reads[0]) == sorted([(1, e, f"姓名{e}") for e in ("E1", "E2", "H")] + [(2, e, f"B-{e}") for e in ("E2", "H", "B_ONLY")])
+    routes._project_data_scope.side_effect = HTTPException(403)
+    assert await workspace.list_scopes(data.db, 1, context) == {"tasks": [], "pending_member_count": 0}
+    assert len(name_reads) == 1
+    await workspace.list_scopes(data.db, 1, None)
+    assert len(name_reads) == 2
+    assert {(row.snapshot_id, row.employee_no) for row in name_reads[1]} == {
+        (row.snapshot_id, row.employee_no) for row in name_reads[0]
+    } | {(1, "SECRET")}
+
+
+@pytest.mark.asyncio
 async def test_complete_rule_is_independent_locks_final_and_all_completion_waits(data):
     rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
     selected = rows[0]

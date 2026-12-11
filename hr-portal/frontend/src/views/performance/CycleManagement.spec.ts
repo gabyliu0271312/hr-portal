@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   projectGet: vi.fn(),
   projectStart: vi.fn(),
   projectWorkflow: vi.fn(),
+  projectCreate: vi.fn(),
   projectCopy: vi.fn(),
   listEvaluatorOptions: vi.fn(),
   templateList: vi.fn(),
@@ -70,6 +71,7 @@ vi.mock('@/api/performance', () => ({
     get: mocks.projectGet,
     start: mocks.projectStart,
     getTemplateWorkflow: mocks.projectWorkflow,
+    create: mocks.projectCreate,
     copy: mocks.projectCopy,
     remove: mocks.projectRemove,
     listEvaluatorOptions: mocks.listEvaluatorOptions,
@@ -676,9 +678,10 @@ describe('CycleManagement', () => {
   })
 
   it('项目管理员逐人渲染共享身份组件并保留搜索过滤', async () => {
-    mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [{ ...project, administrators: ['管理员甲', '管理员乙'] }] }], total: 1, page: 1, page_size: 20 })
+    mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [{ ...project, administrators: ['管理员甲', '管理员乙'], administrator_employee_nos: ['E1', 'E2'], unresolved_administrators: ['旧姓名'] }] }], total: 1, page: 1, page_size: 20 })
     const wrapper = await mountView()
     expect(wrapper.findAll('.project-administrators .member-name').map(item => item.text())).toEqual(['管理员甲', '管理员乙'])
+    expect(wrapper.get('.project-administrators').text()).toContain('旧姓名（待确认，未授权）')
     const search = wrapper.get('.project-tools input')
     await search.setValue('不存在的项目')
     await flushPromises()
@@ -1037,7 +1040,7 @@ describe('CycleManagement', () => {
     const target = { ...cycle, id: 2, cycle_ref: 'cycle:2', name: '目标周期' }
     mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [project] }, target], total: 2, page: 1, page_size: 100 })
     const evaluator_rules = { groups: [{ conditions: [{ field: 'employee', operator: 'include', values: ['E1'] }] }] }
-    mocks.projectGet.mockResolvedValue({ ...project, data_managers: ['HRBP'], scope_limited: false, evaluator_rules })
+    mocks.projectGet.mockResolvedValue({ ...project, administrators: ['员工'], administrator_employee_nos: ['E001'], unresolved_administrators: ['员工'], data_managers: ['HRBP'], scope_limited: false, evaluator_rules })
     mocks.projectCopy.mockRejectedValueOnce({ response: { data: { detail: '目标周期不允许此模板' } } }).mockResolvedValueOnce({ ...project, id: 22 })
     const wrapper = await mountView()
     wrapper.getComponent({ name: 'PerformanceProjectSettings' }).vm.$emit('copy', project)
@@ -1064,7 +1067,9 @@ describe('CycleManagement', () => {
     const submit = document.body.querySelector<HTMLButtonElement>('.project-dialog-footer .performance-button--primary')!
     submit.click()
     await flushPromises()
-    expect(mocks.projectCopy).toHaveBeenCalledWith(11, expect.objectContaining({ target_cycle_id: 2, name: '修改后的副本', description: '111' }))
+    expect(mocks.projectCopy).toHaveBeenCalledWith(11, expect.objectContaining({ target_cycle_id: 2, name: '修改后的副本', description: '111', administrator_employee_nos: ['E001'] }))
+    expect(mocks.projectCopy.mock.calls[0][1]).not.toHaveProperty('administrators')
+    expect(mocks.projectCopy.mock.calls[0][1]).not.toHaveProperty('unresolved_administrators')
     expect(document.body.querySelector('.project-dialog-error')?.textContent).toContain('目标周期不允许此模板')
     expect(name.value).toBe('修改后的副本')
     submit.click()
@@ -1095,6 +1100,26 @@ describe('CycleManagement', () => {
     await flushPromises()
     expect(document.body.querySelector('#project-name')).toBeNull()
     expect(mocks.projectCopy).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('creates a project with a snapshot employee number and no display-name grant', async () => {
+    mocks.projectCreate.mockResolvedValue(project)
+    const wrapper = await mountView()
+    await wrapper.get('.project-create').trigger('click')
+    await flushPromises()
+    await new DOMWrapper(document.body.querySelector<HTMLInputElement>('#project-name')!).setValue('新项目')
+    const picker = new DOMWrapper(document.body.querySelector<HTMLInputElement>('input[aria-label="项目管理员"]')!)
+    await picker.trigger('click')
+    await flushPromises()
+    await picker.setValue('E001')
+    document.body.querySelector<HTMLButtonElement>('[role="option"][data-option-value="E001"]')!.click()
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('.project-dialog-footer .performance-button--primary')!.click()
+    await flushPromises()
+    expect(mocks.projectCreate).toHaveBeenCalledWith(1, expect.objectContaining({ administrator_employee_nos: ['E001'] }))
+    expect(mocks.projectCreate.mock.calls[0][1]).not.toHaveProperty('administrators')
+    expect(mocks.projectCreate.mock.calls[0][1]).not.toHaveProperty('unresolved_administrators')
     wrapper.unmount()
   })
 

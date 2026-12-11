@@ -33,6 +33,7 @@ from app.performance.models import (
     PerformancePublicationTransfer,
 )
 from app.performance.snapshot_service import PerformanceAuthorizationSnapshotService
+from app.performance.project_administrators import is_project_administrator
 from app.performance.auth_context import PerformanceAccessContext, TrustedPerformanceActor, resolve_trusted_performance_actor
 from app.performance.task_authorization_service import task_handler_condition
 
@@ -449,11 +450,9 @@ class PerformanceObjectAuthorizationService:
                 identity_type=DYNAMIC_IDENTITY_TYPE_PROJECT_ADMIN,
             )
             assigned = {item.target_ref for item in resolved if item.target_type == DYNAMIC_ASSIGNMENT_TARGET_TYPE_PROJECT}
-            own = next(person for person in people if person.employee_no == actor.actor_ref)
-            unique_name = sum(person.display_name == own.display_name for person in people) == 1
             for project in projects:
                 if str(project.id) in assigned or project.project_ref in assigned or (
-                    unique_name and own.display_name in (project.administrators or [])
+                    is_project_administrator(project, actor.actor_ref)
                 ):
                     scope |= project_members[project.id]
         if project_scope:

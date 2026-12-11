@@ -425,8 +425,8 @@ def test_switch_audit_keeps_operator_and_business_actor():
         service.current_switch.reset(token)
 
 
-@pytest.mark.parametrize("matches, allowed", [(["E001"], True), (["E002"], False), (["E001", "E002"], False)])
-def test_switched_project_admin_requires_unique_cycle_identity(matches, allowed):
+@pytest.mark.parametrize("matches, allowed", [(["E001"], True), (["E002"], False), (["E001", "E002"], True)])
+def test_switched_project_admin_uses_trusted_number_not_display_name(matches, allowed):
     from app.performance.projects_router import _project_data_scope
     role = SimpleNamespace(code="performance.project_admin", function_permission_keys=["performance.frontend.data-view"])
     class Result:
@@ -435,10 +435,13 @@ def test_switched_project_admin_requires_unique_cycle_identity(matches, allowed)
         def all(self): return self.values
         def __iter__(self): return iter(self.values)
     class Database:
-        def __init__(self): self.responses = [[role], matches]
+        def __init__(self): self.responses = [[role]]
         async def execute(self, statement): return Result(self.responses.pop(0))
+        async def scalar(self, statement):
+            assert statement.compile().params["employee_no_1"] == "E001"
+            return 1
     context = PerformanceAccessContext("EMPLOYEE", 0, "same-name", None, ("performance.app",), (), (), effective_employee_no="E001")
-    project = SimpleNamespace(id=1, cycle_ref="cycle", administrators=["same-name"], settings={"data_managers": ["PROJECT_ADMIN"]})
+    project = SimpleNamespace(id=1, cycle_ref="cycle", administrator_employee_nos=matches, administrators=["same-name"], settings={"data_managers": ["PROJECT_ADMIN"]})
     async def scenario():
         if allowed:
             assert await _project_data_scope(context, project, Database(), "performance.frontend.data-view") is None
