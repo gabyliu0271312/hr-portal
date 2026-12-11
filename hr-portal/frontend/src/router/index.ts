@@ -939,6 +939,7 @@ router.beforeEach(async (to) => {
   const token = getToken()
 
   if (!token) {
+    if (isPerformance && to.query.open_in_browser === 'true') return entry
     return { name: 'Login', query: { redirect: to.fullPath } }
   }
 
