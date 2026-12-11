@@ -12,6 +12,18 @@ from app.performance.project_service import PerformanceProjectService, ProjectVa
 
 
 @pytest.fixture
+def delegation_notice_hooks(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.performance import notification_delegation
+
+    created, capture, revoked = AsyncMock(), AsyncMock(return_value=set()), AsyncMock()
+    monkeypatch.setattr(notification_delegation, "enqueue_delegation_created", created)
+    monkeypatch.setattr(notification_delegation, "capture_delegation_revoke", capture)
+    monkeypatch.setattr(notification_delegation, "enqueue_delegation_revoked", revoked)
+    return SimpleNamespace(created=created, capture=capture, revoked=revoked)
+
+
+@pytest.fixture
 def reviewer_360_backend(monkeypatch):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as routes, review_360_invites_router as invites, reviewer_360_task_service as service
@@ -4869,7 +4881,7 @@ async def test_reconsideration_submit_persists_keep_result(monkeypatch):
     monkeypatch.setattr(projects_router, "_overdue_submission_allowed", allow_overdue)
     from app.performance import reconsideration_service
     async def fake_reconsideration(db, t, **kwargs):
-        return SimpleNamespace(id=1, reason="对评级有异议", version=1, result_snapshot={"schema_version": 1, "source_result": {}, "form_schema": [], "answers": {}})
+        return SimpleNamespace(id=1, reason="对评级有异议", version=1, closed_at=None, result_snapshot={"schema_version": 1, "source_result": {}, "form_schema": [], "answers": {}})
     monkeypatch.setattr(reconsideration_service, "reconsideration_for_task", fake_reconsideration)
     async def fake_reconsideration_tasks(db, appeal, **kwargs):
         return []
@@ -7939,6 +7951,32 @@ async def test_remind_project_tasks_records_only_available_pending_tasks(monkeyp
     assert db.committed
     assert len(db.events) == 1
     assert db.events[0].event_type == "PERFORMANCE_TASK_REMINDER_REQUESTED"
+
+
+@pytest.mark.asyncio
+async def test_old_project_remind_reuses_management_sender_without_widening_scope(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.performance import projects_router as routes
+
+    project = SimpleNamespace(id=3, cycle_ref="C1", status="STARTED")
+    node = SimpleNamespace(node_id="communicate-1", node_type="result_communication", config={})
+    db = SimpleNamespace(get=AsyncMock(return_value=project), scalar=AsyncMock(side_effect=[7, node]))
+    result = {"accepted_task_ids": [11], "skipped_task_ids": [], "delivery_status": "success"}
+    send = AsyncMock(return_value=result)
+    monkeypatch.setattr(routes, "_is_admin_preview", lambda _context: False)
+    monkeypatch.setattr(routes, "project_management_remind", send)
+    payload = routes.ReminderTasksPayload(node_id=node.node_id, task_ids=[11])
+    actor = replace(context(), management_role="hrbp", management_cycle_id=7)
+    with pytest.raises(HTTPException) as error:
+        await routes.remind_project_tasks(3, payload, replace(actor, management_project_id=9), db)
+    assert error.value.status_code == 403
+    send.assert_not_awaited()
+    assert await routes.remind_project_tasks(3, payload, actor, db) == result
+    sent, scoped, delegated_db = send.await_args.args
+    assert (sent.cycle_id, sent.node_key, sent.task_ids, sent.skip_recently_reminded) == (7, "communicate", [11], True)
+    assert scoped.management_project_id == 3 and delegated_db is db
 
 
 def test_hrbp_scope_only_includes_selected_path_and_descendants():
@@ -12028,16 +12066,25 @@ async def test_previous_published_level_uses_latest_employee_release_without_liv
 
 @pytest.mark.asyncio
 async def test_result_opening_freezes_position_and_does_not_overwrite_existing(monkeypatch):
-    from app.performance import projects_router
+    from unittest.mock import AsyncMock
+    from app.performance import notification_results, projects_router
     recorded = []
+    queued = AsyncMock()
+    monkeypatch.setattr(notification_results, "enqueue_opening", queued)
     monkeypatch.setattr(projects_router.PerformanceAuditService, "append_event", lambda self, event: recorded.append(event))
     class Db:
+        inserted = 1
         async def scalar(self, statement):
             assert statement.compile().params["published_position_level"] == "P6"
             assert "ON CONFLICT (project_id, employee_no) DO NOTHING" in str(statement)
-            return 1
-    assert await projects_router._open_result(Db(), SimpleNamespace(id=1, cycle_ref="C1"), "E1", actor_type="EMPLOYEE", actor_ref="M1", tasks=[], final=SimpleNamespace(id=2), member=SimpleNamespace(position_level="P6"))
-    assert recorded[0].after_state["published_position_level"] == "P6"
+            return self.inserted
+    db, project, view = Db(), SimpleNamespace(id=1, cycle_ref="C1"), SimpleNamespace(node_id="result")
+    options = dict(actor_type="EMPLOYEE", actor_ref="M1", tasks=[], final=SimpleNamespace(id=2), member=SimpleNamespace(position_level="P6"), view=view)
+    assert await projects_router._open_result(db, project, "E1", **options)
+    db.inserted = None
+    assert not await projects_router._open_result(db, project, "E1", **options)
+    queued.assert_awaited_once_with(db, project, "E1", 1, view=view)
+    assert len(recorded) == 1 and recorded[0].after_state["published_position_level"] == "P6"
 
 
 @pytest.mark.asyncio
@@ -13824,6 +13871,9 @@ async def test_task_authorization_persists_without_rewriting_handler_or_answers(
     async def actor(*args, **kwargs): return SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ORIGINAL")
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", actor)
     from unittest.mock import AsyncMock
+    from app.performance import notification_delegation
+    queued = AsyncMock()
+    monkeypatch.setattr(notification_delegation, "enqueue_delegation_created", queued)
     monkeypatch.setattr(router, "_task_management_scope", AsyncMock(return_value=None))
     records = []
     class Db:
@@ -13844,6 +13894,8 @@ async def test_task_authorization_persists_without_rewriting_handler_or_answers(
             for index, record in enumerate(records, 1): record.id = index
         async def commit(self): pass
     await router.create_task_delegation(3, 7, router.PerformanceTaskAuthorizationPayload(action="AUTHORIZE", recipient_employee_no="RECIPIENT", reason="授权代办"), context(), Db())
+    queued.assert_awaited_once()
+    assert queued.await_args.args[1:] == (project, node, task, records[0], context().display_name)
     assert records[0].authorization_type == "AUTHORIZE"
     assert task.handler_ref == "ORIGINAL"
     assert task.answers == {"field": "submitted-history"}
@@ -13869,7 +13921,7 @@ async def test_task_delegation_grantor_and_reauthorize_boundaries(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_task_delegation_parent_revoke_replaces_descendants(monkeypatch):
+async def test_task_delegation_parent_revoke_replaces_descendants(monkeypatch, delegation_notice_hooks):
     from app.performance import projects_router as router
     task = SimpleNamespace(id=7, project_id=3, task_kind="evaluation", cycle_ref="C1", target_employee_no="E1", answer_version=9, answers={"grade": "A"}, draft_answers={"grade": "B"})
     parent = SimpleNamespace(id=11, status="ACTIVE", grantor_employee_no="ORIGINAL", recipient_employee_no="RECIPIENT", authorization_settings={}, revoked_by_employee_no=None, revoked_at=None)
@@ -13888,6 +13940,9 @@ async def test_task_delegation_parent_revoke_replaces_descendants(monkeypatch):
         def add(self, item): pass
         async def commit(self): pass
     await router.revoke_task_delegation(3, 7, 11, context(), Db())
+    delegation_notice_hooks.capture.assert_awaited_once()
+    delegation_notice_hooks.revoked.assert_awaited_once()
+    assert delegation_notice_hooks.revoked.await_args.args[2][0][3] is parent
     assert parent.status == "REVOKED"
     assert child.status == grandchild.status == "REPLACED"
     assert sibling.status == sibling_child.status == "ACTIVE"
@@ -13895,7 +13950,7 @@ async def test_task_delegation_parent_revoke_replaces_descendants(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_revoke_task_authorization_preserves_submitted_and_draft_answers(monkeypatch):
+async def test_revoke_task_authorization_preserves_submitted_and_draft_answers(monkeypatch, delegation_notice_hooks):
     from app.performance import projects_router as router
     task = SimpleNamespace(id=7, project_id=3, task_kind="evaluation", cycle_ref="C1", target_employee_no="E1", answer_version=9, answers={"grade": "A"}, draft_answers={"grade": "B"})
     record = SimpleNamespace(id=11, status="ACTIVE", grantor_employee_no="ORIGINAL", recipient_employee_no="RECIPIENT", authorization_settings={})
@@ -13927,7 +13982,7 @@ async def test_revoke_task_authorization_preserves_submitted_and_draft_answers(m
     (True, "evaluation", True, "success", None),
     (True, "calibration", True, "forbidden", None),
 ])
-async def test_calibration_revoke_notice_follows_original_setting_and_shared_delivery(monkeypatch, notify, node_type, mapped, delivery, expected):
+async def test_calibration_revoke_notice_follows_original_setting_and_shared_delivery(monkeypatch, delegation_notice_hooks, notify, node_type, mapped, delivery, expected):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as router
     from fastapi import HTTPException
@@ -16004,8 +16059,8 @@ async def test_management_member_reminder_preview_returns_bot_card_fields(manage
     monkeypatch.setattr(member_reminders, "_member_tasks", resolver)
     preview = await data.routes.project_member_reminder_preview(1, "E1", "node-20", 4, context(), data.db)
     assert resolver.await_args.args[-3:] == (None, "node-20", 4)
-    assert preview["title"] == "绩效任务提醒"
-    assert "为@员工1完成环节20" in preview["description"]
+    assert preview["title"] == "环节20任务提醒"
+    assert preview["description"] == "请尽快前往绩效系统完成该任务。"
     assert preview["stage_label"] == "环节20"
     assert preview["cycle_name"] == "测试周期"
     assert preview["cycle_start_at"] == "2026-01-01T00:00:00+00:00"
@@ -16112,10 +16167,11 @@ async def test_delegation_completed_and_not_started_tasks_remain_delegatable_but
 
 
 @pytest.fixture
-def task_delegation_backend(monkeypatch):
+def task_delegation_backend(monkeypatch, delegation_notice_hooks):
     from unittest.mock import AsyncMock
-    from app.performance import projects_router as routes
+    from app.performance import notification_results, projects_router as routes
     from app.performance import models
+    monkeypatch.setattr(notification_results, "enqueue_reconsideration_decision", AsyncMock())
     task = models.PerformanceNodeTask(id=7, project_id=3, cycle_ref="C1", member_snapshot_id=10, node_snapshot_id=5, target_employee_no="E1", handler_ref="ORIGINAL", task_kind="evaluation", status="pending", answer_version=4, answers={"field": "history"}, draft_answers={"field": "draft"})
     task2 = models.PerformanceNodeTask(id=9, project_id=3, cycle_ref="C1", member_snapshot_id=10, node_snapshot_id=5, target_employee_no="E1", handler_ref="ORIGINAL", task_kind="evaluation", status="pending", answer_version=4, answers={"field": "history"}, draft_answers={"field": "draft"})
     node = models.PerformanceProjectNodeSnapshot(id=5, project_id=3, node_id="review", node_type="evaluation", name="评估", config={"template": {"executor_role_code": "assessment.line_manager"}})
@@ -16402,7 +16458,7 @@ async def test_reconsideration_effective_delegate_reads_and_submits_real_task(ta
     data.task.task_kind = data.node.node_type = "result_reconsideration"
     template = {"content": [{"content_id": "recon", "type": "work_summary", "name": "复议反馈", "items": [{"id": "feedback", "label": "反馈说明", "settings": {"required": True}}]}]}
     data.node.config = {"template": template}
-    monkeypatch.setattr(reconsideration_service, "reconsideration_for_task", AsyncMock(return_value=SimpleNamespace(id=1, version=1, result_snapshot={"schema_version": 1, "source_result": {}, "form_schema": [], "answers": {}})))
+    monkeypatch.setattr(reconsideration_service, "reconsideration_for_task", AsyncMock(return_value=SimpleNamespace(id=1, version=1, closed_at=None, result_snapshot={"schema_version": 1, "source_result": {}, "form_schema": [], "answers": {}})))
     monkeypatch.setattr(reconsideration_service, "reconsideration_tasks", AsyncMock(return_value=[data.task]))
     monkeypatch.setattr(data.routes, "_self_summary_template", AsyncMock(return_value=template))
     monkeypatch.setattr(data.routes, "_sync_automatic_openings", AsyncMock())

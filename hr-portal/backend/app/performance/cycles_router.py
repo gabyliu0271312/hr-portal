@@ -682,6 +682,9 @@ async def create_cycle_hrbp_permission(
         subject_ref=str(permission.id),
         after_state={"hrbp": payload.hrbp, "scope": payload.scope, "invisible_people": payload.invisible_people},
     ))
+    from app.performance.notification_people import hrbp_permission_notice
+
+    await hrbp_permission_notice(db, cycle, context, permission, "add")
     await db.commit()
     await db.refresh(permission)
     return _serialize_hrbp_permission(permission, people_by_employee)
@@ -726,6 +729,15 @@ async def update_cycle_hrbp_permission(
         before_state=before,
         after_state={"hrbp": payload.hrbp, "scope": payload.scope, "invisible_people": payload.invisible_people},
     ))
+    if before != {"hrbp": payload.hrbp, "scope": payload.scope, "invisible_people": payload.invisible_people}:
+        from app.performance.notification_people import hrbp_permission_notice
+
+        await db.flush()
+        if before["hrbp"] != payload.hrbp:
+            await hrbp_permission_notice(db, cycle, context, permission, "remove", before=before)
+            await hrbp_permission_notice(db, cycle, context, permission, "add")
+        else:
+            await hrbp_permission_notice(db, cycle, context, permission, "change", before=before)
     await db.commit()
     await db.refresh(permission)
     return _serialize_hrbp_permission(permission, people_by_employee)
@@ -751,6 +763,9 @@ async def delete_cycle_hrbp_permission(
         subject_type="PERFORMANCE_HRBP_PERMISSION",
         subject_ref=str(permission.id),
     ))
+    from app.performance.notification_people import hrbp_permission_notice
+
+    await hrbp_permission_notice(db, cycle, context, permission, "remove", before={"hrbp": permission.hrbp_employee_no, "scope": permission.scope})
     await db.commit()
 
 
@@ -844,16 +859,27 @@ async def update_cycle_person_info(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import SQLAlchemyError
+    from app.performance.notification_people import snapshot_failure, snapshot_notice
+
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
     await _assert_people_permission(context)
+    fields = list(payload.update_fields)
+    notice_cycle = SimpleNamespace(id=cycle.id, name=cycle.name)
     try:
         changed = await service.update_person_info_from_roster(
-            cycle, employee_no, list(payload.update_fields),
+            cycle, employee_no, fields,
             actor_type=context.subject_type, actor_id=context.subject_id,
+            on_change=lambda: snapshot_notice(db, notice_cycle, context, fields=fields),
         )
     except CycleValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT if "已开始" in str(exc) else status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except (SQLAlchemyError, EmployeeRosterContractError):
+        await snapshot_failure(db, notice_cycle, context, fields)
+        raise
     people = await service.people_for_cycle(cycle)
     names_by_employee = {person["employee_no"]: person["display_name"] for person in people}
     changed_nos = await service.changed_employee_nos(cycle)
@@ -933,11 +959,14 @@ async def refresh_cycle_people(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
+    from app.performance.notification_people import snapshot_notice
+
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
     await _assert_people_permission(context)
     try:
-        cycle = await service.refresh_people(cycle, actor_type=context.subject_type, actor_id=context.subject_id, reason=payload.reason)
+        cycle = await service.refresh_people(cycle, actor_type=context.subject_type, actor_id=context.subject_id, reason=payload.reason,
+            on_change=lambda: snapshot_notice(db, cycle, context))
     except CycleValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     people, departments = await service.snapshot_counts(cycle)

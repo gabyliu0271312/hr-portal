@@ -194,6 +194,121 @@ def grant(data, identity, task_id, recipient, parent=None, source="a", mode="NON
     return record
 
 
+@pytest.fixture
+def delegation_notices(data, monkeypatch):
+    from app.performance import notification_delegation as notices
+
+    cycle = SimpleNamespace(id=1, cycle_ref="c", name="年度周期",
+        start_at=datetime(2026, 11, 1, 16, tzinfo=UTC), end_at=datetime(2027, 1, 1, 16, tzinfo=UTC))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
+    send = AsyncMock()
+    monkeypatch.setattr(notices, "enqueue", send)
+
+    async def get(model, identity, **kwargs):
+        return data.session.get(model, identity, **kwargs)
+
+    monkeypatch.setattr(data.db, "get", get)
+    return notices, send
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_delay_calibration_and_recount_revoked_rows(data, delegation_notices, monkeypatch):
+    notices, send = delegation_notices
+    project, node, task, other = data.projects[0], data.nodes[0], *data.tasks[:2]
+    now = datetime(2026, 12, 11, 2, tzinfo=UTC)
+    start = now.replace(hour=3)
+    monkeypatch.setattr(routes, "_task_window", lambda *_args: (start, start.replace(hour=4)))
+    first = grant(data, 81, task.id, "SECRET")
+    second = grant(data, 82, other.id, "SECRET")
+    data.session.commit()
+    await notices.enqueue_delegation_created(data.db, project, node, task, first, now=now)
+    args, kwargs = send.await_args
+    assert args[1] == "cal_authorized" and args[3] == "SECRET"
+    assert "待校准人数： 2 人" in args[5]
+    assert args[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    assert kwargs["due_at"] == start
+    assert kwargs["guard"]["items"] == [[task.id, first.id], [other.id, second.id]]
+    before = await notices.capture_delegation_revoke(data.db, project, node, task)
+    first.status = "REVOKED"
+    await notices.enqueue_delegation_revoked(data.db, data.actor, [(project, node, task, first, before)], now)
+    assert send.await_count == 1
+    refreshed, starts_at, _expires = await notices.refresh_calibration_grant(
+        data.db, "SECRET", {"body": args[5], "guard": kwargs["guard"]}, start,
+    )
+    assert starts_at == start and "待校准人数： 1 人" in refreshed["body"]
+    assert refreshed["guard"]["items"] == [[other.id, second.id]]
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_revoke_only_effectively_lost_calibration_descendants(data, delegation_notices):
+    notices, send = delegation_notices
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    root = grant(data, 81, task.id, "E1")
+    child = grant(data, 82, task.id, "SECRET", parent=root.id)
+    grant(data, 83, task.id, "SECRET", source="b")
+    grandchild = grant(data, 84, task.id, "E2", parent=child.id)
+    data.session.commit()
+    previous = await notices.capture_delegation_revoke(data.db, project, node, task)
+    assert previous == {"H", "E1", "SECRET", "E2"}
+    root.status, child.status, grandchild.status = "REVOKED", "REPLACED", "REPLACED"
+    await notices.enqueue_delegation_revoked(data.db, data.actor, [(project, node, task, root, previous)], datetime.now(UTC))
+    assert {call.args[3] for call in send.await_args_list} == {"E1", "E2"}
+    for call in send.await_args_list:
+        assert call.args[6] is None
+        assert await notices.guard_allows(data.db, call.args[3], call.kwargs["guard"])
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_transfer_uses_stage_and_revoke_restores_origin(data, delegation_notices):
+    notices, send = delegation_notices
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    node.node_type, task.task_kind, node.name = "evaluation", "evaluation", "上级评估"
+    transfer = grant(data, 81, task.id, "SECRET")
+    transfer.authorization_type = "TRANSFER"
+    data.session.commit()
+    await notices.enqueue_delegation_created(data.db, project, node, task, transfer)
+    args, kwargs = send.await_args
+    assert args[1:5] == ("task_transferred", "81", "SECRET", "绩效任务转交通知")
+    assert "转交任务：上级评估\n被评估人：E1" in args[5]
+    assert "2026-11-02 - 2027-01-02" in args[5]
+    assert args[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    assert await notices.guard_allows(data.db, "SECRET", kwargs["guard"])
+    previous = await notices.capture_delegation_revoke(data.db, project, node, task)
+    transfer.status = "REVOKED"
+    await notices.enqueue_delegation_revoked(data.db, data.actor, [(project, node, task, transfer, previous)], datetime.now(UTC))
+    assert not await notices.guard_allows(data.db, "SECRET", kwargs["guard"])
+    recipients = {call.args[3]: call for call in send.await_args_list[1:]}
+    assert recipients["SECRET"].args[6] is None
+    assert recipients["H"].args[6] == "/performance/workbench?cycle_id=1"
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_lost_distribution_only_on_formal_new_violation(data, delegation_notices, monkeypatch):
+    notices, send = delegation_notices
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    rule_group = workspace.scope_groups(project, node, data.tasks[:2], [], "H")[0]
+    metadata = [{"key": "rating:grade", "answer_key": "grade", "options": [{"id": "A", "code": "A"}, {"id": "B", "code": "B"}]}]
+    monkeypatch.setattr(routes, "_task_rating_metadata", lambda *_args: metadata)
+
+    def tips(_project, _node, _groups, ratings, _metadata):
+        return {"rules": [{"conditions": [{"violated": ratings[completion.member_key(task)]["rating:grade"]["label"] == "B", "control_mode": "SOFT"}]}]}
+
+    monkeypatch.setattr(notices, "distribution_tips", tips)
+    assert await notices._new_distribution_violation(data.db, project, node, task, rule_group, {"grade": "A"}, {"grade": "B"}, {})
+    assert not await notices._new_distribution_violation(data.db, project, node, task, rule_group, {"grade": "B"}, {"grade": "B", "memo": "变更"}, {})
+    assert not await notices._new_distribution_violation(data.db, project, node, task, {**rule_group, "mode": "NONE"}, {"grade": "A"}, {"grade": "B"}, {})
+    finished = grant(data, 85, task.id, "SECRET", mode="INHERIT")
+    finished.authorization_settings = {**finished.authorization_settings, "calibration_completed_at": "2026-12-01T09:00:00+08:00"}
+    grant(data, 86, task.id, "E2")
+    data.session.commit()
+    await notices.enqueue_calibration_result_change(data.db, project, node, task, data.actor, {"grade": "A"}, {"grade": "B"}, 2)
+    args, kwargs = send.await_args
+    assert args[3:5] == ("SECRET", "绩效结果变更提醒")
+    assert "不再满足强制/建议分布" in args[5] and "rootReviewId=" in args[6]
+    assert await notices.guard_allows(data.db, "SECRET", kwargs["guard"])
+    assert not await notices.guard_allows(data.db, "E2", kwargs["guard"])
+
+
 @pytest.mark.asyncio
 async def test_visible_adjusters_use_only_current_frozen_phase_and_effective_grants(data, monkeypatch):
     from fastapi import FastAPI

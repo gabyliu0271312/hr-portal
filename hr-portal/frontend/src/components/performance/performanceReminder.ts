@@ -22,7 +22,7 @@ export type ReminderContext = {
   resultKind?: 'team'
 }
 
-export type ReminderPerson = Omit<PerformanceWorkbenchTaskPerson, 'task_id'> & Pick<ProjectManagementReminderPerson, 'reminder_targets' | 'hrbp_people'> & { task_id: number | string; selectable?: boolean; unavailable_reason?: string | null; project_name?: string; project_id?: number; can_authorize?: boolean; task_map?: ProjectMemberTaskOption[]; rating?: string | null; organization_path?: string | null }
+export type ReminderPerson = Omit<PerformanceWorkbenchTaskPerson, 'task_id'> & Pick<ProjectManagementReminderPerson, 'reminder_targets' | 'hrbp_people'> & { task_id: number | string; selectable?: boolean; unavailable_reason?: string | null; project_name?: string; project_id?: number; node_id?: string; can_authorize?: boolean; task_map?: ProjectMemberTaskOption[]; rating?: string | null; organization_path?: string | null }
 
 export function createReminderRequestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()

@@ -1572,7 +1572,7 @@ export interface PerformanceResultOpeningResponse {
   accepted_employee_nos: string[]
   skipped_employee_nos: string[]
   skipped_reasons: Record<string, string>
-  notification_status: 'pending_integration'
+  notification_status: 'queued' | 'not_requested' | 'preview_only' | 'pending_integration'
 }
 
 export interface PerformanceResultViewOverview {
@@ -1647,8 +1647,8 @@ export const resultViewApi = {
     const { data } = await api.get<PerformanceResultViewOverview>(`/performance/result-views/${kind}/overview`, { params: { cycle_id: cycleId, ...memberFilterParams(filters) } })
     return data
   },
-  async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
-    return readPerformanceOnce(`/performance/result-views/${kind}/members`, { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) })
+  async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, notice?: string): Promise<ProjectMemberPage> {
+    return readPerformanceOnce(`/performance/result-views/${kind}/members`, { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(notice ? { notice } : {}) })
   },
   async matrix(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
     const { data } = await api.get<ProjectMatrix>(`/performance/result-views/${kind}/matrix`, { params: { cycle_id: cycleId, ...memberFilterParams(filters), ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } })
@@ -1792,8 +1792,14 @@ export const projectManagementApi = {
   async deleteCycleMemberFilterPreset(cycleId: number, id: number): Promise<void> {
     await api.delete(`/performance/project-management/cycles/${cycleId}/members/filter-presets/${id}`)
   },
-  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}) } })
+  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole, notice?: string): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}), ...(notice ? { notice } : {}) } })
+    return data
+  },
+  async communicationNoticeTasks(notice: string, cycleId: number, keyword: string, page: number, pageSize: number) {
+    const { data } = await api.get<{ total: number; items: { task_id: number; project_id: number; display_name: string; project_name: string; node_id: string; node_name: string; status: 'pending'; due_at: string | null }[] }>(`/performance/notifications/${encodeURIComponent(notice)}/communication-tasks`, {
+      params: { cycle_id: cycleId, keyword, page, page_size: pageSize }, suppressErrorToast: true,
+    })
     return data
   },
   async cycleMemberWorkbook(cycleId: number, query: ProjectMemberWorkbookQuery, managementRole?: PerformanceManagementRole, signal?: AbortSignal) {

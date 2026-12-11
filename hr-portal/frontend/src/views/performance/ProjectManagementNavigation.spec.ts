@@ -10,7 +10,7 @@ import ProjectManagementReminder from './ProjectManagementReminder.vue'
 
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
-  return { ...actual, projectManagementApi: { ...actual.projectManagementApi, authorizationRecords: vi.fn(), calibrationAuthorization: vi.fn(), overview: vi.fn() } }
+  return { ...actual, projectManagementApi: { ...actual.projectManagementApi, authorizationRecords: vi.fn(), calibrationAuthorization: vi.fn(), overview: vi.fn(), communicationNoticeTasks: vi.fn() } }
 })
 
 beforeEach(() => {
@@ -22,14 +22,19 @@ beforeEach(() => {
 
 const navigation = { cycles: [], active_cycle: { cycle_id: 9, cycle_name: '测试周期', cycle_start_at: '', cycle_end_at: '' }, can_manage: true, can_review: true, review_projects: [] }
 
-async function setup(component: any, navigationReady = true) {
+async function setup(component: any, initial: string | boolean = true, stubReminder = true) {
+  const navigationReady = initial !== false
+  const entry = typeof initial === 'string' ? initial : '/?cycle_id=9&management_role=hrbp&project_id=29&node_key=self-review'
   const pinia = createPinia()
   setActivePinia(pinia)
   if (navigationReady) usePerformanceProjectContextStore().setNavigation(navigation)
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component }, { path: '/performance/project-management', name: 'PerformanceProjectManagement', component: { template: '<div />' } }] })
-  await router.push('/?cycle_id=9&management_role=hrbp&project_id=29&node_key=self-review')
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/', component }, { path: '/performance/project-management', name: 'PerformanceProjectManagement', component: { template: '<div />' } },
+    { path: '/performance/review/template-task', component: { template: '<div />' } },
+  ] })
+  await router.push(entry)
   await router.isReady()
-  const wrapper = mount(component, { global: { plugins: [pinia, router], stubs: { UiPageHeader: true, PerformanceTaskHeader: true, PerformanceReminderPanel: true, PerformanceManagementTable: true, PerformanceSearchSelect: true, PerformanceTaskDelegationDialog: true, PerformanceConfirmDialog: true } } })
+  const wrapper = mount(component, { global: { plugins: [pinia, router], stubs: { UiPageHeader: true, PerformanceTaskHeader: true, PerformanceReminderPanel: stubReminder, PerformanceManagementTable: stubReminder, PerformanceSearchSelect: true, PerformanceTaskDelegationDialog: true, PerformanceConfirmDialog: true } } })
   await flushPromises()
   return { wrapper, router }
 }
@@ -45,6 +50,47 @@ describe('management child page context', () => {
     expect(wrapper.getComponent({ name: 'PerformanceReminderPanel' }).props('description')).toContain('0/601')
     wrapper.unmount()
   })
+  it('opens only the notice-scoped communication tasks without exposing management actions', async () => {
+    const notice = 'a'.repeat(64)
+    vi.mocked(projectManagementApi.communicationNoticeTasks).mockResolvedValue({ total: 1, items: [
+      { task_id: 17, project_id: 29, node_id: 'talk', node_name: '结果沟通', project_name: '测试项目', display_name: '测试成员', status: 'pending', due_at: null },
+    ] })
+    const entry = `/?cycle_id=9&source=communication-executor&notice=${notice}`
+    const { wrapper, router } = await setup(ProjectManagementReminder, entry, false)
+    expect(projectManagementApi.overview).not.toHaveBeenCalled()
+    expect(projectManagementApi.communicationNoticeTasks).toHaveBeenCalledWith(notice, 9, '', 1, 50)
+    expect(wrapper.text()).toContain('测试成员')
+    expect(wrapper.findComponent({ name: 'PerformanceExportButton' }).exists()).toBe(false)
+    expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('selectable')).toBe(false)
+    expect(wrapper.text()).not.toContain('授权他人处理')
+    await wrapper.findAll('button').find(button => button.text() === '前往沟通')!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/performance/review/template-task?task_id=17&project_id=29&node=talk')
+    wrapper.unmount()
+  })
+
+  it('clears previously listed communication tasks if permission is lost on a later page', async () => {
+    const requests = vi.mocked(projectManagementApi.communicationNoticeTasks)
+    requests.mockResolvedValueOnce({ total: 51, items: [
+      { task_id: 17, project_id: 29, node_id: 'talk', node_name: '结果沟通', project_name: '测试项目', display_name: '测试成员', status: 'pending', due_at: null },
+    ] }).mockRejectedValueOnce({ response: { status: 404 } })
+    const { wrapper } = await setup(ProjectManagementReminder, `/?cycle_id=9&source=communication-executor&notice=${'a'.repeat(64)}`, false)
+    expect(wrapper.text()).toContain('测试成员')
+    wrapper.getComponent({ name: 'PerformanceManagementTable' }).vm.$emit('page-change', 2)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('测试成员')
+    expect(wrapper.get('[role="alert"]').text()).toBe('通知不存在或无权查看')
+    wrapper.unmount()
+  })
+
+  it('does not fall back to the management queue when the notification is invalid', async () => {
+    const { wrapper } = await setup(ProjectManagementReminder, '/?cycle_id=9&source=communication-executor')
+    expect(wrapper.get('[role="alert"]').text()).toBe('通知不存在或无权查看')
+    expect(projectManagementApi.overview).not.toHaveBeenCalled()
+    expect(projectManagementApi.communicationNoticeTasks).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('enables the member filter only in the cycle management reminder entry', async () => {
     const { wrapper, router } = await setup(ProjectManagementReminder)
     const getPanel = () => wrapper.getComponent({ name: 'PerformanceReminderPanel' })

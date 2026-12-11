@@ -49,7 +49,7 @@
             </template>
             <UiSurface v-else-if="activeTab === 'members'" class="management-members-surface" padding="0" min-width="0" radius="all" :style="{ boxShadow: 'var(--performance-member-scope-shadow)' }">
               <PerformanceLoadingIndicator v-if="tabSurfaceEntryLoading" class="management-tab-loading" label="正在加载项目管理" />
-              <ProjectMemberListPanel v-else-if="activeCycle" ref="memberList" stable-loading preserve-filter-height fill-surface workbook-export :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :management-role="managementScope.management_role" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
+              <ProjectMemberListPanel v-else-if="activeCycle" ref="memberList" stable-loading preserve-filter-height fill-surface workbook-export :key="contentKey" v-model:filters="analysisFilters" :cycle-id="activeCycle.cycle_id" :project-id="memberProjectId" :management-role="managementScope.management_role" :notice-key="noticeKey" @clear-notice-filter="clearNoticeFilter" :filter-options-provider="analysisFilterOptionsProvider" :filter-preset-provider="analysisFilterPresetProvider" :preference-scope="{ cycle_ref: activeCycle.cycle_id, scene: 'management', project_id: selectedProject?.project_id, role_key: managementRole }" @filter="emit('member-filter')" @authorize-selected="openDelegation('AUTHORIZE', $event)" @transfer-selected="openDelegation('TRANSFER', $event)" @select-member="openMember" @remind-evaluate="handleEvaluateRemind" />
             </UiSurface>
             <UiSurface v-else-if="activeTab === 'matrix'" class="management-matrix-surface" padding="0 var(--spacing-5) var(--spacing-5)" min-width="0" radius="all" :style="{ boxShadow: 'var(--shadow-dialog)' }">
               <PerformanceLoadingIndicator v-if="tabSurfaceEntryLoading" class="management-tab-loading" label="正在加载项目管理" />
@@ -177,6 +177,11 @@ const emit = defineEmits<{
 const overview = ref<ProjectManagementOverview | null>(null)
 const activeCycleId = computed(() => projectContext.activeCycleId)
 const managementRole = computed(() => String(route.query.management_role || overview.value?.active_role || 'project_admin'))
+const noticeKey = computed(() => typeof route.query.notice === 'string' ? route.query.notice : undefined)
+function clearNoticeFilter() {
+  const { notice: _notice, ...query } = route.query
+  void router.replace({ query })
+}
 const requestedRole = computed(() => route.query.management_role ? String(route.query.management_role) as 'hrbp' | 'project_admin' : undefined)
 const requestedProject = computed(() => route.query.project_id ? Number(route.query.project_id) : undefined)
 const requestedScope = computed(() => ({

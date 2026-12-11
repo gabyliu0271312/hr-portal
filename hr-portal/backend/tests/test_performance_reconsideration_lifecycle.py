@@ -187,6 +187,110 @@ async def test_edit_withdraw_resubmit_preserves_history_and_audit(lifecycle):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source,message_id,expected", [
+    ("performance_employee", "om_real", True),
+    ("fixed_users", "om_real", True),
+    ("global_test_receiver", "om_test", False),
+    ("performance_employee", None, False),
+])
+async def test_withdrawal_only_notifies_the_actual_invited_handler(lifecycle, monkeypatch, source, message_id, expected):
+    from app.integrations.feishu.models import FeishuNotificationLog
+    from app.performance import notification_results as notices
+
+    data = lifecycle
+    db = data.db
+    await service.submit_reconsideration(db, 1, "E1", "理由", data.actor)
+    task = next(row for row in db.rows if isinstance(row, PerformanceNodeTask))
+    log = SimpleNamespace(biz_id=str(task.id), receiver_snapshot=[{"source": source, "receiver_id": "ou_demo"}],
+                          result_snapshot=[{"status": "success", "receiver_id": "ou_demo", "message_id": message_id}])
+    execute = db.execute
+
+    async def load(statement):
+        if statement.column_descriptions[0]["entity"] is FeishuNotificationLog:
+            return result([log])
+        return await execute(statement)
+
+    monkeypatch.setattr(db, "execute", load)
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=SimpleNamespace(name="年度绩效", start_at=None, end_at=None)))
+    monkeypatch.setattr(notices, "_member", AsyncMock(return_value=SimpleNamespace(display_name="员工甲")))
+    enqueue = AsyncMock()
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    await service.withdraw_reconsideration(db, 1, "E1", 1, data.actor)
+    if expected:
+        enqueue.assert_awaited_once()
+        assert enqueue.await_args.args[1:5] == ("reconsideration_withdrawn", [data.values[-1].id, 2], "H1", "结果复议已撤回")
+        assert len(enqueue.await_args.args) == 6
+        assert enqueue.await_args.kwargs["guard"]["task_id"] == task.id
+    else:
+        enqueue.assert_not_awaited()
+
+
+def test_anonymous_result_diff_does_not_depend_on_shuffled_order_or_display_keys():
+    from app.performance.notification_results import _visible_answers
+
+    a = {"answers": {"rating": "A"}, "display_key": "anonymous-1", "reviewer": {"display_name": "匿名评估人"}}
+    b = {"answers": {"rating": "B"}, "display_key": "anonymous-2", "reviewer": {"display_name": "匿名评估人"}}
+    original = _visible_answers([{"key": "reference:360", "contents": [a, b]}])
+    shuffled = _visible_answers([{"key": "reference:360", "contents": [b, {**a, "display_key": "anonymous-2"}]}])
+    changed = _visible_answers([{"key": "reference:360", "contents": [b, {**a, "answers": {"rating": "C"}}]}])
+    assert original == shuffled and original != changed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,expected", [("final_score_grade", False), ("any_content", True)])
+async def test_result_change_uses_visible_content_setting(monkeypatch, mode, expected):
+    from app.performance import notification_results as notices
+
+    db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(result_change_notification_scope=mode)), flush=AsyncMock())
+    project = SimpleNamespace(id=10)
+    task = SimpleNamespace(id=20, answer_version=2, target_employee_no="E1")
+    monkeypatch.setattr(notices, "capture_result", AsyncMock(return_value=(99, [("grade", "a", "A")], {"result": ["新的评语"]})))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=SimpleNamespace(id=3, name="年度绩效", start_at=None, end_at=None)))
+    monkeypatch.setattr(notices, "_view", AsyncMock(return_value=SimpleNamespace(node_id="view")))
+    enqueue = AsyncMock()
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    await notices.enqueue_result_change(db, project, task, None, (99, [("grade", "a", "A")], {"result": ["原评语"]}))
+    if expected:
+        enqueue.assert_awaited_once()
+        assert enqueue.await_args.args[6] == "/performance/review?cycle_id=3&project_id=10&node=view"
+    else:
+        enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_calibration_notice_prefers_nearest_authorized_hrbp(monkeypatch):
+    from app.performance import notification_results as notices
+
+    member = SimpleNamespace(employee_no="E1", organization_ref="集团/研发/平台")
+    project = SimpleNamespace(cycle_ref="C1")
+    cycle = SimpleNamespace(id=3)
+    scopes = [(SimpleNamespace(hrbp_employee_no=employee, scope=[path], invisible_people=[]), hidden)
+              for employee, path, hidden in [("direct", "集团/研发/平台", set()),
+                   ("hidden", "集团/研发/平台", {"E1"}), ("parent", "集团/研发", set()), ("outer", "集团", set())]]
+    monkeypatch.setattr(notices, "load_cycle_hrbp_scopes", AsyncMock(return_value=scopes))
+    access = AsyncMock(return_value=True)
+    monkeypatch.setattr(notices, "_calibration_access", access)
+    assert await notices._calibration_hrbps(None, project, cycle, member) == {"direct"}
+    access.side_effect = lambda _db, _project, _cycle, _member, recipient, _role: recipient != "direct"
+    assert await notices._calibration_hrbps(None, project, cycle, member) == {"parent"}
+
+
+@pytest.mark.asyncio
+async def test_merge_waits_for_latest_calibration_phase_in_beijing_time():
+    from app.performance.notification_results import _last_calibration_deadline
+
+    node = SimpleNamespace(node_id="cal", config={"time": {"phase_times": {
+        "first": {"end_at": "2026-12-11T16:00:00"},
+        "second": {"end_at": "2026-12-11T10:00:00Z"},
+    }}})
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [node])))
+    project = SimpleNamespace(id=10, settings={})
+    assert await _last_calibration_deadline(db, project) == datetime(2026, 12, 11, 10, tzinfo=UTC)
+    node.config["time"]["phase_times"]["third"] = {}
+    assert await _last_calibration_deadline(db, project) is None
+
+
+@pytest.mark.asyncio
 async def test_deadline_blocks_edit_and_resubmit_but_not_withdraw(lifecycle):
     data = lifecycle
     await service.submit_reconsideration(data.db, 1, "E1", "理由", data.actor)

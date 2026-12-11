@@ -1664,6 +1664,20 @@ describe('ProjectManagement', () => {
     wrapper.unmount()
   })
 
+  it('uses the scoped cycle API for an HRBP notice even with a project selected', async () => {
+    const notice = 'a'.repeat(64)
+    Object.assign(routeQuery, { cycle_id: '1', tab: 'members', management_role: 'hrbp', project_id: '3', notice })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const wrapper = mountView()
+    await flushPromises()
+    expect(mockedApi.cycleMembers).toHaveBeenCalledWith(1, undefined, 1, 50, undefined, undefined, undefined, undefined, 'hrbp', notice)
+    const panel = wrapper.getComponent(ProjectMemberListPanel)
+    expect(panel.findComponent({ name: 'PerformanceMemberExportMenu' }).exists()).toBe(false)
+    await panel.findAll('button').find(button => button.text() === '清除通知筛选')!.trigger('click')
+    expect(replace).toHaveBeenLastCalledWith({ query: { cycle_id: '1', tab: 'members', management_role: 'hrbp', project_id: '3' } })
+    wrapper.unmount()
+  })
+
   it('keeps member headers when the member list is empty', async () => {
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     vi.mocked(mockedApi.cycleMembers).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 })

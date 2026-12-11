@@ -2395,3 +2395,99 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         assert conn.execute(select(func.count()).select_from(details)).scalar_one() == 0
         assert conn.execute(select(func.count()).select_from(audits)).scalar_one() == 3
     engine.dispose()
+
+
+def test_people_notification_uses_beijing_slots_and_respects_enablement():
+    from app.performance.notification_people import _late_feedback_slot, digest_window
+
+    morning = datetime(2026, 1, 9, 3, tzinfo=timezone.utc)
+    evening = datetime(2026, 1, 9, 11, tzinfo=timezone.utc)
+    enabled = evening - timedelta(hours=4)
+    assert digest_window(evening - timedelta(seconds=1), enabled) is None
+    assert digest_window(evening, enabled) == (enabled, evening)
+    assert digest_window(evening + timedelta(minutes=30), enabled) is None
+    assert digest_window(evening, evening) is None
+    assert _late_feedback_slot(morning - timedelta(seconds=1)) == morning
+    assert _late_feedback_slot(morning) == morning + timedelta(days=1)
+
+
+@pytest.mark.asyncio
+async def test_last_day_360_invite_requires_real_todo_for_same_project_and_stage():
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.performance.notification_people import _last_day_todo_sent
+
+    now = datetime(2026, 1, 9, 3, tzinfo=timezone.utc)
+    actor = "R1"
+    project = SimpleNamespace(id=10, cycle_ref="C10")
+    node = SimpleNamespace(id=20)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=41))
+    assert not await _last_day_todo_sent(db, project, node, actor, now + timedelta(days=1), now)
+    db.scalar.assert_not_awaited()
+    assert await _last_day_todo_sent(db, project, node, actor, now + timedelta(hours=6), now)
+    compiled = db.scalar.await_args.args[0].compile(dialect=dialect())
+    assert "@> jsonb_build_array(performance_node_tasks.id)" in str(compiled)
+    assert {"project_id_1": 10, "node_snapshot_id_1": 20, "cycle_ref_1": "C10",
+            "recipient_1": actor, "kind_1": "todo", "status_1": "sent", "outcome_1": "DELIVERED"}.items() <= compiled.params.items()
+    db.scalar.return_value = None
+    assert not await _last_day_todo_sent(db, project, node, actor, now + timedelta(hours=6), now)
+
+
+@pytest.mark.asyncio
+async def test_late_360_messages_merge_visible_sources_and_choose_first_task_list(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.performance import lifecycle_notifications, notification_people as notices
+
+    now = datetime(2026, 1, 9, 3, tzinfo=timezone.utc)
+    submitted = (now - timedelta(hours=1)).isoformat()
+    project = SimpleNamespace(id=10, cycle_ref="C10", status="STARTED")
+    cycle = SimpleNamespace(id=2, name="年度", start_at=now - timedelta(days=10), end_at=now)
+    member = SimpleNamespace(id=1, snapshot_id=7, display_name="评估对象")
+    source_tasks = {i: SimpleNamespace(id=i, project_id=10, cycle_ref="C10", node_snapshot_id=20,
+        member_snapshot_id=7, target_employee_no="E1", task_kind="evaluation", revoked_at=None,
+        submitted_at=now - timedelta(hours=1)) for i in (51, 52, 53)}
+    source_rows = [SimpleNamespace(due_at=now, recipient="评估人", payload={"guard": {
+        "source_task": i, "submitted_at": submitted}}) for i in source_tasks]
+    early = SimpleNamespace(id=30, node_id="early", node_order=1)
+    later = SimpleNamespace(id=31, node_id="later", node_order=2)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=project), get=AsyncMock(
+        side_effect=lambda _model, key: source_tasks.get(key, SimpleNamespace(id=20))),
+        scalars=AsyncMock(side_effect=[SimpleNamespace(all=lambda: [10]), SimpleNamespace(all=lambda: source_rows)]))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
+    monkeypatch.setattr(notices, "_latest_member", AsyncMock(return_value=member))
+    monkeypatch.setattr(notices, "_late_feedback_targets", AsyncMock(side_effect=[{"R1": (101, later)}, {"R1": (102, early)}, {}]))
+    enqueue = AsyncMock(return_value=True)
+    monkeypatch.setattr(lifecycle_notifications, "enqueue", enqueue)
+    assert await notices.collect_late_feedback_notices(db, now) == 1
+    args, kwargs = enqueue.await_args
+    assert args[1] == "late_360_feedback" and args[3] == "R1"
+    assert "评估对象收到 2 条新评价" in args[5] and "评估人" not in args[5]
+    assert args[6] == "/performance/review?cycle_id=2&project_id=10&node=early"
+    assert kwargs["guard"]["pairs"] == [[51, 101, submitted], [52, 102, submitted]]
+    assert [row.outcome for row in source_rows] == ["MERGED", "MERGED", "NOT_AUTHORIZED"]
+
+
+@pytest.mark.asyncio
+async def test_hrbp_notification_revalidates_scope_and_landing_permission(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.performance import notification_people as notices
+
+    db = SimpleNamespace(scalar=AsyncMock(), get=AsyncMock(return_value=SimpleNamespace(id=2)))
+    guard = {"type": "people:hrbp", "cycle_ref": "C2", "cycle_id": 2, "active": True,
+        "scope": ["研发"], "invisible_people": [], "requires_team": True}
+    team = AsyncMock(return_value=True)
+    monkeypatch.setattr(notices, "_has_hrbp_team", team)
+    db.scalar.return_value = SimpleNamespace(scope=["研发"], invisible_people=["E1"])
+    assert not await notices.guard_allows(db, "R1", guard)
+    team.assert_not_awaited()
+    db.scalar.return_value.invisible_people = []
+    assert await notices.guard_allows(db, "R1", guard)
+    team.return_value = False
+    assert not await notices.guard_allows(db, "R1", guard)
+    db.scalar.return_value = None
+    assert not await notices.guard_allows(db, "R1", guard)
+    assert await notices.guard_allows(db, "R1", {**guard, "active": False, "requires_team": False})

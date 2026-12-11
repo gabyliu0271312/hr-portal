@@ -222,7 +222,8 @@ async def add_member(db, project, cycle, people, employee_no, *, actor_type, act
         event_type="PROJECT_REVIEWEE_ADDED", cycle_ref=project.cycle_ref, employee_no=employee_no,
         actor_type=actor_type, actor_ref=str(actor_id),
         subject_type="PERFORMANCE_PROJECT", subject_ref=project.project_ref,
-        after_state={"project_id": project.id, "member_snapshot_id": member_snapshot.id, "visible_add_okr_notice": visible_add_okr_notice},
+        after_state={"project_id": project.id, "member_snapshot_id": member_snapshot.id, "display_name": person.display_name,
+                     "visible_add_okr_notice": visible_add_okr_notice},
     ))
     return person
 
@@ -294,7 +295,7 @@ async def remove_member(db, project, employee_no, *, actor_type, actor_id,
         actor_type=actor_type, actor_ref=str(actor_id),
         subject_type="PERFORMANCE_PROJECT", subject_ref=project.project_ref,
         before_state=before,
-        after_state={"project_id": project.id, "member_snapshot_id": member_snapshot.id, "revoked_task_ids": task_ids, "calibration_updates": calibration_updates, "evaluator_rules": rules, "evaluated_count": project.evaluated_count},
+        after_state={"project_id": project.id, "member_snapshot_id": member_snapshot.id, "display_name": getattr(member, "display_name", None), "revoked_task_ids": task_ids, "calibration_updates": calibration_updates, "evaluator_rules": rules, "evaluated_count": project.evaluated_count},
     ))
 
 

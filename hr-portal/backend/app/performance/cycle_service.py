@@ -483,7 +483,7 @@ class PerformanceCycleService:
         await self.db.refresh(cycle)
         return cycle
 
-    async def refresh_people(self, cycle: PerformanceCycle, *, actor_type: str, actor_id: int, reason: str) -> PerformanceCycle:
+    async def refresh_people(self, cycle: PerformanceCycle, *, actor_type: str, actor_id: int, reason: str, on_change=None) -> PerformanceCycle:
         if datetime.now(UTC) >= cycle.start_at.astimezone(UTC):
             raise CycleValidationError("绩效环节已开始，不能更新锁定人员和部门信息")
         if not reason.strip():
@@ -493,6 +493,8 @@ class PerformanceCycleService:
         await self._prune_excluded_leavers(cycle)
         after = await self._snapshot_people_state(cycle)
         self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_PEOPLE_UPDATED", cycle_ref=cycle.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), before_state={"people": before}, after_state={"reason": reason.strip(), "people": after, "changes": self._diff_people_state(before, after)}))
+        if on_change is not None:
+            await on_change()
         await self.db.commit()
         return cycle
 
@@ -699,6 +701,7 @@ class PerformanceCycleService:
         *,
         actor_type: str,
         actor_id: int,
+        on_change=None,
     ) -> list[dict[str, Any]]:
         """从最新花名册把选中维度同步进本周期人员快照，返回变更明细。"""
         unknown = sorted({field for field in update_fields if field not in PERSON_INFO_UPDATE_DIMENSIONS})
@@ -797,6 +800,8 @@ class PerformanceCycleService:
             ))
             await self.db.flush()
             await self.db.execute(guard_sql, {"guard": ""})
+            if on_change is not None:
+                await on_change()
             await self.db.commit()
         except Exception:
             await self.db.rollback()

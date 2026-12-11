@@ -6,7 +6,7 @@
         <div v-if="error" class="result-view-state result-view-state--error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新加载</button></div>
         <CompletionRatePanel v-else :embedded="true" :loading="loading || !overview" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
       </template>
-      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" stable-loading member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
+      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" stable-loading member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :notice-key="noticeKey" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @clear-notice-filter="clearNoticeFilter" @select-member="openMember" />
       <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" :people-provider="matrixPeopleProvider" @open-member="openMember" />
       <ProjectStatisticsReportPanel v-else :cache-scope="filterContextKey" stable-loading v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
     </PerformanceTabbedSurface>
@@ -134,10 +134,16 @@ async function load() {
     if (id === request) { overview.value = null; error.value = '绩效结果加载失败，请稍后重试' }
   } finally { if (id === request) loading.value = false }
 }
+const noticeKey = computed(() => props.kind === 'team' && typeof route.query.notice === 'string' ? route.query.notice : undefined)
+function clearNoticeFilter() {
+  const { notice: _notice, ...query } = route.query
+  void router.replace({ query })
+}
 const memberProvider = computed(() => {
-  const kind = props.kind, cycleId = props.cycleId
+  const kind = props.kind, cycleId = props.cycleId, notice = noticeKey.value
   return (query: { keyword?: string; employeeNo?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc'; filters?: PerformanceMemberFilters }) => {
     const args = [kind, cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder] as const
+    if (notice) return resultViewApi.members(...args, query.filters, query.employeeNo, notice)
     if (query.employeeNo) return resultViewApi.members(...args, query.filters, query.employeeNo)
     return query.filters ? resultViewApi.members(...args, query.filters) : resultViewApi.members(...args)
   }

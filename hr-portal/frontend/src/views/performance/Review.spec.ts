@@ -308,6 +308,28 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it('keeps the team calibration notice on entry and clears only the notice filter', async () => {
+    pinia = createPinia()
+    setActivePinia(pinia)
+    const notice = 'a'.repeat(64)
+    routeQuery = reactive({ cycle_id: '1', node: '__team-results__', tab: 'members', notice })
+    const navigation = navigationOf(1, { can_view_team_results: true })
+    usePerformanceProjectContextStore().setNavigation(navigation)
+    vi.spyOn(performanceNavigationApi, 'get').mockResolvedValue(navigation)
+    vi.spyOn(resultViewApi, 'filterOptions').mockResolvedValue({ fields: [] })
+    const members = vi.spyOn(resultViewApi, 'members').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 })
+    replace.mockClear()
+    const wrapper = mountView()
+    await flushPromises()
+    expect(replace).toHaveBeenCalledWith({ query: expect.objectContaining({ notice, tab: 'members' }) })
+    expect(members.mock.lastCall?.at(-1)).toBe(notice)
+    const panel = wrapper.getComponent(ProjectMemberListPanel)
+    expect(panel.findComponent({ name: 'PerformanceExportButton' }).exists()).toBe(false)
+    await panel.findAll('button').find(button => button.text() === '清除通知筛选')!.trigger('click')
+    expect(replace).toHaveBeenLastCalledWith({ query: { cycle_id: '1', node: '__team-results__', tab: 'members' } })
+    wrapper.unmount()
+  })
+
   it.each(['empty', 'forbidden', 'incomplete-export'] as const)('handles result member %s without silently exporting partial rows', async state => {
     routeQuery = reactive({ tab: 'members' })
     vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ kind: 'team', cycle: navigationOf(1).active_cycle!, projects: [], member_count: 1, completion_nodes: [] })

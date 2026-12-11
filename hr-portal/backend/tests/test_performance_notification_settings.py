@@ -1,4 +1,7 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -340,3 +343,373 @@ def test_weekday_order_survives_reopen_and_reordering_is_audited(monkeypatch, fi
     assert events[-1].before_state[field]["weekdays"] == [5, 1, 3, 7]
     assert events[-1].after_state[field]["weekdays"] == [7, 3, 1, 5]
     assert client.get(url).json()[field]["weekdays"] == [7, 3, 1, 5]
+
+
+def test_schedule_beijing_frequency_and_communication_cutoff():
+    from app.performance import notification_schedule as schedule
+    from app.performance.notification_settings_router import TodoTaskRule
+
+    friday = datetime(2026, 12, 11, 2, tzinfo=UTC)
+    monday = friday + timedelta(days=3, hours=8)
+    start = friday - timedelta(days=15)
+    working = TodoTaskRule(frequency="specified", days_before=[1], day_kind="working_day", timezone="America/Los_Angeles")
+    assert schedule.rule_slot(working, friday).isoformat() == "2026-12-11T10:00:00+08:00"
+    assert schedule._rule_matches(working, start, monday, schedule.rule_slot(working, friday))
+    assert not schedule._rule_matches(working, start, monday, schedule.rule_slot(working, friday + timedelta(days=1)))
+    daily = TodoTaskRule(interval=3)
+    assert schedule._rule_matches(daily, start, monday, schedule.rule_slot(daily, friday))
+    weekly = TodoTaskRule(frequency="weekly", interval=2, weekdays=[1, 5])
+    assert not schedule._rule_matches(weekly, start, monday, schedule.rule_slot(weekly, friday))
+    assert schedule._rule_matches(weekly, start, monday, schedule.rule_slot(weekly, friday - timedelta(days=7)))
+    assert schedule._communication_slot(monday).isoformat() == "2026-12-15T10:00:00+08:00"
+    assert schedule._communication_slot(monday - timedelta(hours=9)).isoformat() == "2026-12-14T10:00:00+08:00"
+    assert not schedule._due(friday, friday + timedelta(minutes=1), friday + timedelta(seconds=1))
+
+
+def _scheduled_work(task_id, kind, start, end, *, completed=False, person=None, project_id=1):
+    from app.performance.notification_schedule import Work
+
+    return Work(
+        SimpleNamespace(id=task_id, phase_id="", task_kind=kind, project_id=project_id, cycle_ref="cycle",
+                        target_employee_no=person or f"member-{task_id}", handler_ref="employee",
+                        created_at=start - timedelta(hours=2), status="completed" if completed else "pending",
+                        revoked_at=None, submitted_at=start if completed else None, source_type=None),
+        SimpleNamespace(id=task_id if kind != "result_communication" else 99,
+                        node_id=f"node-{kind}", node_order=task_id, node_type=kind, name=kind, config={}),
+        SimpleNamespace(id=project_id, project_ref=f"project-{project_id}", cycle_ref="cycle", name="绩效项目"),
+        SimpleNamespace(id=2, name="年度周期", start_at=start - timedelta(days=30), end_at=end + timedelta(days=30)),
+        SimpleNamespace(employee_no=person or f"member-{task_id}", display_name=f"Member {task_id}"), SimpleNamespace(source_snapshot_id=1),
+        start, end, completed,
+    )
+
+
+def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
+    from app.performance import lifecycle_notifications, notification_schedule as schedule
+
+    day = datetime(2026, 12, 11, tzinfo=schedule.BEIJING)
+    launched = day + timedelta(hours=9)
+    previous = day - timedelta(days=1)
+    work = [
+        _scheduled_work(1, "work_summary", launched, day + timedelta(days=1)),
+        _scheduled_work(2, "evaluation", launched + timedelta(minutes=2), day + timedelta(days=1)),
+        _scheduled_work(3, "evaluation", launched + timedelta(minutes=4), day + timedelta(days=1)),
+        _scheduled_work(4, "work_summary", previous, day + timedelta(days=1), project_id=7),
+        _scheduled_work(5, "result_communication", previous, previous + timedelta(hours=19), project_id=7),
+        _scheduled_work(6, "result_communication", previous, previous + timedelta(hours=22), completed=True, project_id=7),
+        _scheduled_work(7, "result_communication", previous, previous + timedelta(hours=20), project_id=1),
+    ]
+    rows = {}
+
+    class Db(MemoryNotificationDb):
+        async def execute(self, statement):
+            from sqlalchemy.dialects import postgresql
+            assert "PERFORMANCE_PROJECT_STARTED" in str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            return self
+
+        def all(self):
+            return [("cycle", "project-1", launched), ("cycle", "project-7", previous - timedelta(days=1))]
+
+    async def enqueue(_db, kind, key, person, title, body, path, **kwargs):
+        identity = kind, key, person
+        if identity in rows:
+            return False
+        rows[identity] = title, body, path, kwargs["guard"]
+        return True
+
+    monkeypatch.setattr(lifecycle_notifications, "enqueue", enqueue)
+    monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=work))
+    monkeypatch.setattr(schedule, "_handlers", AsyncMock(return_value={item.task.id: {"employee"} for item in work}))
+
+    async def management(_db, items, **_kwargs):
+        return {item.task.id: {"hrbp-1": "hrbp"} for item in items}
+
+    monkeypatch.setattr(schedule, "_management", management)
+    db = Db()
+    for when, expected in ((launched, 0), (launched + timedelta(minutes=3), 1), (day + timedelta(hours=10), 3), (day + timedelta(hours=18), 1)):
+        assert asyncio.run(schedule.collect_due_notifications(db, when, enabled_since=previous)) == expected
+        assert asyncio.run(schedule.collect_due_notifications(db, when, enabled_since=previous)) == 0
+
+    by_kind = {key[0]: value for key, value in rows.items()}
+    assert by_kind["stage_start"][2] == "/performance/workbench?cycle_id=2"
+    assert by_kind["stage_start"][3]["ids"] == [1, 2]
+    assert by_kind["todo"][3]["ids"] == [4]
+    assert by_kind["progress_daily"][2] == "/performance/project-management?cycle_id=2&management_role=hrbp&tab=overview"
+    assert "待完成：1 人 完成率：50.00%" in by_kind["communication_management"][1]
+    assert by_kind["communication_management"][2].endswith("management_role=hrbp&node_key=communicate")
+    assert by_kind["communication_executor"][2] == "/performance/project-management/reminder?cycle_id=2&node_key=communicate&source=communication-executor"
+    assert by_kind["communication_executor"][3]["cycle_id"] == 2
+    assert by_kind["communication_executor"][3]["pending"] == [5, 7]
+    assert "2 个沟通任务" in by_kind["communication_executor"][1]
+
+
+@pytest.mark.asyncio
+async def test_scoped_notice_link_reuses_delivery_key_without_exposing_employee_numbers():
+    from urllib.parse import parse_qs, urlsplit
+    from app.performance.lifecycle_notifications import enqueue
+
+    statement = AsyncMock(return_value=1)
+    db = SimpleNamespace(scalar=statement)
+    path = "/performance/review?cycle_id=2&tab=members&node=__team-results__"
+    kwargs = {"guard": {"members": {"PERSON-123": 3}}, "scoped_link": True, "replace": True}
+    assert await enqueue(db, "calibration_changed_merge", [1, "manager"], "RECIPIENT-123", "title", "body", path, **kwargs)
+    compiled = statement.await_args.args[0].compile()
+    query = parse_qs(urlsplit(compiled.params["payload"]["path"]).query)
+    assert query == {"cycle_id": ["2"], "tab": ["members"], "node": ["__team-results__"], "notice": [compiled.params["event_key"]]}
+    assert len(query["notice"][0]) == 64
+    assert "ON CONFLICT (event_key) DO UPDATE" in str(compiled)
+
+
+def test_communication_notice_http_contract_rejects_invalid_scope_key(monkeypatch):
+    from app.performance import lifecycle_notifications as notices, projects_router
+
+    load = AsyncMock(return_value={"items": [], "total": 0})
+    monkeypatch.setattr(notices, "communication_notice_tasks", load)
+    app = FastAPI()
+    app.include_router(projects_router.router)
+    db = object()
+    app.dependency_overrides[get_session] = lambda: db
+    app.dependency_overrides[projects_router.get_performance_access_context] = _context
+    client = TestClient(app)
+    notice = "a" * 64
+    path = "/performance/notifications"
+    assert client.get(f"{path}/invalid/communication-tasks?cycle_id=2").status_code == 422
+    load.assert_not_awaited()
+    response = client.get(f"{path}/{notice}/communication-tasks?cycle_id=2&page=2&page_size=10")
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "total": 0}
+    load.assert_awaited_once_with(db, _context(), 2, notice, None, 2, 10)
+
+
+@pytest.mark.asyncio
+async def test_notice_scope_requires_authenticated_recipient_kind_status_and_cycle(monkeypatch):
+    from app.performance import auth_context, lifecycle_notifications as notices
+    from sqlalchemy.dialects import postgresql
+
+    actor = AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="E1"))
+    monkeypatch.setattr(auth_context, "resolve_trusted_performance_actor", actor)
+    event = "a" * 64
+    cycle = SimpleNamespace(id=2, cycle_ref="cycle")
+    notice = SimpleNamespace(recipient="E1", payload={"guard": {"cycle_id": 2, "pending": []}})
+
+    async def select_notice(statement):
+        sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        assert f"event_key = '{event}'" in sql
+        assert "kind IN ('communication_executor')" in sql
+        assert "status IN ('dispatching', 'sent', 'unknown')" in sql
+        return notice if "recipient = 'E1'" in sql else None
+
+    db = SimpleNamespace(get=AsyncMock(return_value=cycle), scalar=select_notice)
+    assert await notices.communication_notice_tasks(db, object(), 2, event, None, 1, 50) == {"items": [], "total": 0}
+    actor.return_value.actor_ref = "E2"
+    with pytest.raises(HTTPException) as wrong_recipient:
+        await notices.communication_notice_tasks(db, object(), 2, event, None, 1, 50)
+    assert wrong_recipient.value.status_code == 404
+    actor.return_value.actor_ref = "E1"
+    with pytest.raises(HTTPException) as wrong_cycle:
+        await notices.communication_notice_tasks(db, object(), 3, event, None, 1, 50)
+    assert wrong_cycle.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_communication_landing_filters_completed_and_reassigned_tasks_before_pagination(monkeypatch):
+    from app.performance import lifecycle_notifications as notices, notification_schedule as schedule
+
+    now = datetime.now(UTC)
+    work = [_scheduled_work(i, schedule.COMMUNICATION, now, now, project_id=2 if i == 5 else 1, completed=i == 3)
+            for i in (5, 3, 4, 1)]
+    monkeypatch.setattr(notices, "_landing_notice", AsyncMock(return_value=(work[0].cycle, SimpleNamespace(recipient="E1"), {"cycle_id": 2, "pending": [1, 3, 4, 5]})))
+    monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=work))
+    handlers = AsyncMock(return_value={1: {"E1"}, 4: {"replacement"}, 5: {"E1"}})
+    monkeypatch.setattr(schedule, "_handlers", handlers)
+    db = SimpleNamespace(get=AsyncMock(return_value=None))
+    result = await notices.communication_notice_tasks(db, object(), 2, "event", "member", 2, 1)
+    assert result["total"] == 2 and result["items"][0]["task_id"] == 5
+    assert result["items"][0]["project_id"] == 2
+    schedule._work.assert_awaited_once_with(db, {1, 3, 4, 5})
+    handlers.assert_awaited_once_with(db, [work[0], work[2], work[3]], recipient="E1")
+    db.get.return_value = SimpleNamespace(overdue_single_submission_enabled=False)
+    assert await notices.communication_notice_tasks(db, object(), 2, "event", "member", 1, 50) == {"items": [], "total": 0}
+
+
+@pytest.mark.asyncio
+async def test_calibration_notice_filters_role_project_and_current_member_access(monkeypatch):
+    from app.performance import lifecycle_notifications as notices, notification_results as results
+    from app.performance.models import PROJECT_STATUS_STARTED
+
+    project = SimpleNamespace(id=1, cycle_ref="cycle", status=PROJECT_STATUS_STARTED)
+    cycle = SimpleNamespace(cycle_ref="cycle")
+    guard = {"project_id": 1, "role": "manager", "members": {"E1": 11, "E2": 12, "E3": 13}}
+    db = SimpleNamespace(get=AsyncMock(return_value=project))
+    monkeypatch.setattr(notices, "_landing_notice", AsyncMock(return_value=(cycle, SimpleNamespace(kind="calibration_changed_merge", recipient="M"), guard)))
+    monkeypatch.setattr(results, "_member", AsyncMock(side_effect=[SimpleNamespace(id=11), SimpleNamespace(id=12), SimpleNamespace(id=99)]))
+    monkeypatch.setattr(results, "_calibration_access", AsyncMock(side_effect=[True, False]))
+    scope = await notices.notice_member_scope(db, object(), 2, "event", "manager")
+    assert scope == {1: {"E1"}}
+    assert notices.limit_notice_members([(project, {"E1", "E2"}), (SimpleNamespace(id=2), {"E1"})], scope) == [(project, {"E1"})]
+    assert notices.limit_notice_members([(project, {"E2"})], scope) == [(project, set())]
+    with pytest.raises(HTTPException) as wrong_role:
+        await notices.notice_member_scope(db, object(), 2, "event", "hrbp")
+    assert wrong_role.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_offboarding_groups_same_reviewer_and_hrbp_across_projects_and_rechecks_scope(monkeypatch):
+    from app.performance import lifecycle_notifications as notices, notification_people as people
+    from app.performance.models import PerformanceCycle, PROJECT_STATUS_STARTED
+
+    cycle = SimpleNamespace(id=2, cycle_ref="cycle")
+    projects = {n: SimpleNamespace(id=n, cycle_ref="cycle", status=PROJECT_STATUS_STARTED) for n in (1, 2)}
+    first = SimpleNamespace(employee_no="E1", display_name="成员甲", hrbps={"H1", "H2"})
+    second = SimpleNamespace(employee_no="E2", display_name="成员乙", hrbps={"H1"})
+    affected = {1: {11: first, 12: first}, 2: {21: first, 22: second}}
+    now = datetime(2026, 12, 11, 10, tzinfo=notices.BEIJING)
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [(i, "M", projects[p]) for p in projects for i in affected[p]])),
+                         get=AsyncMock(side_effect=lambda model, id_: cycle if model is PerformanceCycle else projects[id_]))
+    monkeypatch.setattr(people, "_can_manage", AsyncMock(return_value=True))
+    monkeypatch.setattr(people, "_cycle", AsyncMock(return_value=cycle))
+    monkeypatch.setattr(people, "_snapshot_person", AsyncMock(return_value=SimpleNamespace(display_name="评估人")))
+    monkeypatch.setattr(people, "load_cycle_hrbp_scopes", AsyncMock())
+    monkeypatch.setattr(people, "matching_hrbp_employee_nos", lambda member, _scopes: member.hrbps)
+    monkeypatch.setattr(people, "_leaver_members", AsyncMock(side_effect=lambda _db, project, _reviewer, ids, _now: {i: member for i, member in affected[project.id].items() if i in ids}))
+    enqueue = AsyncMock(return_value=True)
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    assert await people.collect_leaver_notices(db, now, enabled_since=now - timedelta(days=1)) == 2
+    sends = {call.args[3]: call for call in enqueue.await_args_list}
+    assert sends["H1"].args[2] == [2, "M"]
+    assert "2 名下级" in sends["H1"].args[5] and sends["H1"].args[5].endswith("成员甲、成员乙")
+    assert "1 名下级" in sends["H2"].args[5] and "成员乙" not in sends["H2"].args[5]
+    assert sends["H1"].args[6].endswith("management_role=hrbp&tab=members") and sends["H1"].kwargs["scoped_link"]
+    guard = sends["H1"].kwargs["guard"]
+    assert await people.leaver_group_scope(db, "H1", guard) == ({1: {"E1"}, 2: {"E1", "E2"}}, True)
+    affected[2].pop(21)
+    second.hrbps.clear()
+    assert await people.leaver_group_scope(db, "H1", guard) == ({1: {"E1"}}, False)
+    assert not await people.guard_allows(db, "H1", guard)
+
+
+def test_schedule_dispatch_rechecks_authority_full_membership_and_deadline(monkeypatch):
+    from app.performance import notification_schedule as schedule
+
+    now = datetime(2026, 12, 11, 10, tzinfo=schedule.BEIJING)
+    start = now - timedelta(days=2)
+    end = now - timedelta(days=1)
+    pending = _scheduled_work(1, "result_communication", start, end)
+    completed = _scheduled_work(2, "result_communication", start, end, completed=True)
+    monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=[pending, completed]))
+    scope = AsyncMock(return_value={1: {"manager": "hrbp"}, 2: {"manager": "hrbp"}})
+    monkeypatch.setattr(schedule, "_management", scope)
+    db = MemoryNotificationDb()
+    guard = schedule._guard("communication_management", [pending, completed], pending=[pending], role="hrbp")
+    assert asyncio.run(schedule.validate_schedule_guard(db, "manager", guard, now))
+    scope.return_value[2] = {"manager": "project_admin"}
+    assert not asyncio.run(schedule.validate_schedule_guard(db, "manager", guard, now))
+    scope.return_value[2] = {"manager": "hrbp"}
+    moved = _scheduled_work(1, "result_communication", start, now + timedelta(days=1))
+    monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=[moved, completed]))
+    assert not asyncio.run(schedule.validate_schedule_guard(db, "manager", guard, now))
+
+
+def test_schedule_query_compiles_frozen_task_and_switch_start_filters():
+    from sqlalchemy.dialects import postgresql
+    from app.performance import notification_schedule as schedule
+
+    class Db:
+        async def execute(self, statement):
+            sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            assert "performance_project_member_snapshots" in sql
+            assert "performance_result_reconsiderations" in sql
+            assert "? 'identity_switch'" in sql
+            assert "performance_node_tasks.id IN (12)" in sql
+            assert "performance_node_tasks.answers" not in sql
+            return self
+
+        def all(self):
+            return []
+
+    assert not asyncio.run(schedule._work(Db(), {12}))
+
+
+def test_schedule_writable_handlers_exclude_transferred_original_readonly_and_departed():
+    from app.performance import notification_schedule as schedule
+
+    now = datetime(2026, 12, 11, 10, tzinfo=schedule.BEIJING)
+    item = _scheduled_work(12, "evaluation", now, now + timedelta(days=1))
+
+    def grant(person, kind, *, read_only=False, project_id=1):
+        return SimpleNamespace(task_id=12, project_id=project_id, cycle_ref="cycle", status="ACTIVE",
+                               recipient_employee_no=person, authorization_type=kind, read_only=read_only)
+
+    authorizations = [grant("replacement", "TRANSFER"), grant("reader", "AUTHORIZE", read_only=True),
+                      grant("departed", "AUTHORIZE"), grant("unrelated", "AUTHORIZE", project_id=999)]
+
+    class Db:
+        async def execute(self, _statement):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: authorizations), all=lambda: [
+                (1, "employee", "在职", None), (1, "replacement", "在职", None), (1, "reader", "在职", None),
+                (1, "departed", "在职", "离职"), (1, "unrelated", "在职", None),
+            ])
+
+    assert asyncio.run(schedule._handlers(Db(), [item])) == {12: {"replacement"}}
+    assert asyncio.run(schedule._handlers(Db(), [item], recipient="reader")) == {12: set()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,allowed,snapshot,expected", [
+    ("normal", False, [], ("skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH", 0)),
+    ("normal", True, [{"status": "success", "message_id": "message"}], ("sent", "DELIVERED", 1)),
+    ("normal", True, [{"status": "failed"}], ("unknown", "DELIVERY_UNCONFIRMED", 0)),
+    ("normal", True, [{"status": "resolve_error"}], ("pending", "RECIPIENT_UNMAPPED", 0)),
+    ("test_receiver", True, [{"status": "success", "message_id": "message"}], ("sent", "TEST_RECEIVER", 0)),
+    ("blocked", True, [{"status": "success", "message_id": None}], ("skipped", "NOTIFICATION_PREVIEW_ONLY", 0)),
+])
+async def test_lifecycle_dispatch_requires_authority_and_real_delivery(monkeypatch, mode, allowed, snapshot, expected):
+    from app.integrations.feishu import notification_service, receiver_resolver
+    from app.performance import lifecycle_notifications as notices
+
+    row = SimpleNamespace(expires_at=datetime.now(UTC) + timedelta(hours=1), kind="notice", recipient="E1",
+                          event_key="event", payload={"title": "标题", "body": "消息", "path": "/performance/review?node=result",
+                          "button_text": "前往查看"}, status="dispatching", claim_run_id=1, claimed_at=datetime.now(UTC))
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=[row, None]), flush=AsyncMock(),
+                         get=AsyncMock(side_effect=lambda model, *_args, **_kw: None if model is PerformanceNotificationSetting
+                                       else SimpleNamespace(result_snapshot=snapshot)))
+    send = AsyncMock(return_value=SimpleNamespace(log_id=10, errors=[]))
+    configure = AsyncMock(return_value=object())
+    monkeypatch.setattr(notices, "_allowed", AsyncMock(return_value=allowed))
+    monkeypatch.setattr(notices, "performance_notice_url", lambda path: "https://example.invalid" + path)
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value=mode))
+    monkeypatch.setattr(notification_service, "send_notification", send)
+    monkeypatch.setattr(receiver_resolver, "performance_notification_config", configure)
+
+    delivered, _ = await notices.dispatch_notifications(db, [3, 3], 1)
+    assert (row.status, row.outcome, delivered) == expected
+    assert send.await_count == int(allowed)
+    if allowed:
+        assert send.await_args.kwargs["is_test"] == (mode == "test_receiver")
+        assert configure.await_args.kwargs["card_button"].text == "前往查看"
+        assert configure.await_args.kwargs["card_button"].url.endswith("/performance/review?node=result")
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_claim_locks_only_due_delivery_rows():
+    from sqlalchemy.dialects import postgresql
+    from app.performance.lifecycle_notifications import claim_notifications
+
+    now = datetime.now(UTC)
+    row = SimpleNamespace(id=3, status="pending")
+    db = SimpleNamespace(execute=AsyncMock(), flush=AsyncMock(), scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
+    assert await claim_notifications(db, 42, now, batch_size=5) == [3]
+    statement = db.scalars.await_args.args[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+    sql = str(statement)
+    assert "FOR UPDATE SKIP LOCKED" in sql and "LIMIT 5" in sql
+    assert "calibration_merge_source" in sql and "late_360_feedback_source" in sql
+    assert (row.status, row.claim_run_id, row.claimed_at) == ("dispatching", 42, now)
+    db.flush.assert_awaited_once()
+
+
+def test_lifecycle_path_cannot_escape_performance():
+    from app.performance.lifecycle_notifications import internal_path
+
+    assert internal_path("/performance/review?node=%E8%AF%84%E4%BC%B0")
+    for path in ("https://example.invalid/performance", "//example.invalid/performance", "/performance/../admin",
+                 "/performance/%2e%2e/admin", "/performance\\admin", "/performance/review?node=%0a"):
+        assert not internal_path(path)

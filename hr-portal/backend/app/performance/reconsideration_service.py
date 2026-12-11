@@ -372,6 +372,8 @@ async def withdraw_reconsideration(db, project_id, employee_no, version, actor):
             notification.last_error = "RECONSIDERATION_WITHDRAWN"
     _audit(db, project, node, appeal, actor, "PERFORMANCE_RECONSIDERATION_WITHDRAWN", before,
            revoked_task_ids=[task.id for task in tasks])
+    from app.performance.notification_results import enqueue_reconsideration_withdrawal
+    await enqueue_reconsideration_withdrawal(db, project, appeal, tasks)
     response = _status(project, node, appeal)
     await db.commit()
     return response
