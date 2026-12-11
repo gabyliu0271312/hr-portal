@@ -1,4 +1,6 @@
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import FeishuCallback from '@/views/auth/FeishuCallback.vue'
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, getPerformanceToken, getToken, setToken } from '@/api/client'
@@ -102,6 +104,32 @@ describe('绩效飞书双应用', () => {
       expect([getToken(), getPerformanceToken(), user.user]).toEqual([null, 'perf', null])
     }
   })
+  it('外部浏览器打开绩效工作台，走绩效授权并回到原周期、项目和锚点', async () => {
+    const router = (await import('@/router')).default
+    const target = '/performance/workbench?lang=zh-CN&open_in_browser=true&cycle_id=19&project_id=42#tasks'
+    await router.push(target)
+    expect([router.currentRoute.value.name, router.currentRoute.value.query.redirect]).toEqual(['PerformanceFeishuEntry', target])
+    const calls: string[] = []
+    api.defaults.adapter = async cfg => {
+      calls.push(cfg.url!)
+      if (cfg.url === '/performance/auth/feishu/url') return reply(cfg, { state: 'perf-state', url: window.location.href })
+      if (cfg.url === '/performance/auth/feishu/callback') return reply(cfg, { access_token: 'perf' })
+      return reply(cfg, context)
+    }
+    const wrapper = mount(FeishuCallback, { global: { plugins: [router], stubs: { ElButton: true } } })
+    try {
+      await flushPromises()
+      await router.push('/auth/performance/feishu/callback?code=test-code&state=perf-state')
+      await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe(target), { timeout: 15_000 })
+      expect(calls).toEqual(['/performance/auth/feishu/url', '/performance/auth/feishu/callback', '/performance/auth/context'])
+      expect([getToken(), getPerformanceToken()]).toEqual([null, 'perf'])
+    } finally { wrapper.unmount() }
+  }, 30_000)
+  it.each(['/performance/workbench', '/performance/workbench?open_in_browser=false', '/home?open_in_browser=true'])('无会话时 %s 保留 Portal 登录', async path => {
+    const router = (await import('@/router')).default
+    await router.push(path)
+    expect([router.currentRoute.value.name, router.currentRoute.value.query.redirect]).toEqual(['Login', path])
+  })
   it('新应用关闭时未包装的旧书签仍走 Portal Login；显式绩效入口独立，未获菜单不能直接访问', async () => {
     const router = (await import('@/router')).default
     const task = '/performance/review/template-task?task_id=9#summary'
@@ -117,6 +145,8 @@ describe('绩效飞书双应用', () => {
     await router.push(task)
     expect(router.currentRoute.value.fullPath).toBe(task)
     await router.push(performanceHome)
+    expect(router.currentRoute.value.name).toBe('Home')
+    await router.push(`${performanceHome}?open_in_browser=true`)
     expect(router.currentRoute.value.name).toBe('Home')
     await router.push('/people')
     expect(router.currentRoute.value.name).toBe('Home')

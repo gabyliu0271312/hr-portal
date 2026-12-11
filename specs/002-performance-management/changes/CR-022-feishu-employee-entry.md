@@ -34,3 +34,9 @@
 - 上述三张新表在 PostgreSQL 15.17 完成真实升级、降级及重新升级；另试从空库跑全量历史迁移，旧 `0051_move_automation_to_tools` 要求已有 `tools.hr` 种子而停止。未跳过迁移或伪造版本；不作为全量迁移通过证据。
 - 最终五文件联合后端回归 135 项通过（SSO、应用切换、通知、定时刷新、旧登录/头像、富文本权限）；五文件通知专项 321 项通过，两组用例有重叠，不叠加。前端 8 文件 109 项定向回归通过，UI 检查 0 违规。原共享工作树因其他任务的测试报 TS2339；将本次改动单独移植到 `origin/main` 基线 `9d252c7c` 后，重新运行 `npm run build`，类型检查与 Vite 打包通过。该主线候选另复跑后端 135 项、前端切换/布局 37 项，均通过。旧未登录绩效书签仍走 Portal 登录并保留原地址；新应用的工作台和通知链接走显式绩效 OAuth 入口。
 - 不使用真实凭证，未接真实飞书客户端扫码、未验证真实机器人送达或全员网络可达性。
+
+### T02 补验：飞书转交外部浏览器（2026-12-11，仅开发环境）
+
+- 修复前，同一条带 `open_in_browser=true` 的工作台地址在无会话时复现跳到 Portal Login。修复后仅在无绩效及 Portal 令牌且目标为绩效业务路由、标记严格等于 `true` 时选择绩效独立入口；不改变授权或已有会话。无标记、标记为 `false`、普通 Portal 地址仍走原登录。
+- 本地 Vitest 使用实际路由守卫、回调组件和登录 store，模拟飞书与后端响应：授权后返回原工作台，保留 `lang=zh-CN`、`cycle_id=19`、`project_id=42` 和锚点，仅建立绩效会话。已有 Portal 会话缺少绩效菜单时，带标记仍不能进入。
+- 在 `hr-portal/frontend` 执行 `npm run test -- src/stores/performanceFeishu.spec.ts src/layouts/PerformanceLayout.spec.ts src/components/app-switcher/AppSwitcher.spec.ts`：3 个文件、41 项通过；`npm run build` 类型检查与 Vite 打包通过。本次未连接真实飞书或生产环境。
