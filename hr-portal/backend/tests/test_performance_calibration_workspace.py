@@ -269,7 +269,7 @@ async def test_delegation_notices_transfer_uses_stage_and_revoke_restores_origin
     await notices.enqueue_delegation_created(data.db, project, node, task, transfer)
     args, kwargs = send.await_args
     assert args[1:5] == ("task_transferred", "81", "SECRET", "绩效任务转交通知")
-    assert "转交任务：上级评估\n被评估人：E1" in args[5]
+    assert "转交任务：**上级评估**\n被评估人：E1" in args[5]
     assert "2026-11-02 - 2027-01-02" in args[5]
     assert args[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
     assert await notices.guard_allows(data.db, "SECRET", kwargs["guard"])

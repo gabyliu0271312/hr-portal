@@ -398,6 +398,7 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
         _scheduled_work(6, "result_communication", previous, previous + timedelta(hours=22), completed=True, project_id=7),
         _scheduled_work(7, "result_communication", previous, previous + timedelta(hours=20), project_id=1),
     ]
+    work[1].node.name = "评分 *[复核]*"
     rows = {}
 
     class Db(MemoryNotificationDb):
@@ -432,7 +433,15 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
     by_kind = {key[0]: value for key, value in rows.items()}
     assert by_kind["stage_start"][2] == "/performance/workbench?cycle_id=2"
     assert by_kind["stage_start"][3]["ids"] == [1, 2]
+    for kind in ("stage_start", "todo", "progress_daily"):
+        assert "\n**绩效项目**\n• **work\\_summary**\n" in by_kind[kind][1]
+    assert r"• **评分 \*\[复核\]\***" + "\n" in by_kind["stage_start"][1]
     assert by_kind["todo"][3]["ids"] == [4]
+    for kind in ("communication_management", "communication_executor"):
+        title, body, *_ = by_kind[kind]
+        assert title == "result_communication截止提醒"
+        assert body.startswith(r"**result\_communication**已截止")
+    assert "\n**绩效项目**\n" in by_kind["communication_management"][1]
     assert by_kind["progress_daily"][2] == "/performance/project-management?cycle_id=2&management_role=hrbp&tab=overview"
     assert "待完成：1 人 完成率：50.00%" in by_kind["communication_management"][1]
     assert by_kind["communication_management"][2].endswith("management_role=hrbp&node_key=communicate")
@@ -453,6 +462,7 @@ async def test_scoped_notice_link_reuses_delivery_key_without_exposing_employee_
     kwargs = {"guard": {"members": {"PERSON-123": 3}}, "scoped_link": True, "replace": True}
     assert await enqueue(db, "calibration_changed_merge", [1, "manager"], "RECIPIENT-123", "title", "body", path, **kwargs)
     compiled = statement.await_args.args[0].compile()
+    assert compiled.params["payload"]["button_text"] == "前往创梦绩效"
     query = parse_qs(urlsplit(compiled.params["payload"]["path"]).query)
     assert query == {"cycle_id": ["2"], "tab": ["members"], "node": ["__team-results__"], "notice": [compiled.params["event_key"]]}
     assert len(query["notice"][0]) == 64
@@ -662,13 +672,16 @@ def test_schedule_writable_handlers_exclude_transferred_original_readonly_and_de
     ("test_receiver", True, [{"status": "success", "message_id": "message"}], ("sent", "TEST_RECEIVER", 0)),
     ("blocked", True, [{"status": "success", "message_id": None}], ("skipped", "NOTIFICATION_PREVIEW_ONLY", 0)),
 ])
-async def test_lifecycle_dispatch_requires_authority_and_real_delivery(monkeypatch, mode, allowed, snapshot, expected):
+@pytest.mark.parametrize("stored_button,button_label", [
+    (None, "前往创梦绩效"), ("前往飞书绩效", "前往创梦绩效"), ("前往查看", "前往查看"),
+])
+async def test_lifecycle_dispatch_requires_authority_and_real_delivery(monkeypatch, mode, allowed, snapshot, expected, stored_button, button_label):
     from app.integrations.feishu import notification_service, receiver_resolver
     from app.performance import lifecycle_notifications as notices
 
     row = SimpleNamespace(expires_at=datetime.now(UTC) + timedelta(hours=1), kind="notice", recipient="E1",
                           event_key="event", payload={"title": "标题", "body": "消息", "path": "/performance/review?node=result",
-                          "button_text": "前往查看"}, status="dispatching", claim_run_id=1, claimed_at=datetime.now(UTC))
+                          "button_text": stored_button}, status="dispatching", claim_run_id=1, claimed_at=datetime.now(UTC))
     db = SimpleNamespace(scalar=AsyncMock(side_effect=[row, None]), flush=AsyncMock(),
                          get=AsyncMock(side_effect=lambda model, *_args, **_kw: None if model is PerformanceNotificationSetting
                                        else SimpleNamespace(result_snapshot=snapshot)))
@@ -685,7 +698,7 @@ async def test_lifecycle_dispatch_requires_authority_and_real_delivery(monkeypat
     assert send.await_count == int(allowed)
     if allowed:
         assert send.await_args.kwargs["is_test"] == (mode == "test_receiver")
-        assert configure.await_args.kwargs["card_button"].text == "前往查看"
+        assert configure.await_args.kwargs["card_button"].text == button_label
         assert configure.await_args.kwargs["card_button"].url.endswith("/performance/review?node=result")
 
 

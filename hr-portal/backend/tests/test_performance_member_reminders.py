@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime, timedelta
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -1032,6 +1033,7 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
     db, context, sender = environment
     db.user = SimpleNamespace(id=8, is_active=False, feishu_user_id="ou_old") if has_disabled_user else None
     db.mapped = set()
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://example.invalid")
     monkeypatch.setattr(settings, "PERFORMANCE_FEISHU_ENABLED", True)
     monkeypatch.setattr(settings, "FEISHU_NOTIFICATION_DELIVERY_ENABLED", True)
     monkeypatch.setattr(resolver, "employee_roster_table", lambda: table("emp_realtime_roster", column("employee_no"), column("corporate_email"), column("employment_status")))
@@ -1051,7 +1053,15 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
     response = await sending(db, context, [2])
     assert response["accepted_task_ids"] == [2]
     lookup.assert_awaited_once_with(db, "R1", client)
-    assert client.send_interactive_card_to_user.await_args.args[0] == "ou_new_R1"
+    receiver, card_json = client.send_interactive_card_to_user.await_args.args
+    assert receiver == "ou_new_R1"
+    card = json.loads(card_json)
+    assert card["header"]["title"] == {"tag": "plain_text", "content": "环节12任务提醒"}
+    assert card["elements"][0]["text"]["tag"] == "lark_md"
+    assert "• **环节12**\n" in card["elements"][0]["text"]["content"]
+    action = card["elements"][2]["actions"][0]
+    assert action["text"]["content"] == "前往创梦绩效"
+    assert action["url"].startswith("https://example.invalid/performance/feishu/entry?redirect=")
 
 
 @pytest.mark.asyncio

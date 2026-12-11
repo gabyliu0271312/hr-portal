@@ -338,6 +338,8 @@ async def notify_revoked_calibrators(db, project, handlers):
     from app.integrations.feishu.notification_service import send_notification
     from app.integrations.feishu.receiver_resolver import performance_notification_config
     from app.integrations.feishu.schemas import MessageConfig
+    from app.performance.lifecycle_notifications import bold_card_name
+
     results = []
     for handler in sorted(handlers):
         try:
@@ -345,7 +347,7 @@ async def notify_revoked_calibrators(db, project, handlers):
             if config is None:
                 results.append({"employee_no": handler, "status": "recipient_unmapped"})
                 continue
-            result = await send_notification(config, {"project_name": project.name}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
+            result = await send_notification(config, {"project_name": bold_card_name(project.name)}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
             await db.commit()
             results.append({"employee_no": handler, "status": result.status, "errors": result.errors})
         except Exception:

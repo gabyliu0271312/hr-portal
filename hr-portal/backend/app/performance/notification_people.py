@@ -8,7 +8,7 @@ from sqlalchemy.orm import aliased
 
 from app.performance.assessment_roles import ROLE_LINE_MANAGER, ROLE_REVIEWER_360, node_role_code
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
-from app.performance.lifecycle_notifications import BEIJING as SHANGHAI, cycle_lines, local_date as _day
+from app.performance.lifecycle_notifications import BEIJING as SHANGHAI, bold_card_name, cycle_lines, local_date as _day
 from app.performance.models import (
     PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle, PerformanceHrbpPermission, PerformanceLifecycleNotification,
@@ -187,7 +187,7 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
             if not await confirmed_project_administrator(db, row, recipient):
                 continue
             count += await enqueue(db, "member_change", f"{row.id}:{_day(end)}", recipient, f"{_day(end)}绩效人员变动",
-                f"{row.name} 发生 {len(lines)} 次人员变动：\n" + "\n".join(lines), path,
+                f"{bold_card_name(row.name)} 发生 {len(lines)} 次人员变动：\n" + "\n".join(lines), path,
                 due_at=end, expires_at=end + timedelta(hours=2), guard={"type": "people:admin", "project_id": row.id})
     return count
 
