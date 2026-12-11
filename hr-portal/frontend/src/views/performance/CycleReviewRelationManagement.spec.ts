@@ -62,6 +62,32 @@ afterEach(() => {
 })
 
 describe('周期评估关系管理', () => {
+  it('reserves the toolbar while the first list request is pending without showing empty results or pagination', async () => {
+    let finish!: (value: ReviewRelationPage) => void
+    vi.mocked(performanceReviewRelationsApi.list).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await mountView()
+    const surface = wrapper!.get('.cycle-review-relation__surface')
+    const toolbar = surface.get('.list-toolbar').element
+    expect(toolbar.hasAttribute('inert')).toBe(true)
+    expect(surface.find('[aria-label="正在加载评估关系"]').exists()).toBe(true)
+    expect(surface.text()).not.toContain('暂无内容')
+    expect(surface.find('.cycle-relation-grid__pagination').exists()).toBe(false)
+    finish({ items: [], total: 0, options: { projects: [], members: [], managers: [] }, can_import: false })
+    await flushPromises()
+    expect(surface.get('.list-toolbar').element).toBe(toolbar)
+    expect(toolbar.hasAttribute('inert')).toBe(false)
+    expect(surface.text()).toContain('暂无内容')
+    expect(surface.find('.cycle-relation-grid__pagination').exists()).toBe(false)
+    expect(button('导入').disabled).toBe(true)
+  })
+
+  it('removes the reserved toolbar if the first read is denied', async () => {
+    vi.mocked(performanceReviewRelationsApi.list).mockRejectedValueOnce({ response: { status: 403 } })
+    await mountView()
+    expect(wrapper!.get('[role="alert"]').text()).toContain('无权查看')
+    expect(wrapper!.find('.cycle-review-relation__surface .list-toolbar').exists()).toBe(false)
+  })
+
   it('only applies confirmed filters and exports the entire matching workbook without pagination', async () => {
     const workbook = new Blob(['xlsx fixture'], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
     const exportApi = vi.spyOn(performanceReviewRelationsApi, 'export').mockResolvedValue(workbook)

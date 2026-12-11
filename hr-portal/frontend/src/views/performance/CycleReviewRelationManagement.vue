@@ -126,13 +126,13 @@ async function exportRelations() {
     <div class="cycle-review-relation">
       <PerformanceLineTabs v-if="!showLogs" model-value="pdt_manager" :tabs="tabs" label="评估角色" flush evaluation />
       <UiSurface radius="all" min-width="0" shadow class="cycle-review-relation__surface">
-        <UiListToolbar v-if="!showLogs && relations" keyword="" :show-search="false" wrap gap="var(--spacing-3)">
+        <UiListToolbar v-if="!showLogs && (relations || loading)" :inert="!relations || undefined" keyword="" :show-search="false" wrap gap="var(--spacing-3)">
           <template #left><strong>手动导入</strong></template>
           <template #actions>
-            <CycleReviewRelationFilters :model-value="filters" :options="relations.options" @update:model-value="applyFilters" />
+            <CycleReviewRelationFilters :model-value="filters" :options="relations?.options ?? { projects: [], members: [], managers: [] }" @update:model-value="applyFilters" />
             <UiButton variant="secondary" :loading="exporting" :disabled="!!error" @click="exportRelations"><PerformanceExportIcon />导出</UiButton>
             <UiButton variant="secondary" @click="openLogs"><Document class="cycle-review-relation__icon" aria-hidden="true" />查看导入记录</UiButton>
-            <UiButton variant="primary" :disabled="!relations.can_import || !!error" :title="relations.can_import ? undefined : '当前周期不可导入关系'" @click="importOpen = true"><PerformanceImportIcon />导入</UiButton>
+            <UiButton variant="primary" :disabled="!relations?.can_import || !!error" :title="relations?.can_import ? undefined : '当前周期不可导入关系'" @click="importOpen = true"><PerformanceImportIcon />导入</UiButton>
           </template>
         </UiListToolbar>
         <p v-if="!showLogs && notice" class="cycle-review-relation__message" role="status">{{ notice }}</p>
@@ -148,6 +148,7 @@ async function exportRelations() {
 <style scoped>
 .cycle-review-relation { flex: 1; min-width: 0; padding: 0 var(--performance-review-surface-inset); }
 .cycle-review-relation__surface { margin-top: var(--spacing-3); }
+.cycle-review-relation__surface > .list-toolbar[inert] { visibility: hidden; }
 .cycle-review-relation__surface :deep(.toolbar-actions) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
 .cycle-review-relation__icon { width: var(--performance-filter-icon-size); height: var(--performance-filter-icon-size); }
 .cycle-review-relation__message { margin: 0 0 var(--spacing-3); color: var(--color-text-secondary); }
