@@ -56,7 +56,7 @@
           @open-options="loadEvaluatorOptions"
         >
           <template #group-heading-extra="{ index }">
-            <span class="performance-audience-rule-editor__group-count">同时满足以下条件：<button class="performance-audience-rule-editor__count-link" type="button" :disabled="saving || previewSummary.group_counts[index] == null" @click="openAudiencePreview('matched', index)">{{ previewSummary.group_counts[index] ?? 0 }}</button></span>
+            <span class="performance-audience-rule-editor__group-count">同时满足以下条件：<UiButton class="performance-audience-rule-editor__count-link" variant="link" :disabled="saving || previewSummary.group_counts[index] == null" @click="openAudiencePreview('matched', index)">{{ previewSummary.group_counts[index] ?? 0 }}</UiButton></span>
           </template>
         </PerformanceAudienceRuleEditor>
       </section>
