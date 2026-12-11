@@ -942,6 +942,7 @@ function mergePromptDefinition(libraryPrompt?: PerformancePromptValue, localProm
 }
 function projectContentDefinition<T extends PerformanceTemplateContent>(target: T, definition?: PerformanceTemplateContent): T {
   if (!definition) return target
+  if (structureLocked.value) definition = contentDefinition(definition)
   const localItems = new Map((target.items || []).map(item => [item.id, item]))
   const definitionItems = definition.items || []
   const definitionIds = new Set(definitionItems.map(item => item.id))
@@ -1005,12 +1006,16 @@ function serializeConfiguredContents(slot = activeTab.value): PerformanceTemplat
     id,
     content_id: content.content_id || id,
     content_slot: slot as PerformanceTemplateContent['content_slot'],
-    settings: content.type !== 'prompt' && activeStageContentRule.value.rootSettingsEnabled ? rootSettingFor(id) : content.settings,
+    settings: content.type !== 'prompt' && activeStageContentRule.value.rootSettingsEnabled
+      ? writeSettingsLocked.value ? { ...content.settings, ...referenceDisplaySettings(rootSettingFor(id)) } : rootSettingFor(id)
+      : content.settings,
     items: content.items.map(({ settings, ...item }) => ({
       ...item,
       settings: item.kind !== 'prompt' && activeStageContentRule.value.itemSettingsEnabled && (selectedStageData.value?.nodeType !== 'evaluation' || supportsEvaluationItemSettings(content, item))
         && (!isResultView.value || supportsResultViewSettings(content, item))
-        ? normalizeItemSettings(itemSettings.value[`${id}:${item.id}`] || settings, slot === 'fill' && supportsStageItemView(selectedStageData.value?.nodeType, content, item))
+        ? writeSettingsLocked.value
+          ? { ...settings, ...referenceDisplaySettings(itemSettings.value[`${id}:${item.id}`]) }
+          : normalizeItemSettings(itemSettings.value[`${id}:${item.id}`] || settings, slot === 'fill' && supportsStageItemView(selectedStageData.value?.nodeType, content, item))
         : settings,
     })),
   })))
@@ -1205,12 +1210,11 @@ function refreshRatingSnapshots() {
 function applyWorkflowNodes(nodes: PerformanceWorkflowNode[], library: PerformanceTemplateContent[] = []) {
   resultViewSourceDefinitions.value = Object.fromEntries(nodes.filter(node => node.node_id).map(node => [node.node_id!, cloneContent(node.content || [])]))
   const merged = new Map<string, PerformanceTemplateContent>()
-  // 节点上已保存的定义优先（保存时按库投影，二者应一致），内容库补足未被任何环节引用的条目
-  nodes.flatMap((node) => node.content || []).forEach((content) => {
-    const contentId = contentIdentity(content)
-    if (!merged.has(contentId)) merged.set(contentId, normalizeRatingContent({ ...cloneContent(content), content_id: contentId }))
-  })
-  library.forEach((content) => {
+  const nodeContents = nodes.flatMap(node => node.content || [])
+  const definitions = structureLocked.value
+    ? [...library, ...nodeContents.filter(content => content.type !== 'reference' && content.content_slot !== 'reference')]
+    : [...nodeContents, ...library]
+  definitions.forEach(content => {
     const contentId = contentIdentity(content)
     if (!merged.has(contentId)) merged.set(contentId, normalizeRatingContent({ ...cloneContent(content), content_id: contentId }))
   })
@@ -1303,9 +1307,9 @@ async function save() {
   if (!props.templateId) return
   const response = await performanceTemplateApi.updateWorkflow(props.templateId, await prepareSave())
   deletedContentIds.clear()
+  updateEditableScope(response)
   applyWorkflowNodes(response.nodes || [], response.content_library || [])
   loadSelectedStageContents()
-  updateEditableScope(response)
 }
 function updateEditableScope(data: { usage_summary?: { cycle_count?: number; project_count?: number }; editable_scope?: { workflow?: boolean; data_write_settings?: boolean; reference_and_prompt_content?: boolean } }) {
   const used = (data.usage_summary?.cycle_count || 0) > 0 || (data.usage_summary?.project_count || 0) > 0

@@ -140,6 +140,11 @@ async function handleNext() {
   }
   await goNext()
 }
+function saveErrorMessage(error: any, fallback: string) {
+  const detail = error?.response?.data?.detail
+  return (typeof detail === 'string' ? detail : detail?.message) ||
+    (!error?.isAxiosError && error instanceof Error ? error.message : '') || fallback
+}
 async function saveTemplate() {
   if (!activeTemplateId.value || saving.value) return
   saving.value = true
@@ -150,7 +155,7 @@ async function saveTemplate() {
     notice.value = '保存成功'
     await router.push({ name: 'PerformanceTemplates' })
   } catch (error: any) {
-    notice.value = error?.response?.data?.detail?.message || '模板保存失败，请稍后重试'
+    notice.value = saveErrorMessage(error, '模板保存失败，请稍后重试')
   } finally {
     saving.value = false
   }
@@ -193,7 +198,7 @@ async function goNext() {
       notice.value = ''
       currentStep.value = Math.min(currentStep.value + 1, steps.value.length - 1)
     } catch (error: any) {
-      notice.value = error?.response?.data?.detail?.message || '内容设置保存失败，请稍后重试'
+      notice.value = saveErrorMessage(error, '内容设置保存失败，请稍后重试')
     } finally {
       saving.value = false
     }
@@ -217,8 +222,9 @@ async function goBack() {
     try {
       await contentSettingsRef.value.save()
       contentPreviewNodes.value = null
+      notice.value = ''
     } catch (error: any) {
-      notice.value = error?.response?.data?.detail?.message || '内容设置保存失败，请稍后重试'
+      notice.value = saveErrorMessage(error, '内容设置保存失败，请稍后重试')
       return
     }
   }
@@ -335,7 +341,7 @@ onBeforeUnmount(() => { document.body.style.overflow = '' })
 .calculation-field .switch.on { background: var(--perf-b-500); }
 .calculation-field .switch.on .switch-thumb { transform: none; left: 14px; }
 .calculation-hint { margin-top: 4px; color: var(--color-text-tertiary); font-size: 14px; font-weight: 400; line-height: 22px; }
-.full-screen-modal-content .notice { z-index: 101; }
+.notice { z-index: var(--z-index-toast); }
 </style>
 
 

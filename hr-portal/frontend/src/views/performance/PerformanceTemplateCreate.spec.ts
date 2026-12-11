@@ -1,6 +1,8 @@
 ﻿import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { performanceReviewQuestionApi, performanceTagFillQuestionApi, performanceTemplateApi } from '@/api/performance'
+import PerformanceConfiguredContentBlock from '@/components/performance/PerformanceConfiguredContentBlock.vue'
+import PerformancePromptModal from '@/components/performance/PerformancePromptModal.vue'
 import PerformanceTemplateCreate from './PerformanceTemplateCreate.vue'
 
 const push = vi.fn()
@@ -161,6 +163,55 @@ describe('PerformanceTemplateCreate', () => {
     expect(push).toHaveBeenCalledWith({ name: 'PerformanceTemplates' })
   })
 
+
+  it('edits a used template prompt without copying locked settings into the library and shows the reason if saving fails', async () => {
+    routeState.query = { template_id: '42', step: 'content' }
+    vi.spyOn(performanceTemplateApi, 'get').mockResolvedValue({
+      template_id: 42, name: '已使用模板', description: '', language: 'zh-CN', english_enabled: false,
+      calculation_enabled: false, selected_rules: [], status: 'active', created_at: '', updated_at: '',
+    })
+    const shared = { content_id: 'shared', type: 'work_summary' as const, name: '工作总结', description: '', items: [{ id: 'q', kind: 'fill' as const, label: '填写题', hint: '' }] }
+    const local = { ...shared, content_slot: 'fill' as const, settings: { allowMultiple: true }, items: [{ ...shared.items[0], settings: { mode: 'hidden' as const, required: false } }] }
+    const prompt = { content_id: 'notice', type: 'prompt' as const, name: '提示', description: '', items: [], prompt: { title: '提示', content: '原提示', color: '#3B82F6', scope: 'all' as const } }
+    const node = { node_id: 'summary', node_type: 'work_summary', name: '工作总结', description: '', order: 1, executor_types: ['SUBJECT'], executor_label: '被评估人', evaluation_type: 'SINGLE' as const, include_final_result: true, system: false, allow_invite_other_executors: false, invite_executor_scope: 'ALL' as const, invite_executor_types: [], require_previous_node_completion: false, content: [local, { ...prompt, content_slot: 'fill' as const }], content_bindings: { fill: ['shared', 'notice'] } }
+    const workflow = { template_id: 42, usage_summary: { cycle_count: 1, project_count: 1 }, editable_scope: { workflow: false, data_write_settings: false, reference_and_prompt_content: true }, nodes: [node], content_library: [shared, prompt] }
+    vi.mocked(performanceTemplateApi.getWorkflow).mockResolvedValue(workflow)
+    const reason = '模板使用的项目启动中，暂不能修改模板'
+    const updateWorkflow = vi.spyOn(performanceTemplateApi, 'updateWorkflow')
+      .mockRejectedValueOnce({ response: { status: 409, data: { detail: reason } } })
+      .mockImplementation(async (_, payload) => ({ ...workflow, ...payload }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.stage-card').trigger('click')
+    const [business, notice] = wrapper.findAllComponents(PerformanceConfiguredContentBlock)
+    expect(business.props('writeSettingsDisabled')).toBe(true)
+    await business.get('.configured-content-card__row').trigger('click')
+    const [, allowMultiple] = wrapper.get('.content-settings-detail--root').findAll('input')
+    expect(allowMultiple.element.disabled).toBe(true)
+    expect(allowMultiple.element.checked).toBe(true)
+    notice.vm.$emit('edit')
+    await wrapper.vm.$nextTick()
+    const modal = wrapper.getComponent(PerformancePromptModal)
+    expect(modal.props('open')).toBe(true)
+    modal.vm.$emit('save', { ...prompt.prompt, content: '已修改提示' })
+
+    await wrapper.get('.next-button').trigger('click')
+    await flushPromises()
+    const payload = updateWorkflow.mock.calls[0][1]
+    expect(payload.content_library?.[0]).toEqual(shared)
+    expect(payload.nodes[0].content?.[0]).toMatchObject(local)
+    expect(payload.content_library?.[1].prompt?.content).toBe('已修改提示')
+    expect(payload.nodes[0].content?.[1].prompt?.content).toBe('已修改提示')
+    expect(wrapper.get('[role="alert"]').text()).toBe(reason)
+    expect(wrapper.get('.next-button').text()).toBe('下一步')
+
+    await wrapper.get('.next-button').trigger('click')
+    await flushPromises()
+    expect(updateWorkflow.mock.calls[1][1].content_library?.[1].prompt?.content).toBe('已修改提示')
+    expect(wrapper.get('.next-button').text()).toBe('保存')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 
   it('previews a library deletion without writing, then saves removal from all bound stages', async () => {
     routeState.query = { template_id: '42', step: 'content' }
