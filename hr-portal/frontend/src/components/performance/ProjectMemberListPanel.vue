@@ -44,6 +44,7 @@ const props = withDefaults(defineProps<{
   reviewContext?: { nodeId: string; state: 'pending' | 'completed' | 'all'; phaseId?: string | null }
   showExport?: boolean
   workbookExport?: boolean
+  noticeKey?: string
   readonly?: boolean
   columnSchema?: Partial<PerformanceMemberColumnSchema>
   preferenceScope?: PerformanceColumnPreferenceScope
@@ -68,6 +69,7 @@ const emit = defineEmits<{
   filter: []
   'update:filters': [filters: PerformanceMemberFilters]
   'columns-change': [keys: string[]]
+  'clear-notice-filter': []
   'select-member': [member: MemberRow]
   'authorize-selected': [members: MemberRow[]]
   'transfer-selected': [members: MemberRow[]]
@@ -255,7 +257,7 @@ const displayRows = computed(() => props.reviewContext && !remoteReviewPaging.va
   ? sortedMembers.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value)
   : members.value)
 
-const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.managementRole, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
+const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.managementRole, props.noticeKey, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
 const memberSearchKey = computed(() => JSON.stringify([memberScopeKey.value, effectiveFilters.value]))
 const loadedMemberScope = ref('')
 const awaitingTable = computed(() => (props.stableLoading && loadedMemberScope.value !== memberScopeKey.value) || (preferenceLoading.value && Boolean(props.stableLoading || preferenceError.value)))
@@ -279,6 +281,9 @@ function taskPeople<TPage extends number | undefined>(query: Omit<MemberQuery, '
 }
 
 function managementMembers(query: MemberQuery) {
+  if (props.cycleId && props.noticeKey) {
+    return projectManagementApi.cycleMembers(props.cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, query.filters, query.employeeNo, props.managementRole, props.noticeKey)
+  }
   if (hasProject.value || !props.cycleId) {
     const args = [props.projectId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, undefined, undefined, undefined, query.filters] as const
     if (props.managementRole) return projectManagementApi.members(...args, query.employeeNo, props.managementRole)
@@ -299,7 +304,7 @@ async function findMemberCandidates(keyword: string): Promise<MemberSearchPerson
     const result = await taskPeople(query)
     return Array.isArray(result) ? result : result.items
   }
-  if (props.cycleId && !hasProject.value && !filters) {
+  if (props.cycleId && !hasProject.value && !filters && !props.noticeKey) {
     const people = props.managementRole ? await projectManagementApi.searchCyclePeople(props.cycleId, keyword, props.managementRole) : await projectManagementApi.searchCyclePeople(props.cycleId, keyword)
     return people.map(person => ({ ...person, employee_no: person.value, display_name: person.display_name || person.label, department: person.sub_label || person.department }))
   }
@@ -652,9 +657,15 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       <template v-if="supportsMemberFilters && filterPreparation" #filters>
         <PerformanceWorkspaceFilter :cycle-id="cycleId" :context-key="memberScopeKey" :model-value="effectiveFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @update:model-value="applyMemberFilters" />
       </template>
-      <template v-if="showExport" #actions>
+      <template v-if="noticeKey || showExport" #actions>
+        <template v-if="noticeKey">
+          <span>仅显示通知涉及人员</span>
+          <UiButton variant="text" @click="emit('clear-notice-filter')">清除通知筛选</UiButton>
+        </template>
+        <template v-else>
         <PerformanceMemberExportMenu v-if="workbookExport" :key="memberScopeKey" :cycle-id="cycleId" :load-workbook="loadWorkbook" :disabled="!cycleId || loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" />
         <PerformanceExportButton v-else :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
+        </template>
       </template>
     </PerformanceListToolbar>
     <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />

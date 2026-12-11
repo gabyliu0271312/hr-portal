@@ -256,7 +256,7 @@ async def test_automatic_opening_skips_project_reads_only_when_disabled(monkeypa
     config["automatic_enabled"] = True
     assert await routes._sync_automatic_openings(db, project) == 1
     state.assert_awaited_once_with(project, db)
-    opened.assert_awaited_once_with(db, project, "E1", actor_type="SYSTEM", actor_ref="automatic", tasks=[], final=final, member=member)
+    opened.assert_awaited_once_with(db, project, "E1", actor_type="SYSTEM", actor_ref="automatic", tasks=[], final=final, member=member, view=view)
 
 
 @pytest.mark.asyncio

@@ -684,6 +684,7 @@ onMounted(async () => {
     selectedNodeId.value = resultScopeNodes.value.find(node => node.node_id === route.query.node)?.node_id || ''
     if (!selectedNodeId.value) { error.value = '当前评估环节不存在或无权查看'; loading.value = false; return }
     await router.replace({ query: { cycle_id: String(projectContext.activeCycleId), node: selectedNodeId.value, tab: route.query.tab,
+      ...(selectedNodeId.value === TEAM_RESULT_NODE_ID && route.query.notice ? { notice: route.query.notice } : {}),
       ...(route.query.member_project_id ? { member_project_id: route.query.member_project_id, employee_no: route.query.employee_no, rootReviewId: route.query.rootReviewId, activeTab: route.query.activeTab } : {}),
     } })
   }
@@ -723,12 +724,12 @@ onMounted(async () => {
 .review-pane-loading { flex: 1; min-block-size: var(--performance-tab-loading-content-height); }
 .review-results{min-width:0;width:100%;color:var(--color-text-primary)}
 .result-region{min-width:0}.result-region + .result-region{margin-top:var(--spacing-4)}
-.result-region > h3{margin:0 0 16px;font-size:16px;line-height:24px;font-weight:600}
+.result-region > h3{margin:0 0 var(--spacing-4);font-size:var(--font-size-lg);line-height:var(--performance-header-title-line-height);font-weight:600}
 .result-region > .performance-template-renderer + .performance-template-renderer{margin-top:var(--spacing-4)}
 .result-region > p{color:var(--color-text-secondary)}
-.result-reconsideration-action{margin-top:24px;padding-top:16px;border-top:1px solid var(--color-border)}
-.result-reconsideration-action p{margin:0 0 12px;line-height:22px;color:var(--color-text-secondary)}
-.result-reconsideration-action span{color:var(--color-text-secondary);font-size:14px}
+.result-reconsideration-action{margin-top:var(--spacing-6);padding-top:var(--spacing-4);border-top:var(--ui-control-border-width) solid var(--color-border)}
+.result-reconsideration-action p{margin:0 0 var(--spacing-3);line-height:var(--page-title-desc-line-height);color:var(--color-text-secondary)}
+.result-reconsideration-action span{color:var(--color-text-secondary);font-size:var(--font-size-md)}
 .review-page { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--performance-page-surface); }
-@media (max-width: 720px) { .review-page { display: block; } }
+@media (max-width: 45em) { .review-page { display: block; } }
 </style>

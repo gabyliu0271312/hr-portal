@@ -644,6 +644,15 @@ async def _handler_performance_comparison(job, db, triggered_by):
     return await dispatch_notifications(db, claim["ids"], claim["run_id"])
 
 
+async def _handler_performance_lifecycle_notices(job, db, triggered_by):
+    from app.performance.lifecycle_notifications import CLAIM_INFO_KEY, dispatch_notifications
+
+    claim = db.info.get(CLAIM_INFO_KEY)
+    if not claim or claim["job_id"] != job.id:
+        raise RuntimeError("Performance lifecycle delivery requires an engine-owned claim")
+    return await dispatch_notifications(db, claim["ids"], claim["run_id"])
+
+
 async def _handler_performance_reminder_batch(job, db, triggered_by):
     from app.performance.batch_reminders import dispatch
     return await dispatch(job, db)
@@ -708,6 +717,7 @@ JOB_HANDLERS: dict[str, HandlerFn] = {
     "performance_employment_sync": _handler_performance_employment_sync,
     "performance_comparison": _handler_performance_comparison,
     "performance_reconsideration": _handler_performance_reconsideration,
+    "performance_lifecycle_notices": _handler_performance_lifecycle_notices,
     "datasource_sync": _handler_datasource_sync,
     "push_target": _handler_push_target,
     "report_run": _handler_report_run,

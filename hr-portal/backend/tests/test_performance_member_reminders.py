@@ -926,7 +926,8 @@ async def test_preview_and_actual_message_share_content_deadline_and_actual_acto
     assert anonymous_preview["reminder_target"] == "360°评估人"
     assert anonymous_preview["reminder_name"] == "操作者"
     assert "姓名R1" not in str(anonymous_preview)
-    assert "提醒人：@操作者" in values["content"]
+    assert "提醒人：操作者" in values["content"]
+    assert "截止时间：2026-12-20 08:00" in values["content"]
 
 
 @pytest.mark.asyncio

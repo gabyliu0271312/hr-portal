@@ -58,18 +58,19 @@ async def test_internal_quality_queue_creation_is_atomic_upsert():
     await engine._ensure_internal_jobs()
 
     assert db.commits == 1
-    assert len(db.statements) == 9
+    assert len(db.statements) == 10
     sql = "\n".join(
         str(statement.compile(dialect=postgresql.dialect()))
         for statement in db.statements
     )
-    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == 9
+    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == 10
     jobs = {params["kind"]: params for statement in db.statements if (params := statement.compile().params)}
     assert list(jobs) == [
         "quality_queue",
         "cost_center_notification_queue",
         "performance_result_opening",
         "performance_reconsideration",
+        "performance_lifecycle_notices",
         "performance_comparison",
         "performance_cycle_lifecycle",
         "performance_start_recovery",
