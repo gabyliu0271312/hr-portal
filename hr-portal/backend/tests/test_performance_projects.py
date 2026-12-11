@@ -1584,14 +1584,14 @@ async def test_result_opening_empty_list_skips_profile_queries(monkeypatch, keyw
     (["PROJECT_ADMIN"], True, ["ADMIN"], True),
     (["PROJECT_ADMIN"], False, ["ADMIN"], False),
     (["HRBP"], True, ["ADMIN"], False),
-    (["PROJECT_ADMIN"], True, ["ADMIN", "OTHER"], False),
+    (["PROJECT_ADMIN"], True, ["OTHER"], False),
 ])
 async def test_result_opening_implicit_project_admin_requires_independent_permission(monkeypatch, selected, feature, identity, expected):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as router
     from app.performance.models import PerformanceRole
     role = SimpleNamespace(code="performance.project_admin", is_active=True, function_permission_keys=["performance.frontend.result-open"] if feature else [])
-    project = SimpleNamespace(id=1, project_ref="p1", cycle_ref="cycle:1", administrators=["管理员"], settings={"data_managers": selected})
+    project = SimpleNamespace(id=1, project_ref="p1", cycle_ref="cycle:1", administrator_employee_nos=identity, administrators=["管理员"], settings={"data_managers": selected})
     monkeypatch.setattr(router, "_opening_role_grants", AsyncMock(return_value=[(role, SimpleNamespace(scope_type="GLOBAL"))]))
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ADMIN")))
     class Scalars:
@@ -2140,7 +2140,7 @@ def project(status="DRAFT", project_ref="project:one"):
         cycle_ref="cycle:one",
         name="项目一",
         description="说明",
-        administrators=["张三"],
+        administrators=["张三"], administrator_employee_nos=["E1"],
         status=status,
         evaluated_count=0,
         settings={"flow_settings": {"node_settings": {}}},
@@ -2726,6 +2726,74 @@ async def test_result_opening_list_and_batch_deny_roles_without_function_key(mon
     assert opened.value.status_code == 403
 
 
+@pytest.mark.asyncio
+async def test_administrator_governance_http_roundtrip_in_synthetic_cycles(monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import Column, Integer, JSON, MetaData, Table, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from app.performance import models as m, projects_router as routes
+
+    metadata = MetaData()
+    engine = create_engine("sqlite://")
+    for model in (m.PerformanceCycle, m.PerformanceProject, m.PerformanceAuthorizationSnapshot,
+                  m.PerformanceAuthorizationSnapshotPerson, m.PerformanceAuditEvent, m.PerformanceOtherSetting):
+        Table(model.__tablename__, metadata, *[Column(c.name, Integer() if c.primary_key else
+              JSON() if isinstance(c.type, JSONB) else c.type, primary_key=c.primary_key,
+              nullable=not c.primary_key) for c in model.__table__.columns])
+    metadata.create_all(engine)
+    with Session(engine) as session:
+        db = SimpleNamespace(add=session.add, **{k: AsyncMock(side_effect=getattr(session, k))
+            for k in ("execute", "get", "scalar", "commit", "refresh", "flush", "rollback")})
+        for i in (1, 2):
+            session.add(m.PerformanceCycle(id=i, cycle_ref=f"C{i}", name=f"周期{i}"))
+            session.add(m.PerformanceAuthorizationSnapshot(id=i, cycle_ref=f"C{i}"))
+        for i, (snap, no, name) in enumerate([(1, "01", "同名"), (1, "02", "同名"), (1, "03", "唯一"), (2, "02", "新名"), (2, "04", "唯一"), (2, "05", "同名")], 1):
+            session.add(m.PerformanceAuthorizationSnapshotPerson(id=i, snapshot_id=snap, employee_no=no, display_name=name))
+        session.commit()
+        app = FastAPI()
+        app.include_router(routes.router)
+        app.dependency_overrides[routes.get_session] = lambda: db
+        app.dependency_overrides[routes.get_performance_access_context] = lambda: context("performance.cycles.manage")
+        monkeypatch.setattr(PerformanceProjectService, "preview_people", AsyncMock(return_value=([], [], [])))
+        collection = "/performance/cycles/1/projects"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(collection, json={"name": "旧客户端", "administrators": ["唯一", "同名", "缺失"]})
+            assert response.status_code == 201, response.text
+            row = response.json()
+            url = f"/performance/projects/{row['id']}"
+            assert row["administrator_employee_nos"] == ["03"] and row["administrators"] == ["唯一"]
+            assert row["unresolved_administrators"] == ["同名", "缺失"]
+            assert (await client.patch(url, json={"description": "不动名单"})).json()["unresolved_administrators"] == ["同名", "缺失"]
+            for invalid in ({"administrator_employee_nos": ["01", "04"]}, {"administrator_employee_nos": ["02"], "administrators": ["唯一"]}, {"unresolved_administrators": ["伪造"]}):
+                assert (await client.patch(url, json=invalid)).status_code == 422
+            assert (await client.get(url)).json()["administrator_employee_nos"] == ["03"]
+            assert (await client.post(url + "/copy", json={"target_cycle_id": 2, "administrators": ["唯一"]})).status_code == 422
+            changed = await client.patch(url, json={"administrator_employee_nos": ["02", "01", "02"]})
+            assert changed.status_code == 200, changed.text
+            session.expire_all()
+            detail = (await client.get(url)).json()
+            listed = (await client.get(collection)).json()["items"][0]
+            assert all(detail[key] == listed[key] for key in ("id", "administrator_employee_nos", "administrators", "unresolved_administrators"))
+            assert detail["administrator_employee_nos"] == ["02", "01"] and detail["administrators"] == ["同名", "同名"]
+            assert detail["unresolved_administrators"] == ["同名", "缺失"]
+            assert (await client.post(url + "/copy", json={"target_cycle_id": 2})).status_code == 422
+            assert (await client.get("/performance/cycles/2/projects")).json()["total"] == 0
+            replay = await client.post(url + "/copy", json={"target_cycle_id": 2, "administrators": ["同名"]})
+            assert replay.status_code == 201 and replay.json()["administrator_employee_nos"] == []
+            assert replay.json()["unresolved_administrators"] == ["同名", "缺失"]
+            copied = await client.post(url + "/copy", json={"target_cycle_id": 2, "administrator_employee_nos": ["02"]})
+            assert copied.status_code == 201, copied.text
+            assert copied.json()["administrators"] == ["新名"] and copied.json()["unresolved_administrators"] == ["同名", "缺失"]
+            cleared = (await client.patch(url, json={"administrator_employee_nos": [], "unresolved_administrators": ["缺失"]})).json()
+            assert cleared["administrator_employee_nos"] == cleared["administrators"] == [] and cleared["unresolved_administrators"] == ["缺失"]
+            created = await client.post(collection, json={"name": "新客户端", "administrator_employee_nos": ["01"]})
+            assert created.status_code == 201 and created.json()["administrators"] == ["同名"]
+    engine.dispose()
+
+
 def test_project_payload_normalizes_duplicate_administrators():
     name, description, administrators, settings = PerformanceProjectService._validate_payload({
         "name": " 项目一 ",
@@ -2943,6 +3011,7 @@ def _pm_project(project_id, name, cycle_id, *, administrators=("张三",), statu
         cycle_ref=f"cycle:{cycle_id}",
         name=name,
         administrators=list(administrators),
+        administrator_employee_nos=[{"管理员": "MANAGER", "员工一": "E001", "张三": "E1", "其他人": "OTHER"}[name] for name in administrators],
         status=status,
         settings={"data_managers": ["PROJECT_ADMIN", "HRBP"]},
     )
@@ -3096,14 +3165,13 @@ async def test_project_completion_nodes_aggregate_real_deadlines_and_task_progre
     assert by_key["result-reconsideration"]["completion_rate"] == 0
 
 
-def test_person_in_project_administrators_matches_by_display_name():
-    from app.performance.projects_router import _person_in_project_administrators
+def test_project_administrator_matches_only_employee_number():
+    from app.performance.project_administrators import is_project_administrator
 
     target = _pm_project(1, "项目", 1)
-    assert _person_in_project_administrators(target, "张三")
-    assert not _person_in_project_administrators(target, "李四")
-    assert not _person_in_project_administrators(target, None)
-
+    assert is_project_administrator(target, "E1")
+    assert not is_project_administrator(target, "张三")
+    assert not is_project_administrator(target, None)
 
 
 def test_project_scope_permissions_are_limited_to_granted_project():
@@ -3146,16 +3214,18 @@ async def test_copy_project_preserves_configuration_and_resets_history_in_one_co
     service.audit.append_event = Mock()
     service.validate_template = AsyncMock()
     service._validate_distribution_template_options = AsyncMock()
-    payload = {"name": "复制名称", "description": None, "administrators": ["E2", "E2"], "data_managers": ["PROJECT_ADMIN"], "scope_limited": False, "scope_rules": {"groups": []}} if with_payload else None
+    payload = {"name": "复制名称", "description": None, "administrator_employee_nos": ["E2", "E2"], "data_managers": ["PROJECT_ADMIN"], "scope_limited": False, "scope_rules": {"groups": []}} if with_payload else None
     if audience_payload:
         payload = {**(payload or {}), **deepcopy(audience_payload)}
+    db.scalar = AsyncMock(return_value=1)
+    db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: [("E2", "编号二")] if with_payload else [("E1", "张三")]))
     payload_before = deepcopy(payload)
     copied = await service.copy_project(source, payload, target_cycle_ref="cycle:target" if with_payload else None, actor_type="PORTAL_USER", actor_id=1)
 
     assert copied.cycle_ref == ("cycle:target" if with_payload else source.cycle_ref)
     assert copied.name == ("复制名称" if with_payload else "项目一（副本）")
     assert copied.description == (None if with_payload else source.description)
-    assert copied.administrators == (["E2"] if with_payload else source.administrators)
+    assert copied.administrators == (["编号二"] if with_payload else source.administrators)
     assert copied.settings["data_managers"] == (["PROJECT_ADMIN"] if with_payload else ["HRBP"])
     assert copied.settings["scope_limited"] is (not with_payload)
     assert copied.settings["scope_rules"] == ({"groups": []} if with_payload else before["scope_rules"])
@@ -3254,7 +3324,7 @@ async def test_copy_project_rejects_target_template_and_disabled_manual_opening(
 
     source = project()
     source.settings["template_id"] = 7
-    db = SimpleNamespace(add=Mock(), commit=AsyncMock(), scalar=AsyncMock(return_value=SimpleNamespace(template_ids=[8], template_id=8)))
+    db = SimpleNamespace(add=Mock(), commit=AsyncMock(), execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [("E1", "张三")])), scalar=AsyncMock(return_value=SimpleNamespace(template_ids=[8], template_id=8)))
     with pytest.raises(ProjectValidationError, match="当前绩效周期"):
         await PerformanceProjectService(db).copy_project(source, target_cycle_ref="cycle:target", actor_type="PORTAL_USER", actor_id=1)
     source.settings = {"flow_settings": {"node_settings": {"view": {"result_view": {"manual_enabled": True, "manual_role_codes": ["PROJECT_ADMIN"]}}}}}
@@ -7225,7 +7295,7 @@ async def test_level_statistics_cycle_manager_keeps_overview_visibility(statisti
     from fastapi import HTTPException
     from app.performance.projects_router import project_management_statistics
 
-    statistics_db.projects[0].administrators = ["其他人"]
+    statistics_db.projects[0].administrator_employee_nos = ["OTHER"]
     monkeypatch.setattr(settings, "APP_ENV", "dev")
     monkeypatch.setattr(settings, "PERFORMANCE_DEV_ADMIN_DEBUG", preview)
     result = await project_management_statistics(1, "level", context("performance.cycles.manage"), statistics_db)
@@ -7239,7 +7309,7 @@ async def test_level_statistics_missing_or_invisible_cycle_is_not_found(statisti
     from app.performance.projects_router import project_management_statistics
 
     if not visible:
-        statistics_db.projects[0].administrators = ["其他人"]
+        statistics_db.projects[0].administrator_employee_nos = ["OTHER"]
     with pytest.raises(HTTPException) as error:
         await project_management_statistics(cycle_id, "level", context("performance.projects.manage", refs=("project:x:1",)), statistics_db)
     assert (error.value.status_code, error.value.detail) == (404, "CYCLE_NOT_FOUND")
@@ -7610,7 +7680,7 @@ async def test_matrix_refuses_unscoped_access(statistics_db):
     from fastapi import HTTPException
     from app.performance.projects_router import project_matrix
 
-    statistics_db.projects[0].administrators = ["其他人"]
+    statistics_db.projects[0].administrator_employee_nos = ["OTHER"]
     with pytest.raises(HTTPException) as error:
         await project_matrix(1, context(), statistics_db)
     assert error.value.status_code == 403
@@ -11529,7 +11599,7 @@ async def test_project_data_manager_selection_uses_project_administrators(statis
     target.settings["data_managers"] = selected
     if expected:
         assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") is None
-        target.administrators = []
+        target.administrator_employee_nos = []
     with pytest.raises(HTTPException) as error:
         await _project_data_scope(context("performance.projects.manage", refs=(target.project_ref,)), target, statistics_db, "performance.frontend.data-view")
     assert error.value.status_code == 403
@@ -11556,7 +11626,7 @@ async def test_project_data_manager_role_config_is_enforced_per_request(statisti
 
 
 def _configure_data_manager_hrbp(db):
-    db.projects[0].administrators = []
+    db.projects[0].administrator_employee_nos = []
     db.projects[0].settings["data_managers"] = ["HRBP"]
     db.hrbp_permissions = [SimpleNamespace(cycle_ref="cycle:1", hrbp_employee_no="MANAGER", scope=["集团/研发"], invisible_people=["HIDDEN"])]
     db.members = [_statistics_member(no) for no in ["VISIBLE", "CHILD", "HIDDEN", "SIBLING", "PARENT"]]
@@ -11615,7 +11685,7 @@ async def test_project_hrbp_global_rules_apply_to_data_scope_without_overriding_
     assert await projects_router._project_data_scope(context(), target, db, "performance.frontend.data-view") == {"VISIBLE", "CHILD"}
     setting.hrbp_invisible_rules = [{"conditions": [{"field": "employee", "operator": "include", "values": ["VISIBLE", "CHILD"]}]}]
     target.settings["data_managers"] = ["PROJECT_ADMIN", "HRBP"]
-    target.administrators = ["管理员"]
+    target.administrator_employee_nos = ["MANAGER"]
     assert await projects_router._project_data_scope(context(), target, db, "performance.frontend.data-view") is None
 
 
@@ -11639,7 +11709,7 @@ async def test_project_data_manager_dual_identity_combines_eligible_sources(stat
     _configure_data_manager_hrbp(statistics_db)
     target = statistics_db.projects[0]
     target.settings["data_managers"] = ["HRBP", "PROJECT_ADMIN"]
-    target.administrators = ["管理员"]
+    target.administrator_employee_nos = ["MANAGER"]
     assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") is None
     statistics_db.roles[0].is_active = False
     assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") == {"VISIBLE", "CHILD"}
@@ -11724,7 +11794,7 @@ async def test_project_data_managers_isolated_postgres_api_scope_and_revocation(
                     session.add(PerformanceAuthorizationSnapshotPerson(id=903, snapshot_id=902, employee_no="HRBP1", portal_user_id=1, display_name="HRBP本人"))
                     for i, code in enumerate(["performance.project_admin", "performance.hrbp"]):
                         session.add(PerformanceRole(id=910+i, code=code, name="项目管理员" if i == 0 else "HRBP", role_type="MANAGEMENT", is_active=True, is_system=True, function_permission_keys=["performance.frontend.progress", "performance.frontend.data-view"]))
-                    session.add(PerformanceProject(id=920, project_ref="project:data", cycle_ref="cycle:data", name="权限测试项目", status="STARTED", administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN", "HRBP"]}))
+                    session.add(PerformanceProject(id=920, project_ref="project:data", cycle_ref="cycle:data", name="权限测试项目", status="STARTED", administrator_employee_nos=["HRBP1"], administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN", "HRBP"]}))
                     session.add(PerformanceProjectMemberSnapshot(id=930, project_id=920, cycle_ref="cycle:data", snapshot_version=1, source_snapshot_id=902))
                     session.add(PerformanceProjectMember(id=940, snapshot_id=930, employee_no="OLD", display_name="旧快照", organization_ref="集团/研发"))
                     session.add(PerformanceProjectMemberSnapshot(id=931, project_id=920, cycle_ref="cycle:data", snapshot_version=2, source_snapshot_id=902))
@@ -13225,7 +13295,7 @@ async def test_task_authorization_view_without_operation_permission(statistics_d
     with pytest.raises(HTTPException) as denied:
         await routes._task_management_scope(context(), target, db, function_key)
     assert denied.value.detail == "PROJECT_DATA_FORBIDDEN"
-    target.administrators = []
+    target.administrator_employee_nos = []
     with pytest.raises(HTTPException) as denied:
         await routes._task_authorization_projects(1, context(), db, function_key)
     assert denied.value.detail == "TASK_AUTHORIZATION_FORBIDDEN"
@@ -17545,7 +17615,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         session.add(pm.PerformanceProject(id=8, cycle_ref="C2", project_ref="P8", status="STARTED", settings={}))
         source_project = session.get(pm.PerformanceProject, 3)
         source_project.settings = {"data_managers": ["HRBP", "PROJECT_ADMIN"]}
-        source_project.administrators = ["管理员甲"]
+        source_project.administrator_employee_nos = ["A1"]
         session.add_all([
             pm.PerformanceRole(id=role_id, code=f"performance.{role}", name=role, role_type="MANAGEMENT",
                 function_permission_keys=["performance.frontend.data-view"], is_active=True)
@@ -17693,7 +17763,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
                 permission = session.get(pm.PerformanceHrbpPermission, 1)
                 permission.invisible_people = ["E1"]
             else:
-                source_project.administrators = []
+                source_project.administrator_employee_nos = []
             with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
                 await reference_detail_router.get_management_performance_reference(3, 3, selected, db)
             with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):

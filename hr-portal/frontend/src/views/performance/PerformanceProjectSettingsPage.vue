@@ -15,7 +15,7 @@
         <div class="card-heading"><h1 id="project-info-title">基本信息</h1><PerformanceIconButton v-if="savedView" icon="EditOutlined" label="编辑基本信息" text="编辑" variant="outlined" @click="openBasicEditor" /></div>
         <div class="basic-grid">
           <PerformanceFormItem label="项目名称" :invalid="Boolean(infoErrors.name)" :error-message="infoErrors.name" error-id="project-settings-name-error"><div v-if="savedView" class="basic-value project-name" :title="form.name">{{ form.name }}</div><input v-else v-model.trim="form.name" class="ui-field-state" aria-label="项目名称" maxlength="128" :aria-invalid="Boolean(infoErrors.name)" aria-describedby="project-settings-name-error" /></PerformanceFormItem>
-          <div class="basic-field"><span class="basic-label">谁可管理人员绩效数据</span><div v-if="savedView" class="basic-value administrator-tags"><PerformanceSelectTag v-for="manager in dataManagerTags" :key="manager.value" :label="manager.label" :closable="false" /></div><input v-else v-model="administratorsText" class="ui-field-state" aria-label="谁可管理人员绩效数据" placeholder="例如：HRBP" /></div>
+          <div class="basic-field"><span class="basic-label">谁可管理人员绩效数据</span><div class="basic-value administrator-tags"><PerformanceSelectTag v-for="manager in dataManagerTags" :key="manager.value" :label="manager.label" :closable="false" /></div></div>
         </div>
       </section>
 
@@ -223,8 +223,7 @@ function showSaved(finalStep = false) {
 }
 function calibrationMissing() { return workflowNodes.value.some(node => { if (node.node_type !== 'calibration') return false; const phases = form.flow_settings.node_settings[workflowNodeKey(node)]?.calibration?.phases; return !phases?.length || phases.some(phase => !phase.rules?.length) }) }
 const steps = [{ key: 'info', label: '项目信息' }, { key: 'flow', label: '流程设置' }, { key: 'time', label: '起止时间' }]
-const form = reactive<{ name: string; description: string; administrators: string[]; template_id: number | null; start_at: string; end_at: string; evaluator_rules: NonNullable<PerformanceProjectPayload['evaluator_rules']>; flow_settings: ProjectFlowSettings }>({ name: '', description: '', administrators: [], template_id: null, start_at: '', end_at: '', evaluator_rules: { groups: [{ conditions: [{ field: '', operator: 'include', values: [] }] }] }, flow_settings: { node_settings: {}, node_times: {} } })
-const administratorsText = computed({ get: () => form.administrators.join('、'), set: value => { form.administrators = value.split(/[、,，]/).map(item => item.trim()).filter(Boolean) } })
+const form = reactive<{ name: string; description: string; template_id: number | null; start_at: string; end_at: string; evaluator_rules: NonNullable<PerformanceProjectPayload['evaluator_rules']>; flow_settings: ProjectFlowSettings }>({ name: '', description: '', template_id: null, start_at: '', end_at: '', evaluator_rules: { groups: [{ conditions: [{ field: '', operator: 'include', values: [] }] }] }, flow_settings: { node_settings: {}, node_times: {} } })
 const dataManagerTags = computed(() => (basicDialogProject.value?.data_managers ?? []).map(value => ({ value, label: value === 'PROJECT_ADMIN' ? '项目管理员' : 'HRBP' })))
 const projectName = computed(() => form.name)
 const audienceLocked = computed(() => projectStatus.value === 'STARTED' || projectStatus.value === 'ARCHIVED')
@@ -242,7 +241,7 @@ watch(() => form.flow_settings, settings => { ensureCalibrationPhaseIds(settings
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 watch(() => JSON.stringify([cycleId.value, projectId.value, form.evaluator_rules, basicDialogProject.value?.scope_rules]), () => { ++previewRevision; audiencePreviewOpen.value = false; if (previewTimer) clearTimeout(previewTimer); previewTimer = setTimeout(() => { void loadAudiencePreview() }, 200) }, { flush: 'sync' })
 const timeValidationSubmitted = ref(false)
-function openBasicEditor() { if (!projectId.value) return; basicDialogProject.value = { ...basicDialogProject.value, id: projectId.value, project_ref: basicDialogProject.value?.project_ref || '', name: form.name, description: form.description || null, administrators: [...form.administrators], status: projectStatus.value, evaluated_count: evaluatedCount.value }; basicDialogOpen.value = true }
+function openBasicEditor() { if (basicDialogProject.value) basicDialogOpen.value = true }
 async function saveBasicInfo(value: PerformanceProjectPayload) {
   if (!projectId.value || !basicDialogProject.value) return
   const oldBasic = { scope_limited: false, scope_rules: { groups: [] }, ...basicDialogProject.value }
@@ -316,7 +315,7 @@ function validate() {
   validationError.value = dateError.value ? '项目截止时间必须晚于开始时间' : ''
   return !Object.values(infoErrors.value).some(Boolean) && !validationError.value
 }
-function payload(): PerformanceProjectPayload { return { name: form.name.trim(), description: form.description.trim() || null, administrators: form.administrators, template_id: form.template_id, start_at: form.start_at ? shanghaiLocalToUtcIso(form.start_at) : null, end_at: form.end_at ? shanghaiLocalToUtcIso(form.end_at) : null, ...(audienceLocked.value ? {} : { evaluator_rules: { groups: form.evaluator_rules.groups.map(group => ({ conditions: group.conditions.map(condition => { const values = Array.isArray(condition.values) ? condition.values : String(condition.values).split(/[、,，]/).map(value => value.trim()).filter(Boolean); return { ...condition, values } }) })) } }), flow_settings: { ...form.flow_settings, node_times: toUtcNodeTimes(form.flow_settings.node_times) } } }
+function payload(): PerformanceProjectPayload { return { name: form.name.trim(), description: form.description.trim() || null, template_id: form.template_id, start_at: form.start_at ? shanghaiLocalToUtcIso(form.start_at) : null, end_at: form.end_at ? shanghaiLocalToUtcIso(form.end_at) : null, ...(audienceLocked.value ? {} : { evaluator_rules: { groups: form.evaluator_rules.groups.map(group => ({ conditions: group.conditions.map(condition => { const values = Array.isArray(condition.values) ? condition.values : String(condition.values).split(/[、,，]/).map(value => value.trim()).filter(Boolean); return { ...condition, values } }) })) } }), flow_settings: { ...form.flow_settings, node_times: toUtcNodeTimes(form.flow_settings.node_times) } } }
 function previewPayload(kind: 'matched' | 'task' | 'report_only' = 'matched', groupIndex: number | null = null): PerformanceEvaluatorPreviewPayload {
   return {
     project_id: projectId.value,
@@ -418,8 +417,8 @@ async function loadProject() {
   if (!projectId.value) return
   try {
     const project: ProjectSettingsResponse = await performanceProjectApi.get(projectId.value)
-    basicDialogProject.value = { ...project, data_managers: project.data_managers ?? ['HRBP'] }
-    form.name = project.name; form.description = project.description || ''; form.administrators = [...project.administrators]
+    basicDialogProject.value = { ...project, description: project.description || null, data_managers: project.data_managers ?? ['HRBP'] }
+    form.name = project.name; form.description = project.description || ''
     form.template_id = project.template_id; form.start_at = toInputTime(project.start_at); form.end_at = toInputTime(project.end_at)
     evaluatedCount.value = project.evaluated_count; projectStatus.value = project.status
     configurationCompleted.value = project.configuration_completed === true

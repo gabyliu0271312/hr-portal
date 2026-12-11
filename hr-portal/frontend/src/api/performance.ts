@@ -2836,6 +2836,8 @@ export interface PerformanceCycleProjectShell {
   name: string
   description: string | null
   administrators: string[]
+  administrator_employee_nos?: string[]
+  unresolved_administrators?: string[]
   data_managers?: Array<'PROJECT_ADMIN' | 'HRBP'>
   scope_limited?: boolean
   scope_employee_nos?: string[]
@@ -3014,7 +3016,9 @@ export interface PerformanceProjectFlowSettings {
 export interface PerformanceProjectPayload {
   name: string
   description: string | null
-  administrators: string[]
+  administrators?: string[]
+  administrator_employee_nos?: string[]
+  unresolved_administrators?: string[]
   data_managers?: Array<'PROJECT_ADMIN' | 'HRBP'>
   scope_limited?: boolean
   scope_employee_nos?: string[]
@@ -3027,7 +3031,7 @@ export interface PerformanceProjectPayload {
 }
 
 export type PerformanceProjectCopyPayload = Partial<Pick<PerformanceProjectPayload,
-  'name' | 'description' | 'administrators' | 'data_managers' | 'scope_limited' | 'scope_rules'
+  'name' | 'description' | 'administrators' | 'administrator_employee_nos' | 'unresolved_administrators' | 'data_managers' | 'scope_limited' | 'scope_rules'
 >> & {
   target_cycle_id?: number
 }
@@ -3607,6 +3611,7 @@ export interface PerformanceFocusGroup {
   en_name: string
   description: Record<string, string>
   followee_user_ids: string[]
+  followee_people?: Array<{ value: string; label: string }>
   view_permission: number
   scope_setting_mode: number
   scope: Array<Array<Record<string, unknown>>> | null

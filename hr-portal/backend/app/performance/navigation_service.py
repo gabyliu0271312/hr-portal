@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.performance.project_administrators import is_project_administrator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -116,29 +117,35 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
     except PerformanceIdentityMappingConflict:
         return result
 
-    people_query = select(PerformanceAuthorizationSnapshotPerson, PerformanceAuthorizationSnapshot).join(
-        PerformanceAuthorizationSnapshot,
-        PerformanceAuthorizationSnapshot.id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
-    )
+    person_model, snapshot_model = PerformanceAuthorizationSnapshotPerson, PerformanceAuthorizationSnapshot
+    match = person_model.employee_no == result.actor_ref if result.actor_ref else False
     if not context.effective_employee_no:
-        related_snapshots = select(PerformanceAuthorizationSnapshotPerson.snapshot_id).where(or_(
-            PerformanceAuthorizationSnapshotPerson.employee_no == result.actor_ref if result.actor_ref else False,
-            PerformanceAuthorizationSnapshotPerson.portal_user_id == context.subject_id,
-        ))
-        people_query = people_query.where(PerformanceAuthorizationSnapshot.id.in_(related_snapshots))
+        match = or_(match, person_model.portal_user_id == context.subject_id)
+    switched = bool(context.effective_employee_no and context.switch_session_id)
+    people_query = select(person_model, snapshot_model).select_from(snapshot_model).join(
+        person_model, and_(person_model.snapshot_id == snapshot_model.id, match), isouter=switched,
+    )
+    if switched:
+        # 身份切换的非管理员入口可使用非空周期，但不因此拥有管理员身份。
+        people_query = people_query.where(select(person_model.id).where(
+            person_model.snapshot_id == snapshot_model.id,
+        ).correlate(snapshot_model).exists())
     people_query = people_query.options(load_only(
-        PerformanceAuthorizationSnapshotPerson.id, PerformanceAuthorizationSnapshotPerson.snapshot_id,
-        PerformanceAuthorizationSnapshotPerson.employee_no, PerformanceAuthorizationSnapshotPerson.display_name,
-        PerformanceAuthorizationSnapshotPerson.portal_user_id,
-    ), load_only(PerformanceAuthorizationSnapshot.id, PerformanceAuthorizationSnapshot.cycle_ref))
+        person_model.id, person_model.snapshot_id, person_model.employee_no, person_model.portal_user_id,
+    ), load_only(snapshot_model.id, snapshot_model.cycle_ref))
     people_rows = list((await db.execute(people_query)).all())
     people_by_cycle = {}
     for person, snapshot in people_rows:
-        people_by_cycle.setdefault(snapshot.cycle_ref, []).append(person)
+        people = people_by_cycle.setdefault(snapshot.cycle_ref, [])
+        if person is not None:
+            people.append(person)
+    confirmed_admin_cycles = set()
     for cycle_ref, people in people_by_cycle.items():
         ref = employee_no_in_cycle(context, result.actor_ref, people)
         if ref:
             result.actor_refs_by_cycle[cycle_ref] = ref
+            if any(person.employee_no == ref for person in people):
+                confirmed_admin_cycles.add(cycle_ref)
     if not result.actor_refs_by_cycle:
         return result
 
@@ -267,14 +274,12 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
             result.voluntary_node_ids_by_project[project.id] = voluntary_ids
             related_refs.add(project.cycle_ref)
 
-        admin_people = [person for person in people if person.display_name in (project.administrators or [])]
-        own_person = next((person for person in admin_people if person.employee_no == actor_ref), None)
-        unique_admin = own_person is not None and sum(person.display_name == own_person.display_name for person in people) == 1
+        is_admin = project.cycle_ref in confirmed_admin_cycles and is_project_administrator(project, actor_ref)
         selected = (project.settings or {}).get("data_managers", ["HRBP"])
         admin_features = management_roles.get("performance.project_admin", set())
         hrbp_features = management_roles.get("performance.hrbp", set())
         permission = next((item for item in hrbp_permissions if item.cycle_ref == project.cycle_ref and item.hrbp_employee_no == actor_ref), None)
-        if "PROJECT_ADMIN" in selected and unique_admin and frontend_features.intersection(admin_features):
+        if "PROJECT_ADMIN" in selected and is_admin and frontend_features.intersection(admin_features):
             result.management_projects_by_role.setdefault("project_admin", []).append((project, cycle))
             result.management_scopes_by_role.setdefault("project_admin", {})[project.id] = None
         if "HRBP" in selected and permission and frontend_features.intersection(hrbp_features):
@@ -291,13 +296,10 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
             result.management_features[project.id] = custom_global_features
             continue
 
-        admin_people = [person for person in people if person.display_name in (project.administrators or [])]
-        own_person = next((person for person in admin_people if person.employee_no == actor_ref), None)
-        unique_admin = own_person is not None and sum(person.display_name == own_person.display_name for person in people) == 1
         admin_features = management_roles.get("performance.project_admin", set())
         hrbp_features = management_roles.get("performance.hrbp", set())
         permission = next((item for item in hrbp_permissions if item.cycle_ref == project.cycle_ref and item.hrbp_employee_no == actor_ref), None)
-        if unique_admin and frontend_features.intersection(admin_features):
+        if is_admin and frontend_features.intersection(admin_features):
             related_refs.add(project.cycle_ref)
             result.manageable_cycle_refs.add(project.cycle_ref)
             result.manage_projects.append((project, cycle))

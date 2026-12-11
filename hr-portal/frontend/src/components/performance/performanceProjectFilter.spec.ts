@@ -28,10 +28,10 @@ describe('performanceProjectStatusKey', () => {
 
 describe('filterPerformanceProjects', () => {
   const projects = [
-    project({ id: 1, name: '销售项目', status: 'STARTED', administrators: ['张三'] }),
-    project({ id: 2, name: '研发项目', status: 'DRAFT', configuration_completed: true, administrators: ['李四'] }),
-    project({ id: 3, name: '财务项目', status: 'ARCHIVED', administrators: ['张三', '李四'] }),
-    project({ id: 4, name: '招聘项目', status: 'DRAFT', administrators: [] }),
+    project({ id: 1, name: '销售项目', status: 'STARTED', administrators: ['张三'], administrator_employee_nos: ['E1'] }),
+    project({ id: 2, name: '研发项目', status: 'DRAFT', configuration_completed: true, administrators: ['张三'], administrator_employee_nos: ['E2'] }),
+    project({ id: 3, name: '财务项目', status: 'ARCHIVED', administrators: ['张三', '李四'], administrator_employee_nos: ['E1', 'E3'] }),
+    project({ id: 4, name: '招聘项目', status: 'DRAFT', administrators: ['张三'] }),
   ]
 
   it('returns all projects without filters', () => {
@@ -46,12 +46,14 @@ describe('filterPerformanceProjects', () => {
     expect(filterPerformanceProjects(projects, { statuses: ['configurable', 'finished'] }).map(item => item.id)).toEqual([3, 4])
   })
 
-  it('filters by administrator display name', () => {
-    expect(filterPerformanceProjects(projects, { managers: ['张三'] }).map(item => item.id)).toEqual([1, 3])
+  it('matches only stable employee numbers, never same-name or legacy-only records', () => {
+    expect(filterPerformanceProjects(projects, { managers: ['E1'] }).map(item => item.id)).toEqual([1, 3])
+    expect(filterPerformanceProjects(projects, { managers: ['E2'] }).map(item => item.id)).toEqual([2])
+    expect(filterPerformanceProjects(projects, { managers: ['张三'] })).toEqual([])
   })
 
   it('combines keyword, status and manager filters', () => {
-    expect(filterPerformanceProjects(projects, { keyword: '项目', statuses: ['enabled', 'finished'], managers: ['张三'] }).map(item => item.id)).toEqual([1, 3])
+    expect(filterPerformanceProjects(projects, { keyword: '项目', statuses: ['enabled', 'finished'], managers: ['E1'] }).map(item => item.id)).toEqual([1, 3])
     expect(filterPerformanceProjects(projects, { keyword: '销售', statuses: ['finished'] })).toEqual([])
   })
 })

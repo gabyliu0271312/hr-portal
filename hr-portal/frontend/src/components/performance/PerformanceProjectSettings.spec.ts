@@ -1,7 +1,8 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
-import type { PerformanceCycleProjectShell } from '@/api/performance'
+import { describe, expect, it, vi } from 'vitest'
+import { performanceCycleApi, type PerformanceCycleProjectShell } from '@/api/performance'
 import PerformanceProjectSettings from './PerformanceProjectSettings.vue'
+import PerformanceFilterField from './PerformanceFilterField.vue'
 
 function project(overrides: Partial<PerformanceCycleProjectShell>): PerformanceCycleProjectShell {
   return {
@@ -31,7 +32,7 @@ const stubs = {
   PerformanceFilterField: {
     props: ['field', 'modelValue'],
     emits: ['update:modelValue'],
-    template: '<button class="field" :data-key="field.key" @click="$emit(\'update:modelValue\', field.key === \'status\' ? [\'enabled\'] : [\'张三\'])">{{ field.label }}</button>',
+    template: '<button class="field" :data-key="field.key" @click="$emit(\'update:modelValue\', field.key === \'status\' ? [\'enabled\'] : [\'E1\'])">{{ field.label }}</button>',
   },
   PerformanceFilterActions: {
     emits: ['confirm', 'cancel', 'clear'],
@@ -44,9 +45,9 @@ const stubs = {
 }
 
 const projects = [
-  project({ id: 1, name: '销售项目', status: 'STARTED', administrators: ['张三'] }),
-  project({ id: 2, name: '研发项目', status: 'DRAFT', configuration_completed: true, administrators: ['李四'] }),
-  project({ id: 3, name: '财务项目', status: 'ARCHIVED', administrators: ['张三', '李四'] }),
+  project({ id: 1, name: '销售项目', status: 'STARTED', administrators: ['张三'], administrator_employee_nos: ['E1'] }),
+  project({ id: 2, name: '研发项目', status: 'DRAFT', configuration_completed: true, administrators: ['张三'], administrator_employee_nos: ['E2'] }),
+  project({ id: 3, name: '财务项目', status: 'ARCHIVED', administrators: ['张三', '李四'], administrator_employee_nos: ['E1', 'E3'] }),
   project({ id: 4, name: '招聘项目', status: 'DRAFT', administrators: [] }),
 ]
 
@@ -89,7 +90,22 @@ describe('PerformanceProjectSettings filter', () => {
     expect(wrapper.get('.filter-trigger').text()).not.toContain('(')
   })
 
-  it('filters by administrator name', async () => {
+  it('offers separate filter choices and visible numbers for same-name snapshot people', async () => {
+    const lookup = vi.spyOn(performanceCycleApi, 'listPeoplePage').mockResolvedValue({
+      items: ['E1', 'E2'].map(employee_no => ({ employee_no, display_name: '张三' })), total: 2, offset: 0, limit: 20,
+    } as Awaited<ReturnType<typeof performanceCycleApi.listPeoplePage>>)
+    const wrapper = mountSettings()
+    try {
+      await wrapper.get('.filter-trigger').trigger('click')
+      const field = wrapper.findAllComponents(PerformanceFilterField).map(item => item.props('field')).find(item => item.type === 'person')
+      expect(field?.type === 'person' && await field.loadOptions?.('张三')).toEqual([
+        expect.objectContaining({ value: 'E1', selectedLabel: '张三（E1）', subLabel: 'E1' }),
+        expect.objectContaining({ value: 'E2', selectedLabel: '张三（E2）', subLabel: 'E2' }),
+      ])
+    } finally { lookup.mockRestore(); wrapper.unmount() }
+  })
+
+  it('filters by administrator employee number', async () => {
     const wrapper = mountSettings()
     await wrapper.get('.filter-trigger').trigger('click')
     await wrapper.get('.field[data-key="manager"]').trigger('click')

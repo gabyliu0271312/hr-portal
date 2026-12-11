@@ -1,4 +1,4 @@
-"""Transactional member mutations shared by HTTP management and cycle lifecycle."""
+"""Project member search and transactional membership changes."""
 from copy import deepcopy
 
 from fastapi import HTTPException, status
@@ -14,6 +14,59 @@ from app.performance.models import (PerformanceProject, PerformanceProjectMember
     PROJECT_STATUS_STARTED)
 from app.performance.assessment_roles import node_role_code, ROLE_PROJECT_MANAGER, ROLE_REVIEWER_360
 from app.performance.reviewer_360_task_service import default_people, shared_default_scope
+
+
+async def search_visible_members(db, context, authorized, keyword):
+    from sqlalchemy import and_, case, func, or_
+    from app.performance import projects_router as routes
+    from app.performance.subject_visibility_service import subject_read_batch
+
+    member, snapshot = PerformanceProjectMember, PerformanceProjectMemberSnapshot
+    projects = {project.id: (project, scope) for project, scope in authorized}
+    if not projects:
+        return []
+    latest = select(snapshot.project_id, func.max(snapshot.id).label('snapshot_id')).where(
+        snapshot.project_id.in_(projects)).group_by(snapshot.project_id).subquery()
+    pid = latest.c.project_id
+    access = or_(*(pid == project.id if scope is None else and_(pid == project.id, member.employee_no.in_(scope))
+                   for project, scope in authorized))
+    rules = await routes.load_subject_visibility_rules(db)
+    dynamic = routes._is_cycle_manager(context) and not context.management_role
+    department = func.coalesce(func.nullif(member.organization_ref, ''), *(
+        func.nullif(func.trim(getattr(member, key)), '') for key in reversed(ORGANIZATION_FIELDS)))
+    if not dynamic:
+        visible = [project.id for project, scope in authorized if 'department' in rules['hrbp' if scope is not None else 'activity_manager']]
+        department = case((pid.in_(visible), department), else_=None)
+    statement = select(pid.label('project_id'), member.id, member.employee_no, member.display_name,
+        member.direct_supervisor_employee_no, member.organization_ref, department.label('department')).join_from(
+        member, latest, latest.c.snapshot_id == member.snapshot_id).where(access)
+    text = member.employee_no + ' ' + member.display_name + ' ' + func.coalesce(department, '')
+    if keyword:
+        statement = statement.where(func.lower(text).contains(keyword.lower(), autoescape=True))
+    statement = statement.order_by(member.display_name.collate('C'), member.employee_no.collate('C'), pid, member.id)
+    results, offset, actors = [], 0, {}
+    with subject_read_batch(db):
+        while len(results) < 50:
+            batch = (await db.execute(statement.offset(offset).limit(50))).all()
+            for person in batch:
+                value = person.department
+                if dynamic and value:
+                    project, scope = projects[person.project_id]
+                    if project.cycle_ref not in actors:
+                        actors[project.cycle_ref] = await routes.resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
+                    role = await routes._member_visibility_role(context, project, person, scope, str(actors[project.cycle_ref].actor_ref), db)
+                    if 'department' not in rules[role]:
+                        value = None
+                        if keyword.casefold() not in f'{person.employee_no} {person.display_name}'.casefold():
+                            continue
+                results.append(routes.CycleMemberSearchItem(value=person.employee_no, label=person.display_name,
+                    display_name=person.display_name, sub_label=value, department=value))
+                if len(results) == 50:
+                    break
+            if len(batch) < 50 or not dynamic:
+                break
+            offset += len(batch)
+    return results
 
 
 async def add_member(db, project, cycle, people, employee_no, *, actor_type, actor_id,

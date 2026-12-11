@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.data.employee_roster_contract import format_job_sequence, organization_leaf
 from app.performance.assessment_roles import ROLE_CALIBRATOR, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
-from app.performance.auth_context import PerformanceAccessContext
+from app.performance.project_administrators import confirmed_project_administrator, is_project_administrator
+from app.performance.auth_context import PerformanceAccessContext, resolve_trusted_performance_actor
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.models import (
     PerformanceProject,
@@ -111,14 +112,22 @@ async def resolve_subject_visibility_role(
     node: PerformanceProjectNodeSnapshot,
     project: PerformanceProject | None,
 ) -> str:
-    if context.management_role:
-        return "hrbp" if context.management_role == "hrbp" else "activity_manager"
+    if context.management_role == "hrbp":
+        return "hrbp"
+    admin = False
+    if project and is_project_administrator(project, actor_ref):
+        actor = await read_subject_reference(db, ("visibility_actor", context, project.cycle_ref), lambda: resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref))
+        admin = actor.actor_type == "EMPLOYEE" and actor.actor_ref == actor_ref and await confirmed_project_administrator(
+            db, project, actor_ref, cycle_identity_verified=not context.effective_employee_no,
+        )
+    if context.management_role == "project_admin":
+        return "activity_manager" if admin else "other"
     target_ref = getattr(member, "employee_no", None) if member else None
     if target_ref and actor_ref == target_ref:
         return "reviewee"
     if member and actor_ref == str(getattr(member, "direct_supervisor_employee_no", None) or ""):
         return "leader"
-    if project and context.display_name in (getattr(project, "administrators", None) or []):
+    if admin:
         return "activity_manager"
     cycle_ref = getattr(project, "cycle_ref", None) if project else None
     if cycle_ref and member is not None and getattr(member, "organization_ref", None):

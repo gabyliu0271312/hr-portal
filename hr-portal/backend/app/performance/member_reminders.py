@@ -36,6 +36,24 @@ def _request_cache(db: AsyncSession, name: str) -> dict:
     return cache if isinstance(cache, dict) else {}
 
 
+async def reminder_snapshot_inputs(db, snapshot_id, cache):
+    if cache is None:
+        cache = {}
+    member_key = ('members', snapshot_id)
+    if member_key not in cache:
+        snapshot = await db.get(PerformanceProjectMemberSnapshot, snapshot_id)
+        members = (await db.execute(select(PerformanceProjectMember).where(
+            PerformanceProjectMember.snapshot_id == snapshot_id))).scalars().all()
+        cache[member_key] = (snapshot.source_snapshot_id, members)
+    source_id, members = cache[member_key]
+    people_key = ('people', source_id)
+    if people_key not in cache:
+        people = (await db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
+            PerformanceAuthorizationSnapshotPerson.snapshot_id == source_id))).scalars().all()
+        cache[people_key] = {person.employee_no: person for person in people}
+    return members, cache[people_key]
+
+
 class MemberReminderBatchPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_task_id: int | None = Field(default=None, ge=1)

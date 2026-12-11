@@ -1136,17 +1136,30 @@ async def test_batch_exact_employee_keeps_old_fingerprint_and_conflicts_when_cha
 
 
 @pytest.mark.asyncio
+async def test_snapshot_inputs_reuse_only_the_matching_frozen_snapshot():
+    people = [SimpleNamespace(employee_no='M', display_name=name) for name in ('旧名', '新名')]
+    db = SimpleNamespace(get=AsyncMock(side_effect=[SimpleNamespace(source_snapshot_id=i) for i in (1, 1, 2)]),
+        execute=AsyncMock(side_effect=[result(['A']), result(people[:1]), result(['B']), result(['C']), result(people[1:])]))
+    cache = {}
+    for snapshot_id, member, name in [(10,'A','旧名'), (10,'A','旧名'), (20,'B','旧名'), (30,'C','新名')]:
+        members, by_no = await adapter.reminder_snapshot_inputs(db, snapshot_id, cache)
+        assert members == [member] and by_no['M'].display_name == name
+    assert db.get.await_count == 3 and db.execute.await_count == 5
+
+
+@pytest.mark.asyncio
 async def test_batch_page_hydrates_only_current_page(environment, monkeypatch):
     db, context, _ = environment
-    calls = []
+    calls, caches = [], []
     async def rows(*args, display_task_ids=None, **kwargs):
         calls.append(display_task_ids)
+        caches.append(kwargs['snapshot_cache'])
         return [{"task_id": index, "selectable": index % 2 == 0} for index in range(1, 602)]
     monkeypatch.setattr(shared, "_completion_reminder_rows", rows)
     hydrate = AsyncMock()
     monkeypatch.setattr(shared, "hydrate_task_people_rows", hydrate)
     response = await shared.project_management_reminder_people(1, "work-summary", None, None, 2, 50, context, db, None)
-    assert calls == [set(), set(range(51, 101))]
+    assert calls == [set(), set(range(51, 101))] and caches[0] is caches[1]
     assert len(response["items"]) == 50 and response["total"] == 601 and response["selectable_count"] == 300
     assert len(hydrate.await_args.args[1]) == 50
 

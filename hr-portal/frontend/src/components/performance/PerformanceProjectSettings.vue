@@ -13,7 +13,7 @@ import PerformanceFilterField from './PerformanceFilterField.vue'
 import PerformanceFilterActions from './PerformanceFilterActions.vue'
 import type { PerformanceSearchSelectOption } from './PerformanceSearchSelect.vue'
 import type { PerformanceFilterField as PerformanceFilterFieldDescriptor } from './performanceFilterTypes'
-import { PERFORMANCE_PROJECT_STATUS_META, PERFORMANCE_PROJECT_STATUS_OPTIONS, filterPerformanceProjects, performanceProjectStatusKey } from './performanceProjectFilter'
+import { PERFORMANCE_PROJECT_STATUS_META, PERFORMANCE_PROJECT_STATUS_OPTIONS, ambiguousAdministratorNames, filterPerformanceProjects, performanceProjectStatusKey, unresolvedProjectAdministrators } from './performanceProjectFilter'
 
 const props = withDefaults(defineProps<{
   projects?: PerformanceCycleProjectShell[]
@@ -60,9 +60,10 @@ const columns: PerformanceTableColumn[] = [
   { key: 'evaluated_count', label: '评估人数', width: 148 },
   { key: 'action', label: '操作', width: 180, fixed: 'right' },
 ]
+const knownManagerOptions = new Map<string, PerformanceSearchSelectOption>()
 const filterFields = computed<PerformanceFilterFieldDescriptor[]>(() => [
   { key: 'status', label: '状态', type: 'select', multiple: true, autoHeight: true, placeholder: '请选择', options: PERFORMANCE_PROJECT_STATUS_OPTIONS },
-  { key: 'manager', label: '项目管理员', type: 'person', multiple: false, placeholder: '请搜索', emptyText: '周期人员中暂无匹配人员', loadingText: '搜索中', loadOptions: loadManagerOptions },
+  { key: 'manager', label: '项目管理员', type: 'person', multiple: false, placeholder: '请搜索', emptyText: '周期人员中暂无匹配人员', loadingText: '搜索中', loadOptions: loadManagerOptions, options: draftFilters.value.manager.flatMap(no => knownManagerOptions.get(no) ?? []) },
 ])
 
 function canManage(project: PerformanceCycleProjectShell) {
@@ -75,21 +76,32 @@ function projectStatus(project: PerformanceCycleProjectShell) {
   return PERFORMANCE_PROJECT_STATUS_META[performanceProjectStatusKey(project)]
 }
 async function loadManagerOptions(keyword: string): Promise<PerformanceSearchSelectOption[]> {
-  if (!props.cycleId) return []
-  const page = await performanceCycleApi.listPeoplePage(props.cycleId, { keyword, offset: 0, limit: 20 })
+  const cycleId = props.cycleId
+  if (!cycleId) return []
+  const page = await performanceCycleApi.listPeoplePage(cycleId, { keyword, offset: 0, limit: 20 })
+  if (cycleId !== props.cycleId) return []
   const seen = new Set<string>()
   const options: PerformanceSearchSelectOption[] = []
   for (const person of page.items) {
-    const name = person.display_name?.trim()
-    if (!name || seen.has(name)) continue
-    seen.add(name)
+    const no = person.employee_no
+    if (!no || seen.has(no)) continue
+    seen.add(no)
+    const name = person.display_name?.trim() || '人员信息不可用'
     options.push({
-      value: name,
+      value: no,
       label: name,
-      subLabel: person.department || person.organization_ref || undefined,
+      subLabel: [no, person.department || person.organization_ref].filter(Boolean).join(' · '),
       showAvatar: true,
       searchText: `${name} ${person.employee_no} ${person.department || ''}`,
     })
+  }
+  const ambiguous = ambiguousAdministratorNames([
+    ...knownManagerOptions.values(), ...options,
+    ...props.projects.flatMap(project => (project.administrator_employee_nos ?? []).map((value, i) => ({ value, label: project.administrators[i] }))),
+  ])
+  for (const option of options) {
+    option.selectedLabel = ambiguous.has(option.label) ? `${option.label}（${option.value}）` : option.label
+    knownManagerOptions.set(option.value, option)
   }
   return options
 }
@@ -111,6 +123,7 @@ function clearFilter() {
   clearFilterDraft()
 }
 watch(() => props.cycleId, () => {
+  knownManagerOptions.clear()
   resetFilterDraft()
   filterOpen.value = false
   filterAnchor.value = null
@@ -149,8 +162,9 @@ watch(() => props.cycleId, () => {
         <template #cell="{ row, column, value }">
           <span v-if="column.key === 'description'">{{ value || '--' }}</span>
           <div v-else-if="column.key === 'administrators'" class="project-administrators-cell">
-            <div v-if="projectRow(row).administrators.length" class="project-administrators">
-              <PerformanceMemberIdentity v-for="(name, index) in projectRow(row).administrators" :key="index" :display-name="name" size="sm" tag />
+            <div v-if="projectRow(row).administrator_employee_nos?.length || unresolvedProjectAdministrators(projectRow(row)).length" class="project-administrators">
+              <PerformanceMemberIdentity v-for="(no, index) in projectRow(row).administrator_employee_nos" :key="no" :display-name="projectRow(row).administrators[index] || '人员信息不可用'" :title="no" size="sm" tag />
+              <span v-for="(name, index) in unresolvedProjectAdministrators(projectRow(row))" :key="`legacy-${index}`">{{ name }}（待确认，未授权）</span>
             </div>
             <span v-else>--</span>
           </div>
@@ -178,7 +192,7 @@ watch(() => props.cycleId, () => {
 
 <style scoped>
 .project-settings { min-width: 0; }
-.project-heading h3 { margin: 0 0 var(--spacing-4); color: var(--color-text-primary); font-size: 18px; font-weight: 600; line-height: 26px; }
+.project-heading h3 { margin: 0 0 var(--spacing-4); color: var(--color-text-primary); font-size: var(--ui-page-title-size); font-weight: 600; line-height: var(--ui-page-title-line-height); }
 .project-tools { margin-bottom: var(--spacing-4); }
 .project-tools :deep(.list-toolbar) { margin-bottom: 0; }
 .project-administrators-cell { padding-block: var(--spacing-3); }

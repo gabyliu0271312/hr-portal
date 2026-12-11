@@ -377,6 +377,7 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
 
 
 async def list_scopes(db, cycle_id, context):
+    from sqlalchemy import tuple_
     from app.performance import projects_router as routes
     cycle = await routes._get_cycle(db, cycle_id)
     projects = list((await db.execute(select(PerformanceProject).where(PerformanceProject.cycle_ref == cycle.cycle_ref, PerformanceProject.status == PROJECT_STATUS_STARTED).order_by(PerformanceProject.id))).scalars().all())
@@ -387,36 +388,32 @@ async def list_scopes(db, cycle_id, context):
     nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(
         PerformanceProjectNodeSnapshot.project_id.in_(project_ids), PerformanceProjectNodeSnapshot.node_type == "calibration",
     ).order_by(PerformanceProjectNodeSnapshot.project_id, PerformanceProjectNodeSnapshot.node_order, PerformanceProjectNodeSnapshot.id))).scalars().all())
-    tasks = list((await db.execute(select(PerformanceNodeTask).where(
+    task_rows = (await db.execute(select(PerformanceNodeTask, PerformanceProjectMemberSnapshot.source_snapshot_id).outerjoin(
+        PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceNodeTask.member_snapshot_id,
+    ).where(
         PerformanceNodeTask.project_id.in_(project_ids), PerformanceNodeTask.cycle_ref == cycle.cycle_ref,
         PerformanceNodeTask.node_snapshot_id.in_([node.id for node in nodes]), PerformanceNodeTask.task_kind == "calibration",
         PerformanceNodeTask.revoked_at.is_(None), task_handler_condition(str(actor.actor_ref)),
-    ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=True))).scalars().all()) if nodes else []
+    ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=True))).all() if nodes else []
     records = list((await db.execute(select(PerformanceNodeTaskAuthorization).where(
         PerformanceNodeTaskAuthorization.project_id.in_(project_ids),
         PerformanceNodeTaskAuthorization.cycle_ref == cycle.cycle_ref,
-        PerformanceNodeTaskAuthorization.task_id.in_([task.id for task in tasks]),
+        PerformanceNodeTaskAuthorization.task_id.in_([task.id for task, _ in task_rows]),
         PerformanceNodeTaskAuthorization.status == "ACTIVE",
-    ).order_by(PerformanceNodeTaskAuthorization.id).execution_options(populate_existing=True))).scalars().all()) if tasks else []
-    people = list((await db.execute(select(
-        PerformanceProjectMemberSnapshot.id, PerformanceAuthorizationSnapshotPerson,
-    ).join(
-        PerformanceAuthorizationSnapshotPerson,
-        PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
-    ).where(PerformanceProjectMemberSnapshot.id.in_({task.member_snapshot_id for task in tasks})))).all()) if tasks else []
+    ).order_by(PerformanceNodeTaskAuthorization.id).execution_options(populate_existing=True))).scalars().all()) if task_rows else []
     nodes_by_project = {}
     tasks_by_project = {}
     records_by_project = {}
+    source_by_member = {}
     for node in nodes:
         nodes_by_project.setdefault(node.project_id, []).append(node)
-    for task in tasks:
+    for task, source_id in task_rows:
         tasks_by_project.setdefault(task.project_id, []).append(task)
+        source_by_member[task.member_snapshot_id] = source_id
     for record in records:
         records_by_project.setdefault(record.project_id, []).append(record)
-    people_by_snapshot = {}
-    for member_snapshot_id, person in people:
-        people_by_snapshot.setdefault(member_snapshot_id, {})[person.employee_no] = person
 
+    name_requests, requested_pairs = [], set()
     result, pending_members = [], set()
     now = datetime.now(UTC)
     for project in projects:
@@ -443,12 +440,11 @@ async def list_scopes(db, cycle_id, context):
                 referenced_people = {item.target_employee_no for item in group["tasks"]}
                 for rule in rules:
                     referenced_people.update(value for key in ("subject_groups", "scope_groups") for block in rule.get(key) or [] for condition in block.get("conditions") or [] if condition.get("field") in {"employee", "person"} for value in condition.get("values") or [])
-                names_by_employee = {}
-                for item in group["tasks"]:
-                    for person in people_by_snapshot.get(item.member_snapshot_id, {}).values():
-                        if person.employee_no in referenced_people:
-                            names_by_employee[person.employee_no] = {"employee_no": person.employee_no, "display_name": person.display_name}
-                names = list(names_by_employee.values())
+                last_position = {source_by_member[item.member_snapshot_id]: index for index, item in enumerate(group["tasks"])}
+                last_position.pop(None, None)
+                requested_pairs.update((source, employee) for source in last_position for employee in referenced_people)
+                names = []
+                name_requests.append((names, last_position, referenced_people))
                 start, end = routes._task_window(task, node, project)
                 completed = group_completed(group)
                 status = "completed" if completed else "overdue" if end is not None and end < now else "pending"
@@ -456,4 +452,23 @@ async def list_scopes(db, cycle_id, context):
                     pending_members.update((project.id, item.member_snapshot_id, item.target_employee_no) for item in group["tasks"])
                 ambiguous = any((getattr(item, "calibration_rule_completions", None) or {}).get("history_ambiguous") or getattr(item, "calibration_completed_at", None) is not None and getattr(item, "calibration_rule_completions", None) is None for item in group["tasks"]) and not group["authorizations"]
                 result.append({"scope_key": group["scope_key"], "project_id": project.id, "project_name": project.name, "node_id": node.node_id, "node_name": node.name, "phase_id": task.phase_id, "source_rule_id": group["source_rule_id"], "task_number": len(result) + 1, "scope_label": routes._calibration_scope_label(rules), "rule": rules[0] if len(rules) == 1 else None, "people_options": names, "scope_note": "以冻结校准任务范围为准，后续组织和汇报关系更新不改变已有范围。", "status": status, "start_at": start, "end_at": end, "member_count": len({(item.member_snapshot_id, item.target_employee_no) for item in group["tasks"]}), "can_complete": not group["read_only"] and (start is None or start <= now), "read_only": group["read_only"], "history_ambiguous": bool(ambiguous)})
+    person = PerformanceAuthorizationSnapshotPerson
+    people = {}
+    pairs = list(requested_pairs)
+    for start in range(0, len(pairs), 1000):
+        rows = await db.execute(select(person.snapshot_id, person.employee_no, person.display_name, person.id).where(
+            tuple_(person.snapshot_id, person.employee_no).in_(pairs[start:start + 1000]),
+        ))
+        people.update(((row.snapshot_id, row.employee_no), row) for row in rows)
+    for names, last_position, referenced_people in name_requests:
+        first_seen, latest = {}, {}
+        for first, (source, last) in enumerate(last_position.items()):
+            for employee in referenced_people:
+                row = people.get((source, employee))
+                if row is None:
+                    continue
+                first_seen.setdefault(employee, (first, row.id))
+                if employee not in latest or last > latest[employee][0]:
+                    latest[employee] = (last, row.display_name)
+        names.extend({"employee_no": employee, "display_name": latest[employee][1]} for employee in sorted(first_seen, key=first_seen.__getitem__))
     return {"tasks": result, "pending_member_count": len(pending_members)}

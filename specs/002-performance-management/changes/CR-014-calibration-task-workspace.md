@@ -5,6 +5,10 @@
 - 关联：CR-005、CR-007、CR-010、CR-013；REA评估见 `../rea-extract/REA绩效校准-多项目多阶段多规则-首页与全屏工作区评估.md`。
 - 蓝图：`../ui-blueprints/CR-014-calibration-task-workspace-v1.md`、同名HTML；计划PNG不能替代实现截图。
 
+## 2026-12-11 校准范围姓名读取
+
+`list_scopes` 先按原任务授权与项目范围确定可见组，再按精确的（来源人员快照 ID，引用工号）去重，分批读取姓名。任务排序、各组人员的来源与历史姓名不改；无可见组不发姓名查询。不使用跨请求缓存，不从实时花名册补历史姓名。本地 SQLite 验收见 `test_performance_calibration_workspace.py::test_list_scopes_reads_only_referenced_snapshot_names_in_first_seen_order`。
+
 ## 已确认需求
 
 同周期当前校准人可处理多个项目、多阶段和多条规则任务。首页状态筛选与按项目分组的四列表格，范围hover及全屏任务导航沿REA结构；成员、矩阵和统计复用公共组件，不建新结果引擎。完成按当前业务校准任务，而非同阶段全部责任；物理成员任务和业务范围任务不能混同。任务序号稳定，人员和任务计数分开。

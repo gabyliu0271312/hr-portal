@@ -291,11 +291,11 @@ class _NamedFocusDb(_FocusDb):
             SimpleNamespace(id=3, cycle_ref="C", project_ref="P3", status="STARTED", name="HR项目",
                             administrators=[], settings={"data_managers": ["HRBP"]}),
             SimpleNamespace(id=4, cycle_ref="C", project_ref="P4", status="STARTED", name="管理项目",
-                            administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
+                            administrator_employee_nos=["actor"], administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
             SimpleNamespace(id=5, cycle_ref="C", project_ref="P5", status="STARTED", name="他人项目",
                             administrators=["其他人"], settings={"data_managers": ["PROJECT_ADMIN"]}),
             SimpleNamespace(id=6, cycle_ref="OTHER", project_ref="P6", status="STARTED", name="其他周期",
-                            administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
+                            administrator_employee_nos=["actor"], administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
         ]
         self.members = {3: {"A"}, 4: {"B", "MISSING"}, 5: {"C"}, 6: {"A"}}
         self.group.roles_of_managing_scope = ["leader", "hrbp", "activity_manager"]
@@ -402,12 +402,12 @@ async def test_named_focus_overview_switches_roles_and_respects_project_bindings
         hrbp_project = await client.get(url, params={"management_role": "hrbp", "project_id": 3})
         assert [(g["id"], g["count"]) for g in hrbp_project.json()["groups"]] == [(10, 0), (9, 1), (8, 1)]
         assert all(g["scope_setting_mode"] == 1 for g in hrbp_project.json()["groups"])
-        db.projects[2].administrators = ["管理员"]
+        db.projects[2].administrator_employee_nos = ["actor"]
         admin_project = await client.get(url, params={"management_role": "project_admin", "project_id": 4})
         assert [(g["id"], g["count"], g["activity_names"]) for g in admin_project.json()["groups"]] == [
             (9, 1, ["管理项目"]), (8, 1, []),
         ]
-        db.projects[2].administrators = ["其他人"]
+        db.projects[2].administrator_employee_nos = []
         db.members[4] = {"MISSING"}
         no_candidates = await client.get(url, params={"management_role": "project_admin", "project_id": 4})
         assert no_candidates.status_code == 200 and no_candidates.json() == {"can_show": False, "groups": []}
@@ -567,13 +567,16 @@ async def test_focus_hrbp_grant_uses_cycle_only_and_honors_person_and_global_exc
 
 
 @pytest.mark.asyncio
-async def test_focus_admin_display_name_dynamic_assignment_and_project_binding(focus_auth):
+async def test_focus_admin_employee_number_dynamic_assignment_and_project_binding(focus_auth):
     db, context, _, facade = focus_auth
     db.group.roles_of_managing_scope = ["activity_manager"]
-    db.projects = [SimpleNamespace(id=3, project_ref="P3", administrators=["管理员"]), SimpleNamespace(id=4, project_ref="P4", administrators=[])]
+    db.projects = [SimpleNamespace(id=3, project_ref="P3", administrator_employee_nos=["actor"], administrators=["管理员"]), SimpleNamespace(id=4, project_ref="P4", administrators=[])]
     _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
     assert {person.employee_no for person in people} == {"A", "B"}
     db.people.append(db.person("duplicate", "管理员"))
+    _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
+    assert {person.employee_no for person in people} == {"A", "B"}
+    db.projects[0].administrator_employee_nos = []
     _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
     assert {person.employee_no for person in people} == {"B"}
     db.group.tab, db.group.activity_ids = "project", ["3"]

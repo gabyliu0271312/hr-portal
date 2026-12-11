@@ -471,7 +471,7 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     setting.hrbp_invisible_rules = []
     assert (await navigation.resolve_frontend_access(Db(), context)).management_scopes == {1: {"E1"}}
     setting.hrbp_invisible_rules = _rules(_condition(values=["E1"]))
-    project.administrators = ["HR"]
+    project.administrator_employee_nos = ["HR1"]
     assert (await navigation.resolve_frontend_access(Db(), context)).management_scopes == {1: None}
 
 
