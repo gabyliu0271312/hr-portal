@@ -2,8 +2,8 @@ import axios, { CanceledError, type AxiosInstance, type InternalAxiosRequestConf
 import { employeeSwitchSession, employeeSwitchEpoch, employeeSwitchRequests, clearEmployeeSwitch } from '@/stores/identitySwitch'
 
 type SwitchRequestConfig = InternalAxiosRequestConfig & { authStamp?: string | null; switchEpoch?: number; switchAbort?: AbortController; managementContextKey?: string; suppressServerErrorToast?: boolean }
-import { clearPerformanceOAuth, getPerformanceToken, performanceTokenKey } from '@/utils/performanceFeishu'
-export { getPerformanceToken }
+import { clearPerformanceOAuth, getPerformanceToken, hasTabSession, performanceTokenKey, PORTAL_TOKEN_KEY } from '@/utils/performanceFeishu'
+export { getPerformanceToken, hasTabSession, PORTAL_TOKEN_KEY }
 import { ElMessage } from 'element-plus'
 
 declare module 'axios' {
@@ -13,10 +13,10 @@ declare module 'axios' {
   }
 }
 
-export const PORTAL_TOKEN_KEY = 'hr_portal.token'
 export function getToken(app: 'portal' | 'performance' = 'portal'): string | null {
   const performance = getPerformanceToken()
-  return performance ? (app === 'performance' ? performance : null) : localStorage.getItem(PORTAL_TOKEN_KEY)
+  if (performance) return app === 'performance' ? performance : null
+  return (sessionStorage.getItem(PORTAL_TOKEN_KEY) ?? localStorage.getItem(PORTAL_TOKEN_KEY)) || null
 }
 function authStamp() {
   return getPerformanceToken() || getToken()
@@ -25,12 +25,16 @@ export function setToken(t: string | null, app: 'portal' | 'performance' = 'port
   clearPerformanceOAuth()
   sessionStorage.removeItem('feishu_oauth_state')
   sessionStorage.removeItem('feishu_oauth_redirect')
+  const tabOnly = app === 'performance' || hasTabSession()
   sessionStorage.removeItem(performanceTokenKey)
   if (t && app === 'performance') sessionStorage.setItem(performanceTokenKey, t)
-  if (t && app === 'portal') localStorage.setItem(PORTAL_TOKEN_KEY, t)
+  if (tabOnly) {
+    // 空值也属于本标签：退出、过期或授权失败时不能回落到共享管理员身份。
+    sessionStorage.setItem(PORTAL_TOKEN_KEY, app === 'portal' && t ? t : '')
+  } else if (t) localStorage.setItem(PORTAL_TOKEN_KEY, t)
   else localStorage.removeItem(PORTAL_TOKEN_KEY)
   sessionStorage.removeItem('performance.active-cycle-id')
-  localStorage.removeItem('performance.active-cycle-id')
+  if (!tabOnly) localStorage.removeItem('performance.active-cycle-id')
   clearEmployeeSwitch()
 }
 

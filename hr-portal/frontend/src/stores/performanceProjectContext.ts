@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef, watch } from 'vue'
 import { employeeSwitchEpoch, employeeSwitchSession } from './identitySwitch'
-import { getPerformanceToken } from '@/utils/performanceFeishu'
+import { hasTabSession } from '@/utils/performanceFeishu'
 import { getToken } from '@/api/client'
 import { performanceNavigationApi, clearPerformanceInFlightRequests, type ProjectManagementOverview, type ProjectManagementDepartmentCompletion, type PerformanceCycleNavigationItem, type PerformanceNavigationContext, type PerformanceProjectPayload, type PerformanceReviewOverview, type PerformanceWorkbenchProject, type PerformanceWorkbenchTaskGroup, type PerformanceWorkbenchTimelineNode } from '@/api/performance'
 
@@ -62,7 +62,7 @@ export interface PerformanceManagementReturnSnapshot {
   }
 }
 
-function cycleStorage() { return getPerformanceToken() ? sessionStorage : localStorage }
+function cycleStorage() { return hasTabSession() ? sessionStorage : localStorage }
 
 function storedCycleId() {
   try {
