@@ -641,10 +641,10 @@ onBeforeUnmount(() => { cancelPopoverClose(); hideAppealPreview(); popoverResize
 function checkWorkflow() {
   const nodes = businessNodes.value
   const errors: string[] = []
-  const resultPredecessors = ['work_summary', 'evaluation', 'calibration']
+  const resultPredecessors = ['work_summary', 'evaluation', 'calibration', 'result_communication']
   if (!workflowLocked.value && nodes.some((node, index) => node.node_type === 'result_view'
     && !resultPredecessors.includes(nodes[index - 1]?.node_type))) {
-    errors.push('「绩效结果查看环节」前只能是工作总结型、评估型、校准型环节')
+    errors.push('「绩效结果查看环节」必须紧接在工作总结型、评估型、校准型或结果沟通环节之后')
   }
   const finalCount = nodes.filter(node => node.include_final_result).length
   if (finalCount === 0) errors.push('请至少指定 1 个最终结果的评估型环节')
