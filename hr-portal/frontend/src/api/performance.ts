@@ -914,7 +914,7 @@ export const performanceRoleApi = {
 }
 export type PerformanceAuthorizationSubject = 'EMPLOYEE' | 'PORTAL_USER'
 
-export interface PerformanceUserAuthorization {
+export interface PerformanceUserAuthorization extends PersonAvatarFields {
   user_id: number
   subject_type?: PerformanceAuthorizationSubject
   display_name: string
@@ -928,7 +928,7 @@ export interface PerformanceUserAuthorization {
 }
 
 export interface PerformanceUserAuthorizationOptions {
-  users: Array<{ value: string; label: string; display_name: string; employee_no: string }>
+  users: Array<PersonAvatarFields & { value: string; label: string; display_name: string; employee_no: string }>
   roles: Array<{ id: number; name: string; function_permission_keys: string[]; assignable: boolean }>
   next_offset: number | null
 }
