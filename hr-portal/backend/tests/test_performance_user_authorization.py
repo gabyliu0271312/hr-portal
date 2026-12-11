@@ -413,6 +413,33 @@ def test_search_candidates_only_with_keyword_and_trusted_identity(api):
     assert client.post(PATH, json=employee_payload([11], 11, 'E11')).status_code == 409
 
 
+def test_employee_avatar_uses_shared_cache_for_picker_and_edit(api, monkeypatch):
+    from app import people_avatar
+
+    client, _, session, _ = api
+    roster = performance_employee.employee_roster_table()
+    monkeypatch.setattr(people_avatar, '_roster', lambda: roster)
+    monkeypatch.setattr(people_avatar.settings, 'FEISHU_APP_ID', 'test-avatar-app')
+    email = 'nine@example.test'
+    url = 'https://example.test/employee9.png'
+    session.execute(roster.insert().values(id=9, employee_no='E9', full_name='员工九', employment_status='在职', corporate_email=email))
+    people_avatar._CACHE.create(session.bind)
+    session.execute(people_avatar._CACHE.insert().values(
+        app_id='test-avatar-app', subject_kind='employee', subject_ref='E9',
+        binding_key=people_avatar._Subject(contacts=(('email', email),)).binding_key,
+        open_id='ou_test_9', avatar_url=url, next_refresh_at=datetime.now(UTC),
+    ))
+    session.commit()
+    candidate = client.get(PATH + '/options', params={'keyword': 'E9'}).json()['users'][0]
+    assert (candidate['avatar_url'], candidate['avatar_fallback_text']) == (url, '员')
+    assert 'avatar_url' not in client.get(PATH + '/options', params={'keyword': 'E8'}).json()['users'][0]
+    assert client.post(PATH, json=employee_payload([11], 9, 'E9')).status_code == 201
+    assert session.get(User, 9) is None
+    item = client.get(PATH).json()['items'][0]
+    role_item = client.get(role_authorizations_path(11)).json()['items'][0]['authorization']
+    assert item['avatar_url'] == role_item['avatar_url'] == url
+
+
 def test_employee_number_exact_match_precedes_paginated_substrings(api):
     client, _, session, _ = api
     roster = performance_employee.employee_roster_table()

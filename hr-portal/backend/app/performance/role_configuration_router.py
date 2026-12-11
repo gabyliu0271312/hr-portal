@@ -22,6 +22,7 @@ from app.performance.auth_context import (
 )
 from app.performance.auth_rules_router import AuthRuleItem, _latest_rule_updated_by, _rule_item
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_bindings, hydrate_avatar_rows
 from app.performance.models import (
     SCOPE_TYPE_GLOBAL,
     SUBJECT_TYPE_EMPLOYEE,
@@ -178,7 +179,7 @@ class PerformanceUserAuthorizationRoleOut(BaseModel):
 DirectAuthorizationSubject = Literal["PORTAL_USER", "EMPLOYEE"]
 
 
-class PerformanceDirectAuthorizationItem(BaseModel):
+class PerformanceDirectAuthorizationItem(PersonAvatarFields):
     user_id: int
     subject_type: DirectAuthorizationSubject
     display_name: str
@@ -432,6 +433,13 @@ async def export_user_authorizations(
     return {"items": items, "total": len(items)}
 
 
+async def _hydrate_direct_authorization_avatars(db, items):
+    await hydrate_avatar_bindings(db, (
+        (item, item.employee_no if item.subject_type == SUBJECT_TYPE_EMPLOYEE else item.user_id, "")
+        for item in items
+    ))
+
+
 @router.get("/user-authorizations", response_model=PerformanceUserAuthorizationPage)
 async def list_user_authorizations(
     keyword: str | None = None,
@@ -446,6 +454,7 @@ async def list_user_authorizations(
     keys = (await db.execute(statement.offset((page - 1) * page_size).limit(page_size))).all()
     count = await db.scalar(select(func.count()).select_from(statement.order_by(None).subquery()))
     items = [item for subject_type, user_id in keys if (item := await _authorization_item(db, subject_type, user_id)) is not None]
+    await _hydrate_direct_authorization_avatars(db, items)
     return PerformanceUserAuthorizationPage(items=items, total=count, page=page, page_size=page_size)
 
 
@@ -468,6 +477,7 @@ async def user_authorization_options(
         if len(rows) > 50:
             next_offset = offset + 50
         users = [{"value": str(user_id), "label": f"{name or employee_no}（{employee_no}）", "display_name": name or employee_no, "employee_no": employee_no} for user_id, name, employee_no in rows[:50]]
+        await hydrate_avatar_rows(db, users)
     roles = (await db.execute(select(PerformanceRole).where(
         PerformanceRole.is_active.is_(True),
         or_(
@@ -777,6 +787,7 @@ async def list_role_authorizations(
             )))
         else:
             items.append(RoleRuleAuthorizationItem(rule=_rule_item(row.PerformanceAuthRule, role.name, rule_audit.get(row.record_id))))
+    await _hydrate_direct_authorization_avatars(db, (item.authorization for item in items if item.kind == "user"))
     return RoleAuthorizationPage(items=items, total=total, page=page, page_size=page_size)
 
 

@@ -86,8 +86,9 @@ function closePeopleSearch() {
   resetPeopleSearch()
   people.value = selected ? [selected] : []
 }
-function personOption(value: string, name: string, employeeNo: string): PerformanceSearchSelectOption {
-  return { value, label: name, subLabel: employeeNo, selectedLabel: employeeNo ? `${employeeNo} · ${name}` : name, showAvatar: true }
+function personOption(value: string, person: Pick<PerformanceUserAuthorization, 'display_name' | 'employee_no' | 'avatar_url' | 'avatar_fallback_text'>): PerformanceSearchSelectOption {
+  const { display_name, employee_no, avatar_url, avatar_fallback_text } = person
+  return { value, label: display_name, subLabel: employee_no, avatar_url, avatar_fallback_text, showAvatar: true }
 }
 async function fetchPeople(offset: number) {
   const current = searchVersion
@@ -96,7 +97,7 @@ async function fetchPeople(offset: number) {
   try {
     const result = offset ? await performanceUserAuthorizationApi.options(searchTerm, offset) : await performanceUserAuthorizationApi.options(searchTerm)
     if (current !== searchVersion) return
-    const found = result.users.map(person => personOption(person.value, person.display_name, person.employee_no))
+    const found = result.users.map(person => personOption(person.value, person))
     people.value = offset ? [...new Map([...people.value, ...found].map(person => [person.value, person])).values()] : found
     nextPeopleOffset.value = result.next_offset ?? null
   } catch {
@@ -152,7 +153,7 @@ watch(() => [props.modelValue, props.mode, props.authorization, props.lockedRole
   const authorization = props.authorization
   userId.value = authorization ? String(authorization.user_id) : null
   selectedEmployeeNo.value = authorization?.employee_no
-  people.value = authorization ? [personOption(String(authorization.user_id), authorization.display_name, authorization.employee_no)] : []
+  people.value = authorization ? [personOption(String(authorization.user_id), authorization)] : []
   roleIds.value = props.lockedRole ? [String(props.lockedRole.id)] : authorization?.role_ids.map(String) ?? []
   if (props.modelValue && props.mode === 'users' && !props.lockedRole) void loadRoles()
 }, { immediate: true })

@@ -131,10 +131,10 @@ describe('PerformanceAuthorizationDialog', () => {
   })
 
   it('reopens an existing authorization and uses the replace endpoint', async () => {
-    const authorization = { user_id: 8, display_name: '员工', login_name: 'u8', employee_no: 'E8', role_ids: [11], revision: 'observed-revision', roles: [{ id: 11, name: '任务管理员', function_permission_keys: [] }], updated_at: '2026-11-04T00:00:00Z' }
+    const authorization = { user_id: 8, display_name: '员工', login_name: 'u8', employee_no: 'E8', avatar_url: 'https://example.test/employee8.png', role_ids: [11], revision: 'observed-revision', roles: [{ id: 11, name: '任务管理员', function_permission_keys: [] }], updated_at: '2026-11-04T00:00:00Z' }
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users', authorization }, global: { stubs } })
     await flushPromises()
-    expect(wrapper.getComponent(PerformancePersonSelect).props()).toMatchObject({ disabled: true, modelValue: '8', options: [{ value: '8', label: '员工', subLabel: 'E8', selectedLabel: 'E8 · 员工', showAvatar: true }] })
+    expect(wrapper.getComponent(PerformancePersonSelect).props()).toMatchObject({ disabled: true, modelValue: '8', options: [{ value: '8', label: '员工', subLabel: 'E8', avatar_url: authorization.avatar_url, showAvatar: true }] })
     expect(wrapper.getComponent(PerformanceSearchSelect).props('modelValue')).toEqual(['11'])
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
@@ -163,7 +163,7 @@ describe('PerformanceAuthorizationDialog', () => {
     expect(wrapper.emitted('saved')).toBeUndefined()
   })
 
-  it('keeps the chosen user label after closing and discarding other remote candidates', async () => {
+  it('shows the real avatar and only the name in the selected user tag after closing', async () => {
     const wrapper = mount(PerformanceAuthorizationDialog, {
       props: { modelValue: true, mode: 'users' },
       global: { stubs: { ...stubs, PerformancePersonSelect: false, PerformanceSearchSelect: false, Teleport: true } },
@@ -174,7 +174,7 @@ describe('PerformanceAuthorizationDialog', () => {
       userApi.options.mockResolvedValueOnce({ users: [
         { value: '8', display_name: '其他人员', employee_no: 'E8' },
       ], next_offset: 1 }).mockResolvedValueOnce({ users: [
-        { value: '9', display_name: '当前人员', employee_no: 'E9' },
+        { value: '9', display_name: '当前人员', employee_no: 'E9', avatar_url: 'https://example.test/employee9.png' },
       ], next_offset: null })
       const picker = wrapper.getComponent(PerformancePersonSelect)
       const input = picker.get('input[aria-label="选择用户"]')
@@ -188,8 +188,12 @@ describe('PerformanceAuthorizationDialog', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(userApi.options).toHaveBeenLastCalledWith('接口别名', 1)
       expect(picker.findAll('[role="option"]').map(option => option.attributes('data-option-value'))).toEqual(['8', '9'])
-      await picker.get('[role="option"][data-option-value="9"]').trigger('click')
-      expect(picker.get('.performance-select-shell__tag-content').text()).toContain('当前人员')
+      const candidate = picker.get('[role="option"][data-option-value="9"]')
+      expect(candidate.get('img').attributes('src')).toBe('https://example.test/employee9.png')
+      expect(candidate.get('.performance-flat-option-list__sub').text()).toBe('E9')
+      await candidate.trigger('click')
+      expect(picker.get('.performance-select-shell__tag-content').text()).toBe('当前人员')
+      expect(picker.get('.performance-select-shell__tag .performance-select-shell__tag-avatar img').attributes('src')).toBe('https://example.test/employee9.png')
       expect(picker.props('options')).toEqual([expect.objectContaining({ value: '9' })])
       expect(picker.find('[role="listbox"]').exists()).toBe(false)
       wrapper.findAllComponents(PerformanceSearchSelect).at(-1)!.vm.$emit('update:modelValue', ['11'])
@@ -233,7 +237,7 @@ describe('PerformanceAuthorizationDialog', () => {
     }
   })
 
-  it('loads further matches for the current search and keeps each selected label identifiable', async () => {
+  it('loads further matches and keeps employee numbers as secondary candidate labels', async () => {
     vi.useFakeTimers()
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, global: { stubs } })
     try {
@@ -246,7 +250,7 @@ describe('PerformanceAuthorizationDialog', () => {
       await wrapper.findAll('button').find(button => button.text() === '加载更多')!.trigger('click')
       await vi.advanceTimersByTimeAsync(0)
       expect(userApi.options).toHaveBeenLastCalledWith('同名', 50)
-      expect(person.props('options')).toMatchObject([{ selectedLabel: 'E8 · 同名' }, { selectedLabel: 'E9 · 同名' }])
+      expect(person.props('options')).toMatchObject([{ label: '同名', subLabel: 'E8' }, { label: '同名', subLabel: 'E9' }])
       expect(wrapper.text()).not.toContain('加载更多')
     } finally {
       wrapper.unmount()
