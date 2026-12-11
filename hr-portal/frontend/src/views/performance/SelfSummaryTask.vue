@@ -51,7 +51,7 @@
             </div>
           </div>
           <Teleport v-if="splitReferenceTarget && selectedReference && referenceOpened" :to="splitReferenceTarget" :disabled="!isSplit">
-            <section v-if="referenceError && showReference" class="state error" role="alert"><p>{{ referenceError }}</p><button type="button" @click="referenceRetry++">重新加载</button></section>
+            <section v-if="referenceError && showReference" class="state error" role="alert"><p>{{ referenceError }}</p><UiButton variant="primary" @click="referenceRetry++">重新加载</UiButton></section>
             <PerformanceLoadingIndicator v-else-if="!referenceBody && showReference" class="state" label="正在加载参考内容" />
             <PerformanceReferenceContent v-else-if="referenceBody" v-show="showReference" class="task-reference-content" :show-title="showReference" :reference="referenceBody" @fill="fillReference" @remind="openReminder" />
           </Teleport>
@@ -73,6 +73,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getActivePinia } from 'pinia'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
+import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceChangeHistory from '@/components/performance/PerformanceChangeHistory.vue'
 import PerformanceComparisonNotice from '@/components/performance/PerformanceComparisonNotice.vue'
 import PerformanceComparisonReasonDialog from '@/components/performance/PerformanceComparisonReasonDialog.vue'
