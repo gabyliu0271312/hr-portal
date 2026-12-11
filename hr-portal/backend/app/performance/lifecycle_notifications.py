@@ -14,6 +14,13 @@ from app.performance.models import PerformanceLifecycleNotification as Notice, P
 KIND = "performance_lifecycle_notices"
 CLAIM_INFO_KEY = "performance_lifecycle_notice_claim"
 BEIJING = ZoneInfo("Asia/Shanghai")
+PERFORMANCE_CARD_BUTTON = "前往创梦绩效"
+_CARD_NAME_ESCAPE = str.maketrans({char: "\\" + char for char in "\\`*_~[]<>"})
+
+
+def bold_card_name(name):
+    label = " ".join(name.splitlines()).strip().translate(_CARD_NAME_ESCAPE)
+    return f"**{label}**" if label else ""
 
 
 def local_date(value):
@@ -47,7 +54,7 @@ def internal_path(path):
             and "\\" not in path and not any(ord(char) < 32 for char in unquote(path)))
 
 
-async def enqueue(db, kind, key, recipient, title, body, path=None, *, due_at=None, expires_at=None, guard=None, replace=False, button_text="前往飞书绩效", scoped_link=False):
+async def enqueue(db, kind, key, recipient, title, body, path=None, *, due_at=None, expires_at=None, guard=None, replace=False, button_text=PERFORMANCE_CARD_BUTTON, scoped_link=False):
     from app.identity_switch.notifications import record_notification
     from app.identity_switch.service import current_switch
 
@@ -234,9 +241,12 @@ async def dispatch_notifications(db, ids, run_id):
         if path and not url:
             _retry(row, now, "PUBLIC_BASE_URL_REQUIRED")
             continue
+        button_text = row.payload.get("button_text")
+        if not button_text or button_text == "前往飞书绩效":
+            button_text = PERFORMANCE_CARD_BUTTON
         config = await performance_notification_config(db, row.recipient,
             message=MessageConfig(title_template="{{title}}", content_template="{{body}}"),
-            card_button=CardButtonConfig(enabled=bool(url), text=row.payload.get("button_text", "前往飞书绩效"), url=url or ""))
+            card_button=CardButtonConfig(enabled=bool(url), text=button_text, url=url or ""))
         if config is None:
             _retry(row, now, "RECIPIENT_UNMAPPED")
             continue

@@ -9,6 +9,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import load_only
 
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
+from app.performance.lifecycle_notifications import bold_card_name
 from app.performance.models import (
     PROJECT_STATUS_STARTED,
     PerformanceAuditEvent,
@@ -315,10 +316,10 @@ async def validate_schedule_guard(db, recipient, guard, now):
 def _body_for_stages(items):
     lines = []
     for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
-        lines.extend(["", project_items[0].project.name])
+        lines.extend(["", bold_card_name(project_items[0].project.name)])
         for node_items in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values():
             ends = [item.end for item in node_items if item.end]
-            lines.extend([f"• {node_items[0].node.name}", f"截止时间：{_deadline(min(ends) if ends else None)}"])
+            lines.extend([f"• {bold_card_name(node_items[0].node.name)}", f"截止时间：{_deadline(min(ends) if ends else None)}"])
     return "\n".join(lines)
 
 
@@ -392,15 +393,16 @@ def _todo_line(items, person_work, completed_invites, slot):
         invited_pending = _unique_members(item for item in items if item.task.source_type == "INVITE")
         other_pending = pending - len(invited_pending)
         other = f"，另有 {other_pending} 人待评估" if other_pending else ""
-        return f"• 360°环评\n新增 {len(new)} 个邀请，共收到 {len(_unique_members(invitations))} 个邀请，还有 {len(invited_pending)} 人待评估{other}\n截止时间：{deadline}"
+        return f"• **360°环评**\n新增 {len(new)} 个邀请，共收到 {len(_unique_members(invitations))} 个邀请，还有 {len(invited_pending)} 人待评估{other}\n截止时间：{deadline}"
     if node.node_type == "reviewer_360_confirm":
         finished = len(completed_invites & _unique_members(items))
-        return f"• 360°确认\n{pending} 位下属的邀请关系待确认，其中 {finished} 人已完成邀请。\n最近截止时间：{deadline}"
+        return f"• **360°确认**\n{pending} 位下属的邀请关系待确认，其中 {finished} 人已完成邀请。\n最近截止时间：{deadline}"
+    stage = bold_card_name(node.name)
     if key == "manager-review":
-        return f"• {node.name}\n还有 {pending} 人待评估\n最近截止时间：{deadline}"
+        return f"• {stage}\n还有 {pending} 人待评估\n最近截止时间：{deadline}"
     if node.node_type == COMMUNICATION:
-        return f"• {node.name}\n还有 {pending} 人待提交最终反馈\n最近截止时间：{deadline}"
-    return f"• {node.name}\n截止时间：{deadline}"
+        return f"• {stage}\n还有 {pending} 人待提交最终反馈\n最近截止时间：{deadline}"
+    return f"• {stage}\n截止时间：{deadline}"
 
 
 async def _collect_todo(db, work, handlers, project_started, rule, slot, now, post):
@@ -421,7 +423,7 @@ async def _collect_todo(db, work, handlers, project_started, rule, slot, now, po
     for (cycle_id, recipient), items in by_person.items():
         lines = ["你有未完成的绩效评估任务，请前往绩效系统完成。"]
         for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
-            lines.extend(["", project_items[0].project.name])
+            lines.extend(["", bold_card_name(project_items[0].project.name)])
             lines.extend(_todo_line(group, possible[(cycle_id, recipient)], completed_invites, slot)
                          for group in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values())
         body = "\n".join(lines) + "\n\n" + _cycle_dates(items[0].cycle)
@@ -446,10 +448,10 @@ async def _collect_progress(db, work, rule, slot, now, post):
             for grp in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values():
                 count, rate = _progress(grp)
                 if count:
-                    stage_lines.extend([f"• {grp[0].node.name}", f"待完成：{count} 人 完成率：{rate}"])
+                    stage_lines.extend([f"• {bold_card_name(grp[0].node.name)}", f"待完成：{count} 人 完成率：{rate}"])
                     included.extend(grp)
             if stage_lines:
-                lines.extend(["", project_items[0].project.name, *stage_lines])
+                lines.extend(["", bold_card_name(project_items[0].project.name), *stage_lines])
         if included:
             lines.extend(["", _cycle_dates(items[0].cycle)])
             await post("progress_daily", f"{cycle_id}:{slot:%Y-%m-%d}", recipient, "绩效进度日报", "\n".join(lines),
@@ -482,21 +484,22 @@ async def _collect_communication(db, work, handlers, now, enabled_since, post):
             if not pending or last < enabled_since or not _due(slot, now, enabled_since):
                 continue
             first = pending[0]
-            names = "、".join(dict.fromkeys(item.node.name for item in pending))
+            names = dict.fromkeys(item.node.name for item in pending)
+            stages = "、".join(map(bold_card_name, names))
             if kind == "communication_executor":
-                lines = [f"{names}已截止，你还有 {len({item.task.id for item in pending})} 个沟通任务待完成。请前往绩效系统完成。"]
+                lines = [f"{stages}已截止，你还有 {len({item.task.id for item in pending})} 个沟通任务待完成。请前往绩效系统完成。"]
                 path = _href("/performance/project-management/reminder", cycle_id=cycle_id, node_key="communicate", source="communication-executor")
             else:
-                lines = [f"{names}已截止，你支持的团队的完成情况如下。请根据实际情况，提醒相关人员尽快完成。"]
+                lines = [f"{stages}已截止，你支持的团队的完成情况如下。请根据实际情况，提醒相关人员尽快完成。"]
                 for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
                     count, rate = _progress(project_items)
                     if count:
-                        lines.extend([project_items[0].project.name, f"待完成：{count} 人 完成率：{rate}"])
+                        lines.extend([bold_card_name(project_items[0].project.name), f"待完成：{count} 人 完成率：{rate}"])
                 path = _href("/performance/project-management/reminder", cycle_id=cycle_id, management_role=role, node_key="communicate")
             lines.extend(["", f"截止时间：{_deadline(last)}", _cycle_dates(first.cycle)])
             guard = _guard(kind, items, pending=pending, role=role)
             guard["cycle_id"] = cycle_id
-            await post(kind, str(cycle_id), recipient, f"{names}截止提醒", "\n".join(lines), path,
+            await post(kind, str(cycle_id), recipient, f"{'、'.join(names)}截止提醒", "\n".join(lines), path,
                        expires_at=slot + GRACE, guard=guard, scoped_link=kind == "communication_executor")
 
 

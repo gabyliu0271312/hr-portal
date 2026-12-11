@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.performance.calibration_completion_service import distribution_tips, member_key
 from app.performance.calibration_service import calibration_task_scope
 from app.performance.calibration_workspace_service import group_completed, scope_groups
+from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, bold_card_name
 from app.performance.models import (
     PROJECT_STATUS_STARTED,
     PerformanceAuthorizationSnapshotPerson,
@@ -85,7 +86,7 @@ def _stage_lines(rows, members, action):
         name = members.get(member_key(task))
         if name and name not in stages[node.name]:
             stages[node.name].append(name)
-    return "\n\n".join(f"{action}任务：{name}\n被评估人：{'、'.join(people)}" for name, people in stages.items())
+    return "\n\n".join(f"{action}任务：{bold_card_name(name)}\n被评估人：{'、'.join(people)}" for name, people in stages.items())
 
 
 async def _active_records(db, tasks):
@@ -411,7 +412,7 @@ async def enqueue_calibration_result_change(db, project, node, task, actor, prev
             title = "绩效结果变更"
             body = f"{display} 修改了 {name} 的绩效评估结果。\n{_cycle_lines(cycle)}"
         await enqueue(db, "cal_result_changed", f"{project.id}:{task.member_snapshot_id}:{task.target_employee_no}:{revision}", recipient,
-                      title, body, path, button_text="前往飞书绩效" if distribution else "前往查看",
+                      title, body, path, button_text=PERFORMANCE_CARD_BUTTON if distribution else "前往查看",
                       expires_at=datetime.now(UTC) + timedelta(days=7), guard={
                           "type": "delegation:calibration_result_changed", "source": task.id, "scope_keys": [item[0]["scope_key"] for item in affected],
                       })

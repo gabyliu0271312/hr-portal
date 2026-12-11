@@ -384,6 +384,7 @@ async def dispatch_notifications(db):
     from app.integrations.feishu.notification_service import send_notification
     from app.integrations.feishu.receiver_resolver import performance_notification_config, performance_task_url
     from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
+    from app.performance.lifecycle_notifications import bold_card_name
 
     now = datetime.now(UTC)
     rows = list((await db.execute(select(PerformanceReconsiderationNotification).where(
@@ -436,7 +437,7 @@ async def dispatch_notifications(db):
                 )
                 if config is None:
                     raise ValueError("TASK_HANDLER_IDENTITY_NOT_FOUND")
-                result = await send_notification(config, {"project_name": project.name, "task_id": task.id}, db,
+                result = await send_notification(config, {"project_name": bold_card_name(project.name), "task_id": task.id}, db,
                     biz_type="performance_reconsideration", biz_id=str(task.id))
                 if result.status != "success" or result.success_count < 1:
                     raise ValueError("; ".join(result.errors) or result.status)

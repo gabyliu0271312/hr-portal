@@ -8424,7 +8424,9 @@ async def create_task_delegation(
             content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。",
         ))
         if config:
-            notice_result = await send_notification(config, {"project_name": project.name, "node_name": node.name, "recipient_name": recipient.display_name}, db,
+            from app.performance.lifecycle_notifications import bold_card_name
+
+            notice_result = await send_notification(config, {"project_name": bold_card_name(project.name), "node_name": bold_card_name(node.name), "recipient_name": recipient.display_name}, db,
                 biz_type="performance_task_authorization", biz_id=str(record.id))
             notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
         else:
@@ -8524,7 +8526,9 @@ async def revoke_task_delegation(
         if str(task.handler_ref or "").strip():
             config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(title_template="绩效校准任务授权撤销通知", content_template="项目“{{project_name}}”中的“{{node_name}}”授权已撤销，被授权人的校准任务和由该任务授权产生的子任务已回收。"))
             if config:
-                notice_result = await send_notification(config, {"project_name": project.name, "node_name": node.name}, db,
+                from app.performance.lifecycle_notifications import bold_card_name
+
+                notice_result = await send_notification(config, {"project_name": bold_card_name(project.name), "node_name": bold_card_name(node.name)}, db,
                     biz_type="performance_task_authorization_revoke", biz_id=str(record.id))
                 notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
         record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": notification_status}
@@ -8691,7 +8695,7 @@ async def _performance_task_reminder_message(task, project, node, actor, db):
         available_at=getattr(task, "available_at", None), due_at=getattr(task, "due_at", None),
     ), SimpleNamespace(node_id=getattr(node, "node_id", ""), config=getattr(node, "config", {})),
         SimpleNamespace(settings=getattr(project, "settings", {})))[1]
-    from app.performance.lifecycle_notifications import local_date, local_time
+    from app.performance.lifecycle_notifications import bold_card_name, local_date, local_time
 
     values = {
         "title": f"{node.name}任务提醒",
@@ -8704,7 +8708,7 @@ async def _performance_task_reminder_message(task, project, node, actor, db):
         "reminder_name": actor.display_name if getattr(actor, "display_name", None) else getattr(actor, "effective_employee_no", None) or getattr(actor, "subject_id", ""), "assessee_name": assessee_name,
     }
     values["content"] = "\n".join([
-        values["description"], f"• {node.name}",
+        values["description"], f"• {bold_card_name(node.name)}",
         f"截止时间：{local_time(deadline)}", f"评估周期：{values['cycle_name']}",
         f"周期范围：{local_date(getattr(cycle, 'start_at', None))} - {local_date(getattr(cycle, 'end_at', None))}",
         "", f"提醒人：{values['reminder_name']}",
@@ -8718,7 +8722,7 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
     ).where(PerformanceAuthorizationSnapshotPerson.employee_no == str(task.handler_ref),
             PerformanceProjectMemberSnapshot.project_id == project.id, PerformanceProjectMemberSnapshot.id == task.member_snapshot_id)
     from urllib.parse import urlencode
-    from app.performance.lifecycle_notifications import performance_notice_url
+    from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, performance_notice_url
 
     kind = getattr(task, "task_kind", None) or getattr(node, "node_type", None)
     query = {"task_id": task.id, "project_id": project.id, "node": getattr(node, "node_id", "")}
@@ -8729,7 +8733,7 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
     url = performance_notice_url(f"{path}?{urlencode(query)}")
     config = await performance_notification_config(db, task.handler_ref, snapshot_people=snapshot_people,
         message=MessageConfig(title_template="{{title}}", content_template="{{content}}"),
-        card_button=CardButtonConfig(enabled=bool(url), text="前往飞书绩效", url=url or ""))
+        card_button=CardButtonConfig(enabled=bool(url), text=PERFORMANCE_CARD_BUTTON, url=url or ""))
     if config is None:
         from app.integrations.feishu.notification_service import _global_delivery_mode
         if await _global_delivery_mode(db) == "normal":

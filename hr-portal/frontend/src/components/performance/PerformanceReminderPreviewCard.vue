@@ -16,7 +16,7 @@
           <p v-if="preview.cycle_start_at || preview.cycle_end_at">周期范围：{{ formatPeriod(preview.cycle_start_at) }} - {{ formatPeriod(preview.cycle_end_at) }}</p>
         </div>
         <p class="reminder-preview-card__line reminder-preview-card__reminder" v-html="highlightMentions(`提醒人：@${preview.reminder_name}`, [preview.reminder_name])"></p>
-        <button type="button" class="reminder-preview-card__action" disabled>前往飞书绩效</button>
+        <button type="button" class="reminder-preview-card__action" disabled>前往创梦绩效</button>
       </div>
     </div>
   </div>

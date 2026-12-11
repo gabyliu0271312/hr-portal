@@ -65,7 +65,7 @@ describe('PerformanceMemberReminderDialog', () => {
     trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
     await flushPromises()
     expect(projectManagementApi.memberReminderPreview).toHaveBeenCalledWith(3, 'E001', { node_id: 'evaluation-1', task_id: 71, source_task_id: 11 })
-    expect(document.body.querySelector('.reminder-preview-card')).not.toBeNull()
+    expect(document.body.querySelector('.reminder-preview-card__action')?.textContent).toBe('前往创梦绩效')
     expect(projectManagementApi.memberRemind).not.toHaveBeenCalled()
     wrapper.unmount()
   })
