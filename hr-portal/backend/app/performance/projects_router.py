@@ -2874,11 +2874,15 @@ def _result_opening_scope(context: PerformanceAccessContext, grants: list[tuple[
 
 async def _opening_role_grants(db: AsyncSession, context: PerformanceAccessContext) -> list[tuple[PerformanceRole, PerformanceRoleAssignment]]:
     now = datetime.now(UTC)
+    assignment = PerformanceRoleAssignment
+    subject = and_(assignment.subject_type == context.subject_type, assignment.subject_id == context.subject_id) if context.subject_type != "EMPLOYEE" else False
+    if context.feishu_employee_session and context.employee_grant_subject_id is not None and context.effective_employee_no:
+        subject = or_(subject, and_(assignment.subject_type == "EMPLOYEE", assignment.subject_id == context.employee_grant_subject_id,
+                                   assignment.subject_employee_no == context.effective_employee_no))
     grants = list((await db.execute(select(PerformanceRole, PerformanceRoleAssignment).join(
         PerformanceRoleAssignment, PerformanceRoleAssignment.role_id == PerformanceRole.id,
     ).where(
-        PerformanceRoleAssignment.subject_type == context.subject_type,
-        PerformanceRoleAssignment.subject_id == context.subject_id,
+        subject,
         PerformanceRoleAssignment.is_active.is_(True),
         PerformanceRole.is_active.is_(True),
         PerformanceRole.role_type == "MANAGEMENT",

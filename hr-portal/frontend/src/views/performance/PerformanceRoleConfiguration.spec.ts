@@ -201,7 +201,7 @@ describe('PerformanceRoleDetail', () => {
   })
 
   it('cancels deletion without writing, preserves failures, then revokes only the current role', async () => {
-    roleAuthorizationApi.list.mockResolvedValueOnce({ items: [{ kind: 'user', authorization: { user_id: 12, display_name: '测试员工', updated_at: customRole.updated_at } }], total: 1 })
+    roleAuthorizationApi.list.mockResolvedValueOnce({ items: [{ kind: 'user', authorization: { user_id: 12, subject_type: 'EMPLOYEE', display_name: '测试员工', updated_at: customRole.updated_at } }], total: 1 })
     roleAuthorizationApi.revokeUser.mockRejectedValueOnce({ response: { data: { detail: '删除失败' } } }).mockResolvedValueOnce(undefined)
     const { UiButton: _button, ...detailStubs } = stubs
     const wrapper = mount(PerformanceRoleDetail, { global: { stubs: detailStubs }, attachTo: document.body })
@@ -220,7 +220,7 @@ describe('PerformanceRoleDetail', () => {
       expect(document.querySelector('.performance-anchored-confirm [role="alert"]')?.textContent).toBe('删除失败')
       confirmButtons()[1].click()
       await flushPromises()
-      expect(roleAuthorizationApi.revokeUser.mock.calls).toEqual([[8, 12], [8, 12]])
+      expect(roleAuthorizationApi.revokeUser.mock.calls).toEqual([[8, 12, 'EMPLOYEE'], [8, 12, 'EMPLOYEE']])
       expect(authRuleApi.remove).not.toHaveBeenCalled()
       expect(roleAuthorizationApi.list).toHaveBeenCalledTimes(2)
       expect(confirmButtons()).toHaveLength(0)

@@ -912,8 +912,11 @@ export const performanceRoleApi = {
     await api.delete(`/performance/permission-settings/roles/${id}`)
   },
 }
+export type PerformanceAuthorizationSubject = 'EMPLOYEE' | 'PORTAL_USER'
+
 export interface PerformanceUserAuthorization {
   user_id: number
+  subject_type?: PerformanceAuthorizationSubject
   display_name: string
   login_name: string
   employee_no: string
@@ -944,15 +947,15 @@ export const performanceUserAuthorizationApi = {
     const { data } = await api.get(userAuthorizationPath + '/options', { params: { keyword: keyword || undefined, offset: offset || undefined } })
     return data
   },
-  async save(userId: number, roleIds: number[], expectedRevision?: string): Promise<PerformanceUserAuthorization> {
-    const payload = { user_id: userId, role_ids: roleIds }
+  async save(userId: number, roleIds: number[], expectedRevision: string | undefined, subjectType: PerformanceAuthorizationSubject, employeeNo?: string): Promise<PerformanceUserAuthorization> {
+    const payload = { user_id: userId, role_ids: roleIds, subject_type: subjectType, employee_no: subjectType === 'EMPLOYEE' ? employeeNo : undefined }
     const { data } = expectedRevision === undefined
       ? await api.post(userAuthorizationPath, payload)
       : await api.put(`${userAuthorizationPath}/${userId}`, { ...payload, expected_revision: expectedRevision })
     return data
   },
-  async revoke(userId: number): Promise<void> {
-    await api.delete(`${userAuthorizationPath}/${userId}`)
+  async revoke(userId: number, subjectType?: PerformanceAuthorizationSubject): Promise<void> {
+    await api.delete(`${userAuthorizationPath}/${userId}`, { params: { subject_type: subjectType } })
   },
 }
 
@@ -986,8 +989,8 @@ export const performanceRoleAuthorizationApi = {
     const { data } = await api.get(roleAuthorizationsPath(roleId), { params: { page, page_size: pageSize } })
     return data
   },
-  async revokeUser(roleId: number, userId: number): Promise<void> {
-    await api.delete(`${roleAuthorizationsPath(roleId)}/users/${userId}`)
+  async revokeUser(roleId: number, userId: number, subjectType?: PerformanceAuthorizationSubject): Promise<void> {
+    await api.delete(`${roleAuthorizationsPath(roleId)}/users/${userId}`, { params: { subject_type: subjectType } })
   },
 }
 

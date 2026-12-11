@@ -72,9 +72,20 @@ describe('PerformanceAuthorizationDialog', () => {
     await wrapper.vm.$nextTick()
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
-    expect(userApi.save).toHaveBeenCalledWith(8, [11, 13], undefined)
+    expect(userApi.save).toHaveBeenCalledWith(8, [11, 13], undefined, 'EMPLOYEE', undefined)
     expect(wrapper.emitted('saved')).toHaveLength(1)
     expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+  })
+
+  it('uses the shared global form labels for both required user authorization fields', () => {
+    const wrapper = mount(PerformanceAuthorizationDialog, {
+      props: { modelValue: true, mode: 'users' },
+      global: { stubs: { ...stubs, PerformanceFormItem: false } },
+    })
+    const labels = wrapper.findAll('.performance-form-item__label--global')
+    expect(labels.map(label => label.get('.performance-required-label__text').text())).toEqual(['选择用户', '授权角色'])
+    expect(labels.map(label => label.get('.performance-required-label__mark').text())).toEqual(['*', '*'])
+    wrapper.unmount()
   })
 
   it('locks the role and adds only its assignment without replacing existing roles', async () => {
@@ -87,7 +98,7 @@ describe('PerformanceAuthorizationDialog', () => {
     roles.vm.$emit('update:modelValue', ['13'])
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
-    expect(userApi.save).toHaveBeenCalledWith(8, [11], undefined)
+    expect(userApi.save).toHaveBeenCalledWith(8, [11], undefined, 'EMPLOYEE', undefined)
     expect(wrapper.emitted('saved')).toHaveLength(1)
     wrapper.unmount()
   })
@@ -127,7 +138,7 @@ describe('PerformanceAuthorizationDialog', () => {
     expect(wrapper.getComponent(PerformanceSearchSelect).props('modelValue')).toEqual(['11'])
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
-    expect(userApi.save).toHaveBeenCalledWith(8, [11], 'observed-revision')
+    expect(userApi.save).toHaveBeenCalledWith(8, [11], 'observed-revision', 'PORTAL_USER', undefined)
   })
 
   it('keeps the form open on failure and blocks empty assignments', async () => {
@@ -181,6 +192,10 @@ describe('PerformanceAuthorizationDialog', () => {
       expect(picker.get('.performance-select-shell__tag-content').text()).toContain('当前人员')
       expect(picker.props('options')).toEqual([expect.objectContaining({ value: '9' })])
       expect(picker.find('[role="listbox"]').exists()).toBe(false)
+      wrapper.findAllComponents(PerformanceSearchSelect).at(-1)!.vm.$emit('update:modelValue', ['11'])
+      await wrapper.vm.$nextTick()
+      await wrapper.findAll('button').find(button => button.text() === '保存')!.trigger('click')
+      expect(userApi.save).toHaveBeenCalledWith(9, [11], undefined, 'EMPLOYEE', 'E9')
     } finally {
       wrapper.unmount()
       vi.useRealTimers()

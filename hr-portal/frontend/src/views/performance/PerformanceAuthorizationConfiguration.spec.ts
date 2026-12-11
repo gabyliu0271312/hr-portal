@@ -23,7 +23,7 @@ function mountPage() {
   ] })
   return mount(PerformanceAuthorizationConfiguration, {
     global: { plugins: [router], stubs: {
-      PerformanceManagementTable: { props: ['rows', 'columns', 'emptyText', 'loadingText', 'loading', 'total'], template: '<div class="management-table"><div v-for="column in columns" :key="column.key" class="column">{{ column.label }}</div><div v-for="row in rows" :key="row.id || row.user_id"><template v-for="column in columns" :key="column.key"><slot name="cell" :row="row" :column="column" /></template></div><slot v-if="loading || !rows.length" name="empty" :loading="loading" :text="loading ? loadingText : emptyText" /></div>' },
+      PerformanceManagementTable: { props: ['rows', 'columns', 'emptyText', 'loadingText', 'loading', 'total'], template: '<div class="management-table"><div v-for="column in columns" :key="column.key" class="column">{{ column.label }}</div><div v-for="row in rows" :key="row.subjectKey || row.id || row.user_id"><template v-for="column in columns" :key="column.key"><slot name="cell" :row="row" :column="column" /></template></div><slot v-if="loading || !rows.length" name="empty" :loading="loading" :text="loading ? loadingText : emptyText" /></div>' },
       PerformancePermissionButton: { props: ['ariaLabel'], emits: ['click'], template: '<button :aria-label="ariaLabel" @click="$emit(\'click\')"><slot /></button>' },
       PerformanceAuthorizationDialog: { props: ['modelValue', 'mode', 'authorization', 'rule'], emits: ['update:modelValue', 'saved'], template: '<div v-if="modelValue" role="dialog">{{ mode }}</div>' },
       PerformanceConfirmDialog: { props: ['modelValue'], emits: ['update:modelValue', 'confirm'], template: '<div v-if="modelValue" role="alertdialog"><button class="confirm" @click="$emit(\'confirm\')">确认</button></div>' },
@@ -113,6 +113,20 @@ describe('PerformanceAuthorizationConfiguration', () => {
     await flushPromises()
     expect(wrapper.vm.$router.currentRoute.value).toMatchObject({ name: 'PerformancePermissionRoleDetail', params: { roleId: '12' }, query: {} })
     expect(ruleApi.options).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('distinguishes a legacy Portal grant from the employee grant even when the IDs match', async () => {
+    const base = { user_id: 8, display_name: '测试员工', employee_no: 'E8', roles: [{ id: 11, name: '角色一' }] }
+    userApi.list.mockResolvedValue({ total: 2, items: [{ ...base, subject_type: 'EMPLOYEE' }, { ...base, subject_type: 'PORTAL_USER' }] })
+    const wrapper = mountPage()
+    await flushPromises()
+    const rows = wrapper.getComponent(PerformanceManagementTable).props('rows')
+    expect(rows).toEqual([expect.objectContaining({ subjectKey: 'EMPLOYEE:8' }), expect.objectContaining({ subjectKey: 'PORTAL_USER:8' })])
+    expect(wrapper.text()).toContain('测试员工（旧 Portal 授权）')
+    await wrapper.findAll('[aria-label="撤销授权"]')[0].trigger('click')
+    await wrapper.get('.confirm').trigger('click')
+    expect(userApi.revoke).toHaveBeenCalledWith(8, 'EMPLOYEE')
     wrapper.unmount()
   })
 

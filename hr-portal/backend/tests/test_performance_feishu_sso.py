@@ -15,7 +15,7 @@ from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, inspect, select
+from sqlalchemy import BigInteger, Column, Integer, MetaData, String, Table, create_engine, inspect, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles, deregister
 from sqlalchemy.orm import Session
@@ -27,7 +27,8 @@ from app.core.db import Base, get_session
 from app.core.deps import current_user
 from app.core.jwt import create_access_token, create_performance_system_access_token, decode_token_payload
 from app.performance.auth_context import get_performance_access_context, require_performance_permission, resolve_trusted_performance_actor
-from app.performance.models import PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
+from app.performance.models import PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
+from app.performance.role_configuration_router import router as role_router
 from app.performance.models import PerformanceAuthRule, PerformanceIdentityLink, PerformancePermission, PerformanceRole, PerformanceRoleAssignment, PerformanceRolePermission, PerformanceSystemAccount
 from app.identity_switch.models import IdentitySwitchSetting
 from app.performance.router import router
@@ -58,6 +59,12 @@ class Db:
     async def scalars(self, statement):
         return self.session.scalars(statement)
 
+    def add(self, row):
+        self.session.add(row)
+
+    async def flush(self):
+        self.session.flush()
+
     async def commit(self):
         self.session.commit()
 
@@ -65,12 +72,13 @@ class Db:
 @pytest.fixture
 def api(monkeypatch, tmp_path):
     compiles(JSONB, 'sqlite')(lambda *args, **kwargs: 'JSON')
+    compiles(BigInteger, 'sqlite')(lambda *args, **kwargs: 'INTEGER')
     engine = create_engine(f'sqlite:///{tmp_path / "test.db"}', connect_args={'check_same_thread': False})
     roster = Table('roster', MetaData(), Column('id', Integer, primary_key=True), *[Column(k, String) for k in
                    ('employee_no', 'full_name', 'employment_status', 'corporate_email', 'mobile_phone')])
     roster.create(engine)
     monkeypatch.setattr(performance_employee, 'employee_roster_table', lambda: roster)
-    models = (PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, IdentitySwitchSetting, User, Role, Menu, RoleMenu, UserRole, PerformanceRole, PerformanceRoleAssignment,
+    models = (PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, IdentitySwitchSetting, User, Role, Menu, RoleMenu, UserRole, PerformanceRole, PerformanceRoleAssignment,
               PerformanceAuthRule, PerformanceIdentityLink, PerformanceSystemAccount, PerformanceRolePermission, PerformancePermission)
     Base.metadata.create_all(engine, tables=[m.__table__ for m in models])
     path = Path(__file__).resolve().parents[1] / 'alembic/versions/0337_perf_feishu_state.py'
@@ -120,6 +128,7 @@ def api(monkeypatch, tmp_path):
     app = FastAPI()
     app.include_router(router, prefix='/api/v1')
     app.include_router(portal_auth.router, prefix='/api/v1')
+    app.include_router(role_router, prefix='/api/v1')
 
     async def avatars(*args, **kwargs):
         return {}
@@ -160,6 +169,7 @@ def api(monkeypatch, tmp_path):
             assert not inspect(conn).has_table(oauth.STATE.name)
     engine.dispose()
     deregister(JSONB)
+    deregister(BigInteger)
 
 
 def start(api):
@@ -224,6 +234,36 @@ def test_live_employee_without_portal_and_no_confusion(api, monkeypatch):
     monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', True)
     api.session.execute(api.roster.update().values(employment_status='离职')); api.session.commit()
     assert api.client.get(AUTH + '/context', headers=h).status_code == 403 and callback(api).status_code == 403
+
+
+@pytest.mark.parametrize('has_portal', [False, True])
+def test_employee_authorization_applies_to_existing_feishu_session_without_granting_portal(api, has_portal):
+    if has_portal:
+        add_portal(api)
+    key = 'performance.frontend.authorize-evaluation-tasks'
+    api.session.add_all([
+        PerformanceRole(id=601, code='custom.employee-manager', name='授权角色', role_type='MANAGEMENT', is_system=False),
+        PerformancePermission(id=601, name='评估授权', category='frontend', code=key),
+        PerformanceRolePermission(role_id=601, permission_id=601),
+    ])
+    api.session.commit()
+    h = auth(callback(api).json()['access_token'])
+    ctx = lambda: api.client.get(AUTH + '/context', headers=h).json()
+    assert key not in ctx()['permission_codes']
+    path = '/api/v1/performance/permission-settings/roles/user-authorizations'
+    response = api.client.post(path, headers=api.admin, json={
+        'user_id': 91, 'subject_type': 'EMPLOYEE', 'employee_no': '0009', 'role_ids': [601],
+    })
+    assert response.status_code == 201, response.text
+    assert key in ctx()['permission_codes']
+    assert api.client.get('/portal', headers=h).status_code == 401
+    if has_portal:
+        portal_ctx = api.client.get(AUTH + '/context', headers=auth(create_access_token(7))).json()
+        assert key not in portal_ctx['permission_codes']
+    else:
+        assert not ctx()['can_switch_to_portal'] and not api.session.scalars(select(User)).all()
+    assert api.client.delete(path + '/91', headers=api.admin, params={'subject_type': 'EMPLOYEE'}).status_code == 204
+    assert key not in ctx()['permission_codes']
 
 
 def add_portal(api, *, active=True, email='person@example.test'):
@@ -343,5 +383,5 @@ def test_portal_switcher_checks_independent_entry_without_granting_menus(api, mo
     api.session.execute(api.roster.update().values(employment_status='离职')); api.session.commit()
     assert not me()['can_enter_performance_independently']
     monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
-    monkeypatch.setattr(performance_employee, '_roster', lambda: pytest.fail('disabled independent entry queried the roster'))
+    monkeypatch.setattr(performance_employee, 'employee_identity_roster', lambda: pytest.fail('disabled independent entry queried the roster'))
     assert not me()['can_enter_performance_independently']

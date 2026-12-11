@@ -15,6 +15,7 @@ SYSTEM_ACCOUNT_TYPE_SUPER_ADMIN = "PERFORMANCE_SUPER_ADMIN"
 SYSTEM_ACCOUNT_TYPE_ADMIN = "PERFORMANCE_ADMIN"
 SUBJECT_TYPE_PORTAL_USER = "PORTAL_USER"
 SUBJECT_TYPE_SYSTEM_ACCOUNT = "SYSTEM_ACCOUNT"
+SUBJECT_TYPE_EMPLOYEE = "EMPLOYEE"
 SCOPE_TYPE_GLOBAL = "GLOBAL"
 SCOPE_TYPE_ORG = "ORG"
 SCOPE_TYPE_PROJECT = "PROJECT"
@@ -420,8 +421,12 @@ class PerformanceRoleAssignment(Base):
     __tablename__ = "performance_role_assignments"
     __table_args__ = (
         CheckConstraint(
-            "subject_type IN ('PORTAL_USER', 'SYSTEM_ACCOUNT')",
+            "subject_type IN ('PORTAL_USER', 'SYSTEM_ACCOUNT', 'EMPLOYEE')",
             name="ck_performance_role_assignment_subject_type",
+        ),
+        CheckConstraint(
+            "subject_type <> 'EMPLOYEE' OR (subject_employee_no IS NOT NULL AND subject_employee_no <> '' AND scope_type = 'GLOBAL' AND scope_ref = 'GLOBAL')",
+            name="ck_performance_role_assignment_employee",
         ),
         CheckConstraint(
             "scope_type IN ('GLOBAL', 'ORG', 'PROJECT')",
@@ -440,6 +445,7 @@ class PerformanceRoleAssignment(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     subject_type: Mapped[str] = mapped_column(String(32), nullable=False)
     subject_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    subject_employee_no: Mapped[str | None] = mapped_column(String(128))
     role_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("performance_roles.id", ondelete="CASCADE"), nullable=False
     )

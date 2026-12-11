@@ -4,12 +4,12 @@
     <template #actions><UiButton variant="primary" :disabled="loading || loadFailed" :loading="saving" @click="save">保存</UiButton></template>
     <form class="authorization-form" @submit.prevent="save">
       <UiSurface class="authorization-surface" radius="all" shadow min-width="0">
-        <PerformanceFormItem label="选择用户" required compact :invalid="userRequired" error-message="请选择用户">
-          <PerformancePersonSelect v-model="userId" :options="people" open-on-search options-source="remote" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search inline-popup tag-shape="round" @search="searchPeople" @close="closePeopleSearch">
+        <PerformanceFormItem label="选择用户" required compact global-label :invalid="userRequired" error-message="请选择用户">
+          <PerformancePersonSelect :model-value="userId" :options="people" @update:model-value="selectUser" open-on-search options-source="remote" aria-label="选择用户" :aria-invalid="userRequired" placeholder="请选择授权用户" :disabled="saving || Boolean(authorization)" :loading="searching" :empty-text="searchFailed ? '人员搜索失败，请重新输入' : undefined" keep-selected-on-search inline-popup tag-shape="round" @search="searchPeople" @close="closePeopleSearch">
             <template v-if="nextPeopleOffset !== null" #footer><UiButton variant="text" :disabled="searching" @click="loadMorePeople">{{ searchFailed ? '重试加载更多' : '加载更多' }}</UiButton></template>
           </PerformancePersonSelect>
         </PerformanceFormItem>
-        <PerformanceFormItem label="授权角色" required compact :invalid="roleRequired" error-message="请选择至少一个授权角色">
+        <PerformanceFormItem label="授权角色" required compact global-label :invalid="roleRequired" :hint="authorization?.subject_type === 'PORTAL_USER' && !lockedRole ? '旧 Portal 授权只可移除角色，新增请选择绩效员工。' : undefined" error-message="请选择至少一个授权角色">
           <PerformanceSearchSelect v-model="roleIds" :options="roles" aria-label="授权角色" :aria-invalid="roleRequired" placeholder="请选择授权角色" multiple inline-popup :disabled="Boolean(lockedRole) || loading || saving || loadFailed" :tag-closable="!lockedRole" />
         </PerformanceFormItem>
         <p v-if="error" class="authorization-error" role="alert">{{ error }} <UiButton v-if="loadFailed" variant="text" @click="loadRoles">重试</UiButton></p>
@@ -33,6 +33,7 @@ type AuthorizationFormRecord = Omit<PerformanceUserAuthorization, 'revision'> & 
 const props = defineProps<{ modelValue: boolean; mode: 'users' | 'rules'; authorization?: AuthorizationFormRecord | null; rule?: PerformanceAuthRule | null; lockedRole?: Pick<PerformanceRoleListItem, 'id' | 'name'> }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 const userId = ref<string | string[] | null>(null)
+const selectedEmployeeNo = ref<string>()
 const roleIds = ref<string | string[] | null>([])
 const people = ref<PerformanceSearchSelectOption[]>([])
 const roleOptions = ref<PerformanceUserAuthorizationOptions['roles']>([])
@@ -52,7 +53,8 @@ let searchVersion = 0
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const roles = computed(() => {
   if (props.lockedRole) return [{ value: String(props.lockedRole.id), label: props.lockedRole.name }]
-  const available = roleOptions.value.map(role => ({ value: String(role.id), label: role.name, disabled: !role.assignable }))
+  const legacy = props.authorization && props.authorization.subject_type !== 'EMPLOYEE'
+  const available = roleOptions.value.map(role => ({ value: String(role.id), label: role.name, disabled: !role.assignable || Boolean(legacy && !props.authorization?.role_ids.includes(role.id)) }))
   for (const role of props.authorization?.roles ?? []) {
     if (!available.some(option => option.value === String(role.id))) available.push({ value: String(role.id), label: `${role.name}（已停用或不可用，请移除）`, disabled: true })
   }
@@ -113,6 +115,11 @@ function searchPeople(keyword: string) {
 function loadMorePeople() {
   if (!searching.value && nextPeopleOffset.value !== null) void fetchPeople(nextPeopleOffset.value)
 }
+function selectUser(value: string | string[] | null) {
+  userId.value = value
+  selectedEmployeeNo.value = people.value.find(person => person.value === value)?.subLabel
+}
+
 async function save() {
   if (saving.value || loading.value || loadFailed.value) return
   submitted.value = true
@@ -123,7 +130,8 @@ async function save() {
   if (props.authorization && !props.authorization.revision) { error.value = '请刷新列表后重新编辑'; return }
   saving.value = true
   try {
-    await performanceUserAuthorizationApi.save(Number(userId.value), props.lockedRole ? [props.lockedRole.id] : roleIds.value.map(Number), props.authorization?.revision)
+    const subjectType = props.authorization ? props.authorization.subject_type ?? 'PORTAL_USER' : 'EMPLOYEE'
+    await performanceUserAuthorizationApi.save(Number(userId.value), props.lockedRole ? [props.lockedRole.id] : roleIds.value.map(Number), props.authorization?.revision, subjectType, subjectType === 'EMPLOYEE' ? selectedEmployeeNo.value : undefined)
     emit('saved')
     emit('update:modelValue', false)
   } catch (e: any) {
@@ -143,6 +151,7 @@ watch(() => [props.modelValue, props.mode, props.authorization, props.lockedRole
   roleOptions.value = []
   const authorization = props.authorization
   userId.value = authorization ? String(authorization.user_id) : null
+  selectedEmployeeNo.value = authorization?.employee_no
   people.value = authorization ? [personOption(String(authorization.user_id), authorization.display_name, authorization.employee_no)] : []
   roleIds.value = props.lockedRole ? [String(props.lockedRole.id)] : authorization?.role_ids.map(String) ?? []
   if (props.modelValue && props.mode === 'users' && !props.lockedRole) void loadRoles()
@@ -153,6 +162,5 @@ onBeforeUnmount(() => { ++loadVersion; resetPeopleSearch() })
 <style scoped>
 .authorization-form { box-sizing: border-box; width: 100%; min-width: 0; padding: var(--performance-form-surface-page-gap); }
 .authorization-surface { display: flex; flex-direction: column; gap: var(--spacing-5); width: min(100%, var(--performance-form-surface-width)); margin-inline: auto; }
-.authorization-surface :deep(.performance-form-item__label) { font-weight: var(--font-weight-medium); }
 .authorization-error { margin: 0; color: var(--performance-field-error-color); }
 </style>

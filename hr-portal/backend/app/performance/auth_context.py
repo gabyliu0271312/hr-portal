@@ -31,6 +31,7 @@ from app.performance.models import (
     PerformanceRoleAssignment,
     PerformanceRolePermission,
     PerformanceSystemAccount,
+    SUBJECT_TYPE_EMPLOYEE,
     SUBJECT_TYPE_PORTAL_USER,
     SUBJECT_TYPE_SYSTEM_ACCOUNT,
 )
@@ -62,6 +63,7 @@ class PerformanceAccessContext:
     management_project_id: int | None = None
     can_switch_to_portal: bool = False
     feishu_employee_session: bool = False
+    employee_grant_subject_id: int | None = None
 
 
 def management_request_context(request, context):
@@ -256,8 +258,12 @@ async def load_active_authorization(
     db: AsyncSession,
     subject_type: str,
     subject_id: int,
+    *,
+    subject_employee_no: str | None = None,
 ) -> tuple[tuple[PerformanceRoleGrant, ...], tuple[str, ...]]:
     """Load active roles and permissions at request time instead of caching them in JWT."""
+    if subject_type == SUBJECT_TYPE_EMPLOYEE and not subject_employee_no:
+        return (), ()
     now = datetime.now(UTC)
     assignment_filter = (
         PerformanceRoleAssignment.subject_type == subject_type,
@@ -274,6 +280,8 @@ async def load_active_authorization(
             PerformanceRoleAssignment.ends_at > now,
         ),
     )
+    if subject_type == SUBJECT_TYPE_EMPLOYEE:
+        assignment_filter += (PerformanceRoleAssignment.subject_employee_no == subject_employee_no,)
     role_rows = (
         await db.execute(
             select(
@@ -388,6 +396,14 @@ async def get_performance_access_context(
         context = await _portal_context(db, user, employee) if user else PerformanceAccessContext(
             "EMPLOYEE", -employee.id, employee.name or employee.employee_no, None, ("performance.app",), (), (),
             effective_employee_no=employee.employee_no, feishu_employee_session=True,
+        )
+        grants, codes = await load_active_authorization(
+            db, SUBJECT_TYPE_EMPLOYEE, employee.id, subject_employee_no=employee.employee_no,
+        )
+        context = replace(context,
+            employee_grant_subject_id=employee.id,
+            role_grants=tuple(dict.fromkeys((*context.role_grants, *grants))),
+            permission_codes=tuple(dict.fromkeys((*context.permission_codes, *codes))),
         )
     elif token_subject_type == TOKEN_SUBJECT_TYPE_PERFORMANCE_SYSTEM_ACCOUNT:
         account = await db.get(PerformanceSystemAccount, subject_id)

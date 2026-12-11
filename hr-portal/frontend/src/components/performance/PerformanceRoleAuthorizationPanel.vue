@@ -30,7 +30,7 @@ const ruleOptions = usePerformanceAuthorizationRuleOptions(computed(() => record
 const rows = computed(() => records.value.map(record => {
   const item = record.kind === 'user' ? record.authorization : record.rule
   return {
-    id: record.kind === 'user' ? `user-${record.authorization.user_id}` : `rule-${record.rule.id}`,
+    id: record.kind === 'user' ? `user-${record.authorization.subject_type ?? 'PORTAL_USER'}-${record.authorization.user_id}` : `rule-${record.rule.id}`,
     record,
     updatedBy: item.updated_by,
     updatedAt: formatDisplayDateTime(item.updated_at),
@@ -94,7 +94,7 @@ async function confirmDelete() {
   if (!record || deletePending.value) return
   deletePending.value = true
   try {
-    if (record.kind === 'user') await performanceRoleAuthorizationApi.revokeUser(props.role.id, record.authorization.user_id)
+    if (record.kind === 'user') await performanceRoleAuthorizationApi.revokeUser(props.role.id, record.authorization.user_id, record.authorization.subject_type)
     else await performanceAuthRuleApi.remove(record.rule.id)
     closeDelete()
     await load()
@@ -125,7 +125,7 @@ async function confirmDelete() {
       </template>
       <template #cell="{ row, column, value }">
         <template v-if="column.key === 'person'">
-          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" record tag :display-name="row.record.authorization.display_name" v-bind="personAvatarProps(ruleOptions.people.get(row.record.authorization.employee_no))" />
+          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" record tag :display-name="row.record.authorization.subject_type === 'PORTAL_USER' ? `${row.record.authorization.display_name}（旧 Portal 授权）` : row.record.authorization.display_name" v-bind="personAvatarProps(ruleOptions.people.get(row.record.authorization.employee_no))" />
           <PerformanceAuthorizationRuleSummary v-else :scope="row.record.rule.or_scope" :options="ruleOptions" />
         </template>
         <template v-else-if="column.key === 'updatedBy'">
