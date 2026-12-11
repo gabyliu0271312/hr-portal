@@ -5,6 +5,14 @@
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>HR 提效工具</title>
+    <script>
+      {
+        const path = location.pathname.replace(/\/$/, '')
+        const business = (path === '/performance' || path.startsWith('/performance/'))
+          && path !== '/performance/settings' && !path.startsWith('/performance/settings/')
+        if (business || path === '/auth/performance/feishu/callback') document.title = '创梦绩效'
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>
