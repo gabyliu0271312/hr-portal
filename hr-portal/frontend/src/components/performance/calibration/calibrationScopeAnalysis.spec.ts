@@ -18,7 +18,7 @@ const ratings = [{ key: 'excellent', label: '优秀', color: null }, { key: 'nor
 const matrix = { source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 1, completed_count: 1, pending_count: 0, ratings, pending_rows: [], completed_rows: [], indicators: [{ key: 'rating:one', label: '贡献' }, { key: 'rating:two', label: '协作' }], indicatorKey: 'rating:one' }
 const member = { id: 123, task_id: 987, employee_no: 'E1', display_name: '成员', can_view_detail: true, ...otherScope }
 const global = { stubs: {
-  ProjectPerformanceMatrix: defineComponent({ name: 'ProjectPerformanceMatrix', props: ['provider', 'peopleProvider'], emits: ['open-member'], setup(props) { onMounted(() => props.provider()) }, template: '<button class="matrix-person" @click="$emit(\'open-member\', {project_id:20,employee_no:\'E1\',can_view_detail:true})">成员</button>' }),
+  ProjectPerformanceMatrix: defineComponent({ name: 'ProjectPerformanceMatrix', props: ['provider', 'peopleProvider'], emits: ['open-member'], setup(props) { onMounted(() => props.provider()); return { member } }, template: '<button class="matrix-person" @click="$emit(\'open-member\', member)">成员</button>' }),
   ProjectStatisticsReportPanel: { name: 'ProjectStatisticsReportPanel', components: { PerformanceWorkspaceFilter }, props: ['provider', 'comparisonProvider', 'peopleProvider', 'allowComments', 'allowExamples', 'cycleId', 'filters', 'filterOptionsProvider'], emits: ['update:filters'], template: '<PerformanceWorkspaceFilter :cycle-id="cycleId" :model-value="filters" :options-provider="filterOptionsProvider" @update:model-value="$emit(\'update:filters\', $event)" />' },
   PerformanceSearchSelect: true,
 } }
@@ -41,13 +41,16 @@ describe('calibration shared analysis contracts', () => {
     wrapper.unmount()
   })
 
-  it('re-resolves the real calibration task rather than treating a member root id as task id', async () => {
-    const wrapper = mount(CalibrationScopeAnalysis, { props: { scopes: [scope, otherScope], cycleId: 3, tab: 'matrix' }, global })
+  it.each(['matrix', 'report'] as const)('resolves exactly one employee and the clicked scope/task from %s', async tab => {
+    const filters = { logic: 'and' as const, conditions: [{ key: 'name', op: 'in' as const, values: ['E1'] }] }
+    const wrapper = mount(CalibrationScopeAnalysis, { props: { scopes: [scope, { ...scope, project_id: 20 }, otherScope], cycleId: 3, tab, filters }, global })
     await flushPromises()
-    vi.mocked(api.get).mockResolvedValueOnce({ data: { items: [member], total: 1 } })
-    await wrapper.get('.matrix-person').trigger('click'); await flushPromises()
+    vi.mocked(api.get).mockClear().mockResolvedValueOnce({ data: { items: [member], total: 1 } })
+    wrapper.getComponent(tab === 'matrix' ? ProjectPerformanceMatrix : ProjectStatisticsReportPanel).vm.$emit('open-member', member)
+    await flushPromises()
     expect(wrapper.emitted('open-member')?.[0]?.[0]).toMatchObject({ node: { scope_key: 'scope-b', project_id: 20, node_id: 'calibration', phase_id: 'phase-b' }, member: { task_id: 987, id: 123 } })
-    expect(vi.mocked(api.get).mock.lastCall?.[0]).toBe('/performance/review/calibration-analysis/members')
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(api.get).mock.lastCall).toEqual(['/performance/review/calibration-analysis/members', { params: expect.objectContaining({ cycle_id: 3, scope_keys: '["scope-b"]', employee_no: 'E1', keyword: undefined, page: 1, page_size: 1, filters: JSON.stringify(filters) }) }])
     wrapper.unmount()
   })
 
@@ -98,13 +101,14 @@ describe('calibration shared analysis contracts', () => {
     wrapper.unmount()
   })
 
-  it('does not fetch details for a denied member or invent missing task ids', async () => {
+  it.each([{ task_id: undefined }, { task_id: 123 }, { project_id: 10 }, { phase_id: 'phase-a' }, { node_id: 'other' }, { scope_key: 'scope-a' }, { employee_no: 'E10' }, { can_view_detail: false }])('does not open a mismatched member or continue paging: %o', async mismatch => {
     const wrapper = mount(CalibrationScopeAnalysis, { props: { scopes: [scope, otherScope], cycleId: 3, tab: 'matrix' }, global })
     await flushPromises(); vi.mocked(api.get).mockClear()
     wrapper.getComponent(ProjectPerformanceMatrix).vm.$emit('open-member', { employee_no: 'E1', project_id: 20, can_view_detail: false })
     await flushPromises(); expect(api.get).not.toHaveBeenCalled()
-    vi.mocked(api.get).mockResolvedValueOnce({ data: { items: [{ ...member, task_id: undefined }], total: 1 } })
+    vi.mocked(api.get).mockResolvedValueOnce({ data: { items: [{ ...member, ...mismatch }], total: 1 } })
     await wrapper.get('.matrix-person').trigger('click'); await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('open-member')).toBeUndefined()
     expect(wrapper.text()).toContain('暂无可查看的校准任务')
     wrapper.unmount()

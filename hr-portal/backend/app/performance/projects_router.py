@@ -553,7 +553,7 @@ async def _reference_tabs(
         has_okr_reference = True
         order.append("reference-okr")
 
-    result = await _node_reference_tabs(task, node, project, actor_ref, db, template, references, context=context, **({"view": view, "tab": tab} if view == "drawer" else {})) if references else []
+    result = await _node_reference_tabs(task, node, project, actor_ref, db, template, references, context=context, view=view, tab=tab) if references else []
     if has_okr_reference:
         from app.performance.okr_policy import task_okr_access_allowed
         has_okr_reference = await task_okr_access_allowed(db, task, node, project)
@@ -836,7 +836,17 @@ async def _node_reference_tabs(
         relation = _viewable_node_reference(template, reference_node_id) or {}
         content_loaded = view != "drawer" or tab == f"reference-{reference_node.node_id}"
         reference_template = (reference_node.config or {}).get("template") or {}
-        if _is_reviewer_360_reference(reference_template):
+        reviewer_reference = _is_reviewer_360_reference(reference_template)
+        if view == "edit" and tab != f"reference-{reference_node.node_id}":
+            result.append({
+                "key": f"reference-{reference_node.node_id}", "node_id": reference_node.node_id,
+                "node_name": (relation.get("reference_settings") or {}).get("page_name") or reference_node.name,
+                "kind": "reviewer_360" if reviewer_reference else "node", "content_loaded": False,
+                "task_id": source.id if source and not reviewer_reference else None,
+                "employee_no": task.target_employee_no, "status": status, "form_schema": [], "answers": {}, "can_remind": False,
+            })
+            continue
+        if reviewer_reference:
             deadline = _task_window(source, reference_node, project)[1] if source else _parse_time((_node_timing(project, reference_node) or {}).get("end_at"))
             feedback = await _reviewer_360_reference(project, task.member_snapshot_id, task.target_employee_no, reference_node, source_task, relation, db, content_loaded=content_loaded, viewer_ref=actor_ref)
             result.append({
@@ -1210,7 +1220,7 @@ async def _task_visible_content(task: PerformanceNodeTask, node: PerformanceProj
     return schema, answers
 
 
-async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProjectNodeSnapshot, context: PerformanceAccessContext, db: AsyncSession, *, view=None, tab=None):
+async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProjectNodeSnapshot, context: PerformanceAccessContext, db: AsyncSession, *, view=None, tab=None, defer_references=False):
     project = await db.get(PerformanceProject, task.project_id)
     available_at, due_at = _task_window(task, node, project)
     reviewer_task = task.task_kind in {"reviewer_360_invite", "reviewer_360_confirm"}
@@ -1232,6 +1242,24 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         from app.performance.reviewer_360_task_service import previous_ready
         if not await previous_ready(db, task, node):
             editable, submit_allowed = False, False
+    if view == "draft-check":
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=None if task.task_kind == "result_reconsideration" else task.cycle_ref, require_employee_identity=True)
+        actor_ref = str(actor.actor_ref)
+        if not await _task_edit_allowed(db, task, actor_ref):
+            editable, submit_allowed = False, False
+        has_draft = False
+        if editable and submit_allowed:
+            if shared_results.participates(task, node):
+                has_draft = (shared_results.private_draft(task, actor_ref) or {}).get("answers") is not None
+            else:
+                has_draft = task.draft_answers is not None
+            if not has_draft and ((task.comparison_state or {}).get("actor_drafts") or {}).get(actor_ref):
+                _, answers = await _task_visible_content(task, node, db, filling=True)
+                _, comparison = await comparison_service.evaluate_task(db, task, node, project, answers, include_history=True)
+                draft = comparison_service.actor_draft_projection(task, actor_ref, comparison)
+                has_draft = bool(draft["draft_comparison_reasons"]) or draft["draft_diff_reason"] is not None
+        return {"task_id": task.id, "task_kind": task.task_kind, "version": task.answer_version, "has_draft": has_draft,
+                "editable": editable, "submit_allowed": submit_allowed, "final_result_locked": final_result_locked}
     if reviewer_task:
         schema = build_self_summary_schema(await _self_summary_template(task, node, db), include_prompts=True, filling=editable and submit_allowed and (task.submitted_at is None or view == "edit"))
         answers = project_self_summary_answers(schema, task.answers or {})
@@ -1288,7 +1316,12 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     management_detail = None
     if manager_evaluation and task.submitted_at is not None:
         answer_submissions = await _calibration_answer_submissions(task, [task], db)
-    if (manager_evaluation or task.task_kind in {"result_communication", "result_reconsideration"} and view == "drawer") and member is not None:
+    deferred_edit = view == "edit" and (defer_references or bool(tab))
+    needs_management_detail = (
+        manager_evaluation and (not deferred_edit or final_result_locked)
+        or view == "drawer" and task.task_kind in {"result_communication", "result_reconsideration"}
+    )
+    if member is not None and needs_management_detail:
         # 评估人（handler）视角：复用被评估人管理详情（management_tabs/stage_views），
         # 成员已由 _self_summary_task 的 handler 授权保证可见，跳过管理范围检查；
         # 可见性沿用本环节 resolve_subject_visibility_role 的结果（leader 等）。
@@ -1370,7 +1403,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     reference_tabs = [] if management_detail is not None and view == "drawer" else await _reference_tabs(
         task, node, project, actor_ref, db, context=context,
         **({"history_actor": actor} if member is not None else {}),
-        **({"view": view, "tab": tab} if view == "drawer" else {}),
+        **({"view": view, "tab": tab} if view == "drawer" or deferred_edit else {}),
     )
     if current_role_code == ROLE_LINE_MANAGER and task.task_kind == "evaluation" and project is not None:
         visible_feedback = [item for item in [*reference_tabs, *(management_detail or {}).get("management_tabs", [])]
@@ -1457,12 +1490,12 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
 
 
 @router.get("/tasks/{task_id}/self-summary")
-async def get_self_summary(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None)):
+async def get_self_summary(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["draft-check"] | None = None):
     task_args = (task_id, context, db)
     if employee_no:
         task_args = (*task_args, "work_summary", employee_no)
     task, node = await _self_summary_task(*task_args)
-    return await _template_task_detail(task, node, context, db)
+    return await _template_task_detail(task, node, context, db, **({"view": view} if view else {}))
 
 
 def _set_review_server_timing(response, **durations):
@@ -1471,14 +1504,16 @@ def _set_review_server_timing(response, **durations):
 
 
 @router.get("/tasks/{task_id}/template-task")
-async def get_template_task(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["drawer", "edit"] | None = None, tab: str | None = Query(default=None, max_length=128), response: Response = None):
+async def get_template_task(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["drawer", "edit", "draft-check"] | None = None, tab: str | None = Query(default=None, max_length=128), response: Response = None, defer_references: bool = False):
     started = perf_counter()
     task_args = (task_id, context, db, "evaluation")
     if employee_no:
         task_args = (*task_args, employee_no)
     task, node = await _self_summary_task(*task_args)
     authorized = perf_counter()
-    detail = await _template_task_detail(task, node, context, db, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view in {"drawer", "edit"} else {}))
+    detail = await _template_task_detail(task, node, context, db,
+        **({"view": view, "tab": tab if isinstance(tab, str) else None} if view else {}),
+        **({"defer_references": True} if view == "edit" and defer_references else {}))
     if view == "drawer" and isinstance(task, PerformanceNodeTask) and task.task_kind == "calibration":
         from app.performance.calibration_workspace_service import visible_adjusters
 
@@ -4951,7 +4986,7 @@ async def result_view_member_detail(
 ):
     from app.performance.result_view_scope import resolve_result_view_scope
 
-    scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=kind)
+    scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=kind, project_id=project_id, employee_no=employee_no)
     if project_id not in scope.scopes or employee_no not in scope.scopes[project_id]:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_NOT_FOUND")
     project = next(project for project in scope.projects if project.id == project_id)
@@ -6024,6 +6059,7 @@ async def _project_member_detail(
     view: str | None = None,
     tab: str | None = None,
     read_context: dict | None = None,
+    include_actions: bool = True,
     reference_source_only: bool = False,
     published_reference_actor: TrustedPerformanceActor | None = None,
     task_drawer_source: PerformanceNodeTask | None = None,
@@ -6105,17 +6141,8 @@ async def _project_member_detail(
     actor = published_reference_actor or await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
     active_by_task = None
     started = getattr(project, "status", None) == PROJECT_STATUS_STARTED
-    if read_context is not None and started:
-        task_ids = [task.id for task in tasks]
-        active_by_task = {}
-        grants = (await db.execute(select(PerformanceNodeTaskAuthorization).where(
-            PerformanceNodeTaskAuthorization.task_id.in_(task_ids),
-            PerformanceNodeTaskAuthorization.project_id == project.id,
-            PerformanceNodeTaskAuthorization.cycle_ref == project.cycle_ref,
-            PerformanceNodeTaskAuthorization.status == "ACTIVE",
-        ))).scalars().all() if task_ids else []
-        for grant in grants:
-            active_by_task.setdefault(grant.task_id, []).append(grant)
+    if read_context is not None and started and include_actions:
+        active_by_task = await _member_action_grants(project, tasks, db)
     if read_context is not None:
         read_context.update(member=member, nodes=all_nodes, tasks=tasks, actor=actor, active_by_task=active_by_task)
     from app.performance.member_reminders import preload_member_reminders
@@ -6443,6 +6470,7 @@ async def project_member_detail(
     root_review_id: int | None = Query(default=None, ge=1),
     view: Literal["drawer"] | None = None,
     tab: str | None = Query(default=None, max_length=128),
+    include_actions: bool = True,
 ):
     _enable_member_read_reuse(db)
     project = await _get_project(db, project_id)
@@ -6450,6 +6478,7 @@ async def project_member_detail(
     try:
         detail = await _project_member_detail(
             project, employee_no, context, db, root_review_id, read_context=read_context,
+            **({"include_actions": False} if not include_actions else {}),
             **({"view": view, "tab": tab if isinstance(tab, str) else None, "keep_configured_360": True} if view == "drawer" else {}),
         )
     except HTTPException as exc:
@@ -6497,16 +6526,59 @@ async def project_member_detail(
         for item in detail["management_tabs"]:
             item.pop("management_reference_source", None)
         return detail
+    if not include_actions:
+        detail.pop("member_actions")
+        detail["member_actions_deferred"] = True
+    else:
+        detail["member_actions"] = await _project_member_actions(project, member, context, db, read_context)
+    return detail
+
+
+@router.get("/projects/{project_id}/members/{employee_no}/actions")
+async def project_member_actions(project_id: int, employee_no: str, root_review_id: Annotated[int, Query(ge=1)],
+                                 context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+    _enable_member_read_reuse(db)
+    project = await _get_project(db, project_id)
+    scope = await _project_data_scope(context, project, db, "performance.frontend.data-view")
+    if scope is not None and employee_no not in scope:
+        raise HTTPException(404, "PROJECT_MEMBER_NOT_FOUND")
+    member = await db.scalar(select(PerformanceProjectMember).where(
+        PerformanceProjectMember.snapshot_id == _latest_member_snapshot_statement(project.id),
+        PerformanceProjectMember.employee_no == employee_no, PerformanceProjectMember.id == root_review_id,
+    ))
+    if member is None:
+        raise HTTPException(404, "PROJECT_MEMBER_NOT_FOUND")
+    if project.status != PROJECT_STATUS_STARTED:
+        return {"can_remove": False, "task_map": []}
+    return await _project_member_actions(project, member, context, db, {})
+
+
+async def _member_action_grants(project, tasks, db):
+    grants = (await db.execute(select(PerformanceNodeTaskAuthorization).where(
+        PerformanceNodeTaskAuthorization.task_id.in_([task.id for task in tasks]),
+        PerformanceNodeTaskAuthorization.project_id == project.id,
+        PerformanceNodeTaskAuthorization.cycle_ref == project.cycle_ref,
+        PerformanceNodeTaskAuthorization.status == "ACTIVE",
+    ))).scalars().all() if tasks else []
+    by_task = {}
+    for grant in grants:
+        by_task.setdefault(grant.task_id, []).append(grant)
+    return by_task
+
+
+async def _project_member_actions(project, member, context, db, read_context):
+    employee_no = member.employee_no
+    actions = {"can_remove": False, "task_map": []}
     try:
         remove_scope = await _project_data_scope(context, project, db, "performance.frontend.manage-evaluatees")
     except HTTPException as exc:
         if exc.status_code != 403:
             raise
     else:
-        detail["member_actions"]["can_remove"] = remove_scope is None or employee_no in remove_scope
+        actions["can_remove"] = remove_scope is None or employee_no in remove_scope
     delegation_scope = await _task_management_scope_or_empty(context, project, db, TASK_EVALUATION_AUTHORIZATION_KEY)
     if delegation_scope is not None and employee_no not in delegation_scope:
-        return detail
+        return actions
     stages = await _delegatable_stages(db, project, read_context["nodes"]) if read_context else await _delegatable_stages(db, project)
     if stages:
         tasks = read_context["tasks"] if read_context else list((await db.execute(select(PerformanceNodeTask).where(
@@ -6514,9 +6586,10 @@ async def project_member_detail(
             PerformanceNodeTask.target_employee_no == employee_no, PerformanceNodeTask.revoked_at.is_(None),
         ).order_by(PerformanceNodeTask.id))).scalars().all())
         actor = read_context["actor"] if read_context else await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
-        options = await _member_task_options(member, tasks, stages, read_context.get("active_by_task"), delegation_scope, project, context, str(actor.actor_ref), db, management_only=True)
-        detail["member_actions"]["task_map"] = [option.model_dump() for option in options if option.can_authorize]
-    return detail
+        active = read_context["active_by_task"] if read_context else await _member_action_grants(project, tasks, db)
+        options = await _member_task_options(member, tasks, stages, active, delegation_scope, project, context, str(actor.actor_ref), db, management_only=True)
+        actions["task_map"] = [option.model_dump() for option in options if option.can_authorize]
+    return actions
 
 
 class MemberRemindPayload(BaseModel):

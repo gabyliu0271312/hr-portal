@@ -288,25 +288,29 @@ def resolve_identity_scopes(
     actor_type: str,
     actor_ref: str,
     identity_type: str,
+    target_employee_no: str | None = None,
 ) -> tuple[DynamicIdentityScope, ...]:
     """Resolve snapshot relationships and explicit dynamic assignments for one actor."""
     if identity_type == DYNAMIC_IDENTITY_TYPE_HRBP:
         return ()
     actor_ref = _normalized_reference(actor_ref) or ""
     people_by_employee = {person.employee_no: person for person in people}
+    candidates = people_by_employee.values() if target_employee_no is None else (
+        (people_by_employee[target_employee_no],) if target_employee_no in people_by_employee else ()
+    )
     scopes: set[tuple[str, str]] = set()
 
     if actor_type == DYNAMIC_ASSIGNMENT_ACTOR_TYPE_EMPLOYEE:
-        if identity_type == DYNAMIC_IDENTITY_TYPE_SELF and actor_ref in people_by_employee:
+        if identity_type == DYNAMIC_IDENTITY_TYPE_SELF and actor_ref in people_by_employee and target_employee_no in (None, actor_ref):
             scopes.add((DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, actor_ref))
         elif identity_type == DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER:
             scopes.update(
                 (DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, person.employee_no)
-                for person in people_by_employee.values()
+                for person in candidates
                 if person.direct_supervisor_employee_no == actor_ref
             )
         elif identity_type == DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER:
-            for person in people_by_employee.values():
+            for person in candidates:
                 manager_employee_no = person.direct_supervisor_employee_no
                 visited: set[str] = set()
                 while manager_employee_no and manager_employee_no not in visited:
@@ -325,6 +329,9 @@ def resolve_identity_scopes(
             and assignment.actor_type == actor_type
             and assignment.actor_ref == actor_ref
             and assignment.identity_type == identity_type
+            and (target_employee_no is None or (assignment.target_type, assignment.target_ref) == (
+                DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, target_employee_no,
+            ))
         ):
             scopes.add((assignment.target_type, assignment.target_ref))
 
@@ -694,26 +701,32 @@ class PerformanceAuthorizationSnapshotService:
         actor_ref: str,
         identity_types: Iterable[str],
         hrbp_members=None,
+        target_employee_no: str | None = None,
     ) -> dict[str, tuple[DynamicIdentityScope, ...]]:
         """Load one fresh snapshot view and resolve several identities for one read operation."""
         identities = tuple(dict.fromkeys(identity_types))
         if not identities:
             return {}
         snapshot = await self._get_snapshot(cycle_ref)
-        people = (
-            await self.db.execute(
-                select(PerformanceAuthorizationSnapshotPerson).where(
-                    PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.id
-                )
+        person = PerformanceAuthorizationSnapshotPerson
+        assignment = PerformanceDynamicIdentityAssignment
+        people_query = select(person).where(person.snapshot_id == snapshot.id)
+        assignment_query = select(assignment).where(assignment.snapshot_id == snapshot.id)
+        if target_employee_no is not None:
+            if DYNAMIC_IDENTITY_TYPE_INDIRECT_MANAGER in identities:
+                links = select(person.employee_no, person.direct_supervisor_employee_no).where(person.snapshot_id == snapshot.id)
+                chain = links.where(person.employee_no == target_employee_no).cte(recursive=True)
+                chain = chain.union(links.join(chain, person.employee_no == chain.c.direct_supervisor_employee_no))
+                people_query = people_query.join(chain, person.employee_no == chain.c.employee_no)
+            else:
+                people_query = people_query.where(person.employee_no == target_employee_no)
+            assignment_query = assignment_query.where(
+                assignment.actor_type == actor_type, assignment.actor_ref == (_normalized_reference(actor_ref) or ""),
+                assignment.identity_type.in_(identities), assignment.target_type == DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE,
+                assignment.target_ref == target_employee_no,
             )
-        ).scalars().all()
-        assignments = (
-            await self.db.execute(
-                select(PerformanceDynamicIdentityAssignment).where(
-                    PerformanceDynamicIdentityAssignment.snapshot_id == snapshot.id
-                )
-            )
-        ).scalars().all()
+        people = (await self.db.execute(people_query)).scalars().all()
+        assignments = (await self.db.execute(assignment_query)).scalars().all()
         converted_people = tuple(
                 SnapshotPersonState(
                     employee_no=person.employee_no,
@@ -754,7 +767,7 @@ class PerformanceAuthorizationSnapshotService:
         scopes = {
             identity: resolve_identity_scopes(
                 converted_people, converted_assignments,
-                actor_type=actor_type, actor_ref=actor_ref, identity_type=identity,
+                actor_type=actor_type, actor_ref=actor_ref, identity_type=identity, target_employee_no=target_employee_no,
             )
             for identity in identities
         }
@@ -765,7 +778,8 @@ class PerformanceAuthorizationSnapshotService:
             members = converted_people if hrbp_members is None else hrbp_members
             scopes[DYNAMIC_IDENTITY_TYPE_HRBP] = tuple(
                 DynamicIdentityScope(DYNAMIC_IDENTITY_TYPE_HRBP, DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE, member.employee_no)
-                for member in members if matching_hrbp_employee_nos(member, configured)
+                for member in members if (target_employee_no is None or member.employee_no == target_employee_no)
+                and matching_hrbp_employee_nos(member, configured)
             )
         return scopes
 

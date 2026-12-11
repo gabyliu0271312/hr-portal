@@ -31,9 +31,9 @@
             <div v-else ref="draftAnchor" class="task-form-shell">
               <div v-if="task.calibration_notice" class="task-notices task-notices--calibration"><PerformancePromptNotice type="info" multiline>{{ task.calibration_notice }}</PerformancePromptNotice></div>
               <div class="task-notices task-notices--submission">
-                <PerformanceReviewCompletionNotice v-if="!isReconsiderationTask && (viewing || latestSubmission)" :editable="viewing && task.editable && task.submit_allowed && !task.final_result_locked" :task-id="task.task_id" :task-kind="task.task_kind || props.taskKind" :employee-no="task.person.employee_no" :message="submissionMessage" @edit="choice => load(choice || 'edit')" />
+                <PerformanceReviewCompletionNotice v-if="!isReconsiderationTask && (viewing || latestSubmission)" :editable="viewing && task.editable && task.submit_allowed && !task.final_result_locked" :task-id="task.task_id" :task-kind="task.task_kind || props.taskKind" :employee-no="task.person.employee_no" :message="submissionMessage" return-edit-detail @edit="(choice, detail) => load(choice || 'edit', detail)" />
               </div>
-              <PerformanceDraftChoice :visible="draftOpen" :anchor="draftAnchor" :task="task" :employee-no="task.person.employee_no" @close="draftOpen = false; viewing = true; draftPending = false" @choose="choice => load(choice)" />
+              <PerformanceDraftChoice :visible="draftOpen" :anchor="draftAnchor" :task="task" :employee-no="task.person.employee_no" @close="closeDraftChoice" @choose="(choice, detail) => load(choice, detail)" />
               <section v-if="isReconsiderationTask && task.reconsideration?.handlers.length" class="task-reconsideration-handlers">
                 <h2>处理人</h2>
                 <p v-for="handler in task.reconsideration.handlers" :key="`${handler.task_id}-${handler.role_key}`">{{ handler.role_label }} {{ handler.display_name }}</p>
@@ -51,7 +51,9 @@
             </div>
           </div>
           <Teleport v-if="splitReferenceTarget && selectedReference && referenceOpened" :to="splitReferenceTarget" :disabled="!isSplit">
-            <PerformanceReferenceContent v-show="showReference" class="task-reference-content" :show-title="showReference" :reference="selectedReference" @fill="fillReference" @remind="openReminder" />
+            <section v-if="referenceError && showReference" class="state error" role="alert"><p>{{ referenceError }}</p><UiButton variant="primary" @click="referenceRetry++">重新加载</UiButton></section>
+            <PerformanceLoadingIndicator v-else-if="!referenceBody && showReference" class="state" label="正在加载参考内容" />
+            <PerformanceReferenceContent v-else-if="referenceBody" v-show="showReference" class="task-reference-content" :show-title="showReference" :reference="referenceBody" @fill="fillReference" @remind="openReminder" />
           </Teleport>
         </template>
         <template #footer><PerformanceSelfSummaryFooter v-if="!loading && !loadError && !viewing && !draftPending && !reconsiderationClosed && !calibrationClosed && !task.final_result_locked" v-show="isSplit || activeTab === 'current'" :submitting="submitting" :submit-allowed="task.submit_allowed && !task.final_result_locked && !loading && !reviewer360Busy && !reviewer360Conflict" :editable="canEdit" :can-giveup="canGiveup && !submitting" :message="saveMessage" @submit="submit()" @cancel="closeTask" @giveup="giveupConfirmOpen = true" /></template>
@@ -65,11 +67,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getActivePinia } from 'pinia'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
+import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceChangeHistory from '@/components/performance/PerformanceChangeHistory.vue'
 import PerformanceComparisonNotice from '@/components/performance/PerformanceComparisonNotice.vue'
 import PerformanceComparisonReasonDialog from '@/components/performance/PerformanceComparisonReasonDialog.vue'
@@ -124,7 +128,10 @@ const draftOpen = ref(false)
 const draftPending = ref(false)
 const draftAnchor = ref<HTMLElement | null>(null)
 const saveMessage = ref('草稿将实时保存到云端')
-const task = ref<SelfSummaryTask>({ task_id: contextTaskId.value, task_kind: props.taskKind, entry_mode: 'template_task', node_name: '', person: { employee_no: '', display_name: '当前用户' }, editable: false, submit_allowed: false, form_schema: [], answers: {} })
+function emptyTask(): SelfSummaryTask {
+  return { task_id: contextTaskId.value, task_kind: props.taskKind, entry_mode: 'template_task', node_name: '', person: { employee_no: '', display_name: '当前用户' }, editable: false, submit_allowed: false, form_schema: [], answers: {} }
+}
+const task = ref(emptyTask())
 const latestSubmission = computed(() => task.value.answer_submissions?.at(-1))
 const submissionMessage = computed(() => {
   const latest = latestSubmission.value
@@ -182,9 +189,26 @@ const isSplit = computed(() => !props.embedded && displayMode.value === 'basicWr
 const showCurrentHistory = computed(() => isSplit.value || activeTab.value === 'current')
 const showReference = computed(() => isSplit.value || showReferenceInFullScreen.value)
 const referenceOpened = ref(false)
-watch([selectedReference, showReference, loading, loadError], ([reference, visible, pending, error]) => {
-  if (pending || error || !reference) referenceOpened.value = false
-  else if (visible) referenceOpened.value = true
+const loadedReference = ref<PerformanceReferenceTab | null>(null)
+const referenceError = ref('')
+const referenceRetry = ref(0)
+const referenceBody = computed(() => selectedReference.value?.content_loaded === false && selectedReference.value.kind !== 'okr' ? loadedReference.value : selectedReference.value)
+watch([selectedReference, showReference, loading, loadError, referenceRetry], async ([reference, visible, pending, error], _, onCleanup) => {
+  let active = true
+  onCleanup(() => { active = false })
+  loadedReference.value = null
+  referenceError.value = ''
+  if (pending || error || !reference) { referenceOpened.value = false; return }
+  if (!visible) return
+  referenceOpened.value = true
+  if (reference.content_loaded !== false || reference.kind === 'okr') return
+  try {
+    const detail = await performanceReviewApi.templateTask(contextTaskId.value, contextEmployeeNo.value, { view: 'edit', tab: reference.key })
+    if (!active) return
+    const body = detail.reference_tabs?.find(tab => tab.key === reference.key && tab.content_loaded)
+    if (body) loadedReference.value = body
+    else referenceError.value = '当前参考内容不可查看'
+  } catch { if (active) referenceError.value = '参考内容加载失败，请重试' }
 })
 function changeMode(value: PerformanceWriteMode) { mode.value = value }
 const isReconsiderationTask = computed(() => task.value.task_kind === 'result_reconsideration')
@@ -285,6 +309,8 @@ function resetTaskContext() {
   overdueConfirmOpen.value = false
   giveupConfirmOpen.value = false
   reminderOpen.value = false
+  task.value = emptyTask()
+  referenceOpened.value = false
   referenceKey.value = ''
   activeTab.value = 'current'
   saveMessage.value = '草稿将实时保存到云端'
@@ -337,7 +363,7 @@ async function lockFinalResultOnConflict(error: unknown) {
   enterFinalResultLock()
   await load()
 }
-async function load(choice?: 'use' | 'discard' | 'edit') {
+async function load(choice?: 'use' | 'discard' | 'edit', detail?: SelfSummaryTask) {
   const request = ++loadRequest
   invalidateComparison()
   const epoch = taskEpoch
@@ -349,15 +375,13 @@ async function load(choice?: 'use' | 'discard' | 'edit') {
   try {
     const taskId = contextTaskId.value
     const employeeNo = contextEmployeeNo.value
-    let loaded = !props.embedded && props.taskKind === 'work_summary'
-      ? employeeNo ? await performanceReviewApi.selfSummary(taskId, employeeNo) : await performanceReviewApi.selfSummary(taskId)
-      : employeeNo ? await performanceReviewApi.templateTask(taskId, employeeNo) : await performanceReviewApi.templateTask(taskId)
-    if (!current()) return
     const decision = choice || props.draftChoice || (!props.embedded ? route.query.draft_choice : undefined)
-    if (['reviewer_360_invite', 'reviewer_360_confirm'].includes(loaded.task_kind) && (!viewing.value || decision === 'use' || decision === 'discard' || decision === 'edit')) {
-      loaded = await performanceReviewApi.templateTask(taskId, employeeNo, { view: 'edit' })
-      if (!current()) return
-    }
+    const edit = !viewing.value || decision === 'use' || decision === 'discard' || decision === 'edit'
+    const loaded = detail ?? (!props.embedded && props.taskKind === 'work_summary'
+      ? employeeNo ? await performanceReviewApi.selfSummary(taskId, employeeNo) : await performanceReviewApi.selfSummary(taskId)
+      : edit ? await performanceReviewApi.templateTask(taskId, employeeNo, { view: 'edit' })
+      : await performanceReviewApi.templateTask(taskId, employeeNo))
+    if (!current()) return
     if (loaded.task_kind === 'result_reconsideration' && loaded.reconsideration) {
       loaded.form_schema = loaded.reconsideration.form_schema
       loaded.answers = loaded.reconsideration.answers
@@ -410,6 +434,12 @@ async function load(choice?: 'use' | 'discard' | 'edit') {
   } finally {
     if (current()) loading.value = false
   }
+}
+function closeDraftChoice() {
+  draftOpen.value = false
+  draftPending.value = false
+  viewing.value = true
+  if (isReviewer360Task.value) void load()
 }
 function updateAnswer(id: string, value: unknown) { if (canEdit.value && !submitting.value) answers[id] = value }
 function queueSave(delay = 350) {
@@ -684,8 +714,7 @@ async function submit(overdueConfirmed = false, confirmedContext?: string) {
     if (current()) submitting.value = false
   }
 }
-watch([contextTaskId, contextEmployeeNo, contextProjectId, contextCycleId, () => props.taskKind], () => { resetTaskContext(); void load() })
-onMounted(() => load())
+watch([contextTaskId, contextEmployeeNo, contextProjectId, contextCycleId, () => props.taskKind, employeeSwitchEpoch], () => { resetTaskContext(); void load() }, { immediate: true })
 onBeforeUnmount(() => { disposed = true; ++taskEpoch; ++loadRequest; pendingSave = false; window.clearTimeout(saveTimer); window.clearInterval(clockTimer) })
 </script>
 

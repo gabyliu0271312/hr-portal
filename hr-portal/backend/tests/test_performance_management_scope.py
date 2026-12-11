@@ -403,6 +403,67 @@ async def test_cycle_matrix_keeps_mixed_defaults_and_never_falls_back_when_expli
     assert [person.employee_no for person in explicit.pending_rows[0].cells["pending"].people] == ["VISIBLE2"]
 
 
+@pytest.mark.asyncio
+async def test_exact_result_view_scope_matches_list_intersection_in_sqlite(scope_db):
+    from app.performance.models import PerformanceDynamicIdentityAssignment as Assignment
+    from app.performance.result_view_scope import resolve_result_view_scope
+
+    db = scope_db
+    Assignment.__table__.create(db.session.get_bind())
+    db.session.get(PerformanceProject, 1).administrator_employee_nos = ["ADMIN"]
+    for i, (employee, manager) in enumerate((("VISIBLE1", "ADMIN"), ("LEAD", "ADMIN"), ("VISIBLE2", "LEAD"),
+                                             ("OLD", "ADMIN"), ("LOOP", "BACK"), ("BACK", "LOOP")), 2):
+        db.insert(PerformanceAuthorizationSnapshotPerson, id=i, snapshot_id=1, employee_no=employee,
+                  display_name=employee, direct_supervisor_employee_no=manager)
+    db.session.add(Assignment(id=1, snapshot_id=1, actor_type="EMPLOYEE", actor_ref="ADMIN", identity_type="CALIBRATOR",
+                              target_type="EMPLOYEE", target_ref="OUTSIDE2", source_type="MANUAL", is_active=True))
+    db.insert(PerformanceProjectMember, id=101, snapshot_id=10, employee_no="OUTSIDE2", organization_ref="集团/B")
+    db.insert(PerformanceProjectMember, id=102, snapshot_id=20, employee_no="LOOP", organization_ref="集团/B")
+    db.insert(PerformanceProjectMember, id=103, snapshot_id=10, employee_no="HR_ONLY", organization_ref="集团/A")
+    for i, (mode, members, followers) in enumerate(((1, ["OUTSIDE2", "VISIBLE1", "HIDDEN", "HR_ONLY", "OLD"], []),
+                                                   (2, ["OUTSIDE1"], ["ADMIN"]), (0, ["GLOBAL_HIDDEN"], ["OTHER"])), 1):
+        db.insert(PerformanceFocusGroup, id=i, cycle_ref="C1", tab="activity", project_ref="P1", view_permission=mode,
+                  employee_nos=members, followee_user_ids=followers)
+    db.session.commit()
+
+    async def scope(kind, **filters):
+        return await resolve_result_view_scope(db, context(None), cycle_id=1, kind=kind, **filters)
+
+    for kind, expected in (("team", {1: {"VISIBLE1"}, 2: {"VISIBLE2"}}),
+                           ("focus", {1: {"VISIBLE1", "OUTSIDE1", "OUTSIDE2", "HR_ONLY"}})):
+        full = await scope(kind)
+        assert full.scopes == expected
+        for project_id in (1, 2, 3):
+            for employee_no in ("VISIBLE1", "VISIBLE2", "OUTSIDE1", "OUTSIDE2", "HIDDEN", "GLOBAL_HIDDEN", "HR_ONLY", "OLD", "LOOP", "VISIBLE"):
+                exact = await scope(kind, project_id=project_id, employee_no=employee_no)
+                allowed = employee_no in full.scopes.get(project_id, ())
+                assert exact.scopes == ({project_id: {employee_no}} if allowed else {})
+                assert [p.id for p in exact.projects] == ([project_id] if allowed else [])
+                assert (exact.cycle.id, exact.actor_ref) == (1, "ADMIN")
+
+    db.execute.reset_mock()
+    assert (await scope("team", project_id=2, employee_no="VISIBLE2")).scopes == {2: {"VISIBLE2"}}
+    queries = {call.args[0].column_descriptions[0]["entity"]: call.args[0] for call in db.execute.await_args_list}
+    chain = queries[PerformanceAuthorizationSnapshotPerson]
+    assert "WITH RECURSIVE" in str(chain) and "VISIBLE2" in chain.compile().params.values()
+    assert {p.employee_no for p in db.session.scalars(chain)} == {"VISIBLE2", "LEAD", "ADMIN"}
+    assert db.session.scalars(queries[Assignment]).all() == []
+    assert "VISIBLE2" in queries[Assignment].compile().params.values()
+    assert [p.id for p in db.session.scalars(queries[PerformanceProject])] == [2]
+    assert [(p, m.employee_no) for p, m in db.session.execute(queries[PerformanceProjectMemberSnapshot])] == [(2, "VISIBLE2")]
+
+    db.insert(PerformanceAuthorizationSnapshotPerson, id=20, snapshot_id=1, employee_no="NAMESAKE", display_name="管理人")
+    db.session.get(PerformanceProject, 1).administrator_employee_nos = ["NAMESAKE"]
+    db.session.commit()
+    assert (await scope("focus", project_id=1, employee_no="OUTSIDE1")).scopes == {}
+    assert (await scope("focus")).scopes == {1: {"VISIBLE1", "OUTSIDE2", "HR_ONLY"}}
+    db.session.delete(db.session.get(PerformanceHrbpPermission, 1))
+    db.session.get(PerformanceProject, 2).status = "DRAFT"
+    db.session.commit()
+    assert (await scope("focus", project_id=1, employee_no="HR_ONLY")).scopes == {}
+    assert (await scope("team", project_id=2, employee_no="VISIBLE2")).scopes == {}
+
+
 def test_result_view_matrix_uses_only_team_and_focus_authorized_dimensions(scope_db, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -780,6 +841,13 @@ def test_actual_api_request_preserves_selected_project_and_rejects_path_tamperin
         assert allowed.status_code == 200 and allowed.json()["total"] == 1
         rejected = client.get("/api/v1/performance/projects/2/members/OUTSIDE2/detail?cycle_id=1&management_role=hrbp&project_id=1")
         assert rejected.status_code == 404
+        actions_url = '/api/v1/performance/projects/2/members/VISIBLE2/actions'
+        params = dict(cycle_id=1, management_role='hrbp', project_id=2, root_review_id=20)
+        actions = client.get(actions_url, params=params)
+        assert actions.status_code == 200 and actions.json() == {"can_remove": True, "task_map": []}
+        assert client.get(actions_url, params={**params, 'root_review_id': 10}).status_code == 404
+        assert client.get(actions_url, params={**params, 'project_id': 1}).status_code == 404
+        assert client.get(actions_url.replace('VISIBLE2', 'OUTSIDE2'), params={**params, 'root_review_id': 21}).status_code == 404
         unknown = client.get("/api/v1/performance/project-management/matrix?cycle_id=1&management_role=other")
         assert unknown.status_code == 422
 

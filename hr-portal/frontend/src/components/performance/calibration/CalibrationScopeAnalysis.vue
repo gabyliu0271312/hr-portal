@@ -9,7 +9,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
-import type { MatrixPeopleSelection, PeoplePageQuery, PerformanceMemberFilters, PerformanceReviewMemberContext, PerformanceReviewNode, ProjectMember } from '@/api/performance'
+import type { MatrixPeopleSelection, PeoplePageQuery, PerformanceMemberFilters, PerformanceReviewMemberContext, PerformanceReviewNode } from '@/api/performance'
 import { performanceCalibrationApi, type CalibrationAnalysisScope, type CalibrationMember } from '@/api/performanceCalibration'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
@@ -67,29 +67,28 @@ const filterOptionsProvider = computed(() => {
 })
 if (!props.filterOptionsProvider) providePerformanceFilterPreparation(() => props.cycleId && scopes.value.length ? scopeKey.value : null, () => filterOptionsProvider.value)
 let memberRequest = 0
-async function openMember(selected: { project_id?: number; employee_no: string; can_view_detail?: boolean }) {
-  if (!selected.can_view_detail) return
+async function openMember(selected: Partial<CalibrationAnalysisScope> & { employee_no: string; task_id?: number | null; can_view_detail?: boolean }) {
   const context = requestContext.value, request = ++memberRequest
   memberError.value = ''
+  if (!selected.can_view_detail || !selected.employee_no) return
+  const scope = context.scopes.find(scope => scope.project_id === selected.project_id && scope.scope_key === selected.scope_key && scope.node_id === selected.node_id && scope.phase_id === selected.phase_id)
+  const unavailable = '当前成员暂无可查看的校准任务，请刷新后重试'
+  if (!scope || !selected.task_id || selected.task_id < 1) { memberError.value = unavailable; return }
   try {
-    for (let page = 1; ; page++) {
-      const result = await performanceCalibrationApi.scopeMembers(context.scopes, context.cycleId, { keyword: selected.employee_no, page, pageSize: 100, filters: context.filters })
-      if (request !== memberRequest || context.key !== contextKey.value) return
-      const member = result.items.find(member => member.employee_no === selected.employee_no && member.project_id === (selected.project_id ?? projectId.value)) as (ProjectMember & Partial<CalibrationMember> & { task_id?: number }) | undefined
-      const scope = member && context.scopes.find(scope => scope.project_id === member.project_id && scope.scope_key === member.scope_key && scope.node_id === member.node_id && scope.phase_id === member.phase_id)
-      if (member?.task_id && member.can_view_detail && scope) {
-        emit('open-member', { node: { ...scope, node_name: '绩效校准', node_type: 'calibration', task_kind: 'calibration', executor_label: '校准人', status: 'pending', start_at: null, end_at: null, action_url: '' }, member })
-        return
-      }
-      if (!result.items.length || page * 100 >= result.total) break
+    const result = await performanceCalibrationApi.scopeMembers([scope], context.cycleId, { employeeNo: selected.employee_no, page: 1, pageSize: 1, filters: context.filters })
+    if (request !== memberRequest || context.key !== contextKey.value) return
+    const member = result.items[0] as CalibrationMember | undefined
+    if (result.total === 1 && member?.can_view_detail && member.employee_no === selected.employee_no && member.task_id === selected.task_id && member.project_id === scope.project_id && member.node_id === scope.node_id && member.phase_id === scope.phase_id && member.scope_key === scope.scope_key) {
+      emit('open-member', { node: { ...scope, node_name: '绩效校准', node_type: 'calibration', task_kind: 'calibration', executor_label: '校准人', status: 'pending', start_at: null, end_at: null, action_url: '' }, member })
+      return
     }
-    memberError.value = '当前成员暂无可查看的校准任务，请刷新后重试'
+    memberError.value = unavailable
   } catch {
     if (request === memberRequest && context.key === contextKey.value) memberError.value = '校准成员详情加载失败，请重试'
   }
 }
-watch(filters, () => { memberError.value = '' })
-watch(scopeKey, () => { if (!props.filterOptionsProvider) filters.value = { logic: 'and', conditions: [] }; memberError.value = ''; memberRequest++ }, { flush: 'sync' })
+watch([contextKey, () => props.tab], () => { memberRequest++; memberError.value = '' }, { flush: 'sync' })
+watch(scopeKey, () => { if (!props.filterOptionsProvider) filters.value = { logic: 'and', conditions: [] } }, { flush: 'sync' })
 onBeforeUnmount(() => { memberRequest++ })
 </script>
 

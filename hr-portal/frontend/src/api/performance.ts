@@ -636,6 +636,11 @@ export const performanceReviewApi = {
       return data
     })
   },
+  async taskDraftCheck(taskId: number | string, kind: string | undefined, employeeNo?: string): Promise<PerformanceTaskDraftCheck> {
+    const path = kind === 'work_summary' ? 'self-summary' : 'template-task'
+    const { data } = await api.get<PerformanceTaskDraftCheck>(`/performance/tasks/${encodeURIComponent(String(taskId))}/${path}`, { params: { view: 'draft-check', ...(employeeNo ? { employee_no: employeeNo } : {}) } })
+    return data
+  },
   async selfSummary(taskId: number | string, employeeNo?: string): Promise<SelfSummaryTask> {
     const { data } = await api.get<SelfSummaryTask>(`/performance/tasks/${encodeURIComponent(String(taskId))}/self-summary`, { params: employeeNo ? { employee_no: employeeNo } : undefined })
     return data
@@ -652,6 +657,7 @@ export const performanceReviewApi = {
     const params = {
       ...(employeeNo ? { employee_no: employeeNo } : {}),
       ...(options?.view ? { view: options.view } : {}),
+      ...(options?.view === 'edit' ? { defer_references: true } : {}),
       ...(options?.tab ? { tab: options.tab } : {}),
     }
     const { data } = await api.get<PerformanceTemplateTask>(`/performance/tasks/${encodeURIComponent(String(taskId))}/template-task`, { params: Object.keys(params).length ? params : undefined })
@@ -1816,9 +1822,13 @@ export const projectManagementApi = {
   async memberDetail(projectId: number | string, employeeNo: string, rootReviewId?: number, activeTab?: string): Promise<PerformanceManagementDetail> {
     const params = {
       ...(rootReviewId ? { root_review_id: rootReviewId } : {}),
-      ...(activeTab !== undefined ? { view: 'drawer' as const, ...(activeTab ? { tab: activeTab } : {}) } : {}),
+      ...(activeTab !== undefined ? { view: 'drawer' as const, include_actions: false, ...(activeTab ? { tab: activeTab } : {}) } : {}),
     }
     const { data } = await api.get<PerformanceManagementDetail>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(employeeNo)}/detail`, { params })
+    return data
+  },
+  async memberActions(projectId: number, employeeNo: string, rootReviewId: number) {
+    const { data } = await api.get<NonNullable<PerformanceManagementDetail['member_actions']>>(`/performance/projects/${projectId}/members/${encodeURIComponent(employeeNo)}/actions`, { params: { root_review_id: rootReviewId } })
     return data
   },
   async calibrationCompletionPreview(projectId: number, nodeId: string, phaseId?: string | null): Promise<PerformanceCalibrationCompletion> {
@@ -2101,6 +2111,7 @@ export type PerformanceCalibrationAdjuster = {
   finished_time: string | null
 }
 
+export type PerformanceTaskDraftCheck = Pick<PerformanceTemplateTask, 'task_id' | 'task_kind' | 'version' | 'has_draft' | 'editable' | 'submit_allowed' | 'final_result_locked'>
 export type PerformanceTemplateTask = {
   calibration_adjusters?: PerformanceCalibrationAdjuster[]
   reviewer_360?: PerformanceReview360InviteList
@@ -2175,6 +2186,7 @@ export type PerformanceStageView = {
 export type PerformanceManagementDetail = Omit<PerformanceTemplateTask, 'task_id'> & {
   task_id: string | number | null
   member_actions?: { can_remove: boolean; task_map: ProjectMemberTaskOption[] }
+  member_actions_deferred?: boolean
   stage_views?: PerformanceStageView[]
   cycle?: { name: string; start_at?: string | null; end_at?: string | null }
 }

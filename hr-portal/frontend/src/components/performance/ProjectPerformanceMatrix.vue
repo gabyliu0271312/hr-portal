@@ -110,7 +110,7 @@
         :people="drilldownProvider ? undefined : props.cycleId ? drilldownPeople : undefined"
         :candidate-people="drilldownCandidatePeople"
         :bu="selectedBu"
-        @select-member="onDialogSelectMember"
+        @select-member="onPersonSelect"
       />
     </template>
   </PerformanceSurfaceCard>
@@ -133,7 +133,8 @@ import { performanceLevelBackground } from './performanceColorOptions'
 const props = defineProps<{ projectId: number; cycleId?: number; scopeKey?: string; cycleName?: string; provider?: (indicatorKey?: string) => Promise<ProjectMatrix>; peopleProvider?: (selection: MatrixPeopleSelection, query: PeoplePageQuery) => ReturnType<PerformancePeopleProvider>; filterEnabled?: boolean; filterActive?: boolean; readonly?: boolean; embedded?: boolean; stableLoading?: boolean; fillSurface?: boolean; filterContextKey?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider }>()
 const filters = defineModel<PerformanceMemberFilters>('filters', { default: () => ({ logic: 'and', conditions: [] }) })
 const peopleColumnKeys = defineModel<string[] | null>('peopleColumnKeys', { default: null })
-const emit = defineEmits<{ filter: [event: MouseEvent]; 'open-member': [member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }] }>()
+type SelectedPerson = Pick<ProjectMatrixPerson, 'project_id' | 'employee_no' | 'root_review_id' | 'can_view_detail'> & { scope_key?: string; node_id?: string; phase_id?: string | null; task_id?: number | null }
+const emit = defineEmits<{ filter: [event: MouseEvent]; 'open-member': [member: SelectedPerson] }>()
 const sourceMatrix = ref<ProjectMatrix>({ source: 'template_final_result', dimension: 'rating', display_modes: ['name', 'count'], total: 0, completed_count: 0, pending_count: 0, ratings: [], pending_rows: [], completed_rows: [] })
 const requestedIndicatorKey = ref<string>()
 const indicatorOptions = computed(() => (sourceMatrix.value.indicators ?? []).map(({ key, label }) => ({ value: key, label, selectedLabel: `评估维度：${label}` })))
@@ -214,14 +215,10 @@ function openPeople(level: string, rating: ProjectMatrixRating) {
   peopleOpen.value = true
 }
 
-function onDialogSelectMember(member: { project_id?: number; employee_no: string; root_review_id?: number; can_view_detail?: boolean }) {
-  if (!member.can_view_detail) return
-  emit('open-member', { project_id: member.project_id ?? props.projectId, employee_no: member.employee_no, root_review_id: member.root_review_id, can_view_detail: true })
-}
-
-function onPersonSelect(person: ProjectMatrixPerson) {
+function onPersonSelect(person: SelectedPerson) {
   if (!person.can_view_detail) return
-  emit('open-member', { project_id: person.project_id ?? props.projectId, employee_no: person.employee_no, root_review_id: person.root_review_id, can_view_detail: true })
+  const { scope_key, node_id, phase_id, task_id } = person
+  emit('open-member', { project_id: person.project_id ?? props.projectId, employee_no: person.employee_no, root_review_id: person.root_review_id, can_view_detail: true, ...(scope_key !== undefined ? { scope_key, node_id, phase_id, task_id } : {}) })
 }
 
 function matrixElement() {
