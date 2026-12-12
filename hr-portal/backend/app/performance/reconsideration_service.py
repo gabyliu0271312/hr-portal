@@ -381,6 +381,7 @@ async def withdraw_reconsideration(db, project_id, employee_no, version, actor):
 
 async def dispatch_notifications(db):
     from app.core.config import settings
+    from app.integrations.feishu.models import FeishuNotificationLog
     from app.integrations.feishu.notification_service import send_notification
     from app.integrations.feishu.receiver_resolver import performance_notification_config, performance_task_url
     from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
@@ -439,9 +440,16 @@ async def dispatch_notifications(db):
                     raise ValueError("TASK_HANDLER_IDENTITY_NOT_FOUND")
                 result = await send_notification(config, {"project_name": bold_card_name(project.name), "task_id": task.id}, db,
                     biz_type="performance_reconsideration", biz_id=str(task.id))
-                if result.status != "success" or result.success_count < 1:
-                    raise ValueError("; ".join(result.errors) or result.status)
-            row.status, row.sent_at, row.last_error = "sent", now, None
+                log = await db.get(FeishuNotificationLog, result.log_id) if result.log_id is not None else None
+                facts = [item.get("delivery_state") for item in log.result_snapshot or []] if log else []
+            if result.status != "success" or result.success_count < 1:
+                raise ValueError("; ".join(result.errors) or result.status)
+            if facts in (["blocked"], ["test_receiver"]):
+                row.status, row.sent_at, row.last_error = "skipped", None, facts[0]
+            elif facts == ["accepted"]:
+                row.status, row.sent_at, row.last_error = "sent", now, None
+            else:
+                raise ValueError("RECONSIDERATION_DELIVERY_UNCONFIRMED")
         except Exception as exc:
             row.attempts = attempts + 1
             row.status = "retrying"

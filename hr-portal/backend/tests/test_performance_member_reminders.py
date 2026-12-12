@@ -913,10 +913,10 @@ async def test_preview_and_actual_message_share_content_deadline_and_actual_acto
     db.flush.assert_not_awaited()
     sender.assert_not_awaited()
     assert db.events == []
-    transport = AsyncMock(return_value=SimpleNamespace(status="success", success_count=1))
+    transport = AsyncMock(return_value=SimpleNamespace(status="success", success_count=1, log_id=9))
     monkeypatch.setattr(shared, "send_notification", transport)
-    ok, _error = await sender.real_sender(db.tasks[1], db.project, db.nodes[11], context, db)
-    assert ok
+    ok, _error, log_id = await sender.real_sender(db.tasks[1], db.project, db.nodes[11], context, db)
+    assert ok and log_id == 9
     config, values, _db = transport.await_args.args
     assert config.message.title_template == "{{title}}" and config.message.content_template == "{{content}}"
     assert {key: values[key] for key in preview if key != "reminder_target"} == {
@@ -1278,7 +1278,8 @@ async def test_batch_handler_requires_engine_claim(environment):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recent", [False, True])
-async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monkeypatch, recent):
+@pytest.mark.parametrize("state", ["blocked", "test_receiver", "accepted", "failed", "unknown"])
+async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monkeypatch, recent, state):
     from app.performance import batch_reminders as batch
     db, context, sender = environment
     db.info = {batch.CLAIM_KEY: {"job_id": 37, "run_id": 5, "task_ids": [1, 4]}}
@@ -1286,9 +1287,12 @@ async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monke
         "request": {"skip_recently_reminded": True}})
     second = task(4)
     db.execute = AsyncMock(side_effect=[result([(db.tasks[1], db.nodes[11], db.project), (second, db.nodes[11], db.project)]), result(["1", "4"] if recent else [])])
+    ok = state not in {"failed", "unknown"}
+    sender.return_value = (ok, None if ok else "failed", 19)
     source = FeishuNotificationLog(id=19, biz_type="performance_task_reminder", biz_id="1", is_test=False,
-        status="success", success_count=1, failed_count=0, message_format="markdown")
-    db.scalar = AsyncMock(return_value=source)
+        status="success" if ok else "failed", success_count=int(ok), failed_count=int(not ok), message_format="markdown",
+        created_at=datetime.now(UTC), result_snapshot=[{"delivery_state": state}])
+    db.get = AsyncMock(return_value=source)
     monkeypatch.setattr(batch, "eligible_rows", AsyncMock(return_value=(context,
         [{"task_id": value, "selectable": True, "eligible_handlers": ["E1"]} for value in [1, 4]])))
     rows, _ = await batch.dispatch(job, db)
@@ -1298,8 +1302,11 @@ async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monke
     else:
         assert rows == 2
         sender.assert_awaited_once()
-        assert [entry.biz_id for entry in db.events if isinstance(entry, FeishuNotificationLog)] == ["4"]
-    assert job.payload["outcomes"] == [{"task_id": value, "status": "skipped" if recent else "success"} for value in [1, 4]]
+        db.get.assert_awaited_once_with(FeishuNotificationLog, 19)
+        copy, = [entry for entry in db.events if isinstance(entry, FeishuNotificationLog)]
+        assert (copy.biz_id, copy.result_snapshot, copy.created_at) == ("4", source.result_snapshot, source.created_at)
+    expected = "skipped" if recent else "success" if ok else "failed"
+    assert job.payload["outcomes"] == [{"task_id": value, "status": expected} for value in [1, 4]]
     db.commit.assert_not_awaited()
     sql = str(db.execute.await_args_list[1].args[0].compile(dialect=postgresql.dialect()))
     assert "is_test IS false" in sql and "created_at >=" in sql

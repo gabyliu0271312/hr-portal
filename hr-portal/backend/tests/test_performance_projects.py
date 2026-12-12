@@ -2123,17 +2123,24 @@ async def test_reconsideration_submission_creates_tasks_and_durable_notification
 
 
 @pytest.mark.asyncio
-async def test_reconsideration_notification_failure_retries_same_task(monkeypatch):
+@pytest.mark.parametrize("first", ["exception", "failed", "unknown"])
+@pytest.mark.parametrize("last", ["accepted", "blocked", "test_receiver"])
+async def test_reconsideration_notification_failure_retries_same_task(monkeypatch, first, last):
     from datetime import UTC, datetime
     from app.performance import reconsideration_service as service
     from app.performance.models import PerformanceNodeTask, PerformanceProject
     from app.integrations.feishu import notification_service
     row = SimpleNamespace(id=1, task_id=5, status="pending", attempts=0, last_error=None, next_retry_at=datetime.now(UTC))
     task = SimpleNamespace(id=5, project_id=1, handler_ref="P1", status="pending", revoked_at=None)
+    logs = {}
     class Savepoint:
         async def __aenter__(self):
+            self.existing = dict(logs)
             return self
-        async def __aexit__(self, *args):
+        async def __aexit__(self, exc, *_):
+            if exc:
+                logs.clear()
+                logs.update(self.existing)
             return False
     class Db:
         async def execute(self, query):
@@ -2141,6 +2148,8 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
         def begin_nested(self):
             return Savepoint()
         async def get(self, model, key):
+            if model is notification_service.FeishuNotificationLog:
+                return logs[key]
             if model is PerformanceNodeTask:
                 return task
             if model is PerformanceProject:
@@ -2157,9 +2166,12 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
     deliveries = []
     async def send(*args, **kwargs):
         deliveries.append(kwargs["biz_id"])
-        if len(deliveries) == 1:
+        state = first if len(deliveries) == 1 else last
+        if state == "exception":
             raise RuntimeError("飞书暂时不可用")
-        return SimpleNamespace(status="success", success_count=1, errors=[])
+        logs[len(deliveries)] = SimpleNamespace(result_snapshot=[{"delivery_state": state}])
+        return SimpleNamespace(status="failed" if state == "failed" else "success", success_count=int(state != "failed"),
+                               log_id=len(deliveries), errors=[])
     monkeypatch.setattr(service, "reconsideration_for_task", appeal)
     monkeypatch.setattr(notification_service, "send_notification", send)
     await service.dispatch_notifications(Db())
@@ -2167,7 +2179,12 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
     assert row.next_retry_at > datetime.now(UTC)
     row.next_retry_at = datetime.now(UTC)
     await service.dispatch_notifications(Db())
-    assert row.status == "sent" and row.last_error is None
+    assert (1 in logs) == (first != "exception")
+    assert row.attempts == 2
+    if last == "accepted":
+        assert row.status == "sent" and row.sent_at and row.last_error is None
+    else:
+        assert row.status == "skipped" and row.sent_at is None and row.last_error == last
     assert deliveries == ["5", "5"]
 
 
@@ -12862,17 +12879,21 @@ def test_cleared_task_draft_binds_to_sql_null_not_json_null():
 
 
 @pytest.mark.asyncio
-async def test_cycle_reminder_enforces_member_scope_and_current_snapshot(monkeypatch):
+@pytest.mark.parametrize("state", ["accepted", "blocked", "test_receiver", "failed", "unknown"])
+async def test_cycle_reminder_enforces_member_scope_and_current_snapshot(monkeypatch, state):
     from app.performance import projects_router as router
     from app.performance.models import PerformanceAuditEvent
     project = SimpleNamespace(id=3, status="STARTED", cycle_ref="cycle:1", name="项目", settings={})
     node = SimpleNamespace(id=5, project_id=3, node_id="summary", node_type="work_summary", config={})
-    tasks = [SimpleNamespace(id=i, project_id=3, cycle_ref="cycle:1", member_snapshot_id=snapshot, target_employee_no=employee, handler_ref="M1", status="pending", submitted_at=None, available_at=None, due_at=None) for i, snapshot, employee in [(1, 10, "VISIBLE"), (2, 10, "HIDDEN"), (3, 9, "VISIBLE")]]
+    tasks = [SimpleNamespace(id=i, project_id=3, cycle_ref="cycle:1", member_snapshot_id=snapshot, target_employee_no=employee, handler_ref="M1", status="pending", submitted_at=None, available_at=None, due_at=None) for i, snapshot, employee in [(1, 10, "VISIBLE"), (2, 10, "HIDDEN"), (3, 9, "VISIBLE"), (4, 10, "VISIBLE")]]
     async def managed(*args): return [(project, {"VISIBLE"})]
-    async def eligible(*args, **kwargs): return [{"task_id": i, "selectable": True} for i in [1, 2, 3]]
+    async def eligible(*args, **kwargs): return [{"task_id": i, "selectable": True} for i in [1, 2, 3, 4]]
     async def actor(*args): return SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ADMIN")
     sent = []
-    async def send(task, *args): sent.append(task.id); return True, None
+    ok = state != "failed"
+    source = router.FeishuNotificationLog(id=19, biz_id="1", biz_type="performance_task_reminder",
+        status="success" if ok else "failed", result_snapshot=[{"delivery_state": state}])
+    async def send(task, *args): sent.append(task.id); return ok, None if ok else "failed", source.id
     monkeypatch.setattr(router, "_managed_completion_projects", managed)
     monkeypatch.setattr(router, "_completion_reminder_rows", eligible)
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", actor)
@@ -12882,14 +12903,20 @@ async def test_cycle_reminder_enforces_member_scope_and_current_snapshot(monkeyp
         async def scalar(self, query): return 10
         async def execute(self, query): return SimpleNamespace(all=lambda: [(task, node, project) for task in tasks], scalars=lambda: SimpleNamespace(all=lambda: []))
         def add(self, event): self.events.append(event)
+        async def get(self, model, key):
+            assert model is router.FeishuNotificationLog and key == source.id
+            return source
         async def commit(self): pass
     db = Db()
-    result = await router.project_management_remind(router.CycleReminderTasksPayload(cycle_id=1, node_key="work-summary", task_ids=[1, 2, 3, 99]), context(), db)
-    assert result["accepted_task_ids"] == [1]
+    result = await router.project_management_remind(router.CycleReminderTasksPayload(cycle_id=1, node_key="work-summary", task_ids=[1, 2, 3, 4, 99]), context(), db)
+    assert result["accepted_task_ids" if ok else "failed_task_ids"] == [1, 4]
     assert result["skipped_task_ids"] == [2, 3, 99]
     assert sent == [1]
-    assert db.events[0].actor_ref == "ADMIN"
-    assert db.events[0].after_state["delivery_status"] == "sent"
+    copied, = [entry for entry in db.events if isinstance(entry, router.FeishuNotificationLog)]
+    assert copied.biz_id == "4" and copied.result_snapshot == source.result_snapshot
+    if ok:
+        assert db.events[0].actor_ref == "ADMIN"
+        assert db.events[0].after_state["delivery_status"] == "sent"
 
 
 @pytest.mark.asyncio
@@ -13128,12 +13155,12 @@ async def test_notification_preview_logs_without_creating_transport(monkeypatch,
 async def test_cycle_reminder_preview_mode_never_counts_as_accepted(monkeypatch):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as router
-    result = SimpleNamespace(status="skipped", success_count=0, errors=["NOTIFICATION_PREVIEW_ONLY"])
+    result = SimpleNamespace(status="skipped", success_count=0, log_id=12, errors=["NOTIFICATION_PREVIEW_ONLY"])
     monkeypatch.setattr(router, "send_notification", AsyncMock(return_value=result))
     task = SimpleNamespace(id=1, handler_ref="M1", member_snapshot_id=10, target_employee_no="E1")
     async def scalar(_statement): return SimpleNamespace(id=8, is_active=True, feishu_user_id="ou_test")
-    ok, error = await router._send_performance_task_reminder(task, SimpleNamespace(id=3, name="项目"), SimpleNamespace(name="自评"), context(), SimpleNamespace(scalar=scalar))
-    assert ok is False
+    ok, error, log_id = await router._send_performance_task_reminder(task, SimpleNamespace(id=3, name="项目"), SimpleNamespace(name="自评"), context(), SimpleNamespace(scalar=scalar))
+    assert ok is False and log_id == 12
     assert error == "NOTIFICATION_PREVIEW_ONLY"
 
 
@@ -13148,10 +13175,10 @@ async def test_cycle_reminder_calls_shared_notification_service_with_bound_handl
     user = SimpleNamespace(id=8, is_active=True, feishu_user_id="ou_fixture")
     class Db:
         async def scalar(self, statement): return user
-    sending = AsyncMock(return_value=SimpleNamespace(status=delivery, success_count=successes))
+    sending = AsyncMock(return_value=SimpleNamespace(status=delivery, success_count=successes, log_id=37))
     monkeypatch.setattr(router, "send_notification", sending)
-    ok, error = await router._send_performance_task_reminder(task, project, node, context(), Db())
-    assert ok is expected
+    ok, error, log_id = await router._send_performance_task_reminder(task, project, node, context(), Db())
+    assert ok is expected and log_id == 37
     config, values, db = sending.call_args.args
     assert config.receivers[0].type == "fixed_users"
     assert config.receivers[0].user_ids == [8]
@@ -13169,13 +13196,16 @@ async def test_cycle_reminder_missing_handler_mapping_does_not_guess_username(mo
     from app.integrations.feishu import notification_service as service
     # normal 模式下 handler 无身份映射 → 拒绝，不猜测用户名
     monkeypatch.setattr(service, "_global_delivery_mode", AsyncMock(return_value="normal"))
-    calls = []
+    calls, logs = [], []
     class Db:
         async def scalar(self, statement): calls.append(statement); return None
+        def add(self, log): logs.append(log)
+        async def flush(self): logs[-1].id = 11
     sending = AsyncMock()
     monkeypatch.setattr(router, "send_notification", sending)
     result = await router._send_performance_task_reminder(SimpleNamespace(id=1, handler_ref="M1", member_snapshot_id=10), SimpleNamespace(id=3), SimpleNamespace(name="上级评估"), context(), Db())
-    assert result == (False, "TASK_HANDLER_IDENTITY_NOT_FOUND")
+    assert result == (False, "TASK_HANDLER_IDENTITY_NOT_FOUND", 11)
+    assert logs[0].result_snapshot[0]["delivery_state"] == "failed"
     assert len(calls) == 1
     sending.assert_not_awaited()
 
@@ -13195,7 +13225,7 @@ async def test_cycle_reminder_preview_without_mapping_records_intended_employee(
         def add(self, log): logs.append(log)
         async def flush(self): pass
     result = await router._send_performance_task_reminder(SimpleNamespace(id=1, handler_ref="M1", member_snapshot_id=10), SimpleNamespace(id=3, name="测试项目"), SimpleNamespace(name="上级评估"), context(), Db())
-    assert result == (False, "NOTIFICATION_PREVIEW_ONLY")
+    assert result == (False, "NOTIFICATION_PREVIEW_ONLY", None)
     assert logs[0].receiver_snapshot == [{"employee_no": "M1", "identity_status": "unmapped"}]
     assert logs[0].status == "skipped" and logs[0].success_count == 0
     sending.assert_not_awaited()

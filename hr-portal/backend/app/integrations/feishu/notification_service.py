@@ -279,7 +279,7 @@ async def send_notification(
         log.status = "success"
         log.success_count = len(resolve_result.receivers)
         log.failed_count = 0
-        log.result_snapshot = [{"receiver_id": r.receiver_id, "receiver_type": r.receiver_type, "display_name": r.display_name, "status": "success", "message_id": None} for r in resolve_result.receivers]
+        log.result_snapshot = [{"receiver_id": r.receiver_id, "receiver_type": r.receiver_type, "display_name": r.display_name, "status": "success", "message_id": None, "delivery_state": "blocked"} for r in resolve_result.receivers] or [{"delivery_state": "blocked"}]
         log.error_message = None
         await db.flush()
         logger.info("[feishu] 全局投递关闭(blocked)，已记录未发送 log_id=%s receivers=%d", log.id, log.success_count)
@@ -294,7 +294,7 @@ async def send_notification(
     # Handle receiver resolving errors.
     for err in resolve_result.errors:
         failed_count += 1
-        result_snapshot.append({"source": err.rule_type, "status": "resolve_error", "msg": err.message})
+        result_snapshot.append({"source": err.rule_type, "status": "resolve_error", "msg": err.message, "delivery_state": "failed"})
 
     for receiver in resolve_result.receivers:
         content = rendered_content
@@ -319,6 +319,10 @@ async def send_notification(
             biz_id=biz_id,
             is_group=False,
         )
+        if send_result["status"] == "success":
+            receipt = send_result.get("message_id")
+            state = "test_receiver" if delivery_mode == "test_receiver" else "test" if is_test else "accepted"
+            send_result["delivery_state"] = state if isinstance(receipt, str) and receipt.strip() else "unknown"
         result_snapshot.append({
             "receiver_id": receiver.receiver_id,
             "receiver_type": receiver.receiver_type,
@@ -455,17 +459,21 @@ async def _send_to_one(
                 else:
                     resp = await client.send_interactive_card_to_chat(receiver.receiver_id, card_json)
                 message_id = resp.get("data", {}).get("message_id")
-            elif receiver.receiver_type == "user":
-                await client.send_text_to_user(receiver.receiver_id, content)
-            else:  # chat
-                await client.send_text_to_chat(receiver.receiver_id, content)
+            else:
+                if receiver.receiver_type == "user":
+                    resp = await client.send_text_to_user(receiver.receiver_id, content)
+                else:
+                    resp = await client.send_text_to_chat(receiver.receiver_id, content)
+                data = resp.get("data") if isinstance(resp, dict) else None
+                message_id = data.get("message_id") if isinstance(data, dict) else None
         return {"status": "success", "message_id": message_id}
     except FeishuClientError as e:
         logger.warning("[feishu] 发送失败 stage=send reason=provider_error code=%s", e.code if type(e.code) is int else None)
-        return {"status": "failed", "msg": str(e), "message_id": message_id}
-    except Exception as e:
+        return {"status": "failed", "msg": str(e), "message_id": message_id,
+                "delivery_state": "unknown" if e.code in (-1, None) else "failed"}
+    except Exception:
         logger.error("[feishu] 意外错误 stage=send reason=delivery_unknown")
-        return {"status": "failed", "msg": "内部错误", "message_id": message_id}
+        return {"status": "failed", "msg": "内部错误", "message_id": message_id, "delivery_state": "unknown"}
 
 
 async def _get_completed_open_ids(

@@ -79,6 +79,96 @@ def env(monkeypatch):
     engine.dispose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode,reply,status,state', [
+    ('normal', 'receipt', 'success', 'accepted'), ('blocked', None, 'success', 'blocked'),
+    ('test_receiver', 'receipt', 'success', 'test_receiver'), ('normal', '', 'success', 'unknown'),
+    ('normal', TimeoutError('private-timeout-detail'), 'failed', 'unknown'), ('normal', feishu_client.FeishuClientError('private-provider-detail', 230001), 'failed', 'failed'),
+    ('normal', feishu_client.FeishuClientError('missing response code', -1), 'failed', 'unknown'),
+])
+async def test_persisted_receipt_drives_reminder_dedup_without_changing_response(env, monkeypatch, caplog, mode, reply, status, state):
+    from sqlalchemy.orm import Session
+    from app.performance.batch_reminders import recent_reminder_ids
+
+    env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode=mode))
+    transport = AsyncMock(side_effect=reply if isinstance(reply, Exception) else None,
+                          return_value={'data': {'message_id': reply}})
+    monkeypatch.setattr(feishu_client.FeishuClient, 'send_interactive_card_to_user', transport)
+    result = await send(env, 'TEST')
+    assert (result.status, result.success_count) == (status, int(status == 'success'))
+    assert 'delivery_state' not in result.model_dump()
+    if status == 'success':
+        assert not result.errors
+    if isinstance(reply, Exception):
+        assert 'stage=send' in caplog.text
+        assert str(reply) not in caplog.text and 'ou_new_TEST' not in caplog.text
+    assert transport.await_count == int(mode != 'blocked')
+    log, = env.logs
+    assert log.result_snapshot[0]['delivery_state'] == state
+    log.id = 1
+    service.FeishuNotificationLog.__table__.create(env.conn)
+    with Session(env.conn) as session:
+        session.add(log)
+        session.commit()
+    with Session(env.conn) as session:
+        assert session.scalars(recent_reminder_ids([1])).all() == (['1'] if state == 'accepted' else [])
+
+
+@pytest.mark.parametrize('source,receipt,receiver,is_test,state,expected', [
+    ('fixed_users', 'msg', 'r', False, None, True), ('performance_employee', 'msg', 'r', False, None, True),
+    ('global_test_receiver', 'msg', 'r', False, None, False), ('fixed_users', None, 'r', False, None, False),
+    ('fixed_users', 'msg', 'other', False, None, False), ('fixed_users', 'msg', 'r', True, None, False),
+    (None, 'msg', 'r', False, None, False), ('fixed_users', 'msg', 'r', False, 'unknown', False),
+])
+def test_old_logs_require_a_matching_original_receiver_and_receipt(env, source, receipt, receiver, is_test, state, expected):
+    from datetime import UTC, datetime, timedelta
+    from app.performance.batch_reminders import recent_reminder_ids
+
+    table = service.FeishuNotificationLog.__table__
+    table.create(env.conn)
+    result = {'status': 'success', 'message_id': receipt, 'receiver_id': receiver}
+    if state:
+        result['delivery_state'] = state
+    env.conn.execute(table.insert().values(id=1, biz_id='1', biz_type='performance_task_reminder', is_test=is_test,
+        status='success', success_count=1, receiver_snapshot=[{'source': source, 'receiver_id': 'r'}], result_snapshot=[result]))
+    assert env.conn.scalars(recent_reminder_ids([1])).all() == (['1'] if expected else [])
+    if expected:
+        assert not env.conn.scalars(recent_reminder_ids([2])).all()
+        env.conn.execute(table.update().values(created_at=datetime.now(UTC) - timedelta(hours=6, minutes=1)))
+        assert not env.conn.scalars(recent_reminder_ids([1])).all()
+
+
+@pytest.mark.asyncio
+async def test_generic_notification_queries_exclude_performance_before_pagination(env, monkeypatch):
+    from datetime import UTC, datetime
+    from sqlalchemy.orm import Session
+    from app.core import deps
+    from app.integrations.feishu import router
+
+    monkeypatch.setattr(deps, 'require_op', lambda *args: AsyncMock())
+    for model in (service.FeishuNotificationLog, service.FeishuNotificationCompletion):
+        model.__table__.create(env.conn)
+    with Session(env.conn) as session:
+        kinds = ('report', None, 'performance_task_reminder')
+        for i, kind in enumerate(kinds, 1):
+            session.add(service.FeishuNotificationLog(id=i, biz_type=kind, status='success', created_at=datetime(2026, 1, i, tzinfo=UTC)))
+            session.add(service.FeishuNotificationCompletion(id=i, notification_log_id=i, open_id=f'ou_fixture_{i}'))
+        session.add(service.FeishuNotificationCompletion(id=4, notification_log_id=1, biz_type=kinds[2], open_id='ou_fixture_4'))
+        session.flush()
+        db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute))
+
+        async def logs(kind=None, page=1):
+            return (await router.get_notification_logs(kind, None, None, page, 1, db, None))['items']
+
+        assert [row['id'] for row in await logs()] == [2]
+        assert [row['id'] for row in await logs(page=2)] == [1]
+        assert not await logs(kind=kinds[2])
+        assert (await router.list_completions(None, None, 3, db, None))['items'] == []
+        completions = await router.list_completions(None, None, None, db, None)
+        assert completions['total'] == 2 and {row['id'] for row in completions['items']} == {1, 2}
+        assert len(await service.get_completions(db, notification_log_id=3)) == 1
+
+
 async def send(env, no='NOUSER'):
     config = await resolver.performance_notification_config(env.db, no, message=MessageConfig(content_template='待办'))
     return await service.send_notification(config, {}, env.db, biz_type='performance_task_reminder', biz_id='1')
@@ -190,6 +280,19 @@ async def test_mention_resolution_honors_new_restrictive_delivery_mode(env, monk
     assert result.status == 'skipped' and 'NOTIFICATION_PREVIEW_ONLY' in result.errors
     assert env.logs[0].result_snapshot[0]['status'] == 'preview_only'
     assert not any(path.endswith('/im/v1/messages') for path, _ in env.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reply,expected', [({'data': {'message_id': 'msg'}}, 'accepted'), ({'data': None}, 'unknown')])
+async def test_text_receipt_keeps_existing_success_response(env, monkeypatch, reply, expected):
+    client = SimpleNamespace(send_text_to_user=AsyncMock(return_value=reply))
+    monkeypatch.setattr(service, 'get_feishu_client', lambda: client)
+    env.db.get = AsyncMock(return_value=SimpleNamespace(feishu_user_id='ou_mock', display_name='test'))
+    config = NotificationConfig(receivers=[FixedUsersRule(type='fixed_users', user_ids=[2])],
+                                message=MessageConfig(message_format='text', content_template='text'))
+    result = await service.send_notification(config, {}, env.db)
+    client.send_text_to_user.assert_awaited_once_with('ou_mock', 'text')
+    assert result.status == 'success' and env.logs[0].result_snapshot[0]['delivery_state'] == expected
 
 
 @pytest.mark.asyncio

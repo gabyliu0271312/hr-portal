@@ -1,7 +1,7 @@
 """Employee-scoped adapter for the shared performance task reminder sender."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Literal
 
@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.integrations.feishu.models import FeishuNotificationLog
+from app.performance.batch_reminders import recent_reminder_ids
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.member_identity_service import hydrate_avatar_bindings
 from app.performance.models import (
@@ -560,13 +560,7 @@ async def project_member_remind_batch(
     task_ids = list(dict.fromkeys(payload.task_ids))
     recent = set()
     if payload.skip_recently_reminded and allowed:
-        recent = set((await db.execute(select(FeishuNotificationLog.biz_id).where(
-            FeishuNotificationLog.biz_type == "performance_task_reminder",
-            FeishuNotificationLog.biz_id.in_([str(task_id) for task_id in task_ids if task_id in allowed]),
-            FeishuNotificationLog.is_test.is_(False),
-            FeishuNotificationLog.status == "success",
-            FeishuNotificationLog.created_at >= datetime.now(UTC) - timedelta(hours=6),
-        ))).scalars().all())
+        recent = set((await db.execute(recent_reminder_ids(task_id for task_id in task_ids if task_id in allowed))).scalars().all())
     accepted, skipped, failed, preview, errors = [], [], [], [], []
     for task_id in task_ids:
         if task_id not in allowed or str(task_id) in recent:
@@ -584,7 +578,8 @@ async def project_member_remind_batch(
         outcomes = []
         for handler in receivers:
             notification_task = SimpleNamespace(id=task.id, handler_ref=handler, member_snapshot_id=task.member_snapshot_id, target_employee_no=task.target_employee_no, task_kind=task.task_kind, phase_id=getattr(task, "phase_id", ""), available_at=task.available_at, due_at=task.due_at)
-            outcomes.append(await shared._send_performance_task_reminder(notification_task, project, node, context, db))
+            delivery = await shared._send_performance_task_reminder(notification_task, project, node, context, db)
+            outcomes.append(delivery[:2])
         if all(ok for ok, _error in outcomes):
             accepted.append(task_id)
             delivery_status = "sent"
