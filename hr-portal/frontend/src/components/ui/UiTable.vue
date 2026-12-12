@@ -12,7 +12,7 @@
       class="ui-table__viewport"
       :class="{ 'ui-table__header': section === 'header', 'ui-table__body': section === 'body', 'ui-table-scrollbar': section !== 'header' }"
       :style="section === 'body' ? bodyStyle : section === 'header' && viewportWidth ? { width: `${viewportWidth}px` } : undefined"
-      @scroll="syncScroll"
+      @scroll="section === 'body' && syncHeaderScroll($event)"
     >
       <table class="ui-table__grid" :style="{ minWidth: tableMinWidth, width: splitTable ? `${gridWidth}px` : undefined }">
         <colgroup>
@@ -241,11 +241,10 @@ const fitColumnsCoverViewport = computed(() => hasFitColumns.value && viewportWi
   props.columns.reduce((total, column) => total + (column.fixed ? declaredWidth(column) : 0), props.selectable ? 40 : 0) >= viewportWidth.value)
 let observer: ResizeObserver | undefined
 
-function syncScroll(event: Event) {
-  const source = event.currentTarget as HTMLElement
-  rootRef.value?.querySelectorAll<HTMLElement>('.ui-table__viewport').forEach(viewport => {
-    if (viewport !== source && viewport.scrollLeft !== source.scrollLeft) viewport.scrollLeft = source.scrollLeft
-  })
+function syncHeaderScroll(event: Event) {
+  const body = event.currentTarget as HTMLElement
+  const header = rootRef.value?.querySelector<HTMLElement>(':scope > .ui-table__header')
+  if (header && header.scrollLeft !== body.scrollLeft) header.scrollLeft = body.scrollLeft
 }
 
 function declaredWidth(column: UiTableColumn) {
