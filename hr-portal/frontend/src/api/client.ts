@@ -55,7 +55,45 @@ export const api: AxiosInstance = axios.create({
   timeout: 15000,
 })
 
+const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+type DistributionAttempt = { request_id?: string; operation_id?: string; attempt: 'first' | 'retry'; status?: number; stale?: boolean }
+let dispatching: DistributionAttempt | undefined
+const distributionAttempts = new WeakMap<InternalAxiosRequestConfig, DistributionAttempt>()
+
+export function distributionTrace() {
+  let operation: string | undefined
+  return async function run<T>(load: () => Promise<T>, stale: () => boolean, retry = false) {
+    if (!retry || !operation) operation = randomId()
+    const trace: DistributionAttempt = { request_id: randomId(), operation_id: operation, attempt: retry ? 'retry' : 'first' }
+    const start = performance.now()
+    let result = 'success'
+    try {
+      // Axios evaluates runWhen during dispatch, before awaiting any interceptor.
+      const previous = dispatching
+      dispatching = trace
+      let pending: Promise<T>
+      try { pending = load() } finally { dispatching = previous }
+      return await pending
+    } catch (error) {
+      result = axios.isCancel(error) ? 'cancel' : ['ECONNABORTED', 'ETIMEDOUT'].includes((error as AxiosError)?.code || '') ? 'timeout' : 'error'
+      throw error
+    } finally {
+      console.info('request_trace', { action: 'distribution_read', stage: 'client', request_id: trace.request_id,
+        operation_id: trace.operation_id, attempt: trace.attempt, status: trace.status,
+        result: stale() || trace.stale ? 'stale' : result, duration_ms: Math.round(performance.now() - start) })
+    }
+  }
+}
+
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  const trace = distributionAttempts.get(config)
+  const id = trace?.request_id || randomId()
+  if (id) config.headers.set('X-Request-ID', id)
+  else config.headers.delete('X-Request-ID')
+  if (trace?.operation_id) {
+    config.headers.set('X-Operation-ID', trace.operation_id)
+    config.headers.set('X-Request-Attempt', trace.attempt)
+  }
   const path = config.url || ''
   const isPerformanceRequest = path.startsWith('/performance/')
   const performanceSession = getPerformanceToken()
@@ -92,7 +130,23 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
     config.headers.set('Pragma', 'no-cache')
   }
   return config
-})
+}, undefined, { runWhen: config => {
+  if (dispatching && /^\/performance\/workbench\/tasks\/[^/]+\/distribution-tips$/.test(config.url || '')) distributionAttempts.set(config, dispatching)
+  return true
+} })
+
+function recordResponse(config: SwitchRequestConfig | undefined, response?: { status: number; headers: Record<string, any> }) {
+  if (!config) return false
+  const stale = config.authStamp !== authStamp() || (config.switchEpoch !== undefined && config.switchEpoch !== employeeSwitchEpoch.value) || (config.managementContextKey !== undefined && config.managementContextKey !== managementContextKey())
+  const trace = distributionAttempts.get(config)
+  if (trace) {
+    trace.stale = stale
+    trace.status = response?.status
+    const id = response?.headers?.['x-request-id']
+    if (typeof id === 'string' && uuid4.test(id)) trace.request_id = id
+  }
+  return stale
+}
 
 let onUnauthorized: ((performance: boolean) => void) | null = null
 export function setUnauthorizedHandler(fn: (performance: boolean) => void) {
@@ -121,15 +175,13 @@ api.interceptors.response.use(
   (resp) => {
     const config = resp.config as SwitchRequestConfig
     if (config.switchAbort) employeeSwitchRequests.delete(config.switchAbort)
-    if (config.authStamp !== authStamp()) throw new CanceledError('旧登录响应已丢弃')
-    if (config.switchEpoch !== undefined && config.switchEpoch !== employeeSwitchEpoch.value) throw new CanceledError('旧身份响应已丢弃')
-    if (config.managementContextKey !== undefined && config.managementContextKey !== managementContextKey()) throw new CanceledError('旧管理范围响应已丢弃')
+    if (recordResponse(config, resp)) throw new CanceledError('旧身份或管理范围响应已丢弃')
     return resp
   },
   (error: AxiosError<any>) => {
     const config = error.config as SwitchRequestConfig | undefined
     if (config?.switchAbort) employeeSwitchRequests.delete(config.switchAbort)
-    if (axios.isCancel(error) || (config && config.authStamp !== authStamp()) || (config?.switchEpoch !== undefined && config.switchEpoch !== employeeSwitchEpoch.value) || (config?.managementContextKey !== undefined && config.managementContextKey !== managementContextKey())) return Promise.reject(new CanceledError('身份或管理范围已变化'))
+    if (recordResponse(config, error.response) || axios.isCancel(error)) return Promise.reject(new CanceledError('身份或管理范围已变化'))
     const rawDetail = (error.response?.data as any)?.detail
     const status = error.response?.status
     // 5xx 属于服务端瞬时故障，不能据此结束切换会话；只有明确拒绝才作废

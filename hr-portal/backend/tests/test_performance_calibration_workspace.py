@@ -667,10 +667,17 @@ async def test_confirm_transaction_rolls_back_all_rules_and_audit_on_commit_fail
 
 
 @pytest.mark.asyncio
-async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, formal_results):
+async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, formal_results, caplog):
+    import json
+    from uuid import UUID, uuid4
+    from app.core.request_trace import RequestTraceMiddleware
+    from app.main import traced_http_error
+    from starlette.exceptions import HTTPException as StarletteHTTPException
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
-    app = FastAPI()
+    app = FastAPI(exception_handlers={StarletteHTTPException: traced_http_error})
+    app.add_middleware(RequestTraceMiddleware, prefix="/api/v1")
+    caplog.set_level("INFO", logger="uvicorn.error.request_trace")
     app.include_router(routes.router, prefix="/api/v1")
     app.dependency_overrides[routes.get_session] = lambda: data.db
     app.dependency_overrides[routes.get_performance_access_context] = lambda: None
@@ -685,7 +692,16 @@ async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, form
         stale = await client.post(path + "/confirm", json={**payload, "scope_version": "stale"})
         assert stale.status_code == 409 and stale.json()["detail"] == "CALIBRATION_SCOPE_CHANGED"
         confirm_payload = {"scope_key": task["scope_key"]}
-        confirmed = await client.post(path + "/confirm", json=confirm_payload)
+        rid, operation = str(uuid4()), str(uuid4())
+        confirmed = await client.post(path + "/confirm?keyword=PRIVATE_QUERY", json=confirm_payload, headers={
+            "X-Request-ID": rid, "X-Operation-ID": operation, "X-Request-Attempt": "retry", "Authorization": "Bearer PRIVATE_TOKEN"})
+        assert confirmed.headers['x-request-id'] == rid
+        events = [json.loads(r.message) for r in caplog.records if r.name == 'uvicorn.error.request_trace']
+        log = next(e for e in events if e['request_id'] == rid)
+        assert (log['action'], log['status'], log['stage'], log['written_count'], log['operation_id'], log['attempt']) == ('completion_confirm', 200, 'complete', 2, operation, 'retry')
+        assert next(e for e in events if e['request_id'] == stale.headers['x-request-id'])['code'] == 'CALIBRATION_SCOPE_CHANGED'
+        assert 'lock' in log['stage_ms'] and 'commit' in log['stage_ms']
+        assert not any(secret in json.dumps(events) for secret in [task['scope_key'], 'PRIVATE_QUERY', 'PRIVATE_TOKEN'])
         assert confirmed.status_code == 200 and confirmed.json()["completed"]
         assert confirmed.json()["completed_count"] == 2
         repeated = await client.post(path + "/confirm", json=confirm_payload)
@@ -704,8 +720,111 @@ async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, form
         assert [item["status"] for item in reopened.json()["tasks"]][:2] == ["completed", "pending"]
         denied = await client.post(path + "/preview", json={**payload, "scope_key": "bad"})
         assert denied.status_code == 404 and denied.json()["detail"] == "TASK_NOT_FOUND"
-        invalid = await client.post(path + "/preview", json={**payload, "scope_key": ""})
-        assert invalid.status_code == 422
+        invalid = await client.post(path + "/preview", json={**payload, "scope_key": ""}, headers={
+            "X-Request-ID": "PRIVATE_ID", "X-Operation-ID": operation, "X-Request-Attempt": "PRIVATE_ACTION"})
+        assert invalid.status_code == 422 and UUID(invalid.headers['x-request-id']).version == 4
+        invalid_event = json.loads([r.message for r in caplog.records if r.name == 'uvicorn.error.request_trace'][-1])
+        assert invalid_event['request_id'] == invalid.headers['x-request-id'] and 'operation_id' not in invalid_event
+        assert 'PRIVATE' not in json.dumps(invalid_event)
+
+
+@pytest.mark.asyncio
+async def test_unhandled_http_failure_replaces_duplicate_ids_and_never_echoes_detail(caplog):
+    from uuid import UUID, uuid4
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.main import unhandled_error
+    from app.core.request_trace import RequestTraceMiddleware
+    app = FastAPI(exception_handlers={500: unhandled_error})
+    app.add_middleware(RequestTraceMiddleware, prefix='/api/v1')
+    @app.get('/broken')
+    async def broken():
+        raise RuntimeError('private-database-detail')
+    caplog.set_level('INFO', logger='uvicorn.error.request_trace')
+    ids = [str(uuid4()), str(uuid4())]
+    async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url='http://test') as client:
+        response = await client.get('/broken', headers=[('X-Request-ID', value) for value in ids])
+    assert response.status_code == 500 and response.text == 'Internal Server Error'
+    request_id = response.headers['x-request-id']
+    assert UUID(request_id).version == 4 and request_id not in ids and request_id in caplog.text
+    assert 'private-database-detail' not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_public_pull_access_log_preserves_only_trusted_peer_and_route_template(caplog):
+    import json
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.core.request_trace import RequestTraceMiddleware
+
+    app = FastAPI()
+    app.add_middleware(RequestTraceMiddleware, prefix='/api/v1')
+
+    @app.get('/api/v1/push-targets/{pt_id}/data')
+    async def pull(pt_id: str):
+        return []
+
+    caplog.set_level('INFO', logger='uvicorn.error.request_trace')
+    async with AsyncClient(transport=ASGITransport(app=app, client=('192.0.2.4', 1234)), base_url='http://test') as client:
+        response = await client.get('/api/v1/push-targets/private-id/data?key=private-key', headers={'X-Forwarded-For': '198.51.100.8'})
+    event = next(json.loads(r.message) for r in caplog.records if r.name == 'uvicorn.error.request_trace')
+    assert (event['request_id'], event['route'], event['client_ip']) == (response.headers['x-request-id'], '/push-targets/{pt_id}/data', '192.0.2.4')
+    assert 'private-' not in json.dumps(event) and '198.51.100.8' not in json.dumps(event)
+
+
+def test_unhandled_asgi_keeps_stack_locations_without_exception_values(caplog):
+    import logging
+    from app.main import app
+    assert app is not None
+    def fail():
+        raise ValueError('private-sql-parameter')
+    try:
+        fail()
+    except ValueError:
+        logging.getLogger('uvicorn.error').error('Exception in ASGI application\n', exc_info=True)
+    assert 'ValueError' in caplog.text and 'in fail' in caplog.text
+    assert 'private-sql-parameter' not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_distribution_and_delegation_diagnostics_use_server_action_without_identity(data, formal_results, caplog, monkeypatch):
+    import json
+    from uuid import uuid4
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.core.request_trace import RequestTraceMiddleware
+
+    app = FastAPI()
+    app.add_middleware(RequestTraceMiddleware, prefix="/api/v1")
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    caplog.set_level("INFO", logger="uvicorn.error.request_trace")
+    scope = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]
+    denied = AsyncMock(side_effect=HTTPException(403, "never-log-this-detail"))
+    monkeypatch.setattr(routes, "_lock_task_context", denied)
+    operation = str(uuid4())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for attempt in ("first", "retry"):
+            response = await client.get("/api/v1/performance/workbench/tasks/cal/distribution-tips",
+                params={"project_id": 1, "scope_key": scope['scope_key']},
+                headers={"X-Operation-ID": operation, "X-Request-Attempt": attempt, "X-Action": "never-log-this-header"})
+            assert response.status_code == 200
+        rejected = await client.post("/api/v1/performance/projects/1/tasks/1/delegations", headers={
+            'X-Operation-ID': operation, 'X-Request-Attempt': 'retry', 'X-Operation-Size': '100000', 'X-Operation-Index': '2'}, json={
+            "action": "AUTHORIZE", "recipient_employee_no": "never-log-this-employee", "reason": "never-log-this-reason"})
+        assert rejected.status_code == 403
+    events = [json.loads(r.message) for r in caplog.records if r.name == 'uvicorn.error.request_trace']
+    assert [e['action'] for e in events] == ['distribution_read', 'distribution_read', 'authorization_create']
+    assert len({e['request_id'] for e in events}) == 3
+    assert [(e['operation_id'], e['attempt']) for e in events[:2]] == [(operation, 'first'), (operation, 'retry')]
+    assert all(e['stage'] == 'complete' and e['task_count'] > 0 for e in events[:2])
+    assert all({'scope', 'results', 'distribution'} <= e['stage_ms'].keys() for e in events[:2])
+    assert 'client_ip' not in events[0] and 'client_ip' not in events[2]
+    assert events[0]['route'] == '/performance/workbench/tasks/{node_id}/distribution-tips'
+    assert (events[2]['client_reported_index'], events[2]['client_reported_size']) == (2, 100000)
+    assert (events[2]['request_id'], events[2]['status'], events[2]['result']) == (rejected.headers['x-request-id'], 403, 'error')
+    assert 'never-log-this' not in json.dumps(events) and scope['scope_key'] not in json.dumps(events)
 
 
 @pytest.mark.asyncio

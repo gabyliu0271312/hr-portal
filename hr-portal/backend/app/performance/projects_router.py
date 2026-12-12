@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.core.db import get_session
+from app.core.request_trace import trace_stage
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
@@ -1535,6 +1536,7 @@ async def _lock_task_context(db, task, node, *, validate: bool = True):
         await db.refresh(task)
         await reconsideration_for_task(db, task, lock=True)
     await db.refresh(task, with_for_update=True)
+    trace_stage("authorize")
     if validate and (getattr(task, "revoked_at", None) is not None or task.task_kind == "calibration" and not calibration_task_scope(task, node)):
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     return project
@@ -8315,6 +8317,8 @@ async def create_task_delegation(
     if not row:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     task, node, project, materialize = row
+    if node.node_type == "calibration":
+        trace_stage("lock", action="authorization_create", task_count=1)
     if not materialize:
         project = await _lock_task_context(db, task, node, validate=False)
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
@@ -8453,6 +8457,7 @@ async def create_task_delegation(
                      "stage_names": [node.name], "reviewee_names": [task.target_employee_no], "reason": record.reason,
                      **({"batch_id": batch_id} if batch_id else {})},
     ))
+    trace_stage("notify")
     notification_status = "not_requested"
     if payload.notify_original and str(task.handler_ref or "").strip():
         config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(
@@ -8477,7 +8482,9 @@ async def create_task_delegation(
     record.authorization_settings = {**record.authorization_settings, "notification_status": notification_status}
     from app.performance.notification_delegation import enqueue_delegation_created
     await enqueue_delegation_created(db, project, node, task, record, context.display_name)
+    trace_stage("commit")
     await db.commit()
+    trace_stage("complete", written_count=1)
     return {"id": record.id, "task_id": task.id, "authorization_type": record.authorization_type, "status": record.status, "read_only": record.read_only, "notification_status": notification_status, "idempotent": False, **({"batch_id": batch_id} if batch_id else {})}
 
 
@@ -8551,6 +8558,8 @@ async def revoke_task_delegation(
     if not row:
         raise HTTPException(status_code=404, detail="TASK_AUTHORIZATION_NOT_FOUND")
     task, node, project, record = row
+    if getattr(node, "node_type", None) == "calibration":
+        trace_stage("lock", action="authorization_revoke", task_count=1)
     project = await _lock_task_context(db, task, node)
     await db.refresh(record, with_for_update=True)
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
@@ -8575,7 +8584,9 @@ async def revoke_task_delegation(
                     biz_type="performance_task_authorization_revoke", biz_id=str(record.id))
                 notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
         record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": notification_status}
+    trace_stage("commit")
     await db.commit()
+    trace_stage("complete", written_count=1)
     return {"id": record.id, "status": record.status, "answer_version": task.answer_version}
 
 
@@ -9552,6 +9563,7 @@ async def project_management_calibration_authorization(
     db: AsyncSession = Depends(get_session),
 ):
     from app.performance.calibration_workspace_service import rule_completed
+    trace_stage("scope")
     projects = await _task_authorization_projects(cycle_id, context, db, TASK_CALIBRATION_AUTHORIZATION_KEY)
     projects = await _first_started_calibration_project(projects, db)
     items = []
@@ -9745,6 +9757,7 @@ async def project_management_calibration_authorization(
         item["people_groups"] = _calibration_people_groups(item["task_people"])
     cycle = await _get_cycle(db, cycle_id)
     await hydrate_avatar_bindings(db, avatar_bindings)
+    trace_stage("complete", task_count=len(items))
     return {
         "cycle_id": cycle_id,
         "cycle_name": cycle.name if cycle else None,
@@ -11811,12 +11824,15 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
     if isinstance(scope_key, str):
         from app.performance.calibration_completion_service import scoped_completion
         *_, response = await scoped_completion(db, project_id, node_id, phase_id if isinstance(phase_id, str) else None, scope_key, context, writable=False)
-        return response["distribution_tips"]
+        tips = response["distribution_tips"]
+        trace_stage("complete", member_count=tips["total_people"], rule_count=len(tips["rules"]))
+        return tips
     """运行期绩效结果强制/建议分布提示（校准节点顶部）。
 
     与 /workbench/tasks/{node_id}/people 同权限、同数据源、同评级解析（021 一条计算链）：
     对校准范围内每个任务解析当前评级，按配置的分布规则计算各条件的目标人数/当前人数/差额。
     """
+    trace_stage("scope")
     actor = await resolve_trusted_performance_actor(db, context)
     handler = str(actor.actor_ref)
     scope = (
@@ -11845,6 +11861,7 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
         configured = configured.get("calibration") or configured
         if configured.get("force_distribution_enabled") is False:
             return {"enabled": False, "total_people": len(rows), "rated_people": 0, "rules": [], "lines": []}
+    trace_stage("results", task_count=len(rows))
     schema = build_self_summary_schema(await _self_summary_template(rows[0][0], node, db))
     metadata = _task_rating_metadata(schema)
     result_context = None
@@ -11892,7 +11909,10 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
         workflow = await db.get(PerformanceTemplateWorkflow, int(template_id))
         options = distribution_assessment_options(list(workflow.nodes or []) if workflow else [], list(workflow.content_library or []) if workflow else [])
         assessment_names = {option["id"]: option["label"] for option in options}
-    return distribution_tips(project, node, groups, ratings_by_member, metadata, assessment_names)
+    trace_stage("distribution", task_count=len(rows))
+    tips = distribution_tips(project, node, groups, ratings_by_member, metadata, assessment_names)
+    trace_stage("complete", member_count=tips["total_people"], rule_count=len(tips["rules"]))
+    return tips
 
 
 @router.post("/projects/{project_id}/reminder-tasks/remind")

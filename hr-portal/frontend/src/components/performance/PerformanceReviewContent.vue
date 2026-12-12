@@ -35,7 +35,7 @@
           <template v-if="isCalibrationNode && props.projectId && node.node_id" #before-tabs>
             <PerformanceLoadingIndicator v-if="distributionLoading && stableLoading" label="正在加载分布提示" />
             <p v-else-if="distributionLoading" role="status">正在加载分布提示…</p>
-            <p v-else-if="distributionError" role="alert">{{ distributionError }} <UiButton variant="text" @click="loadDistributionTips">重试</UiButton></p>
+            <p v-else-if="distributionError" role="alert">{{ distributionError }} <UiButton variant="text" @click="loadDistributionTips(true)">重试</UiButton></p>
             <PerformanceDistributionTipsPanel v-else :tips="distributionTips" />
           </template>
           <ProjectMemberListPanel
@@ -143,6 +143,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { distributionTrace } from '@/api/client'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { formatReviewDeadline } from '@/utils/datetime'
 import type { PerformanceColumnPreferenceScope, PerformanceDistributionTips, PerformanceReviewMemberContext, PerformanceReviewNode, PerformanceReview360Source } from '@/api/performance'
@@ -238,7 +239,8 @@ const isCalibrationNode = computed(() => props.node?.node_type === 'calibration'
 const distributionTips = ref<PerformanceDistributionTips | null>(null)
 const distributionLoading = ref(false), distributionError = ref('')
 let distributionRequest = 0
-async function loadDistributionTips() {
+const traceDistribution = distributionTrace()
+async function loadDistributionTips(retry = false) {
   const request = ++distributionRequest
   const node = props.node
   const projectId = props.projectId
@@ -246,13 +248,13 @@ async function loadDistributionTips() {
   if (!node || node.node_type !== 'calibration' || !projectId) return
   distributionLoading.value = true
   try {
-    const tips = await performanceWorkbenchApi.taskDistributionTips(Number(projectId), node.node_id, node.phase_id || null, node.scope_key)
+    const tips = await traceDistribution(() => performanceWorkbenchApi.taskDistributionTips(Number(projectId), node.node_id, node.phase_id || null, node.scope_key), () => request !== distributionRequest, retry === true)
     if (request === distributionRequest) distributionTips.value = tips
   } catch (cause: any) {
     if (request === distributionRequest) distributionError.value = cause?.response?.status === 403 ? '无权查看当前任务的分布。' : '分布提示加载失败，请重试。'
   } finally { if (request === distributionRequest) distributionLoading.value = false }
 }
-watch(() => [props.node?.node_type, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.node?.scope_key && props.node?.status, props.projectId, employeeSwitchEpoch.value], loadDistributionTips, { immediate: true })
+watch(() => [props.node?.node_type, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.node?.scope_key && props.node?.status, props.projectId, analysisCycleId.value, employeeSwitchEpoch.value], () => loadDistributionTips(), { immediate: true })
 onBeforeUnmount(() => { ++distributionRequest })
 
 const emit = defineEmits<{

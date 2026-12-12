@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PerformanceDistributionTips, PerformanceMemberFilters, PerformanceReviewMemberContext, PerformanceReviewNode } from '@/api/performance'
 import { performanceFilterPresetApi } from '@/api/performance'
 import { performanceCalibrationApi, calibrationReviewNode, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
+import { distributionTrace } from '@/api/client'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { providePerformanceFilterPreparation } from '@/composables/usePerformanceWorkspaceFilters'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -41,15 +42,16 @@ const presetProvider = computed(() => {
   }
 })
 const tabs = [{ key: 'members', label: '成员列表' }, { key: 'matrix', label: '矩阵分析' }, { key: 'report', label: '统计报表' }]
-async function loadTips() {
+const traceDistribution = distributionTrace()
+async function loadTips(retry = false) {
   const request = ++sequence, scope = props.scope
   tips.value = null; tipsError.value = ''; tipsLoading.value = true
-  try { const result = await performanceCalibrationApi.distribution(scope); if (request === sequence) tips.value = result }
+  try { const result = await traceDistribution(() => performanceCalibrationApi.distribution(scope), () => request !== sequence, retry === true); if (request === sequence) tips.value = result }
   catch (cause: any) { if (request === sequence) tipsError.value = cause?.response?.status === 403 ? '无权查看当前任务的分布。' : '分布提示加载失败，请重试。' }
   finally { if (request === sequence) tipsLoading.value = false }
 }
 function completed() { ++memberVersion.value; loadTips(); emit('completed') }
-watch([() => props.scope.scope_key, employeeSwitchEpoch], loadTips, { immediate: true })
+watch(filterScopeKey, () => loadTips(), { immediate: true })
 onBeforeUnmount(() => { ++sequence })
 </script>
 <template>
@@ -62,7 +64,7 @@ onBeforeUnmount(() => { ++sequence })
     </header></template>
     <p v-if="scope.read_only" class="calibration-scope-content__notice">当前任务只读，不能完成校准。</p>
     <PerformanceLoadingIndicator v-if="tipsLoading" label="正在加载分布提示" />
-    <p v-else-if="tipsError" role="alert">{{ tipsError }} <UiButton variant="text" @click="loadTips">重试</UiButton></p>
+    <p v-else-if="tipsError" role="alert">{{ tipsError }} <UiButton variant="text" @click="loadTips(true)">重试</UiButton></p>
     <PerformanceDistributionTipsPanel v-else :tips="tips" />
     <PerformanceLineTabs :model-value="tab" :tabs="tabs" flush sticky embedded @update:model-value="emit('update:tab', $event)">
       <ProjectMemberListPanel v-if="tab === 'members'" :key="`${scope.scope_key}:${memberVersion}`" stable-loading variant="embedded" member-picker v-model:filters="filters" :project-id="scope.project_id" :show-export="false" :readonly="scope.read_only" :review-context="{ nodeId: scope.node_id, state: 'all', phaseId: scope.phase_id }" :provider="provider" :cycle-id="cycleId" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="presetProvider" :preference-scope="{ cycle_ref: cycleId, scene: 'evaluation', project_id: scope.project_id, node_id: scope.node_id, role_key: 'assessment.calibrator' }" @select-member="emit('open-member', { node, member: $event })" @remind-evaluate="emit('remind-evaluate', { node, ...$event })">
