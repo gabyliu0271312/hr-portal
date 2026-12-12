@@ -10,7 +10,7 @@
       v-for="section in sections"
       :key="section"
       class="ui-table__viewport"
-      :class="{ 'ui-table__header': section === 'header', 'ui-table__body': section === 'body' }"
+      :class="{ 'ui-table__header': section === 'header', 'ui-table__body': section === 'body', 'ui-table-scrollbar': section !== 'header' }"
       :style="section === 'body' ? bodyStyle : section === 'header' && viewportWidth ? { width: `${viewportWidth}px` } : undefined"
       @scroll="syncScroll"
     >
@@ -403,11 +403,10 @@ function onSort(key: string) {
 }
 .ui-table__viewport {
   min-width: 0;
-  scrollbar-width: thin;
 }
 .ui-table.is-sticky-header > .ui-table__header {
   position: sticky;
-  top: var(--ui-table-sticky-top, 0px);
+  top: var(--ui-table-sticky-top, 0);
   z-index: var(--ui-table-header-z-index, 20);
   background: var(--ui-table-header-background);
 }
@@ -430,14 +429,14 @@ function onSort(key: string) {
   border-collapse: separate;
   border-spacing: 0;
   /* 表格容器顶部边框线（对齐 REA ud__table-wrapper 顶边，位于工具栏与表头之间） */
-  border-top: 1px solid var(--ui-table-border-color);
+  border-top: var(--ui-control-border-width) solid var(--ui-table-border-color);
   background: var(--ui-surface-background);
 }
 .ui-table__cell {
   height: var(--ui-table-row-height);
   padding: var(--ui-table-cell-padding-inline);
   box-sizing: border-box;
-  border-bottom: 1px solid var(--ui-table-border-color);
+  border-bottom: var(--ui-control-border-width) solid var(--ui-table-border-color);
   background: var(--ui-surface-background);
   color: var(--ui-table-text-color);
   font-size: var(--ui-table-font-size);
@@ -451,7 +450,7 @@ function onSort(key: string) {
   height: var(--ui-table-header-height);
   /* 表头底部保留与表格内线一致的横线（对齐 REA：飞书 th border-bottom 0.67px rgba(31,35,41,.15)），
      使表头行高与其他数据行（51px 含底边）视觉一致；空态时表头下也有整行横线 */
-  border-bottom: 1px solid var(--ui-table-border-color);
+  border-bottom: var(--ui-control-border-width) solid var(--ui-table-border-color);
   background: var(--ui-table-header-background);
   color: var(--ui-table-header-color);
 }
@@ -487,21 +486,21 @@ function onSort(key: string) {
 }
 .ui-table__sort-icons {
   display: flex;
-  flex: 0 0 10px;
+  flex: 0 0 var(--ui-table-sort-icon-size);
   flex-direction: column;
-  width: 10px;
-  height: 17px;
-  margin-left: 8px;
+  width: var(--ui-table-sort-icon-size);
+  height: calc(2 * var(--ui-table-sort-icon-size) - var(--ui-table-sort-icon-overlap));
+  margin-left: var(--spacing-2);
   color: var(--ui-table-header-color);
 }
 .ui-table__sort-icons svg {
   display: block;
-  flex: 0 0 10px;
-  width: 10px;
-  height: 10px;
+  flex: 0 0 var(--ui-table-sort-icon-size);
+  width: var(--ui-table-sort-icon-size);
+  height: var(--ui-table-sort-icon-size);
   opacity: 0.35;
 }
-.ui-table__sort-icons svg + svg { margin-top: -3px; }
+.ui-table__sort-icons svg + svg { margin-top: calc(-1 * var(--ui-table-sort-icon-overlap)); }
 .ui-table__sort-icons svg.is-active { opacity: 1; }
 .ui-table__sort-header:hover .ui-table__sort-icons svg { opacity: 0.7; }
 .ui-table__sort-header:hover .ui-table__sort-icons svg.is-active { opacity: 1; }
