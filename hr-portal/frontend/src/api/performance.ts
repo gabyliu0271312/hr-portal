@@ -344,6 +344,7 @@ export interface PerformanceReminderDisplayPerson extends PersonAvatarFields {
 
 export interface ProjectManagementReminderPerson extends PerformanceWorkbenchTaskPerson {
   reminder_targets?: PerformanceReminderDisplayPerson[]
+  direct_supervisor_person?: PerformanceReminderDisplayPerson | null
   hrbp_people?: PerformanceReminderDisplayPerson[]
   project_id: number
   can_authorize: boolean
@@ -2860,6 +2861,7 @@ export interface PerformanceCycleProjectShell {
   name: string
   description: string | null
   administrators: string[]
+  administrator_avatars?: Record<string, PersonAvatarFields>
   administrator_employee_nos?: string[]
   unresolved_administrators?: string[]
   data_managers?: Array<'PROJECT_ADMIN' | 'HRBP'>

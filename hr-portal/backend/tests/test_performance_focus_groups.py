@@ -666,6 +666,10 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
     from types import SimpleNamespace
     from app.performance import focus_groups_router
 
+    from unittest.mock import AsyncMock
+
+    avatar_read = AsyncMock(return_value={'E1': {'avatar_url': '/avatar/1'}, 'E2': {'avatar_fallback_text': '花'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatar_read)
     task_id = "v2_8129261e-309f-4239-b829-87e97dc0df7c"
     job = SimpleNamespace(
         id=8,
@@ -677,6 +681,8 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
             "scopes": [[{"key": "department", "condition": "eq", "value": ["研发部"]}]],
             "owner": {"subject_type": "SYSTEM_ACCOUNT", "subject_id": "1"},
             "selected": ["E1", "E2"],
+            "group_selected": [["E1", "E2"], ["E1"]],
+            "group_peoples": [[{"employee_no": no, "display_name": "同名"} for no in group] for group in (("E1", "E2"), ("E1",))],
         },
     )
     run = SimpleNamespace(status="success", started_at=datetime.now(UTC), message=None)
@@ -699,6 +705,13 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
         )
         assert response.status_code == 200, response.text
         assert response.json()["scopes"][0]["selected"] == ["E1", "E2"]
+        rows, overlap = response.json()['group_peoples']
+        assert [(row['employee_no'], row.get('avatar_url'), row.get('avatar_fallback_text')) for row in rows] == [
+            ('E1', '/avatar/1', None), ('E2', None, '花'),
+        ]
+        assert overlap == [rows[0]]
+        avatar_read.assert_awaited_once_with(db, employee_nos={'E1', 'E2'}, portal_user_ids=set())
+        avatar_read.reset_mock()
         job.payload["owner"] = {"subject_type": "SYSTEM_ACCOUNT", "subject_id": "2"}
         forbidden = await client.post(
             f"/api/v1/performance/cycles/1/focus-groups/resolve-scope",
@@ -706,6 +719,7 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
             json=body,
         )
         assert forbidden.status_code == 403
+        avatar_read.assert_not_awaited()
 
 
 @pytest.mark.asyncio

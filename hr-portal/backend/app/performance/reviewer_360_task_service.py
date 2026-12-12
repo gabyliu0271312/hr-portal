@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.data.employee_roster_contract import normalize_roster_text
+from app.performance.member_identity_service import hydrate_avatar_rows
 from app.performance.models import (
     PerformanceAuditEvent, PerformanceAuthorizationSnapshotPerson, PerformanceNodeTask,
     PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot,
@@ -550,6 +551,7 @@ async def save_task(db, task, node, project, actor, payload, submit):
                 and await previous_ready(db, task, node) and not await shared._final_result_locked(task, node, db))
     submit_allowed = submit_allowed and editable
     current = await roster(db, task, node, project, editable=editable, actor_ref=actor.actor_ref)
+    await hydrate_avatar_rows(db, current["items"])
     return {"answers": shared.project_self_summary_answers(schema, task.answers or {}),
             "draft_answers": shared.project_self_summary_answers(schema, task.draft_answers or {}),
             "has_draft": task.draft_answers is not None, "version": task.answer_version,

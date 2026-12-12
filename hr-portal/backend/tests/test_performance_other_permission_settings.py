@@ -342,7 +342,11 @@ def _settings_client(db, allowed=True):
 def settings_options(monkeypatch):
     async def options(_db):
         return [OtherPermissionPersonOut(employee_no=ref, display_name=name, department="研发") for ref, name in [("E1", "员工一"), ("E2", "员工二"), ("M1", "经理")]], []
+    from unittest.mock import AsyncMock
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', read)
     monkeypatch.setattr(settings_router, "_load_options", options)
+    return read
 
 
 def test_settings_api_reopen_clear_legacy_patch_and_permission_zero_independence(settings_options):
@@ -384,12 +388,42 @@ def test_manager_reminder_types_save_reopen_and_explicit_clear(settings_options)
     assert client.patch(path, json={"manager_reminder_node_types": ["unknown"]}).status_code == 422
 
 
-def test_settings_api_permission_gate_rejects_get_and_patch():
+def test_saved_scope_avatars_only_for_resolved_rule_people(settings_options, monkeypatch):
+    from unittest.mock import AsyncMock
+    db = _MemorySettingsDb()
+    client = _settings_client(db)
+    path = '/performance/permission-settings/other'
+    roster = build_snapshot_people([RosterAuthorizationInput('LEFT', '员工一', department='原部门')])
+    monkeypatch.setattr(settings_router, 'load_hrbp_roster_people', AsyncMock(return_value=roster))
+    settings_options.return_value = {'E1': {'avatar_url': '/avatar/e1'}, 'LEFT': {'avatar_fallback_text': '离'}}
+    rules = _rules(_condition(values=['E1', 'UNKNOWN']), _condition('directLeader', 'exclude', ['LEFT', 'E1']), _condition('department', 'include', ['M1']))
+    response = client.patch(path, json={'hrbp_invisible_rules': rules})
+    assert response.status_code == 200, response.text
+    settings_options.assert_awaited_once_with(db, employee_nos={'E1', 'LEFT'}, portal_user_ids=set())
+    assert db.setting.hrbp_invisible_rules == db.audit[-1].after_state['hrbp_invisible_rules'] == rules
+    settings_options.reset_mock()
+    settings_options.return_value['E1'] = {'avatar_url': '/avatar/current'}
+    reopened = client.get(path).json()
+    options = {p['employee_no']: p for p in reopened['people_options']}
+    assert options['E1']['display_name'] == options['LEFT']['display_name'] == '员工一'
+    assert options['E1']['avatar_url'] == '/avatar/current'
+    assert options['LEFT']['avatar_fallback_text'] == '离' and 'avatar_url' not in options['LEFT']
+    assert options['UNKNOWN']['display_name'] == 'UNKNOWN'
+    assert all('avatar_url' not in options[key] and 'avatar_fallback_text' not in options[key] for key in ('M1', 'UNKNOWN', 'E2'))
+    settings_options.assert_awaited_once_with(db, employee_nos={'E1', 'LEFT'}, portal_user_ids=set())
+    settings_options.reset_mock()
+    assert client.patch(path, json={'hrbp_invisible_rules': _rules(_condition('department', 'include', ['M1']))}).status_code == 200
+    assert client.get(path).status_code == 200
+    settings_options.assert_not_awaited()
+
+
+def test_settings_api_permission_gate_rejects_get_and_patch(settings_options):
     db = _MemorySettingsDb()
     client = _settings_client(db, allowed=False)
     assert client.get("/performance/permission-settings/other").status_code == 403
     assert client.patch("/performance/permission-settings/other", json={"hrbp_invisible_rules": []}).status_code == 403
     assert db.commits == 0
+    settings_options.assert_not_awaited()
 
 
 @pytest.mark.asyncio

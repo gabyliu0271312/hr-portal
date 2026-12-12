@@ -530,6 +530,7 @@ async def submit_invites(
         service.set_draft_delta(task, delta)
         await db.commit()
     current = await service.roster(db, task, source_node, project, editable=True, actor_ref=actor.actor_ref)
+    await hydrate_avatar_rows(db, current["items"])
     return InviteSubmitOut(
         accepted_count=len(accepted),
         already_invited=already,
@@ -568,4 +569,5 @@ async def revoke_invite(
     service.set_draft_delta(task, delta)
     await db.commit()
     current = await service.roster(db, task, node, project, editable=True, actor_ref=actor.actor_ref)
+    await hydrate_avatar_rows(db, current["items"])
     return {"reviewer_360": current, "version": current["version"]}

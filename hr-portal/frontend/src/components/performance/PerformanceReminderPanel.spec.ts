@@ -756,6 +756,21 @@ describe('cycle reminder selection', () => {
     wrapper.unmount(); people.mockRestore()
   })
 
+  it('uses each related person’s own avatar on cycle reminder rows, including image fallback', async () => {
+    const data = result()
+    const supervisor = { display_name: '直属上级', avatar_url: '/manager.png', avatar_fallback_text: '甲' }
+    data.items[0] = { ...data.items[0], avatar_url: '/employee.png', direct_supervisor: supervisor.display_name, direct_supervisor_person: supervisor,
+      reminder_targets: [supervisor], hrbp_people: [{ display_name: '人力伙伴', avatar_url: '/hrbp.png', avatar_fallback_text: '乙' }] }
+    data.columns.push(...['reminder_target', 'direct_supervisor', 'hrbp'].map(key => ({ key, label: key })))
+    const wrapper = mount(PerformanceReminderPanel, { props: { context: { ...context, nodeId: 'work-summary' }, mode: 'cycle-remind', provider: async () => data } })
+    await flushPromises()
+    const cells = wrapper.get('tbody tr').findAll('td').filter(cell => cell.find('img').exists())
+    expect(cells.map(cell => cell.get('img').attributes('src'))).toEqual(['/employee.png', '/manager.png', '/manager.png', '/hrbp.png'])
+    await cells[2].get('img').trigger('error')
+    expect(cells[2].get('.ui-person-avatar').text()).toBe('甲')
+    expect(cells[3].get('img').attributes('src')).toBe('/hrbp.png')
+  })
+
   it('shows the people that fit and opens only the remaining people in both columns', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('compact-people') ? 140 : 0

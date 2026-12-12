@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -141,8 +142,18 @@ def role_authorizations_path(role_id):
     return f'{PATH.rsplit("/", 1)[0]}/{role_id}/authorizations'
 
 
-def test_role_local_authorizations_filter_and_page_users_and_rules_together(api):
-    client, _, session, _ = api
+@pytest.fixture
+def avatar_read(monkeypatch):
+    read = AsyncMock(return_value={
+        'E8': {'avatar_url': 'https://images.test/employee', 'avatar_fallback_text': '员'},
+        8: {'avatar_url': 'https://images.test/portal'},
+    })
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', read)
+    return read
+
+
+def test_role_local_authorizations_filter_and_page_users_and_rules_together(api, avatar_read):
+    client, db, session, _ = api
     older = datetime(2026, 1, 1, tzinfo=UTC)
     tied = datetime(2026, 1, 2, tzinfo=UTC)
     newer = datetime(2026, 1, 3, tzinfo=UTC)
@@ -191,6 +202,9 @@ def test_role_local_authorizations_filter_and_page_users_and_rules_together(api)
             (item['kind'], item['rule']['id'] if item['kind'] == 'rule' else item['authorization']['user_id'])
             for item in result['items']
         ] == expected
+        portal_ids = {ref for kind, ref in expected if kind == 'user'}
+        assert avatar_read.await_args_list == ([call(db, employee_nos=set(), portal_user_ids=portal_ids)] if portal_ids else [])
+        avatar_read.reset_mock()
     result = client.get(path).json()
     assert (result['page'], result['page_size']) == (1, 10)
     assert result['items'][0]['rule']['updated_by'] == '规则创建人'
@@ -252,7 +266,7 @@ def test_role_local_authorizations_delete_isolates_inactive_role_assignment(api)
     assert event.after_state == {'updated_by': '权限管理员', 'is_active': False, 'user_id': 8, 'role_id': 11}
 
 
-def test_role_local_authorizations_require_exact_permission_and_supported_role(direct_role_api):
+def test_role_local_authorizations_require_exact_permission_and_supported_role(direct_role_api, avatar_read):
     client, _, session, app = direct_role_api
     session.add(PerformanceRole(id=20, code='performance.other', name='其他系统角色', is_system=True, role_type='MANAGEMENT'))
     session.commit()
@@ -269,6 +283,7 @@ def test_role_local_authorizations_require_exact_permission_and_supported_role(d
     )
     assert client.get(path).status_code == 403
     assert client.delete(path + '/users/8').status_code == 403
+    avatar_read.assert_not_awaited()
     assert session.scalar(select(PerformanceRoleAssignment)).is_active is True
     assert session.scalar(select(PerformanceAuditEvent)).event_type == 'PERFORMANCE_ROLE_ASSIGNED'
 
@@ -369,17 +384,49 @@ async def test_real_sql_api_assignment_reopen_replace_revoke_and_next_request_pe
     assert len(session.scalars(select(PerformanceRoleAssignment)).all()) == 2
 
 
-def test_matching_employee_and_portal_ids_are_listed_and_revoked_independently(api):
+def test_role_local_authorizations_only_use_current_roster_fallback_for_bound_subject(api, monkeypatch):
     client, _, session, _ = api
+    monkeypatch.setattr('app.people_avatar.employee_roster_table', performance_employee.employee_roster_table)
+    monkeypatch.setattr('app.people_avatar.settings.FEISHU_APP_ID', '')
+    seed_legacy_authorization(session, 11)
+    session.get(PerformanceIdentityLink, 1).is_active = False
+    session.commit()
+    assert client.post(PATH, json=employee_payload([11])).status_code == 201
+
+    rows = [item['authorization'] for item in client.get(role_authorizations_path(11)).json()['items']]
+    assert {(row['subject_type'], row['display_name'], row.get('avatar_fallback_text')) for row in rows} == {
+        ('EMPLOYEE', '员工', '员'), ('PORTAL_USER', '员工', None),
+    }
+    assert all(not row.get('avatar_url') for row in rows)
+
+
+def test_matching_employee_and_portal_ids_are_listed_and_revoked_independently(api, avatar_read):
+    client, db, session, _ = api
     seed_legacy_authorization(session, 11)
     response = client.post(PATH, json=employee_payload([11, 12]))
     assert response.status_code == 201, response.text
-    for path in (PATH, PATH + '/export'):
-        data = client.get(path).json()
-        assert data['total'] == 2
-        assert {(row['subject_type'], row['user_id']) for row in data['items']} == {('EMPLOYEE', 8), ('PORTAL_USER', 8)}
+    avatar_read.assert_not_awaited()
+    data = client.get(PATH).json()
+    assert data['total'] == 2
+    assert [(row['subject_type'], row['user_id'], row['avatar_url']) for row in data['items']] == [
+        ('EMPLOYEE', 8, 'https://images.test/employee'), ('PORTAL_USER', 8, 'https://images.test/portal'),
+    ]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E8'}, portal_user_ids={8})
+    avatar_read.reset_mock()
+    assert client.get(PATH, params={'page_size': 1, 'page': 2}).json()['items'] == [data['items'][1]]
+    avatar_read.assert_awaited_once_with(db, employee_nos=set(), portal_user_ids={8})
+    avatar_read.reset_mock()
+    exported = client.get(PATH + '/export').json()
+    assert exported['total'] == 2
+    assert {(row['subject_type'], row['user_id']) for row in exported['items']} == {('EMPLOYEE', 8), ('PORTAL_USER', 8)}
+    assert all('avatar_url' not in row and 'avatar_fallback_text' not in row for row in exported['items'])
+    avatar_read.assert_not_awaited()
     role_path = role_authorizations_path(11)
-    assert {row['authorization']['subject_type'] for row in client.get(role_path).json()['items']} == {'EMPLOYEE', 'PORTAL_USER'}
+    authorizations = [item['authorization'] for item in client.get(role_path).json()['items']]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E8'}, portal_user_ids={8})
+    assert {(row['subject_type'], row['display_name'], row['avatar_url'], row.get('avatar_fallback_text')) for row in authorizations} == {
+        ('EMPLOYEE', '员工', 'https://images.test/employee', '员'), ('PORTAL_USER', '员工', 'https://images.test/portal', None),
+    }
     legacy = next(row for row in client.get(PATH).json()['items'] if row['subject_type'] == 'PORTAL_USER')
     assert client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [11, 12], 'expected_revision': legacy['revision']}).status_code == 409
     assert client.delete(role_path + '/users/8', params=EMPLOYEE_QUERY).status_code == 204
@@ -393,8 +440,9 @@ def test_matching_employee_and_portal_ids_are_listed_and_revoked_independently(a
     assert [grant.subject_type for grant in session.scalars(select(PerformanceRoleAssignment)) if grant.is_active] == ['PORTAL_USER']
 
 
-def test_search_candidates_only_with_keyword_and_trusted_identity(api):
-    client, _, session, _ = api
+def test_search_candidates_only_with_keyword_and_trusted_identity(api, avatar_read):
+    client, db, session, _ = api
+    avatar_read.return_value['E9'] = {'avatar_url': 'https://images.test/nine'}
     roster = performance_employee.employee_roster_table()
     for employee_id, status, email in ((9, '在职', 'nine@example.test'), (10, '离职', 'ten@example.test'),
                                         (11, '在职', 'duplicate@example.test'), (12, '在职', 'duplicate@example.test')):
@@ -404,9 +452,15 @@ def test_search_candidates_only_with_keyword_and_trusted_identity(api):
     options_path = PATH + '/options'
     assert client.get(options_path, params={'keyword': ' '}).json()['users'] == []
     assert client.get(options_path, params={'keyword': '%'}).json()['users'] == []
+    avatar_read.assert_not_awaited()
     users = client.get(options_path, params={'keyword': '员工'}).json()['users']
-    assert [(user['value'], user['employee_no']) for user in users] == [('8', 'E8'), ('9', 'E9')]
+    assert [(user['value'], user['employee_no'], user['avatar_url']) for user in users] == [
+        ('8', 'E8', 'https://images.test/employee'), ('9', 'E9', 'https://images.test/nine'),
+    ]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E8', 'E9'}, portal_user_ids=set())
+    avatar_read.reset_mock()
     assert client.get(options_path, params={'keyword': ' e9 '}).json()['users'] == [users[1]]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E9'}, portal_user_ids=set())
     assert client.post(PATH, json=employee_payload([11], 9, 'E9')).status_code == 201
     assert session.get(User, 9) is None
     assert client.post(PATH, json=employee_payload([11], 10, 'E10')).status_code == 409
@@ -557,7 +611,7 @@ def test_reject_system_inactive_assessment_unknown_roles_without_partial_write(d
     assert not session.scalars(select(PerformanceAuditEvent)).all()
 
 
-def test_api_denies_missing_permission_invalid_identity_and_forged_scope(api):
+def test_api_denies_missing_permission_invalid_identity_and_forged_scope(api, avatar_read):
     client, db, session, app = api
     assert client.post(PATH, json=employee_payload([11], 999)).status_code == 409
     assert client.post(PATH, json=employee_payload([11], 8, 'wrong')).status_code == 409
@@ -569,6 +623,7 @@ def test_api_denies_missing_permission_invalid_identity_and_forged_scope(api):
     app.dependency_overrides[get_performance_access_context] = lambda: ordinary
     for method, suffix, payload in [('GET', '', None), ('GET', '/options?keyword=E8', None), ('GET', '/export', None), ('POST', '', {'user_id': 8, 'role_ids': [13]}), ('PUT', '/8', {'user_id': 8, 'role_ids': [13]}), ('DELETE', '/8', None)]:
         assert client.request(method, PATH + suffix, json=payload).status_code == 403
+    avatar_read.assert_not_awaited()
 
 
 @pytest.mark.asyncio

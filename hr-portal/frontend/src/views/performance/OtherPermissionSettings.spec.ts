@@ -150,6 +150,29 @@ describe('OtherPermissionSettings', () => {
     expect((wrapper.get('.dialog input[aria-label="结果复议处理环节"]').element as HTMLInputElement).checked).toBe(true)
   })
 
+  it('reopens the employee and direct leader tags from saved settings without searching by name', async () => {
+    const rules = [{ conditions: [{ field: 'employee', operator: 'exclude', values: ['E1'] }, { field: 'directLeader', operator: 'include', values: ['M1'] }] }]
+    const people = [{ employee_no: 'E1', display_name: '同名', avatar_url: '/avatar/e1', avatar_fallback_text: '员' }, { employee_no: 'M1', display_name: '同名', avatar_url: '/avatar/m1' }]
+    api.get.mockResolvedValue(response({ hrbp_invisible_rules: rules, people_options: people }))
+    api.update.mockResolvedValue(response({ hrbp_invisible_rules: rules, people_options: [{ ...people[0], avatar_url: '/avatar/new' }, people[1]] }))
+    const wrapper = mount(OtherPermissionSettings, { global: { stubs: { ...stubs, PerformanceHrbpScopeDialog: false, PerformancePersonSelect: false, PerformanceSearchSelect: false, Teleport: true } } })
+    await flushPromises()
+    const open = () => wrapper.get('[aria-label="编辑特定范围"]').trigger('click')
+    const avatars = () => wrapper.findAll('.performance-audience-rule-editor__value .performance-select-shell__content .ui-person-avatar')
+    await open()
+    expect(avatars().map(tag => tag.get('img').attributes('src'))).toEqual(['/avatar/e1', '/avatar/m1'])
+    await wrapper.get('.hrbp-scope-dialog__actions .performance-button--primary').trigger('click')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledWith({ hrbp_invisible_rules: rules })
+    await open()
+    expect(avatars().map(tag => tag.get('img').attributes('src'))).toEqual(['/avatar/new', '/avatar/m1'])
+    for (const tag of avatars()) await tag.get('img').trigger('error')
+    expect(avatars()[0].text()).toBe('员')
+    expect(avatars()[1].find('.ui-person-avatar__icon').exists()).toBe(true)
+    expect(api.people).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('preserves AND/OR and exclude rules on save and reopen independently of HRBP permissions', async () => {
     const rules = [
       { conditions: [{ field: 'department', operator: 'include', values: ['集团/研发'] }, { field: 'employee', operator: 'exclude', values: ['E001'] }] },

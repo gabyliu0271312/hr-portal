@@ -6,6 +6,7 @@ from sqlalchemy.orm import aliased
 
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.cycle_service import PerformanceCycleService
+from app.performance.member_identity_service import hydrate_avatar_bindings
 from app.performance.models import (
     PerformanceAuditEvent,
     PerformanceAuthorizationSnapshot as Snapshot,
@@ -89,6 +90,9 @@ class ReviewRelationService:
             return [_item(row) for row in (await self.db.execute(selected)).all()]
         total = await self.db.scalar(select(func.count()).select_from(selected.order_by(None).subquery()))
         items = [_item(row) for row in (await self.db.execute(selected.offset((page - 1) * page_size).limit(page_size))).all()]
+        await hydrate_avatar_bindings(self.db, (
+            (item, item[f"{role}_employee_no"], f"{role}_") for item in items for role in ("member", "manager")
+        ))
         return {"items": items, "total": total, "options": await self._options(base), "can_import": await self.can_import(cycle)}
 
     async def _options(self, base):
