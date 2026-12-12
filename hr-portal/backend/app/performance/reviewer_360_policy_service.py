@@ -73,14 +73,19 @@ def _descriptions(task, people, employee_no, event=None):
     }
 
 
-def reviewer_360_visibility(project, employee_no, node, tasks, viewer_ref, submitted_tasks, people, sources=None):
-    result = {"visibility": "named", "tasks": list(tasks), "description_allowed": {}, "description_values": {}}
+def reviewer_360_is_anonymous(project, employee_no, node, viewer_ref):
     snapshot = (project.settings or {}).get("anonymous_360_snapshot")
     if node_role_code(_node_template(node)) != ROLE_REVIEWER_360 or not isinstance(snapshot, dict):
-        return result
+        return False
     config = snapshot.get("config") or {}
-    if not config.get("enable") or (config.get("anonymous_object") == "reviewee" and viewer_ref != employee_no):
+    return bool(config.get("enable")) and (config.get("anonymous_object") != "reviewee" or viewer_ref == employee_no)
+
+
+def reviewer_360_visibility(project, employee_no, node, tasks, viewer_ref, submitted_tasks, people, sources=None):
+    result = {"visibility": "named", "tasks": list(tasks), "description_allowed": {}, "description_values": {}}
+    if not reviewer_360_is_anonymous(project, employee_no, node, viewer_ref):
         return result
+    config = project.settings["anonymous_360_snapshot"]["config"]
     submitted = [task for task in submitted_tasks if task.status == "completed" and task.submitted_at is not None and getattr(task, "revoked_at", None) is None]
     low = config.get("anonymous_low_limit", 0)
     meets_limit = len({task.handler_ref for task in submitted}) >= low
@@ -100,10 +105,7 @@ def reviewer_360_visibility(project, employee_no, node, tasks, viewer_ref, submi
 
 
 async def project_reviewer_360_visibility(project, snapshot_id, employee_no, node, tasks, viewer_ref, db):
-    snapshot = (project.settings or {}).get("anonymous_360_snapshot")
-    if node_role_code(_node_template(node)) != ROLE_REVIEWER_360 or not isinstance(snapshot, dict) or not (snapshot.get("config") or {}).get("enable"):
-        return {"visibility": "named", "tasks": list(tasks), "description_allowed": {}, "description_values": {}}
-    if (snapshot.get("config") or {}).get("anonymous_object") == "reviewee" and viewer_ref != employee_no:
+    if not reviewer_360_is_anonymous(project, employee_no, node, viewer_ref):
         return {"visibility": "named", "tasks": list(tasks), "description_allowed": {}, "description_values": {}}
     submitted = list((await db.execute(select(PerformanceNodeTask).where(
         PerformanceNodeTask.project_id == project.id,

@@ -399,26 +399,53 @@ async def test_reviewer_360_detail_snapshot_and_edit_share_task_contract(reviewe
 
 
 @pytest.mark.asyncio
-async def test_reviewer_360_draft_add_reopen_remove_and_form_save_preserves_private_delta(reviewer_360_backend):
+async def test_reviewer_360_draft_add_reopen_remove_and_form_save_preserves_private_delta(reviewer_360_backend, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app import people_avatar
+
     data = reviewer_360_backend
+    avatars = {"D1": {"avatar_url": "/avatar/default"}, "N1": {"avatar_url": "/avatar/new"}, "N2": {"avatar_fallback_text": "李"}}
+    lookup = AsyncMock(return_value=avatars)
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", lookup)
+    for person in data.people:
+        person.display_name = "同名"
+
+    def assert_display(items, expected):
+        lookup.assert_awaited_once_with(data.db, employee_nos=expected, portal_user_ids=set())
+        lookup.reset_mock()
+        assert {row["employee_no"]: (row.get("avatar_url"), row.get("avatar_fallback_text")) for row in items} == {
+            no: (avatars.get(no, {}).get("avatar_url"), avatars.get(no, {}).get("avatar_fallback_text")) for no in expected}
+
     current = await data.service.roster(data.db, data.task, data.node, data.project, editable=True)
     result = await data.invites.submit_invites(1, data.invites.InvitePayload(employee_nos=["N1", "N2"], reviewer_360_version=current["version"]), context(), data.db, source_task_id=601)
     assert result.accepted_count == 2 and len(data.evaluations) == 2 and not data.audits
+    all_nos = {"D1", "R1", "N1", "N2"}
+    assert_display(result.reviewer_360["items"], all_nos)
     assert data.task.answer_version == 1 and data.task.submitted_at is None
     reopened = await data.invites.list_invites(1, keyword=None, context=context(), db=data.db, source_task_id=601)
     draft = next(item for item in reopened.items if item.employee_no == "N1")
     assert draft.is_draft and draft.can_revoke and draft.inviter_ref == "E1"
+    assert_display([item.model_dump() for item in reopened.items], all_nos)
     saved = await data.routes._save_self_summary(601, data.routes.SelfSummaryAnswersPayload(version=1,
         reviewer_360_version=reopened.version, answers={data.service.SNAPSHOT_KEY: {"add": {"FORGED": {}}}}), False, context(), data.db, "evaluation")
     assert set(data.service.draft_delta(data.task)["add"]) == {"N1", "N2"}
     assert saved["reviewer_360"]["version"] == reopened.version
+    assert_display(saved["reviewer_360"]["items"], all_nos)
+    assert "avatar_" not in str(data.task.draft_answers)
     removed = await data.invites.revoke_invite(1, "N1", context(), data.db, source_task_id=601, reviewer_360_version=reopened.version)
     assert data.task.answer_version == 2 and set(data.service.draft_delta(data.task)["add"]) == {"N2"}
     assert removed["version"] != reopened.version and len(data.evaluations) == 2
+    remaining = all_nos - {"N1"}
+    assert_display(removed["reviewer_360"]["items"], remaining)
     payload = data.routes.SelfSummaryAnswersPayload(version=2, reviewer_360_version=removed["version"])
     formal = await data.routes._save_self_summary(601, payload, True, context(), data.db, "evaluation")
     assert {item.handler_ref for item in data.evaluations} == {"D1", "R1", "N2"}
     assert all(not item["is_draft"] for item in formal["reviewer_360"]["items"])
+    assert_display(formal["reviewer_360"]["items"], remaining)
+    avatars["D1"]["avatar_url"] = "/avatar/updated"
+    reopened = await data.invites.list_invites(1, keyword=None, context=context(), db=data.db, source_task_id=601, view=None)
+    assert_display([item.model_dump() for item in reopened.items], remaining)
+    assert "avatar_" not in str(data.task.answers)
     assert data.task.draft_answers is None
     assert any(event.event_type == "REVIEWER_360_INVITED" and event.subject_ref == "N2" for event in data.audits)
 
@@ -852,8 +879,19 @@ async def test_reviewer_360_overview_uses_current_policy_and_shared_guards(revie
         return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
     monkeypatch.setattr(data.db, "execute", execute)
     monkeypatch.setattr(data.routes.comparison_service, "evaluate_task", AsyncMock(return_value=(None, None)))
+    from app import people_avatar
+    lookup = AsyncMock(return_value={"R1": {"avatar_url": "/avatar/current"}})
+    monkeypatch.setattr(people_avatar, "load_avatar_fields", lookup)
     result = await data.routes.review_overview(1, context(), data.db)
-    assert result["categories"][0]["nodes"][0]["editable"] is (guard is None)
+    result_node = result["categories"][0]["nodes"][0]
+    assert result_node["editable"] is (guard is None)
+    if guard == "submitted":
+        lookup.assert_awaited_once_with(data.db, employee_nos={"D1", "R1"}, portal_user_ids=set())
+        rows = result_node["form_schema"][0]["elements"][0]["data"]["items"]
+        assert {row["employee_no"]: row.get("avatar_url") for row in rows} == {"D1": None, "R1": "/avatar/current"}
+        assert "avatar_" not in str(data.task.answers)
+    else:
+        lookup.assert_not_awaited()
     if guard == "policy":
         cycle.overdue_submission_enabled = True
         result = await data.routes.review_overview(1, context(), data.db)
@@ -13164,7 +13202,7 @@ async def test_cycle_reminder_preview_without_mapping_records_intended_employee(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("node_key,action,hrbp_visible", [("work-summary", None, False), ("manager-review", "AUTHORIZE", True), ("manager-review", "TRANSFER", False)])
+@pytest.mark.parametrize("node_key,action,hrbp_visible", [("work-summary", None, False), ("work-summary", None, True), ("review-360", None, False), ("manager-review", "AUTHORIZE", True), ("manager-review", "TRANSFER", False)])
 @pytest.mark.parametrize("delivery_enabled,mapped,handler_status,expected", [(False, False, "在职", True), (True, False, "在职", False), (True, True, "在职", True), (False, False, "离职", False)])
 async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibility(monkeypatch, delivery_enabled, mapped, handler_status, expected, node_key, action, hrbp_visible):
     from app.performance import projects_router as router
@@ -13176,10 +13214,14 @@ async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibilit
     project = SimpleNamespace(id=3, name="测试项目", cycle_ref="cycle:1", settings={})
     member = PerformanceProjectMember(snapshot_id=10, employee_no="E1", display_name="员工", organization_ref="集团/研发", department="研发", direct_supervisor_employee_no="M1", hrbp_employee_no="H1", job_family="产品", job_category="技术", position_level="P6")
     node = SimpleNamespace(id=5, project_id=3, node_id="stage", node_type="evaluation" if action else "work_summary", config={"template": {"executor_types": ["DIRECT_MANAGER"]}} if action else {})
+    if node_key == "review-360":
+        node.node_type = "evaluation"
+        node.config = {"template": {"executor_types": ["REVIEWER_360"]}}
+        project.settings = {"anonymous_360_snapshot": {"config": {"enable": True, "anonymous_object": "all"}}}
     task = SimpleNamespace(id=1, project_id=3, cycle_ref="cycle:1", member_snapshot_id=10, node_snapshot_id=5, target_employee_no="E1", handler_ref="M1", status="pending", submitted_at=None, available_at=None, due_at=None)
     async def managed(*args): return [(project, {"E1"})]
     async def actor(*args): return SimpleNamespace(actor_ref="ADMIN")
-    async def rules(*args): return {"activity_manager": ["department", "hrbp"] if hrbp_visible else ["department"]}
+    async def rules(*args): return {"activity_manager": ["department", "direct_supervisor", "hrbp"] if hrbp_visible else ["department"]}
     async def role(*args): return "activity_manager"
     async def scope(*args): return {"E1"}
     async def progress(*args): return {"E1": "2/3"}
@@ -13201,18 +13243,27 @@ async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibilit
         async def get(self, model, key): return SimpleNamespace(source_snapshot_id=20)
         async def execute(self, query):
             return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: values[query.column_descriptions[0]["entity"]]))
-    rows = await router._completion_reminder_rows(1, node_key, context(), Db())
-    names = ["快照经理", "快照代理"] if action == "AUTHORIZE" else ["快照代理"] if action == "TRANSFER" else ["快照经理"]
-    assert rows[0]["reminder_target"] == "、".join(names)
-    if action:
-        assert rows[0]["reminder_targets"] == [{"display_name": name} for name in names]
-        assert rows[0]["hrbp"] == ("快照HRBP" if hrbp_visible else None)
-        assert rows[0]["hrbp_people"] == ([{"display_name": "快照HRBP"}] if hrbp_visible else [])
-    else:
-        assert "reminder_targets" not in rows[0] and "hrbp_people" not in rows[0]
+    bindings = []
+    rows = await router._completion_reminder_rows(1, node_key, context(), Db(), avatar_bindings=bindings)
+    target_nos = ["M1", "M2"] if action == "AUTHORIZE" else ["M2"] if action == "TRANSFER" else ["M1"]
+    names = {"M1": "快照经理", "M2": "快照代理"}
+    anonymous = node_key == "review-360"
+    expected_nos = {"E1"} | (set() if anonymous else set(target_nos)) | ({"M1", "H1"} if hrbp_visible else set())
+    cache = AsyncMock(return_value={no: {"avatar_url": f"https://image.test/{no}"} for no in expected_nos})
+    monkeypatch.setattr("app.people_avatar.load_avatar_fields", cache)
+    db = Db()
+    await router.hydrate_avatar_bindings(db, bindings)
+    cache.assert_awaited_once_with(db, employee_nos=expected_nos, portal_user_ids=set())
+    targets = ([{"display_name": "360°评估人"}] if anonymous else
+               [{"display_name": names[no], "avatar_url": f"https://image.test/{no}"} for no in target_nos])
+    assert rows[0]["reminder_targets"] == targets
+    assert rows[0]["reminder_target"] == "、".join(person["display_name"] for person in targets)
+    assert rows[0]["hrbp"] == ("快照HRBP" if hrbp_visible else None)
+    assert rows[0]["hrbp_people"] == ([{"display_name": "快照HRBP", "avatar_url": "https://image.test/H1"}] if hrbp_visible else [])
     assert rows[0]["completion"] == "2/3"
     assert rows[0]["selectable"] is expected
-    assert rows[0]["direct_supervisor"] is None
+    assert rows[0]["direct_supervisor"] == ("快照经理" if hrbp_visible else None)
+    assert rows[0]["direct_supervisor_person"] == ({"display_name": "快照经理", "avatar_url": "https://image.test/M1"} if hrbp_visible else None)
     assert rows[0]["previous_position_level"] is None
     assert rows[0]["job_category"] is None
     assert rows[0]["organization_path"] == "集团/研发"

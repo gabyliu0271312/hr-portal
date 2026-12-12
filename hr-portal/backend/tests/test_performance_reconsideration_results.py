@@ -754,9 +754,20 @@ async def test_detail_uses_actual_submitter_history_and_only_own_edit_task(decis
         before_state={"answers": {"rating-1": "B"}}, after_state={"answers": {"rating-1": "A"}})
     same_time = PerformanceAuditEvent(id=2, event_at=data.appeal.closed_at, actor_type="EMPLOYEE", actor_ref="H2",
         before_state={"answers": {"rating-1": "A"}}, after_state={"answers": {"rating-1": "A"}})
-    event = PerformanceAuditEvent(id=3, event_at=data.appeal.closed_at, actor_type="EMPLOYEE", actor_ref="ACTUAL",
-        before_state={"answers": {"rating-1": "A"}}, after_state={"answers": data.task.answers})
-    data.db.execute = AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [older, same_time, event])))
+    event = PerformanceAuditEvent(id=3, event_at=data.appeal.closed_at, actor_type="PORTAL_USER", actor_ref="8",
+        before_state={"answers": {"rating-1": "A"}}, after_state={"answers": data.task.answers,
+            "identity_switch": {"business_actor_type": "EMPLOYEE", "business_actor_ref": "ACTUAL"}})
+    people['8'] = SimpleNamespace(display_name='同号员工')
+    unverified = [PerformanceAuditEvent(id=10 + index, event_at=older.event_at - timedelta(days=1),
+        actor_type=kind, actor_ref=ref, before_state={}, after_state={"display_name": "历史姓名", **state})
+        for index, (kind, ref, state) in enumerate([
+            ('PORTAL_USER', '8', {}), ('SYSTEM_ACCOUNT', '8', {}), ('EMPLOYEE', 'UNKNOWN', {}),
+            ('PORTAL_USER', '8', {'identity_switch': {'business_actor_type': 'EMPLOYEE'}}),
+        ])]
+    avatar_read = AsyncMock(return_value={'ACTUAL': {'avatar_url': '/avatar/actual', 'avatar_fallback_text': '实'},
+                                         'H2': {'avatar_fallback_text': '二'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatar_read)
+    data.db.execute = AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [*unverified, older, same_time, event])))
     monkeypatch.setattr(data.router, "_member_task_options", AsyncMock(return_value=options))
     monkeypatch.setattr(data.router, "_delegation_snapshot_people", AsyncMock(return_value=people))
     monkeypatch.setattr(data.router, "_task_handlers", AsyncMock(side_effect=lambda db, task: {task.handler_ref}))
@@ -768,8 +779,12 @@ async def test_detail_uses_actual_submitter_history_and_only_own_edit_task(decis
     assert detail["can_edit"] is allowed and detail["edit_task_id"] == expected_task
     assert detail["submitted_by"] == "真实提交者"
     assert detail["submitted_at"] == data.appeal.closed_at.isoformat()
-    assert [item["display_name"] for item in detail["history"]] == ["真实提交者", "协作二", "协作一"]
-    assert detail["history"][0]["display_name"] == "真实提交者"
+    assert [item["display_name"] for item in detail["history"]] == ["真实提交者", "协作二", "协作一"] + ['历史姓名'] * len(unverified)
+    avatar_read.assert_awaited_once_with(data.db, employee_nos={'ACTUAL', 'H1', 'H2'}, portal_user_ids=set())
+    assert detail['history'][0]['avatar_url'] == '/avatar/actual' and detail['history'][0]['avatar_fallback_text'] == '实'
+    assert detail['history'][1]['avatar_fallback_text'] == '二' and 'avatar_url' not in detail['history'][1]
+    assert all('avatar_url' not in item and 'avatar_fallback_text' not in item for item in detail['history'][2:])
+    assert 'avatar_url' not in event.after_state
     assert detail["history"][0]["adjustments"][0]["after"] == "B"
     assert all(handler["role_label"] == "直属上级" for handler in detail["handlers"])
     assert detail["answers"]["rating-1"] == "B"

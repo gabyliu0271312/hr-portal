@@ -24,6 +24,7 @@ from app.performance.auth_context import (
     resolve_trusted_performance_actor,
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows
 from app.performance.models import (
     PerformanceRole,
     PerformanceRoleAssignment,
@@ -61,7 +62,7 @@ class PerformanceRoleGrantOut(BaseModel):
     scope_ref: str
 
 
-class PerformanceAccessContextOut(BaseModel):
+class PerformanceAccessContextOut(PersonAvatarFields):
     subject_type: str
     subject_id: int
     display_name: str
@@ -206,8 +207,9 @@ async def switch_to_portal(request: Request, response: Response,
 @router.get("/context", response_model=PerformanceAccessContextOut)
 async def get_context(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
 ) -> PerformanceAccessContextOut:
-    return PerformanceAccessContextOut(
+    result = PerformanceAccessContextOut(
         subject_type=context.subject_type,
         subject_id=context.subject_id,
         display_name=context.display_name,
@@ -228,6 +230,9 @@ async def get_context(
         operator_user_id=context.operator_user_id,
         switch_session_id=context.switch_session_id,
     )
+    if context.feishu_employee_session:
+        await hydrate_avatar_rows(db, [result], id_field="effective_employee_no")
+    return result
 
 
 @router.get("/identity-links", response_model=list[PerformanceIdentityLinkOut])

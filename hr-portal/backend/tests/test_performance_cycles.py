@@ -925,6 +925,47 @@ class _CycleSummaryDb:
 
 
 @pytest.mark.asyncio
+async def test_cycle_list_and_detail_return_only_visible_administrator_avatars(monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from unittest.mock import AsyncMock
+    from app.performance import cycles_router
+
+    projects = [_summary_project(i) for i in (1, 2, 3)]
+    for project, numbers in zip(projects, (["A", "B"], ["HIDDEN"], ["A"])):
+        project.administrator_employee_nos = numbers
+        project.administrators = ["同名"] * len(numbers)
+        project.unresolved_administrators = ["待确认"]
+    db = _CycleSummaryDb(projects)
+    cycle = SimpleNamespace(id=1, cycle_ref="cycle:1", status="DRAFT", **CyclePayload(**_payload()).model_dump())
+    db.get = AsyncMock(return_value=cycle)
+    monkeypatch.setattr(PerformanceCycleService, "list_cycles", AsyncMock(return_value=([cycle], 1)))
+    avatars = {"A": {"avatar_url": "https://image.test/a"}, "B": {"avatar_fallback_text": "乙"}}
+    cache = AsyncMock(return_value=avatars)
+    monkeypatch.setattr("app.people_avatar.load_avatar_fields", cache)
+    context = SimpleNamespace(permission_codes=("performance.projects.manage",), role_grants=[
+        SimpleNamespace(scope_type="PROJECT", scope_ref=p.project_ref) for p in (projects[0], projects[2])])
+    app = FastAPI()
+    app.include_router(cycles_router.router)
+    app.dependency_overrides[cycles_router.get_session] = lambda: db
+    app.dependency_overrides[cycles_router.get_performance_access_context] = lambda: context
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for path in ("/performance/cycles", "/performance/cycles/1"):
+            response = await client.get(path)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            rows = (data["items"][0] if "items" in data else data)["projects"]
+            assert [p["project_ref"] for p in rows] == ["project:1", "project:3"]
+            assert [p["administrator_avatars"] for p in rows] == [avatars, {"A": avatars["A"]}]
+            cache.assert_awaited_once_with(db, employee_nos={"A", "B"}, portal_user_ids=set())
+            cache.reset_mock()
+        context.permission_codes = ()
+        for path in ("/performance/cycles", "/performance/cycles/1"):
+            assert (await client.get(path)).status_code == 403
+        cache.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("completed", [True, False, "missing", "no-settings"])
 async def test_cycle_list_and_detail_share_configuration_completed_and_project_fields(completed):
     settings = {"configuration_completed": completed} if isinstance(completed, bool) else {}
@@ -2196,7 +2237,8 @@ def test_review_relation_workbook_validation(kind, expected):
 
 
 @pytest.mark.asyncio
-async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
+async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract(monkeypatch):
+    from unittest.mock import AsyncMock
     from io import BytesIO
     from urllib.parse import unquote
     from openpyxl import load_workbook
@@ -2284,6 +2326,11 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         subject_type="PORTAL_USER", subject_id=11, display_name="导入人", account_type=None,
         portal_entry_permissions=("performance.admin",), role_grants=(), permission_codes=permissions,
     )
+    avatars = AsyncMock(return_value={
+        "001": {"avatar_url": "https://example.invalid/member.png", "avatar_fallback_text": "王"},
+        "002": {"avatar_url": "https://example.invalid/manager.png", "avatar_fallback_text": "李"},
+    })
+    monkeypatch.setattr("app.people_avatar.load_avatar_fields", avatars)
     root = "/api/v1/performance/cycles/1/review-relations"
     other_cycle = root.replace("/1/", "/2/")
     valid = _review_relation_file(
@@ -2307,8 +2354,12 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         assert invalid.status_code == 422 and isinstance(invalid.json()["detail"], str)
         invalid = await client.post(f"{root}/import")
         assert invalid.status_code == 422 and isinstance(invalid.json()["detail"], str)
+        avatars.assert_not_awaited()
         initial = (await client.get(root)).json()
         assert initial["total"] == 1 and initial["items"][0]["project_name_zh"] is None
+        assert not any(key.startswith("member_avatar_") for key in initial["items"][0])
+        assert initial["items"][0]["manager_avatar_fallback_text"] == "李"
+        avatars.reset_mock()
         assert initial["can_import"]
         response = await client.get(f"{root}/template")
         sheet = load_workbook(BytesIO(response.content)).active
@@ -2323,6 +2374,14 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
             assert response.status_code == 200, response.text
             assert response.json() == {"imported_count": 2}
         assert writes and all("performance_cycles" in sql and "FOR UPDATE" in sql for sql in writes)
+        avatars.assert_not_awaited()
+        first_page = (await client.get(root, params={"page_size": 1})).json()
+        assert first_page["total"] == 3
+        avatars.assert_awaited_once()
+        assert avatars.await_args.kwargs == {"employee_nos": {"001", "002"}, "portal_user_ids": set()}
+        for role, number in (("member", "001"), ("manager", "002")):
+            for key, value in avatars.return_value[number].items():
+                assert first_page["items"][0][f"{role}_{key}"] == value
         filtered = (await client.get(root, params={"member": "001", "manager": "002", "page_size": 1})).json()
         assert filtered["total"] == 2 and len(filtered["items"]) == 1
         assert filtered["items"][0]["member_name"] == "快照成员" and filtered["items"][0]["manager_name"] == "快照上级"
@@ -2333,6 +2392,7 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         assert (await client.get(root, params=params)).json()["total"] == 1
         assert (await client.get(root, params={**params, "manager": "003"})).json()["total"] == 0
         assert (await client.get(root, params={"page": 2, "page_size": 1})).json()["items"][0]["project_name_en"] == "=literal"
+        avatars.reset_mock()
         response = await client.get(f"{root}/export", params={"member": "001", "page_size": 1})
         assert "直属项目上级评估关系.xlsx" in unquote(response.headers["content-disposition"])
         sheet = load_workbook(BytesIO(response.content)).active
@@ -2347,6 +2407,7 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         empty = await client.get(f"{other_cycle}/export")
         assert load_workbook(BytesIO(empty.content)).active["A1"].value is None
         assert (await client.get(other_cycle)).json()["options"] == {"projects": [], "members": [], "managers": []}
+        avatars.assert_not_awaited()
 
         def relate(project, member, manager):
             return [project, None, None, None, member, None, None, None, None, manager]

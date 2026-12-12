@@ -257,7 +257,13 @@ describe('duplicate reviewees', () => {
       { conditions: [{ field: 'department', operator: 'include', values: ['研发'] }, { field: 'employee', operator: 'exclude', values: ['E0', 'E1', 'E2'] }] },
       { conditions: [{ field: 'employee_type', operator: 'include', values: ['正式'] }, { field: 'employee', operator: 'exclude', values: ['E1', 'E2'] }] },
     ]
-    mocks.excludeEvaluatorConflicts.mockResolvedValue({ evaluator_rules: { groups }, excluded_count: 140, people: [{ value: 'E2', label: '员工二' }] })
+    const existing = [
+      { value: 'E0', label: '同名（E0）', avatar_url: '/avatar/e0', avatar_fallback_text: '零' },
+      { value: 'E1', label: '同名（E1）', avatar_url: '/avatar/e1', avatar_fallback_text: '一' },
+    ]
+    mocks.listEvaluatorOptions.mockResolvedValue({ organization_tree: [], employee_types: [], people: existing })
+    const excludedPeople = ['E0', 'E1', 'E2'].map(value => ({ value, label: '同名' }))
+    mocks.excludeEvaluatorConflicts.mockResolvedValue({ evaluator_rules: { groups }, excluded_count: 140, people: excludedPeople })
     const wrapper = page()
     await flushPromises()
     await button(wrapper, '下一步').trigger('click')
@@ -267,12 +273,15 @@ describe('duplicate reviewees', () => {
     await flushPromises()
     expect(mocks.excludeEvaluatorConflicts).toHaveBeenCalledWith(1, expect.objectContaining({ project_id: 2 }))
     expect(wrapper.getComponent(PerformanceAudienceRuleEditor).props('modelValue')).toEqual(groups)
-    expect(wrapper.getComponent(PerformanceAudienceRuleEditor).props('snapshotOptions')?.people).toContainEqual({ value: 'E2', label: '员工二' })
+    const merged = [{ ...existing[0], label: '同名' }, { ...existing[1], label: '同名' }, excludedPeople[2]]
+    expect(wrapper.getComponent(PerformanceAudienceRuleEditor).props('snapshotOptions')?.people).toEqual(merged)
     expect(wrapper.find('.audience-conflicts').exists()).toBe(false)
     expect(mocks.update).not.toHaveBeenCalled()
     await button(wrapper, '下一步').trigger('click')
     await flushPromises()
     expect(mocks.update).toHaveBeenCalledWith(2, expect.objectContaining({ evaluator_rules: { groups } }))
+    expect(wrapper.getComponent(PerformanceProjectFlowSettings).props('peopleOptions')).toEqual(merged)
+    expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
     expect(wrapper.find('#project-info-title').exists()).toBe(false)
     wrapper.unmount()
   })

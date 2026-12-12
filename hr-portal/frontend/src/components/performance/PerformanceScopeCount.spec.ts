@@ -14,7 +14,7 @@ vi.mock('@/api/performance', async (importOriginal) => {
 })
 
 const peopleDialogStub = {
-  props: ['modelValue', 'title', 'subtitle', 'rows', 'total', 'loading', 'error'],
+  props: ['modelValue', 'showMemberAvatar', 'title', 'subtitle', 'rows', 'total', 'loading', 'error'],
   emits: ['update:modelValue'],
   template: '<div v-if="modelValue" class="people-dialog-stub" :data-title="title" :data-subtitle="subtitle" :data-rows="rows.length">{{ title }} {{ subtitle }} {{ rows.length }}</div>',
 }
@@ -28,7 +28,7 @@ const defaultSlot = `
   </template>`
 
 const groupRow = {
-  employee_no: 'E001', display_name: '张三', direct_supervisor_name: '李四',
+  employee_no: 'E001', display_name: '张三', direct_supervisor_name: '李四', avatar_url: '/avatar/e1', avatar_fallback_text: '花',
   organization_ref: '/技术中台/研发部', department_2: '技术中台', job_family: '研发',
 }
 
@@ -102,6 +102,7 @@ describe('PerformanceScopeCount', () => {
     expect(dialog.exists()).toBe(true)
     expect(dialog.attributes('data-title')).toBe('人员列表')
     expect(dialog.attributes('data-subtitle')).toBe('条件组 1')
+    expect(wrapper.getComponent(peopleDialogStub).props()).toMatchObject({ showMemberAvatar: '', rows: [groupRow] })
     expect(dialog.attributes('data-rows')).toBe('1')
   })
 
@@ -113,6 +114,7 @@ describe('PerformanceScopeCount', () => {
     await settle()
     await wrapper.get('.performance-scope-count__num').trigger('click')
     expect(wrapper.get('.people-dialog-stub').attributes('data-rows')).toBe('1')
+    expect(wrapper.getComponent(peopleDialogStub).props('rows')).toEqual([groupRow])
     expect(wrapper.get('.people-dialog-stub').attributes('data-subtitle')).toBe('符合条件的员工，共计 1 人')
     wrapper.unmount()
   })

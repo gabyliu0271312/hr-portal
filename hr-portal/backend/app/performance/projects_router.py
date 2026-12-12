@@ -1987,7 +1987,17 @@ class CalibrationTaskConfirmPayload(BaseModel):
 @router.get("/review/calibration-tasks")
 async def review_calibration_tasks(cycle_id: int = Query(..., ge=1), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
     from app.performance.calibration_workspace_service import list_scopes
-    return await list_scopes(db, cycle_id, context)
+    result = await list_scopes(db, cycle_id, context)
+    members = []
+    for task in result["tasks"]:
+        rule = task["rule"]
+        if task["history_ambiguous"] or not rule or rule.get("scope") == "PROJECT_ALL":
+            continue
+        employee_nos = {value for group in rule.get("scope_groups") or [] for condition in group.get("conditions") or []
+                        if condition.get("field") == "employee" for value in condition.get("values") or []}
+        members.extend(person for person in task["people_options"] if person["employee_no"] in employee_nos)
+    await hydrate_avatar_rows(db, members)
+    return result
 
 
 @router.post("/projects/{project_id}/calibration-completion/preview")
@@ -5981,12 +5991,17 @@ async def _reconsideration_detail(project, member, node, tasks, context, actor, 
         PerformanceAuditEvent.event_type == "PERFORMANCE_RECONSIDERATION_CLOSED",
     ).order_by(PerformanceAuditEvent.event_at, PerformanceAuditEvent.id))).scalars().all())
     history = []
+    avatar_bindings = []
     last_actor_ref = getattr(appeal, "closed_by_ref", None)
     for event in events:
         state = event.after_state or {}
         before = event.before_state or {}
-        switched = state.get("identity_switch") or {}
-        actual_ref = str(switched.get("business_actor_ref") or event.actor_ref)
+        actor_type, actor_ref = event.actor_type, event.actor_ref
+        if "identity_switch" in state:
+            switch = state["identity_switch"]
+            actor_type, actor_ref = (switch.get("business_actor_type"), switch.get("business_actor_ref")) if isinstance(switch, dict) else (None, None)
+        actual_ref = str(actor_ref or event.actor_ref)
+        snapshot_person = people.get(actor_ref) if actor_type == "EMPLOYEE" and isinstance(actor_ref, str) else None
         last_actor_ref = actual_ref
         before_values = before.get("answers")
         after_values = state.get("answers")
@@ -5994,9 +6009,14 @@ async def _reconsideration_detail(project, member, node, tasks, context, actor, 
             before_values = next(iter((before.get("result") or {}).get("contents") or []), {}).get("answers") or baseline
         if after_values is None:
             after_values = next(iter((state.get("result") or {}).get("contents") or []), {}).get("answers") or baseline
-        history.append({"submitted_at": state.get("submitted_at") or event.event_at.isoformat(),
-            "display_name": getattr(people.get(actual_ref), "display_name", None) or state.get("display_name") or actual_ref,
-            "adjustments": result_adjustments(schema, before_values, after_values)})
+        name = getattr(snapshot_person, "display_name", None)
+        row = {"submitted_at": state.get("submitted_at") or event.event_at.isoformat(),
+               "display_name": name or state.get("display_name") or actual_ref,
+               "adjustments": result_adjustments(schema, before_values, after_values)}
+        history.append(row)
+        if name and name.strip():
+            avatar_bindings.append((row, actor_ref, ""))
+    await hydrate_avatar_bindings(db, avatar_bindings)
     history.sort(key=lambda item: _parse_time(item["submitted_at"]))
     submitted_at = history[-1]["submitted_at"] if history else latest.submitted_at.isoformat() if latest.submitted_at else None
     submitted_by = history[-1]["display_name"] if history else getattr(people.get(str(last_actor_ref)), "display_name", None) or last_actor_ref
@@ -7864,6 +7884,7 @@ async def _completion_reconsideration_valid(db, task, *, lock=False):
 
 async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None, employee_no: str | None = None, snapshot_cache=None) -> list[dict]:
     from app.performance.member_reminders import reminder_snapshot_inputs
+    from app.performance.reviewer_360_policy_service import reviewer_360_is_anonymous
 
     if node_key not in {key for key, _title in _COMPLETION_NODE_DEFINITIONS} or node_key == "view-result":
         raise HTTPException(status_code=422, detail="REMINDER_NODE_NOT_SUPPORTED")
@@ -7895,6 +7916,15 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
             members = [member for member in members if department_filter(member)]
         member_by_employee = {member.employee_no: member for member in members}
         handler_names = {} if display_task_ids == set() else {no: person.display_name for no, person in people_by_no.items()}
+
+        def reminder_person(no, *, keep_label=False):
+            if not (name := handler_names.get(no)):
+                return {"display_name": no} if no and keep_label else None
+            person = {"display_name": name}
+            if avatar_bindings is not None:
+                avatar_bindings.append((person, no, ""))
+            return person
+
         display_employees = set(member_by_employee)
         if display_task_ids is not None:
             display_employees = set((await db.execute(select(PerformanceNodeTask.target_employee_no).where(
@@ -7975,6 +8005,13 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                 visibility_role = await resolve_subject_visibility_role(db, context, str(actor.actor_ref), member, node, project)
                 visible_fields = visibility_rules[visibility_role]
                 task_options = await _member_task_options(member, delegation_by_employee.get(member.employee_no, []), stages, active_by_task, progress_scope, project, context, str(actor.actor_ref), db, {snapshot_id: people_by_no})
+                if node_key == "review-360" and reviewer_360_is_anonymous(project, member.employee_no, node, str(actor.actor_ref)):
+                    targets = [{"display_name": "360°评估人"}]
+                else:
+                    targets = [person for handler in sorted(handlers)
+                               if (person := reminder_person(handler, keep_label=node_key != "manager-review"))]
+                supervisor = reminder_person(member.direct_supervisor_employee_no) if "direct_supervisor" in visible_fields else None
+                hrbp = reminder_person(member.hrbp_employee_no, keep_label=node_key != "manager-review") if "hrbp" in visible_fields else None
                 values = {
                     "task_id": task.id,
                     "aggregate_task_id": task.id,
@@ -7987,10 +8024,13 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     "organization_path": getattr(member, "organization_ref", None) if "department" in visible_fields else None,
                     "previous_position_level": previous_levels.get(task.target_employee_no) if "position_level" in visible_fields else None,
                     "job_category": member.job_category if "job_sequence" in visible_fields else None,
-                    "reminder_target": "、".join(handler_names.get(handler, handler) for handler in sorted(handlers)),
+                    "reminder_target": "、".join(person["display_name"] for person in targets),
+                    "reminder_targets": targets,
                     "completion": progress.get(task.target_employee_no, "0/0"),
-                    "direct_supervisor": handler_names.get(member.direct_supervisor_employee_no),
-                    "hrbp": handler_names.get(str(member.hrbp_employee_no), str(member.hrbp_employee_no) if member.hrbp_employee_no else None),
+                    "direct_supervisor": supervisor["display_name"] if supervisor else None,
+                    "direct_supervisor_person": supervisor,
+                    "hrbp": hrbp["display_name"] if hrbp else None,
+                    "hrbp_people": [hrbp] if hrbp else [],
                     "job_sequence": format_job_sequence(member.job_family, member.job_category),
                     "position_level": member.position_level,
                     "hire_date": member.hire_date.isoformat() if member.hire_date else None,
@@ -8005,22 +8045,9 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     "selectable": bool(eligible_handlers),
                     "unavailable_reason": None if eligible_handlers else "处理人不在当前快照或已离职" if not active_handlers else "处理人未关联可用的飞书账号",
                 }
-                if node_key == "manager-review":
-                    hrbp_name = handler_names.get(str(member.hrbp_employee_no)) if "hrbp" in visible_fields else None
-                    values["hrbp"] = hrbp_name
-                    values["hrbp_people"] = [{"display_name": hrbp_name}] if hrbp_name else []
-                    values["reminder_targets"] = [
-                        {"display_name": handler_names[handler]}
-                        for handler in sorted(handlers) if handler_names.get(handler)
-                    ]
                 rows.append(mask_profile_values(values, visible_fields))
                 if avatar_bindings is not None:
                     avatar_bindings.append((rows[-1], member.employee_no, ""))
-                    if node_key == "manager-review":
-                        avatar_bindings.extend((person, str(member.hrbp_employee_no), "") for person in values["hrbp_people"])
-                        avatar_bindings.extend((person, handler, "") for person, handler in zip(
-                            values["reminder_targets"], (handler for handler in sorted(handlers) if handler_names.get(handler)),
-                        ))
     return rows
 
 
@@ -10610,6 +10637,7 @@ async def _build_review_overview(project, cycle, projects, access, snapshots, ta
         tasks_by_node.setdefault(task.node_snapshot_id, []).append(task)
 
     categories = {key: {"key": key, "label": label, "nodes": []} for key, label in _REVIEW_CATEGORY_LABELS.items()}
+    invitees = []
     now = datetime.now(UTC)
     for node in snapshots:
         raw_node = (node.config or {}).get("template") or {}
@@ -10667,12 +10695,14 @@ async def _build_review_overview(project, cycle, projects, access, snapshots, ta
                 if selected_task_kind in {"reviewer_360_invite", "reviewer_360_confirm"}:
                     from app.performance import reviewer_360_task_service as reviewer_tasks
                     node_payload["reviewer_360"] = node_payload["form_schema"][0]["elements"][0]["data"]
+                    invitees.extend(node_payload["reviewer_360"]["items"])
                     node_payload["answer_submissions"] = await reviewer_tasks.submissions(db, selected_task, node)
                 _, node_payload["comparison"] = await comparison_service.evaluate_task(db, selected_task, node, project, selected_task.answers or {}, include_history=True)
         if node_tasks and (stage := _entry_cycle_stage(stages, project, node, raw_node)):
             node_payload["cycle_stage"] = stage
         categories[category]["nodes"].append(node_payload)
 
+    await hydrate_avatar_rows(db, invitees)
     return {
         "projects": projects,
         "active_project": {

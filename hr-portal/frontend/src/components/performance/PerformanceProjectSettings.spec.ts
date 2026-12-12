@@ -40,7 +40,7 @@ const stubs = {
   },
   PerformanceManagementTable: {
     props: ['rows', 'total'],
-    template: '<div><div class="table-rows">{{ rows.map(row => row.name).join(\',\') }}</div><span class="table-total">{{ total }}</span></div>',
+    template: '<div><div class="table-rows">{{ rows.map(row => row.name).join(\',\') }}</div><span class="table-total">{{ total }}</span><slot v-for="row in rows" name="cell" :row="row" :column="{ key: \'administrators\' }" /></div>',
   },
 }
 
@@ -90,18 +90,49 @@ describe('PerformanceProjectSettings filter', () => {
     expect(wrapper.get('.filter-trigger').text()).not.toContain('(')
   })
 
-  it('offers separate filter choices and visible numbers for same-name snapshot people', async () => {
+  it('keeps same-name managers distinct and reuses only their current-cycle avatar data', async () => {
+    const avatar = { avatar_url: '/avatars/e1.png', avatar_fallback_text: '赵' }
     const lookup = vi.spyOn(performanceCycleApi, 'listPeoplePage').mockResolvedValue({
-      items: ['E1', 'E2'].map(employee_no => ({ employee_no, display_name: '张三' })), total: 2, offset: 0, limit: 20,
+      items: [
+        { employee_no: 'E1', display_name: '张三', ...avatar },
+        { employee_no: 'E2', display_name: '张三', avatar_fallback_text: '李' },
+      ], total: 2, offset: 0, limit: 20,
     } as Awaited<ReturnType<typeof performanceCycleApi.listPeoplePage>>)
     const wrapper = mountSettings()
     try {
+      const managerField = () => wrapper.findAllComponents(PerformanceFilterField).map(item => item.props('field')).find(item => item.type === 'person')
       await wrapper.get('.filter-trigger').trigger('click')
-      const field = wrapper.findAllComponents(PerformanceFilterField).map(item => item.props('field')).find(item => item.type === 'person')
+      const field = managerField()
       expect(field?.type === 'person' && await field.loadOptions?.('张三')).toEqual([
-        expect.objectContaining({ value: 'E1', selectedLabel: '张三（E1）', subLabel: 'E1' }),
-        expect.objectContaining({ value: 'E2', selectedLabel: '张三（E2）', subLabel: 'E2' }),
+        expect.objectContaining({ value: 'E1', selectedLabel: '张三（E1）', subLabel: 'E1', showAvatar: true, ...avatar }),
+        expect.objectContaining({ value: 'E2', selectedLabel: '张三（E2）', subLabel: 'E2', showAvatar: true, avatar_fallback_text: '李' }),
       ])
+      await wrapper.get('.field[data-key="manager"]').trigger('click')
+      await wrapper.get('.confirm').trigger('click')
+      await wrapper.get('.filter-trigger').trigger('click')
+      expect(managerField()?.options).toEqual([expect.objectContaining({ value: 'E1', ...avatar })])
+      await wrapper.setProps({ cycleId: 2 })
+      await wrapper.get('.filter-trigger').trigger('click')
+      expect(managerField()?.options).toEqual([])
+      expect(lookup.mock.calls).toEqual([[1, { keyword: '张三', offset: 0, limit: 20 }]])
+    } finally { lookup.mockRestore(); wrapper.unmount() }
+  })
+
+  it('renders administrator avatars on first paint without searching and drops them on cycle change', async () => {
+    const lookup = vi.spyOn(performanceCycleApi, 'listPeoplePage')
+    const wrapper = mount(PerformanceProjectSettings, {
+      props: { cycleId: 1, projects: [project({ administrators: ['同名', '同名'], administrator_employee_nos: ['A', 'B'],
+        administrator_avatars: { A: { avatar_url: '/a.png', avatar_fallback_text: '甲' }, B: { avatar_fallback_text: '乙' } }, unresolved_administrators: ['待确认人员'] })] }, global: { stubs },
+    })
+    try {
+      expect(wrapper.get('[title="A"] img').attributes('src')).toBe('/a.png')
+      expect(wrapper.get('[title="B"] .ui-person-avatar').text()).toBe('乙')
+      expect(wrapper.findAll('.ui-person-avatar')).toHaveLength(2)
+      await wrapper.get('[title="A"] img').trigger('error')
+      expect(wrapper.get('[title="A"] .ui-person-avatar').text()).toBe('甲')
+      await wrapper.setProps({ cycleId: 2, projects: [project({ administrators: ['同名'], administrator_employee_nos: ['A'] })] })
+      expect(wrapper.find('[title="A"] .ui-person-avatar__icon').exists()).toBe(true)
+      expect(lookup).not.toHaveBeenCalled()
     } finally { lookup.mockRestore(); wrapper.unmount() }
   })
 

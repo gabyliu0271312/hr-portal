@@ -898,6 +898,8 @@ async def test_project_focus_scope_preview_and_submit_share_eligible_members(foc
         "group_peoples": [[{"employee_no": "A", "display_name": "甲"}, {"employee_no": "B", "display_name": "乙"}],
                           [{"employee_no": "A", "display_name": "甲"}]],
     })
+    avatars = AsyncMock(return_value={'B': {'avatar_url': '/avatar/b', 'avatar_fallback_text': '花'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatars)
     monkeypatch.setattr(focus_groups_router, "_find_resolve_job", AsyncMock(return_value=job))
     monkeypatch.setattr(focus_groups_router, "_find_resolve_run", AsyncMock(return_value=SimpleNamespace(status="success", started_at=datetime.now(UTC))))
     app = FastAPI()
@@ -916,8 +918,12 @@ async def test_project_focus_scope_preview_and_submit_share_eligible_members(foc
         assert data["scopes"][0]["selected_count"] == 1
         assert data["group_counts"] == [1, 0]
         assert [[person["employee_no"] for person in group] for group in data["group_peoples"]] == [["B"], []]
+        assert data['group_peoples'][0][0]['avatar_url'] == '/avatar/b'
+        assert data['group_peoples'][0][0]['avatar_fallback_text'] == '花'
+        assert all('avatar_url' not in row and 'avatar_fallback_text' not in row for group in job.payload['group_peoples'] for row in group)
         res = await client.post(scope_url, params={"task_id": task_id}, json={**body, "member_group_id": 9})
         assert res.status_code == 409
+        avatars.assert_awaited_once_with(db, employee_nos={'B'}, portal_user_ids=set())
         assert job.payload["selected"] == ["A", "B"]
         response = await client.post(f"{base}/8/members", json={"employee_nos": data["scopes"][0]["selected"]})
         assert response.status_code == 200 and response.json()["employee_nos"] == ["B"]

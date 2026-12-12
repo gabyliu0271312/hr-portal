@@ -141,6 +141,26 @@ describe('PerformanceAuthorizationDialog', () => {
     expect(userApi.save).toHaveBeenCalledWith(8, [11], 'observed-revision', 'PORTAL_USER', undefined)
   })
 
+  it('uses the edited record for the locked person tag, not another subject with the same ID', async () => {
+    const record = { user_id: 8, display_name: '员工', login_name: 'u8', employee_no: 'E8', role_ids: [11], roles: [], updated_at: '2026-11-04' }
+    const wrapper = mount(PerformanceAuthorizationDialog, {
+      props: { modelValue: true, mode: 'users', authorization: { ...record, subject_type: 'EMPLOYEE', avatar_url: '/avatar/e8', avatar_fallback_text: '员' } },
+      global: { stubs: { ...stubs, PerformancePersonSelect: false, PerformanceSearchSelect: false, Teleport: true } },
+    })
+    await flushPromises()
+    const tag = () => wrapper.getComponent(PerformancePersonSelect).get('.performance-select-shell__content .ui-person-avatar')
+    expect(tag().get('img').attributes('src')).toBe('/avatar/e8')
+    await tag().get('img').trigger('error')
+    expect(tag().text()).toBe('员')
+    await wrapper.setProps({ authorization: { ...record, subject_type: 'PORTAL_USER', avatar_url: '/avatar/portal' } })
+    await flushPromises()
+    expect(tag().get('img').attributes('src')).toBe('/avatar/portal')
+    await tag().get('img').trigger('error')
+    expect(tag().find('.ui-person-avatar__icon').exists()).toBe(true)
+    expect(userApi.options.mock.calls).toEqual([[], []])
+    wrapper.unmount()
+  })
+
   it('keeps the form open on failure and blocks empty assignments', async () => {
     const wrapper = mount(PerformanceAuthorizationDialog, { props: { modelValue: true, mode: 'users' }, global: { stubs } })
     await flushPromises()
