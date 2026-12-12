@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles, deregister
 from sqlalchemy.orm import Session
 
+from app import people_avatar
 from app.auth import router as portal_auth
 from app.auth import performance_employee, performance_feishu_oauth as oauth
 from app.core.config import settings
@@ -77,6 +78,8 @@ def api(monkeypatch, tmp_path):
     roster = Table('roster', MetaData(), Column('id', Integer, primary_key=True), *[Column(k, String) for k in
                    ('employee_no', 'full_name', 'employment_status', 'corporate_email', 'mobile_phone')])
     roster.create(engine)
+    people_avatar._CACHE.create(engine)
+    monkeypatch.setattr(people_avatar, 'employee_roster_table', lambda: roster)
     monkeypatch.setattr(performance_employee, 'employee_roster_table', lambda: roster)
     models = (PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, IdentitySwitchSetting, User, Role, Menu, RoleMenu, UserRole, PerformanceRole, PerformanceRoleAssignment,
               PerformanceAuthRule, PerformanceIdentityLink, PerformanceSystemAccount, PerformanceRolePermission, PerformancePermission)
@@ -234,6 +237,36 @@ def test_live_employee_without_portal_and_no_confusion(api, monkeypatch):
     monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', True)
     api.session.execute(api.roster.update().values(employment_status='离职')); api.session.commit()
     assert api.client.get(AUTH + '/context', headers=h).status_code == 403 and callback(api).status_code == 403
+
+
+@pytest.mark.parametrize('has_portal', [False, True])
+def test_employee_context_avatar_uses_only_the_bound_employee_cache(api, has_portal):
+    if has_portal:
+        add_portal(api)
+    headers = auth(callback(api).json()['access_token'])
+    contact_calls = api.contact_calls
+    def read():
+        response = api.client.get(AUTH + '/context', headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    ctx = read()
+    assert ctx['effective_employee_no'] == '0009' and ctx['subject_id'] == (7 if has_portal else -91)
+    assert ctx['avatar_fallback_text'] == '同' and 'avatar_url' not in ctx
+    key = people_avatar._Subject(contacts=(('email', 'person@example.test'), ('mobile', api.seed['mobile_phone']))).binding_key
+    cache = people_avatar._CACHE
+    api.session.execute(cache.insert(), [dict(app_id=settings.FEISHU_APP_ID, subject_kind='employee', subject_ref=no,
+        binding_key=key, avatar_url=url, next_refresh_at=datetime.now(UTC)) for no, url in (
+        ('0009', 'https://avatar.test/me.png'), (str(ctx['subject_id']), 'https://avatar.test/other.png'))])
+    api.session.commit()
+    assert read()['avatar_url'] == 'https://avatar.test/me.png'
+    api.session.execute(cache.update().where(cache.c.subject_ref == '0009').values(binding_key='stale'))
+    api.session.commit()
+    assert read() == ctx
+    assert api.contact_calls == contact_calls
+    for other in [api.admin, *([auth(create_access_token(7))] if has_portal else [])]:
+        response = api.client.get(AUTH + '/context', headers=other)
+        assert response.status_code == 200 and 'avatar_url' not in response.json() and 'avatar_fallback_text' not in response.json()
 
 
 @pytest.mark.parametrize('has_portal', [False, True])

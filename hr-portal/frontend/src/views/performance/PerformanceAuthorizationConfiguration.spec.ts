@@ -117,12 +117,14 @@ describe('PerformanceAuthorizationConfiguration', () => {
   })
 
   it('distinguishes a legacy Portal grant from the employee grant even when the IDs match', async () => {
-    const base = { user_id: 8, display_name: '测试员工', employee_no: 'E8', roles: [{ id: 11, name: '角色一' }] }
-    userApi.list.mockResolvedValue({ total: 2, items: [{ ...base, subject_type: 'EMPLOYEE' }, { ...base, subject_type: 'PORTAL_USER' }] })
+    const base = { user_id: 8, display_name: '测试员工', employee_no: 'E8', updated_by: '测试更新人', roles: [{ id: 11, name: '角色一' }] }
+    userApi.list.mockResolvedValue({ total: 2, items: [{ ...base, subject_type: 'EMPLOYEE', avatar_url: '/avatar/employee' }, { ...base, subject_type: 'PORTAL_USER', avatar_url: '/avatar/portal' }] })
     const wrapper = mountPage()
     await flushPromises()
     const rows = wrapper.getComponent(PerformanceManagementTable).props('rows')
     expect(rows).toEqual([expect.objectContaining({ subjectKey: 'EMPLOYEE:8' }), expect.objectContaining({ subjectKey: 'PORTAL_USER:8' })])
+    const identities = wrapper.findAll('.member-identity.is-tag')
+    expect(identities.map(tag => tag.element.querySelector('img')?.getAttribute('src'))).toEqual(['/avatar/employee', undefined, '/avatar/portal', undefined])
     expect(wrapper.text()).toContain('测试员工（旧 Portal 授权）')
     await wrapper.findAll('[aria-label="撤销授权"]')[0].trigger('click')
     await wrapper.get('.confirm').trigger('click')

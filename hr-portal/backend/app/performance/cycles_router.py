@@ -19,7 +19,7 @@ from app.performance.cycle_service import (
     normalize_cycle_datetime,
 )
 from app.performance.reviewer_360_policy_service import Anonymous360Config, InvitationOutOfRangeTipsConfig, validate_cycle_360_configs
-from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_bindings, hydrate_avatar_rows
 from app.performance.scope_options import build_organization_tree
 from app.performance.comparison_schema import ComparisonCandidatesPayload, ComparisonRule
 from app.performance.comparison_config_service import PerformanceComparisonConfigService
@@ -544,6 +544,23 @@ def _summary_for_context(
     return _summary(cycle, people_count, department_count, projects, can_manage=can_manage)
 
 
+async def _hydrate_administrator_avatars(db, projects):
+    bindings = []
+    for project in projects:
+        if numbers := project.get("administrator_employee_nos"):
+            avatars = project["administrator_avatars"] = {no: {} for no in numbers}
+            bindings.extend((fields, no, "") for no, fields in avatars.items())
+    await hydrate_avatar_bindings(db, bindings)
+
+
+async def _cycle_detail_summary(service, cycle, context):
+    people, departments = await service.snapshot_counts(cycle)
+    visible_refs = None if "performance.cycles.manage" in context.permission_codes else _project_scope_refs(context)
+    projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
+    await _hydrate_administrator_avatars(service.db, projects)
+    return _summary_for_context(cycle, people, departments, projects, context)
+
+
 @router.get("", response_model=CyclePage)
 async def list_cycles(
     keyword: str | None = Query(default=None, max_length=128),
@@ -569,6 +586,7 @@ async def list_cycles(
         _summary_for_context(cycle, *summaries[cycle.cycle_ref], context)
         for cycle in cycles
     ]
+    await _hydrate_administrator_avatars(db, (project for cycle in result for project in cycle.projects))
     return CyclePage(items=result, total=total, page=page, page_size=page_size)
 
 
@@ -584,10 +602,7 @@ async def create_cycle(
     except CycleValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     service = PerformanceCycleService(db)
-    people, departments = await service.snapshot_counts(cycle)
-    visible_refs = None if "performance.cycles.manage" in context.permission_codes else _project_scope_refs(context)
-    projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
-    return _summary_for_context(cycle, people, departments, projects, context)
+    return await _cycle_detail_summary(service, cycle, context)
 
 
 @router.post("/stage-options", response_model=CycleStageOptions)
@@ -778,11 +793,7 @@ async def get_cycle(
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
     await _assert_cycle_view_permission(context, service, cycle)
-    is_cycle_manager = "performance.cycles.manage" in context.permission_codes
-    people, departments = await service.snapshot_counts(cycle)
-    visible_refs = None if is_cycle_manager else _project_scope_refs(context)
-    projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
-    return _summary_for_context(cycle, people, departments, projects, context)
+    return await _cycle_detail_summary(service, cycle, context)
 
 
 @router.get("/{cycle_id}/people", response_model=list[CyclePerson])
@@ -946,10 +957,7 @@ async def update_cycle(
         cycle = await service.update_cycle(cycle, payload.model_dump(exclude_unset=True), actor_type=context.subject_type, actor_id=context.subject_id)
     except CycleValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    people, departments = await service.snapshot_counts(cycle)
-    visible_refs = None if "performance.cycles.manage" in context.permission_codes else _project_scope_refs(context)
-    projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
-    return _summary_for_context(cycle, people, departments, projects, context)
+    return await _cycle_detail_summary(service, cycle, context)
 
 
 @router.patch("/{cycle_id}/people", response_model=CycleSummary)
@@ -969,10 +977,7 @@ async def refresh_cycle_people(
             on_change=lambda: snapshot_notice(db, cycle, context))
     except CycleValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    people, departments = await service.snapshot_counts(cycle)
-    visible_refs = None if "performance.cycles.manage" in context.permission_codes else _project_scope_refs(context)
-    projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
-    return _summary_for_context(cycle, people, departments, projects, context)
+    return await _cycle_detail_summary(service, cycle, context)
 
 
 @router.patch("/{cycle_id}/people/project-managers", response_model=list[CyclePerson])
@@ -1004,10 +1009,7 @@ async def update_cycle_people_manually(
         cycle = await service.update_people_manually(cycle, [item.model_dump(exclude_unset=True) for item in payload.people], actor_type=context.subject_type, actor_id=context.subject_id, reason=payload.reason)
     except CycleValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    people, departments = await service.snapshot_counts(cycle)
-    visible_refs = None if "performance.cycles.manage" in context.permission_codes else _project_scope_refs(context)
-    projects = await service.projects_for_cycle(cycle, project_refs=visible_refs)
-    return _summary_for_context(cycle, people, departments, projects, context)
+    return await _cycle_detail_summary(service, cycle, context)
 
 @router.delete("/{cycle_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_cycle(

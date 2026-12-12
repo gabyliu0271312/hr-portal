@@ -61,11 +61,18 @@ describe('PerformanceLayout cycle navigation', () => {
   it('独立员工显示绩效身份，不调用 Portal 专用身份接口或助手', async () => {
     const user = useUserStore()
     user.standalone = true
-    user.performanceContext = { subject_type: 'EMPLOYEE', subject_id: 2, display_name: '员工', account_type: null, portal_entry_permissions: ['performance.app'], permission_codes: [] }
+    user.performanceContext = { subject_type: 'EMPLOYEE', subject_id: -91, display_name: '员工', account_type: null, portal_entry_permissions: ['performance.app'], permission_codes: [], avatar_url: 'https://example.test/me.png', avatar_fallback_text: '刘' }
     vi.mocked(identitySwitchApi.capability).mockClear()
     const wrapper = mountLayout()
     await flushPromises()
     expect(wrapper.get('.user-name').text()).toBe('员工')
+    const image = wrapper.get('.ui-person-avatar img')
+    expect(image.attributes('src')).toBe('https://example.test/me.png')
+    await image.trigger('error')
+    expect(wrapper.get('.ui-person-avatar').text()).toBe('刘')
+    user.performanceContext = { ...user.performanceContext, subject_id: -92, avatar_url: null, avatar_fallback_text: null }
+    await flushPromises()
+    expect(wrapper.find('.ui-person-avatar svg').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('消息测试记录')
     expect(wrapper.findComponent({ name: 'GlobalAiAssistant' }).exists()).toBe(false)
     expect(identitySwitchApi.capability).not.toHaveBeenCalled()

@@ -209,7 +209,7 @@ class ResolveScopeItemOut(BaseModel):
     selected_count: int = 0
 
 
-class ResolveScopeGroupPeopleOut(BaseModel):
+class ResolveScopeGroupPeopleOut(PersonAvatarFields):
     """单组解析后的人员行（对齐人员列表全屏弹窗 `_change_people_items` 行结构）。"""
     employee_no: str
     display_name: str
@@ -432,13 +432,15 @@ async def create_or_poll_resolve_scope(
         selected = [employee_no for employee_no in selected if employee_no in allowed]
         group_selected = [[employee_no for employee_no in group if employee_no in allowed] for group in group_selected]
         group_peoples = [[person for person in group if person["employee_no"] in allowed] for group in group_peoples]
-    return ResolveScopeOut(
+    result = ResolveScopeOut(
         task_id=task_id,
         status=2,
         scopes=[ResolveScopeItemOut(selected=selected, selected_count=len(selected))],
         group_counts=[len(group) for group in group_selected],
         group_peoples=group_peoples,
     )
+    await hydrate_avatar_rows(db, (person for group in result.group_peoples for person in group))
+    return result
 
 
 async def _resolved_employee_nos(

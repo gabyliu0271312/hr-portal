@@ -348,7 +348,7 @@ async function removeConflicts() {
   const result = await conflicts.exclude()
   if (!result) return
   const people = new Map(evaluatorOptions.value.people.map(person => [person.value, person]))
-  result.people.forEach(person => people.set(person.value, person))
+  result.people.forEach(person => people.set(person.value, { ...people.get(person.value), ...person }))
   evaluatorOptions.value = { ...evaluatorOptions.value, people: [...people.values()] }
   form.evaluator_rules = result.evaluator_rules
   await conflicts.check()

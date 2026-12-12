@@ -180,6 +180,31 @@ describe('PerformanceRoleDetail', () => {
     }
   })
 
+  it('renders direct-grant avatars from the first page without requesting rule options', async () => {
+    const subject = { user_id: 8, employee_no: 'E8', display_name: '同名', updated_by: '同名', updated_at: customRole.updated_at }
+    roleAuthorizationApi.list.mockResolvedValue({ total: 2, items: [
+      { kind: 'user', authorization: { ...subject, subject_type: 'EMPLOYEE', avatar_url: 'https://images.test/employee', avatar_fallback_text: '员' } },
+      { kind: 'user', authorization: { ...subject, subject_type: 'PORTAL_USER', avatar_url: 'https://images.test/portal' } },
+    ] })
+    const { PerformanceManagementTable: _table, ...detailStubs } = stubs
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs: detailStubs } })
+    await flushPromises()
+    expect(roleAuthorizationApi.list.mock.calls).toEqual([[8, 1, 10]])
+    expect(authRuleApi.options).not.toHaveBeenCalled()
+    const [employee, portal] = wrapper.findAll('tbody tr').map(row => row.findAll('td'))
+    expect(portal[0].get('.member-name').text()).toBe('同名（旧 Portal 授权）')
+    const employeeImage = employee[0].get('.member-avatar img')
+    const portalImage = portal[0].get('.member-avatar img')
+    expect(employeeImage.attributes('src')).toBe('https://images.test/employee')
+    expect(portalImage.attributes('src')).toBe('https://images.test/portal')
+    expect(employee[2].find('.ui-person-avatar__icon').exists()).toBe(true)
+    await employeeImage.trigger('error')
+    await portalImage.trigger('error')
+    expect(employee[0].get('.member-avatar').text()).toBe('员')
+    expect(portal[0].find('.ui-person-avatar__icon').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('renders both authorization kinds in the user column rather than the authorization scope', async () => {
     authRuleApi.options.mockResolvedValue({ fields: [], people: [{ value: 'E8', label: '规则员工（E8）' }], organization_tree: [] })
     roleAuthorizationApi.list.mockResolvedValue({ total: 2, items: [

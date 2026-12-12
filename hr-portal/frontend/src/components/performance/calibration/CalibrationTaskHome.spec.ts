@@ -118,6 +118,22 @@ describe('calibration task home', () => {
     expect(summarySource).toMatch(/\.rule-summary__details--scope \.rule-summary__person\s*\{[^}]*padding:\s*0 var\(--performance-calibration-scope-person-padding-right\) 0 var\(--performance-calibration-scope-person-padding-left\)/)
     wrapper.unmount()
   })
+  it('shows only resolved frozen members’ avatars in the home scope popover', async () => {
+    const scope = { ...task(1, 'pending'), rule: { scope: 'RULE', scope_groups: [{ conditions: [{ field: 'employee', operator: 'INCLUDE', values: ['E1', 'E2', 'MISSING'] }] }] } as any,
+      people_options: [{ employee_no: 'E1', display_name: '同名', avatar_url: '/avatar/1', avatar_fallback_text: '甲' }, { employee_no: 'E2', display_name: '同名', avatar_url: '/avatar/2' }] }
+    const wrapper = mount(CalibrationTaskHome, { attachTo: document.body, props: { tasks: [scope], pendingMemberCount: 1, filter: 'all', loading: false, error: '' } })
+    await wrapper.get('.rule-summary').trigger('focusin')
+    await flushPromises()
+    const tags = document.querySelectorAll('.rule-summary__details--scope .rule-summary__person')
+    expect(Array.from(tags, tag => tag.querySelector('img')?.getAttribute('src'))).toEqual(['/avatar/1', '/avatar/2', undefined])
+    expect(tags[2].textContent).toContain('人员信息不可用')
+    expect(tags[2].querySelector('.ui-person-avatar')).toBeNull()
+    tags.forEach(tag => tag.querySelector('img')?.dispatchEvent(new Event('error')))
+    await flushPromises()
+    expect(tags[0].querySelector('.ui-person-avatar')?.textContent).toBe('甲')
+    expect(tags[1].querySelector('.ui-person-avatar__icon')).not.toBeNull()
+    wrapper.unmount()
+  })
   it('opens project-all hover for focus, omits home note, includes snapshot note in fullscreen, handles Escape', async () => {
     const wrapper = mount(CalibrationScopeLink, { attachTo: document.body, props: { scope: task(1, 'pending') } })
     await wrapper.find('.rule-summary').trigger('focusin')

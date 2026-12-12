@@ -445,10 +445,16 @@ describe('PerformanceReviewEvaluationDrawer', () => {
 
   it('opens history with creator and time on separate rows and shows ordered inline field changes', async () => {
     const changes = [{ section_id: 'value', section_name: '价值贡献', field_id: 'good', field_label: '做得好的', field_type: 'rich_text', before: '<p>2变更结果</p>', after: '<p>4变更结果</p>' }, { section_id: 'value', section_name: '价值贡献', field_id: 'improve', field_label: '待改进的', field_type: 'rich_text', before: '<p>3变更结果</p>', after: '<p>6变更结果</p>' }]
-    const wrapper = mount(PerformanceChangeHistory, { props: { employeeNo: 'E001', nodeName: '模板复议处理', sections: [], history: [{ display_name: '实际提交人', submitted_at: '2026-09-22T07:29:00Z', adjustments: changes }, { display_name: '另一处理人', submitted_at: '2026-09-21T07:29:00Z', adjustments: [] }] } })
+    const wrapper = mount(PerformanceChangeHistory, { props: { employeeNo: 'E001', nodeName: '模板复议处理', sections: [], history: [{ display_name: '实际提交人', avatar_url: '/avatar/actor', avatar_fallback_text: '实', submitted_at: '2026-09-22T07:29:00Z', adjustments: changes }, { display_name: '实际提交人', submitted_at: '2026-09-21T07:29:00Z', adjustments: [] }] } })
     await wrapper.get('.reconsideration-detail__history-link button').trigger('click')
     const dialog = document.body.querySelector<HTMLElement>('.reconsideration-history-dialog')!
     expect(dialog.style.width).toBe('800px')
+    const avatars = dialog.querySelectorAll('.reconsideration-detail__history-creator .ui-person-avatar')
+    expect(Array.from(avatars, tag => tag.querySelector('img')?.getAttribute('src'))).toEqual(['/avatar/actor', undefined])
+    expect(avatars[1].querySelector('.ui-person-avatar__icon')).not.toBeNull()
+    avatars[0].querySelector('img')!.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(avatars[0].textContent).toBe('实')
     expect(dialog.querySelector('.reconsideration-detail__history-creator')?.textContent).toContain('实际提交人')
     expect(dialog.querySelector('.reconsideration-detail__history-time')?.textContent).toBe('2026-09-22 15:29（GMT+8）')
     expect(dialog.querySelectorAll('details')[0].open).toBe(true)

@@ -53,7 +53,8 @@ function formatDate(value: string) {
     empty-text="暂无内容"
   >
     <template #cell="{ row, column, value }">
-      <PerformanceMemberIdentity v-if="column.key === 'member_name' || column.key === 'manager_name'" :display-name="value" />
+      <PerformanceMemberIdentity v-if="column.key === 'member_name'" :display-name="value" :avatar-url="row.member_avatar_url" :fallback-text="row.member_avatar_fallback_text" />
+      <PerformanceMemberIdentity v-else-if="column.key === 'manager_name'" :display-name="value" :avatar-url="row.manager_avatar_url" :fallback-text="row.manager_avatar_fallback_text" />
       <span v-else-if="column.key === 'project_name_zh'">{{ value || row.project_name_en || '—' }}</span>
       <span v-else-if="column.key === 'imported_at'">{{ formatDate(value) }}</span>
       <span v-else>{{ value || '—' }}</span>

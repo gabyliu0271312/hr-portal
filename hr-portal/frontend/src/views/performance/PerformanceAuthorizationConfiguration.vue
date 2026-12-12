@@ -10,6 +10,7 @@ import PerformanceMemberIdentity from '@/components/performance/PerformanceMembe
 import { usePerformanceAuthorizationRuleOptions } from '@/composables/usePerformanceAuthorizationRuleOptions'
 import PerformanceConfirmDialog from '@/components/performance/PerformanceConfirmDialog.vue'
 import UiButton from '@/components/ui/UiButton.vue'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import PerformanceContentSurface from '@/components/performance/PerformanceContentSurface.vue'
 import PerformanceCreateButton from '@/components/performance/PerformanceCreateButton.vue'
 import PerformanceExportButton from '@/components/performance/PerformanceExportButton.vue'
@@ -173,7 +174,7 @@ async function exportRows() {
           <template #cell="{ row, column }">
             <template v-if="column.key === 'subject'">
               <PerformanceAuthorizationRuleSummary v-if="isRuleTab" :scope="row.or_scope" :options="ruleOptions" />
-              <PerformanceMemberIdentity v-else size="sm" record tag :display-name="row.subject_type === 'PORTAL_USER' ? `${row.display_name}（旧 Portal 授权）` : row.display_name" />
+              <PerformanceMemberIdentity v-else size="sm" record tag v-bind="personAvatarProps(row)" :display-name="row.subject_type === 'PORTAL_USER' ? `${row.display_name}（旧 Portal 授权）` : row.display_name" />
             </template>
             <PerformanceAuthorizationRoleLinks v-else-if="column.key === 'roles'" :roles="isRuleTab ? [{ id: row.role_id, name: row.role_name }] : row.roles" />
             <template v-else-if="column.key === 'updated_by'">

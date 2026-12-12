@@ -154,6 +154,7 @@ onBeforeUnmount(() => {
 
     <FocusGroupPeopleDialog
       v-model="dialogOpen"
+      show-member-avatar
       :title="dialogTitle"
       :subtitle="dialogSubtitle"
       :rows="dialogRows"

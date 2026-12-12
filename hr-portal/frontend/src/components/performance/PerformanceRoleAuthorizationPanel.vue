@@ -125,7 +125,7 @@ async function confirmDelete() {
       </template>
       <template #cell="{ row, column, value }">
         <template v-if="column.key === 'person'">
-          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" record tag :display-name="row.record.authorization.subject_type === 'PORTAL_USER' ? `${row.record.authorization.display_name}（旧 Portal 授权）` : row.record.authorization.display_name" v-bind="personAvatarProps(ruleOptions.people.get(row.record.authorization.employee_no))" />
+          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" record tag :display-name="row.record.authorization.subject_type === 'PORTAL_USER' ? `${row.record.authorization.display_name}（旧 Portal 授权）` : row.record.authorization.display_name" v-bind="personAvatarProps(row.record.authorization)" />
           <PerformanceAuthorizationRuleSummary v-else :scope="row.record.rule.or_scope" :options="ruleOptions" />
         </template>
         <template v-else-if="column.key === 'updatedBy'">

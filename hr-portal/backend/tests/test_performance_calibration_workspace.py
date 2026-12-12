@@ -146,6 +146,50 @@ async def test_list_scopes_reads_only_referenced_snapshot_names_in_first_seen_or
 
 
 @pytest.mark.asyncio
+async def test_home_scope_avatars_only_for_visible_frozen_employee_conditions(data, monkeypatch):
+    for project, node in zip(data.projects, data.nodes):
+        config = deepcopy(node.config)
+        for phase in config['calibration']['phases']:
+            values = ['E1', 'E2', 'MISSING'] if project.id == 1 and phase['phase_id'] == 'p1' else ['SECRET']
+            source = phase['rule_sources'][0]
+            source['rule'] = {**source['rule'], 'scope': 'RULE', 'scope_groups': [{'conditions': [
+                {'field': 'employee', 'operator': 'INCLUDE', 'values': values},
+            ]}]}
+        node.config = config
+    data.tasks[2].calibration_completed_at = datetime.now(UTC)
+    people = models.PerformanceAuthorizationSnapshotPerson
+    for person in data.session.scalars(select(people).where(people.employee_no.in_(['E1', 'E2']))):
+        person.display_name = '同名'
+    data.session.commit()
+    frozen = deepcopy(data.nodes[0].config)
+    avatars = AsyncMock(return_value={'E1': {'avatar_url': '/avatar/1'}, 'E2': {'avatar_fallback_text': '乙'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatars)
+    scope = AsyncMock(side_effect=lambda _, project, *args: {'E1', 'E2'} if project.id == 1 else set())
+    monkeypatch.setattr(routes, '_project_data_scope', scope)
+    context = SimpleNamespace(management_role='manager')
+    async def home():
+        return (await routes.review_calibration_tasks(1, context, data.db))['tasks']
+
+    rows = await home()
+    avatars.assert_awaited_once_with(data.db, employee_nos={'E1', 'E2'}, portal_user_ids=set())
+    assert {row['project_id'] for row in rows} == {1}
+    assert rows[2]['history_ambiguous']
+    assert rows[0]['people_options'] == [
+        {'employee_no': 'E1', 'display_name': '同名', 'avatar_url': '/avatar/1'},
+        {'employee_no': 'E2', 'display_name': '同名', 'avatar_fallback_text': '乙'},
+        {'employee_no': 'H', 'display_name': '姓名H'},
+    ]
+    assert all('avatar_url' not in p and 'avatar_fallback_text' not in p for row in rows[1:] for p in row['people_options'])
+    avatars.return_value = {'E1': {'avatar_url': '/avatar/new'}}
+    assert (await home())[0]['people_options'][0]['avatar_url'] == '/avatar/new'
+    assert data.nodes[0].config == frozen
+    avatars.reset_mock()
+    scope.side_effect = HTTPException(403)
+    assert await home() == []
+    avatars.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_complete_rule_is_independent_locks_final_and_all_completion_waits(data):
     rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
     selected = rows[0]

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 import { performanceCycleApi, type PerformanceCycleProjectShell } from '@/api/performance'
+import { personAvatarProps } from '@/components/ui/personAvatar'
 import type { PerformanceTableColumn } from './performanceTableColumns'
 import { usePerformanceFilterDraft } from '@/composables/usePerformanceFilterDraft'
 import PerformancePermissionButton from './PerformancePermissionButton.vue'
@@ -60,7 +61,7 @@ const columns: PerformanceTableColumn[] = [
   { key: 'evaluated_count', label: '评估人数', width: 148 },
   { key: 'action', label: '操作', width: 180, fixed: 'right' },
 ]
-const knownManagerOptions = new Map<string, PerformanceSearchSelectOption>()
+const knownManagerOptions = shallowReactive(new Map<string, PerformanceSearchSelectOption>())
 const filterFields = computed<PerformanceFilterFieldDescriptor[]>(() => [
   { key: 'status', label: '状态', type: 'select', multiple: true, autoHeight: true, placeholder: '请选择', options: PERFORMANCE_PROJECT_STATUS_OPTIONS },
   { key: 'manager', label: '项目管理员', type: 'person', multiple: false, placeholder: '请搜索', emptyText: '周期人员中暂无匹配人员', loadingText: '搜索中', loadOptions: loadManagerOptions, options: draftFilters.value.manager.flatMap(no => knownManagerOptions.get(no) ?? []) },
@@ -92,6 +93,8 @@ async function loadManagerOptions(keyword: string): Promise<PerformanceSearchSel
       label: name,
       subLabel: [no, person.department || person.organization_ref].filter(Boolean).join(' · '),
       showAvatar: true,
+      avatar_url: person.avatar_url,
+      avatar_fallback_text: person.avatar_fallback_text,
       searchText: `${name} ${person.employee_no} ${person.department || ''}`,
     })
   }
@@ -163,7 +166,7 @@ watch(() => props.cycleId, () => {
           <span v-if="column.key === 'description'">{{ value || '--' }}</span>
           <div v-else-if="column.key === 'administrators'" class="project-administrators-cell">
             <div v-if="projectRow(row).administrator_employee_nos?.length || unresolvedProjectAdministrators(projectRow(row)).length" class="project-administrators">
-              <PerformanceMemberIdentity v-for="(no, index) in projectRow(row).administrator_employee_nos" :key="no" :display-name="projectRow(row).administrators[index] || '人员信息不可用'" :title="no" size="sm" tag />
+              <PerformanceMemberIdentity v-for="(no, index) in projectRow(row).administrator_employee_nos" :key="no" v-bind="personAvatarProps(projectRow(row).administrator_avatars?.[no])" :display-name="projectRow(row).administrators[index] || '人员信息不可用'" :title="no" size="sm" tag />
               <span v-for="(name, index) in unresolvedProjectAdministrators(projectRow(row))" :key="`legacy-${index}`">{{ name }}（待确认，未授权）</span>
             </div>
             <span v-else>--</span>
@@ -192,7 +195,7 @@ watch(() => props.cycleId, () => {
 
 <style scoped>
 .project-settings { min-width: 0; }
-.project-heading h3 { margin: 0 0 var(--spacing-4); color: var(--color-text-primary); font-size: var(--ui-page-title-size); font-weight: 600; line-height: var(--ui-page-title-line-height); }
+.project-heading h3 { margin: 0 0 var(--spacing-4); color: var(--color-text-primary); font-size: var(--ui-page-title-size); font-weight: var(--font-weight-semibold); line-height: var(--ui-page-title-line-height); }
 .project-tools { margin-bottom: var(--spacing-4); }
 .project-tools :deep(.list-toolbar) { margin-bottom: 0; }
 .project-administrators-cell { padding-block: var(--spacing-3); }

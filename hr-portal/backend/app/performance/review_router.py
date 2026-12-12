@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from re import fullmatch
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.performance.auth_context import PerformanceAccessContext, require_performance_permission
+from app.performance.auth_context import PerformanceAccessContext, require_performance_permission, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.member_identity_service import hydrate_creator_avatars
 from app.performance.models import (
+    PerformanceAuditEvent,
     PerformanceCycle,
     PerformanceProjectNodeSnapshot,
     PerformanceReviewQuestion,
@@ -140,8 +142,13 @@ def _audit_review(db, context, record, action, *, changed_fields=(), source_ques
     state = {"changed_fields": list(changed_fields)} if changed_fields else {}
     if source_question_id is not None:
         state["source_question_id"] = source_question_id
+    actor_type, actor_ref = context.subject_type, str(context.subject_id)
+    if subject == "REVIEW_RULE" and action == "CREATED":
+        actor_type, actor_ref = record.created_by_type, record.created_by_ref
+        if actor_type == "EMPLOYEE" and _legacy_employee_ref(actor_ref):
+            state["creator_employee_no"] = actor_ref
     PerformanceAuditService(db).append_event(AuditEventInput(
-        event_type=f"{subject}_{action}", actor_type=context.subject_type, actor_ref=str(context.subject_id),
+        event_type=f"{subject}_{action}", actor_type=actor_type, actor_ref=actor_ref,
         subject_type=subject, subject_ref=str(record.id), after_state=state,
     ))
 
@@ -176,6 +183,33 @@ def _config_summary(rule: PerformanceReviewRule) -> dict[str, Any]:
         "max": config.get("max", ""),
         "rule": config.get("rule", ""),
     }
+
+
+def _legacy_employee_ref(ref):
+    return fullmatch(r"0|-[1-9][0-9]*", ref) is not None
+
+
+def _verified_creator_event():
+    event, rule = PerformanceAuditEvent, PerformanceReviewRule
+    return select(event.id).where(event.event_type == "REVIEW_RULE_CREATED", event.subject_type == "REVIEW_RULE",
+                                  event.subject_ref == cast(rule.id, String),
+                                  event.after_state["creator_employee_no"].as_string() == rule.created_by_ref).exists()
+
+
+def _employee_creator_filter(employee_no):
+    match = (PerformanceReviewRule.created_by_type == "EMPLOYEE") & (PerformanceReviewRule.created_by_ref == employee_no)
+    return match & _verified_creator_event() if _legacy_employee_ref(employee_no) else match
+
+
+async def _hydrate_rule_creators(db, items, rules):
+    pairs = list(zip(items, rules))
+    ambiguous = {rule.id for _, rule in pairs if rule.created_by_type == "EMPLOYEE" and _legacy_employee_ref(rule.created_by_ref)}
+    if ambiguous:
+        verified = set((await db.execute(select(PerformanceReviewRule.id).where(
+            PerformanceReviewRule.id.in_(ambiguous), _verified_creator_event(),
+        ))).scalars())
+        pairs = [(item, rule) for item, rule in pairs if rule.id not in ambiguous or rule.id in verified]
+    await hydrate_creator_avatars(db, (item for item, _ in pairs), (rule for _, rule in pairs))
 
 
 def _rule_option(rule: PerformanceReviewRule, *, is_used: bool) -> ReviewRuleOption:
@@ -439,7 +473,7 @@ async def _active_rule(db: AsyncSession, rule_id: int, *, for_update: bool = Fal
 @router.get("/review-rules", response_model=ReviewRuleListResponse)
 async def list_review_rules(
     review_type: ReviewType | None = None,
-    creator: str | None = Query(default=None, max_length=128),
+    creator: Annotated[str | None, Query(max_length=128)] = None,
     _: PerformanceAccessContext = Depends(
         require_performance_permission("performance.configuration.manage")
     ),
@@ -449,7 +483,7 @@ async def list_review_rules(
     if review_type is not None:
         statement = statement.where(PerformanceReviewRule.review_type == review_type)
     if creator:
-        statement = statement.where(PerformanceReviewRule.created_by_ref == creator)
+        statement = statement.where(_employee_creator_filter(creator))
     rules = (
         await db.execute(
             statement.order_by(PerformanceReviewRule.created_at.desc(), PerformanceReviewRule.id.desc())
@@ -467,7 +501,7 @@ async def list_review_rules(
             ).scalars().all()
         )
     items = [_rule_option(rule, is_used=rule.id in used_rule_ids) for rule in rules]
-    await hydrate_creator_avatars(db, items, rules)
+    await _hydrate_rule_creators(db, items, rules)
     return ReviewRuleListResponse(items=items)
 
 
@@ -483,14 +517,15 @@ async def create_review_rule(
     ),
     db: AsyncSession = Depends(get_session),
 ) -> ReviewRuleDetail:
+    actor = await resolve_trusted_performance_actor(db, context)
     rule = PerformanceReviewRule(
         name=payload.name.strip(),
         review_type=payload.review_type,
         status="active",
         config=payload.config,
         remark=payload.remark,
-        created_by_type=context.subject_type,
-        created_by_ref=str(context.subject_id),
+        created_by_type=actor.actor_type,
+        created_by_ref=actor.actor_ref,
     )
     db.add(rule)
     await db.flush()
@@ -565,7 +600,7 @@ async def get_review_rule(
 ) -> ReviewRuleDetail:
     rule = await _active_rule(db, rule_id)
     item = _rule_detail(rule, is_used=await _is_rule_used(db, rule_id))
-    await hydrate_creator_avatars(db, [item], [rule])
+    await _hydrate_rule_creators(db, [item], [rule])
     return item
 
 
@@ -574,7 +609,7 @@ async def list_review_questions(
     review_type: ReviewType | None = None,
     is_sub_question: bool | None = None,
     rule_id: int | None = Query(default=None, ge=1),
-    creator: str | None = Query(default=None, max_length=128),
+    creator: Annotated[str | None, Query(max_length=128)] = None,
     _: PerformanceAccessContext = Depends(
         require_performance_permission("performance.configuration.manage")
     ),
@@ -595,7 +630,7 @@ async def list_review_questions(
         statement = statement.where(PerformanceReviewQuestion.rule_id == rule_id)
     if creator:
         # 创建人列展示规则创建人（前端 creator 取自 rule.creator），过滤保持一致
-        statement = statement.where(PerformanceReviewRule.created_by_ref == creator)
+        statement = statement.where(_employee_creator_filter(creator))
     rows = (
         await db.execute(
             statement.order_by(PerformanceReviewQuestion.created_at.desc(), PerformanceReviewQuestion.id.desc())
@@ -609,7 +644,7 @@ async def list_review_questions(
         })
         for question, rule in rows
     ]
-    await hydrate_creator_avatars(db, (item.rule for item in items), (rule for _, rule in rows))
+    await _hydrate_rule_creators(db, (item.rule for item in items), (rule for _, rule in rows))
     return ReviewQuestionListResponse(items=items)
 
 
@@ -668,7 +703,7 @@ async def get_review_question(
             detail={"code": "PERFORMANCE_REVIEW_RULE_UNAVAILABLE", "message": "评估题关联的评估规则当前不可用"},
         )
     item = _question_response(question, rule)
-    await hydrate_creator_avatars(db, [item.rule], [rule])
+    await _hydrate_rule_creators(db, [item.rule], [rule])
     return item
 
 
