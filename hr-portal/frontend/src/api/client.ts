@@ -98,14 +98,16 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   const isPerformanceRequest = path.startsWith('/performance/')
   const performanceSession = getPerformanceToken()
   const publicOAuth = path === '/performance/auth/feishu/url' || path === '/performance/auth/feishu/callback'
-  const supportsPerformance = isPerformanceRequest && !path.startsWith('/performance/identity-switch/')
+  const switchApi = '/performance/identity-switch/'
+  const supportsPerformance = isPerformanceRequest && (!path.startsWith(switchApi)
+    || /^(capability|people|session|sessions(?:\/[^/]+)?|favorites(?:\/[^/]+)?)$/.test(path.slice(switchApi.length)))
   const portalLogin = ['/auth/login', '/auth/feishu/url', '/auth/feishu/callback'].includes(path)
   const exchanged = path === '/auth/me' && config.exchangedPortalToken !== performanceSession ? config.exchangedPortalToken : undefined
   if (performanceSession && !supportsPerformance && !portalLogin && !exchanged) throw new CanceledError('此接口需要 Portal 会话')
   const token = publicOAuth ? null : exchanged || (supportsPerformance && performanceSession) || getToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
   ;(config as SwitchRequestConfig).authStamp = authStamp()
-  const session = performanceSession || publicOAuth ? null : employeeSwitchSession.value
+  const session = publicOAuth ? null : employeeSwitchSession.value
   if (isPerformanceRequest) {
     const tracked = config as SwitchRequestConfig
     const management = managementRouteContext()
@@ -185,7 +187,7 @@ api.interceptors.response.use(
     const rawDetail = (error.response?.data as any)?.detail
     const status = error.response?.status
     // 5xx 属于服务端瞬时故障，不能据此结束切换会话；只有明确拒绝才作废
-    if (config?.switchEpoch !== undefined && status && status < 500 && rawDetail?.code?.startsWith('SWITCH_')) clearEmployeeSwitch(rawDetail.message || '身份切换已失效，请恢复本人')
+    if (employeeSwitchSession.value && config?.switchEpoch !== undefined && status && status < 500 && rawDetail?.code?.startsWith('SWITCH_')) clearEmployeeSwitch(rawDetail.message || '身份切换已失效，请恢复本人')
     const detail = formatDetail(error.response?.data, error.message || '网络异常')
 
     // 把格式化后的字符串挂回 response.data.detail，方便业务页面统一读

@@ -153,6 +153,7 @@ T09 写入与消息隔离：已纳入 MVP-1，在 T08 最终验收前完成；Q0
   - 完成定义：组件/真实 API/PC/截图/构建全部适用证据完成。
 
 - [x] **PM-T008-T07 绩效右上角人员切换、身份提示与恢复本人**
+  - 2026-12-12 双入口补充（联动 T04/T05）：已有 Portal 授权与开关对唯一可信关联的绩效飞书本人同样生效。`test_switch_operator_is_shared_without_exchanging_the_employee_token` 通过本地 HTTP + SQLite 验证双入口判权、实际创建、心跳、目标权限、撤权、恢复及操作者审计；`PerformanceLayout.spec.ts` 与 `performanceFeishu.spec.ts` 覆盖独立入口显隐、本人/目标显示和凭证隔离。无迁移；本轮 PostgreSQL 集成回归因本机拒绝连接未完成，未作真实飞书或生产验收。
   - 目标/类型：形成可用的员工切换体验，真实隔离操作者与目标权限；前端/UI。
   - 追踪：FR-06～FR-10/12/14；UC02/04/07/09/11/12；AC-02/04/07/09/11/12。
   - 前置：T01 UI v1.1 显式确认、T04/T05 可用、T06 公用 DTO 已合并。

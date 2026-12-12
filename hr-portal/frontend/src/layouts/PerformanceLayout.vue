@@ -38,7 +38,7 @@
     </div>
 
     <div v-if="employeeSwitchSession" class="identity-switch-banner" role="status">
-      <span>正在以「{{ employeeSwitchSession.effective_identity.display_name }} · {{ employeeSwitchSession.effective_identity.employee_no }}」身份测试；实际操作者：{{ userStore.user?.display_name }}。业务操作真实生效，原业务接收方始终禁投。</span>
+      <span>正在以「{{ employeeSwitchSession.effective_identity.display_name }} · {{ employeeSwitchSession.effective_identity.employee_no }}」身份测试；实际操作者：{{ account?.display_name }}。业务操作真实生效，原业务接收方始终禁投。</span>
       <el-button size="small" @click="restoreIdentity">恢复本人</el-button>
     </div>
     <el-alert v-if="employeeSwitchNotice" type="warning" :closable="false" :title="employeeSwitchNotice" />
@@ -193,7 +193,11 @@ async function refreshIdentity() {
     const context = await projectContext.loadResource('access-context', () => performanceApi.getAccessContext(), 30_000)
     if (version === employeeSwitchEpoch.value) performanceContext.value = context
   } catch { if (version === employeeSwitchEpoch.value) performanceContext.value = null }
-  if (version !== employeeSwitchEpoch.value || userStore.standalone) { switchCapability.value = null; return }
+  if (version !== employeeSwitchEpoch.value) return
+  if (userStore.standalone && !employeeSwitchSession.value && performanceContext.value?.subject_type !== 'PORTAL_USER') {
+    switchCapability.value = null
+    return
+  }
   try {
     const capability = await identitySwitchApi.capability()
     if (version === employeeSwitchEpoch.value) switchCapability.value = capability

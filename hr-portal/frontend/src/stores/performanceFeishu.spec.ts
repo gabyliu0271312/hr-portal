@@ -92,9 +92,24 @@ describe('绩效飞书双应用', () => {
     expect((await reloaded.refreshPerformance()).display_name).toBe('员工')
     await performanceWorkbenchApi.summary(2)
     await expect(authApi.me()).rejects.toMatchObject({ code: 'ERR_CANCELED' })
-    await expect(api.get('/performance/identity-switch/capability')).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    await api.get('/performance/identity-switch/capability')
+    for (const path of ['/identity-switch/control', '/performance/identity-switch/notification-tests']) {
+      await expect(api.get(path)).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    }
     expect(calls).not.toContain('/auth/me')
     expect(calls).toContain('/performance/workbench/summary')
+  })
+  it('独立会话仅向绩效业务传递模拟凭证，操作切换接口仍使用本人令牌', async () => {
+    setToken('other-tab'); setToken('feishu', 'performance')
+    setEmployeeSwitch({ session_id: 's', session_token: 'secret', mode: 'TARGET_POLICY', effective_identity: { employee_no: '2', display_name: '目标' }, expires_at: '' })
+    const calls: unknown[] = []
+    api.defaults.adapter = async cfg => {
+      calls.push([cfg.url, cfg.headers.Authorization, cfg.headers.get('X-App-Switch-Session')])
+      return reply(cfg, {})
+    }
+    expect(await useUserStore().refreshAppAccess(true)).toBe(false)
+    await api.get('/performance/auth/context'); await api.get('/performance/identity-switch/capability')
+    expect(calls).toEqual([['/performance/auth/context', 'Bearer feishu', 'secret'], ['/performance/identity-switch/capability', 'Bearer feishu', undefined]])
   })
   it.each([true, false])('兑换后用新 token 核验 Portal，拒绝时不破坏员工会话：%s', async allowed => {
     setToken('other-tab-admin'); setToken('perf', 'performance')

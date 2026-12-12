@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from app.core.db import get_session
 from app.core.deps import current_user
 from app.identity_switch.models import IdentitySwitchSession
+from app.performance.auth_context import performance_switch_operator
 from app.people_avatar import load_avatar_fields
 from app.identity_switch.service import (
     add_favorite, audit, can_switch, change_control, control_out, create_session, fail,
@@ -64,7 +65,7 @@ async def update_control(payload: ControlPatch, db=Depends(get_session), user=De
 
 
 @router.get("/performance/identity-switch/capability")
-async def capability(db=Depends(get_session), user=Depends(current_user)):
+async def capability(db=Depends(get_session), user=Depends(performance_switch_operator)):
     setting = await get_setting(db)
     return {
         "can_switch": await can_switch(db, user, setting),
@@ -75,7 +76,7 @@ async def capability(db=Depends(get_session), user=Depends(current_user)):
 
 
 @router.get("/performance/identity-switch/people")
-async def people(q: str = "", page: int = 1, page_size: int = 20, db=Depends(get_session), user=Depends(current_user)):
+async def people(q: str = "", page: int = 1, page_size: int = 20, db=Depends(get_session), user=Depends(performance_switch_operator)):
     if not await can_switch(db, user, await get_setting(db)):
         fail("SWITCH_PERMISSION_DENIED", "没有身份切换权限")
     if page < 1 or not 1 <= page_size <= 100 or len(q) > 128:
@@ -95,7 +96,7 @@ async def people(q: str = "", page: int = 1, page_size: int = 20, db=Depends(get
 
 
 @router.post("/performance/identity-switch/sessions", status_code=201)
-async def start_session(payload: SessionCreate, db=Depends(get_session), user=Depends(current_user)):
+async def start_session(payload: SessionCreate, db=Depends(get_session), user=Depends(performance_switch_operator)):
     session = await create_session(db, user, payload)
     employee = session["effective_identity"]
     avatars = await load_avatar_fields(db, employee_nos=[employee["employee_no"]])
@@ -103,25 +104,25 @@ async def start_session(payload: SessionCreate, db=Depends(get_session), user=De
 
 
 @router.get("/performance/identity-switch/favorites")
-async def favorites(db=Depends(get_session), user=Depends(current_user)):
+async def favorites(db=Depends(get_session), user=Depends(performance_switch_operator)):
     await _require_switch_permission(db, user)
     return {"items": await list_favorites(db, user)}
 
 
 @router.post("/performance/identity-switch/favorites", status_code=201)
-async def add_favorite_endpoint(payload: FavoriteCreate, db=Depends(get_session), user=Depends(current_user)):
+async def add_favorite_endpoint(payload: FavoriteCreate, db=Depends(get_session), user=Depends(performance_switch_operator)):
     await _require_switch_permission(db, user)
     return await add_favorite(db, user, payload.employee_no)
 
 
 @router.delete("/performance/identity-switch/favorites/{employee_no}", status_code=204)
-async def delete_favorite(employee_no: str, db=Depends(get_session), user=Depends(current_user)):
+async def delete_favorite(employee_no: str, db=Depends(get_session), user=Depends(performance_switch_operator)):
     await _require_switch_permission(db, user)
     await remove_favorite(db, user, employee_no)
 
 
 @router.get("/performance/identity-switch/session")
-async def session_context(request: Request, db=Depends(get_session), user=Depends(current_user)):
+async def session_context(request: Request, db=Depends(get_session), user=Depends(performance_switch_operator)):
     secret = request.headers.get("X-App-Switch-Session")
     if not secret:
         fail("SWITCH_SESSION_REQUIRED", "未提供切换会话", 422)
@@ -132,7 +133,7 @@ async def session_context(request: Request, db=Depends(get_session), user=Depend
 
 
 @router.delete("/performance/identity-switch/sessions/{session_id}", status_code=204)
-async def end_session(session_id: str, db=Depends(get_session), user=Depends(current_user)):
+async def end_session(session_id: str, db=Depends(get_session), user=Depends(performance_switch_operator)):
     from datetime import UTC, datetime
     session = await db.get(IdentitySwitchSession, session_id)
     if session and session.operator_user_id != user.id:

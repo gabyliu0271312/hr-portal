@@ -78,6 +78,28 @@ describe('PerformanceLayout cycle navigation', () => {
     expect(identitySwitchApi.capability).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])('飞书关联操作者按后端授权显示切换用户：%s', async allowed => {
+    const user = useUserStore()
+    user.standalone = true
+    const operator = { subject_type: 'PORTAL_USER' as const, subject_id: 7, display_name: '实际员工', account_type: null, portal_entry_permissions: ['performance.app'], role_grants: [], permission_codes: [] }
+    user.performanceContext = operator
+    const { performanceApi } = await import('@/api/performance')
+    vi.mocked(performanceApi.getAccessContext).mockResolvedValueOnce(operator)
+    vi.mocked(identitySwitchApi.capability).mockResolvedValueOnce({ can_switch: allowed, can_manage_control: false, others_enabled: true, generation: 1, test_delivery_enabled: false })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.text().includes('切换用户')).toBe(allowed)
+    if (allowed) {
+      setEmployeeSwitch(switchedSession('目标员工'))
+      await flushPromises()
+      expect(wrapper.get('.user-name').text()).toBe('目标员工')
+      expect(wrapper.get('.identity-switch-banner').text()).toContain('实际操作者：实际员工')
+      clearEmployeeSwitch()
+      await flushPromises()
+      expect(wrapper.get('.user-name').text()).toBe('实际员工')
+    }
+  })
+
   it('shows tabs only from the selected cycle navigation context', async () => {
     const context = usePerformanceProjectContextStore()
     context.setNavigation(navigation(true, false))
