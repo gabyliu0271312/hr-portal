@@ -15,9 +15,11 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -306,6 +308,13 @@ async def send_notification(
                       and len(resolve_result.receivers) == 1 and receiver.receiver_type == "user")
             known = {config.recipient_employee_no: receiver.receiver_id} if native else {}
             content = await _mention_content(db, client if native else None, rendered_content, card_mentions, known)
+            if native and await _global_delivery_mode(db) != "normal":
+                log.status = "skipped"
+                log.error_message = "NOTIFICATION_PREVIEW_ONLY"
+                log.result_snapshot = [{"receiver_id": receiver.receiver_id, "receiver_type": receiver.receiver_type,
+                                        "status": "preview_only"}]
+                await db.flush()
+                return NotificationSendResponse(ok=True, status="skipped", log_id=log.id, errors=["NOTIFICATION_PREVIEW_ONLY"])
         send_result = await _send_to_one(
             client, receiver, config, rendered_title, content,
             context=context,
@@ -356,7 +365,7 @@ async def send_notification(
 
 
 async def _mention_content(db, client, content, mentions, known):
-    parts, cursor = [], 0
+    spans, cursor = [], 0
     for span in mentions:
         if not isinstance(span, (list, tuple)) or len(span) != 3:
             continue
@@ -364,12 +373,25 @@ async def _mention_content(db, client, content, mentions, known):
         if not (isinstance(start, int) and isinstance(end, int) and cursor <= start < end <= len(content)
                 and isinstance(employee, str) and employee):
             continue
-        if client is not None and employee not in known:
-            try:
-                known[employee] = await resolve_performance_open_id(db, employee, client)
-            except FeishuClientError:
-                known[employee] = None
-        parts.extend((content[cursor:start], CardPerson(content[start:end], known.get(employee))))
+        spans.append((start, end, employee))
+        cursor = end
+    unresolved = dict.fromkeys(employee for _, _, employee in spans if employee not in known)
+    if client is not None and unresolved:
+        try:
+            async with db.begin_nested():
+                for employee in unresolved:
+                    try:
+                        known[employee] = await resolve_performance_open_id(db, employee, client)
+                    except FeishuClientError:
+                        pass
+        except SQLAlchemyError:
+            logger.warning("[feishu] 名片身份查询失败，保留通知原姓名")
+            known = {}
+    counts = Counter(open_id for open_id in known.values() if open_id)
+    parts, cursor = [], 0
+    for start, end, employee in spans:
+        open_id = known.get(employee)
+        parts.extend((content[cursor:start], CardPerson(content[start:end], open_id if counts[open_id] == 1 else None)))
         cursor = end
     parts.append(content[cursor:])
     return parts

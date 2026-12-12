@@ -588,8 +588,9 @@ async def test_offboarding_groups_same_reviewer_and_hrbp_across_projects_and_rec
     assert sends["H1"].args[2] == [2, "M"]
     assert "2 名下级" in sends["H1"].args[5] and sends["H1"].args[5].endswith("成员甲、成员乙")
     body = notices.body_payload(sends["H1"].args[5])
+    assert body["body"].startswith("评估人已离职")
     assert [(body["body"][start:end], employee) for start, end, employee in body["card_mentions"]] == [
-        ("评估人", "M"), ("成员甲", "E1"), ("成员乙", "E2"),
+        ("成员甲", "E1"), ("成员乙", "E2"),
     ]
     assert "1 名下级" in sends["H2"].args[5] and "成员乙" not in sends["H2"].args[5]
     assert sends["H1"].args[6].endswith("management_role=hrbp&tab=members") and sends["H1"].kwargs["scoped_link"]
@@ -599,6 +600,29 @@ async def test_offboarding_groups_same_reviewer_and_hrbp_across_projects_and_rec
     second.hrbps.clear()
     assert await people.leaver_group_scope(db, "H1", guard) == ({1: {"E1"}}, False)
     assert not await people.guard_allows(db, "H1", guard)
+
+
+@pytest.mark.asyncio
+async def test_member_change_digest_does_not_mention_operator_from_frozen_binding(monkeypatch):
+    from app.performance import lifecycle_notifications as notices, notification_people as people
+
+    now = datetime(2026, 12, 11, 11, tzinfo=UTC)
+    event = SimpleNamespace(employee_no="E2", actor_type="PORTAL_USER", actor_ref="5",
+        event_type="PROJECT_REVIEWEE_ADDED", after_state={"project_id": 1, "display_name": "新增成员"})
+    project = SimpleNamespace(id=1, cycle_ref="c1", name="项目", administrator_employee_nos=["ADMIN"])
+    historical_actor = SimpleNamespace(employee_no="E1", portal_user_id=5, display_name="历史操作人")
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[SimpleNamespace(all=lambda: [(event, project)]),
+        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [historical_actor]))]))
+    enqueue = AsyncMock(return_value=True)
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    monkeypatch.setattr(people, "_can_manage", AsyncMock(return_value=True))
+    monkeypatch.setattr(people, "confirmed_project_administrator", AsyncMock(return_value=True))
+    monkeypatch.setattr(people, "_cycle", AsyncMock(return_value=SimpleNamespace(id=1)))
+    assert await people.collect_daily_member_changes(db, now, enabled_since=now - timedelta(days=1)) == 1
+    body = notices.body_payload(enqueue.await_args.args[5])
+    assert "历史操作人新增了新增成员" in body["body"]
+    start, end, employee = body["card_mentions"][0]
+    assert len(body["card_mentions"]) == 1 and (body["body"][start:end], employee) == ("新增成员", "E2")
 
 
 def test_schedule_dispatch_rechecks_authority_full_membership_and_deadline(monkeypatch):

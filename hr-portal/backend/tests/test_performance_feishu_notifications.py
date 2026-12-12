@@ -1,4 +1,5 @@
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -64,8 +65,14 @@ def env(monkeypatch):
     actual_client = httpx.AsyncClient
     monkeypatch.setattr(feishu_client.httpx, 'AsyncClient', lambda **kwargs: actual_client(transport=httpx.MockTransport(response), **kwargs))
     logs = []
+
+    @asynccontextmanager
+    async def begin_nested():
+        with conn.begin_nested():
+            yield
+
     db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), scalar=AsyncMock(side_effect=conn.scalar),
-                         add=logs.append, flush=AsyncMock())
+                         add=logs.append, flush=AsyncMock(), begin_nested=begin_nested)
     yield SimpleNamespace(db=db, conn=conn, roster=roster, requests=requests, logs=logs, legacy=legacy)
     feishu_client._performance_client.cache_clear()
     conn.close()
@@ -143,6 +150,46 @@ async def test_native_card_people_do_not_escape_test_and_preview_modes(env, monk
         card = json.loads(env.requests[-1][1]['content'])
         assert card['elements'][0]['text']['content'] == '原姓名'
         assert 'schema' not in card
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('conflict', ['recipient', 'other_person', 'database'])
+async def test_optional_mention_conflicts_and_lookup_failure_keep_plain_delivery(env, monkeypatch, conflict):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    replies = {
+        'recipient': ['ou_recipient', 'ou_recipient', 'ou_recipient'],
+        'other_person': ['ou_recipient', 'ou_shared', 'ou_shared'],
+        'database': ['ou_recipient', 'ou_first', SQLAlchemyError('mock query failed')],
+    }
+    monkeypatch.setattr(service, 'resolve_performance_open_id', AsyncMock(side_effect=replies[conflict]))
+    text = '甲和乙'
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template=text))
+    result = await service.send_notification(config, {}, env.db, card_mentions=[[0, 1, 'TEST'], [2, 3, 'DISABLED']])
+    assert result.status == 'success'
+    sent = env.requests[-1][1]
+    assert sent['receive_id'] == 'ou_recipient'
+    card = json.loads(sent['content'])
+    assert 'schema' not in card and card['elements'][0]['text']['content'] == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['blocked', 'test_receiver'])
+async def test_mention_resolution_honors_new_restrictive_delivery_mode(env, monkeypatch, mode):
+    resolve = service.resolve_performance_open_id
+
+    async def change_mode_during_lookup(db, employee, client):
+        result = await resolve(db, employee, client)
+        if employee == 'DISABLED':
+            env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode=mode))
+        return result
+
+    monkeypatch.setattr(service, 'resolve_performance_open_id', change_mode_during_lookup)
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template='原姓名'))
+    result = await service.send_notification(config, {}, env.db, card_mentions=[[0, 3, 'DISABLED']])
+    assert result.status == 'skipped' and 'NOTIFICATION_PREVIEW_ONLY' in result.errors
+    assert env.logs[0].result_snapshot[0]['status'] == 'preview_only'
+    assert not any(path.endswith('/im/v1/messages') for path, _ in env.requests)
 
 
 @pytest.mark.asyncio

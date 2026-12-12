@@ -1027,10 +1027,12 @@ async def test_batch_accept_persists_scope_without_list_or_send(environment, mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_disabled_user", [False, True])
 async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(environment, monkeypatch, has_disabled_user):
+    from contextlib import nullcontext
     from app.core.config import settings
     from app.integrations.feishu import receiver_resolver as resolver
     from sqlalchemy import column, table
     db, context, sender = environment
+    db.begin_nested = nullcontext
     db.user = SimpleNamespace(id=8, is_active=False, feishu_user_id="ou_old") if has_disabled_user else None
     db.mapped = set()
     monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://example.invalid")

@@ -71,16 +71,12 @@ async def _has_hrbp_team(db, cycle, recipient):
 
 
 async def hrbp_permission_notice(db, cycle, context, permission, action, *, before=None):
-    from app.performance.auth_context import PerformanceIdentityMappingConflict, resolve_performance_employee_no
     from app.performance.lifecycle_notifications import enqueue
 
     recipient = before["hrbp"] if action == "remove" else permission.hrbp_employee_no
     old_scope = "、".join((before or {}).get("scope") or []) or "—"
     current_scope = "、".join(permission.scope or []) or "—"
-    try:
-        actor_no = await resolve_performance_employee_no(db, context)
-    except PerformanceIdentityMappingConflict:
-        actor_no = None
+    actor_no = None if getattr(context, "switch_session_id", None) else getattr(context, "effective_employee_no", None)
     people = NoticePeople()
     actor = people.name(actor_no, context.display_name)
     if action == "change":
@@ -177,10 +173,6 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
         ))).scalars().all()
         names = {item.employee_no: item.display_name for item in people}
         portal_names = {str(item.portal_user_id): item.display_name for item in people if item.portal_user_id}
-        portal_refs = {}
-        for item in people:
-            if item.portal_user_id:
-                portal_refs.setdefault(str(item.portal_user_id), set()).add(item.employee_no)
         notice_people = NoticePeople()
         lines = []
         for event in events:
@@ -188,12 +180,9 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
             if not member_name:
                 continue
             actor = names.get(event.actor_ref) if event.actor_type == "EMPLOYEE" else portal_names.get(event.actor_ref)
-            refs = portal_refs.get(event.actor_ref, ()) if event.actor_type == "PORTAL_USER" else ()
-            actor_no = event.actor_ref if event.actor_type == "EMPLOYEE" else next(iter(refs)) if len(refs) == 1 else None
             action = "新增了" if event.event_type == "PROJECT_REVIEWEE_ADDED" else "删除了"
-            by = notice_people.name(actor_no, actor) if actor else ("系统" if event.actor_type == "SYSTEM" else "管理员")
             person_name = notice_people.name(event.employee_no, member_name)
-            lines.append(f"• {by}{action}{person_name}")
+            lines.append(f"• {actor or ('系统' if event.actor_type == 'SYSTEM' else '管理员')}{action}{person_name}")
         cycle = await _cycle(db, row)
         if not lines or cycle is None:
             continue
@@ -514,8 +503,7 @@ async def collect_leaver_notices(db, now, *, enabled_since):
     for (cycle_id, reviewer, recipient), (cycle, handler, members, projects) in groups.items():
         people = NoticePeople()
         names = "、".join(people.name(employee, name) for employee, name in sorted(members.items()))
-        leaver = people.name(reviewer, handler.display_name)
-        body = people.render(f"{leaver}已离职，Ta 的 {len(members)} 名下级有绩效任务待完成，请将这些员工的绩效任务授权给他人完成。\n被评估人：{names}")
+        body = people.render(f"{handler.display_name}已离职，Ta 的 {len(members)} 名下级有绩效任务待完成，请将这些员工的绩效任务授权给他人完成。\n被评估人：{names}")
         count += await enqueue(db, "reviewer_offboarding", [cycle_id, reviewer], recipient, "评估人离职提醒",
             body,
             _management_path(cycle, tab="members"), due_at=now, expires_at=now + timedelta(hours=2), replace=True, scoped_link=True,

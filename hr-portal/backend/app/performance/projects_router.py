@@ -8764,14 +8764,9 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         await db.flush()
         return False, "NOTIFICATION_PREVIEW_ONLY"
     from app.integrations.feishu.receiver_resolver import PerformanceEmployeeNotification
-    from app.performance.auth_context import PerformanceIdentityMappingConflict, resolve_performance_employee_no
 
-    reminder_employee_no = None
-    if isinstance(config, PerformanceEmployeeNotification) and getattr(actor, "display_name", None):
-        try:
-            reminder_employee_no = await resolve_performance_employee_no(db, actor)
-        except PerformanceIdentityMappingConflict:
-            pass
+    reminder_employee_no = (getattr(actor, "effective_employee_no", None) if isinstance(config, PerformanceEmployeeNotification)
+        and getattr(actor, "display_name", None) and not getattr(actor, "switch_session_id", None) else None)
     message = await _performance_task_reminder_message(task, project, node, actor, db,
         reminder_employee_no=reminder_employee_no)
     mentions = message["content"].mentions
