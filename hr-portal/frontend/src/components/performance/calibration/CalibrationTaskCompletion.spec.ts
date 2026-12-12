@@ -1,5 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import type { PerformanceCalibrationCompletion, PerformanceDistributionTips } from '@/api/performance'
 import CalibrationTaskCompletion from './CalibrationTaskCompletion.vue'
 import { performanceCalibrationApi, type CalibrationMissingResults, type PerformanceCalibrationTaskScope } from '@/api/performanceCalibration'
@@ -58,16 +59,22 @@ describe('task-scoped calibration completion', () => {
     expect(actions()).toEqual(['取消', '确定'])
     let finish: (result: PerformanceCalibrationCompletion) => void = () => {}
     vi.mocked(performanceCalibrationApi.confirm).mockReturnValueOnce(new Promise(done => { finish = done }))
-    await click('确定')
+    const confirm = dialog()!.querySelectorAll('button')[1]
+    confirm.click(); confirm.click(); await flushPromises()
     expect(performanceCalibrationApi.confirm).toHaveBeenCalledWith(scope)
-    expect(wrapper.emitted('busy')).toEqual([[true]])
+    expect(dialog()).toBeNull()
+    await wrapper.setProps({ scope: { ...scope } })
+    await click('完成校准')
+    expect(entry.attributes('disabled')).toBeUndefined()
+    expect(entry.attributes('aria-busy')).not.toBe('true')
+    expect(wrapper.text()).toBe('完成校准')
+    expect(performanceCalibrationApi.missingResults).toHaveBeenCalledTimes(1)
     expect(seenWhileRefreshing).not.toHaveBeenCalled()
-    expect(dialog()).not.toBeNull()
     finish({ ...preview, completed: true }); await flushPromises()
     expect(seenWhileRefreshing).toHaveBeenCalledTimes(1)
     expect(dialogAtRefresh).toBeNull()
     expect(performanceCalibrationApi.confirm).toHaveBeenCalledTimes(1)
-    expect(wrapper.emitted('busy')).toEqual([[true], [false]])
+    expect(wrapper.emitted('busy')).toBeUndefined()
     expect(wrapper.emitted('completed')).toHaveLength(1)
     expect(dialog()).toBeNull()
     expect(wrapper.find('button').exists()).toBe(false)
@@ -129,7 +136,7 @@ describe('task-scoped calibration completion', () => {
     wrapper.unmount()
   })
 
-  it('shows missing results without distribution and switches the same dialog to the latest HARD block returned on confirm', async () => {
+  it('shows missing results without distribution and reopens the existing HARD block UI with the latest confirm result', async () => {
     const wrapper = create()
     await click('完成校准')
     const initial = dialog()
@@ -137,7 +144,7 @@ describe('task-scoped calibration completion', () => {
     expect(initial?.querySelector('.performance-distribution-tips')).toBeNull()
     vi.mocked(performanceCalibrationApi.confirm).mockResolvedValueOnce(blocked)
     await click('确定')
-    expect(dialog()).toBe(initial)
+    expect(initial?.isConnected).toBe(false)
     expect(dialog()?.textContent).toContain('不符合强制分布和建议分布规则')
     expect(dialog()?.textContent).not.toContain('没有绩效结果')
     expect(actions()).toEqual(['继续校准'])
@@ -165,15 +172,75 @@ describe('task-scoped calibration completion', () => {
     wrapper.unmount()
   })
 
-  it('does not report completion when confirmation fails or returns an incomplete task', async () => {
+  it.each([[403, '没有完成此任务的权限'], [404, '当前校准任务已失效'], [422, '完成校准失败']] as const)('uses the existing error outlet on confirm %s, without another request', async (status, message) => {
     const wrapper = create()
     await click('完成校准')
-    vi.mocked(performanceCalibrationApi.confirm).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(preview)
+    vi.mocked(performanceCalibrationApi.confirm).mockRejectedValueOnce({ response: { status } })
     await click('确定')
-    expect(dialog()?.textContent).toContain('完成校准失败，请重试')
-    await click('确定')
-    expect(dialog()?.textContent).toContain('任务尚未完成，请重试')
+    expect(dialog()).toBeNull()
+    expect(wrapper.get('[role="alert"]').text()).toContain(message)
+    expect(performanceCalibrationApi.missingResults).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('completed')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.each(['completed', 'pending', 'read failure'] as const)('reconciles an uncertain write by reading the same scope once: %s', async outcome => {
+    const wrapper = create()
+    await click('完成校准')
+    vi.mocked(performanceCalibrationApi.confirm).mockRejectedValueOnce(new Error('network'))
+    const read = vi.mocked(performanceCalibrationApi.missingResults)
+    let settle!: () => void
+    read.mockReturnValueOnce(new Promise((resolve, reject) => { settle = () => outcome === 'read failure' ? reject(new Error('network')) : resolve({ ...missing, completed: outcome === 'completed' }) }))
+    await click('确定'); await click('完成校准')
+    expect(dialog()).toBeNull()
+    expect(wrapper.text()).toBe('完成校准')
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenLastCalledWith(scope)
+    expect(wrapper.emitted('completed')).toBeUndefined()
+    settle(); await flushPromises()
+    if (outcome === 'completed') {
+      expect(wrapper.emitted('completed')).toHaveLength(1)
+      expect(wrapper.find('button').exists()).toBe(false)
+    } else {
+      expect(wrapper.get('[role="alert"]').text()).toContain(outcome === 'pending' ? '完成校准失败' : '查询缺绩效人数失败')
+      expect(wrapper.emitted('completed')).toBeUndefined()
+      await click('完成校准')
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(actions()).toEqual(['取消', '确定'])
+    }
+    expect(performanceCalibrationApi.confirm).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps an incomplete business result outside the closed dialog', async () => {
+    const wrapper = create()
+    await click('完成校准')
+    vi.mocked(performanceCalibrationApi.confirm).mockResolvedValueOnce(preview)
+    await click('确定')
+    expect(dialog()).toBeNull()
+    expect(wrapper.get('[role="alert"]').text()).toContain('任务尚未完成')
+    expect(wrapper.emitted('completed')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.each(['late HARD', 'late success', 'late error', 'late read'] as const)('ignores stale confirmation or reconciliation: %s', async outcome => {
+    const wrapper = create()
+    await click('完成校准')
+    let settle!: () => void
+    if (outcome === 'late read') {
+      vi.mocked(performanceCalibrationApi.confirm).mockRejectedValueOnce({ response: { status: 502 } })
+      vi.mocked(performanceCalibrationApi.missingResults).mockReturnValueOnce(new Promise(resolve => { settle = () => resolve({ ...missing, completed: true }) }))
+    } else {
+      vi.mocked(performanceCalibrationApi.confirm).mockReturnValueOnce(new Promise((resolve, reject) => { settle = () => outcome === 'late error' ? reject(new Error('timeout')) : resolve(outcome === 'late HARD' ? blocked : { ...preview, completed: true }) }))
+    }
+    await click('确定')
+    if (outcome === 'late HARD' || outcome === 'late error') await wrapper.setProps({ scope: { ...scope, scope_key: 'scope-B' } })
+    else employeeSwitchEpoch.value++
+    settle(); await flushPromises()
+    expect(dialog()).toBeNull()
+    expect(wrapper.text()).toBe('完成校准')
+    expect(wrapper.emitted('completed')).toBeUndefined()
+    expect(performanceCalibrationApi.missingResults).toHaveBeenCalledTimes(outcome === 'late read' ? 2 : 1)
     wrapper.unmount()
   })
 
