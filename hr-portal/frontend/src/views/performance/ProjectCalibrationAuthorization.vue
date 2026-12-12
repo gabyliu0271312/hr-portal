@@ -1,9 +1,6 @@
 <template>
   <div class="calibration-authorization">
     <UiPageHeader title="校准任务授权" @back="goBack" />
-    <div class="calibration-toolbar">
-      <div class="cycle-picker"><PerformanceSearchSelect v-if="!initialLoading" class="cycle-select" selection-style="plain" :model-value="String(cycleId)" :options="cycleOptions" aria-label="选择绩效周期" placeholder="选择绩效周期" @update:model-value="selectCycle" /></div>
-    </div>
     <UiSurface class="calibration-surface" radius="all" padding="var(--spacing-6)" min-width="0">
       <PerformanceLoadingIndicator v-if="initialLoading" class="calibration-entry-loading" label="正在加载校准授权" />
       <PerformancePromptNotice v-else type="info" multiline class="info-banner">以下校准任务均在你的管理范围内，你可协助校准人再将相应任务授权他人校准。{{ stageWindow ? `本阶段起止时间：${stageWindow.start} – ${stageWindow.end}` : '校准任务阶段时间以当前周期流程配置为准。' }}</PerformancePromptNotice>
@@ -21,7 +18,8 @@
         :page-size="50"
         :total="visibleRows.length"
         :show-pagination="!loading && !error"
-        scroll-mode="page"
+        scroll-mode="inner"
+        fit-available-height
         row-key="id"
         @page-change="page = $event"
       >
@@ -70,7 +68,6 @@ import UiButton from '@/components/ui/UiButton.vue'
 import AddOutlinedIcon from '@/components/performance/AddOutlinedIcon.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiSurface from '@/components/ui/UiSurface.vue'
-import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformancePromptNotice from '@/components/performance/PerformancePromptNotice.vue'
 import PerformanceMemberIdentity from '@/components/performance/PerformanceMemberIdentity.vue'
 import PerformanceListToolbar from '@/components/performance/PerformanceListToolbar.vue'
@@ -87,7 +84,6 @@ const route = useRoute()
 const router = useRouter()
 const cycleStore = usePerformanceProjectContextStore()
 const cycleId = ref(Number(route.query.cycle_id || cycleStore.activeCycleId || 0))
-const cycleOptions = computed(() => cycleStore.cycles.map(item => ({ value: String(item.cycle_id), label: item.cycle_name })))
 const employeeNo = ref<string | null>(null)
 const calibratorSearchKey = computed(() => JSON.stringify([cycleId.value, route.query.management_role, route.query.project_id, employeeSwitchEpoch.value]))
 const rows = ref<Array<ProjectCalibrationAuthorization & { allow: string }>>([])
@@ -183,7 +179,7 @@ const columns = computed(() => [
 ].filter(column => column.key !== 'distribution_rule' || rows.value.some(row => row.distribution_info?.force_distribution_enabled)))
 async function load() {
   const current = ++sequence
-  if (!cycleId.value) { initialLoading.value = false; loading.value = false; error.value = '请选择绩效周期'; return }
+  if (!cycleId.value) { initialLoading.value = false; loading.value = false; error.value = '请返回项目管理选择绩效周期'; return }
   loading.value = true; error.value = ''; rows.value = []; page.value = 1
   try {
     const result = await projectManagementApi.calibrationAuthorization(cycleId.value)
@@ -206,12 +202,6 @@ async function confirmRevoke() {
   try { for (const record of row.authorizations) await projectManagementApi.revokeTaskAuthorization(row.project_id, record.task_id, record.id); await load(); notice.value = '授权已撤销，历史内容保留' } catch { notice.value = '部分撤销结果未确认，请刷新后重试' } finally { saving.value = false; revokeTarget.value = null }
 }
 function formatDate(value: string | null) { return value ? new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) + '（GMT+8）' : '--' }
-function selectCycle(value: string | string[] | null) {
-  cycleId.value = Number(value)
-  selectCalibrator(null)
-  const { project_id: _project, ...query } = route.query
-  void router.replace({ query: { ...query, cycle_id: String(cycleId.value) } })
-}
 function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id, from_authorization: '1' } }) }
 watch(() => [route.query.cycle_id, route.query.management_role, route.query.project_id, employeeSwitchEpoch.value], () => {
   cycleId.value = Number(route.query.cycle_id || cycleStore.activeCycleId || 0)
@@ -238,13 +228,10 @@ onMounted(async () => {
 
 :where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
 
-.calibration-authorization { position:relative; display:flex; width:100vw; height:100vh; min-width:0; min-height:0; flex-direction:column; overflow:auto; background:var(--ui-page-background); color:var(--color-text-primary); }
+.calibration-authorization { position:relative; display:flex; width:100vw; height:100vh; min-width:0; min-height:0; flex-direction:column; overflow:hidden; background:var(--ui-page-background); color:var(--color-text-primary); }
 .calibration-entry-loading { block-size: 100%; background: transparent; }
-.calibration-toolbar { display:flex; justify-content:flex-end; padding:calc(var(--layout-topbar-height) + var(--spacing-5)) var(--spacing-6) var(--spacing-3); }
-.cycle-picker { flex:0 0 var(--performance-calibration-authorization-cycle-picker-width); width:var(--performance-calibration-authorization-cycle-picker-width); min-block-size:var(--performance-select-height); margin-left:auto; }
-.cycle-picker :deep(.performance-select-shell) { width:100%; }
-.calibration-surface { min-height:0; flex:1; margin:0 var(--spacing-5) var(--spacing-6); }
-.info-banner { margin-bottom:var(--spacing-4); }
+.calibration-surface { display:flex; flex:1; min-height:0; flex-direction:column; margin:calc(var(--layout-topbar-height) + var(--spacing-5)) var(--spacing-5) var(--spacing-6); }
+.info-banner { flex-shrink:0; margin-bottom:var(--spacing-4); }
 .authorization-person { display:flex; align-items:center; min-width:0; }
 .authorization-expand, .authorization-expand-placeholder { display:inline-flex; align-items:center; justify-content:center; flex:0 0 var(--spacing-4); width:var(--spacing-4); height:var(--spacing-6); margin-right:var(--spacing-1); padding:0; border:0; background:transparent; color:var(--color-text-secondary); }
 .authorization-expand { cursor:pointer; }
