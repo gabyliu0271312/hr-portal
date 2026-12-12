@@ -15,7 +15,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+
+import httpx
 from urllib.parse import quote
 from typing import Any, Protocol
 
@@ -27,6 +31,7 @@ from app.core.config import settings
 from app.data.employee_roster_contract import EmployeeRosterContractError, employee_roster_table
 from app.integrations.feishu.feishu_client import FeishuClient, FeishuClientError, bind_okr_open_id, get_feishu_client, validate_okr_employee
 from app.performance.models import PerformanceIdentityLink
+from app.performance.okr_profile import OPEN_ID
 from app.users.models import User
 
 
@@ -36,11 +41,17 @@ logger = logging.getLogger("performance.okr")
 _STATUS_ALIASES = {"-1": "unset", "0": "normal", "1": "risk", "2": "extended"}
 
 
+class OkrTextPart(BaseModel):
+    text: str
+    open_id: str | None = None
+
+
 class OkrKeyResultView(BaseModel):
     """关键结果（KR）"""
 
     id: str = ""
     content: str = ""
+    content_parts: list[OkrTextPart] | None = None
     weight: float | None = None
     percent: float | None = None
     status: str | None = None
@@ -51,6 +62,7 @@ class OkrObjectiveView(BaseModel):
 
     id: str = ""
     content: str = ""
+    content_parts: list[OkrTextPart] | None = None
     weight: float | None = None
     percent: float | None = None
     status: str | None = None
@@ -89,7 +101,49 @@ def _percent(progress_rate: Any) -> float | None:
     return _as_float(progress_rate.get("percent"))
 
 
-def _map_feishu_okr(okr: dict[str, Any], *, source: str = "feishu") -> OkrView:
+def _mentioned_users(node: dict[str, Any]) -> set[str]:
+    raw = node.get("mentioned_user_list")
+    if not isinstance(raw, list) or not isinstance(node.get("content"), str) or "@" not in node["content"]:
+        return set()
+    ids = set()
+    for item in raw:
+        open_id = item.get("open_id") if isinstance(item, dict) else None
+        if not isinstance(open_id, str) or not OPEN_ID.fullmatch(open_id):
+            return set()
+        ids.add(open_id)
+    return ids
+
+
+def _content_parts(node: dict[str, Any], names: dict[str, str]) -> list[OkrTextPart] | None:
+    ids = _mentioned_users(node)
+    if not ids or not ids.issubset(names) or len({names[open_id] for open_id in ids}) != len(ids):
+        return None
+    content = node["content"]
+    mentions = []
+    for open_id in ids:
+        matches = list(re.finditer(re.escape(f"@{names[open_id]}") + r"(?=$|[\s,，、。；;！!？?：:（()）【】\[\]“”‘’]|\.(?=\s|$))", content))
+        if len(matches) != 1:
+            return None
+        match = matches[0]
+        mentions.append((match.start(), match.end(), open_id))
+    if {match.start() for match in re.finditer("@", content)} != {start for start, _, _ in mentions}:
+        return None
+    parts = []
+    end = 0
+    for start, stop, open_id in sorted(mentions):
+        if start < end:
+            return None
+        if start > end:
+            parts.append(OkrTextPart(text=content[end:start]))
+        parts.append(OkrTextPart(text=content[start:stop], open_id=open_id))
+        end = stop
+    if end < len(content):
+        parts.append(OkrTextPart(text=content[end:]))
+    return parts
+
+
+def _map_feishu_okr(okr: dict[str, Any], *, source: str = "feishu", names: dict[str, str] | None = None) -> OkrView:
+    names = names or {}
     objectives: list[OkrObjectiveView] = []
     for objective in okr.get("objective_list") or []:
         if not isinstance(objective, dict):
@@ -103,6 +157,7 @@ def _map_feishu_okr(okr: dict[str, Any], *, source: str = "feishu") -> OkrView:
             key_results.append(OkrKeyResultView(
                 id=str(kr.get("id") or ""),
                 content=str(kr.get("content") or ""),
+                content_parts=_content_parts(kr, names) if names else None,
                 weight=_as_float(kr.get("kr_weight") if kr.get("kr_weight") is not None else kr.get("weight")),
                 percent=_percent(kr_progress),
                 status=_status(kr_progress.get("status")) if isinstance(kr_progress, dict) else None,
@@ -110,6 +165,7 @@ def _map_feishu_okr(okr: dict[str, Any], *, source: str = "feishu") -> OkrView:
         objectives.append(OkrObjectiveView(
             id=str(objective.get("id") or ""),
             content=str(objective.get("content") or ""),
+            content_parts=_content_parts(objective, names) if names else None,
             weight=_as_float(objective.get("weight")),
             percent=_percent(progress),
             status=_status(progress.get("status")) if isinstance(progress, dict) else None,
@@ -125,21 +181,21 @@ def _map_feishu_okr(okr: dict[str, Any], *, source: str = "feishu") -> OkrView:
     )
 
 
-def map_feishu_okrs(payload: dict[str, Any], *, source: str = "feishu") -> list[OkrView]:
+def map_feishu_okrs(payload: dict[str, Any], *, source: str = "feishu", names: dict[str, str] | None = None) -> list[OkrView]:
     """把一个飞书分页响应中的全部 OKR 归一化。"""
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
         return []
-    return [_map_feishu_okr(okr, source=source) for okr in data.get("okr_list") or [] if isinstance(okr, dict)]
+    return [_map_feishu_okr(okr, source=source, names=names) for okr in data.get("okr_list") or [] if isinstance(okr, dict)]
 
 
-def map_feishu_okr(payload: dict[str, Any], *, source: str = "feishu") -> OkrView | None:
+def map_feishu_okr(payload: dict[str, Any], *, source: str = "feishu", names: dict[str, str] | None = None) -> OkrView | None:
     """把飞书 OKR 响应的首个 OKR 归一化，保持 legacy 单周期语义。"""
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict) or not data.get("okr_list"):
         return None
     okr = data["okr_list"][0]
-    return _map_feishu_okr(okr if isinstance(okr, dict) else {}, source=source)
+    return _map_feishu_okr(okr if isinstance(okr, dict) else {}, source=source, names=names)
 
 
 class OkrProvider(Protocol):
@@ -157,9 +213,43 @@ class FeishuOkrProvider:
 
     name = "feishu"
 
-    def __init__(self, client: FeishuClient | None = None, period_ids: list[str] | None = None):
+    def __init__(self, client: FeishuClient | None = None, period_ids: list[str] | None = None, *, include_mentions: bool = False):
         self._client = client or get_feishu_client()
         self._period_ids = period_ids or []
+        self._include_mentions = include_mentions
+
+    async def _load_mention_names(self, payload, names, seen, deadline, include_periods):
+        rows = (payload.get("data") or {}).get("okr_list") or []
+        ids = set()
+        for row in rows if include_periods else rows[:1]:
+            for objective in row.get("objective_list") or [] if isinstance(row, dict) else []:
+                if isinstance(objective, dict):
+                    ids.update(_mentioned_users(objective))
+                    for kr in objective.get("kr_list") or []:
+                        if isinstance(kr, dict):
+                            ids.update(_mentioned_users(kr))
+        pending = sorted(ids - seen)[:max(0, 20 - len(seen))]
+        if not pending or asyncio.get_running_loop().time() >= deadline:
+            return
+        seen.update(pending)
+        limit = asyncio.Semaphore(5)
+
+        async def lookup(open_id):
+            async with limit:
+                try:
+                    result = await self._client.get_user_info(open_id)
+                    user = result.get("data", {}).get("user", {}) if result.get("code") == 0 else {}
+                    name = user.get("name")
+                    if user.get("open_id") == open_id and isinstance(name, str) and name.strip() and "@" not in name:
+                        names[open_id] = name.strip()
+                except (FeishuClientError, httpx.HTTPError, ValueError, TypeError, AttributeError):
+                    pass
+
+        try:
+            async with asyncio.timeout_at(deadline):
+                await asyncio.gather(*(lookup(open_id) for open_id in pending))
+        except TimeoutError:
+            pass
 
     async def resolve_open_id(self, db: AsyncSession, employee_no: str) -> str | None:
         """employee_no → current application's Feishu open_id."""
@@ -231,6 +321,9 @@ class FeishuOkrProvider:
         seen_pages = set()
         offset = 0
         total = None
+        names: dict[str, str] = {}
+        looked_up: set[str] = set()
+        mention_deadline = None
         while True:
             params["offset"] = str(offset)
             try:
@@ -239,10 +332,14 @@ class FeishuOkrProvider:
                 # 1001004 = OKR 数据不存在；外部错误按空态降级，不阻塞填写页
                 logger.warning("[okr] 拉取飞书 OKR 失败 employee=%s code=%s: %s", employee_no, exc.code, exc)
                 return []
+            if self._include_mentions:
+                if mention_deadline is None:
+                    mention_deadline = asyncio.get_running_loop().time() + 3
+                await self._load_mention_names(payload, names, looked_up, mention_deadline, include_periods)
             if not include_periods:
-                view = map_feishu_okr(payload)
+                view = map_feishu_okr(payload, names=names)
                 return [view] if view is not None else []
-            page = map_feishu_okrs(payload)
+            page = map_feishu_okrs(payload, names=names)
             reported_total = (payload.get("data") or {}).get("total")
             if reported_total is not None:
                 total = int(reported_total)
@@ -270,21 +367,21 @@ def okr_provider_name() -> str:
     return str(getattr(settings, "PERFORMANCE_OKR_PROVIDER", "") or "").strip().lower()
 
 
-def get_okr_provider() -> OkrProvider | None:
+def get_okr_provider(*, include_mentions: bool = False) -> OkrProvider | None:
     """按配置返回 OKR 数据源；未配置/未知返回 None（前端展示空态）。"""
     name = okr_provider_name()
     if name in ("", "none", "disabled", "off"):
         return None
     if name == "feishu":
         period_ids = [item.strip() for item in (getattr(settings, "PERFORMANCE_OKR_PERIOD_IDS", "") or "").split(",") if item.strip()]
-        return FeishuOkrProvider(period_ids=period_ids)
+        return FeishuOkrProvider(period_ids=period_ids, include_mentions=include_mentions)
     logger.warning("[okr] 未支持的 PERFORMANCE_OKR_PROVIDER=%s", name)
     return None
 
 
-async def fetch_employee_okr(db: AsyncSession, employee_no: str) -> OkrView | None:
+async def fetch_employee_okr(db: AsyncSession, employee_no: str, *, include_mentions: bool = False) -> OkrView | None:
     """按被评估人工号取 OKR；数据源未启用或员工无数据时返回 None。"""
-    provider = get_okr_provider()
+    provider = get_okr_provider(include_mentions=True) if include_mentions else get_okr_provider()
     if provider is None:
         return None
     try:
@@ -294,9 +391,9 @@ async def fetch_employee_okr(db: AsyncSession, employee_no: str) -> OkrView | No
         return None
 
 
-async def fetch_employee_okrs(db: AsyncSession, employee_no: str) -> list[OkrView]:
+async def fetch_employee_okrs(db: AsyncSession, employee_no: str, *, include_mentions: bool = False) -> list[OkrView]:
     """按被评估人工号读取全部可用 OKR 周期。"""
-    provider = get_okr_provider()
+    provider = get_okr_provider(include_mentions=True) if include_mentions else get_okr_provider()
     if provider is None:
         return []
     try:

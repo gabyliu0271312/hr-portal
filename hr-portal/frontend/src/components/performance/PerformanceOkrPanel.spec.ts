@@ -2,13 +2,41 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import PerformanceOkrPanel from './PerformanceOkrPanel.vue'
 import PerformanceReferenceContent from './PerformanceReferenceContent.vue'
-import type { PerformanceOkrView, PerformanceReferenceTab } from '@/api/performance'
+import type { OkrProfileConfig, PerformanceOkrView, PerformanceReferenceTab } from '@/api/performance'
 
-const api = vi.hoisted(() => ({ taskOkr: vi.fn() }))
+const api = vi.hoisted(() => ({ taskOkr: vi.fn(), profile: vi.fn() }))
+const native = vi.hoisted(() => ({ configure: vi.fn(), watchError: vi.fn(() => () => {}) }))
 vi.mock('@/api/performance', () => ({ performanceOkrApi: api }))
+vi.mock('./feishuOkrProfile', () => ({ configureOkrProfile: native.configure, watchOkrProfileError: native.watchError }))
 
 const okr: PerformanceOkrView = { source: 'feishu', okr_id: '7072', period_id: '6990', period_label: '2026 年度 OKR', objectives: [{ id: 'o1', content: '提升交付效率', weight: 100, percent: 66.7, status: 'normal', key_results: [{ id: 'k1', content: '自动化覆盖率 60%', weight: 50, percent: 100, status: 'normal' }, { id: 'k2', content: '平均交付周期 -20%', weight: 50, percent: 33.3, status: 'risk' }] }] }
 const baseTab: PerformanceReferenceTab = { key: 'reference-okr', kind: 'okr', node_id: '', node_name: 'OKR', task_id: 17, employee_no: 'E001', status: 'not_started', submitted_at: null, form_schema: [], answers: {}, can_remind: false, okr: null }
+
+it('rejects a failed SDK registration and can reload instead of caching a hung promise', async () => {
+  const { configureOkrProfile } = await vi.importActual<typeof import('./feishuOkrProfile')>('./feishuOkrProfile')
+  const original = Object.getOwnPropertyDescriptor(window, 'webComponent')
+  const sdk = { config: vi.fn().mockResolvedValue(undefined), render: vi.fn(), onAuthError: vi.fn(), onError: vi.fn() }
+  const config: OkrProfileConfig = { appId: 'cli_test', openId: 'ou_test', nonceStr: 'test', timestamp: 1, signature: 'test', url: 'https://example.test/performance/review', jsApiList: ['user_profile'], locale: 'zh-CN' }
+  const append = document.body.appendChild.bind(document.body)
+  const shim = vi.spyOn(document.body, 'appendChild').mockImplementation(node => {
+    if (node instanceof HTMLScriptElement && node.src.includes('h5-js-sdk-1.2.21')) {
+      queueMicrotask(() => node.dispatchEvent(new Event('load')))
+      return node
+    }
+    return append(node)
+  })
+  try {
+    Object.defineProperty(window, 'webComponent', { configurable: true, value: sdk })
+    sdk.onAuthError.mockImplementationOnce(() => { throw new Error('hook failed') })
+    await expect(configureOkrProfile(config, () => true)).rejects.toThrow('SDK unavailable')
+    await expect(configureOkrProfile(config, () => true)).resolves.toBe(sdk)
+    expect(sdk.config).toHaveBeenCalledOnce()
+  } finally {
+    shim.mockRestore()
+    if (original) Object.defineProperty(window, 'webComponent', original)
+    else Reflect.deleteProperty(window, 'webComponent')
+  }
+})
 
 describe('PerformanceOkrPanel', () => {
   it('renders real objectives, key results, progress and status', () => {
@@ -61,6 +89,46 @@ describe('PerformanceOkrPanel', () => {
 })
 
 describe('PerformanceReferenceContent · OKR tab', () => {
+  it('opens the official widget in the OKR popover after a separate authorization and preserves text/identity', async () => {
+    const objective = {
+      ...okr.objectives[0], content: '与 @测试同事 核对 <b>原文</b>',
+      content_parts: [{ text: '与 ' }, { text: '@测试同事', open_id: 'ou_target' }, { text: ' 核对 <b>原文</b>' }],
+      key_results: [{ ...okr.objectives[0].key_results[0], content: '复核@测试同事。', content_parts: [{ text: '复核' }, { text: '@测试同事', open_id: 'ou_target' }, { text: '。' }] }],
+    }
+    const config = { openId: 'ou_viewer' }
+    const unmount = vi.fn()
+    const render = vi.fn((_kind, _target, mount: HTMLElement) => {
+      vi.spyOn(mount, 'getBoundingClientRect').mockReturnValue({ height: 120 } as DOMRect)
+      const fixture = document.createElement('div')
+      fixture.textContent = 'SDK 原生挂载测试'
+      mount.append(fixture)
+      return { unmount }
+    })
+    native.configure.mockResolvedValue({ render })
+    api.profile.mockReset().mockResolvedValueOnce({ authorize_url: 'https://accounts.feishu.cn/open-apis/authen/v1/authorize' }).mockResolvedValueOnce({ config })
+    const wrapper = mount(PerformanceReferenceContent, { attachTo: document.body, props: { reference: { ...baseTab, content_loaded: true, okr: { ...okr, objectives: [objective] } } } })
+    try {
+      expect(wrapper.findAll('.okr-mention')).toHaveLength(2)
+      expect(wrapper.get('.okr-objective__text').text()).toBe(objective.content)
+      expect(wrapper.find('.okr-objective__text b').exists()).toBe(false)
+      expect(api.profile).not.toHaveBeenCalled()
+      await wrapper.get('.okr-kr__text .okr-mention').trigger('click')
+      await flushPromises()
+      const popup = document.querySelector('[aria-label="飞书成员名片"]')!
+      expect(popup.querySelector('a')?.getAttribute('rel')).toBe('noopener noreferrer')
+      expect(native.configure).not.toHaveBeenCalled()
+      popup.querySelector('button')?.click()
+      await flushPromises()
+      expect(native.configure).toHaveBeenCalledWith(config, expect.any(Function))
+      expect(render).toHaveBeenCalledWith('UserProfile', { openId: 'ou_target' }, expect.any(HTMLElement))
+      expect(popup.textContent).toContain('SDK 原生挂载测试')
+      await wrapper.setProps({ active: false })
+      expect(unmount).toHaveBeenCalledOnce()
+      expect(wrapper.find('.okr-mention').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('fetches the task OKR and renders real data', async () => {
     api.taskOkr.mockResolvedValue({ enabled: true, source: 'feishu', employee_no: 'E001', okr })
     const wrapper = mount(PerformanceReferenceContent, { props: { reference: baseTab } })

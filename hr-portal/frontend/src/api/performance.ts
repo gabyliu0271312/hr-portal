@@ -1974,9 +1974,11 @@ export type PerformanceTemplateField = {
 export type PerformanceTemplateElement = { kind: 'field'; id: string } | { kind: 'prompt'; id: string; prompt: PerformancePromptValue } | { kind: 'reviewer_360'; id: string; data: PerformanceReview360InviteList }
 export type PerformanceTemplateSection = { id: string; name: string; hide_name?: boolean; description?: string; allow_multiple?: boolean; fields: PerformanceTemplateField[]; elements?: PerformanceTemplateElement[] }
 export type PerformanceOkrStatus = 'unset' | 'normal' | 'risk' | 'extended' | (string & {})
+export type PerformanceOkrTextPart = { text: string; open_id?: string | null }
 export type PerformanceOkrKeyResult = {
   id: string
   content: string
+  content_parts?: PerformanceOkrTextPart[] | null
   weight?: number | null
   percent?: number | null
   status?: PerformanceOkrStatus | null
@@ -1984,6 +1986,7 @@ export type PerformanceOkrKeyResult = {
 export type PerformanceOkrObjective = {
   id: string
   content: string
+  content_parts?: PerformanceOkrTextPart[] | null
   weight?: number | null
   percent?: number | null
   status?: PerformanceOkrStatus | null
@@ -3615,7 +3618,22 @@ export const performanceProjectApi = {
   },
 }
 
+export type OkrProfileConfig = {
+  appId: string
+  openId: string
+  nonceStr: string
+  timestamp: number
+  signature: string
+  url: string
+  jsApiList: ['user_profile']
+  locale: 'zh-CN'
+}
+
 export const performanceOkrApi = {
+  async profile(taskId: number | string, pageUrl: string, reauthorize = false): Promise<{ config: OkrProfileConfig } | { authorize_url: string }> {
+    const { data } = await api.post(`/performance/okr/tasks/${encodeURIComponent(String(taskId))}/profile`, { page_url: pageUrl, reauthorize }, { suppressErrorToast: true })
+    return data
+  },
   async taskOkr(taskId: number | string): Promise<EmployeeOkrResponse> {
     const { data } = await api.get<EmployeeOkrResponse>(`/performance/okr/tasks/${encodeURIComponent(String(taskId))}/okr`, { params: { include_periods: true } })
     return data

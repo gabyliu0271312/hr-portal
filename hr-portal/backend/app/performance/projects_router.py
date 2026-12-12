@@ -562,9 +562,11 @@ async def _reference_tabs(
         okrs = []
         if okr_loaded:
             from app.performance.okr_provider import fetch_employee_okrs
+            from app.performance.okr_router import task_profile_available
             from app.integrations.feishu.feishu_client import authorized_okr_read
+            opts = {"include_mentions": True} if task_profile_available(context) else {}
             with authorized_okr_read(task.target_employee_no, context):
-                okrs = await fetch_employee_okrs(db, task.target_employee_no)
+                okrs = await fetch_employee_okrs(db, task.target_employee_no, **opts)
         result.append({
             "key": "reference-okr",
             "kind": "okr",

@@ -12,7 +12,7 @@
     <PerformanceComparisonNotice v-if="hasContent || reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
     <p v-if="reference.kind === 'okr' && okrError" role="alert">OKR 加载失败 <button type="button" @click="loadOkr">重试</button></p>
-    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" />
+    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
     <PerformanceTemplateRenderer
       v-else-if="hasContent"
       mode="readonly"
@@ -57,7 +57,7 @@ import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
 import UiButton from '../ui/UiButton.vue'
 
-const props = defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean; readonly?: boolean }>()
+const props = withDefaults(defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean; readonly?: boolean; active?: boolean }>(), { active: true })
 const hasContent = computed(() => props.reference.form_schema.length > 0 && (
   props.reference.kind === 'reviewer_360'
     ? props.reference.content_loaded !== false

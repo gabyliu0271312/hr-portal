@@ -880,3 +880,7 @@
   - 权限/边界：复用任务对象授权 `_self_summary_task` 与模板引用检查，禁止按客户端自填工号查询；飞书凭证只在后端使用；身份切换拒绝外部读取；默认 `PERFORMANCE_OKR_PROVIDER=none`，无绑定/无数据/飞书失败为空态或可重试失败，不影响填写、草稿和提交。不开新表、不迁移周期快照、不触碰生产。
   - 代码与证据：`okr_provider.py`、`okr_router.py`、`projects_router.py`、`FeishuClient.get_json`、`core/config.py`、`main.py`、`PerformanceReferenceContent.vue`、`PerformanceOkrPanel.vue`、`api/performance.ts`；后端 `test_performance_okr_provider.py` 13通过，OKR+任务+授权联合 409通过/5跳过；前端 OKR/预览 13通过；vue-tsc+Vite 构建通过。后端 `app.main` import 与任务路由存在已核对；真实飞书授权、PC填写/重开及生产部署未验收，暂不勾选。
   - 停止：完整发布包必须同时包含 provider、router、main 注册和前端消费；任一模块未进入 Git 或构建失败即不部署，不能再次只推 import。生产启用需核准飞书应用 OKR 读取权限、身份映射及环境变量，不把本地测试称生产数据验收。
+  - 2026-12-12 原生提及追加：[交互与 UI 检查](ui-interaction.md#填写页-okr-原生提及pm-t004-t05-f382026-12-12)。仅任务授权访问的 O/KR `mentioned_user_list` 限定候选，对照同应用通讯录姓名及正文分隔边界后才拆分 `content_parts`，无法唯一对应保留完整 `content`。名片签名接口复用任务与引用显隐检查并拒绝身份切换/系统账号；OAuth 使用 PKCE、限时签名和当前绩效会话、当前飞书身份绑定，不变更既有登录或 OKR 数据源，不存用户 Token、不发消息、无迁移。
+  - 启用/停止：在原 OKR 读取应用（`FEISHU_APP_ID`）开通用户权限 `component:user_profile` 和通讯录姓名读取权限及数据范围，发布应用权限；将 `https://<绩效站点>/api/v1/performance/okr/profile/callback` 加入飞书重定向白名单并设为 `PERFORMANCE_OKR_PROFILE_REDIRECT_URI`，保持 OKR provider 为 `feishu`。不要复用绩效通知应用的 Open ID。清空回调配置即停止增强，原 OKR 正文仍可读。OAuth 回调的代理/访问日志不应记录查询串。
+  - 发布分支本地证据：从 `main` 独立验证，OKR+项目后端回归 1428 通过、5 跳过；OKR 面板和评估抽屉 Vitest 133 通过，Compose 配置检查通过，UI 差异门禁 0 新增违规。此前 Chrome 仅用合成数据验证蓝字和授权提示，不代表已取得飞书用户授权。
+  - 生产验收：以有权处理任务且身份可映射的员工打开包含真实提及的 OKR，点蓝色姓名，用同一人的飞书账号授权，回填写页重试；只有官方名片在原位显示且人员正确才算通过。另验证未配置/同名不生成点击目标，身份切换不会签发名片授权；本地合成数据或模拟 SDK 测试不代替生产验收，本卡仍未勾选。

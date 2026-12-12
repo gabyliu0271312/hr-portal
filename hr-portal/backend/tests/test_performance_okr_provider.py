@@ -48,6 +48,136 @@ OKR_PAYLOAD = {
 }
 
 
+@pytest.mark.parametrize("content,ids,names", [
+    ("@同名 和 @同名", ["ou_1", "ou_2"], {"ou_1": "同名", "ou_2": "同名"}),
+    ("@张三 和 @张三", ["ou_1"], {"ou_1": "张三"}),
+    ("@张三 和 @未知", ["ou_1", "ou_2"], {"ou_1": "张三"}),
+    ("@张三 和 @未知", ["ou_1"], {"ou_1": "张三"}),
+    ("@张三丰", ["ou_1"], {"ou_1": "张三"}),
+    ("复核@李四9", ["ou_1"], {"ou_1": "李四"}),
+    ("@张三", ["ou_1", "not_an_open_id"], {"ou_1": "张三"}),
+])
+def test_ambiguous_or_unverified_mentions_keep_the_full_original_text(content, ids, names):
+    from app.performance.okr_provider import _content_parts
+    assert _content_parts({"content": content, "mentioned_user_list": [{"open_id": item} for item in ids]}, names) is None
+
+
+@pytest.mark.asyncio
+async def test_reference_enriches_okr_mentions_in_text_order_using_only_listed_same_app_ids():
+    from copy import deepcopy
+    payload = deepcopy(OKR_PAYLOAD)
+    objective = payload["data"]["okr_list"][0]["objective_list"][0]
+    objective.update(content="🚀跟 @张三、@李四 核对", mentioned_user_list=[{"open_id": "ou_2"}, {"open_id": "ou_1"}])
+    objective["kr_list"][0].update(content="复核@李四。", mentioned_user_list=[{"open_id": "ou_2"}])
+    client = _StubFeishuClient(payload)
+    client.get_user_info = AsyncMock(side_effect=lambda uid: {"code": 0, "data": {"user": {"open_id": uid, "name": {"ou_1": "张三", "ou_2": "李四"}[uid]}}})
+    provider = FeishuOkrProvider(client, include_mentions=True)
+    provider.resolve_open_id = AsyncMock(return_value="ou_owner")
+    [view] = await provider.fetch_all(None, "434")
+    mapped = view.objectives[0]
+    assert [(part.text, part.open_id) for part in mapped.content_parts] == [
+        ("🚀跟 ", None), ("@张三", "ou_1"), ("、", None), ("@李四", "ou_2"), (" 核对", None),
+    ]
+    assert "".join(part.text for part in mapped.content_parts) == mapped.content
+    assert [(part.text, part.open_id) for part in mapped.key_results[0].content_parts] == [("复核", None), ("@李四", "ou_2"), ("。", None)]
+    assert client.get_user_info.await_count == 2
+    client.get_user_info.reset_mock()
+    provider._include_mentions = False
+    [plain] = await provider.fetch_all(None, "434")
+    assert plain.objectives[0].content_parts is None
+    client.get_user_info.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["success", "other_account", "missing_scope", "bad_state"])
+async def test_okr_profile_oauth_uses_current_session_and_never_returns_token_or_ticket(monkeypatch, scenario):
+    import hashlib
+    from http.cookies import SimpleCookie
+    from urllib.parse import parse_qs, urlsplit
+
+    import httpx
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from app.performance import okr_profile as profile
+
+    origin = "https://performance.example.test"
+    redirect = origin + profile.CALLBACK
+    page = origin + "/performance/review/self-summary"
+    for key, value in {"PERFORMANCE_OKR_PROVIDER": "feishu", "PERFORMANCE_OKR_PROFILE_REDIRECT_URI": redirect,
+                       "FEISHU_APP_ID": "cli_okr", "FEISHU_APP_SECRET": "test-only"}.items():
+        monkeypatch.setattr(settings, key, value)
+    assert profile.profile_config() == (redirect, origin)
+    assert profile.profile_page_url(page, origin) == page
+    for wrong in (page + "?q=1", page + "#fragment", "https://other.example.test/performance/review", origin + "/outside"):
+        with pytest.raises(Exception, match="OKR_PROFILE_URL_INVALID"):
+            profile.profile_page_url(wrong, origin)
+    start = Response()
+    initial = Request({"type": "http", "headers": []})
+    authorize_url = profile.start_profile_auth(initial, start, redirect, "session-1", "ou_viewer")["authorize_url"]
+    params = parse_qs(urlsplit(authorize_url).query)
+    assert params["scope"] == [profile.SCOPE] and params["code_challenge_method"] == ["S256"]
+    cookie = SimpleCookie(start.headers["set-cookie"])
+    assert cookie[profile.STATE_COOKIE]["httponly"] and cookie[profile.STATE_COOKIE]["secure"]
+    request = Request({"type": "http", "headers": [(b"cookie", f"{profile.STATE_COOKIE}={cookie[profile.STATE_COOKIE].value}".encode())]})
+    retry = Response()
+    assert profile.start_profile_auth(request, retry, redirect, "session-1", "ou_viewer")["authorize_url"] == authorize_url
+    assert "set-cookie" not in retry.headers
+    requests = []
+    def handle(outbound):
+        requests.append(outbound.url.path)
+        if outbound.url.path.endswith("/token"):
+            assert b"code_verifier" in outbound.content
+            return httpx.Response(200, json={"code": 0, "access_token": "private-access-token", "scope": "" if scenario == "missing_scope" else profile.SCOPE})
+        assert outbound.headers["authorization"] == "Bearer private-access-token"
+        if outbound.url.path.endswith("/user_info"):
+            return httpx.Response(200, json={"code": 0, "data": {"open_id": "ou_other" if scenario == "other_account" else "ou_viewer"}})
+        assert outbound.url.path.endswith("/jssdk/ticket/get")
+        return httpx.Response(200, json={"code": 0, "data": {"ticket": "private-ticket", "expire_in": 7200}})
+    client = httpx.AsyncClient
+    monkeypatch.setattr(profile.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    result = await profile.complete_profile_auth(request, "temporary-code", "wrong" if scenario == "bad_state" else params["state"][0])
+    assert len(requests) == {"bad_state": 0, "missing_scope": 1, "other_account": 2, "success": 3}[scenario]
+    assert b"private-access-token" not in result.body and b"private-ticket" not in result.body
+    cookies = result.headers.getlist("set-cookie")
+    assert any(h.startswith(profile.STATE_COOKIE + "=") for h in cookies) == (scenario != "bad_state")
+    grant = next((h for h in cookies if h.startswith(profile.GRANT_COOKIE + "=")), "")
+    assert bool(grant) == (scenario == "success")
+    if grant:
+        signed_request = Request({"type": "http", "headers": [(b"cookie", grant.split(";", 1)[0].encode())]})
+        assert profile.existing_profile_signature(signed_request, "session-2", "ou_viewer", page) is None
+        assert profile.existing_profile_signature(signed_request, "session-1", "ou_changed_viewer", page) is None
+        config = profile.existing_profile_signature(signed_request, "session-1", "ou_viewer", page)["config"]
+        raw = f"jsapi_ticket=private-ticket&noncestr={config['nonceStr']}&timestamp={config['timestamp']}&url={page}"
+        assert config["signature"] == hashlib.sha1(raw.encode()).hexdigest()
+        assert config["openId"] == "ou_viewer" and config["jsApiList"] == ["user_profile"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_profile_signing_preserves_task_authorization_and_rejects_identity_switch(monkeypatch, allowed):
+    from types import SimpleNamespace
+    from fastapi import HTTPException, Request, Response
+    from app.performance import okr_router
+
+    from app.performance.okr_profile import CALLBACK
+    origin = "https://performance.example.test"
+    for key, value in {"PERFORMANCE_OKR_PROVIDER": "feishu", "PERFORMANCE_OKR_PROFILE_REDIRECT_URI": origin + CALLBACK,
+                       "FEISHU_APP_ID": "cli_okr", "FEISHU_APP_SECRET": "test-only"}.items():
+        monkeypatch.setattr(settings, key, value)
+    context = SimpleNamespace(subject_type="EMPLOYEE", effective_employee_no="VIEWER", switch_session_id=None if allowed else "switch")
+    assert okr_router.task_profile_available(context) is allowed
+    allowed_task = AsyncMock(side_effect=HTTPException(404, "TASK_NOT_FOUND"))
+    monkeypatch.setattr(okr_router, "_authorized_task", allowed_task)
+    viewer = AsyncMock()
+    monkeypatch.setattr(okr_router, "resolve_performance_employee_no", viewer)
+    with pytest.raises(HTTPException) as err:
+        await okr_router.get_task_profile(17, okr_router.OkrProfileRequest(page_url=origin + "/performance/review"),
+                                          Request({"type": "http", "headers": []}), Response(), context, None)
+    assert err.value.status_code == (404 if allowed else 403)
+    assert allowed_task.await_count == int(allowed)
+    viewer.assert_not_awaited()
+
+
 class _StubFeishuClient:
     """记录调用参数的假客户端。"""
 
@@ -341,7 +471,7 @@ async def test_task_reference_declares_okr_without_fetching_external_data(monkey
 
     monkeypatch.setattr(projects_router, "_self_summary_template", template)
     task = SimpleNamespace(id=17, target_employee_no="E001")
-    tabs = await projects_router._reference_tabs(task, SimpleNamespace(node_id="current"), None, "ACTOR", None)
+    tabs = await projects_router._reference_tabs(task, SimpleNamespace(node_id="current", config={}), None, "ACTOR", None)
     assert len(tabs) == 1
     assert tabs[0]["kind"] == "okr"
     assert tabs[0]["task_id"] == 17
@@ -618,7 +748,7 @@ async def test_period_api_default_and_opt_in_response_contract(period_task_api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["missing", "unauthorized", "unconfigured", "policy"])
+@pytest.mark.parametrize("reason", ["missing", "unauthorized", "unconfigured", "hidden_reference", "policy"])
 async def test_period_api_denies_before_accessing_provider(period_task_api, monkeypatch, reason):
     from fastapi import HTTPException
     from app.performance import okr_router
@@ -631,6 +761,8 @@ async def test_period_api_denies_before_accessing_provider(period_task_api, monk
         data.auth.side_effect = HTTPException(404, "TASK_NOT_FOUND")
     elif reason == "unconfigured":
         data.template.return_value = {"content": []}
+    elif reason == "hidden_reference":
+        data.template.return_value["content"][0]["settings"] = {"allowView": False}
     else:
         data.policy.return_value = False
     with pytest.raises(HTTPException) as error:
