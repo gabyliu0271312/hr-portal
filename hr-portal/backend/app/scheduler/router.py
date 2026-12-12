@@ -51,6 +51,16 @@ class ScheduledJobOut(BaseModel):
     last_message: str | None
 
 
+def _job_summary(job: ScheduledJob) -> ScheduledJobOut:
+    performance = job.kind.startswith("performance_")
+    return ScheduledJobOut(
+        id=job.id, kind=job.kind, business_id=job.business_id,
+        cron=job.cron, payload={} if performance else job.payload or {}, enabled=job.enabled,
+        last_run_at=job.last_run_at, last_status=job.last_status,
+        last_message=None if performance else job.last_message,
+    )
+
+
 class ScheduledJobCreateIn(BaseModel):
     kind: str = Field(..., max_length=32)
     business_id: int
@@ -96,8 +106,8 @@ async def list_job_runs(
             finished_at=r.finished_at,
             status=r.status,
             rows=r.rows,
-            message=r.message,
-            triggered_by=r.triggered_by,
+            message=None if r.kind.startswith("performance_") else r.message,
+            triggered_by="" if r.kind.startswith("performance_") else r.triggered_by,
         )
         for r in rows
     ]
@@ -113,20 +123,7 @@ async def list_scheduled_jobs(
     if kind:
         stmt = stmt.where(ScheduledJob.kind == kind)
     rows = (await db.execute(stmt)).scalars().all()
-    return [
-        ScheduledJobOut(
-            id=r.id,
-            kind=r.kind,
-            business_id=r.business_id,
-            cron=r.cron,
-            payload=r.payload or {},
-            enabled=r.enabled,
-            last_run_at=r.last_run_at,
-            last_status=r.last_status,
-            last_message=r.last_message,
-        )
-        for r in rows
-    ]
+    return [_job_summary(job) for job in rows]
 
 
 @router.post("/scheduled-jobs", response_model=ScheduledJobOut, status_code=201)
@@ -140,11 +137,7 @@ async def create_scheduled_job(
     await db.commit()
     engine = get_engine()
     await engine.reload_job(job.id)
-    return ScheduledJobOut(
-        id=job.id, kind=job.kind, business_id=job.business_id,
-        cron=job.cron, payload=job.payload or {}, enabled=job.enabled,
-        last_run_at=job.last_run_at, last_status=job.last_status, last_message=job.last_message,
-    )
+    return _job_summary(job)
 
 
 @router.patch("/scheduled-jobs/{job_id}", response_model=ScheduledJobOut)
@@ -167,11 +160,7 @@ async def update_scheduled_job(
     await db.refresh(job)
     engine = get_engine()
     await engine.reload_job(job.id)
-    return ScheduledJobOut(
-        id=job.id, kind=job.kind, business_id=job.business_id,
-        cron=job.cron, payload=job.payload or {}, enabled=job.enabled,
-        last_run_at=job.last_run_at, last_status=job.last_status, last_message=job.last_message,
-    )
+    return _job_summary(job)
 
 
 @router.delete("/scheduled-jobs/{job_id}")
@@ -202,7 +191,7 @@ async def run_now(
         "run_id": run.id,
         "status": run.status,
         "rows": run.rows,
-        "message": run.message,
+        "message": None if run.kind.startswith("performance_") else run.message,
     }
 
 
@@ -248,5 +237,5 @@ async def retry_job_run(
         "run_id": new_run.id,
         "status": new_run.status,
         "rows": new_run.rows,
-        "message": new_run.message,
+        "message": None if new_run.kind.startswith("performance_") else new_run.message,
     }

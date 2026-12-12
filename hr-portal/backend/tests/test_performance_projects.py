@@ -12729,6 +12729,14 @@ def test_rich_text_rejects_noncanonical_list_numbers(number):
     assert clean == "<ol><li>内容</li></ol>"
 
 
+def test_formal_answer_change_evidence_contains_only_changed_schema_field_ids():
+    from app.performance.projects_router import _changed_answer_field_ids
+    before = {"omitted": None, "same": [1, 2], "edit": "private-before", "readonly": "v1"}
+    after = {"same": [1, 2], "edit": "private-after", "readonly": "v2", "unexpected": "private", "new": [2, 3]}
+    assert _changed_answer_field_ids({"omitted", "same", "edit", "new"}, before, after) == ["edit", "new", "omitted"]
+    assert _changed_answer_field_ids(after.keys(), after, after) == []
+
+
 @pytest.mark.asyncio
 async def test_submitted_answers_survive_draft_discard_validation_and_resubmission(monkeypatch):
     from datetime import UTC, datetime

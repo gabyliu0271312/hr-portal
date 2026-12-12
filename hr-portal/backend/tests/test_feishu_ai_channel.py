@@ -69,6 +69,20 @@ def test_event_request_accepts_configured_token_and_logs_safe_rejection_diagnost
     assert exc_info.value.status_code == 403
 
 
+@pytest.mark.asyncio
+async def test_card_verification_log_omits_token(monkeypatch, caplog):
+    monkeypatch.setattr(feishu_router, "_settings", lambda: _settings(APP_ENV='prod'))
+    body = {"type": "url_verification", "token": "test-token", "challenge": "challenge-value"}
+    with caplog.at_level("INFO"):
+        assert await feishu_router.handle_card_action(_request(body), None) == {"challenge": "challenge-value"}
+    assert "URL 验证成功" in caplog.text
+    assert body["token"] not in caplog.text and body["challenge"] not in caplog.text
+    invalid = {**body, 'token': 'badtoken-private'}
+    with pytest.raises(HTTPException) as exc:
+        feishu_router._verify_feishu_callback(_request(invalid), invalid)
+    assert exc.value.status_code == 403 and 'badtoken' not in caplog.text
+
+
 def test_private_text_event_and_generic_card_are_minimally_rendered():
     event = {
         "sender": {"sender_id": {"open_id": "ou_123"}},
