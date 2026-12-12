@@ -59,7 +59,7 @@ const addDialogStub = {
 function member(overrides: Partial<PerformanceFocusGroupMember> = {}): PerformanceFocusGroupMember {
   return {
     value: 'E001', label: '甲', sub_label: 'E001 · 部门A', department: '部门A', display_name: '甲',
-    direct_supervisor_employee_no: null, direct_supervisor_name: null, department_2: '二级', department_5: '末级',
+    direct_supervisor_employee_no: null, direct_supervisor_name: null, department_2: '二级', department_5: null, leaf_department: '下属部门B',
     job_family: '序列', job_category: '研发', job_sequence: '序列-研发', added_by: null, added_at: null, ...overrides,
   }
 }
@@ -224,6 +224,8 @@ describe('FrontFocusGroupManagementDialog', () => {
     expect(uiTable.find('.ui-table__body').exists()).toBe(true)
     expect(uiTable.find('thead th.is-fixed-right').attributes('style')).toContain('right: 0px')
     expect(uiTable.find('tbody td.is-fixed-right').attributes('style')).toContain('right: 0px')
+    expect(uiTable.findAll('thead th')[3].text()).toBe('末级部门')
+    expect(uiTable.findAll('tbody tr:first-child td')[3].text()).toBe('下属部门B')
     expect(wrapper.getComponent(PerformanceListToolbar).props('searchWidth')).toBe('var(--search-input-width-wide)')
     expect(wrapper.find('.table-toolbar .list-toolbar').exists()).toBe(true)
     await wrapper.get('[aria-label="下一页"]').trigger('click')
@@ -240,34 +242,27 @@ describe('FrontFocusGroupManagementDialog', () => {
     wrapper.unmount()
   })
 
-  it('searches the whole scoped group and applies an exact member without dropping mixed search', async () => {
-    const target = member({ value: 'E009', display_name: '同名人员' })
-    const members = vi.spyOn(performanceFocusGroupApi, 'members').mockImplementation(async (_cycle, groupId, params) => ({
-      group_id: groupId, employee_nos: [], total: params?.employee_no ? 1 : 12,
-      people: params?.person_keyword || params?.employee_no ? [target] : [member()],
-    }))
+  it('uses one search input for scoped keywords and resets pagination on search and clear', async () => {
+    const members = vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({
+      group_id: 1, employee_nos: ['E001'], total: 12, people: [member()],
+    })
     const wrapper = mount(FrontFocusGroupManagementDialog, {
       props: { modelValue: true, cycleId: 7, scope, teleport: false, initialGroups: overview.groups },
-      global: { stubs: { ...stubs, teleport: true } },
+      global: { stubs: { ...stubs, PerformanceSearchInput: false } },
     })
     await flushPromises()
-    const mixed = wrapper.get('input[aria-label="按部门、上级等搜索"]')
-    await mixed.setValue('部门A')
-    await mixed.trigger('keyup.enter')
-    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, keyword: '部门A' }, scope)
-    const search = wrapper.get('input[aria-label="搜索成员"]')
-    await search.trigger('focus')
-    expect(wrapper.find('[aria-label="搜索成员选项"]').exists()).toBe(false)
-    expect(members).toHaveBeenCalledTimes(2)
-    await search.setValue('E009')
-    await vi.waitFor(() => expect(wrapper.find('[aria-label="搜索成员选项"] [role="option"]').exists()).toBe(true))
-    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 50, person_keyword: 'E009', keyword: '部门A' }, scope)
-    await wrapper.get('[aria-label="搜索成员选项"] [role="option"]').trigger('click')
-    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, employee_no: 'E009', keyword: '部门A' }, scope)
-    await wrapper.get('[aria-label="搜索成员清空已选"]').trigger('click')
-    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, keyword: '部门A' }, scope)
-    await wrapper.findAll('.line-tab')[1].trigger('click')
-    expect(members).toHaveBeenLastCalledWith(7, 2, { current: 1, size: 10, keyword: undefined }, scope)
+    const toolbar = wrapper.get('.list-toolbar')
+    expect(toolbar.findAll('input')).toHaveLength(1)
+    const search = toolbar.get('input[aria-label="搜索成员"]')
+    await wrapper.get('.page-next').trigger('click')
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 2, size: 10, keyword: undefined }, scope)
+    for (const keyword of ['部门A', 'E001']) {
+      await search.setValue(keyword)
+      await search.trigger('keyup.enter')
+      expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, keyword }, scope)
+    }
+    await toolbar.get('button[aria-label="清除搜索"]').trigger('click')
+    expect(members).toHaveBeenLastCalledWith(7, 1, { current: 1, size: 10, keyword: undefined }, scope)
     wrapper.unmount()
   })
 
