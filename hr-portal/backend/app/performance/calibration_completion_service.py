@@ -11,6 +11,7 @@ from sqlalchemy import select, tuple_
 from app.performance.models import PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceProject, PerformanceProjectNodeSnapshot, PROJECT_STATUS_STARTED
 from app.performance.task_authorization_service import task_handler_condition
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.core.request_trace import trace_stage
 from app.performance.calibration_service import distribution_summary
 
 
@@ -156,10 +157,12 @@ async def missing_results(db, project_id, node_id, phase_id, key, context):
     started = scope_started(tasks, node, project, now)
     completed = all(is_completed(task, record, node, group["source_rule_id"]) for task, record in completion_targets(group))
     missing = 0
+    trace_stage("results", task_count=len(tasks))
     if started and not completed:
         schema = routes.build_self_summary_schema(await routes._self_summary_template(tasks[0], node, db))
         results = await scope_results(db, project, tasks)
         missing = sum(result_missing(results.get(member, {}).get("answers"), schema, now) for member in {member_key(task) for task in tasks})
+    trace_stage("complete", missing_count=missing)
     return {"missing_result_count": missing, "completed": completed, "started": started}
 
 
@@ -177,6 +180,7 @@ async def scoped_completion(db, project_id, node_id, phase_id, key, context, *, 
     metadata = routes._task_rating_metadata(schema)
     versions, ratings, missing = [], {}, 0
     members = dict.fromkeys(map(member_key, tasks))
+    trace_stage("results", task_count=len(tasks), member_count=len(members))
     results = await scope_results(db, project, tasks) if node_id is None or not writable else None
     if node_id is None and not members.keys() <= results.keys():
         raise HTTPException(404, "TASK_NOT_FOUND")
@@ -186,6 +190,7 @@ async def scoped_completion(db, project_id, node_id, phase_id, key, context, *, 
         versions.append([*member, state.get("revision", 0), result["answers"]])
         ratings[member] = routes._rating_values_from_answers(result["answers"], metadata)
         missing += result_missing(result["answers"], schema, now)
+    trace_stage("distribution", missing_count=missing)
     tips = distribution_tips(project, node, [group], ratings, metadata)
     blocked = any(condition["control_mode"] == "HARD" and condition["violated"] for rule in tips["rules"] for condition in rule["conditions"])
     completed = [is_completed(task, record, node, group["source_rule_id"]) for task, record in targets]
@@ -206,7 +211,9 @@ async def completion_scope(db, project_id, node_id, phase_id, context, *, lock=F
     statement = select(PerformanceProject).where(PerformanceProject.id == project_id)
     if lock:
         statement = statement.with_for_update().execution_options(populate_existing=True)
+    trace_stage("lock" if lock else "scope")
     project = await db.scalar(statement)
+    trace_stage("scope")
     if project is None or project.status != PROJECT_STATUS_STARTED:
         raise HTTPException(404, "PROJECT_NOT_FOUND")
     actor = await routes.resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
@@ -257,6 +264,7 @@ async def completion_scope(db, project_id, node_id, phase_id, context, *, lock=F
     missing = 0
     versions = []
     ratings = {}
+    trace_stage("results", task_count=len(writable))
     schema = routes.build_self_summary_schema(await routes._self_summary_template(writable[0], node, db))
     metadata = routes._task_rating_metadata(schema)
     for task in writable:
@@ -268,6 +276,7 @@ async def completion_scope(db, project_id, node_id, phase_id, context, *, lock=F
         versions.append([task.member_snapshot_id, task.target_employee_no, state.get("revision", 0), result["answers"]])
         ratings[key] = routes._rating_values_from_answers(result["answers"], metadata)
         missing += result_missing(result["answers"], schema, now)
+    trace_stage("distribution", member_count=len(ratings), missing_count=missing)
     tips = distribution_tips(project, node, groups, ratings, metadata)
     blocked = any(condition["control_mode"] == "HARD" and condition["violated"] for rule in tips["rules"] for condition in rule["conditions"])
     completed = all(is_completed(task, record) for task, record in targets.values())
@@ -290,7 +299,9 @@ async def confirm_completion(db, project_id, payload, context):
     node_id, phase_id = getattr(payload, "node_id", None), getattr(payload, "phase_id", None)
     scope = {"scope_key": scope_key} if scope_key else {}
     project, node, actor, targets, response = await completion_scope(db, project_id, node_id, phase_id, context, lock=True, **scope)
+    trace_stage("authorize", task_count=len(targets), rule_count=len(response.get("distribution_tips", {}).get("rules", [])))
     if response["completed"]:
+        trace_stage("complete", written_count=0)
         return response
     if node_id is not None and response["scope_version"] != payload.scope_version:
         raise HTTPException(409, "CALIBRATION_SCOPE_CHANGED")
@@ -319,8 +330,11 @@ async def confirm_completion(db, project_id, payload, context):
     ))
     if any(record is None for _task, record in targets):
         await _sync_automatic_openings(db, project)
+    trace_stage("commit")
     await db.commit()
+    trace_stage("complete", written_count=response["total_count"] - response["completed_count"])
     if scope_key and node_id is None:
         return {**response, "completed": True, "completed_count": response["total_count"]}
     *_, response = await completion_scope(db, project_id, node_id, phase_id, context, **scope)
+    trace_stage("complete")
     return response

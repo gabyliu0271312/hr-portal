@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.core.request_trace import trace_stage
 from app.performance.authorization_service import PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.calibration_service import calibration_task_scope
 from app.performance.models import PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceProject, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceAuthorizationSnapshotPerson, PROJECT_STATUS_STARTED
@@ -224,6 +225,7 @@ async def project_scopes(db, project, node, actor_ref, context, *, tasks=None, r
 
 async def resolve_scope(db, project_id, node_id, key, context, *, lock=False, phase_id=None):
     from app.performance import projects_router as routes
+    trace_stage("lock" if lock else "scope")
     if lock:
         cycle_ref = await db.scalar(select(PerformanceProject.cycle_ref).where(PerformanceProject.id == project_id))
         if cycle_ref is not None:
@@ -232,6 +234,7 @@ async def resolve_scope(db, project_id, node_id, key, context, *, lock=False, ph
     if lock:
         statement = statement.with_for_update()
     project = await db.scalar(statement.execution_options(populate_existing=True))
+    trace_stage("scope")
     if project is None or project.status != PROJECT_STATUS_STARTED:
         raise HTTPException(404, "PROJECT_NOT_FOUND")
     actor = await routes.resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)

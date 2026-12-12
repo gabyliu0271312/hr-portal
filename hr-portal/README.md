@@ -58,6 +58,12 @@ FRONTEND_CONTAINER="$(docker compose ps -q frontend)" &&
 
 验证：后端容器中的 `FORWARDED_ALLOW_IPS` 等于当前 Nginx IP；调用方使用有效 AppID/AppSecret 拉取时，后端访问日志显示调用方真实 IP。开启 IP 白名单时，白名单内返回 200，非白名单或空白名单返回 403；关闭 IP 白名单时不限制来源 IP，但仍校验 AppID/AppSecret；错误凭证返回 401。不要将凭证粘贴到日志、工单或版本库。
 
+### 服务器管理员：定位绩效校准请求
+
+从浏览器网络面板的响应头取得 `X-Request-ID`。在服务器的 Compose 目录运行 `docker compose logs --timestamps --since 30m frontend backend | grep -F -- '<请求 UUID>'`（替换尖括号及内容）。Nginx 访问记录给出状态码和总秒数；后端的 `action` 标明业务操作，`stage_ms` 按毫秒拆分取锁、读取范围、读取结果、分布计算或提交等阶段。没有后端记录时，先核对时间窗、实例和网关状态，不能据此断言用户没有点击。
+
+分布提示首次失败后重试，可用同一命令按 `operation_id` 查询后端：`first` 和 `retry` 共用操作编号，每次请求编号不同。浏览器控制台的 `request_trace` 只记录本地尝试，可区分超时、取消和过期响应，不上传。协助授权中的 `client_reported_index/size` 是客户端报告的项序号和批次大小，不代表写入数量；请求编号也不是业务审计或成功凭据。日志查询仅限服务器，不提供前端或 HTTP 查询入口。
+
 ## 数据库只读访问配置
 
 数据库消费默认仅绑定本机 `127.0.0.1:5432`。要给外部 BI/SQL 客户端使用时，在 `.env` 设置：
