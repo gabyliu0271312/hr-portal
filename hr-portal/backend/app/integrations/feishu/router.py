@@ -69,6 +69,7 @@ from app.integrations.feishu.models import (
 from app.integrations.feishu.notification_service import (
     get_completions,
     mark_completion,
+    non_performance_notification,
     preview_message,
     resolve_and_preview,
     send_notification,
@@ -364,21 +365,13 @@ async def get_notification_logs(
     """查询飞书通知发送日志。"""
     from app.core.deps import require_op
     await require_op("automation.rules", "V")(user, db)
-    stmt = select(FeishuNotificationLog).order_by(FeishuNotificationLog.created_at.desc())
+    stmt = select(FeishuNotificationLog).where(non_performance_notification(FeishuNotificationLog.biz_type)).order_by(FeishuNotificationLog.created_at.desc())
     if biz_type:
         stmt = stmt.where(FeishuNotificationLog.biz_type == biz_type)
     if biz_id:
         stmt = stmt.where(FeishuNotificationLog.biz_id == biz_id)
     if is_test is not None:
         stmt = stmt.where(FeishuNotificationLog.is_test == is_test)
-
-    total_stmt = select(FeishuNotificationLog).order_by(None)
-    if biz_type:
-        total_stmt = total_stmt.where(FeishuNotificationLog.biz_type == biz_type)
-    if biz_id:
-        total_stmt = total_stmt.where(FeishuNotificationLog.biz_id == biz_id)
-    if is_test is not None:
-        total_stmt = total_stmt.where(FeishuNotificationLog.is_test == is_test)
 
     offset = (page - 1) * page_size
     stmt = stmt.offset(offset).limit(page_size)
@@ -409,6 +402,7 @@ async def list_completions(
         biz_type=biz_type,
         biz_id=biz_id,
         notification_log_id=notification_log_id,
+        exclude_performance=True,
     )
     return {
         "items": [r.model_dump() for r in records],
@@ -437,7 +431,7 @@ def _verify_feishu_callback(request: Request, body: dict) -> None:
             logger.warning("[feishu] FEISHU_VERIFICATION_TOKEN 未配置，跳过 URL 验证（仅开发环境）")
             return
         if token != expected:
-            logger.warning("[feishu] URL 验证 token 不匹配: received=%s", token[:8] if token else "(empty)")
+            logger.warning("[feishu] URL 验证 token 不匹配")
             raise HTTPException(status_code=403, detail="verification token mismatch")
         return
 
@@ -537,7 +531,7 @@ async def handle_card_action(
         if expected and token != expected:
             logger.warning("[feishu] URL 验证 token 不匹配")
             raise HTTPException(status_code=403, detail="verification token mismatch")
-        logger.info("[feishu] URL 验证成功 token=%s", token)
+        logger.info("[feishu] URL 验证成功")
         return {"challenge": body.get("challenge", "")}
 
     # 安全校验（仅对非 URL 验证请求）
@@ -545,7 +539,7 @@ async def handle_card_action(
 
     # 卡片按钮点击事件
     if body.get("type") != "card.action.trigger":
-        logger.warning("[feishu] 未知回调类型: %s", body.get("type"))
+        logger.warning("[feishu] 未知回调类型")
         return {"ok": False, "msg": "unknown event type"}
 
     event = body.get("event", {})
@@ -558,7 +552,7 @@ async def handle_card_action(
     try:
         action_value = json.loads(action_value_str) if isinstance(action_value_str, str) else action_value_str
     except json.JSONDecodeError:
-        logger.warning("[feishu] 无法解析 action value: %s", action_value_str)
+        logger.warning("[feishu] 无法解析 action value")
         return {"ok": False, "msg": "invalid action value"}
 
     if (
@@ -578,14 +572,10 @@ async def handle_card_action(
     if not notification_log_id:
         return {"ok": False, "msg": "missing notification_log_id"}
 
-    action_type = action_value.get("action", "mark_complete")
     biz_type = action_value.get("biz_type")
     biz_id = action_value.get("biz_id")
 
-    logger.info(
-        "[feishu] 卡片回调 action=%s log_id=%d open_id=%s",
-        action_type, notification_log_id, open_id,
-    )
+    logger.info("[feishu] 收到标记完成回调")
 
     try:
         # 1. 记录完成
@@ -638,12 +628,9 @@ async def handle_card_action(
             try:
                 client = get_feishu_client()
                 await client.update_interactive_message(open_message_id, updated_card)
-                logger.info(
-                    "[feishu] 卡片已更新 message_id=%s log_id=%d",
-                    open_message_id, notification_log_id,
-                )
-            except Exception as update_err:
-                logger.warning("[feishu] 卡片更新失败: %s", update_err)
+                logger.info("[feishu] 卡片已更新 log_id=%s", log.id)
+            except Exception:
+                logger.warning("[feishu] 卡片更新失败")
 
         return {"ok": True, "toast": json.dumps({
             "type": "info",
@@ -651,8 +638,8 @@ async def handle_card_action(
             "icon": {"tag": "standard_result", "result_type": "success"},
         })}
 
-    except Exception as e:
-        logger.exception("[feishu] 卡片回调处理失败")
+    except Exception:
+        logger.error("[feishu] 卡片回调处理失败")
         # 返回 toast 错误提示
         return {"ok": False, "toast": "处理失败，请稍后重试"}
 

@@ -78,9 +78,6 @@ function mountView() {
       plugins: [pinia],
       stubs: {
         'el-icon': { template: '<span><slot /></span>' },
-        'el-dropdown': { template: '<div><slot /><slot name="dropdown" /></div>' },
-        'el-dropdown-menu': { template: '<div><slot /></div>' },
-        'el-dropdown-item': { template: '<div><slot /></div>', props: ['command'] },
         ElTable: ElTableStub,
         ElTableColumn: ElTableColumnStub,
       },
@@ -800,12 +797,12 @@ describe('ProjectManagement', () => {
     expect(wrapper.text()).toContain('周期概览')
   })
 
-  it('switches cycle via the top filter and reloads projects', async () => {
-    vi.mocked(mockedApi.overview).mockResolvedValueOnce(overviewOf())
-    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({
-      active_cycle: { cycle_id: 2, cycle_name: '2026下半年', cycle_start_at: '2026-07-01', cycle_end_at: '2026-12-31' },
+  it('clears the selected project and reloads projects when switching cycle via the top filter', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', project_id: '3' })
+    vi.mocked(mockedApi.overview).mockImplementation(async cycleId => cycleId === 2 ? overviewOf({
+      active_cycle: overviewOf().cycles[1],
       projects: [{ project_id: 5, project_name: '运营中心项目', project_ref: 'project:c', status: 'STARTED' }],
-    }))
+    }) : overviewOf())
     const wrapper = mountView()
     await flushPromises()
 
@@ -813,11 +810,18 @@ describe('ProjectManagement', () => {
     expect(sidebar.props('cycles')).toEqual(overviewOf().cycles)
     expect(sidebar.props('activeCycleId')).toBe(1)
     expect(sidebar.props('showNodeStatus')).toBe(false)
-    sidebar.vm.$emit('select-cycle', '2')
+    expect(route.query.project_id).toBe('3')
+    const trigger = wrapper.get('.cycle-picker')
+    await trigger.trigger('click')
+    await vi.waitFor(() => expect(trigger.attributes('aria-expanded')).toBe('true'))
+    const options = document.querySelectorAll<HTMLElement>('.reference-cycle-popper [role="menuitem"]')
+    expect(options[1].textContent).toContain('起止时间：2026-07-01 - 2026-12-31')
+    options[1].click()
     await flushPromises()
 
+    expect(route.query).toMatchObject({ cycle_id: '2', management_role: 'project_admin' })
+    expect(route.query).not.toHaveProperty('project_id')
     expect(mockedApi.overview).toHaveBeenLastCalledWith(2, { management_role: 'project_admin' }, true)
-    expect(replace).toHaveBeenCalled()
     const labels = wrapper.findAll('.review-node').map(item => item.text())
     expect(labels).toEqual(['周期概览', '运营中心项目'])
   })

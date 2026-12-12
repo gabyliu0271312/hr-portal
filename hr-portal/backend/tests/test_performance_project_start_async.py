@@ -11,6 +11,18 @@ from app.scheduler.engine import SchedulerEngine
 from app.scheduler.models import ScheduledJob, JobRun
 
 
+def test_generic_scheduler_summary_omits_performance_payload_and_messages():
+    from app.scheduler.router import _job_summary
+
+    job = ScheduledJob(id=1, kind="performance_focus_scope", business_id=9, enabled=True, cron="manual",
+                       payload={"group_peoples": [[{"employee_no": "private-employee"}]]}, last_message="private-detail")
+    summary = _job_summary(job)
+    assert summary.payload == {} and summary.last_message is None
+    assert job.payload and job.last_message and summary.business_id == 9
+    job.kind = "table_sync"
+    assert _job_summary(job).payload == job.payload
+
+
 def project(status="DRAFT"):
     return PerformanceProject(id=31, project_ref="p31", cycle_ref="c1", name="项目", status=status,
                               administrators=[], evaluated_count=2,

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.performance.auth_context import PerformanceAccessContext, require_performance_permission
+from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.member_identity_service import hydrate_creator_avatars
 from app.performance.models import (
     PerformanceCycle,
@@ -123,6 +124,26 @@ class ReviewSubQuestionOption(BaseModel):
 
 class ReviewSubQuestionOptionListResponse(BaseModel):
     items: list[ReviewSubQuestionOption]
+
+
+def _update_fields(record, values):
+    changed = []
+    for field, value in values.items():
+        if getattr(record, field) != value:
+            setattr(record, field, value)
+            changed.append(field)
+    return sorted(changed)
+
+
+def _audit_review(db, context, record, action, *, changed_fields=(), source_question_id=None):
+    subject = "REVIEW_QUESTION" if isinstance(record, PerformanceReviewQuestion) else "REVIEW_RULE"
+    state = {"changed_fields": list(changed_fields)} if changed_fields else {}
+    if source_question_id is not None:
+        state["source_question_id"] = source_question_id
+    PerformanceAuditService(db).append_event(AuditEventInput(
+        event_type=f"{subject}_{action}", actor_type=context.subject_type, actor_ref=str(context.subject_id),
+        subject_type=subject, subject_ref=str(record.id), after_state=state,
+    ))
 
 
 def _config_summary(rule: PerformanceReviewRule) -> dict[str, Any]:
@@ -472,6 +493,8 @@ async def create_review_rule(
         created_by_ref=str(context.subject_id),
     )
     db.add(rule)
+    await db.flush()
+    _audit_review(db, context, rule, "CREATED")
     await db.commit()
     await db.refresh(rule)
     return _rule_detail(rule, is_used=False)
@@ -493,12 +516,12 @@ async def update_review_rule(
     is_used = await _is_rule_used(db, rule_id)
     if is_used:
         _validate_used_rule_update(rule, payload)
-    rule.name = payload.name.strip()
-    rule.review_type = payload.review_type
-    rule.config = payload.config
-    rule.remark = payload.remark
-    rule.created_by_type = context.subject_type
-    rule.created_by_ref = str(context.subject_id)
+    changed = _update_fields(rule, {
+        "name": payload.name.strip(), "review_type": payload.review_type,
+        "config": payload.config, "remark": payload.remark,
+    })
+    if changed:
+        _audit_review(db, context, rule, "UPDATED", changed_fields=changed)
     await db.commit()
     await db.refresh(rule)
     return _rule_detail(rule, is_used=is_used)
@@ -507,7 +530,7 @@ async def update_review_rule(
 @router.delete("/review-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_review_rule(
     rule_id: int,
-    _: PerformanceAccessContext = Depends(
+    context: PerformanceAccessContext = Depends(
         require_performance_permission("performance.configuration.manage")
     ),
     db: AsyncSession = Depends(get_session),
@@ -527,6 +550,7 @@ async def delete_review_rule(
             },
         )
     rule.status = "inactive"
+    _audit_review(db, context, rule, "DELETED", changed_fields=["status"])
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -648,9 +672,9 @@ async def get_review_question(
     return item
 
 
-def _apply_level_descriptions(rule: PerformanceReviewRule, descriptions: dict[str, str] | None) -> None:
+def _apply_level_descriptions(rule: PerformanceReviewRule, descriptions: dict[str, str] | None) -> bool:
     if descriptions is None:
-        return
+        return False
     if rule.review_type != "评级":
         raise HTTPException(status_code=422, detail={"code": "PERFORMANCE_REVIEW_LEVEL_INVALID", "message": "仅评级规则可配置等级描述"})
     config = rule.config or {}
@@ -660,10 +684,14 @@ def _apply_level_descriptions(rule: PerformanceReviewRule, descriptions: dict[st
     ids = [str(level.get("id") or level.get("code") or index) for index, level in enumerate(levels)]
     if len(ids) != len(set(ids)) or any(key not in ids or not isinstance(value, str) or len(value) > 1000 for key, value in descriptions.items()):
         raise HTTPException(status_code=422, detail={"code": "PERFORMANCE_REVIEW_LEVEL_INVALID", "message": "等级描述与评估规则不匹配"})
-    rule.config = {**config, "levels": [
+    updated_levels = [
         {**level, **({"description": descriptions[ids[index]]} if ids[index] in descriptions else {})}
         for index, level in enumerate(levels)
-    ]}
+    ]
+    if levels == updated_levels:
+        return False
+    rule.config = {**config, "levels": updated_levels}
+    return True
 
 
 @router.post(
@@ -706,8 +734,12 @@ async def create_review_question(
         created_by_type=context.subject_type,
         created_by_ref=str(context.subject_id),
     )
+    rule_changed = _apply_level_descriptions(rule, payload.level_descriptions)
     db.add(question)
-    _apply_level_descriptions(rule, payload.level_descriptions)
+    await db.flush()
+    _audit_review(db, context, question, "CREATED")
+    if rule_changed:
+        _audit_review(db, context, rule, "UPDATED", changed_fields=["config.levels.description"], source_question_id=question.id)
     await db.commit()
     await db.refresh(question)
     return _question_response(question, rule)
@@ -725,7 +757,7 @@ async def update_review_question(
     ),
     db: AsyncSession = Depends(get_session),
 ) -> ReviewQuestionResponse:
-    question = await db.get(PerformanceReviewQuestion, question_id)
+    question = await db.get(PerformanceReviewQuestion, question_id, with_for_update=True)
     if question is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -745,19 +777,18 @@ async def update_review_question(
                 detail={"code": "PERFORMANCE_PARENT_QUESTION_INVALID", "message": "父评估题关系无效"},
             )
 
-    question.language = payload.language
-    question.name = payload.name.strip()
-    question.description = payload.description
-    question.type = payload.type
-    question.is_sub_question = payload.is_sub_question
-    question.parent_question_id = payload.parent_question_id
-    question.rule_id = payload.rule_id
-    if payload.display_mode is not None:
-        question.display_mode = payload.display_mode
-    question.remark = payload.remark
-    question.created_by_type = context.subject_type
-    question.created_by_ref = str(context.subject_id)
-    _apply_level_descriptions(rule, payload.level_descriptions)
+    rule_changed = _apply_level_descriptions(rule, payload.level_descriptions)
+    changed = _update_fields(question, {
+        "language": payload.language, "name": payload.name.strip(), "description": payload.description,
+        "type": payload.type, "is_sub_question": payload.is_sub_question,
+        "parent_question_id": payload.parent_question_id, "rule_id": payload.rule_id,
+        "display_mode": question.display_mode if payload.display_mode is None else payload.display_mode,
+        "remark": payload.remark,
+    })
+    if changed:
+        _audit_review(db, context, question, "UPDATED", changed_fields=changed)
+    if rule_changed:
+        _audit_review(db, context, rule, "UPDATED", changed_fields=["config.levels.description"], source_question_id=question.id)
     await db.commit()
     await db.refresh(question)
     return _question_response(question, rule)
@@ -766,7 +797,7 @@ async def update_review_question(
 @router.delete("/review-questions/{question_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_review_question(
     question_id: int,
-    _: PerformanceAccessContext = Depends(
+    context: PerformanceAccessContext = Depends(
         require_performance_permission("performance.configuration.manage")
     ),
     db: AsyncSession = Depends(get_session),
@@ -782,5 +813,6 @@ async def delete_review_question(
         code, message = blocker
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": code, "message": message})
     await db.delete(question)
+    _audit_review(db, context, question, "DELETED")
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

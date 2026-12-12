@@ -20,13 +20,13 @@ beforeEach(() => {
   vi.mocked(projectManagementApi.overview).mockResolvedValue({ completion_nodes: [] } as any)
 })
 
-async function setup(component: any) {
+async function setup(component: any, entry = '/?cycle_id=9&management_role=hrbp&project_id=29&node_key=self-review') {
   const pinia = createPinia()
   setActivePinia(pinia)
   const context = usePerformanceProjectContextStore()
   context.setNavigation({ cycles: [], active_cycle: { cycle_id: 9, cycle_name: '测试周期', cycle_start_at: '', cycle_end_at: '' }, can_manage: true, can_review: true, review_projects: [] })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component }, { path: '/performance/project-management', name: 'PerformanceProjectManagement', component: { template: '<div />' } }] })
-  await router.push('/?cycle_id=9&management_role=hrbp&project_id=29&node_key=self-review')
+  await router.push(entry)
   await router.isReady()
   const wrapper = mount(component, { global: { plugins: [pinia, router], stubs: { UiPageHeader: true, PerformanceTaskHeader: true, PerformanceReminderPanel: true, PerformanceManagementTable: true, PerformanceSearchSelect: true, PerformanceTaskDelegationDialog: true, PerformanceConfirmDialog: true } } })
   await flushPromises()
@@ -79,13 +79,13 @@ describe('management child page context', () => {
     wrapper.unmount()
   })
 
-  it('clears the previous project when the calibration cycle changes', async () => {
-    const { wrapper, router } = await setup(ProjectCalibrationAuthorization)
-    wrapper.getComponent({ name: 'PerformanceSearchSelect' }).vm.$emit('update:modelValue', '10')
+  it('loads calibration authorizations for the new cycle when the route changes', async () => {
+    const { wrapper, router } = await setup(ProjectCalibrationAuthorization, '/?cycle_id=9&management_role=hrbp')
+    expect(projectManagementApi.calibrationAuthorization).toHaveBeenCalledWith(9)
+    vi.mocked(projectManagementApi.calibrationAuthorization).mockResolvedValueOnce({ cycle_id: 10, cycle_name: '新周期', items: [] })
+    await router.replace({ query: { ...router.currentRoute.value.query, cycle_id: '10' } })
     await flushPromises()
-    expect(router.currentRoute.value.query).toMatchObject({ cycle_id: '10', management_role: 'hrbp' })
-    expect(router.currentRoute.value.query.project_id).toBeUndefined()
-    expect(projectManagementApi.calibrationAuthorization).toHaveBeenLastCalledWith(10)
+    expect(vi.mocked(projectManagementApi.calibrationAuthorization).mock.calls).toEqual([[9], [10]])
     wrapper.unmount()
   })
 })
