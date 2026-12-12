@@ -609,9 +609,46 @@ def _card_progress_bar(percent: int) -> dict:
 
 
 
+@dataclass(frozen=True)
+class CardPerson:
+    name: str
+    open_id: str | None
+
+
+def _people_card_content(content):
+    if not isinstance(content, list):
+        return content, False
+    rendered = []
+    has_mention = False
+    for part in content:
+        if isinstance(part, CardPerson):
+            if isinstance(part.open_id, str) and re.fullmatch(r"ou_[A-Za-z0-9_-]+", part.open_id):
+                rendered.append(f"<at id={part.open_id}></at>")
+                has_mention = True
+                continue
+            part = " ".join(part.name.split()).translate(str.maketrans({char: "\\" + char for char in "\\`*_~[]<>&"}))
+        rendered.append(re.sub(r"<(?=\s*/?\s*at\b)", "&lt;", part, flags=re.IGNORECASE))
+    return "".join(rendered), has_mention
+
+
+def _people_card(title, content, button=None):
+    import json
+
+    elements = [{"tag": "markdown", "content": content or " "}]
+    if button is not None:
+        label, url = button
+        elements.extend([
+            {"tag": "hr"},
+            {"tag": "button", "text": {"tag": "plain_text", "content": label}, "type": "primary",
+             "behaviors": [{"type": "open_url", "default_url": url}]},
+        ])
+    return json.dumps({"schema": "2.0", "header": {"title": {"tag": "plain_text", "content": title or "通知"},
+        "template": "blue"}, "body": {"elements": elements}}, ensure_ascii=False)
+
+
 def build_markdown_card(
     title: str,
-    content: str,
+    content: str | list[str | CardPerson],
 ) -> str:
     """构建只包含标题和正文的飞书交互式卡片。
 
@@ -620,6 +657,9 @@ def build_markdown_card(
     """
     import json
 
+    content, has_mention = _people_card_content(content)
+    if has_mention:
+        return _people_card(title, content)
     card = {
         "config": {"wide_screen_mode": True},
         "header": {
@@ -637,7 +677,7 @@ def build_markdown_card(
 
 def build_action_card(
     title: str,
-    content: str,
+    content: str | list[str | CardPerson],
     button_text: str = "查看详情",
     button_url: str = "",
 ) -> str:
@@ -658,6 +698,9 @@ def build_action_card(
     """
     import json
 
+    content, has_mention = _people_card_content(content)
+    if has_mention:
+        return _people_card(title, content, (button_text, button_url))
     elements = [
         {
             "tag": "div",

@@ -1,4 +1,5 @@
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -64,8 +65,14 @@ def env(monkeypatch):
     actual_client = httpx.AsyncClient
     monkeypatch.setattr(feishu_client.httpx, 'AsyncClient', lambda **kwargs: actual_client(transport=httpx.MockTransport(response), **kwargs))
     logs = []
+
+    @asynccontextmanager
+    async def begin_nested():
+        with conn.begin_nested():
+            yield
+
     db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), scalar=AsyncMock(side_effect=conn.scalar),
-                         add=logs.append, flush=AsyncMock())
+                         add=logs.append, flush=AsyncMock(), begin_nested=begin_nested)
     yield SimpleNamespace(db=db, conn=conn, roster=roster, requests=requests, logs=logs, legacy=legacy)
     feishu_client._performance_client.cache_clear()
     conn.close()
@@ -87,6 +94,127 @@ async def test_independent_credentials_and_delivery_without_enabled_portal_accou
     assert env.logs[0].receiver_snapshot[0]['receiver_id'] == 'ou_new_' + no
     assert all('users' not in str(call.args[0]).split('FROM')[-1] for call in env.db.execute.await_args_list)
     env.legacy.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', [False, True])
+async def test_card_names_resolve_by_slot_not_display_name(env, action):
+    from app.integrations.feishu.schemas import CardButtonConfig
+    from app.performance.lifecycle_notifications import NoticePeople, body_payload
+
+    people = NoticePeople()
+    first = people.name('TEST', '同名😀')
+    second = people.name('DISABLED', '同名😀')
+    missing = people.name('FORMER', '历史姓名')
+    body = people.render(f'名称字段：同名😀\n{first} 与 {second} 和 {missing}；{second}')
+    persisted = json.loads(json.dumps(body_payload(body)))
+    config = await resolver.performance_notification_config(env.db, 'NOUSER',
+        message=MessageConfig(title_template='测试', content_template='{{body}}'),
+        card_button=CardButtonConfig(enabled=action, text='前往创梦绩效', url='https://app.invalid/detail'))
+    result = await service.send_notification(config, {'body': persisted['body']}, env.db,
+        card_mentions=persisted['card_mentions'])
+    assert result.status == 'success'
+    request = env.requests[-1][1]
+    assert request['receive_id'] == 'ou_new_NOUSER'
+    card = json.loads(request['content'])
+    assert card['schema'] == '2.0'
+    elements = card['body']['elements']
+    assert elements[0]['content'] == ('名称字段：同名😀\n<at id=ou_new_TEST></at> 与 <at id=ou_new_DISABLED></at>'
+                                      ' 和 历史姓名；<at id=ou_new_DISABLED></at>')
+    assert env.logs[0].rendered_content == '名称字段：同名😀\n同名😀 与 同名😀 和 历史姓名；同名😀'
+    assert [payload for path, payload in env.requests if path.endswith('/batch_get_id')] == [
+        {'emails': ['n@example.invalid']}, {'emails': ['tester@example.invalid']}, {'mobiles': ['+8613800000000']},
+    ]
+    if action:
+        assert [row['tag'] for row in elements] == ['markdown', 'hr', 'button']
+        assert elements[2]['text']['content'] == '前往创梦绩效'
+        assert elements[2]['behaviors'] == [{'type': 'open_url', 'default_url': 'https://app.invalid/detail'}]
+    else:
+        assert len(elements) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['blocked', 'preview', 'test_receiver', 'explicit_test'])
+async def test_native_card_people_do_not_escape_test_and_preview_modes(env, monkeypatch, scenario):
+    if scenario in ('blocked', 'test_receiver'):
+        env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode=scenario))
+    if scenario == 'preview':
+        monkeypatch.setattr(settings, 'FEISHU_NOTIFICATION_DELIVERY_ENABLED', False)
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template='原姓名'))
+    await service.send_notification(config, {}, env.db, is_test=scenario == 'explicit_test', card_mentions=[[0, 3, 'DISABLED']])
+    if scenario in ('blocked', 'preview'):
+        assert not env.requests
+    else:
+        lookups = [payload for path, payload in env.requests if path.endswith('/batch_get_id')]
+        assert lookups == [{'emails': ['tester@example.invalid' if scenario == 'test_receiver' else 'n@example.invalid']}]
+        card = json.loads(env.requests[-1][1]['content'])
+        assert card['elements'][0]['text']['content'] == '原姓名'
+        assert 'schema' not in card
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('conflict', ['recipient', 'other_person', 'database'])
+async def test_optional_mention_conflicts_and_lookup_failure_keep_plain_delivery(env, monkeypatch, conflict):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    replies = {
+        'recipient': ['ou_recipient', 'ou_recipient', 'ou_recipient'],
+        'other_person': ['ou_recipient', 'ou_shared', 'ou_shared'],
+        'database': ['ou_recipient', 'ou_first', SQLAlchemyError('mock query failed')],
+    }
+    monkeypatch.setattr(service, 'resolve_performance_open_id', AsyncMock(side_effect=replies[conflict]))
+    text = '甲和乙'
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template=text))
+    result = await service.send_notification(config, {}, env.db, card_mentions=[[0, 1, 'TEST'], [2, 3, 'DISABLED']])
+    assert result.status == 'success'
+    sent = env.requests[-1][1]
+    assert sent['receive_id'] == 'ou_recipient'
+    card = json.loads(sent['content'])
+    assert 'schema' not in card and card['elements'][0]['text']['content'] == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['blocked', 'test_receiver'])
+async def test_mention_resolution_honors_new_restrictive_delivery_mode(env, monkeypatch, mode):
+    resolve = service.resolve_performance_open_id
+
+    async def change_mode_during_lookup(db, employee, client):
+        result = await resolve(db, employee, client)
+        if employee == 'DISABLED':
+            env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode=mode))
+        return result
+
+    monkeypatch.setattr(service, 'resolve_performance_open_id', change_mode_during_lookup)
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template='原姓名'))
+    result = await service.send_notification(config, {}, env.db, card_mentions=[[0, 3, 'DISABLED']])
+    assert result.status == 'skipped' and 'NOTIFICATION_PREVIEW_ONLY' in result.errors
+    assert env.logs[0].result_snapshot[0]['status'] == 'preview_only'
+    assert not any(path.endswith('/im/v1/messages') for path, _ in env.requests)
+
+
+@pytest.mark.asyncio
+async def test_generic_chat_card_does_not_trigger_with_structured_people(env, monkeypatch):
+    from app.integrations.feishu.schemas import FixedChatsRule
+
+    chat = SimpleNamespace(send_interactive_card_to_chat=AsyncMock(return_value={'data': {'message_id': 'generic'}}))
+    monkeypatch.setattr(service, 'get_feishu_client', lambda: chat)
+    config = NotificationConfig(receivers=[FixedChatsRule(type='fixed_chats', chat_ids=['oc_chat'])],
+        message=MessageConfig(content_template='原姓名'))
+    assert (await service.send_notification(config, {}, env.db, card_mentions=[[0, 3, 'DISABLED']])).ok
+    assert env.requests == []
+    chat_id, payload = chat.send_interactive_card_to_chat.await_args.args
+    assert chat_id == 'oc_chat' and json.loads(payload)['elements'][0]['text']['content'] == '原姓名'
+
+
+def test_shared_card_builder_requires_a_typed_valid_open_id_for_new_mentions():
+    parts = [feishu_client.CardPerson('没有有效 ID', 'ou_bad><at id=all'), ' <at id=all></at> ',
+             feishu_client.CardPerson('真实姓名', 'ou_valid_user')]
+    card = json.loads(feishu_client.build_markdown_card('标题', parts))
+    content = card['body']['elements'][0]['content']
+    assert content.count('<at ') == 1 and '<at id=ou_valid_user></at>' in content
+    assert content.startswith('没有有效 ID') and '<at id=all>' not in content
+    legacy = json.loads(feishu_client.build_action_card('标题', '普通报表正文', '打开报表', 'https://app.invalid/report'))
+    assert 'schema' not in legacy and legacy['elements'][2]['actions'][0]['url'] == 'https://app.invalid/report'
 
 
 @pytest.mark.asyncio

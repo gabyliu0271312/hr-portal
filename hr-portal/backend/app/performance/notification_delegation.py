@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.performance.calibration_completion_service import distribution_tips, member_key
 from app.performance.calibration_service import calibration_task_scope
 from app.performance.calibration_workspace_service import group_completed, scope_groups
-from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, bold_card_name
+from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, NoticePeople, body_payload, bold_card_name
 from app.performance.models import (
     PROJECT_STATUS_STARTED,
     PerformanceAuthorizationSnapshotPerson,
@@ -80,13 +80,13 @@ async def _names(db, tasks, actor_ref=None):
     return members, (next(iter(actors)) if len(actors) == 1 else None)
 
 
-def _stage_lines(rows, members, action):
-    stages = defaultdict(list)
+def _stage_lines(rows, members, action, people):
+    stages = defaultdict(dict)
     for task, node in rows:
         name = members.get(member_key(task))
-        if name and name not in stages[node.name]:
-            stages[node.name].append(name)
-    return "\n\n".join(f"{action}任务：{bold_card_name(name)}\n被评估人：{'、'.join(people)}" for name, people in stages.items())
+        if name and task.target_employee_no not in stages[node.name]:
+            stages[node.name][task.target_employee_no] = people.name(task.target_employee_no, name)
+    return "\n\n".join(f"{action}任务：{bold_card_name(name)}\n被评估人：{'、'.join(names.values())}" for name, names in stages.items())
 
 
 async def _active_records(db, tasks):
@@ -173,8 +173,12 @@ async def refresh_calibration_grant(db, recipient, payload, now):
             ends.append(end)
     if not eligible:
         return None
-    body = _calibration_grant_body(guard["actor_name"], guard["origin"], len(members)) if guard.get("delayed") else payload["body"]
-    return {**payload, "body": body, "guard": {**guard, "items": eligible}}, max(starts, default=now), min(ends) + timedelta(days=7) if ends else None
+    if guard.get("delayed"):
+        people = NoticePeople()
+        actor = people.name(guard.get("actor_no"), guard["actor_name"])
+        origin = people.name(guard.get("origin_no"), guard["origin"])
+        payload = {**payload, **body_payload(people.render(_calibration_grant_body(actor, origin, len(members))))}
+    return {**payload, "guard": {**guard, "items": eligible}}, max(starts, default=now), min(ends) + timedelta(days=7) if ends else None
 
 
 async def enqueue_delegation_created(db, project, node, task, record, actor_name=None, *, now=None):
@@ -204,13 +208,16 @@ async def enqueue_delegation_created(db, project, node, task, record, actor_name
         _members, origin_name = await _names(db, [task], str(task.handler_ref))
         if not actor_name or (record.grantor_employee_no != str(task.handler_ref) and not origin_name):
             return
-        origin = "Ta" if record.grantor_employee_no == str(task.handler_ref) else origin_name
+        origin_no = None if record.grantor_employee_no == str(task.handler_ref) else str(task.handler_ref)
+        origin = origin_name if origin_no else "Ta"
         count = len({member_key(item) for item in group["tasks"]})
-        body = _calibration_grant_body(actor_name, origin, count)
+        people = NoticePeople()
+        body = people.render(_calibration_grant_body(people.name(record.grantor_employee_no, actor_name),
+            people.name(origin_no, origin), count))
         delayed = start is not None and start > now
         key = group["scope_key"] if delayed else str(record.id)
         guard = _grant_guard(rows if delayed else [(task, node, project, record)], calibration=True)
-        guard.update(actor_name=actor_name, origin=origin, delayed=delayed)
+        guard.update(actor_name=actor_name, actor_no=record.grantor_employee_no, origin=origin, origin_no=origin_no, delayed=delayed)
         await enqueue(db, "cal_authorized", key, recipient, "校准任务授权提醒", body,
                       _review_path(cycle, project, node), due_at=start if delayed else now,
                       expires_at=max(end, now) + timedelta(days=7) if end else None,
@@ -240,20 +247,23 @@ async def enqueue_delegation_created(db, project, node, task, record, actor_name
         return
     transfer = record.authorization_type == "TRANSFER"
     first_task, first_node, first_project, _ = rows[0]
+    people = NoticePeople()
+    grantor = people.name(record.grantor_employee_no, actor_name)
     if transfer:
         records = await _active_records(db, [first_task])
         _members, origin = await _names(db, [first_task], str(first_task.handler_ref))
         if not origin:
             return
         title = "绩效任务转交通知"
-        body = f"@{actor_name} 已将@{origin}的以下评估任务转交给你。"
+        origin = people.name(first_task.handler_ref, origin)
+        body = f"{grantor} 已将{origin}的以下评估任务转交给你。"
     else:
         title = "绩效评估授权通知"
-        body = f"{actor_name} 已将以下各被评估人的任务授权给你。"
-    body += "\n" + _stage_lines([(row[0], row[1]) for row in rows], members, "转交" if transfer else "授权")
+        body = f"{grantor} 已将以下各被评估人的任务授权给你。"
+    body += "\n" + _stage_lines([(row[0], row[1]) for row in rows], members, "转交" if transfer else "授权", people)
     body += "\n\n" + _cycle_lines(cycle)
     await enqueue(db, "task_transferred" if transfer else "task_authorized", str(batch_id or record.id), recipient,
-                  title, body, _review_path(cycle, first_project, first_node),
+                  title, people.render(body), _review_path(cycle, first_project, first_node),
                   due_at=now + timedelta(minutes=1) if batch_id else now,
                   expires_at=now + timedelta(days=7), guard=_grant_guard(rows), replace=bool(batch_id))
 
@@ -298,6 +308,8 @@ async def enqueue_delegation_revoked(db, actor, changes, revoked_at, actor_name=
         display = actor_name or trusted_actor
         if not display:
             continue
+        people = NoticePeople()
+        display = people.name(actor.actor_ref if actor.actor_type == "EMPLOYEE" else None, display)
         path = None
         if kind == "cal_auth_revoked":
             title = "校准任务授权已撤销"
@@ -311,17 +323,18 @@ async def enqueue_delegation_revoked(db, actor, changes, revoked_at, actor_name=
                 if not recipient_name:
                     continue
                 title = "绩效任务转交已撤销"
-                body = f"@{display} 已撤销转交以下评估任务给@{recipient_name}，你需要完成以下人员的评估。"
+                recipient_name = people.name(record.recipient_employee_no, recipient_name)
+                body = f"{display} 已撤销转交以下评估任务给{recipient_name}，你需要完成以下人员的评估。"
                 path = "/performance/workbench?" + urlencode({"cycle_id": cycle.id})
             elif kind == "task_transfer_revoked":
                 title = "绩效任务转交已撤销"
-                body = f"@{display} 已撤销转交给你的以下评估任务。"
+                body = f"{display} 已撤销转交给你的以下评估任务。"
             else:
                 title = "绩效任务授权已撤销"
                 body = f"{display} 已撤销授权给你的以下评估任务。"
-            body += "\n" + _stage_lines([(row[2], row[1]) for row in rows], members, "转交" if kind == "task_transfer_revoked" else "授权")
+            body += "\n" + _stage_lines([(row[2], row[1]) for row in rows], members, "转交" if kind == "task_transfer_revoked" else "授权", people)
             body += "\n\n" + _cycle_lines(cycle)
-        await enqueue(db, kind, key + (":restored" if restored else ""), recipient, title, body, path,
+        await enqueue(db, kind, key + (":restored" if restored else ""), recipient, title, people.render(body), path,
                       expires_at=revoked_at + timedelta(days=7), guard={
                           "type": "delegation:restored" if restored else "delegation:lost",
                           "items": [[row[2].id, row[3].id] for row in rows],
@@ -377,14 +390,17 @@ async def enqueue_calibration_result_change(db, project, node, task, actor, prev
     name = members.get(member_key(task))
     if not display or not name:
         return
+    people = NoticePeople()
+    display = people.name(actor.actor_ref if actor.actor_type == "EMPLOYEE" else None, display)
+    name = people.name(task.target_employee_no, name)
     tasks, records = await _phase_rows(db, project, node, task)
     target = member_key(task)
     overlapping_ids = {item.id for item in tasks if member_key(item) == target}
-    people = {str(item.handler_ref) for item in tasks if item.id in overlapping_ids} | {
+    recipients = {str(item.handler_ref) for item in tasks if item.id in overlapping_ids} | {
         record.recipient_employee_no for record in records if record.task_id in overlapping_ids
     }
     result_cache = {}
-    for recipient in sorted(people - {str(actor.actor_ref), ""}):
+    for recipient in sorted(recipients - {str(actor.actor_ref), ""}):
         candidates = []
         for group in scope_groups(project, node, tasks, records, recipient):
             if group["read_only"] or not group_completed(group):
@@ -412,7 +428,7 @@ async def enqueue_calibration_result_change(db, project, node, task, actor, prev
             title = "绩效结果变更"
             body = f"{display} 修改了 {name} 的绩效评估结果。\n{_cycle_lines(cycle)}"
         await enqueue(db, "cal_result_changed", f"{project.id}:{task.member_snapshot_id}:{task.target_employee_no}:{revision}", recipient,
-                      title, body, path, button_text=PERFORMANCE_CARD_BUTTON if distribution else "前往查看",
+                      title, people.render(body), path, button_text=PERFORMANCE_CARD_BUTTON if distribution else "前往查看",
                       expires_at=datetime.now(UTC) + timedelta(days=7), guard={
                           "type": "delegation:calibration_result_changed", "source": task.id, "scope_keys": [item[0]["scope_key"] for item in affected],
                       })

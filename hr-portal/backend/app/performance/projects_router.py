@@ -8433,10 +8433,17 @@ async def create_task_delegation(
             content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。",
         ))
         if config:
-            from app.performance.lifecycle_notifications import bold_card_name
+            from app.integrations.feishu.template_renderer import render_template
+            from app.performance.lifecycle_notifications import NoticePeople, bold_card_name
 
-            notice_result = await send_notification(config, {"project_name": bold_card_name(project.name), "node_name": bold_card_name(node.name), "recipient_name": recipient.display_name}, db,
-                biz_type="performance_task_authorization", biz_id=str(record.id))
+            values = {"project_name": bold_card_name(project.name), "node_name": bold_card_name(node.name),
+                      "recipient_name": recipient.display_name}
+            people = NoticePeople()
+            rendered, _ = render_template(config.message.content_template, {
+                **values, "recipient_name": people.name(recipient.employee_no, recipient.display_name),
+            })
+            notice_result = await send_notification(config, values, db,
+                biz_type="performance_task_authorization", biz_id=str(record.id), card_mentions=people.render(rendered).mentions)
             notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
         else:
             notification_status = "recipient_unmapped"
@@ -8691,7 +8698,7 @@ async def project_management_reminder_request_status(
 
 
 
-async def _performance_task_reminder_message(task, project, node, actor, db):
+async def _performance_task_reminder_message(task, project, node, actor, db, *, reminder_employee_no=None):
     member = await db.scalar(select(PerformanceProjectMember).where(
         PerformanceProjectMember.snapshot_id == task.member_snapshot_id,
         PerformanceProjectMember.employee_no == getattr(task, "target_employee_no", ""),
@@ -8704,7 +8711,7 @@ async def _performance_task_reminder_message(task, project, node, actor, db):
         available_at=getattr(task, "available_at", None), due_at=getattr(task, "due_at", None),
     ), SimpleNamespace(node_id=getattr(node, "node_id", ""), config=getattr(node, "config", {})),
         SimpleNamespace(settings=getattr(project, "settings", {})))[1]
-    from app.performance.lifecycle_notifications import bold_card_name, local_date, local_time
+    from app.performance.lifecycle_notifications import NoticePeople, bold_card_name, local_date, local_time
 
     values = {
         "title": f"{node.name}任务提醒",
@@ -8716,12 +8723,14 @@ async def _performance_task_reminder_message(task, project, node, actor, db):
         "cycle_end_at": cycle.end_at.isoformat() if getattr(cycle, "end_at", None) else None,
         "reminder_name": actor.display_name if getattr(actor, "display_name", None) else getattr(actor, "effective_employee_no", None) or getattr(actor, "subject_id", ""), "assessee_name": assessee_name,
     }
-    values["content"] = "\n".join([
+    people = NoticePeople()
+    reminder = people.name(reminder_employee_no, str(values["reminder_name"]))
+    values["content"] = people.render("\n".join([
         values["description"], f"• {bold_card_name(node.name)}",
         f"截止时间：{local_time(deadline)}", f"评估周期：{values['cycle_name']}",
         f"周期范围：{local_date(getattr(cycle, 'start_at', None))} - {local_date(getattr(cycle, 'end_at', None))}",
-        "", f"提醒人：{values['reminder_name']}",
-    ])
+        "", f"提醒人：{reminder}",
+    ]))
     return values
 
 
@@ -8761,7 +8770,13 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         ))
         await db.flush()
         return False, "NOTIFICATION_PREVIEW_ONLY"
-    message = await _performance_task_reminder_message(task, project, node, actor, db)
+    from app.integrations.feishu.receiver_resolver import PerformanceEmployeeNotification
+
+    reminder_employee_no = (getattr(actor, "effective_employee_no", None) if isinstance(config, PerformanceEmployeeNotification)
+        and getattr(actor, "display_name", None) and not getattr(actor, "switch_session_id", None) else None)
+    message = await _performance_task_reminder_message(task, project, node, actor, db,
+        reminder_employee_no=reminder_employee_no)
+    mentions = message["content"].mentions
     result = await send_notification(
         config,
         {**message, "employee_no": task.target_employee_no, "project_id": project.id, "task_id": task.id, "project_name": project.name, "node_name": node.name},
@@ -8769,6 +8784,7 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         biz_type="performance_task_reminder",
         biz_id=str(task.id),
         triggered_by=int(actor.subject_id) if actor.subject_type != "EMPLOYEE" and str(actor.subject_id).isdigit() else None,
+        **({"card_mentions": mentions} if mentions else {}),
     )
     if "NOTIFICATION_PREVIEW_ONLY" in getattr(result, "errors", []):
         return False, "NOTIFICATION_PREVIEW_ONLY"
