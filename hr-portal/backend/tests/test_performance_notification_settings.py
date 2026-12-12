@@ -587,6 +587,10 @@ async def test_offboarding_groups_same_reviewer_and_hrbp_across_projects_and_rec
     sends = {call.args[3]: call for call in enqueue.await_args_list}
     assert sends["H1"].args[2] == [2, "M"]
     assert "2 名下级" in sends["H1"].args[5] and sends["H1"].args[5].endswith("成员甲、成员乙")
+    body = notices.body_payload(sends["H1"].args[5])
+    assert [(body["body"][start:end], employee) for start, end, employee in body["card_mentions"]] == [
+        ("评估人", "M"), ("成员甲", "E1"), ("成员乙", "E2"),
+    ]
     assert "1 名下级" in sends["H2"].args[5] and "成员乙" not in sends["H2"].args[5]
     assert sends["H1"].args[6].endswith("management_role=hrbp&tab=members") and sends["H1"].kwargs["scoped_link"]
     guard = sends["H1"].kwargs["guard"]

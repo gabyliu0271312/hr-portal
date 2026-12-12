@@ -1045,23 +1045,24 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
         return await execute(stmt)
 
     db.execute = roster_rows
-    lookup = AsyncMock(return_value="ou_new_R1")
+    lookup = AsyncMock(side_effect=["ou_new_R1", "ou_new_M1"])
     client = SimpleNamespace(send_interactive_card_to_user=AsyncMock(return_value={"data": {"message_id": "mock"}}))
     monkeypatch.setattr(notification_service, "get_performance_feishu_client", lambda: client)
     monkeypatch.setattr(notification_service, "resolve_performance_open_id", lookup)
     monkeypatch.setattr(shared, "_send_performance_task_reminder", sender.real_sender)
     response = await sending(db, context, [2])
     assert response["accepted_task_ids"] == [2]
-    lookup.assert_awaited_once_with(db, "R1", client)
+    assert [call.args for call in lookup.await_args_list] == [(db, "R1", client), (db, "M1", client)]
     receiver, card_json = client.send_interactive_card_to_user.await_args.args
     assert receiver == "ou_new_R1"
     card = json.loads(card_json)
     assert card["header"]["title"] == {"tag": "plain_text", "content": "环节12任务提醒"}
-    assert card["elements"][0]["text"]["tag"] == "lark_md"
-    assert "• **环节12**\n" in card["elements"][0]["text"]["content"]
-    action = card["elements"][2]["actions"][0]
-    assert action["text"]["content"] == "前往创梦绩效"
-    assert action["url"].startswith("https://example.invalid/performance/feishu/entry?redirect=")
+    elements = card["body"]["elements"]
+    assert card["schema"] == "2.0" and elements[0]["tag"] == "markdown"
+    assert "• **环节12**\n" in elements[0]["content"]
+    assert "提醒人：<at id=ou_new_M1></at>" in elements[0]["content"] and "ou_new_R1" not in elements[0]["content"]
+    assert elements[2]["text"]["content"] == "前往创梦绩效"
+    assert elements[2]["behaviors"][0]["default_url"].startswith("https://example.invalid/performance/feishu/entry?redirect=")
 
 
 @pytest.mark.asyncio

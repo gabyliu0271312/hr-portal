@@ -8,7 +8,7 @@ from sqlalchemy.orm import aliased
 
 from app.performance.assessment_roles import ROLE_LINE_MANAGER, ROLE_REVIEWER_360, node_role_code
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
-from app.performance.lifecycle_notifications import BEIJING as SHANGHAI, bold_card_name, cycle_lines, local_date as _day
+from app.performance.lifecycle_notifications import BEIJING as SHANGHAI, NoticePeople, bold_card_name, cycle_lines, local_date as _day
 from app.performance.models import (
     PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle, PerformanceHrbpPermission, PerformanceLifecycleNotification,
@@ -71,12 +71,18 @@ async def _has_hrbp_team(db, cycle, recipient):
 
 
 async def hrbp_permission_notice(db, cycle, context, permission, action, *, before=None):
+    from app.performance.auth_context import PerformanceIdentityMappingConflict, resolve_performance_employee_no
     from app.performance.lifecycle_notifications import enqueue
 
     recipient = before["hrbp"] if action == "remove" else permission.hrbp_employee_no
     old_scope = "、".join((before or {}).get("scope") or []) or "—"
     current_scope = "、".join(permission.scope or []) or "—"
-    actor = context.display_name
+    try:
+        actor_no = await resolve_performance_employee_no(db, context)
+    except PerformanceIdentityMappingConflict:
+        actor_no = None
+    people = NoticePeople()
+    actor = people.name(actor_no, context.display_name)
     if action == "change":
         body = f"{actor}已修改你的 HRBP 权限\n周期：{cycle.name}\n修改前权限范围：{old_scope}\n修改后权限范围：{current_scope}"
     else:
@@ -84,7 +90,7 @@ async def hrbp_permission_notice(db, cycle, context, permission, action, *, befo
         body = f"{actor}已{verb} HRBP 权限\n周期：{cycle.name}\n权限范围：{scope}"
     path = _management_path(cycle) if action != "remove" and await _has_hrbp_team(db, cycle, recipient) else None
     await enqueue(db, "hrbp_permission", f"{permission.id}:{action}:{uuid4().hex}", recipient,
-        "HRBP 权限变更通知", body, path, guard={"type": "people:hrbp", "cycle_ref": cycle.cycle_ref,
+        "HRBP 权限变更通知", people.render(body), path, guard={"type": "people:hrbp", "cycle_ref": cycle.cycle_ref,
             "cycle_id": cycle.id, "requires_team": path is not None, "active": action != "remove",
             "scope": list(permission.scope or []) if action != "remove" else [],
             "invisible_people": list(permission.invisible_people or []) if action != "remove" else []})
@@ -171,14 +177,23 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
         ))).scalars().all()
         names = {item.employee_no: item.display_name for item in people}
         portal_names = {str(item.portal_user_id): item.display_name for item in people if item.portal_user_id}
+        portal_refs = {}
+        for item in people:
+            if item.portal_user_id:
+                portal_refs.setdefault(str(item.portal_user_id), set()).add(item.employee_no)
+        notice_people = NoticePeople()
         lines = []
         for event in events:
             member_name = (event.after_state or {}).get("display_name") or names.get(event.employee_no)
             if not member_name:
                 continue
             actor = names.get(event.actor_ref) if event.actor_type == "EMPLOYEE" else portal_names.get(event.actor_ref)
+            refs = portal_refs.get(event.actor_ref, ()) if event.actor_type == "PORTAL_USER" else ()
+            actor_no = event.actor_ref if event.actor_type == "EMPLOYEE" else next(iter(refs)) if len(refs) == 1 else None
             action = "新增了" if event.event_type == "PROJECT_REVIEWEE_ADDED" else "删除了"
-            lines.append(f"• {actor or ('系统' if event.actor_type == 'SYSTEM' else '管理员')}{action}{member_name}")
+            by = notice_people.name(actor_no, actor) if actor else ("系统" if event.actor_type == "SYSTEM" else "管理员")
+            person_name = notice_people.name(event.employee_no, member_name)
+            lines.append(f"• {by}{action}{person_name}")
         cycle = await _cycle(db, row)
         if not lines or cycle is None:
             continue
@@ -187,7 +202,7 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
             if not await confirmed_project_administrator(db, row, recipient):
                 continue
             count += await enqueue(db, "member_change", f"{row.id}:{_day(end)}", recipient, f"{_day(end)}绩效人员变动",
-                f"{bold_card_name(row.name)} 发生 {len(lines)} 次人员变动：\n" + "\n".join(lines), path,
+                notice_people.render(f"{bold_card_name(row.name)} 发生 {len(lines)} 次人员变动：\n" + "\n".join(lines)), path,
                 due_at=end, expires_at=end + timedelta(hours=2), guard={"type": "people:admin", "project_id": row.id})
     return count
 
@@ -319,16 +334,18 @@ async def collect_late_feedback_notices(db, now):
             for recipient, (task_id, node) in (await _late_feedback_targets(
                     db, source, project, source_node, row.recipient, submitted_at, now)).items():
                 group = groups.setdefault((recipient, row.due_at), {"members": {}, "pairs": [], "node": node})
-                name, total = group["members"].get(member.id, (member.display_name, 0))
-                group["members"][member.id] = (name, total + 1)
+                employee, name, total = group["members"].get(member.id, (source.target_employee_no, member.display_name, 0))
+                group["members"][member.id] = (employee, name, total + 1)
                 group["pairs"].append([source.id, task_id, guard["submitted_at"]])
                 if (node.node_order, node.id) < (group["node"].node_order, group["node"].id):
                     group["node"] = node
                 row.outcome = "MERGED"
         for (recipient, due), group in groups.items():
-            lines = "\n".join(f"{name}收到 {total} 条新评价" for name, total in group["members"].values())
+            people = NoticePeople()
+            lines = "\n".join(f"{people.name(employee, name)}收到 {total} 条新评价" for employee, name, total in group["members"].values())
+            body = people.render(f"有成员收到新的 360 评价，可前往查看评价详情。\n{lines}\n\n{cycle_lines(cycle)}")
             count += await enqueue(db, "late_360_feedback", [project.id, due.isoformat()], recipient,
-                "被评估人收到新的 360 评价", f"有成员收到新的 360 评价，可前往查看评价详情。\n{lines}\n\n{cycle_lines(cycle)}",
+                "被评估人收到新的 360 评价", body,
                 _review_path(cycle, project, group["node"]), due_at=due, expires_at=due + timedelta(hours=2),
                 guard={"type": "people:late_360", "project_id": project.id, "pairs": group["pairs"]})
     return count
@@ -347,8 +364,11 @@ async def invite_notice(db, project, task, node, actor, evaluation, invite_due, 
     if not getattr(cycle, "id", None) or inviter is None or reviewee is None or reviewee.snapshot_id != evaluation.member_snapshot_id:
         return
     due_label = invite_due.astimezone(SHANGHAI).strftime("%Y-%m-%d %H:%M")
+    people = NoticePeople()
+    sender = people.name(actor.actor_ref, inviter.display_name)
+    target = people.name(task.target_employee_no, reviewee.display_name)
     await enqueue(db, "late_360_invite", str(evaluation.id), str(evaluation.handler_ref), "360° 评估邀请",
-        f"{inviter.display_name} 邀请你对 {reviewee.display_name} 进行 360° 评估。\n截止时间：{due_label}\n{cycle_lines(cycle)}",
+        people.render(f"{sender} 邀请你对 {target} 进行 360° 评估。\n截止时间：{due_label}\n{cycle_lines(cycle)}"),
         _review_path(cycle, project, node), guard={"type": "people:invite", "project_id": project.id, "task_id": evaluation.id})
 
 
@@ -379,8 +399,13 @@ async def removed_reviewer_notice(db, project, task, node, actor, evaluation, ev
     member = await _latest_member(db, project, task.target_employee_no)
     if not all((cycle, operator, reviewer, member)):
         return
+    people = NoticePeople()
+    sender = people.name(actor.actor_ref, operator.display_name)
+    target = people.name(task.target_employee_no, member.display_name)
+    removed = people.name(evaluation.handler_ref, reviewer.display_name)
+    body = people.render(f"{sender} 删除了你为 {target} 邀请的 360° 评估人 {removed} ，如有疑问，请与删除操作人沟通或再次邀请。\n{cycle_lines(cycle)}")
     await enqueue(db, "removed_360_reviewer", f"{evaluation.id}:{revoked_at.isoformat()}", original, "360° 评估人被删除",
-        f"{operator.display_name} 删除了你为 {member.display_name} 邀请的 360° 评估人 {reviewer.display_name} ，如有疑问，请与删除操作人沟通或再次邀请。\n{cycle_lines(cycle)}",
+        body,
         "/performance/workbench?" + urlencode({"cycle_id": cycle.id}), button_text="前往查看", guard={"type": "people:removed_invite",
             "project_id": project.id, "task_id": evaluation.id, "source_event": event.id, "node_id": node.node_id})
 
@@ -487,9 +512,12 @@ async def collect_leaver_notices(db, now, *, enabled_since):
                 group[3].setdefault(str(row.id), {})[str(task_id)] = member.employee_no
     count = 0
     for (cycle_id, reviewer, recipient), (cycle, handler, members, projects) in groups.items():
-        names = "、".join(name for _, name in sorted(members.items()))
+        people = NoticePeople()
+        names = "、".join(people.name(employee, name) for employee, name in sorted(members.items()))
+        leaver = people.name(reviewer, handler.display_name)
+        body = people.render(f"{leaver}已离职，Ta 的 {len(members)} 名下级有绩效任务待完成，请将这些员工的绩效任务授权给他人完成。\n被评估人：{names}")
         count += await enqueue(db, "reviewer_offboarding", [cycle_id, reviewer], recipient, "评估人离职提醒",
-            f"{handler.display_name}已离职，Ta 的 {len(members)} 名下级有绩效任务待完成，请将这些员工的绩效任务授权给他人完成。\n被评估人：{names}",
+            body,
             _management_path(cycle, tab="members"), due_at=now, expires_at=now + timedelta(hours=2), replace=True, scoped_link=True,
             guard={"type": "people:leaver_group", "cycle_id": cycle_id, "reviewer": reviewer, "projects": projects})
     return count

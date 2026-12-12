@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.integrations.feishu.feishu_client import (
+    CardPerson,
     FeishuClientError,
     build_action_card,
     build_completion_card,
@@ -140,6 +141,8 @@ async def send_notification(
     is_test: bool = False,
     triggered_by: int | None = None,
     automation_execution_id: int | None = None,
+    *,
+    card_mentions=None,
 ) -> NotificationSendResponse:
     """执行通知发送（测试发送和正式发送共用此方法，通过 is_test 区分）。
 
@@ -296,8 +299,15 @@ async def send_notification(
         result_snapshot.append({"source": err.rule_type, "status": "resolve_error", "msg": err.message})
 
     for receiver in resolve_result.receivers:
+        content = rendered_content
+        if card_mentions and not config.require_completion and (
+                getattr(config.card_button, "enabled", False) or config.message.message_format == "markdown"):
+            native = (performance and not is_test and delivery_mode == "normal"
+                      and len(resolve_result.receivers) == 1 and receiver.receiver_type == "user")
+            known = {config.recipient_employee_no: receiver.receiver_id} if native else {}
+            content = await _mention_content(db, client if native else None, rendered_content, card_mentions, known)
         send_result = await _send_to_one(
-            client, receiver, config, rendered_title, rendered_content,
+            client, receiver, config, rendered_title, content,
             context=context,
             notification_log_id=log.id if config.require_completion else None,
             biz_type=biz_type,
@@ -345,12 +355,32 @@ async def send_notification(
     )
 
 
+async def _mention_content(db, client, content, mentions, known):
+    parts, cursor = [], 0
+    for span in mentions:
+        if not isinstance(span, (list, tuple)) or len(span) != 3:
+            continue
+        start, end, employee = span
+        if not (isinstance(start, int) and isinstance(end, int) and cursor <= start < end <= len(content)
+                and isinstance(employee, str) and employee):
+            continue
+        if client is not None and employee not in known:
+            try:
+                known[employee] = await resolve_performance_open_id(db, employee, client)
+            except FeishuClientError:
+                known[employee] = None
+        parts.extend((content[cursor:start], CardPerson(content[start:end], known.get(employee))))
+        cursor = end
+    parts.append(content[cursor:])
+    return parts
+
+
 async def _send_to_one(
     client,
     receiver: ResolvedReceiver,
     config: NotificationConfig,
     title: str,
-    content: str,
+    content: str | list[str | CardPerson],
     context: dict[str, Any] | None = None,
     notification_log_id: int | None = None,
     biz_type: str | None = None,

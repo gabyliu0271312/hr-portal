@@ -1,7 +1,9 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
+import re
 from urllib.parse import urlencode, unquote, urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -21,6 +23,41 @@ _CARD_NAME_ESCAPE = str.maketrans({char: "\\" + char for char in "\\`*_~[]<>"})
 def bold_card_name(name):
     label = " ".join(name.splitlines()).strip().translate(_CARD_NAME_ESCAPE)
     return f"**{label}**" if label else ""
+
+
+class _NoticeBody(str):
+    def __new__(cls, text, mentions=()):
+        body = super().__new__(cls, text)
+        body.mentions = mentions
+        return body
+
+
+class NoticePeople:
+    def __init__(self):
+        self._prefix = f"[person:{uuid4().hex}:"
+        self._names = []
+
+    def name(self, employee_no, display_name):
+        if not employee_no or not display_name:
+            return display_name
+        token = f"{self._prefix}{len(self._names)}]"
+        self._names.append((str(employee_no), display_name))
+        return token
+
+    def render(self, body):
+        text, mentions, end, offset = [], [], 0, 0
+        for match in re.finditer(re.escape(self._prefix) + r"(\d+)\]", body):
+            employee_no, display_name = self._names[int(match[1])]
+            text.extend((body[end:match.start()], display_name))
+            start = offset + match.start() - end
+            offset = start + len(display_name)
+            mentions.append([start, offset, employee_no])
+            end = match.end()
+        return _NoticeBody("".join(text) + body[end:], mentions)
+
+
+def body_payload(body):
+    return {"body": str(body), "card_mentions": body.mentions} if getattr(body, "mentions", None) else {"body": str(body)}
 
 
 def local_date(value):
@@ -72,7 +109,7 @@ async def enqueue(db, kind, key, recipient, title, body, path=None, *, due_at=No
         return False
     due_at = due_at or datetime.now(UTC)
     statement = insert(Notice).values(kind=kind, event_key=event_key, recipient=recipient,
-        payload={"title": title, "body": body, "path": path, "guard": guard, "button_text": button_text},
+        payload={"title": title, **body_payload(body), "path": path, "guard": guard, "button_text": button_text},
         due_at=due_at, expires_at=expires_at or (due_at + timedelta(days=1)))
     if replace:
         statement = statement.on_conflict_do_update(index_elements=[Notice.event_key],
@@ -251,8 +288,10 @@ async def dispatch_notifications(db, ids, run_id):
             _retry(row, now, "RECIPIENT_UNMAPPED")
             continue
         delivery_mode = await _global_delivery_mode(db)
+        mentions = row.payload.get("card_mentions")
         result = await send_notification(config, {"title": row.payload["title"], "body": row.payload["body"]}, db,
-            is_test=delivery_mode == "test_receiver", biz_type="performance_lifecycle_notice", biz_id=row.event_key)
+            is_test=delivery_mode == "test_receiver", biz_type="performance_lifecycle_notice", biz_id=row.event_key,
+            **({"card_mentions": mentions} if mentions else {}))
         row.notification_log_id = result.log_id
         log = await db.get(FeishuNotificationLog, result.log_id) if result.log_id is not None else None
         snapshots = (log.result_snapshot or []) if log is not None else []

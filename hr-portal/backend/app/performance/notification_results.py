@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound
 from app.performance.cycle_service import _parse_node_datetime
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, member_in_hrbp_scope
-from app.performance.lifecycle_notifications import cycle_lines, enqueue
+from app.performance.lifecycle_notifications import NoticePeople, cycle_lines, enqueue
 from app.performance.management_scope import named_project_scope
 from app.performance.models import (
     PROJECT_STATUS_STARTED, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
@@ -150,8 +150,12 @@ async def enqueue_reconsideration_decision(db, project, task, appeal, shared_tas
     name = await _actor_name(db, member, actor) if member is not None else None
     if not name:
         return
-    action = (f"{name} 修改了 {member.display_name} 复议结果" if previous_closed
-              else f"{name} 提交了 {member.display_name} 结果复议处理结果")
+    people = NoticePeople()
+    handler = people.name(actor.actor_ref, name)
+    target = people.name(appeal.employee_no, member.display_name)
+    action = (f"{handler} 修改了 {target} 复议结果" if previous_closed
+              else f"{handler} 提交了 {target} 结果复议处理结果")
+    body = people.render(f"{action}，可前往绩效系统查看详情。\n\n{cycle_lines(cycle)}")
     tasks = [row for row in shared_tasks if row.revoked_at is None]
     authorizations = (await db.scalars(select(PerformanceNodeTaskAuthorization).where(
         PerformanceNodeTaskAuthorization.task_id.in_([row.id for row in tasks]),
@@ -166,7 +170,7 @@ async def enqueue_reconsideration_decision(db, project, task, appeal, shared_tas
     for recipient, task_id in recipients.items():
         path = "/performance/review/template-task?" + urlencode(dict(task_id=task_id, project_id=project.id))
         await enqueue(db, "reconsideration_decision", [appeal.id, appeal.version], recipient, title,
-            f"{action}，可前往绩效系统查看详情。\n\n{cycle_lines(cycle)}", path, guard={**guard, "task_id": task_id})
+            body, path, guard={**guard, "task_id": task_id})
 
 
 def _known_delivery(log):
@@ -195,10 +199,13 @@ async def enqueue_reconsideration_withdrawal(db, project, appeal, tasks):
     member = await _member(db, project, appeal.employee_no, appeal.member_snapshot_id)
     if cycle is None or member is None:
         return
+    people = NoticePeople()
+    name = people.name(appeal.employee_no, member.display_name)
+    body = people.render(f"{name} 撤回了结果复议。你无需再对 Ta 本次复议进行处理\n\n{cycle_lines(cycle)}")
     for row in tasks:
         if str(row.id) in delivered and row.handler_ref:
             await enqueue(db, "reconsideration_withdrawn", [appeal.id, appeal.version], row.handler_ref, "结果复议已撤回",
-                f"{member.display_name} 撤回了结果复议。你无需再对 Ta 本次复议进行处理\n\n{cycle_lines(cycle)}",
+                body,
                 guard=_person_guard(project, appeal.employee_no, "withdrawn", appeal_id=appeal.id,
                     version=appeal.version, task_id=row.id))
 
@@ -312,10 +319,13 @@ async def enqueue_calibration_change(db, project, task, node, actor, context, sc
     manager = member.direct_supervisor_employee_no
     if manager and manager != member.employee_no and await _calibration_access(db, project, cycle, member, manager, "manager"):
         recipients["manager"] = {manager}
+    people = NoticePeople()
+    handler = people.name(actor.actor_ref, name)
+    target = people.name(task.target_employee_no, member.display_name)
+    body = people.render(f"{handler} 修改了 {target} 的绩效评估结果。\n\n{cycle_lines(cycle)}")
     for role, refs in recipients.items():
         for recipient in sorted(refs):
             title = "直属下级的绩效评估结果变更" if role == "manager" else "绩效评估结果变更"
-            body = f"{name} 修改了 {member.display_name} 的绩效评估结果。\n\n{cycle_lines(cycle)}"
             guard = _person_guard(project, member.employee_no, "calibration", role=role, member_id=member.id)
             await enqueue(db, "calibration_merge_source" if merge else "calibration_changed",
                 [project.id, role, member.id] if merge else [task.id, task.answer_version, role], recipient,
