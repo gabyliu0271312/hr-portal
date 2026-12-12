@@ -1743,8 +1743,8 @@ export const projectManagementApi = {
     }
     return result
   },
-  async authorizeTask(projectId: number, taskId: number, action: 'AUTHORIZE' | 'TRANSFER', recipientEmployeeNo: string, reason: string, options?: { source_rule_id?: string; source_authorization_id?: number; scope_mode?: 'PARTIAL' | 'ALL'; scope_kind?: string; selected_employee_nos?: string[]; department_paths?: string[]; distribution_mode?: string; allow_reauthorize?: boolean; notify_original: boolean; no_origin_reviewer_authorize?: boolean; idempotency_key?: string; batch_key?: string }): Promise<{ id?: number; batch_id?: string; task_id: number; status?: string; notification_status?: 'preview_only' | string; idempotent?: boolean; skipped?: boolean }> {
-    const { data } = await api.post(`/performance/projects/${projectId}/tasks/${taskId}/delegations`, { action, recipient_employee_no: recipientEmployeeNo, reason, ...options })
+  async authorizeTask(projectId: number, taskId: number, action: 'AUTHORIZE' | 'TRANSFER', recipientEmployeeNo: string, reason: string, options?: { source_rule_id?: string; source_authorization_id?: number; scope_mode?: 'PARTIAL' | 'ALL'; scope_kind?: string; selected_employee_nos?: string[]; department_paths?: string[]; distribution_mode?: string; allow_reauthorize?: boolean; notify_original: boolean; no_origin_reviewer_authorize?: boolean; idempotency_key?: string; batch_key?: string }, traceHeaders?: Record<string, string>): Promise<{ id?: number; batch_id?: string; task_id: number; status?: string; notification_status?: 'preview_only' | string; idempotent?: boolean; skipped?: boolean }> {
+    const { data } = await api.post(`/performance/projects/${projectId}/tasks/${taskId}/delegations`, { action, recipient_employee_no: recipientEmployeeNo, reason, ...options }, { headers: traceHeaders })
     return data
   },
   async revokeTaskAuthorization(projectId: number, taskId: number, authorizationId: number): Promise<void> {

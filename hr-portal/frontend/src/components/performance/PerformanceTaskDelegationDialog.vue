@@ -37,7 +37,7 @@
     </template>
     <p v-if="requestMessage" class="error" role="status">{{ requestMessage }}</p>
     <UiButton v-if="pending.length" :disabled="locked" @click="retry">重试未确认项</UiButton>
-    <ul v-if="pending.length" class="retry-details"><li v-for="entry in pending" :key="`${entry.request.project_id}:${entry.request.task_id}:${entry.request.action}`">{{ entry.request.action === 'TRANSFER' ? '转交' : '授权' }} · {{ entry.request.taskLabel || `${entry.request.project_id}:${entry.request.task_id}` }} → {{ entry.request.recipientLabel || entry.request.recipient }}</li></ul>
+    <ul v-if="pending.length" class="retry-details"><li v-for="entry in unresolved" :key="`${entry.request.project_id}:${entry.request.task_id}:${entry.request.action}`">{{ entry.request.action === 'TRANSFER' ? '转交' : '授权' }} · {{ entry.request.taskLabel || `${entry.request.project_id}:${entry.request.task_id}` }} → {{ entry.request.recipientLabel || entry.request.recipient }}</li></ul>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template #footer><div class="actions"><UiButton :disabled="locked" @click="open = false">取消</UiButton><UiButton variant="primary" :disabled="!canSubmit || locked" @click="openConfirmation">确定</UiButton></div></template>
   </PerformanceDialogShell>
@@ -48,7 +48,7 @@
 
 <script setup lang="ts">
 import { personAvatarProps } from '@/components/ui/personAvatar'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { projectManagementApi, type PerformanceTaskDelegationTarget } from '@/api/performance'
 import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import PerformanceConfirmDialog from './PerformanceConfirmDialog.vue'
@@ -80,7 +80,18 @@ const departments = ref<string[]>([]), employees = ref<string | string[] | null>
 const allowReauthorize = ref(false), notifyOriginal = ref(true), confirmationOpen = ref(false)
 const selectedStages = ref<string[]>([]), selectedTasks = ref<string[]>([]), activeRole = ref(''), noOriginChoice = ref('')
 const error = ref(''), loading = ref(false)
-const { saving, message: requestMessage, pending, isUncertain, submit: sendRequests, retry } = useTaskDelegationRequests((count, notification, id, skipped) => { confirmationOpen.value = false; emit('completed', count, notification, id, skipped); open.value = false }, () => { confirmationOpen.value = false; emit('refresh') }, !props.calibration)
+const { saving, message: requestMessage, pending, isUncertain, submit: sendRequests, retry: retryRequests, stop } = useTaskDelegationRequests((count, notification, id, skipped) => {
+  confirmationOpen.value = false
+  emit('completed', count, notification, id, skipped)
+  if (!props.calibration) open.value = false
+}, () => {
+  confirmationOpen.value = false
+  if (props.calibration) open.value = true
+  emit('refresh')
+}, !props.calibration)
+const unresolved = computed(() => props.calibration ? pending.value.filter(entry => !entry.result) : pending.value)
+defineExpose({ saving })
+onBeforeUnmount(() => { if (props.calibration) stop() })
 const locked = computed(() => saving.value || confirmationOpen.value)
 const roles = computed(() => [...new Map(stageOptions.value.filter(option => option.role_key).map(option => [option.role_key!, { key: option.role_key!, label: option.role_label || option.role_key! }])).values()])
 const departmentNodes = computed(() => {
@@ -146,7 +157,7 @@ const canSubmit = computed(() => typeof recipient.value === 'string' && options.
 let version = 0
 watch(() => [props.modelValue, props.action, props.tasks, props.calibration], () => {
   ++version; confirmationOpen.value = false
-  if (pending.value.length) return
+  if (pending.value.length || (props.calibration && saving.value)) return
   recipient.value = null; people.value = []; error.value = ''; noOriginChoice.value = ''; requestMessage.value = ''
   scopeMode.value = 'PARTIAL'; scopeKind.value = 'DIRECT_SUBORDINATES'; departments.value = []; employees.value = []; distribution.value = 'INHERIT'; allowReauthorize.value = false; notifyOriginal.value = true; selectedStages.value = []; selectedTasks.value = []
   activeRole.value = stageOptions.value.find(option => actionable(option) && option.role_key)?.role_key || roles.value[0]?.key || ''
@@ -154,7 +165,7 @@ watch(() => [props.modelValue, props.action, props.tasks, props.calibration], ()
 watch(() => JSON.stringify([props.modelValue, props.action, props.tasks, candidateTasks.value.map(task => [task.project_id, task.task_id])]), async () => {
   const current = ++version
   loading.value = false
-  if (pending.value.length && isUncertain(requests.value)) return
+  if ((props.calibration && saving.value) || (pending.value.length && isUncertain(requests.value))) return
   people.value = []; error.value = ''
   if (!props.modelValue) return
   const tasks = [...new Map(candidateTasks.value.map(task => [`${task.project_id}:${task.task_id}`, task])).values()]
@@ -188,18 +199,25 @@ function openConfirmation() {
 }
 async function submit() {
   if (!canSubmit.value || saving.value || (!props.calibration && !confirmationOpen.value) || (noOriginTasks.value.length && !noOriginChoice.value)) return
-  await sendRequests(requests.value)
+  const batch = requests.value
+  if (props.calibration) open.value = false
+  await sendRequests(batch)
+}
+function retry() {
+  if (saving.value || !pending.value.length) return
+  if (props.calibration) open.value = false
+  void retryRequests()
 }
 </script>
 
 <style scoped>
-.reviewee-tags { display:flex; flex-wrap:wrap; gap:4px; }
-.reviewee-tags :deep(.member-identity) { min-height:24px; }
-.stage-notice { margin-bottom:12px; }
-.stage-notice :deep(.prompt-notice__text) { margin-bottom:0; padding-right:12px; white-space:normal; }
+.reviewee-tags { display:flex; flex-wrap:wrap; gap:var(--spacing-1); }
+.reviewee-tags :deep(.member-identity) { min-height:var(--spacing-6); }
+.stage-notice { margin-bottom:var(--spacing-3); }
+.stage-notice :deep(.prompt-notice__text) { margin-bottom:0; padding-right:var(--spacing-3); white-space:normal; }
 .stage-field { margin-bottom:0; }
-.notification-setting { display:flex; align-items:center; gap:4px; margin-top:20px; font-weight:500; line-height:22px; }
-.retry-details { margin:12px 0; padding-left:20px; color:var(--color-text-secondary); font-size:var(--font-size-md); overflow-wrap:anywhere; }
+.notification-setting { display:flex; align-items:center; gap:var(--spacing-1); margin-top:var(--spacing-5); font-weight:var(--font-weight-medium); line-height:var(--input-line-height); }
+.retry-details { margin:var(--spacing-3) 0; padding-left:var(--spacing-5); color:var(--color-text-secondary); font-size:var(--font-size-md); overflow-wrap:anywhere; }
 .error { color:var(--color-text-danger-strong); font-size:var(--font-size-md); }
 .actions { display:flex; justify-content:flex-end; gap:var(--performance-dialog-footer-button-gap); }
 .scope-count { margin-left:auto; color:var(--color-text-secondary); font-size:var(--font-size-md); font-weight:var(--font-weight-normal); }
