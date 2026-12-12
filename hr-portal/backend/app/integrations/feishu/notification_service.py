@@ -60,7 +60,7 @@ async def _global_delivery_mode(db) -> str:
     try:
         row = (await db.execute(select(IdentitySwitchSetting.delivery_mode).where(IdentitySwitchSetting.id == 1))).scalar_one_or_none()
     except Exception:
-        logger.exception("[feishu] 读取全局投递模式失败，按 blocked 处理")
+        logger.warning("[feishu] 读取全局投递模式失败，按 blocked 处理")
         return "blocked"
     return row if row in ("blocked", "test_receiver", "normal") else "blocked"
 
@@ -194,7 +194,7 @@ async def send_notification(
     if not performance and delivery_mode == "test_receiver":
         receiver = await _global_test_receiver(db)
         if receiver is None:
-            logger.warning("[feishu] test_receiver 模式但未配置有效测试接收人，按 blocked 处理 biz=%s/%s", biz_type, biz_id)
+            logger.warning("[feishu] test_receiver 模式但未配置有效测试接收人，按 blocked 处理")
             delivery_mode = "blocked"
         else:
             resolve_result.receivers = [receiver]
@@ -212,11 +212,7 @@ async def send_notification(
             else:
                 filtered_receivers.append(r)
         if skipped_completed:
-            logger.info(
-                "[feishu] 标记完成过滤 biz=%s/%s skipped=%d names=%s",
-                biz_type, biz_id, len(skipped_completed),
-                ", ".join(skipped_completed[:10]),
-            )
+            logger.info("[feishu] 标记完成过滤 skipped=%d", len(skipped_completed))
         resolve_result.receivers = filtered_receivers
     if not resolve_result.receivers and not resolve_result.errors:
         # 配置了规则但解析后无人，写日志 skipped
@@ -281,7 +277,7 @@ async def send_notification(
         log.result_snapshot = [{"receiver_id": r.receiver_id, "receiver_type": r.receiver_type, "display_name": r.display_name, "status": "success", "message_id": None} for r in resolve_result.receivers]
         log.error_message = None
         await db.flush()
-        logger.info("[feishu] 全局投递关闭(blocked)，已记录未发送 biz=%s/%s receivers=%d", biz_type, biz_id, log.success_count)
+        logger.info("[feishu] 全局投递关闭(blocked)，已记录未发送 log_id=%s receivers=%d", log.id, log.success_count)
         return NotificationSendResponse(ok=True, status="success", success_count=log.success_count, failed_count=0, log_id=log.id)
 
     if not performance:
@@ -331,8 +327,8 @@ async def send_notification(
     await db.flush()
 
     logger.info(
-        "[feishu] 发送完成 biz=%s/%s is_test=%s success=%d failed=%d log_id=%d",
-        biz_type, biz_id, is_test, success_count, failed_count, log.id,
+        "[feishu] 发送完成 is_test=%s success=%d failed=%d log_id=%s",
+        is_test, success_count, failed_count, log.id,
     )
 
     return NotificationSendResponse(
@@ -413,10 +409,10 @@ async def _send_to_one(
                 await client.send_text_to_chat(receiver.receiver_id, content)
         return {"status": "success", "message_id": message_id}
     except FeishuClientError as e:
-        logger.warning("[feishu] 发送失败 receiver=%s: %s", receiver.receiver_id, e)
+        logger.warning("[feishu] 发送失败 stage=send reason=provider_error code=%s", e.code if type(e.code) is int else None)
         return {"status": "failed", "msg": str(e), "message_id": message_id}
     except Exception as e:
-        logger.exception("[feishu] 意外错误 receiver=%s", receiver.receiver_id)
+        logger.error("[feishu] 意外错误 stage=send reason=delivery_unknown")
         return {"status": "failed", "msg": "内部错误", "message_id": message_id}
 
 
@@ -435,17 +431,28 @@ async def _get_completed_open_ids(
     return {row[0] for row in rows}
 
 
+def non_performance_notification(column):
+    return column.is_(None) | ~column.startswith("performance_", autoescape=True)
+
+
 async def get_completions(
     db: AsyncSession,
     biz_type: str | None = None,
     biz_id: str | None = None,
     notification_log_id: int | None = None,
+    *,
+    exclude_performance: bool = False,
 ) -> list[CompletionRecord]:
     """查询标记完成记录。"""
     stmt = (
         select(FeishuNotificationCompletion)
         .order_by(FeishuNotificationCompletion.completed_at.desc())
     )
+    if exclude_performance:
+        stmt = stmt.join(FeishuNotificationLog, FeishuNotificationLog.id == FeishuNotificationCompletion.notification_log_id).where(
+            non_performance_notification(FeishuNotificationLog.biz_type),
+            non_performance_notification(FeishuNotificationCompletion.biz_type),
+        )
     if biz_type:
         stmt = stmt.where(FeishuNotificationCompletion.biz_type == biz_type)
     if biz_id:
@@ -487,10 +494,7 @@ async def mark_completion(
     ).scalar_one_or_none()
 
     if existing is not None:
-        logger.info(
-            "[feishu] 标记完成已存在 log_id=%d open_id=%s",
-            notification_log_id, open_id,
-        )
+        logger.info("[feishu] 标记完成已存在")
         return None
 
     completion = FeishuNotificationCompletion(
@@ -505,8 +509,5 @@ async def mark_completion(
     db.add(completion)
     await db.flush()
 
-    logger.info(
-        "[feishu] 标记完成 log_id=%d open_id=%s name=%s",
-        notification_log_id, open_id, display_name,
-    )
+    logger.info("[feishu] 标记完成")
     return completion

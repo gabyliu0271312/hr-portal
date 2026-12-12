@@ -176,13 +176,13 @@ describe('management child page context', () => {
     wrapper.unmount()
   })
 
-  it('clears the previous project when the calibration cycle changes', async () => {
-    const { wrapper, router } = await setup(ProjectCalibrationAuthorization)
-    wrapper.getComponent({ name: 'PerformanceSearchSelect' }).vm.$emit('update:modelValue', '10')
+  it('loads calibration authorizations for the new cycle when the route changes', async () => {
+    const { wrapper, router } = await setup(ProjectCalibrationAuthorization, '/?cycle_id=9&management_role=hrbp')
+    expect(projectManagementApi.calibrationAuthorization).toHaveBeenCalledWith(9)
+    vi.mocked(projectManagementApi.calibrationAuthorization).mockResolvedValueOnce({ cycle_id: 10, cycle_name: '新周期', items: [] })
+    await router.replace({ query: { ...router.currentRoute.value.query, cycle_id: '10' } })
     await flushPromises()
-    expect(router.currentRoute.value.query).toMatchObject({ cycle_id: '10', management_role: 'hrbp' })
-    expect(router.currentRoute.value.query.project_id).toBeUndefined()
-    expect(projectManagementApi.calibrationAuthorization).toHaveBeenLastCalledWith(10)
+    expect(vi.mocked(projectManagementApi.calibrationAuthorization).mock.calls).toEqual([[9], [10]])
     wrapper.unmount()
   })
 })

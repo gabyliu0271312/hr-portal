@@ -1734,6 +1734,11 @@ async def _save_shared_task(task, node, payload, submit, actor, project, schema,
             "answer_submissions": await _shared_answer_submissions(task, {"shared_state": state}, db)}
 
 
+def _changed_answer_field_ids(writable_ids, before, after):
+    missing = object()
+    return sorted(key for key in writable_ids if before.get(key, missing) != after.get(key, missing))
+
+
 async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, submit: bool, context: PerformanceAccessContext, db: AsyncSession, task_kind: str = "work_summary", target_employee_no: str | None = None):
     task, node = await _self_summary_task(task_id, context, db, task_kind, target_employee_no)
     shared_tasks = []
@@ -1820,7 +1825,9 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
             actor_type=actor.actor_type, actor_ref=actor.actor_ref,
             subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id),
             before_state={"version": task.answer_version, **({"comparison": before_comparison} if comparison is not None else {})},
-            after_state={"project_id": task.project_id, "node_id": node.node_id, "version": task.answer_version + 1, **({"comparison": task.comparison_state} if comparison is not None else {})},
+            after_state={"project_id": task.project_id, "node_id": node.node_id, "version": task.answer_version + 1,
+                         **({"changed_field_ids": _changed_answer_field_ids(writable_ids, before_answers, task.answers)} if submit and not reconsideration else {}),
+                         **({"comparison": task.comparison_state} if comparison is not None else {})},
         ))
     task.answer_version += 1
     if submit:
