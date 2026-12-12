@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { authApi, type MeResp, type MenuItem, type UserInfo } from '@/api/auth'
 import { getToken, setToken } from '@/api/client'
+import { employeeSwitchSession } from './identitySwitch'
 import { getPerformanceToken } from '@/utils/performanceFeishu'
 import { performanceApi, type PerformanceAccessContext } from '@/api/performance'
 
@@ -112,6 +113,7 @@ export const useUserStore = defineStore('user', () => {
   }
 
   async function refreshAppAccess(fromPerformance: boolean) {
+    if (employeeSwitchSession.value) return false
     if (standalone.value) return (await refreshPerformance()).can_switch_to_portal === true
     if (fromPerformance && (await performanceApi.getAccessContext()).can_switch_to_portal !== true) return false
     const token = getToken()

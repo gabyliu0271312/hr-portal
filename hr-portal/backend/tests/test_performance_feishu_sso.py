@@ -31,7 +31,9 @@ from app.performance.auth_context import get_performance_access_context, require
 from app.performance.models import PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
 from app.performance.role_configuration_router import router as role_router
 from app.performance.models import PerformanceAuthRule, PerformanceIdentityLink, PerformancePermission, PerformanceRole, PerformanceRoleAssignment, PerformanceRolePermission, PerformanceSystemAccount
-from app.identity_switch.models import IdentitySwitchSetting
+from app.identity_switch.models import IdentitySwitchSession, IdentitySwitchSetting
+from app.identity_switch import service as switch_service
+from app.identity_switch.router import router as switch_router
 from app.performance.router import router
 from app.users.models import Menu, Role, RoleMenu, User, UserRole
 
@@ -131,6 +133,7 @@ def api(monkeypatch, tmp_path):
     app = FastAPI()
     app.include_router(router, prefix='/api/v1')
     app.include_router(portal_auth.router, prefix='/api/v1')
+    app.include_router(switch_router, prefix='/api/v1')
     app.include_router(role_router, prefix='/api/v1')
 
     async def avatars(*args, **kwargs):
@@ -229,7 +232,8 @@ def test_live_employee_without_portal_and_no_confusion(api, monkeypatch):
     assert api.client.get('/portal', headers=h).status_code == 401
     assert api.client.get('/manage', headers=h).status_code == 403
     assert api.client.post(AUTH + '/switch-to-portal', headers=h, json={'portal_user_id': 91}).status_code == 403
-    assert api.client.get(AUTH + '/context', headers={**h, 'X-App-Switch-Session': 'bogus'}).status_code == 401
+    denied = api.client.get(AUTH + '/context', headers={**h, 'X-App-Switch-Session': 'bogus'})
+    assert denied.status_code == 403 and denied.json()['detail']['code'] == 'SWITCH_OPERATOR_UNLINKED'
     assert not api.session.scalars(select(User)).all()
     monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
     assert api.client.get(AUTH + '/context', headers=h).status_code == 403
@@ -306,6 +310,62 @@ def add_portal(api, *, active=True, email='person@example.test'):
     return u
 
 
+def test_switch_operator_is_shared_without_exchanging_the_employee_token(api, monkeypatch):
+    from sqlalchemy import event
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    # SQLite drops timezone information from PostgreSQL TIMESTAMPTZ columns.
+    def utc_expiry(row, _):
+        set_committed_value(row, 'expires_at', row.expires_at.replace(tzinfo=UTC))
+
+    user = add_portal(api)
+    IdentitySwitchSession.__table__.create(api.session.get_bind())
+    monkeypatch.setattr(switch_service, 'employee_roster_table', lambda: api.roster)
+    api.session.execute(api.roster.insert().values(id=92, employee_no='target', full_name='目标员工'))
+    setting = IdentitySwitchSetting(id=1, others_enabled=False)
+    grant = RoleMenu(role_id=5, menu_id=3, can_view=True)
+    api.session.add_all([setting, Menu(id=3, code=switch_service.SWITCH_PERMISSION, label='切换'), grant])
+    api.session.commit()
+    employee = auth(callback(api).json()['access_token'])
+    portal = auth(create_access_token(user.id))
+    path = '/api/v1/performance/identity-switch'
+    capability = lambda headers: api.client.get(path + '/capability', headers=headers).json()['can_switch']
+    start_session = lambda: api.client.post(path + '/sessions', headers=employee, json={
+        'employee_no': 'target', 'expected_generation': 0, 'request_id': 'switch-test',
+    })
+    assert not capability(employee) and not capability(portal)
+    assert start_session().status_code == 403
+    setting.admin_operator_user_id = user.id; api.session.commit()
+    assert capability(employee) and capability(portal)
+    assert api.client.get('/api/v1/identity-switch/control', headers=employee).status_code == 401
+    setting.admin_operator_user_id = None; setting.others_enabled = True; api.session.commit()
+    assert capability(employee) and capability(portal)
+    assert api.client.get(path + '/capability', headers=api.admin).status_code == 401
+    started = start_session()
+    assert started.status_code == 201, started.text
+    switched = {**employee, 'X-App-Switch-Session': started.json()['session_token']}
+    event.listen(IdentitySwitchSession, 'load', utc_expiry)
+    try:
+        ctx = api.client.get(AUTH + '/context', headers=switched).json()
+        assert (ctx['effective_employee_no'], ctx['operator_user_id'], ctx['permission_codes']) == ('target', user.id, [])
+        assert api.client.post(AUTH + '/switch-to-portal', headers=switched).status_code == 403
+        assert api.client.get(path + '/session', headers=switched).status_code == 200
+        grant.can_view = False; api.session.commit()
+        assert not capability(employee) and not capability(portal)
+        assert api.client.get(AUTH + '/context', headers=switched).status_code == 410
+        assert start_session().status_code == 403
+        assert api.client.delete(path + '/sessions/' + started.json()['session_id'], headers=employee).status_code == 204
+        own = api.client.get(AUTH + '/context', headers=employee).json()
+        assert own['effective_employee_no'] == '0009' and own['operator_user_id'] is None
+        assert api.client.get('/portal', headers=employee).status_code == 401
+        events = api.session.scalars(select(PerformanceAuditEvent).where(PerformanceAuditEvent.subject_type == 'IDENTITY_SWITCH')).all()
+        assert {(e.event_type, e.actor_ref) for e in events} == {('IDENTITY_SWITCH_STARTED', str(user.id)), ('IDENTITY_SWITCH_ENDED', str(user.id))}
+        user.is_active = False; api.session.commit()
+        assert start_session().json()['detail']['code'] == 'SWITCH_OPERATOR_UNLINKED'
+    finally:
+        event.remove(IdentitySwitchSession, 'load', utc_expiry)
+
+
 def test_live_switch_and_admin_eligibility(api):
     u = add_portal(api, active=False)
     login = callback(api)
@@ -344,6 +404,7 @@ def test_trusted_binding_conflict_and_revocation(api):
     assert api.client.post(AUTH + '/switch-to-portal', headers=h).status_code == 403
     link.is_active = True; link.employee_no = 'different'; api.session.commit()
     assert api.client.post(AUTH + '/switch-to-portal', headers=h).status_code == 403
+    assert api.client.get('/api/v1/performance/identity-switch/capability', headers=h).json()['detail']['code'] == 'SWITCH_OPERATOR_UNLINKED'
     assert api.client.get('/actor', headers=h).json()['actor_ref'] == '0009'
 
 
