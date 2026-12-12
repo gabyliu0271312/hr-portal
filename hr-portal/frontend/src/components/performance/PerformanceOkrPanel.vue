@@ -14,12 +14,14 @@
  */
 import { computed, ref, watch } from 'vue'
 import type { PerformanceOkrObjective, PerformanceOkrStatus, PerformanceOkrView } from '@/api/performance'
+import PerformanceOkrMentionText from './PerformanceOkrMentionText.vue'
 
 const props = withDefaults(defineProps<{
   okr?: PerformanceOkrView | null
   okrs?: PerformanceOkrView[]
   title?: string
   placeholder?: boolean
+  taskId?: number | string
 }>(), {
   okr: null,
   okrs: () => [],
@@ -131,7 +133,7 @@ function barColor(status?: PerformanceOkrStatus | null) {
         <div class="okr-objective">
           <div class="okr-objective__left">
             <span class="okr-objective__tag"><span>O&nbsp;{{ index + 1 }}</span></span>
-            <span class="okr-objective__text">{{ objective.content }}</span>
+            <span class="okr-objective__text"><PerformanceOkrMentionText v-if="!placeholder && objective.content_parts?.length" :content="objective.content" :parts="objective.content_parts" :task-id="taskId" /><template v-else>{{ objective.content }}</template></span>
           </div>
           <div class="okr-o-metrics">
             <div class="okr-o-col">
@@ -151,7 +153,7 @@ function barColor(status?: PerformanceOkrStatus | null) {
         <div v-for="(kr, krIndex) in objective.key_results" :key="kr.id || krIndex" class="okr-kr">
           <div class="okr-kr__main">
             <span class="okr-kr__tag"><span>KR&nbsp;{{ krIndex + 1 }}</span></span>
-            <span class="okr-kr__text">{{ kr.content }}</span>
+            <span class="okr-kr__text"><PerformanceOkrMentionText v-if="!placeholder && kr.content_parts?.length" :content="kr.content" :parts="kr.content_parts" :task-id="taskId" /><template v-else>{{ kr.content }}</template></span>
           </div>
           <div class="okr-kr__metrics">
             <div class="okr-kr__col">

@@ -53,7 +53,7 @@
           <Teleport v-if="splitReferenceTarget && selectedReference && referenceOpened" :to="splitReferenceTarget" :disabled="!isSplit">
             <section v-if="referenceError && showReference" class="state error" role="alert"><p>{{ referenceError }}</p><UiButton variant="primary" @click="referenceRetry++">重新加载</UiButton></section>
             <PerformanceLoadingIndicator v-else-if="!referenceBody && showReference" class="state" label="正在加载参考内容" />
-            <PerformanceReferenceContent v-else-if="referenceBody" v-show="showReference" class="task-reference-content" :show-title="showReference" :reference="referenceBody" @fill="fillReference" @remind="openReminder" />
+            <PerformanceReferenceContent v-else-if="referenceBody" v-show="showReference" class="task-reference-content" :show-title="showReference" :active="showReference" :reference="referenceBody" @fill="fillReference" @remind="openReminder" />
           </Teleport>
         </template>
         <template #footer><PerformanceSelfSummaryFooter v-if="!loading && !loadError && !viewing && !draftPending && !reconsiderationClosed && !calibrationClosed && !task.final_result_locked" v-show="isSplit || activeTab === 'current'" :submitting="submitting" :submit-allowed="task.submit_allowed && !task.final_result_locked && !loading && !reviewer360Busy && !reviewer360Conflict" :editable="canEdit" :can-giveup="canGiveup && !submitting" :message="saveMessage" @submit="submit()" @cancel="closeTask" @giveup="giveupConfirmOpen = true" /></template>
