@@ -177,11 +177,11 @@ async def scoped_completion(db, project_id, node_id, phase_id, key, context, *, 
     metadata = routes._task_rating_metadata(schema)
     versions, ratings, missing = [], {}, 0
     members = dict.fromkeys(map(member_key, tasks))
-    results = await scope_results(db, project, tasks) if node_id is None else None
-    if results is not None and not members.keys() <= results.keys():
+    results = await scope_results(db, project, tasks) if node_id is None or not writable else None
+    if node_id is None and not members.keys() <= results.keys():
         raise HTTPException(404, "TASK_NOT_FOUND")
     for member in members:
-        result = results[member] if results is not None else await routes._effective_member_result(project.id, project.cycle_ref, *member, db)
+        result = results[member] if results is not None and member in results else await routes._effective_member_result(project.id, project.cycle_ref, *member, db)
         state = result.get("shared_state") or {}
         versions.append([*member, state.get("revision", 0), result["answers"]])
         ratings[member] = routes._rating_values_from_answers(result["answers"], metadata)

@@ -11,6 +11,7 @@ from sqlalchemy.ext.compiler import compiles, deregister
 from sqlalchemy.orm import Session
 
 from app.performance import calibration_workspace_service as workspace, calibration_completion_service as completion, projects_router as routes, models
+from app.performance.projects_router import _effective_member_result as real_member_result
 from tests.test_performance_user_authorization import AsyncDb
 
 
@@ -401,7 +402,7 @@ async def test_delegations_independent_parent_child_and_revocation(data):
 
 
 @pytest.mark.asyncio
-async def test_readonly_scope_can_read_distribution_but_cannot_complete(data):
+async def test_readonly_scope_can_read_distribution_but_cannot_complete(data, formal_results):
     grant(data, 11, 1, "R", readonly=True); data.session.commit()
     data.actor.actor_ref = "R"
     item = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]
@@ -414,7 +415,13 @@ async def test_readonly_scope_can_read_distribution_but_cannot_complete(data):
 
 
 @pytest.mark.asyncio
-async def test_unified_distribution_tips_and_completion_ignore_saved_scope_rules(data):
+async def test_unified_distribution_tips_and_completion_ignore_saved_scope_rules(data, formal_results, monkeypatch):
+    from sqlalchemy import event
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    monkeypatch.setattr(routes, '_effective_member_result', real_member_result)
+    for member in formal_results.values():
+        member.shared_result_state = {'revision': 1, 'answers': {'grade': 'A'}}
     hard = {"control_mode": "HARD", "grade_codes": ["A"], "operator": "LTE", "value": 2, "unit": "PEOPLE"}
     soft = {**hard, "control_mode": "SOFT", "operator": "EQ", "value": 1}
     unified = {"assessment_item_id": "grade", "conditions": [hard, soft, *({**soft, "grade_codes": [grade]} for grade in ("B", "C"))]}
@@ -424,10 +431,35 @@ async def test_unified_distribution_tips_and_completion_ignore_saved_scope_rules
         "phases": [{"phase_id": "p1", "rules": [{"rule_id": "a", "distribution_rules": [saved_scope_rule]}]}],
     }}}}}
     data.session.commit()
-    key = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]["scope_key"]
-    tips = await routes.workbench_task_distribution_tips("cal", 1, None, data.db, phase_id="p1", scope_key=key)
-    preview = await completion.preview_completion(data.db, 1, routes.CalibrationCompletionPayload(node_id="cal", phase_id="p1", scope_key=key), None)
-    assert tips == preview["distribution_tips"] and tips["total_people"] == 2
+    scopes = (await workspace.list_scopes(data.db, 1, None))["tasks"][:2]
+    app = FastAPI()
+    app.include_router(routes.router, prefix='/api/v1')
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    reads, old_counts, new_counts = [], [], []
+    def count(_conn, _cursor, statement, *_args):
+        if statement.lstrip().upper().startswith('SELECT'):
+            reads.append(statement)
+    engine = data.session.get_bind()
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+            for scope in scopes:
+                key = scope['scope_key']
+                reads.clear()
+                preview = await completion.preview_completion(data.db, 1, routes.CalibrationCompletionPayload(node_id='cal', phase_id='p1', scope_key=key), None)
+                old_counts.append(len(reads))
+                reads.clear()
+                response = await client.get('/api/v1/performance/workbench/tasks/cal/distribution-tips', params={'project_id': 1, 'phase_id': 'p1', 'scope_key': key})
+                assert response.status_code == 200 and response.json() == preview['distribution_tips']
+                new_counts.append(len(reads))
+                if scope is scopes[0]:
+                    tips = response.json()
+        print(f'distribution SELECT (two / one): per-member={old_counts}, endpoint={new_counts}')
+        assert old_counts[0] > old_counts[1] and new_counts[0] == new_counts[1] < old_counts[0]
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)
+    assert tips["total_people"] == 2
     assert len(tips["rules"]) == 1
     conditions = tips["rules"][0]["conditions"]
     assert [condition["control_mode"] for condition in conditions] == ["HARD", "SOFT", "SOFT", "SOFT"]
