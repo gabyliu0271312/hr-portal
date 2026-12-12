@@ -7,7 +7,7 @@ import PerformanceColumnVisibilityDrawer from './PerformanceColumnVisibilityDraw
 import { reminderCellValue, type ReminderListResult } from './performanceReminder'
 import type { ProjectManagementReminderPerson } from '@/api/performance'
 
-vi.mock('@/api/client', () => ({ getToken: () => null, api: { get: vi.fn().mockRejectedValue(new Error('Unexpected network request')), post: vi.fn().mockRejectedValue(new Error('Unexpected network request')) } }))
+vi.mock('@/api/client', () => ({ randomId: () => crypto.randomUUID(), getToken: () => null, api: { get: vi.fn().mockRejectedValue(new Error('Unexpected network request')), post: vi.fn().mockRejectedValue(new Error('Unexpected network request')) } }))
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.innerHTML = ''; document.body.style.overflow = '' })
 
@@ -1270,6 +1270,42 @@ describe('shared task delegation dialog', () => {
     wrapper.unmount(); candidates.mockRestore(); authorizing.mockRestore()
   })
 
+  it('restores a closed calibration form after a partial timeout and retries only the original unknown item', async () => {
+    const { default: Dialog } = await import('./PerformanceTaskDelegationDialog.vue')
+    const { default: Select } = await import('./PerformanceSearchSelect.vue')
+    const { projectManagementApi } = await import('@/api/performance')
+    const tasks = [11, 12].map(task_id => ({ project_id: 3, task_id, employee_no: `E${task_id}`, source_authorization_id: task_id + 10 }))
+    const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue(tasks.map(task => ({ ...task, candidates: [{ employee_no: 'R', display_name: '接收人' }] })))
+    let timeout!: (error: Error) => void
+    const writing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValueOnce({ id: 51, task_id: 11 }).mockImplementationOnce(() => new Promise((_resolve, reject) => { timeout = reject })).mockResolvedValueOnce({ id: 52, task_id: 12 })
+    const wrapper = mount(Dialog, { props: { modelValue: true, calibration: true, action: 'AUTHORIZE', tasks }, global: { stubs: { teleport: true } } })
+    try {
+      await wrapper.setProps({ 'onUpdate:modelValue': (modelValue: boolean) => { void wrapper.setProps({ modelValue }) } })
+      await flushPromises()
+      wrapper.getComponent(Select).vm.$emit('update:modelValue', 'R')
+      await wrapper.get('input[value="ALL"]').setValue(true)
+      await wrapper.get('.performance-dialog__footer .performance-button--primary').trigger('click'); await flushPromises()
+      expect(wrapper.props('modelValue')).toBe(false)
+      expect(writing).toHaveBeenCalledTimes(2)
+      const [success, unknown] = writing.mock.calls
+      expect(unknown[5]?.idempotency_key).toEqual(expect.any(String))
+      expect(unknown[5]?.idempotency_key).not.toBe(success[5]?.idempotency_key)
+      timeout(new Error('timeout')); await flushPromises()
+      expect(wrapper.emitted('completed')).toBeUndefined()
+      expect(wrapper.props('modelValue')).toBe(true)
+      expect(wrapper.text()).toContain('其余结果未确认')
+      expect(wrapper.get('.retry-details').text()).toContain('E12')
+      expect(wrapper.get('.retry-details').text()).not.toContain('E11')
+      await wrapper.setProps({ modelValue: false }); await wrapper.setProps({ modelValue: true })
+      expect(writing).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.performance-dialog__footer .performance-button--primary').attributes('disabled')).toBeDefined()
+      await wrapper.findAll('button').find(button => button.text() === '重试未确认项')!.trigger('click'); await flushPromises()
+      expect(writing.mock.calls.slice(2)).toEqual([[...unknown.slice(0, 6), { ...unknown[6], 'X-Request-Attempt': 'retry' }]])
+      expect(wrapper.props('modelValue')).toBe(false)
+      expect(wrapper.emitted('completed')).toEqual([[2, '', 51, 0]])
+    } finally { wrapper.unmount(); candidates.mockRestore(); writing.mockRestore() }
+  })
+
   it('keeps an uncertain operation separate from the next confirmed batch', async () => {
     const { useTaskDelegationRequests } = await import('./useTaskDelegationRequests')
     const { projectManagementApi } = await import('@/api/performance')
@@ -1297,6 +1333,27 @@ describe('shared task delegation dialog', () => {
       await calibration.submit([request(14), request(15)])
       expect(authorizing.mock.calls.slice(-2).every(call => call[5]?.batch_key === undefined)).toBe(true)
     } finally { authorizing.mockRestore() }
+  })
+
+  it('does not confirm mismatched calibration receipts or replay an overlapping selection as a new operation', async () => {
+    const { useTaskDelegationRequests } = await import('./useTaskDelegationRequests')
+    const { projectManagementApi } = await import('@/api/performance')
+    const completed = vi.fn(), failed = vi.fn()
+    const runner = useTaskDelegationRequests(completed, failed, false)
+    const request = (task_id: number) => ({ project_id: 3, task_id, action: 'AUTHORIZE' as const, recipient: 'R', options: { notify_original: true } })
+    const writing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValueOnce({ id: 51, task_id: 11 }).mockResolvedValueOnce({ id: 51, task_id: 11 }).mockResolvedValueOnce({ id: 53, task_id: 13 }).mockResolvedValueOnce({ id: 52, task_id: 12 })
+    try {
+      await runner.submit([request(11), request(11), request(12)])
+      expect(completed).not.toHaveBeenCalled()
+      expect(failed).toHaveBeenCalledOnce()
+      await runner.submit([request(12), request(13)])
+      expect(writing.mock.calls.map(call => call[1])).toEqual([11, 12])
+      await runner.submit([request(13)])
+      await runner.retry()
+      const firstUnknown = writing.mock.calls[1]
+      expect(writing.mock.calls[3]).toEqual([...firstUnknown.slice(0, 6), { ...firstUnknown[6], 'X-Request-Attempt': 'retry' }])
+      expect(completed.mock.calls.map(call => call[0])).toEqual([1, 2])
+    } finally { writing.mockRestore() }
   })
 
   it('uses a new key when the recipient or options change while preserving the original unknown retry', async () => {

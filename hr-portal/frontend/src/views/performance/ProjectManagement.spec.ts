@@ -2484,7 +2484,7 @@ it('excludes the calibration recipient and preserves parent authorization when s
   const { default: Dialog } = await import('@/components/performance/PerformanceTaskDelegationDialog.vue')
   const { default: Select } = await import('@/components/performance/PerformanceSearchSelect.vue')
   const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue([11, 12, 13].map(task_id => ({ project_id: 3, task_id, candidates: [{ employee_no: 'R', display_name: '接收人' }] })))
-  const submit = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValue({ task_id: 11, id: 50, notification_status: 'preview_only' })
+  const submit = vi.spyOn(projectManagementApi, 'authorizeTask').mockImplementation(async (_project, task_id) => ({ task_id, id: 50, notification_status: 'preview_only' }))
   const wrapper = mount(Dialog, { attachTo: document.body, props: { modelValue: true, action: 'AUTHORIZE', calibration: true, hasDistributionRules: false, tasks: [{ task_id: 11, project_id: 3, employee_no: 'E1', source_rule_id: 'a', source_authorization_id: 21 }, { task_id: 12, project_id: 3, employee_no: 'E2', source_rule_id: 'a', source_authorization_id: 22 }, { task_id: 13, project_id: 3, employee_no: 'R', source_authorization_id: 23 }] } })
   await flushPromises()
   wrapper.getComponent(Select).vm.$emit('update:modelValue', 'R')
@@ -2496,8 +2496,10 @@ it('excludes the calibration recipient and preserves parent authorization when s
   ;([...document.querySelectorAll<HTMLButtonElement>('.delegation-dialog button')].find(button => button.textContent?.trim() === '确定')!).click()
   await flushPromises()
   expect(submit).toHaveBeenCalledTimes(2)
-  expect(submit).toHaveBeenCalledWith(3, 11, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_rule_id: 'a', source_authorization_id: 21, scope_mode: 'ALL', allow_reauthorize: false }))
-  expect(submit).toHaveBeenCalledWith(3, 12, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_authorization_id: 22 }))
+  const trace = submit.mock.calls[0][6]
+  expect(trace?.['X-Operation-ID']).toMatch(/^[0-9a-f-]{36}$/)
+  expect(submit).toHaveBeenCalledWith(3, 11, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_rule_id: 'a', source_authorization_id: 21, scope_mode: 'ALL', allow_reauthorize: false }), expect.objectContaining({ 'X-Operation-Index': '1', 'X-Operation-Size': '2', 'X-Request-Attempt': 'first' }))
+  expect(submit).toHaveBeenCalledWith(3, 12, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_authorization_id: 22 }), { ...trace, 'X-Operation-Index': '2' })
   expect(wrapper.emitted('completed')?.[0][0]).toBe(2)
   wrapper.unmount(); candidates.mockRestore(); submit.mockRestore()
 })
@@ -2568,7 +2570,7 @@ it('nests department and people pickers beneath their scope options using the sh
   wrapper.unmount(); candidates.mockRestore()
 })
 
-it('opens the shared delegation dialog from calibration authorization with real task references', async () => {
+it.each(['complete', 'identity-switch', 'project-switch'])('submits calibration authorization with real task references: %s', async (scenario) => {
   const { default: Calibration } = await import('./ProjectCalibrationAuthorization.vue')
   const { default: Dialog } = await import('@/components/performance/PerformanceTaskDelegationDialog.vue')
   pinia = createPinia(); setActivePinia(pinia)
@@ -2577,6 +2579,9 @@ it('opens the shared delegation dialog from calibration authorization with real 
   const loaded = vi.spyOn(projectManagementApi, 'calibrationAuthorization').mockResolvedValue({ cycle_id: 1, cycle_name: '2026上半年', items: [{ id: 'cal:1', project_id: 3, task_ids: [11, 12], authorizations: [], calibrator: '校准人', status: '待校准', scope: '全部下级', authorized_count: 2, unauthorized_count: 2, allow_authorize: true, can_authorize: true, can_revoke: false, distribution_rule: null, authorized_by: null, authorized_at: null }] })
   let resolveCandidates!: (groups: Awaited<ReturnType<typeof projectManagementApi.delegationCandidatesBatch>>) => void
   const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockImplementation(() => new Promise(resolve => { resolveCandidates = resolve }))
+  let finishWrite!: (result: Awaited<ReturnType<typeof projectManagementApi.authorizeTask>>) => void
+  const writing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValue({ task_id: 12, id: 52 }).mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve }))
+  let finishRefresh!: (result: Awaited<ReturnType<typeof projectManagementApi.calibrationAuthorization>>) => void
   const wrapper = mount(Calibration, { attachTo: document.body, global: { plugins: [pinia] } })
   try {
     await flushPromises()
@@ -2602,9 +2607,39 @@ it('opens the shared delegation dialog from calibration authorization with real 
     expect(input.value).toBe('张')
     expect(Array.from(list()!.querySelectorAll('[role="option"]'), option => option.textContent?.trim())).toEqual(['张三'])
     expect(confirm.disabled).toBe(true)
-    wrapper.getComponent(Dialog).vm.$emit('completed', 2, 'preview_only')
+    ;(list()!.querySelector('[role="option"]') as HTMLElement).click()
+    document.querySelector<HTMLInputElement>('input[value="ALL"]')!.click()
     await flushPromises()
-    expect(wrapper.text()).toContain('已授权 2 个任务')
-    expect(wrapper.text()).not.toContain('测试模式')
-  } finally { wrapper.unmount(); loaded.mockRestore(); candidates.mockRestore(); delete routeQuery.cycle_id }
+    expect(confirm.disabled).toBe(false)
+    loaded.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+    confirm.click(); confirm.click(); await flushPromises()
+    const dialog = wrapper.getComponent(Dialog)
+    expect(dialog.props('modelValue')).toBe(false)
+    expect(dialog.emitted('completed')).toBeUndefined()
+    expect(writing).toHaveBeenCalledTimes(1)
+    expect(loaded).toHaveBeenCalledTimes(1)
+    expect(action.attributes('disabled')).toBeDefined()
+    const first = writing.mock.calls[0][6]
+    expect(first).toMatchObject({ 'X-Operation-ID': expect.any(String), 'X-Operation-Index': '1', 'X-Operation-Size': '2', 'X-Request-Attempt': 'first' })
+    if (scenario !== 'complete') {
+      if (scenario === 'identity-switch') clearEmployeeSwitch()
+      else route.query.project_id = '4'
+      await flushPromises()
+      expect(wrapper.getComponent(Dialog).vm).not.toBe(dialog.vm)
+      finishWrite({ task_id: 11, id: 51 }); await flushPromises()
+      expect(writing).toHaveBeenCalledTimes(1)
+      expect(dialog.emitted('completed')).toBeUndefined()
+      return
+    }
+    finishWrite({ task_id: 11, id: 51 }); await flushPromises()
+    expect(writing).toHaveBeenCalledTimes(2)
+    expect(writing.mock.calls[1][6]).toEqual({ ...first, 'X-Operation-Index': '2' })
+    expect(loaded).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('tbody').text()).toContain('校准人')
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.find('.notice').exists()).toBe(false)
+    finishRefresh({ cycle_id: 1, cycle_name: '周期', items: [] }); await flushPromises()
+    expect(wrapper.text()).toContain('暂无校准授权记录')
+    expect(wrapper.find('.notice').exists()).toBe(false)
+  } finally { wrapper.unmount(); loaded.mockRestore(); candidates.mockRestore(); writing.mockRestore(); delete routeQuery.cycle_id; delete routeQuery.project_id }
 })
