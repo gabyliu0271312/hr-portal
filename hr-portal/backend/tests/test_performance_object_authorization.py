@@ -1080,10 +1080,10 @@ async def test_focus_change_log_diff_add_remove_and_added_by(focus_auth, monkeyp
     assert log["items"][0]["condition"] == "丙"
     assert log["items"][0]["user_ids"] == ["C"]
 
-    # 分页（stub DB 不截断行，仅验证 total；分页截断由真实 DB 测试覆盖）
+    # 仅可见事件参与计数和分页。
     db.events = [_audit_event(6, "C", "9", [], ["A", "B"], datetime(2026, 8, 6, 12, 0, tzinfo=UTC))]
     log = await get_focus_group_change_log(1, 8, 2, 1, context, db)
-    assert log["total"] == 1 and len(log["items"]) == 1
+    assert log == {"total": 1, "items": []}
 
     # 变更人员数展开：按 user_ids 回传快照画像（一级部门 department / 序列 job_sequence 复用上级评估逻辑）
     admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
@@ -1113,6 +1113,18 @@ async def test_focus_change_log_diff_add_remove_and_added_by(focus_auth, monkeyp
     db.permission.invisible_people = ["B"]
     empty = await get_focus_group_change_people(1, 8, 6, "A,B", context, db, person_keyword="b")
     assert empty == {"total": 0, "items": []}
+    visible = await get_focus_group_change_log(1, 8, 1, 10, context, db)
+    assert visible["total"] == 1 and visible["items"][0]["user_ids"] == ["A"]
+    assert visible["items"][0]["count"] == 1
+    mixed = db.events[0]
+    db.events = [_audit_event(7, "C", "9", ["A", "B"], ["A"], datetime.now(UTC))]
+    assert await get_focus_group_change_log(1, 8, 1, 10, context, db) == {"total": 0, "items": []}
+    db.events.append(mixed)
+    first = await get_focus_group_change_log(1, 8, 1, 1, context, db)
+    assert first == visible
+    assert await get_focus_group_change_log(1, 8, 2, 1, context, db) == {"total": 1, "items": []}
+    unrestricted = await get_focus_group_change_log(1, 8, 1, 10, admin, db)
+    assert unrestricted['total'] == 2 and unrestricted['items'][0]['user_ids'] == ['B']
     with pytest.raises(HTTPException) as missing:
         await get_focus_group_change_people(1, 8, 999, "A,B", admin, db)
     assert missing.value.status_code == 404

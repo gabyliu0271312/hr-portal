@@ -8772,7 +8772,7 @@ async def _performance_task_reminder_message(task, project, node, actor, db, *, 
     return values
 
 
-async def _send_performance_task_reminder(task: PerformanceNodeTask, project: PerformanceProject, node: PerformanceProjectNodeSnapshot, actor: PerformanceAccessContext, db: AsyncSession) -> tuple[bool, str | None]:
+async def _send_performance_task_reminder(task: PerformanceNodeTask, project: PerformanceProject, node: PerformanceProjectNodeSnapshot, actor: PerformanceAccessContext, db: AsyncSession) -> tuple[bool, str | None, int | None]:
     snapshot_people = select(PerformanceAuthorizationSnapshotPerson.employee_no).join(
         PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
     ).where(PerformanceAuthorizationSnapshotPerson.employee_no == str(task.handler_ref),
@@ -8792,22 +8792,21 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         card_button=CardButtonConfig(enabled=bool(url), text=PERFORMANCE_CARD_BUTTON, url=url or ""))
     if config is None:
         from app.integrations.feishu.notification_service import _global_delivery_mode
-        if await _global_delivery_mode(db) == "normal":
-            return False, "TASK_HANDLER_IDENTITY_NOT_FOUND"
-        from app.integrations.feishu.models import FeishuNotificationLog
-        message = await _performance_task_reminder_message(task, project, node, actor, db)
-        db.add(FeishuNotificationLog(
-            biz_type="performance_task_reminder", biz_id=str(task.id), is_test=True,
-            message_format="markdown", title=message["title"],
-            rendered_content=message["content"],
+        failed = await _global_delivery_mode(db) == "normal"
+        error = "TASK_HANDLER_IDENTITY_NOT_FOUND" if failed else "NOTIFICATION_PREVIEW_ONLY"
+        message = {} if failed else await _performance_task_reminder_message(task, project, node, actor, db)
+        log = FeishuNotificationLog(
+            biz_type="performance_task_reminder", biz_id=str(task.id), is_test=not failed,
+            message_format="markdown", title=message.get("title"), rendered_content=message.get("content"),
             receiver_snapshot=[{"employee_no": str(task.handler_ref), "identity_status": "unmapped"}],
-            result_snapshot=[{"employee_no": str(task.handler_ref), "status": "preview_only"}],
-            status="skipped", success_count=0, failed_count=0,
-            error_message="NOTIFICATION_PREVIEW_ONLY",
+            result_snapshot=[{"employee_no": str(task.handler_ref), "status": "resolve_error" if failed else "preview_only",
+                              "delivery_state": "failed" if failed else "preview_only"}],
+            status="failed" if failed else "skipped", success_count=0, failed_count=int(failed), error_message=error,
             triggered_by=int(actor.subject_id) if actor.subject_type != "EMPLOYEE" and str(actor.subject_id).isdigit() else None,
-        ))
+        )
+        db.add(log)
         await db.flush()
-        return False, "NOTIFICATION_PREVIEW_ONLY"
+        return False, error, log.id
     from app.integrations.feishu.receiver_resolver import PerformanceEmployeeNotification
 
     reminder_employee_no = (getattr(actor, "effective_employee_no", None) if isinstance(config, PerformanceEmployeeNotification)
@@ -8825,8 +8824,9 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         **({"card_mentions": mentions} if mentions else {}),
     )
     if "NOTIFICATION_PREVIEW_ONLY" in getattr(result, "errors", []):
-        return False, "NOTIFICATION_PREVIEW_ONLY"
-    return result.status == "success" and result.success_count > 0, None if result.status == "success" and result.success_count > 0 else result.status
+        return False, "NOTIFICATION_PREVIEW_ONLY", result.log_id
+    ok = result.status == "success" and result.success_count > 0
+    return ok, None if ok else result.status, result.log_id
 
 
 @router.post("/project-management/remind")
@@ -8850,19 +8850,10 @@ async def project_management_remind(
     eligible_rows = await _completion_reminder_rows(payload.cycle_id, payload.node_key, context, db, department=payload.department, result_kind=payload.result_kind)
     eligible_ids = {row["task_id"] for row in eligible_rows if row["selectable"]}
     task_ids = list(dict.fromkeys(payload.task_ids))
+    from app.performance.batch_reminders import copy_reminder_log, recent_reminder_ids
     recently_reminded_ids: set[int] = set()
     if payload.skip_recently_reminded and task_ids:
-        cutoff = datetime.now(UTC) - timedelta(hours=6)
-        recently_reminded_rows = (await db.execute(
-            select(FeishuNotificationLog.biz_id)
-            .where(
-                FeishuNotificationLog.biz_type == "performance_task_reminder",
-                FeishuNotificationLog.biz_id.in_([str(task_id) for task_id in task_ids]),
-                FeishuNotificationLog.is_test.is_(False),
-                FeishuNotificationLog.status == "success",
-                FeishuNotificationLog.created_at >= cutoff,
-            )
-        )).scalars().all()
+        recently_reminded_rows = (await db.execute(recent_reminder_ids(task_ids))).scalars().all()
         recently_reminded_ids = {int(biz_id) for biz_id in recently_reminded_rows if biz_id and biz_id.isdigit()}
     rows = (await db.execute(
         select(PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProject)
@@ -8905,6 +8896,8 @@ async def project_management_remind(
                     phase_id=getattr(task, "phase_id", ""), available_at=getattr(task, "available_at", None),
                     due_at=getattr(task, "due_at", None))
                 deliveries[delivery_key] = await _send_performance_task_reminder(notification_task, project, node, context, db)
+            else:
+                await copy_reminder_log(db, deliveries[delivery_key][2], [task_id])
             outcomes.append(deliveries[delivery_key])
         ok = bool(outcomes) and all(item[0] for item in outcomes)
         error = next((item[1] for item in outcomes if not item[0]), None)
@@ -11981,12 +11974,8 @@ async def remind_project_tasks(
     preview_task_ids: list[int] = []
     recently_reminded = set()
     if not is_admin_preview:
-        recently_reminded = set((await db.scalars(select(FeishuNotificationLog.biz_id).where(
-            FeishuNotificationLog.biz_type == "performance_task_reminder",
-            FeishuNotificationLog.biz_id.in_([str(task_id) for task_id in task_ids]),
-            FeishuNotificationLog.is_test.is_(False), FeishuNotificationLog.status == "success",
-            FeishuNotificationLog.created_at >= datetime.now(UTC) - timedelta(hours=6),
-        ))).all())
+        from app.performance.batch_reminders import recent_reminder_ids
+        recently_reminded = set((await db.scalars(recent_reminder_ids(task_ids))).all())
     for task_id in task_ids:
         item = tasks_by_id.get(task_id)
         if item is None or str(task_id) in recently_reminded:
@@ -12000,7 +11989,7 @@ async def remind_project_tasks(
             if not await _task_edit_allowed(db, task, actor.actor_ref):
                 skipped_task_ids.append(task_id)
                 continue
-            ok, error = await _send_performance_task_reminder(task, project, node, context, db)
+            ok, error, _log_id = await _send_performance_task_reminder(task, project, node, context, db)
             if not ok:
                 (preview_task_ids if error == "NOTIFICATION_PREVIEW_ONLY" else failed_task_ids).append(task_id)
                 continue

@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.integrations.feishu.models import FeishuNotificationLog
@@ -24,6 +24,32 @@ from app.users.models import User
 KIND = "performance_reminder_batch"
 CLAIM_KEY = "performance_reminder_batch_claim"
 LOCK_KEY = 724106381
+
+
+def recent_reminder_ids(task_ids):
+    log = FeishuNotificationLog
+    receipt = log.result_snapshot[(0, "message_id")].as_string()
+    state = log.result_snapshot[(0, "delivery_state")].as_string()
+    receiver = log.receiver_snapshot[(0, "receiver_id")].as_string()
+    return select(log.biz_id).where(
+        log.biz_type == "performance_task_reminder", log.biz_id.in_([str(value) for value in task_ids]),
+        log.created_at >= datetime.now(UTC) - timedelta(hours=6),
+        log.is_test.is_(False), log.status == "success", log.success_count == 1,
+        (state == "accepted") | state.is_(None), func.trim(receipt) != "",
+        log.result_snapshot[(0, "status")].as_string() == "success",
+        log.receiver_snapshot[(0, "source")].as_string().in_(["fixed_users", "performance_employee"]),
+        receiver != "", receiver == log.result_snapshot[(0, "receiver_id")].as_string(),
+    )
+
+
+async def copy_reminder_log(db, log_id, task_ids):
+    if log_id is None or not task_ids:
+        return
+    source = await db.get(FeishuNotificationLog, log_id)
+    for task_id in task_ids:
+        db.add(FeishuNotificationLog(**{column.name: deepcopy(getattr(source, column.name))
+            for column in FeishuNotificationLog.__table__.columns if column.name not in {"id", "biz_id"}},
+            biz_id=str(task_id)))
 
 
 class ReminderSelection(BaseModel):
@@ -223,11 +249,7 @@ async def prepare_next(job, db, run_id):
         .order_by(PerformanceNodeTask.id))).all()
     recent = set()
     if payload["request"]["skip_recently_reminded"]:
-        recent = set((await db.execute(select(FeishuNotificationLog.biz_id).where(
-            FeishuNotificationLog.biz_type == "performance_task_reminder", FeishuNotificationLog.biz_id.in_([str(value) for value in ids]),
-            FeishuNotificationLog.is_test.is_(False), FeishuNotificationLog.status == "success",
-            FeishuNotificationLog.created_at >= datetime.now(UTC) - timedelta(hours=6),
-        ))).scalars().all())
+        recent = set((await db.execute(recent_reminder_ids(ids))).scalars().all())
     handlers_by_id = {row["task_id"]: row["eligible_handlers"] for row in rows}
     groups = {}
     for task, node, project in tasks:
@@ -271,11 +293,7 @@ async def dispatch(job, db):
         .where(PerformanceNodeTask.id.in_(ids), PerformanceNodeTask.revoked_at.is_(None)))).all() if ids else []
     recent = set()
     if payload["request"]["skip_recently_reminded"] and ids:
-        recent = set((await db.execute(select(FeishuNotificationLog.biz_id).where(
-            FeishuNotificationLog.biz_type == "performance_task_reminder", FeishuNotificationLog.biz_id.in_([str(value) for value in ids]),
-            FeishuNotificationLog.is_test.is_(False), FeishuNotificationLog.status == "success",
-            FeishuNotificationLog.created_at >= datetime.now(UTC) - timedelta(hours=6),
-        ))).scalars().all())
+        recent = set((await db.execute(recent_reminder_ids(ids))).scalars().all())
     candidates = []
     expected_handlers = None
     for task, node, project in tasks:
@@ -294,18 +312,9 @@ async def dispatch(job, db):
         for handler in expected_handlers or ():
             notification_task = SimpleNamespace(**{key: getattr(task, key, None) for key in
                 ("id", "member_snapshot_id", "target_employee_no", "task_kind", "phase_id", "available_at", "due_at")}, handler_ref=handler)
-            sent, error = await shared._send_performance_task_reminder(notification_task, project, node, context, db)
+            sent, error, log_id = await shared._send_performance_task_reminder(notification_task, project, node, context, db)
             outcomes.append((sent, error))
-            if sent and len(candidates) > 1:
-                source = await db.scalar(select(FeishuNotificationLog).where(
-                    FeishuNotificationLog.biz_type == "performance_task_reminder", FeishuNotificationLog.biz_id == str(task.id),
-                    FeishuNotificationLog.status == "success", FeishuNotificationLog.is_test.is_(False),
-                ).order_by(FeishuNotificationLog.id.desc()).limit(1))
-                if source is not None:
-                    for related, _, _ in candidates[1:]:
-                        db.add(FeishuNotificationLog(**{column.name: deepcopy(getattr(source, column.name))
-                            for column in FeishuNotificationLog.__table__.columns
-                            if column.name not in {"id", "biz_id", "created_at"}}, biz_id=str(related.id)))
+            await copy_reminder_log(db, log_id, [related.id for related, _, _ in candidates[1:]])
     status = "success" if outcomes and all(item[0] for item in outcomes) else "preview_only" if outcomes and all(item[0] or item[1] == "NOTIFICATION_PREVIEW_ONLY" for item in outcomes) else "failed"
     processed = {task.id for task, _, _ in candidates}
     if status == "success":

@@ -198,14 +198,25 @@ async def _member_added_by(db, cycle, group, snapshot_people) -> dict[str, dict[
     return result
 
 
-async def _change_events(db: AsyncSession, cycle: PerformanceCycle, group: PerformanceFocusGroup, limit: int, offset: int):
+async def _change_log_scope(db, context, cycle, group):
+    if is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context):
+        return None
+    _, people = await _scope(db, context, cycle, group)
+    return {person.employee_no for person in people}
+
+
+async def _change_events(db: AsyncSession, cycle: PerformanceCycle, group: PerformanceFocusGroup, limit: int, offset: int, allowed_nos):
     statement = select(PerformanceAuditEvent).where(
         PerformanceAuditEvent.cycle_ref == cycle.cycle_ref,
         PerformanceAuditEvent.event_type == MEMBERS_UPDATED_EVENT,
         PerformanceAuditEvent.subject_type == "PERFORMANCE_FOCUS_GROUP",
         PerformanceAuditEvent.subject_ref == str(group.id),
     ).order_by(PerformanceAuditEvent.event_at.desc(), PerformanceAuditEvent.id.desc())
-    total = len((await db.execute(statement)) .scalars().all())
+    if allowed_nos is not None:
+        events = [event for event in (await db.execute(statement)).scalars().all()
+                  if allowed_nos & (set(event.before_state.get("employee_nos") or []) ^ set(event.after_state.get("employee_nos") or []))]
+        return len(events), events[offset:offset + limit]
+    total = len((await db.execute(statement)).scalars().all())
     events = list((await db.execute(statement.offset(offset).limit(limit))).scalars().all())
     return total, events
 
@@ -228,7 +239,12 @@ async def get_focus_group_change_log(
     """
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
-    total, events = await _change_events(db, cycle, group, size, (current - 1) * size)
+    allowed_nos = await _change_log_scope(db, context, cycle, group)
+    if allowed_nos is not None and not allowed_nos:
+        return {"total": 0, "items": []}
+    total, events = await _change_events(db, cycle, group, size, (current - 1) * size, allowed_nos)
+    if not events:
+        return {"total": total, "items": []}
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     names = {person.employee_no: person.display_name for person in snapshot_people}
     actor_names = await _actor_names(db, events, snapshot_people)
@@ -236,6 +252,9 @@ async def get_focus_group_change_log(
     for event in events:
         before = set(event.before_state.get("employee_nos") or [])
         after = set(event.after_state.get("employee_nos") or [])
+        if allowed_nos is not None:
+            before &= allowed_nos
+            after &= allowed_nos
         added = sorted(after - before)
         removed = sorted(before - after)
         operator = actor_names.get((event.actor_type, event.actor_ref)) or event.actor_ref
@@ -296,10 +315,7 @@ async def get_focus_group_change_people(
     """返回该变更记录人员的快照画像，支持筛选和分页。"""
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
-    allowed_nos = None
-    if not (is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context)):
-        _, scoped_people = await _scope(db, context, cycle, group)
-        allowed_nos = {person.employee_no for person in scoped_people}
+    allowed_nos = await _change_log_scope(db, context, cycle, group)
     event = await db.get(PerformanceAuditEvent, event_id)
     if (event is None or event.cycle_ref != cycle.cycle_ref or event.event_type != MEMBERS_UPDATED_EVENT
             or event.subject_type != "PERFORMANCE_FOCUS_GROUP" or event.subject_ref != str(group.id)):
