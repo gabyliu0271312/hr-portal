@@ -1,6 +1,6 @@
 <template>
   <div class="performance-comparison-matrix">
-    <div class="comparison-table-shell">
+    <div class="comparison-table-shell ui-table-scrollbar">
       <div class="comparison-axis comparison-axis-y">
         <div class="comparison-corner" aria-hidden="true" />
         <div class="y-axis-body" :style="bodyStyle">
@@ -74,8 +74,6 @@ const focusStyle = (area: PerformanceComparisonFocusArea) => ({
 <style scoped>
 .performance-comparison-matrix { position: relative; min-width: 0; }
 .comparison-table-shell { display: flex; width: 100%; min-width: 0; overflow-x: auto; isolation: isolate; border-top: var(--ui-control-border-width) solid var(--performance-report-matrix-divider); background: var(--performance-report-matrix-surface); }
-.comparison-table-shell::-webkit-scrollbar { height: var(--performance-table-scrollbar-size); }
-.comparison-table-shell::-webkit-scrollbar-thumb { background: var(--performance-table-scrollbar-thumb); border-radius: var(--radius-pill); }
 .comparison-axis-y { position: sticky; left: 0; z-index: var(--performance-report-comparison-axis-z-index); box-sizing: border-box; flex: 0 0 var(--performance-report-comparison-axis-width); border-right: var(--ui-control-border-width) solid var(--performance-report-matrix-divider); background: var(--performance-report-matrix-surface); }
 .comparison-corner { height: calc(var(--performance-report-comparison-axis-header-height) + var(--performance-report-matrix-header-height)); border-bottom: var(--ui-control-border-width) solid var(--performance-report-matrix-divider); box-sizing: border-box; }
 .y-axis-body { position: relative; display: flex; }

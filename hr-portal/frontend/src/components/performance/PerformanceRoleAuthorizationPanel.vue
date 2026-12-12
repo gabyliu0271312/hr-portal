@@ -147,10 +147,7 @@ async function confirmDelete() {
 <style scoped>
 .role-authorization-surface { --performance-table-surface-padding: var(--performance-content-surface-padding); --performance-content-surface-shadow: var(--ui-surface-shadow); --ui-table-empty-height: var(--performance-role-authorization-empty-height); }
 .role-authorization-toolbar { display: flex; flex-wrap: wrap; gap: var(--spacing-2); margin-bottom: var(--spacing-4); }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport) { border-block-end: var(--ui-control-border-width) solid var(--ui-table-border-color); scrollbar-width: auto; }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport::-webkit-scrollbar) { height: var(--performance-table-scrollbar-size); }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport::-webkit-scrollbar-thumb) { border-radius: var(--radius-pill); background: transparent; }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport:is(:hover, :focus-within)::-webkit-scrollbar-thumb) { background: var(--performance-table-scrollbar-thumb); }
+.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport) { border-block-end: var(--ui-control-border-width) solid var(--ui-table-border-color); }
 .role-authorization-surface :deep(.is-overflowing-inline .is-fixed-right) { box-shadow: calc(-1 * var(--ui-control-border-width)) 0 var(--spacing-1) var(--ui-table-border-color), calc(-1 * var(--ui-control-border-width)) 0 var(--color-border); }
 .role-authorization-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: var(--spacing-4); padding-inline: var(--performance-role-authorization-empty-inset) var(--ui-table-cell-padding-inline); color: var(--performance-text-secondary); font: var(--font-weight-normal) var(--font-size-md)/var(--performance-popover-line-height) var(--performance-ui-font-family); }
 .role-authorization-empty svg { display: block; max-width: 100%; }
