@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { performanceReviewQuestionApi, performanceReviewRuleApi, performanceTemplateApi } from '@/api/performance'
+import { performanceReviewQuestionApi, performanceReviewRuleApi } from '@/api/performance'
 import { usePerformanceFilterDraft } from '@/composables/usePerformanceFilterDraft'
 import AddOutlinedIcon from '@/components/performance/AddOutlinedIcon.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -16,7 +16,7 @@ import ReviewRuleManagement from './ReviewRuleManagement.vue'
 import type { PerformanceSearchSelectOption } from '@/components/performance/PerformanceSearchSelect.vue'
 import type { PerformanceFilterField as PerformanceFilterFieldDescriptor } from '@/components/performance/performanceFilterTypes'
 import type { ReviewQuestion } from '@/components/performance/reviewQuestionTypes'
-import type { ReviewRule } from '@/components/performance/reviewRuleTypes'
+import { loadReviewCreatorOptions as loadCreatorOptions, type ReviewRule } from '@/components/performance/reviewRuleTypes'
 
 type TabKey = 'question' | 'rule'
 
@@ -90,24 +90,6 @@ async function loadQuestions() {
   } finally {
     loading.value = false
   }
-}
-
-async function loadCreatorOptions(query: string): Promise<PerformanceSearchSelectOption[]> {
-  const people = await performanceTemplateApi.peopleOptions(query)
-  const options: PerformanceSearchSelectOption[] = []
-  const seen = new Set<string>()
-  for (const person of people) {
-    const name = person.display_name?.trim()
-    if (!name || seen.has(name)) continue
-    seen.add(name)
-    options.push({
-      value: person.employee_no,
-      label: name,
-      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
-      searchText: `${name} ${person.employee_no}`,
-    })
-  }
-  return options
 }
 
 onMounted(async () => {
@@ -243,29 +225,29 @@ async function handleRemove(question: ReviewQuestion) {
 .page-tabs {
   display: flex;
   align-items: center;
-  height: 48px;
-  margin-top: -16px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid rgba(31, 35, 41, 0.15);
+  height: var(--performance-workbench-tab-height);
+  margin-top: calc(-1 * var(--spacing-4));
+  margin-bottom: var(--spacing-3);
+  border-bottom: var(--ui-control-border-width) solid var(--color-line-divider);
 }
 .tab {
   position: relative;
   display: inline-flex;
   align-items: center;
   flex: none;
-  height: 48px;
-  margin-right: 28px;
-  padding: 12px 0;
+  height: var(--performance-workbench-tab-height);
+  margin-right: var(--ui-tabs-tab-gap);
+  padding: var(--spacing-3) 0;
   box-sizing: border-box;
-  font-size: 16px;
+  font-size: var(--ui-tabs-font-size);
   font-weight: 400;
-  line-height: 24px;
-  color: rgba(0, 0, 0, 0.65);
+  line-height: var(--ui-tabs-line-height);
+  color: var(--performance-workbench-muted);
   cursor: pointer;
 }
 .tab.active {
-  font-weight: 600;
-  color: rgb(20, 86, 240);
+  font-weight: var(--ui-tabs-active-weight);
+  color: var(--color-primary-hover);
 }
 .tab.active::after {
   content: '';
@@ -273,28 +255,28 @@ async function handleRemove(question: ReviewQuestion) {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 3px;
-  background: rgb(20, 86, 240);
-  border-radius: 2px;
+  height: var(--ui-tabs-ink-height);
+  background: var(--color-primary-hover);
+  border-radius: var(--radius-xs);
 }
 .create-button {
-  width: 80px;
-  height: 32px;
+  width: var(--performance-button-min-width);
+  height: var(--performance-button-height);
   flex: none;
   box-sizing: border-box;
-  padding: 4px 11px;
-  border-radius: 6px;
-  font-size: 14px;
+  padding: var(--spacing-1) var(--performance-button-padding-x);
+  border-radius: var(--performance-button-radius);
+  font-size: var(--performance-button-font-size);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--performance-button-line-height);
 }
 .create-icon {
-  width: 14px;
-  height: 14px;
-  margin-right: 4px;
+  width: var(--font-size-md);
+  height: var(--font-size-md);
+  margin-right: var(--spacing-1);
 }
 .create-label {
   position: relative;
-  top: 1px;
+  top: var(--ui-control-border-width);
 }
 </style>
