@@ -1,7 +1,7 @@
 <template>
   <section class="calibration-scope-analysis">
     <ProjectPerformanceMatrix v-if="tab === 'matrix'" :key="scopeKey" v-model:filters="filters" stable-loading embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" @open-member="openMember" />
-    <ProjectStatisticsReportPanel v-else :key="scopeKey" v-model:filters="filters" :cache-scope="`calibration:${contextKey}`" stable-loading embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
+    <ProjectStatisticsReportPanel v-else :key="scopeKey" v-model:filters="filters" :cache-scope="`calibration:${contextKey}`" stable-loading embedded hide-empty-rows :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
     <p v-if="memberError" role="alert">{{ memberError }}</p>
   </section>
 </template>
