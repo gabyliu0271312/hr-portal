@@ -552,6 +552,38 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_progress_daily_counts_writable_calibration_groups_and_rechecks_pending(monkeypatch):
+    from app.performance import projects_router as perf, notification_schedule as schedule
+    from app.performance.calibration_service import CALIBRATOR_ROLE_CODE
+
+    now = datetime(2026, 12, 11, 18, tzinfo=schedule.BEIJING)
+    item = _scheduled_work(1, "calibration", now - timedelta(days=1), now + timedelta(days=1), completed=True)
+    item.task.phase_id, item.task.member_snapshot_id, item.task.calibration_completed_at = "p", 8, now
+    item.node.project_id = item.project.id
+    item.node.config = {"calibration": {"role_code": CALIBRATOR_ROLE_CODE, "phases": [{"phase_id": "p", "assignments": [
+        {"handler_ref": item.task.handler_ref, "employee_no": item.task.target_employee_no}]}]}}
+    grants = [SimpleNamespace(id=i, task_id=1, cycle_ref="cycle", project_id=1, status="ACTIVE", authorization_type="AUTHORIZE",
+        grantor_employee_no="employee", recipient_employee_no=f"delegate-{i}", read_only=i == 3, authorization_settings={}) for i in (1, 2, 3)]
+    load = AsyncMock(return_value={1: grants})
+    monkeypatch.setattr(perf, "_calibration_progress_grants", load)
+    monkeypatch.setattr(schedule, "_management", AsyncMock(return_value={1: {"H": "hrbp"}}))
+    monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=[item]))
+    db, post = SimpleNamespace(get=AsyncMock(return_value=None)), AsyncMock()
+    await schedule._collect_progress(db, [item], schedule.ProgressDailyRule(), now, now, post)
+    load.assert_awaited_once_with(db, {8})
+    _, _, recipient, _, body, _ = post.await_args.args
+    guard = post.await_args.kwargs["guard"]
+    assert recipient == "H" and "待完成：1 人 完成率：33.33%" in body and guard["pending"] == [1]
+    assert await schedule.validate_schedule_guard(db, "H", guard, now)
+    for grant in grants[:2]:
+        grant.authorization_settings["calibration_completed_at"] = now.isoformat()
+    assert not await schedule.validate_schedule_guard(db, "H", guard, now)
+    post.reset_mock()
+    await schedule._collect_progress(db, [item], schedule.ProgressDailyRule(), now, now, post)
+    post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_stage_start_uses_first_tick_after_actual_launch():
     from app.performance import notification_schedule as schedule
 

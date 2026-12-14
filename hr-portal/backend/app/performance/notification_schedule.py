@@ -261,14 +261,30 @@ def _unique_members(items):
     return {(item.project.id, item.task.target_employee_no) for item in items}
 
 
-def _progress(items):
-    from app.performance import projects_router as perf
+async def _progress_grants(db, items):
+    from app.performance.projects_router import _calibration_progress_grants
 
-    pending = _unique_members(item for item in items if not item.completed)
-    counts = [perf._completion_task_counts(group[0].node, [item.task for item in group])
-              for group in _groups(items, lambda item: item.node.id).values()]
-    completed, total = sum(done for done, _ in counts), sum(total for _, total in counts)
-    return len(pending), f"{100 * completed / total:.2f}%" if total else "0.00%"
+    snapshots = {item.task.member_snapshot_id for item in items if item.node.node_type == "calibration"}
+    return await _calibration_progress_grants(db, snapshots) if snapshots else {}
+
+
+def _progress(items, grants):
+    from app.performance import projects_router as perf
+    from app.performance.calibration_workspace_service import management_progress
+
+    completed = total = 0
+    pending = []
+    for group in _groups(items, lambda item: (item.project.id, item.node.id, item.task.phase_id)).values():
+        first, tasks = group[0], [item.task for item in group]
+        if first.node.node_type == "calibration":
+            done, size, outstanding = management_progress(first.project, first.node, tasks, grants)
+            pending.extend(item for item in group if item.task.id in outstanding)
+        else:
+            done, size = perf._completion_task_counts(tasks)
+            pending.extend(item for item in group if not item.completed)
+        completed += done
+        total += size
+    return pending, f"{100 * completed / total:.2f}%" if total else "0.00%"
 
 
 def _guard(mode, items, *, pending=None, role=None):
@@ -295,6 +311,10 @@ async def validate_schedule_guard(db, recipient, guard, now):
         return False
     if any(guard.get("windows", {}).get(str(item.task.id)) != _window_key(item) for item in work):
         return False
+    if mode == "progress_daily":
+        outstanding, _ = _progress(work, await _progress_grants(db, work))
+        if {item.task.id for item in outstanding} != pending:
+            return False
     is_management = mode in {"progress_daily", "communication_management"}
     access = await (_management(db, work, include_admin=mode != "progress_daily", recipient=recipient)
                     if is_management else _handlers(db, work, recipient=recipient))
@@ -304,10 +324,11 @@ async def validate_schedule_guard(db, recipient, guard, now):
             return False
         if is_management and access[task_id][recipient] != guard.get("role"):
             return False
-        if task_id in pending and (item.completed or not is_management and not await _active_pending(db, item)):
-            return False
-        if task_id not in pending and not item.completed:
-            return False
+        if mode != "progress_daily":
+            if task_id in pending and (item.completed or not is_management and not await _active_pending(db, item)):
+                return False
+            if task_id not in pending and not item.completed:
+                return False
         if mode.startswith("communication_"):
             if item.node.node_type != COMMUNICATION or item.end is None or item.end > now:
                 return False
@@ -479,23 +500,25 @@ async def _collect_progress(db, work, rule, slot, now, post):
     for item in current:
         for recipient in allowed[item.task.id]:
             by_person[(item.cycle.id, recipient)].append(item)
+    grants = await _progress_grants(db, (item for item in current if allowed[item.task.id]))
     for (cycle_id, recipient), items in by_person.items():
-        included = []
+        included, pending = [], []
         lines = ["截至现在，你支持团队的绩效评估完成情况如下，请根据实际情况，提醒你支持的团队尽快完成。"]
         for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
             stage_lines = []
             for grp in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values():
-                count, rate = _progress(grp)
-                if count:
-                    stage_lines.extend([f"• {bold_card_name(grp[0].node.name)}", f"待完成：{count} 人 完成率：{rate}"])
+                outstanding, rate = _progress(grp, grants)
+                if outstanding:
+                    stage_lines.extend([f"• {bold_card_name(grp[0].node.name)}", f"待完成：{len(_unique_members(outstanding))} 人 完成率：{rate}"])
                     included.extend(grp)
+                    pending.extend(outstanding)
             if stage_lines:
                 lines.extend(["", bold_card_name(project_items[0].project.name), *stage_lines])
         if included:
             lines.extend(["", _cycle_dates(items[0].cycle)])
             await post("progress_daily", f"{cycle_id}:{slot:%Y-%m-%d}", recipient, "绩效进度日报", "\n".join(lines),
                        _href("/performance/project-management", cycle_id=cycle_id, management_role="hrbp", tab="overview"),
-                       expires_at=slot + GRACE, guard=_guard("progress_daily", included, pending=[item for item in included if not item.completed], role="hrbp"))
+                       expires_at=slot + GRACE, guard=_guard("progress_daily", included, pending=pending, role="hrbp"))
 
 
 async def _collect_communication(db, work, handlers, now, enabled_since, post):
@@ -531,9 +554,9 @@ async def _collect_communication(db, work, handlers, now, enabled_since, post):
             else:
                 lines = [f"{stages}已截止，你支持的团队的完成情况如下。请根据实际情况，提醒相关人员尽快完成。"]
                 for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
-                    count, rate = _progress(project_items)
-                    if count:
-                        lines.extend([bold_card_name(project_items[0].project.name), f"待完成：{count} 人 完成率：{rate}"])
+                    outstanding, rate = _progress(project_items, {})
+                    if outstanding:
+                        lines.extend([bold_card_name(project_items[0].project.name), f"待完成：{len(_unique_members(outstanding))} 人 完成率：{rate}"])
                 path = _href("/performance/project-management/reminder", cycle_id=cycle_id, management_role=role, node_key="communicate")
             lines.extend(["", f"截止时间：{_deadline(last)}", _cycle_dates(first.cycle)])
             guard = _guard(kind, items, pending=pending, role=role)
