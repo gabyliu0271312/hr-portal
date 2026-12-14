@@ -1031,28 +1031,54 @@ async def test_batch_accept_persists_scope_without_list_or_send(environment, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("has_disabled_user", [False, True])
-async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(environment, monkeypatch, has_disabled_user):
+@pytest.mark.parametrize("identity,has_disabled_user", [
+    ("employee_session", False), ("plain_portal", False), ("plain_portal", True),
+    ("conflict", False), ("lookup_error", False), ("switched", False), ("switched_unmapped", False),
+])
+async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(environment, monkeypatch, identity, has_disabled_user):
     from contextlib import nullcontext
+    from dataclasses import replace
+    from sqlalchemy import column, table
+    from sqlalchemy.exc import SQLAlchemyError
     from app.core.config import settings
     from app.integrations.feishu import receiver_resolver as resolver
-    from sqlalchemy import column, table
+
     db, context, sender = environment
+    if identity == "employee_session":
+        context = replace(context, feishu_employee_session=True)
+    elif identity in {"switched", "switched_unmapped"}:
+        context = replace(context, switch_session_id="test-switch",
+            effective_employee_no=context.effective_employee_no if identity == "switched" else None)
+    else:
+        context = replace(context, effective_employee_no=None)
+    db.tasks[2].source_type = "VOLUNTARY"
     db.begin_nested = nullcontext
-    db.user = SimpleNamespace(id=8, is_active=False, feishu_user_id="ou_old") if has_disabled_user else None
+    db.user = SimpleNamespace(id=9, is_active=False, feishu_user_id="ou_old") if has_disabled_user else None
     db.mapped = set()
     monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://example.invalid")
     monkeypatch.setattr(settings, "PERFORMANCE_FEISHU_ENABLED", True)
     monkeypatch.setattr(settings, "FEISHU_NOTIFICATION_DELIVERY_ENABLED", True)
     monkeypatch.setattr(resolver, "employee_roster_table", lambda: table("emp_realtime_roster", column("employee_no"), column("corporate_email"), column("employment_status")))
-    execute = db.execute
+    execute, get = db.execute, db.get
 
     async def roster_rows(stmt):
         if "emp_realtime_roster" in str(stmt):
             return result(["R1"])
+        column_info = stmt.column_descriptions[0]
+        if column_info["entity"] is PerformanceIdentityLink:
+            assert identity not in {"employee_session", "switched", "switched_unmapped"}
+            assert context.subject_id in stmt.compile().params.values()
+            if identity == "lookup_error":
+                raise SQLAlchemyError("identity query failed")
+            return result(["M1"] if column_info["name"] == "employee_no" else [99] if identity == "conflict" else [])
         return await execute(stmt)
 
-    db.execute = roster_rows
+    async def get_with_portal_actor(model, key):
+        if (model, key) == (User, context.subject_id):
+            return User(id=key, is_active=True)
+        return await get(model, key)
+
+    db.execute, db.get = roster_rows, get_with_portal_actor
     lookup = AsyncMock(side_effect=["ou_new_R1", "ou_new_M1"])
     client = SimpleNamespace(send_interactive_card_to_user=AsyncMock(return_value={"data": {"message_id": "mock"}}))
     monkeypatch.setattr(notification_service, "get_performance_feishu_client", lambda: client)
@@ -1060,11 +1086,16 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
     monkeypatch.setattr(shared, "_send_performance_task_reminder", sender.real_sender)
     response = await sending(db, context, [2])
     assert response["accepted_task_ids"] == [2]
-    assert [call.args for call in lookup.await_args_list] == [(db, "R1", client), (db, "M1", client)]
     receiver, card_json = client.send_interactive_card_to_user.await_args.args
     assert receiver == "ou_new_R1"
     card = json.loads(card_json)
     assert card["header"]["title"] == {"tag": "plain_text", "content": "环节12任务提醒"}
+    if identity in {"conflict", "lookup_error", "switched_unmapped"}:
+        assert [call.args for call in lookup.await_args_list] == [(db, "R1", client)]
+        content = card["elements"][0]["text"]["content"]
+        assert f"提醒人：{context.display_name}" in content and "<at " not in content
+        return
+    assert [call.args for call in lookup.await_args_list] == [(db, "R1", client), (db, "M1", client)]
     elements = card["body"]["elements"]
     assert card["schema"] == "2.0" and elements[0]["tag"] == "markdown"
     assert "• **环节12**\n" in elements[0]["content"]

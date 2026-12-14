@@ -8815,10 +8815,19 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         db.add(log)
         await db.flush()
         return False, error, log.id
+    from sqlalchemy.exc import SQLAlchemyError
     from app.integrations.feishu.receiver_resolver import PerformanceEmployeeNotification
+    from app.performance.auth_context import PerformanceIdentityMappingConflict, resolve_performance_employee_no
 
-    reminder_employee_no = (getattr(actor, "effective_employee_no", None) if isinstance(config, PerformanceEmployeeNotification)
-        and getattr(actor, "display_name", None) else None)
+    reminder_employee_no = None
+    if isinstance(config, PerformanceEmployeeNotification) and getattr(actor, "display_name", None):
+        reminder_employee_no = getattr(actor, "effective_employee_no", None)
+        if not reminder_employee_no and actor.subject_type == "PORTAL_USER" and not getattr(actor, "switch_session_id", None):
+            try:
+                async with db.begin_nested():
+                    reminder_employee_no = await resolve_performance_employee_no(db, actor)
+            except (PerformanceIdentityMappingConflict, SQLAlchemyError):
+                reminder_employee_no = None
     message = await _performance_task_reminder_message(task, project, node, actor, db,
         reminder_employee_no=reminder_employee_no)
     mentions = message["content"].mentions
