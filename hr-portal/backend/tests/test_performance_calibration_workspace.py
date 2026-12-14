@@ -257,6 +257,74 @@ def delegation_notices(data, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("nested,notify,self_grant", [(False, True, False), (True, True, False), (True, False, False), (True, True, True)])
+async def test_calibration_assisted_grant_uses_direct_parent_scope(data, delegation_notices, nested, notify, self_grant):
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    root = grant(data, 81, task.id, "E1") if nested else None
+    parent = "E1" if root else "H"
+    record = grant(data, 82, task.id, "SECRET", parent=root.id if root else None)
+    record.grantor_employee_no = parent if self_grant else "ADMIN"
+    record.authorization_settings = {**record.authorization_settings, "notify_original": notify}
+    data.session.commit()
+    now = datetime.now(UTC)
+    queued = await notices.enqueue_delegation_created(data.db, project, node, task, record, "操作人", now=now)
+    cards = {call.args[1]: call for call in send.await_args_list}
+    assert cards["cal_authorized"].args[3] == "SECRET"
+    assert ("Ta" if self_grant else "姓名" + parent) in cards["cal_authorized"].args[5]
+    assert bool(queued) == (notify and not self_grant)
+    if not queued:
+        assert set(cards) == {"cal_authorized"}
+        return
+    card = cards["cal_parent_granted"]
+    key = workspace.scope_key(project, node, task.phase_id, "H", "a", [root] if root else [])
+    assert card.args[3:6] == (parent, "校准任务授权提醒", "操作人 将你校准任务中的部分人员授权给 姓名SECRET 校准。")
+    assert f"calibration_scope={key}" in card.args[6] and card.kwargs["due_at"] == now
+    assert await notices.guard_allows(data.db, parent, card.kwargs["guard"])
+    assert not await notices.guard_allows(data.db, "SECRET", card.kwargs["guard"])
+
+
+@pytest.mark.asyncio
+async def test_calibration_assisted_delayed_parent_card_updates_one_queue_row(data, delegation_notices, monkeypatch):
+    from datetime import timedelta
+    from app.performance.lifecycle_notifications import enqueue
+
+    notices, _ = delegation_notices
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    now = datetime.now(UTC)
+    start = now + timedelta(days=1)
+    end = start + timedelta(days=2)
+    monkeypatch.setattr(routes, "_task_window", lambda *_: (start, end))
+    table = models.PerformanceLifecycleNotification
+    table.__table__.create(data.session.get_bind())
+    project, node = data.projects[0], data.nodes[0]
+    grants = []
+    for task, no in zip(data.tasks[:2], ("E2", "SECRET")):
+        record = grant(data, 81 + len(grants), task.id, no)
+        record.grantor_employee_no = "ADMIN"
+        record.authorization_settings = {**record.authorization_settings, "notify_original": True}
+        grants.append(record)
+        data.session.commit()
+        assert await notices.enqueue_delegation_created(data.db, project, node, task, record, "操作人", now=now)
+        data.session.commit()
+    card = data.session.scalars(select(table).where(table.kind == "cal_parent_granted")).one()
+    assert card.recipient == "H" and card.due_at.replace(tzinfo=UTC) == start
+    assert card.payload["body"].count("姓名E2") == card.payload["body"].count("姓名SECRET") == 1
+    assert not await notices.guard_allows(data.db, "H", card.payload["guard"])
+    grants[0].status = "REVOKED"
+    data.session.commit()
+    payload, due, expiry = await notices.refresh_calibration_grant(data.db, "H", card.payload, start)
+    assert due == start and expiry == start + timedelta(days=7)
+    assert payload["guard"]["items"] == [[data.tasks[1].id, grants[1].id]]
+    assert "姓名E2" not in payload["body"] and "姓名SECRET" in payload["body"]
+    assert await notices.refresh_calibration_grant(data.db, "H", card.payload, expiry) is None
+    grants[1].status = "REVOKED"
+    data.session.commit()
+    assert await notices.refresh_calibration_grant(data.db, "H", card.payload, start) is None
+
+
+@pytest.mark.asyncio
 async def test_delegation_notices_delay_calibration_and_recount_revoked_rows(data, delegation_notices, monkeypatch):
     notices, send = delegation_notices
     project, node, task, other = data.projects[0], data.nodes[0], *data.tasks[:2]
@@ -285,6 +353,54 @@ async def test_delegation_notices_delay_calibration_and_recount_revoked_rows(dat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("nested,notify,self_revoke,window", [
+    (False, True, False, "started"), (True, True, False, "started"), (True, False, False, "started"),
+    (True, None, False, "started"), (True, True, True, "started"), (True, True, False, "future"),
+    (True, True, False, "expired"),
+])
+async def test_calibration_assisted_revoke_only_notifies_direct_parent_and_lost_people(
+        data, delegation_notices, monkeypatch, nested, notify, self_revoke, window):
+    from datetime import timedelta
+
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    now = datetime.now(UTC)
+    start = now + timedelta(days={"started": -1, "future": 1, "expired": -10}[window])
+    monkeypatch.setattr(routes, "_task_window", lambda *_: (start, start + timedelta(days=2)))
+    root = grant(data, 81, task.id, "E1") if nested else None
+    record = grant(data, 82, task.id, "SECRET", parent=root.id if root else None)
+    record.authorization_settings = {**record.authorization_settings, "notify_original": notify}
+    child = grant(data, 83, task.id, "E2", parent=record.id)
+    parent = "E1" if nested else "H"
+    actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref=parent if self_revoke else "ADMIN")
+    data.session.commit()
+    previous = await notices.capture_delegation_revoke(data.db, project, node, task)
+    event_at = now - timedelta(days=9) if window == "expired" else now
+    record.status, record.revoked_by_employee_no, record.revoked_at, child.status = "REVOKED", actor.actor_ref, event_at, "REPLACED"
+    status = await notices.enqueue_delegation_revoked(data.db, actor, [(project, node, task, record, previous)], event_at, "撤销人")
+    parent_sent = notify is True and not self_revoke and window == "started"
+    assert status == ("queued" if parent_sent else "not_requested")
+    expected = {"SECRET", "E2"} if window == "started" else set()
+    cards = {call.args[3]: call for call in send.await_args_list}
+    assert set(cards) == (expected | {parent} if parent_sent else expected)
+    assert len(cards) == send.await_count
+    for who, card in cards.items():
+        assert card.args[4] == "校准任务授权已撤销" and card.args[6] is None
+        assert await notices.guard_allows(data.db, who, card.kwargs["guard"])
+        assert card.args[5] == ("撤销人 协助你撤销了授权给 姓名SECRET 的校准任务。" if who == parent else "撤销人 撤销了授权给你的校准任务。")
+    if parent_sent:
+        guard = cards[parent].kwargs["guard"]
+        assert not await notices.guard_allows(data.db, "SECRET", guard)
+        if nested:
+            assert not await notices.guard_allows(data.db, "H", guard)
+            root.status = "REVOKED"
+            data.session.commit()
+            assert not await notices.guard_allows(data.db, parent, guard)
+    assert not await notices.guard_allows(data.db, "SECRET", {"type": "delegation:granted", "items": [[task.id, record.id]], "calibration": True})
+
+
+@pytest.mark.asyncio
 async def test_delegation_notices_revoke_only_effectively_lost_calibration_descendants(data, delegation_notices):
     notices, send = delegation_notices
     project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
@@ -301,6 +417,120 @@ async def test_delegation_notices_revoke_only_effectively_lost_calibration_desce
     for call in send.await_args_list:
         assert call.args[6] is None
         assert await notices.guard_allows(data.db, call.args[3], call.kwargs["guard"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["AUTHORIZE", "TRANSFER"])
+@pytest.mark.parametrize("notify", [False, True])
+async def test_delegation_notices_match_each_side_of_the_operation(data, delegation_notices, action, notify):
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    node.node_type, task.task_kind, node.name = "evaluation", "evaluation", "上级评估"
+    record = grant(data, 81, task.id, "SECRET")
+    record.authorization_type = action
+    record.authorization_settings = {"notify_original": notify, "notice_owner": "H", "notice_originals": ["H"] if notify else []}
+    data.session.commit()
+    queued = await notices.enqueue_delegation_created(data.db, project, node, task, record, actor_name="管理员")
+    assert bool(queued) == notify
+    cards = {call.args[3]: call for call in send.await_args_list}
+    assert len(cards) == send.await_count and set(cards) == ({"H", "SECRET"} if notify else {"SECRET"})
+    transfer = action == "TRANSFER"
+    for person, card in cards.items():
+        assert ("转交任务" if transfer else "授权任务") + "：**上级评估**\n被评估人：E1" in card.args[5]
+        assert "评估周期：年度周期\n周期范围：2026-11-02 - 2027-01-02" in card.args[5]
+        assert await notices.guard_allows(data.db, person, card.kwargs["guard"])
+        assert not await notices.guard_allows(data.db, "E2", card.kwargs["guard"])
+    recipient = cards["SECRET"].args
+    assert recipient[1] == ("task_transferred" if transfer else "task_authorized")
+    assert recipient[4] == ("绩效任务转交通知" if transfer else "绩效评估授权通知")
+    assert ("管理员 已将姓名H的以下评估任务转交给你。" if transfer else "管理员 已将以下各被评估人的任务授权给你。") in recipient[5]
+    assert recipient[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    if notify:
+        card = cards["H"]
+        assert card.args[1] == ("task_transfer_previous" if transfer else "task_auth_original")
+        assert card.args[4] == ("绩效任务转交通知" if transfer else "绩效任务授权通知")
+        assert "管理员" in card.args[5] and "姓名SECRET" in card.args[5]
+        assert ("你已无需完成评估。" if transfer else "你在截止时间之前仍然有任务的操作权限。") in card.args[5]
+        assert card.args[6] == ("/performance/workbench?cycle_id=1" if transfer else recipient[6])
+        assert card.kwargs["guard"]["type"] == "delegation:original"
+        record.status = "REVOKED"
+        data.session.commit()
+        assert not await notices.guard_allows(data.db, "H", card.kwargs["guard"])
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_batch_does_not_mix_previous_handlers_or_reviewees(data, delegation_notices):
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node = data.projects[0], data.nodes[0]
+    first, second = data.tasks[:2]
+    node.node_type, node.name = "evaluation", "上级评估"
+    first.task_kind = second.task_kind = "evaluation"
+    later = models.PerformanceProjectNodeSnapshot(id=91, project_id=project.id, node_id="next", node_type="evaluation", name="终评", node_order=3, config={})
+    data.session.add(later)
+    second.handler_ref, second.node_snapshot_id = "OTHER", later.id
+    for employee in ("OTHER", "SHARED", "ADMIN"):
+        data.session.add(models.PerformanceAuthorizationSnapshotPerson(snapshot_id=1, employee_no=employee, display_name=f"姓名{employee}"))
+    for index, task in enumerate((first, second)):
+        record = grant(data, 81 + index, task.id, "SECRET")
+        record.grantor_employee_no = "ADMIN"
+        record.authorization_type = "TRANSFER"
+        record.authorization_settings = {"batch_id": "one", "notify_original": True, "notice_owner": task.handler_ref, "notice_originals": [task.handler_ref, "SHARED"]}
+        data.session.commit()
+        assert await notices.enqueue_delegation_created(data.db, project, node if index == 0 else later, task, record)
+    cards = {(card.args[1], card.args[2], card.args[3]): card for card in send.await_args_list}
+    assert len(cards) == 4 and all(card.kwargs["replace"] for card in cards.values())
+    by_person = {card.args[3]: card for card in cards.values()}
+    assert set(by_person) == {"H", "OTHER", "SHARED", "SECRET"}
+    for person, reviewees in (("H", ["E1"]), ("OTHER", ["E2"]), ("SHARED", ["E1", "E2"])):
+        card = by_person[person]
+        assert card.args[1] == "task_transfer_previous"
+        assert [employee for employee in ("E1", "E2") if employee in card.args[5]] == reviewees
+        assert len(card.kwargs["guard"]["items"]) == len(reviewees)
+        assert await notices.guard_allows(data.db, person, card.kwargs["guard"])
+        assert not await notices.guard_allows(data.db, "SECRET", card.kwargs["guard"])
+    recipient_card = by_person["SECRET"]
+    body = recipient_card.args[5]
+    assert body.index("姓名H") < body.index("被评估人：E1") < body.index("姓名OTHER") < body.index("被评估人：E2")
+    assert recipient_card.args[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    assert "转交任务：**终评**\n被评估人：E2" in by_person["SHARED"].args[5]
+    assert await notices.guard_allows(data.db, "SECRET", recipient_card.kwargs["guard"])
+    grant(data, 100, first.id, "SHARED")
+    data.session.commit()
+    assert not await notices.guard_allows(data.db, "SHARED", by_person["SHARED"].kwargs["guard"])
+    assert await notices.guard_allows(data.db, "OTHER", by_person["OTHER"].kwargs["guard"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior_status", ["pending", "dispatching", "sent"])
+async def test_delegation_batch_queue_preserves_claimed_cards(data, delegation_notices, monkeypatch, prior_status):
+    from app.performance.lifecycle_notifications import enqueue
+
+    notices, _ = delegation_notices
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    table = models.PerformanceLifecycleNotification
+    table.__table__.create(data.session.get_bind())
+    project, node = data.projects[0], data.nodes[0]
+    node.node_type = "evaluation"
+    for index, task in enumerate(data.tasks[:2]):
+        task.task_kind = "evaluation"
+        record = grant(data, 81 + index, task.id, "SECRET")
+        record.authorization_settings = {"batch_id": "one", "notify_original": True, "notice_owner": "H", "notice_originals": ["H"]}
+        data.session.commit()
+        assert await notices.enqueue_delegation_created(data.db, project, node, task, record)
+        data.session.commit()
+        if not index:
+            for card in data.session.scalars(select(table)):
+                card.status = prior_status
+            data.session.commit()
+    data.session.expire_all()
+    for receiver in ("H", "SECRET"):
+        cards = data.session.scalars(select(table).where(table.recipient == receiver).order_by(table.id)).all()
+        items = [card.payload["guard"]["items"] for card in cards]
+        expected = [[1, 81], [2, 82]]
+        assert items == ([expected] if prior_status == "pending" else [[expected[0]], [expected[1]]])
+        assert "E2" in cards[-1].payload["body"] and ("E1" in cards[-1].payload["body"]) == (prior_status == "pending")
 
 
 @pytest.mark.asyncio

@@ -85,6 +85,18 @@ def _question_values(fields, answers, labels=_QUESTIONS):
     return result
 
 
+def key_work_changed(schema, before, after):
+    label = '重点工作'
+    fields = _question_fields(schema)
+    matches = fields.get(label, ())
+    if len(matches) != 1 or matches[0].get('readonly'):
+        return False
+    field_id = matches[0]['id']
+    if sum(field['id'] == field_id for section in schema for field in section['fields']) != 1:
+        return False
+    return _question_values(fields, before, (label,)) != _question_values(fields, after, (label,))
+
+
 def _time(value):
     if value is None:
         return None

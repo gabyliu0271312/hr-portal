@@ -522,9 +522,19 @@ async def test_phone_round_trip_normalizes_and_never_uses_result_order(env, monk
 async def test_revoked_calibrator_receives_via_new_robot(env):
     from app.performance.calibration_service import notify_revoked_calibrators
     env.db.commit, env.db.rollback = AsyncMock(), AsyncMock()
-    results = await notify_revoked_calibrators(env.db, SimpleNamespace(id=1, name='项目'), ['DISABLED', 'NOUSER'])
+    results = await notify_revoked_calibrators(env.db, SimpleNamespace(id=1), ['DISABLED', 'NOUSER'], actor_name='管理员甲', cycle_id=73)
     assert [r['status'] for r in results] == ['success', 'success']
-    assert [body['receive_id'] for path, body in env.requests if path.endswith('/messages')] == ['ou_new_DISABLED', 'ou_new_NOUSER']
+    messages = [body for path, body in env.requests if path.endswith('/messages')]
+    assert [body['receive_id'] for body in messages] == ['ou_new_DISABLED', 'ou_new_NOUSER']
+    for message in messages:
+        card = json.loads(message['content'])
+        assert card['header']['title']['content'] == '校准任务已被删除'
+        assert card['elements'][0]['text']['content'] == '管理员甲 删除了你的校准任务，你无需再完成该任务，但已修改的绩效结果仍然生效。'
+        button, = card['elements'][-1]['actions']
+        assert button['text']['content'] == '前往创梦绩效'
+        url = urlsplit(button['url'])
+        assert url.path == '/performance/feishu/entry'
+        assert parse_qs(url.query)['redirect'] == ['/performance/workbench?cycle_id=73']
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@
       @select-node="selectNode"
     >
       <template v-if="reviewNavigationError" #cycle-actions>
-        <p role="alert">{{ reviewNavigationError }} <button type="button" @click="loadReviewNavigation(projectContext.activeCycleId)">重试</button></p>
+        <p role="alert">{{ reviewNavigationError }} <UiButton variant="link" @click="loadReviewNavigation(projectContext.activeCycleId)">重试</UiButton></p>
       </template>
     </PerformanceReviewCategorySidebar>
     <PerformanceResultScopeView v-if="resultScopeKind && projectContext.activeCycleId" v-show="!entryLoading" :kind="resultScopeKind" :cycle-id="projectContext.activeCycleId" :cycle-name="projectContext.navigation?.active_cycle?.cycle_name" />
@@ -35,6 +35,8 @@
       :template-name="overview?.template_name || ''"
       ref="reviewContent"
       :node="selectedNode"
+      :notice-key="typeof route.query.notice === 'string' && route.query.node === selectedNode?.node_id ? route.query.notice : undefined"
+      @clear-notice-filter="router.replace({ query: { ...route.query, notice: undefined } })"
       :manager-return="managerReturn"
       :stable-loading="teamNodeSelected"
       :feedback-sources="selectedNode && isReviewer360Node(selectedNode) ? reviewer360Sources : undefined"
@@ -54,7 +56,7 @@
       </template>
       <div v-if="selectedNode?.node_type === 'result_view'" class="review-results" aria-label="我的绩效结果">
         <div v-if="resultLoading" role="status">正在加载绩效结果…</div>
-        <div v-else-if="resultError" role="alert">{{ resultError }} <button type="button" @click="loadMyResults">重新加载</button></div>
+        <div v-else-if="resultError" role="alert">{{ resultError }} <UiButton variant="link" @click="loadMyResults">重新加载</UiButton></div>
         <template v-else>
           <PerformanceResultReconsideration v-if="activeProjectId" :key="`${activeProjectId}-${selectedNodeId}`" ref="reconsiderationPanel" :project-id="activeProjectId" :status="reconsideration" :expired="reconsiderationExpired" :loading="reconsiderationLoading" :load-error="reconsiderationError" @retry="loadReconsideration()" @updated="reconsideration = $event" @busy="reconsiderationBusy = $event" />
           <div v-if="!hasResultContent">暂无可查看的绩效结果</div>
@@ -109,6 +111,7 @@ import {
   type PerformanceReviewOverview,
   type PerformanceResultRegion,
 } from '@/api/performance'
+import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformanceMemberReminderDialog from '@/components/performance/PerformanceMemberReminderDialog.vue'
@@ -573,7 +576,7 @@ async function selectNode(node: ReviewNavigationNode) {
   }
   if (activeProjectId.value) projectContext.setSelectedReviewNode(activeProjectId.value, node.node_id)
   drawerMember.value = null
-  const { task_id: _taskId, entry: _entry, tab: _tab, calibration_open: _calibrationOpen, calibration_scope: _calibrationScope, calibration_tab: _calibrationTab, ...query } = clearDrawerQuery()
+  const { notice: _notice, task_id: _taskId, entry: _entry, tab: _tab, calibration_open: _calibrationOpen, calibration_scope: _calibrationScope, calibration_tab: _calibrationTab, ...query } = clearDrawerQuery()
   await router.replace({ query: { ...query, project_id: String(activeProjectId.value || ''), node: node.node_id } })
 }
 async function openNode(node: PerformanceReviewNode) {
@@ -724,7 +727,7 @@ onMounted(async () => {
 .review-pane-loading { flex: 1; min-block-size: var(--performance-tab-loading-content-height); }
 .review-results{min-width:0;width:100%;color:var(--color-text-primary)}
 .result-region{min-width:0}.result-region + .result-region{margin-top:var(--spacing-4)}
-.result-region > h3{margin:0 0 var(--spacing-4);font-size:var(--font-size-lg);line-height:var(--performance-header-title-line-height);font-weight:600}
+.result-region > h3{margin:0 0 var(--spacing-4);font-size:var(--font-size-lg);line-height:var(--performance-header-title-line-height);font-weight:var(--performance-header-title-weight)}
 .result-region > .performance-template-renderer + .performance-template-renderer{margin-top:var(--spacing-4)}
 .result-region > p{color:var(--color-text-secondary)}
 .result-reconsideration-action{margin-top:var(--spacing-6);padding-top:var(--spacing-4);border-top:var(--ui-control-border-width) solid var(--color-border)}

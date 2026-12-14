@@ -33,7 +33,7 @@
       <PerformanceFormItem v-if="hasDistributionRules !== false" label="强制 / 建议分布规则" required><PerformanceRadioGroup v-model="distribution" :options="distributionOptions" name="authorization-distribution" /></PerformanceFormItem>
       <div class="switch-setting"><span>允许继续授权他人校准</span><UiSwitch v-model="allowReauthorize" aria-label="允许继续授权他人校准" /></div>
       <p class="helper">开启后，被授权人和项目管理角色可以继续授权他人对校准范围内的人员进行校准</p>
-      <div class="switch-setting"><span>通知原校准人任务将授权他人处理</span><UiSwitch v-model="notifyOriginal" aria-label="通知原校准人任务将授权他人处理" /></div>
+      <div class="switch-setting"><span>协助授权时通知这项任务的直接父校准人</span><UiSwitch v-model="notifyOriginal" aria-label="协助授权时通知这项任务的直接父校准人" /></div>
     </template>
     <p v-if="requestMessage" class="error" role="status">{{ requestMessage }}</p>
     <UiButton v-if="pending.length" :disabled="locked" @click="retry">重试未确认项</UiButton>

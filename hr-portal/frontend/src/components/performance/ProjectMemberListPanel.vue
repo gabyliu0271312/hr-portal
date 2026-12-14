@@ -276,6 +276,7 @@ function memberCriteria() {
 function taskPeople<TPage extends number | undefined>(query: Omit<MemberQuery, 'page' | 'pageSize'> & { page: TPage; pageSize?: number }) {
   const context = props.reviewContext!
   const args = [Number(props.projectId), context.nodeId, context.state, query.keyword, context.phaseId, query.page, query.pageSize, query.sortBy, query.sortOrder] as const
+  if (props.noticeKey) return performanceWorkbenchApi.taskPeople(...args, query.filters, query.employeeNo, undefined, props.noticeKey)
   if (query.employeeNo) return performanceWorkbenchApi.taskPeople(...args, query.filters, query.employeeNo)
   return query.filters ? performanceWorkbenchApi.taskPeople(...args, query.filters) : performanceWorkbenchApi.taskPeople(...args)
 }

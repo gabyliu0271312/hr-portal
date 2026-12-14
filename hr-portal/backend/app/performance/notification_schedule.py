@@ -5,7 +5,7 @@ from datetime import datetime, time, timedelta
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import load_only
 
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
@@ -26,7 +26,7 @@ from app.performance.models import (
     PerformanceRole,
 )
 from app.performance.notification_settings_router import ProgressDailyRule, TodoTaskRule
-from app.performance.task_authorization_service import effective_handlers
+from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 GRACE = timedelta(minutes=30)
@@ -107,7 +107,7 @@ class Work:
         return self.project.id, self.node.node_order, self.task.id
 
 
-async def _work(db, ids=None):
+async def _work(db, ids=None, *, condition=None):
     from app.performance import projects_router as perf
     from app.performance.reconsideration_service import valid_reconsideration_task
 
@@ -158,6 +158,8 @@ async def _work(db, ids=None):
     )).execution_options(populate_existing=True)
     if ids is not None:
         stmt = stmt.where(PerformanceNodeTask.id.in_(ids))
+    if condition is not None:
+        stmt = stmt.where(condition)
     result = []
     for task, node, project, cycle, member, snapshot in (await db.execute(stmt)).all():
         if node.node_type == "calibration" and not perf.calibration_task_scope(task, node):
@@ -282,11 +284,10 @@ def _window_key(item):
 async def validate_schedule_guard(db, recipient, guard, now):
     mode = guard.get("mode")
     ids, pending = set(guard.get("ids") or []), set(guard.get("pending") or [])
-    if mode not in {"stage_start", "todo", "progress_daily", "communication_executor", "communication_management"} or not ids or not pending:
+    if mode not in {"stage_start", "progress_daily", "communication_executor", "communication_management"} or not ids or not pending:
         return False
     settings = await db.get(PerformanceNotificationSetting, 1)
-    flag = {"stage_start": "stage_start_notification_enabled", "todo": "todo_task_notification_enabled",
-            "progress_daily": "progress_daily_notification_enabled"}.get(mode)
+    flag = {"stage_start": "stage_start_notification_enabled", "progress_daily": "progress_daily_notification_enabled"}.get(mode)
     if settings is not None and (not settings.feishu_push_enabled or flag and not getattr(settings, flag)):
         return False
     work = await _work(db, ids)
@@ -310,7 +311,7 @@ async def validate_schedule_guard(db, recipient, guard, now):
         if mode.startswith("communication_"):
             if item.node.node_type != COMMUNICATION or item.end is None or item.end > now:
                 return False
-        elif task_id in pending and not (item.active_at(now) or mode in {"stage_start", "todo"} and item.start is None and (not item.end or item.end >= now)):
+        elif task_id in pending and not (item.active_at(now) or mode == "stage_start" and item.start is None and (not item.end or item.end >= now)):
             return False
     return True
 
@@ -406,6 +407,48 @@ def _todo_line(items, person_work, completed_invites, slot):
     return f"• {stage}\n截止时间：{deadline}"
 
 
+def _todo_body(items, person_work, completed_invites, slot):
+    lines = ["你有未完成的绩效评估任务，请前往绩效系统完成。"]
+    for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
+        lines.extend(["", bold_card_name(project_items[0].project.name)])
+        lines.extend(_todo_line(group, person_work, completed_invites, slot)
+                     for group in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values())
+    return "\n".join(lines) + "\n\n" + _cycle_dates(items[0].cycle)
+
+
+async def refresh_todo(db, recipient, payload, now, expires_at):
+    from app.performance.projects_router import _completion_node_key
+
+    guard = payload.get("guard") or {}
+    ids = set(guard.get("ids") or ())
+    if guard.get("type") != "schedule" or guard.get("mode") != "todo" or not ids or set(guard.get("pending") or ()) != ids:
+        return None
+    work = await _work(db, ids)
+    access = await _handlers(db, work, recipient=recipient)
+    items = [item for item in work if recipient in access.get(item.task.id, ())
+             and (guard.get("windows") or {}).get(str(item.task.id)) == _window_key(item)
+             and (item.start is None or item.start <= now) and item.end is not None and now <= item.end
+             and await _active_pending(db, item)]
+    if not items or len({item.cycle.id for item in items}) != 1:
+        return None
+
+    task = PerformanceNodeTask
+    nodes = {item.node.id for item in items if item.node.node_type == "evaluation" and _completion_node_key(item.node) == "review-360"}
+    members = _unique_members(item for item in items if item.node.node_type == "reviewer_360_confirm")
+    conditions = []
+    if nodes:
+        conditions.append(and_(task.node_snapshot_id.in_(nodes), task.source_type == "INVITE", task_handler_condition(recipient)))
+    if members:
+        conditions.append(and_(task.task_kind == "reviewer_360_invite", tuple_(task.project_id, task.target_employee_no).in_(members)))
+    context = await _work(db, condition=or_(*conditions)) if conditions else []
+    reviews = [item for item in context if item.node.id in nodes]
+    reviewers = await _handlers(db, reviews, recipient=recipient) if reviews else {}
+    visible_reviews = [item for item in reviews if recipient in reviewers.get(item.task.id, ())]
+    completed_invites = _unique_members(item for item in context if item.node.node_type == "reviewer_360_invite" and item.completed)
+    body = _todo_body(items, visible_reviews, completed_invites, expires_at - GRACE)
+    return {**payload, "body": body, "guard": _guard("todo", items)}
+
+
 async def _collect_todo(db, work, handlers, project_started, rule, slot, now, post):
     by_person = defaultdict(list)
     possible = defaultdict(list)
@@ -422,12 +465,7 @@ async def _collect_todo(db, work, handlers, project_started, rule, slot, now, po
             by_person[(item.cycle.id, recipient)].append(item)
     completed_invites = _unique_members(item for item in work if item.node.node_type == "reviewer_360_invite" and item.completed)
     for (cycle_id, recipient), items in by_person.items():
-        lines = ["你有未完成的绩效评估任务，请前往绩效系统完成。"]
-        for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
-            lines.extend(["", bold_card_name(project_items[0].project.name)])
-            lines.extend(_todo_line(group, possible[(cycle_id, recipient)], completed_invites, slot)
-                         for group in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values())
-        body = "\n".join(lines) + "\n\n" + _cycle_dates(items[0].cycle)
+        body = _todo_body(items, possible[(cycle_id, recipient)], completed_invites, slot)
         await post("todo", f"{cycle_id}:{slot:%Y-%m-%d}", recipient, "创梦绩效任务提醒", body,
                    _href("/performance/workbench", cycle_id=cycle_id), expires_at=slot + GRACE, guard=_guard("todo", items))
 

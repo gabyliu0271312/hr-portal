@@ -320,7 +320,7 @@ class SchedulerEngine:
                 if job.kind == "performance_lifecycle_notices":
                     from app.performance.lifecycle_notifications import CLAIM_INFO_KEY, claim_notifications
                     from app.performance.notification_schedule import collect_due_notifications
-                    from app.performance.notification_people import collect_daily_member_changes, collect_late_feedback_notices, collect_leaver_notices
+                    from app.performance.notification_people import collect_daily_member_changes, collect_key_work_notices, collect_late_feedback_notices, collect_leaver_notices
                     from app.performance.notification_results import collect_calibration_notices
 
                     if not job.enabled or job.business_id != 0:
@@ -329,6 +329,7 @@ class SchedulerEngine:
                     now, run_id = datetime.now(UTC), run.id
                     await collect_due_notifications(db, now, enabled_since=job.created_at)
                     await collect_daily_member_changes(db, now, enabled_since=job.created_at)
+                    await collect_key_work_notices(db, now, enabled_since=job.created_at)
                     await collect_leaver_notices(db, now, enabled_since=job.created_at)
                     await collect_calibration_notices(db, now)
                     await collect_late_feedback_notices(db, now)

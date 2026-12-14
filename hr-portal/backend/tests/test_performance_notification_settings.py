@@ -383,6 +383,96 @@ def _scheduled_work(task_id, kind, start, end, *, completed=False, person=None, 
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["change", "first", "draft", "other_only", "format_only", "ambiguous", "unmatched", "live_template"])
+async def test_key_work_marker_only_for_unique_changed_formal_answer(monkeypatch, case):
+    from app.performance import notification_results, projects_router as api
+    from app.performance.models import PerformanceNodeTask
+
+    before = {"work": "<p>原内容</p>", "other": "备注"}
+    task = PerformanceNodeTask(id=91, project_id=1, cycle_ref="C", target_employee_no="M", task_kind="work_summary",
+        submitted_at=None if case == "first" else datetime.now(UTC), answer_version=1, answers=before,
+        draft_answers={"work": "草稿", "other": "备注"}, status="pending" if case == "first" else "completed")
+    fields = [{"id": "work", "label": "自由题" if case == "unmatched" else "重点工作总结："},
+              {"id": "other", "label": "工作总结" if case == "ambiguous" else "其他"}]
+    template = {"content": [{"content_id": "summary", "type": "work_summary", "items": fields}]}
+    node = SimpleNamespace(node_type="work_summary", node_id="summary", config={} if case == "live_template" else {"template": template})
+    actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="M")
+    db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status="STARTED", settings={})), commit=AsyncMock())
+    for name, result in [("_self_summary_task", (task, node)), ("resolve_trusted_performance_actor", actor),
+            ("_lock_task_context", None), ("_task_edit_allowed", True), ("_final_result_locked", False),
+            ("_task_overdue_submission_allowed", True), ("_self_summary_template", template),
+            ("_prepare_task_comparison", (None, None, None)), ("_sync_automatic_openings", None)]:
+        monkeypatch.setattr(api, name, AsyncMock(return_value=result))
+    monkeypatch.setattr(api, "_task_window", lambda *_: (None, None))
+    monkeypatch.setattr(api.comparison_service, "evaluate_task", AsyncMock(return_value=(None, None)))
+    for name in ("capture_final_result", "capture_result", "enqueue_result_change", "enqueue_final_result_change"):
+        monkeypatch.setattr(notification_results, name, AsyncMock(return_value=None))
+    events = []
+    monkeypatch.setattr(api.PerformanceAuditService, "append_event", lambda _, event: events.append(event))
+    work = before["work"] if case == "other_only" else "<b>原内容</b>" if case == "format_only" else "<p>新内容</p>"
+    await api._save_self_summary(91, api.SelfSummaryAnswersPayload(answers={"work": work, "other": "新备注"}),
+        case != "draft", _context(), db)
+    assert len(events) == 1
+    assert events[0].after_state.get("key_work_changed", False) is (case == "change")
+    assert "新内容" not in str(events[0].after_state)
+
+
+@pytest.mark.asyncio
+async def test_key_work_digest_only_current_submitted_invitees_and_rechecks_each_task(monkeypatch):
+    from sqlalchemy.dialects.postgresql import dialect
+    from app.performance import notification_people as notices, notification_schedule as schedule, lifecycle_notifications as queue
+
+    slot = datetime(2026, 12, 14, 19, tzinfo=schedule.BEIJING)
+    start = slot - timedelta(hours=9)
+    work = [_scheduled_work(i, "evaluation", start, slot + timedelta(hours=i) if i != 5 else slot, completed=i != 4)
+            for i in range(1, 8)]
+    for item in work:
+        item.node.id, item.node.name = 20, "360°互评"
+        item.node.config = {"template": {"executor_role_code": notices.ROLE_REVIEWER_360}}
+    work[2].task.source_type = "VOLUNTARY"
+    work[6].node.config = {}
+    load = AsyncMock(return_value=work)
+    monkeypatch.setattr(schedule, "_work", load)
+    allowed = {i: {"R"} for i in range(1, 8)}
+    monkeypatch.setattr(schedule, "_handlers", AsyncMock(return_value=allowed))
+    submitted = AsyncMock(side_effect=lambda db, task, recipient, cutoff: task.id != 6 and recipient == "R" and cutoff == slot)
+    monkeypatch.setattr(notices, "_submitted_by", submitted)
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=[123, None]))
+    assert not await notices.collect_key_work_notices(db, slot - timedelta(seconds=1), enabled_since=start)
+    load.assert_not_awaited()
+    assert await notices.collect_key_work_notices(db, slot, enabled_since=start) == 1
+    insert = db.scalar.await_args.args[0].compile(dialect=dialect())
+    assert "ON CONFLICT (event_key) DO NOTHING" in str(insert)
+    payload = insert.params["payload"]
+    assert insert.params["recipient"] == "R" and insert.params["due_at"] == slot
+    assert payload["guard"]["ids"] == [1, 2] and payload["title"] == "360°互评内容变更"
+    assert "Member 1、Member 2" in payload["body"] and schedule._deadline(slot + timedelta(hours=1)) in payload["body"]
+    assert "评估周期：年度周期" in payload["body"] and payload["path"].endswith("node=node-evaluation")
+    assert {call.args[1].id for call in submitted.await_args_list} == {1, 2, 6}
+    condition = load.await_args.kwargs["condition"].compile(dialect=dialect())
+    assert {"key_work_changed": True} in condition.params.values() and start in condition.params.values() and slot in condition.params.values()
+    assert "PERFORMANCE_TASK_SUBMITTED" in condition.params.values() and "work_summary" in condition.params.values()
+    assert await notices.collect_key_work_notices(db, slot + timedelta(minutes=1), enabled_since=start) == 0
+    assert db.scalar.await_args.args[0].compile(dialect=dialect()).params["event_key"] == insert.params["event_key"]
+    load.return_value = work[:2]
+    allowed[1] = set()
+    fresh = await notices.refresh_key_work(db, "R", payload, slot + timedelta(minutes=3))
+    assert fresh["guard"]["ids"] == [2] and "Member 1" not in fresh["body"]
+    assert schedule._deadline(slot + timedelta(hours=2)) in fresh["body"]
+    assert [ref for _, _, ref in fresh["card_mentions"]] == ["member-2"]
+    row = SimpleNamespace(expires_at=slot + timedelta(days=1), payload=payload, kind="key_work_change", recipient="R")
+    allowed[2] = set()
+    class AtSlot(datetime):
+        @classmethod
+        def now(cls, tz):
+            return slot.astimezone(tz)
+    monkeypatch.setattr(queue, "datetime", AtSlot)
+    dispatch_db = SimpleNamespace(scalar=AsyncMock(return_value=row), get=AsyncMock(return_value=None), flush=AsyncMock())
+    count, _ = await queue.dispatch_notifications(dispatch_db, [1], 7)
+    assert count == 0 and row.status == "skipped"
+
+
 def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
     from app.performance import lifecycle_notifications, notification_schedule as schedule
 
@@ -618,7 +708,7 @@ async def test_calibration_notice_filters_role_project_and_current_member_access
     db = SimpleNamespace(get=AsyncMock(return_value=project))
     monkeypatch.setattr(notices, "_landing_notice", AsyncMock(return_value=(cycle, SimpleNamespace(kind="calibration_changed_merge", recipient="M"), guard)))
     monkeypatch.setattr(results, "_member", AsyncMock(side_effect=[SimpleNamespace(id=11), SimpleNamespace(id=12), SimpleNamespace(id=99)]))
-    monkeypatch.setattr(results, "_calibration_access", AsyncMock(side_effect=[True, False]))
+    monkeypatch.setattr(results, "_manager_final_access", AsyncMock(side_effect=[True, False]))
     scope = await notices.notice_member_scope(db, object(), 2, "event", "manager")
     assert scope == {1: {"E1"}}
     assert notices.limit_notice_members([(project, {"E1", "E2"}), (SimpleNamespace(id=2), {"E1"})], scope) == [(project, {"E1"})]
@@ -626,6 +716,134 @@ async def test_calibration_notice_filters_role_project_and_current_member_access
     with pytest.raises(HTTPException) as wrong_role:
         await notices.notice_member_scope(db, object(), 2, "event", "hrbp")
     assert wrong_role.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind,original,has_source,eligible', [
+    ('evaluation', True, True, False), ('evaluation', False, False, False),
+    ('evaluation', False, True, True), ('work_summary', False, True, False),
+    ('result_reconsideration', False, True, True), ('calibration', True, True, True),
+])
+async def test_final_change_requires_formal_baseline_and_non_original_executor(monkeypatch, kind, original, has_source, eligible):
+    from app.performance import notification_results as results, projects_router as shared
+    from app.performance.models import PROJECT_STATUS_STARTED
+
+    project = SimpleNamespace(id=9, cycle_ref='C', status=PROJECT_STATUS_STARTED)
+    node = SimpleNamespace(id=4, node_type=kind, config={'template': {'include_final_result': True}})
+    task = SimpleNamespace(member_snapshot_id=3, target_employee_no='E', handler_ref='original')
+    db = SimpleNamespace(scalar=AsyncMock(return_value=1 if original else None))
+    monkeypatch.setattr(results, '_active_member_calibration', AsyncMock(return_value=False))
+    monkeypatch.setattr(shared, '_effective_member_result', AsyncMock(return_value={
+        'final_node': node, 'source_tasks': [task] if has_source else [], 'answers': {'rating': 'B'}}))
+    monkeypatch.setattr(shared, '_matrix_node_schema', AsyncMock(return_value=[{'id': 's', 'fields': [
+        {'id': 'rating', 'type': 'rating', 'options': [{'id': 'B'}]}]}]))
+    captured = await results.capture_final_result(db, project, task, node,
+        actor=SimpleNamespace(actor_ref='original' if original else 'delegate'))
+    assert captured == ({'rating': 'B'} if eligible else None)
+    if original and kind == 'evaluation':
+        monkeypatch.setattr(results, '_active_member_calibration', AsyncMock(return_value=True))
+        assert await results.capture_final_result(db, project, task, node, actor=SimpleNamespace(actor_ref='original')) == {'rating': 'B'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind,mode,changed,expected', [
+    ('calibration', 'after_calibration', True, 'calibration_merge_source'),
+    ('calibration', 'immediate', True, 'calibration_changed'),
+    ('evaluation', 'after_calibration', True, 'calibration_changed'),
+    ('result_reconsideration', 'after_calibration', True, 'calibration_changed'),
+    ('evaluation', 'immediate', False, None),
+])
+async def test_project_report_final_change_routes_and_mode(monkeypatch, kind, mode, changed, expected):
+    from app.performance import notification_results as results
+
+    project = SimpleNamespace(id=12)
+    cycle = SimpleNamespace(id=8, name='年度', start_at=None, end_at=None)
+    member = SimpleNamespace(id=4, snapshot_id=5, employee_no='E', display_name='成员',
+                             project_manager_employee_no='P', direct_supervisor_employee_no=None)
+    task = SimpleNamespace(id=22, answer_version=2, member_snapshot_id=5, target_employee_no='E')
+    db = SimpleNamespace(flush=AsyncMock(), get=AsyncMock(return_value=SimpleNamespace(calibration_delivery_mode=mode)))
+    for key, value in {'_cycle': cycle, '_member': member, '_actor_name': '校准人', '_calibration_hrbps': set(),
+        '_active_member_calibration': False,
+        '_project_manager_task': (3, 'pm', 42, 'final'), '_last_calibration_deadline': datetime.now(UTC) + timedelta(days=1),
+        'capture_final_result': {'rating': 'B' if changed else 'A'}}.items():
+        monkeypatch.setattr(results, key, AsyncMock(return_value=value))
+    queue = AsyncMock()
+    monkeypatch.setattr(results, 'enqueue', queue)
+    await results.enqueue_final_result_change(db, project, task, SimpleNamespace(node_type=kind), SimpleNamespace(actor_ref='A'),
+                                            {'rating': 'A'})
+    if not expected:
+        queue.assert_not_awaited()
+        return
+    queue.assert_awaited_once()
+    args, kwargs = queue.await_args
+    assert args[1] == expected and args[3:5] == ('P', '项目下级的绩效评估结果变更')
+    assert '校准人 修改了 成员' in args[5] and 'rootReviewId=42' in args[6] and 'activeTab=management-final' in args[6]
+    assert kwargs['guard']['destination'] == [3, 'pm', 42, 'final']
+    assert kwargs['replace'] == (expected == 'calibration_merge_source')
+
+
+@pytest.mark.asyncio
+async def test_project_report_permission_needs_current_task_and_visible_final_fields(monkeypatch):
+    from app.performance import notification_results as results, projects_router as shared
+
+    final_template = {'content': [{'id': 'score', 'type': 'custom', 'items': [{'id': 'note', 'kind': 'fill'}]}]}
+    ref = {'content_slot': 'reference', 'reference_kind': 'node', 'reference_value': 'final'}
+    template = {'executor_types': ['PROJECT_MANAGER'], 'content': [ref]}
+    final = SimpleNamespace(id=5, node_id='final')
+    node = SimpleNamespace(id=4, node_id='project-lead', node_order=2, config={'template': template})
+    rows = [(SimpleNamespace(id=7), node)]
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: rows)))
+    project, member = SimpleNamespace(id=8, cycle_ref='C'), SimpleNamespace(employee_no='E', project_manager_employee_no='P', snapshot_id=3)
+    monkeypatch.setattr(results, '_notice_final_node', AsyncMock(return_value=final))
+    monkeypatch.setattr(shared, '_reference_template', AsyncMock(return_value=final_template))
+    monkeypatch.setattr(shared, '_task_window', lambda *_: (None, None))
+    read = lambda recipient: results._project_manager_task(db, project, member, recipient)
+    assert await read('admin') is None
+    assert await read('P') == (2, 'project-lead', 7, 'final')
+    ref['reference_settings'] = {'content_settings': {'score': {'items': {'note': {'allowView': False}}}}}
+    assert await read('P') is None
+    ref.pop('reference_settings')
+    ref['settings'] = {'allowView': False}
+    assert await read('P') is None
+    ref.pop('settings')
+    template['executor_types'] = ['DIRECT_MANAGER']
+    assert await read('P') is None
+    template['executor_types'] = ['PROJECT_MANAGER']
+    rows.clear()
+    assert await read('P') is None
+
+
+@pytest.mark.asyncio
+async def test_project_report_merge_rechecks_each_member_before_delivery(monkeypatch):
+    from app.performance import notification_results as results
+    from app.performance.models import PROJECT_STATUS_STARTED
+
+    project = SimpleNamespace(id=10, name='项目', status=PROJECT_STATUS_STARTED)
+    db = SimpleNamespace(get=AsyncMock(return_value=project))
+    cycle = SimpleNamespace(id=9, name='周期', start_at=None, end_at=None)
+    monkeypatch.setattr(results, '_cycle', AsyncMock(return_value=cycle))
+    monkeypatch.setattr(results, '_member', AsyncMock(side_effect=lambda _db, _project, no: SimpleNamespace(id=int(no))))
+    access = AsyncMock(side_effect=[None, (2, 'other-stage', 5, 'final')])
+    monkeypatch.setattr(results, '_project_manager_task', access)
+    row = SimpleNamespace(recipient='P', event_key='key', payload={'body': '旧名单', 'card_mentions': [[0, 3, '1']],
+        'guard': {'project_id': 10, 'members': {'1': 1, '2': 2}, 'changes': [dict(actor='a',actor_name='处理人',
+            employee_no=no,target_name=name) for no, name in [('1','已移除'),('2','仍可见')]]}})
+    refreshed = await results.refresh_project_report(db, row)
+    assert '已移除' not in refreshed['body'] and '仍可见' in refreshed['body']
+    assert [entry[-1] for entry in refreshed['card_mentions']] == ['a', '2']
+    assert refreshed['guard']['members'] == {'2': 2} and 'node=other-stage&notice=key' in refreshed['path']
+    access.side_effect = [None, None]
+    assert await results.refresh_project_report(db, row) is None
+
+
+def test_project_report_merge_groups_by_actor_and_deduplicates_members():
+    from app.performance.notification_results import _project_report_summary
+    project, cycle = SimpleNamespace(name='项目'), SimpleNamespace(name='周期', start_at=None, end_at=None)
+    guards = [dict(actor=a, actor_name=a, employee_no=b, target_name=b) for a, b in [('甲','一'),('乙','一'),('甲','二'),('甲','一')]]
+    body = _project_report_summary(project, cycle, guards)
+    assert '甲 修改了以下人员的绩效评估结果：一、二' in body
+    assert '乙 修改了以下人员的绩效评估结果：一\n' in body
+    assert len(body.mentions) == 5
 
 
 @pytest.mark.asyncio
@@ -711,6 +929,81 @@ def test_schedule_dispatch_rechecks_authority_full_membership_and_deadline(monke
     moved = _scheduled_work(1, "result_communication", start, now + timedelta(days=1))
     monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=[moved, completed]))
     assert not asyncio.run(schedule.validate_schedule_guard(db, "manager", guard, now))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["partial", "all_invalid", "disabled", "expired", "invalid_path"])
+async def test_dispatch_aggregate_todo_uses_only_remaining_work(monkeypatch, case):
+    from dataclasses import replace
+    from app.integrations.feishu import notification_service, receiver_resolver
+    from app.performance import lifecycle_notifications as notices, notification_schedule as schedule
+
+    now = datetime.now(UTC)
+    start, end = now - timedelta(days=2), now + timedelta(days=1)
+    tasks = [_scheduled_work(i, "result_communication", start, end if i == 1 else now + timedelta(minutes=i)) for i in range(1, 7)]
+    tasks[2] = _scheduled_work(3, "work_summary", start, end, project_id=7)
+    tasks[2].project.name = "已移交的项目"
+    tasks[5] = replace(tasks[5], end=now - timedelta(seconds=1))
+    guard = schedule._guard("todo", tasks)
+    row = SimpleNamespace(kind="todo", recipient="employee", event_key="daily-key", status="dispatching",
+                          expires_at=now + (-schedule.GRACE if case == "expired" else schedule.GRACE),
+                          payload={"title": "创梦绩效任务提醒", "body": "旧正文：已移交的项目", "guard": guard,
+                                   "path": "https://example.invalid" if case == "invalid_path" else "/performance/workbench?cycle_id=2"})
+    live = [tasks[0], replace(tasks[1], completed=True), tasks[2], replace(tasks[4], end=end), tasks[5]]
+    work = AsyncMock(return_value=live)
+    monkeypatch.setattr(schedule, "_work", work)
+    monkeypatch.setattr(schedule, "_handlers", AsyncMock(return_value={i: {"employee"} for i in (2, 5, 6)} |
+                        {1: set() if case == "all_invalid" else {"employee"}}))
+    setting = SimpleNamespace(feishu_push_enabled=True, todo_task_notification_enabled=case != "disabled")
+    log = SimpleNamespace(result_snapshot=[{"message_id": "simulated"}])
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=[row, None]), flush=AsyncMock(),
+                         get=AsyncMock(side_effect=lambda model, *_, **__: setting if model is PerformanceNotificationSetting else log))
+    monkeypatch.setattr(notices, "performance_notice_url", lambda path: "https://example.invalid" + path)
+    monkeypatch.setattr(receiver_resolver, "performance_notification_config", AsyncMock(return_value=object()))
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value="normal"))
+    send = AsyncMock(return_value=SimpleNamespace(log_id=3, errors=[]))
+    monkeypatch.setattr(notification_service, "send_notification", send)
+    count, _ = await notices.dispatch_notifications(db, [1, 1], 7)
+    if case == "partial":
+        assert count == 1 and row.status == "sent"
+        send.assert_awaited_once()
+        body = send.await_args.args[1]["body"]
+        assert body == row.payload["body"] and "还有 1 人待提交最终反馈" in body and schedule._deadline(end) in body
+        assert "已移交的项目" not in body and "旧正文" not in body
+        assert row.payload["guard"] == schedule._guard("todo", [tasks[0]])
+        assert send.await_args.kwargs["biz_id"] == "daily-key"
+    else:
+        assert count == 0 and row.status == "skipped"
+        send.assert_not_awaited()
+    if case in {"disabled", "expired"}:
+        work.assert_not_awaited()
+    else:
+        work.assert_awaited_once_with(db, set(range(1, 7)))
+
+
+@pytest.mark.asyncio
+async def test_refreshed_todo_keeps_360_totals_separate_from_pending(monkeypatch):
+    from app.performance import notification_schedule as schedule
+    from app.performance import projects_router as perf
+
+    slot = datetime(2026, 12, 11, 10, tzinfo=schedule.BEIJING)
+    start, end = slot - timedelta(days=2), slot + timedelta(days=1)
+    review, done, hidden = [_scheduled_work(i, "evaluation", start, end, completed=i == 2) for i in (1, 2, 3)]
+    for item in (review, done, hidden):
+        item.node.id = 11
+        item.task.source_type = "INVITE"
+    review.task.created_at = slot - timedelta(days=1) + timedelta(seconds=1)
+    confirm = _scheduled_work(4, "reviewer_360_confirm", start, end)
+    invitation = _scheduled_work(5, "reviewer_360_invite", start, end, completed=True, person=confirm.task.target_employee_no)
+    monkeypatch.setattr(perf, "_completion_node_key", lambda node: "review-360")
+    monkeypatch.setattr(schedule, "_active_pending", AsyncMock(side_effect=lambda db, item: not item.completed))
+    monkeypatch.setattr(schedule, "_work", AsyncMock(side_effect=[[review, done, confirm], [review, done, hidden, invitation]]))
+    monkeypatch.setattr(schedule, "_handlers", AsyncMock(return_value={i: {"employee"} for i in (1, 2, 4)}))
+    result = await schedule.refresh_todo(None, "employee", {"guard": schedule._guard("todo", [review, done, confirm])},
+                                         slot + timedelta(minutes=1), slot + schedule.GRACE)
+    assert result["guard"]["ids"] == [1, 4]
+    assert "新增 1 个邀请，共收到 2 个邀请，还有 1 人待评估" in result["body"]
+    assert "1 位下属的邀请关系待确认，其中 1 人已完成邀请" in result["body"]
 
 
 def test_schedule_query_excludes_only_legacy_switched_starts():
