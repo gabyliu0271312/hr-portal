@@ -74,7 +74,10 @@
           <PerformanceRatingTag v-else-if="mode === 'open-result' && column.key.startsWith('rating:') && row.ratings?.[column.key]?.label" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
           <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" />
           <UiButton v-else-if="executorMode && column.key === 'open_task'" variant="text" :disabled="loading || Boolean(error)" @click="emit('open-task', row)">前往沟通</UiButton>
-          <span v-else-if="column.key === 'completion'" class="cell-text completion-text">{{ reminderCellValue(row, column.key) }}</span>
+          <span v-else-if="column.key === 'completion'" class="cell-text completion-text">
+            <PerformanceEvaluateRatioPopover v-if="showEvaluateRatio && row.evaluate_ratio" :completion="row.evaluate_ratio.completion" :ratio="row.evaluate_ratio" />
+            <template v-else>{{ reminderCellValue(row, column.key) }}</template>
+          </span>
           <span v-else class="cell-text">{{ reminderCellValue(row, column.key) }}</span>
         </template>
         <template #empty="{ loading: tableLoading }">
@@ -142,6 +145,7 @@ import InfoFilledIcon from './InfoFilledIcon.vue'
 import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
+import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
 import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import PerformanceTableSummary from './PerformanceTableSummary.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
@@ -178,6 +182,7 @@ const allMatching = ref(false)
 const excludedKeys = ref<string[]>([])
 const selectableCount = ref(0)
 const rangeMode = computed(() => props.mode === 'cycle-remind')
+const showEvaluateRatio = computed(() => rangeMode.value && props.context.nodeId === 'review-360' && !props.context.resultKind)
 const selectedCount = computed(() => rangeMode.value && allMatching.value ? Math.max(0, selectableCount.value - excludedKeys.value.length) : selectedKeys.value.length)
 const tableSelectedKeys = computed(() => rangeMode.value && allMatching.value
   ? rows.value.filter(row => row.selectable !== false && !excludedKeys.value.includes(String(row.task_id))).map(row => String(row.task_id))

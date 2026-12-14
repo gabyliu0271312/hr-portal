@@ -7937,7 +7937,18 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                 PerformanceNodeTask.id.in_(display_task_ids), PerformanceNodeTask.project_id == project.id,
                 PerformanceNodeTask.member_snapshot_id == snapshot_id,
             ))).scalars().all()) if display_task_ids else set()
-        progress = await _communication_progress(db, project, display_employees) if display_employees else {}
+        progress_detail = {}
+        reviewer_avatar_bindings = {}
+        if display_task_ids and display_employees and node_key == "review-360" and result_kind is None:
+            detail_scope = await _task_management_scope_or_empty(context, project, db, "performance.frontend.data-view")
+            detail_employees = display_employees if detail_scope is None else display_employees & detail_scope
+            if detail_employees:
+                progress_detail = await _communication_progress_detail(
+                    db, project, detail_employees, viewer_ref=str(actor.actor_ref), omit_anonymous=True, member_snapshot_id=snapshot_id,
+                    avatar_bindings_by_employee=reviewer_avatar_bindings if avatar_bindings is not None else None,
+                )
+        progress_employees = display_employees - progress_detail.keys()
+        progress = await _communication_progress(db, project, progress_employees) if progress_employees else {}
         previous_levels = await _previous_published_position_levels(db, project, display_employees) if display_employees else {}
         _ratings, final_values, _scales = await _project_final_ratings(project, display_employees, db, member_snapshot_id=snapshot_id) if display_employees else ({}, {}, {})
         stages = await _delegatable_stages(db, project) if display_employees else []
@@ -8011,13 +8022,15 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                 visibility_role = await resolve_subject_visibility_role(db, context, str(actor.actor_ref), member, node, project)
                 visible_fields = visibility_rules[visibility_role]
                 task_options = await _member_task_options(member, delegation_by_employee.get(member.employee_no, []), stages, active_by_task, progress_scope, project, context, str(actor.actor_ref), db, {snapshot_id: people_by_no})
-                if node_key == "review-360" and reviewer_360_is_anonymous(project, member.employee_no, node, str(actor.actor_ref)):
+                anonymous_360 = node_key == "review-360" and reviewer_360_is_anonymous(project, member.employee_no, node, str(actor.actor_ref))
+                if anonymous_360:
                     targets = [{"display_name": "360°评估人"}]
                 else:
                     targets = [person for handler in sorted(handlers)
                                if (person := reminder_person(handler, keep_label=node_key != "manager-review"))]
                 supervisor = reminder_person(member.direct_supervisor_employee_no) if "direct_supervisor" in visible_fields else None
                 hrbp = reminder_person(member.hrbp_employee_no, keep_label=node_key != "manager-review") if "hrbp" in visible_fields else None
+                ratio = progress_detail.get(member.employee_no)
                 values = {
                     "task_id": task.id,
                     "aggregate_task_id": task.id,
@@ -8032,7 +8045,7 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     "job_category": member.job_category if "job_sequence" in visible_fields else None,
                     "reminder_target": "、".join(person["display_name"] for person in targets),
                     "reminder_targets": targets,
-                    "completion": progress.get(task.target_employee_no, "0/0"),
+                    "completion": ratio["completion"] if ratio is not None else progress.get(task.target_employee_no, "0/0"),
                     "direct_supervisor": supervisor["display_name"] if supervisor else None,
                     "direct_supervisor_person": supervisor,
                     "hrbp": hrbp["display_name"] if hrbp else None,
@@ -8051,6 +8064,10 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     "selectable": bool(eligible_handlers),
                     "unavailable_reason": None if eligible_handlers else "处理人不在当前快照或已离职" if not active_handlers else "处理人未关联可用的飞书账号",
                 }
+                if ratio is not None and not anonymous_360:
+                    values["evaluate_ratio"] = ratio
+                    if avatar_bindings is not None:
+                        avatar_bindings.extend(reviewer_avatar_bindings.pop(member.employee_no, ()))
                 rows.append(mask_profile_values(values, visible_fields))
                 if avatar_bindings is not None:
                     avatar_bindings.append((rows[-1], member.employee_no, ""))
@@ -11035,13 +11052,22 @@ def _evaluate_ratio_payload(people, person_by_no, *, avatar_bindings=None):
     }
 
 
-async def _communication_progress_detail(db, project, employee_nos, *, viewer_ref=None, rows=None, avatar_bindings_by_employee=None):
+async def _communication_progress_detail(db, project, employee_nos, *, viewer_ref=None, rows=None, avatar_bindings_by_employee=None, omit_anonymous=False, member_snapshot_id=None):
     """360° 评估率弹窗数据：评估人名单（含完成状态与离职）、完成比例、评估阶段。
 
     与 _communication_progress 同源查询，但补充每位评估人的 display_name / 离职状态，
     供成员列表「360° 评估率」hover 弹窗三态渲染（空态 / 双分组 / 离职说明）。
     """
+    config = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {} if getattr(project, "settings", None) else {}
+    anonymous_employees = set()
+    if config.get("enable"):
+        anonymous_employees = set(employee_nos) if config.get("anonymous_object") != "reviewee" else {viewer_ref}
+    if omit_anonymous:
+        employee_nos = set(employee_nos) - anonymous_employees
+        if not employee_nos:
+            return {}
     if rows is None:
+        snapshot_id = member_snapshot_id if member_snapshot_id is not None else _latest_member_snapshot_statement(project.id)
         rows = (await db.execute(
             select(PerformanceNodeTask, PerformanceProjectNodeSnapshot)
             .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
@@ -11052,7 +11078,7 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
                 PerformanceProjectNodeSnapshot.node_type == "evaluation",
                 PerformanceNodeTask.task_kind == "evaluation",
                 PerformanceNodeTask.revoked_at.is_(None),
-                PerformanceNodeTask.member_snapshot_id == _latest_member_snapshot_statement(project.id),
+                PerformanceNodeTask.member_snapshot_id == snapshot_id,
                 PerformanceNodeTask.status.in_(["pending", "completed"]),
                 PerformanceNodeTask.target_employee_no.in_(employee_nos),
             )
@@ -11069,9 +11095,12 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
             handler_nos.add(handler_ref)
     # 解析评估人姓名与离职状态（source_snapshot_id → snapshot person）
     # 项目成员挂在最新成员快照下（project_id 在 PerformanceProjectMemberSnapshot 上）
-    member_snapshots = set((await db.execute(
-        select(PerformanceProjectMemberSnapshot.id).where(PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id))
-    )).scalars().all()) if reviewers else set()
+    if member_snapshot_id is not None:
+        member_snapshots = {member_snapshot_id}
+    else:
+        member_snapshots = set((await db.execute(
+            select(PerformanceProjectMemberSnapshot.id).where(PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id))
+        )).scalars().all()) if reviewers else set()
     people_rows = []
     if member_snapshots and handler_nos:
         people_rows = (await db.execute(
@@ -11082,11 +11111,9 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
     person_by_no: dict[str, dict] = {}
     for _, employee_no, display_name, live_status, emp_status in people_rows:
         person_by_no.setdefault(employee_no, {"name": display_name, "dimission": bool((live_status or emp_status) == "离职")})
-    config = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {} if getattr(project, "settings", None) else {}
-    anonymous_all = config.get("enable") and config.get("anonymous_object") == "all"
     payload = {}
     for employee, people in reviewers.items():
-        anonymous = anonymous_all or config.get("enable") and config.get("anonymous_object") == "reviewee" and employee == viewer_ref
+        anonymous = employee in anonymous_employees
         bindings = avatar_bindings_by_employee.setdefault(employee, []) if not anonymous and avatar_bindings_by_employee is not None else None
         ratio = _evaluate_ratio_payload(people, person_by_no, avatar_bindings=bindings)
         if anonymous:
