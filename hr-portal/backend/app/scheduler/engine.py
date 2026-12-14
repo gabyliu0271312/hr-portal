@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import Context
 from copy import deepcopy
 from datetime import datetime, UTC
 
@@ -28,6 +29,11 @@ from app.scheduler.schedule_parser import ScheduleParseError, parse_schedule
 logger = logging.getLogger("scheduler.engine")
 
 
+class _RequestIsolatedScheduler(AsyncIOScheduler):
+    def wakeup(self):
+        Context().run(super().wakeup)
+
+
 class SchedulerEngine:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._scheduler: AsyncIOScheduler | None = None
@@ -39,7 +45,7 @@ class SchedulerEngine:
     async def start(self) -> None:
         if self._scheduler is not None:
             return
-        self._scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
+        self._scheduler = _RequestIsolatedScheduler(timezone="Asia/Shanghai")
         self._scheduler.start()
         await self._ensure_internal_jobs()
         await self.reload_all_jobs()

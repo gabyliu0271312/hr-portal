@@ -300,8 +300,6 @@ async def submit_reconsideration(db, project_id, employee_no, reason, actor, ver
     appeal.result_version = frozen_result["task_versions"]
     await db.flush()
     old_tasks = {} if resubmitting else {task.handler_ref: task for task in await reconsideration_tasks(db, appeal)}
-    from app.identity_switch.service import current_switch
-    switched = current_switch.get() is not None
     for handler in handlers:
         task = old_tasks.get(handler)
         if task is None:
@@ -316,8 +314,7 @@ async def submit_reconsideration(db, project_id, employee_no, reason, actor, ver
             if task.submitted_at is not None:
                 raise HTTPException(409, "RECONSIDERATION_LEGACY_TASK_CONFLICT")
             task.available_at, task.due_at = now, _parse_time(timing.get("end_at"))
-        db.add(PerformanceReconsiderationNotification(task_id=task.id, status="skipped" if switched else "pending", attempts=0, next_retry_at=now,
-            last_error="IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED" if switched else None))
+        db.add(PerformanceReconsiderationNotification(task_id=task.id, status="pending", attempts=0, next_retry_at=now))
     for handler in old_tasks:
         if handler not in handlers:
             raise HTTPException(409, "RECONSIDERATION_LEGACY_HANDLER_CONFLICT")
@@ -325,7 +322,7 @@ async def submit_reconsideration(db, project_id, employee_no, reason, actor, ver
            "PERFORMANCE_RECONSIDERATION_RESUBMITTED" if resubmitting else "PERFORMANCE_RECONSIDERATION_SUBMITTED",
            before, handlers=handlers)
     response = {**_status(project, node, appeal), "task_count": len(handlers),
-                "notification_status": "skipped" if switched else "pending"}
+                "notification_status": "pending"}
     await db.commit()
     return response
 

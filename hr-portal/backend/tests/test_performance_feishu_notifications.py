@@ -1,5 +1,7 @@
+import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -350,6 +352,103 @@ async def test_delivery_protections_before_original_contact_lookup(env, monkeypa
         else:
             assert result.status == 'success'
     env.legacy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_switched_scheduler_wakeup_does_not_intercept_formal_result_notification(env, monkeypatch):
+    from app.identity_switch.service import SwitchCall
+    from app.integrations.feishu.models import FeishuNotificationLog
+    from app.performance.lifecycle_notifications import dispatch_notifications
+    from app.performance.models import PerformanceLifecycleNotification, PerformanceProject, PerformanceResultOpening
+    from app.performance.notification_results import enqueue_opening
+    from app.scheduler.engine import SchedulerEngine
+
+    now = datetime.now(UTC)
+    cycle = SimpleNamespace(id=1, name='周期', cycle_ref='C1', start_at=now, end_at=now + timedelta(days=1))
+    target = SimpleNamespace(id=2, cycle_ref='C1', status='STARTED')
+    view = SimpleNamespace(node_id='result')
+    enqueue_db = SimpleNamespace(scalar=AsyncMock(side_effect=[cycle, 11]))
+    await enqueue_opening(enqueue_db, target, 'NOUSER', 10, view=view)
+    queue_insert = enqueue_db.scalar.await_args.args[0].compile().params
+    row = SimpleNamespace(status='dispatching', **{key: queue_insert[key]
+        for key in ('kind', 'recipient', 'event_key', 'payload', 'expires_at')})
+    opening = SimpleNamespace(project_id=2, employee_no='NOUSER')
+
+    def lookup(model, key, **_kwargs):
+        if model is FeishuNotificationLog:
+            return env.logs[key - 1]
+        return {PerformanceProject: target, PerformanceResultOpening: opening}.get(model)
+
+    def add_log(log):
+        env.logs.append(log)
+        log.id = len(env.logs)
+
+    def scalar(statement):
+        if statement.column_descriptions[0].get('entity') is PerformanceLifecycleNotification:
+            return row
+        return env.conn.scalar(statement)
+
+    env.db.scalar = AsyncMock(side_effect=scalar)
+    env.db.get = AsyncMock(side_effect=lookup)
+    env.db.add = add_log
+    record = AsyncMock(return_value=SimpleNamespace(id='preview'))
+    monkeypatch.setattr(switch_notifications, 'record_notification', record)
+    engine = SchedulerEngine(lambda: env.db)
+    for method in ('_ensure_internal_jobs', 'reload_all_jobs', 'recover_project_starts'):
+        monkeypatch.setattr(engine, method, AsyncMock())
+    runs = asyncio.Queue()
+
+    async def run(job_id, triggered_by):
+        if job_id == 1 and row.status == 'dispatching':
+            await dispatch_notifications(env.db, [11], 1)
+        runs.put_nowait((job_id, current_switch.get()))
+
+    monkeypatch.setattr(engine, 'run_job_now', run)
+    await engine.start()
+    try:
+        engine._scheduler.add_job(engine._cron_trigger_callback, 'interval', args=[1], seconds=0.05,
+                                  next_run_time=datetime.now(UTC) + timedelta(milliseconds=150))
+        switch = SwitchCall('session', 8, 'TEST', 'request', 'open-result')
+        token = current_switch.set(switch)
+        try:
+            switch_db = SimpleNamespace(scalar=AsyncMock(side_effect=[cycle, 12]))
+            await enqueue_opening(switch_db, target, 'TEST', 12, view=view)
+            switched_insert = switch_db.scalar.await_args.args[0].compile().params
+            assert (switched_insert['kind'], switched_insert['recipient']) == ('result_opened', 'TEST')
+            assert switched_insert['payload']['guard']['opening_id'] == 12
+            engine.trigger_job_soon(2, require_running=True)
+            assert current_switch.get() is switch
+        finally:
+            current_switch.reset(token)
+        observed = [await asyncio.wait_for(runs.get(), timeout=3) for _ in range(3)]
+    finally:
+        await engine.shutdown()
+        await asyncio.sleep(0)
+
+    assert observed.count((1, None)) == 2 and (2, None) in observed, observed
+    assert (row.status, row.outcome, row.notification_log_id) == ('sent', 'DELIVERED', 1)
+    assert [body['receive_id'] for path, body in env.requests if path.endswith('/im/v1/messages')] == ['ou_new_NOUSER']
+    record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('switched', [False, True])
+@pytest.mark.parametrize('mode,recipient', [('blocked', None), ('test_receiver', 'ou_new_TEST'), ('normal', 'ou_new_NOUSER')])
+async def test_formal_performance_delivery_uses_global_mode_for_both_identities(env, monkeypatch, switched, mode, recipient):
+    env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode=mode))
+    record = AsyncMock()
+    monkeypatch.setattr(switch_notifications, 'record_notification', record)
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template='正式绩效通知'))
+    identity = object() if switched else None
+    token = current_switch.set(identity)
+    try:
+        await service.send_formal_performance_notification(config, {}, env.db, biz_type='performance_task_reminder', biz_id='1')
+        assert current_switch.get() is identity
+    finally:
+        current_switch.reset(token)
+    assert [body['receive_id'] for path, body in env.requests if path.endswith('/im/v1/messages')] == ([recipient] if recipient else [])
+    assert env.logs[0].result_snapshot[0]['delivery_state'] == ('accepted' if mode == 'normal' else mode)
+    record.assert_not_awaited()
 
 
 @pytest.mark.asyncio

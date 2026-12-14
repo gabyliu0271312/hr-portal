@@ -85,8 +85,8 @@
         </template>
         <template #selection-actions>
           <UiButton v-if="mode === 'open-result'" variant="primary" :disabled="!selectedKeys.length || actionLoading || loading || openingDisabled" @click="handleAction('open-result')">开通结果</UiButton>
-          <UiButton v-else-if="rangeMode" variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')">催办</UiButton>
-          <PerformanceReminderButton v-else variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')" />
+          <UiButton v-else-if="rangeMode && capabilities.canRemind" variant="primary" :disabled="!selectedCount || actionLoading || loading" @click="handleAction('remind')">催办</UiButton>
+          <PerformanceReminderButton v-else-if="!rangeMode" variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')" />
           <UiButton v-if="capabilities.canAuthorize" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('authorize')">授权他人处理</UiButton>
           <UiButton v-if="capabilities.canTransfer" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('transfer')">转交他人处理</UiButton>
         </template>
@@ -172,7 +172,7 @@ const columnsInitialized = ref(false)
 const rows = ref<ReminderListResult['items']>([])
 const columns = ref<ReminderColumn[]>(defaultReminderColumns)
 const selectedColumnKeys = ref(defaultReminderColumns.filter(column => column.visibleByDefault !== false).map(column => column.key))
-const capabilities = ref<ReminderCapabilities>({ canRemind: true, canAuthorize: false, canTransfer: false, canExport: false })
+const capabilities = ref<ReminderCapabilities>({ canRemind: props.mode !== 'cycle-remind', canAuthorize: false, canTransfer: false, canExport: false })
 const selectedKeys = ref<string[]>([])
 const allMatching = ref(false)
 const excludedKeys = ref<string[]>([])
@@ -334,7 +334,7 @@ async function defaultProvider(query: Parameters<ReminderProvider>[0], silent = 
       total: result.total,
       selectableCount: result.selectable_count,
       columns: reminderColumnsForVisibility(result.items),
-      capabilities: { canRemind: true, canAuthorize: result.items.some(item => item.can_authorize), canTransfer: query.context.nodeId !== 'calibration' && result.items.some(item => item.can_authorize), canExport: true },
+      capabilities: { canRemind: result.can_remind === true, canAuthorize: result.items.some(item => item.can_authorize), canTransfer: query.context.nodeId !== 'calibration' && result.items.some(item => item.can_authorize), canExport: true },
     }
   }
   if (props.mode === 'open-result') {
@@ -596,7 +596,7 @@ async function confirmRemind() {
     }
     if (disposed) return
     clearSelection()
-    ElMessage.success('催办成功')
+    ElMessage.success(rangeMode.value ? '催办已受理' : '催办成功')
     if (rangeMode.value && !loading.value) void load({ silent: true })
   } catch {
     if (!disposed && rangeMode.value) ElMessage.error('催办未确认受理，请稍后重试')

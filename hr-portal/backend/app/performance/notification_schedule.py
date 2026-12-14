@@ -15,6 +15,7 @@ from app.performance.models import (
     PerformanceAuditEvent,
     PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle,
+    PerformanceLifecycleNotification,
     PerformanceNodeTask,
     PerformanceNodeTaskAuthorization,
     PerformanceNotificationSetting,
@@ -29,7 +30,7 @@ from app.performance.task_authorization_service import effective_handlers
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 GRACE = timedelta(minutes=30)
-START_MERGE = timedelta(minutes=3)
+START_TASK_CREATION_WINDOW = timedelta(minutes=3)
 COMMUNICATION = "result_communication"
 SUPPORTED = {
     "work_summary", "evaluation", "reviewer_360_invite", "reviewer_360_confirm",
@@ -114,12 +115,13 @@ async def _work(db, ids=None):
         PerformanceProjectMemberSnapshot.project_id,
         func.max(PerformanceProjectMemberSnapshot.id).label("snapshot_id"),
     ).group_by(PerformanceProjectMemberSnapshot.project_id).subquery()
-    switch_start = select(PerformanceAuditEvent.id).where(
+    legacy_switch_start = select(PerformanceAuditEvent.id).where(
         PerformanceAuditEvent.event_type == "PERFORMANCE_PROJECT_STARTED",
         PerformanceAuditEvent.subject_type == "PERFORMANCE_PROJECT",
         PerformanceAuditEvent.subject_ref == PerformanceProject.project_ref,
         PerformanceAuditEvent.cycle_ref == PerformanceProject.cycle_ref,
         PerformanceAuditEvent.after_state.has_key("identity_switch"),
+        ~PerformanceAuditEvent.after_state.contains({"identity_switch": {"formal_notifications": True}}),
     ).exists()
     stmt = select(
         PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProject,
@@ -140,7 +142,7 @@ async def _work(db, ids=None):
         PerformanceProjectMember.employee_no == PerformanceNodeTask.target_employee_no,
     )).where(
         PerformanceProject.status == PROJECT_STATUS_STARTED,
-        ~switch_start,
+        ~legacy_switch_start,
         PerformanceNodeTask.revoked_at.is_(None),
         PerformanceNodeTask.status.in_(("pending", "completed")),
         PerformanceNodeTask.task_kind.in_(SUPPORTED),
@@ -323,17 +325,16 @@ def _body_for_stages(items):
     return "\n".join(lines)
 
 
-def _start_groups(stages):
-    start = None
-    cohort = []
-    for when, item in sorted(stages, key=lambda pair: (pair[0], pair[1].order)):
-        if start is None or when > start + START_MERGE:
-            if cohort:
-                yield start, cohort
-            start, cohort = when, []
-        cohort.append(item)
-    if cohort:
-        yield start, cohort
+async def _recorded_stage_tasks(db, since):
+    notice = PerformanceLifecycleNotification
+    rows = (await db.execute(select(notice.recipient, notice.payload["guard"]["ids"]).where(
+        notice.kind == "stage_start", notice.due_at >= since,
+        notice.status.in_(("pending", "dispatching", "sent", "skipped", "unknown")),
+    ))).all()
+    recorded = defaultdict(set)
+    for recipient, task_ids in rows:
+        recorded[recipient].update(task_ids or ())
+    return recorded
 
 
 async def _project_start_times(db, work):
@@ -359,24 +360,24 @@ async def _collect_stage(db, work, handlers, project_started, now, enabled_since
         if (item.project.cycle_ref, item.project.project_ref) not in project_started:
             continue
         effective_start = _effective_start(item, project_started)
-        if (effective_start >= enabled_since and (item.end is None or effective_start <= item.end)
-                and item.task.created_at <= effective_start + START_MERGE):
-            stages[item.cycle.id].append((effective_start, item))
-    for cycle_id, project_items in stages.items():
-        for start, cohort in _start_groups(project_items):
-            due = start + START_MERGE
-            if not _due(due, now, enabled_since):
-                continue
-            by_person = defaultdict(list)
-            for item in cohort:
-                if (item.end is None or item.end >= now) and await _active_pending(db, item):
-                    for recipient in handlers.get(item.task.id, ()):
+        if (_due(effective_start, now, enabled_since) and (item.end is None or effective_start <= item.end)
+                and item.task.created_at <= effective_start + START_TASK_CREATION_WINDOW):
+            stages[item.cycle.id, effective_start].append(item)
+    if not stages:
+        return
+    recorded = await _recorded_stage_tasks(db, min(start for _, start in stages))
+    for (cycle_id, start), cohort in sorted(stages.items()):
+        by_person = defaultdict(list)
+        for item in cohort:
+            if (item.end is None or item.end >= now) and await _active_pending(db, item):
+                for recipient in handlers.get(item.task.id, ()):
+                    if item.task.id not in recorded.get(recipient, ()):
                         by_person[recipient].append(item)
-            stages_key = tuple(sorted({(item.project.id, item.node.id, item.task.phase_id) for item in cohort}))
-            for recipient, items in by_person.items():
-                body = "请尽快前往绩效系统，依次完成以下环节。" + _body_for_stages(items) + "\n\n" + _cycle_dates(items[0].cycle)
-                await post("stage_start", f"{cycle_id}:{stages_key}", recipient, "绩效环节已启动", body,
-                           _href("/performance/workbench", cycle_id=cycle_id), expires_at=due + GRACE, guard=_guard("stage_start", items))
+        stages_key = tuple(sorted({(item.project.id, item.node.id, item.task.phase_id) for item in cohort}))
+        for recipient, items in by_person.items():
+            body = "请尽快前往绩效系统，依次完成以下环节。" + _body_for_stages(items) + "\n\n" + _cycle_dates(items[0].cycle)
+            await post("stage_start", f"{cycle_id}:{stages_key}", recipient, "绩效环节已启动", body,
+                       _href("/performance/workbench", cycle_id=cycle_id), expires_at=start + GRACE, guard=_guard("stage_start", items))
 
 
 def _todo_line(items, person_work, completed_invites, slot):

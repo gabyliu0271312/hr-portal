@@ -389,6 +389,41 @@ async def test_explicit_identity_bindings_remain_valid_without_email(identity_db
 
 
 @pytest.mark.asyncio
+async def test_switched_employee_without_portal_account_uses_direct_employee_grants(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from sqlalchemy import column, select, table
+    from app.auth import performance_employee
+    from app.identity_switch import context as switch
+
+    person = SimpleNamespace(id=91, employee_no="E001", name="目标员工")
+    session = SimpleNamespace(id="verified")
+    operator = SimpleNamespace(id=17)
+    roster = table("roster", column("employee_no"))
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(one_or_none=lambda: person)))
+    monkeypatch.setattr(switch, "validate_session", AsyncMock(return_value=(session, {"employee_no": person.employee_no})))
+    monkeypatch.setattr(performance_employee, "eligible_employee_identities", lambda: (roster, select(roster)))
+    monkeypatch.setattr(performance_employee, "trusted_portal_user", AsyncMock(return_value=None))
+    grant = PerformanceRoleGrant("custom.result_open", "PROJECT", "p1")
+    authorization = AsyncMock(return_value=((grant,), ("target.permission",)))
+    monkeypatch.setattr(auth_context, "load_active_authorization", authorization)
+    direct = await auth_context.performance_feishu_context(db, person, None)
+    request = SimpleNamespace(headers={}, url=SimpleNamespace(path="/performance/action"))
+    token = switch.current_switch.set(None)
+    try:
+        switched = await switch.switched_context(db, operator, "opaque", request)
+        assert switched == replace(direct, operator_user_id=17, switch_session_id="verified")
+        assert switch.current_switch.get().employee_no == "E001"
+        assert switched.role_grants == (grant,)
+        assert switched.subject_id == -91 and switched.employee_grant_subject_id == 91
+        assert len(authorization.await_args_list) == 2
+        for args, kwargs in authorization.await_args_list:
+            assert args == (db, "EMPLOYEE", 91) and kwargs == {"subject_employee_no": "E001"}
+    finally:
+        switch.current_switch.reset(token)
+
+
+@pytest.mark.asyncio
 async def test_switch_remains_prioritized_and_system_account_cannot_map_employee(identity_db):
     db, _session, _roster = identity_db
     switched = _employee_context(effective_employee_no="SWITCHED", operator_user_id=99, switch_session_id="verified")

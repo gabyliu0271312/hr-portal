@@ -389,6 +389,19 @@ async def _feishu_identity(db, subject_id, payload):
     return employee, await trusted_portal_user(db, employee)
 
 
+async def performance_feishu_context(db, employee, user):
+    context = await _portal_context(db, user, employee) if user else PerformanceAccessContext(
+        "EMPLOYEE", -employee.id, employee.name or employee.employee_no, None, ("performance.app",), (), (),
+        effective_employee_no=employee.employee_no, feishu_employee_session=True,
+    )
+    grants, codes = await load_active_authorization(
+        db, SUBJECT_TYPE_EMPLOYEE, employee.id, subject_employee_no=employee.employee_no,
+    )
+    return replace(context, employee_grant_subject_id=employee.id,
+        role_grants=tuple(dict.fromkeys((*context.role_grants, *grants))),
+        permission_codes=tuple(dict.fromkeys((*context.permission_codes, *codes))))
+
+
 async def _active_portal_user(db, user_id):
     user = await db.get(User, user_id)
     if user is None:
@@ -433,18 +446,7 @@ async def get_performance_access_context(
         context = await switched_context(db, operator, secret, request)
     elif token_subject_type == TOKEN_SUBJECT_TYPE_PERFORMANCE_EMPLOYEE:
         employee, user = await _feishu_identity(db, subject_id, payload)
-        context = await _portal_context(db, user, employee) if user else PerformanceAccessContext(
-            "EMPLOYEE", -employee.id, employee.name or employee.employee_no, None, ("performance.app",), (), (),
-            effective_employee_no=employee.employee_no, feishu_employee_session=True,
-        )
-        grants, codes = await load_active_authorization(
-            db, SUBJECT_TYPE_EMPLOYEE, employee.id, subject_employee_no=employee.employee_no,
-        )
-        context = replace(context,
-            employee_grant_subject_id=employee.id,
-            role_grants=tuple(dict.fromkeys((*context.role_grants, *grants))),
-            permission_codes=tuple(dict.fromkeys((*context.permission_codes, *codes))),
-        )
+        context = await performance_feishu_context(db, employee, user)
     elif token_subject_type == TOKEN_SUBJECT_TYPE_PERFORMANCE_SYSTEM_ACCOUNT:
         account = await db.get(PerformanceSystemAccount, subject_id)
         if account is None:

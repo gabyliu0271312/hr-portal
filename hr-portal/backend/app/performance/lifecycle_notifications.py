@@ -92,9 +92,6 @@ def internal_path(path):
 
 
 async def enqueue(db, kind, key, recipient, title, body, path=None, *, due_at=None, expires_at=None, guard=None, replace=False, button_text=PERFORMANCE_CARD_BUTTON, scoped_link=False):
-    from app.identity_switch.notifications import record_notification
-    from app.identity_switch.service import current_switch
-
     recipient = str(recipient or "").strip()
     if not recipient:
         return False
@@ -103,10 +100,6 @@ async def enqueue(db, kind, key, recipient, title, body, path=None, *, due_at=No
     event_key = sha256(json.dumps([kind, key, recipient], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     if scoped_link and path:
         path += ("&" if "?" in path else "?") + urlencode({"notice": event_key})
-    if current_switch.get() is not None:
-        await record_notification(db, [{"key": event_key, "title": title, "content": body,
-            "receiver_count": 1, "errors": [], "missing_variables": [], "enabled": True}], [f"employee:{recipient}"])
-        return False
     due_at = due_at or datetime.now(UTC)
     statement = insert(Notice).values(kind=kind, event_key=event_key, recipient=recipient,
         payload={"title": title, **body_payload(body), "path": path, "guard": guard, "button_text": button_text},

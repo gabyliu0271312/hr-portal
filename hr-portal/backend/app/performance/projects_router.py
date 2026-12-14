@@ -31,7 +31,7 @@ from app.performance.calibration_service import calibration_task_scope, calibrat
 from app.performance.cycle_service import PerformanceCycleService, normalize_cycle_datetime
 from app.performance.models import PerformanceReportNote, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle, PerformanceCycleProjectManager, PerformanceHrbpPermission, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherPermissionSetting, PerformanceOtherSetting, PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceResultOpening, PerformanceResultReconsideration, PerformanceRole, PerformanceRoleAssignment, PerformanceTemplate, PerformanceTemplateWorkflow, AUTHORIZATION_SNAPSHOT_STATUS_LOCKED, PROJECT_STATUS_STARTED
 from app.integrations.feishu.models import FeishuNotificationLog
-from app.integrations.feishu.notification_service import send_notification
+from app.integrations.feishu.notification_service import send_formal_performance_notification as send_notification
 from app.integrations.feishu.receiver_resolver import deliverable_performance_employees, performance_notification_config
 from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 from app.users.models import User
@@ -3316,8 +3316,7 @@ async def open_cycle_results(
         else:
             skipped[employee_no] = "ALREADY_OPENED"
     await db.commit()
-    from app.identity_switch.service import current_switch
-    notification_status = "not_requested" if not accepted else "preview_only" if current_switch.get() is not None else "queued"
+    notification_status = "queued" if accepted else "not_requested"
     return ResultOpeningBatchResponse(accepted_employee_nos=accepted, skipped_employee_nos=[employee_no for employee_no in selected if employee_no in skipped], skipped_reasons=skipped, notification_status=notification_status, manual_opening_enabled=manual_opening_enabled)
 
 
@@ -4776,8 +4775,13 @@ async def result_view_overview(
         member_count = len({employee for matched in scopes.values() for employee in (matched or set())})
     completion_nodes = []
     if kind == TEAM_RESULT_KIND:
+        from app.performance.batch_reminders import can_submit_reminder
+
         completion_nodes = await _project_completion_nodes(projects, db, scopes=scopes)
         completion_nodes = [item for item in completion_nodes if item["key"] in _TEAM_COMPLETION_NODE_KEYS and item.get("configured") is not False]
+        if not can_submit_reminder(context):
+            for item in completion_nodes:
+                item["can_remind"] = False
     return {
         "kind": kind,
         "cycle": cycle_payload(scope.cycle),
@@ -8694,7 +8698,10 @@ async def project_management_reminder_people(
     items = [row for row in display_rows if row["task_id"] in selected]
     await hydrate_task_people_rows(db, items, context=context)
     await hydrate_avatar_bindings(db, avatar_bindings)
-    return {"items": items, "total": len(rows), "selectable_count": sum(row["selectable"] for row in rows), "page": page, "page_size": page_size}
+    from app.performance.batch_reminders import can_submit_reminder
+
+    return {"items": items, "total": len(rows), "can_remind": can_submit_reminder(context),
+            "selectable_count": sum(row["selectable"] for row in rows), "page": page, "page_size": page_size}
 
 
 @router.post("/project-management/reminder-requests", status_code=202)
@@ -8703,16 +8710,17 @@ async def project_management_reminder_request(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    from app.performance.batch_reminders import accept_request
+    from app.performance.batch_reminders import accept_request, can_submit_reminder
     job_id = await accept_request(payload, context, db)
-    try:
-        from app.scheduler.engine import get_engine
-        engine = get_engine()
-        await engine.reload_job(job_id)
-        engine.trigger_job_soon(job_id)
-    except Exception:
-        # Persisted enabled cron remains the recovery path when acceleration is unavailable.
-        pass
+    if can_submit_reminder(context):
+        try:
+            from app.scheduler.engine import get_engine
+            engine = get_engine()
+            await engine.reload_job(job_id)
+            engine.trigger_job_soon(job_id)
+        except Exception:
+            # Persisted enabled cron remains the recovery path when acceleration is unavailable.
+            pass
     return {"code": 0, "success": True, "msg": "操作成功", "data": {"job_id": job_id}}
 
 
@@ -8810,7 +8818,7 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
     from app.integrations.feishu.receiver_resolver import PerformanceEmployeeNotification
 
     reminder_employee_no = (getattr(actor, "effective_employee_no", None) if isinstance(config, PerformanceEmployeeNotification)
-        and getattr(actor, "display_name", None) and not getattr(actor, "switch_session_id", None) else None)
+        and getattr(actor, "display_name", None) else None)
     message = await _performance_task_reminder_message(task, project, node, actor, db,
         reminder_employee_no=reminder_employee_no)
     mentions = message["content"].mentions

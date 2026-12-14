@@ -2473,6 +2473,123 @@ def test_people_notification_uses_beijing_slots_and_respects_enablement():
 
 
 @pytest.mark.asyncio
+async def test_member_digest_uses_formal_business_actor_without_replaying_legacy_switches(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.performance import notification_people as notices
+
+    now = datetime(2026, 12, 14, 11, tzinfo=timezone.utc)
+    project = SimpleNamespace(id=10, cycle_ref="C10", name="年度项目", administrator_employee_nos=["Admin", "Denied"])
+    effective_actor = {"business_actor_type": "EMPLOYEE", "business_actor_ref": "E1"}
+    direct = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="E1", employee_no="M1",
+        event_type="PROJECT_REVIEWEE_ADDED", after_state={"project_id": 10, "display_name": "正常成员"})
+    switched = SimpleNamespace(actor_type="PORTAL_USER", actor_ref="17", employee_no="M2",
+        event_type="PROJECT_REVIEWEE_REMOVED", after_state={"project_id": 10, "display_name": "切换成员",
+            "identity_switch": {**effective_actor, "formal_notifications": True}})
+    legacy = SimpleNamespace(**{**vars(switched), "employee_no": "M3", "after_state": {"project_id": 10,
+        "display_name": "历史成员", "identity_switch": effective_actor}})
+    malformed = SimpleNamespace(**{**vars(switched), "after_state": {"project_id": 10,
+        "display_name": "非布尔标记", "identity_switch": {**effective_actor, "formal_notifications": "true"}}})
+    actor = SimpleNamespace(employee_no="E1", display_name="业务操作人", portal_user_id=None)
+    operator = SimpleNamespace(employee_no="E17", display_name="原操作者", portal_user_id=17)
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[
+        SimpleNamespace(all=lambda: [(event, project) for event in (direct, switched, legacy, malformed)]),
+        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [actor, operator])),
+    ]), scalar=AsyncMock(return_value=1))
+    monkeypatch.setattr(notices, "_can_manage", AsyncMock(return_value=True))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=SimpleNamespace(id=2)))
+    monkeypatch.setattr(notices, "confirmed_project_administrator", AsyncMock(side_effect=[True, False]))
+
+    assert await notices.collect_daily_member_changes(db, now, enabled_since=now - timedelta(hours=8)) == 1
+    db.scalar.assert_awaited_once()
+    queued = db.scalar.await_args.args[0].compile(dialect=dialect()).params
+    assert queued["recipient"] == "Admin"
+    assert "发生 2 次人员变动" in queued["payload"]["body"]
+    assert "业务操作人新增了正常成员" in queued["payload"]["body"]
+    assert "业务操作人删除了切换成员" in queued["payload"]["body"]
+    assert all(name not in queued["payload"]["body"] for name in ("历史成员", "原操作者", "非布尔标记"))
+    assert [ref for _, _, ref in queued["payload"]["card_mentions"]] == ["E1", "M1", "E1", "M2"]
+    assert queued["due_at"] == now and queued["expires_at"] == now + timedelta(hours=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switched", [False, True])
+async def test_late_360_source_enqueues_identically_for_first_late_submission(monkeypatch, switched):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.performance import notification_people as notices, projects_router
+
+    now = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
+    deadline = now - timedelta(hours=2)
+    task = SimpleNamespace(id=51, task_kind="evaluation", handler_ref="other", submitted_at=deadline)
+    node = SimpleNamespace(node_type="evaluation", config={"template": {"executor_role_code": notices.ROLE_REVIEWER_360}})
+    project = SimpleNamespace(id=10, status="STARTED")
+    db = SimpleNamespace(scalar=AsyncMock(return_value=1))
+    monkeypatch.setattr(projects_router, "_task_window", lambda *_args: (None, deadline))
+    token = current_switch.set(SwitchCall("s", 17, "E1", "r", "review") if switched else None)
+    try:
+        await notices.enqueue_late_feedback(db, task, node, project, first_submission=True, actor_ref="E1")
+        task.submitted_at = deadline + timedelta(seconds=1)
+        await notices.enqueue_late_feedback(db, task, node, project, first_submission=False, actor_ref="E1")
+        db.scalar.assert_not_awaited()
+        await notices.enqueue_late_feedback(db, task, node, project, first_submission=True, actor_ref="E1")
+    finally:
+        current_switch.reset(token)
+    db.scalar.assert_awaited_once()
+    queued = db.scalar.await_args.args[0].compile(dialect=dialect()).params
+    assert queued["kind"] == "late_360_feedback_source" and queued["recipient"] == "E1"
+    assert queued["due_at"] == now and queued["expires_at"] == now + timedelta(hours=2)
+    assert queued["payload"]["guard"] == {"project_id": 10, "source_task": 51, "submitted_at": task.submitted_at.isoformat()}
+
+
+@pytest.mark.asyncio
+async def test_late_360_prior_submission_matches_only_the_employee_business_actor(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.performance import notification_people as notices, projects_router
+
+    now = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
+    submitted_at = now - timedelta(hours=1)
+    project = SimpleNamespace(id=10, cycle_ref="C10")
+    task = {"project_id": 10, "cycle_ref": "C10", "member_snapshot_id": 7, "target_employee_no": "M1", "task_kind": "evaluation"}
+    source = SimpleNamespace(**task, node_snapshot_id=20, status="completed")
+    target = SimpleNamespace(**task, id=52, node_snapshot_id=21, revoked_at=None, submitted_at=now - timedelta(hours=2))
+    source_node = SimpleNamespace(id=20, node_id="360", project_id=10, node_type="evaluation",
+        config={"template": {"executor_role_code": notices.ROLE_REVIEWER_360}})
+    target_node = SimpleNamespace(id=21, project_id=10)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=1))
+    monkeypatch.setattr(projects_router, "_task_handler_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(projects_router, "_task_window", lambda *_args: (None, now))
+    monkeypatch.setattr(projects_router, "_self_summary_template", AsyncMock(return_value={}))
+    monkeypatch.setattr(projects_router, "_viewable_node_reference", lambda *_args: {"node_id": "360"})
+    visibility = AsyncMock(return_value={"reviewers": ["visible"]})
+    monkeypatch.setattr(projects_router, "_reviewer_360_reference", visibility)
+
+    assert await notices._can_receive_late_feedback(db, source, target, target_node, source_node, project, "R1", now, submitted_at)
+    compiled = db.scalar.await_args.args[0].compile(dialect=dialect())
+    sql = str(compiled)
+    assert "NOT ((performance_audit_events.after_state ? %(after_state_1)s))" in sql, sql
+    assert "performance_audit_events.actor_type = %(actor_type_1)s AND performance_audit_events.actor_ref = %(actor_ref_1)s" in sql
+    assert "OR (performance_audit_events.after_state @> %(after_state_2)s::JSONB)" in sql
+    assert compiled.params["after_state_1"] == "identity_switch"
+    assert compiled.params["actor_type_1"] == "EMPLOYEE" and compiled.params["actor_ref_1"] == "R1"
+    assert compiled.params["after_state_2"] == {"identity_switch": {
+        "formal_notifications": True, "business_actor_type": "EMPLOYEE", "business_actor_ref": "R1"}}
+    assert compiled.params["event_at_1"] == submitted_at
+    db.scalar.return_value = None
+    visibility.reset_mock()
+    assert not await notices._can_receive_late_feedback(db, source, target, target_node, source_node, project, "R1", now, submitted_at)
+    visibility.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_last_day_360_invite_requires_real_todo_for_same_project_and_stage():
     from unittest.mock import AsyncMock
 

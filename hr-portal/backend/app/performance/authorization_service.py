@@ -234,6 +234,7 @@ class PerformanceAuditService:
             "operator_user_id": call.operator_user_id, "effective_employee_no": call.employee_no,
             "session_id": call.session_id, "request_id": call.request_id,
             "business_actor_type": event.actor_type, "business_actor_ref": event.actor_ref,
+            "formal_notifications": True,
         }}
         record = PerformanceAuditEvent(
             event_type=event.event_type,

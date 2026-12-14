@@ -355,7 +355,7 @@ async def test_scheduler_start_bootstraps_cycle_lifecycle_before_loading_jobs(mo
     db = _InternalJobDb()
     engine = SchedulerEngine(lambda: _SessionContext(db))
     scheduler = SimpleNamespace(start=Mock())
-    monkeypatch.setattr(scheduler_module, "AsyncIOScheduler", lambda **kwargs: scheduler)
+    monkeypatch.setattr(scheduler_module, "_RequestIsolatedScheduler", lambda **kwargs: scheduler)
 
     async def reload_jobs():
         lifecycle = next(statement.compile().params for statement in db.statements if statement.compile().params["kind"] == "performance_cycle_lifecycle")

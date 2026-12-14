@@ -391,8 +391,8 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
     previous = day - timedelta(days=1)
     work = [
         _scheduled_work(1, "work_summary", launched, day + timedelta(days=1)),
-        _scheduled_work(2, "evaluation", launched + timedelta(minutes=2), day + timedelta(days=1)),
-        _scheduled_work(3, "evaluation", launched + timedelta(minutes=4), day + timedelta(days=1)),
+        _scheduled_work(2, "evaluation", launched, day + timedelta(days=1)),
+        _scheduled_work(3, "evaluation", launched + timedelta(minutes=2), day + timedelta(days=1)),
         _scheduled_work(4, "work_summary", previous, day + timedelta(days=1), project_id=7),
         _scheduled_work(5, "result_communication", previous, previous + timedelta(hours=19), project_id=7),
         _scheduled_work(6, "result_communication", previous, previous + timedelta(hours=22), completed=True, project_id=7),
@@ -404,7 +404,12 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
     class Db(MemoryNotificationDb):
         async def execute(self, statement):
             from sqlalchemy.dialects import postgresql
-            assert "PERFORMANCE_PROJECT_STARTED" in str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            if "performance_lifecycle_notifications" in sql:
+                assert "'stage_start'" in sql and "due_at >=" in sql
+                return SimpleNamespace(all=lambda: [(recipient, value[3]["ids"])
+                    for (kind, _, recipient), value in rows.items() if kind == "stage_start"])
+            assert "PERFORMANCE_PROJECT_STARTED" in sql
             return self
 
         def all(self):
@@ -426,13 +431,17 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
 
     monkeypatch.setattr(schedule, "_management", management)
     db = Db()
-    for when, expected in ((launched, 0), (launched + timedelta(minutes=3), 1), (day + timedelta(hours=10), 3), (day + timedelta(hours=18), 1)):
+    for when, expected in ((launched - timedelta(seconds=1), 0), (launched, 1),
+                           (launched + timedelta(minutes=1), 0), (launched + timedelta(minutes=2), 1),
+                           (day + timedelta(hours=10), 3), (day + timedelta(hours=18), 1)):
         assert asyncio.run(schedule.collect_due_notifications(db, when, enabled_since=previous)) == expected
         assert asyncio.run(schedule.collect_due_notifications(db, when, enabled_since=previous)) == 0
 
+    stage_notices = [value for key, value in rows.items() if key[0] == "stage_start"]
+    assert [notice[3]["ids"] for notice in stage_notices] == [[1, 2], [3]]
     by_kind = {key[0]: value for key, value in rows.items()}
+    by_kind["stage_start"] = stage_notices[0]
     assert by_kind["stage_start"][2] == "/performance/workbench?cycle_id=2"
-    assert by_kind["stage_start"][3]["ids"] == [1, 2]
     for kind in ("stage_start", "todo", "progress_daily"):
         assert "\n**绩效项目**\n• **work\\_summary**\n" in by_kind[kind][1]
     assert r"• **评分 \*\[复核\]\***" + "\n" in by_kind["stage_start"][1]
@@ -450,6 +459,62 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
     assert by_kind["communication_executor"][3]["cycle_id"] == 2
     assert by_kind["communication_executor"][3]["pending"] == [5, 7]
     assert "2 个沟通任务" in by_kind["communication_executor"][1]
+
+
+@pytest.mark.asyncio
+async def test_stage_start_uses_first_tick_after_actual_launch():
+    from app.performance import notification_schedule as schedule
+
+    start = datetime(2026, 12, 14, 3, 20, tzinfo=UTC)
+    actual = start + timedelta(seconds=37)
+    tick = start + timedelta(minutes=1)
+    first = _scheduled_work(1, "work_summary", start, start + timedelta(minutes=2))
+    future = _scheduled_work(2, "work_summary", start + timedelta(minutes=2), start + timedelta(hours=2))
+    completed = _scheduled_work(3, "work_summary", start, start + timedelta(hours=2), completed=True)
+    denied = _scheduled_work(4, "work_summary", start, start + timedelta(hours=2))
+    closed = _scheduled_work(5, "work_summary", start, actual - timedelta(seconds=1))
+    handlers = {task_id: {"E1"} for task_id in (1, 2, 3, 5)}
+    launched = {("cycle", "project-1"): actual}
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+    post = AsyncMock()
+    work = [first, future, completed, denied, closed]
+    await schedule._collect_stage(db, work, handlers, launched, start, start, post)
+    post.assert_not_awaited()
+    db.execute.assert_not_awaited()
+    await schedule._collect_stage(db, work, handlers, launched, tick, start, post)
+    post.assert_awaited_once()
+    call = post.await_args
+    assert call.args[0:3] == ("stage_start", "2:((1, 1, ''), (1, 3, ''), (1, 4, ''))", "E1")
+    assert call.kwargs["guard"]["ids"] == [1]
+    assert call.kwargs["expires_at"] == actual + timedelta(minutes=30)
+
+
+@pytest.mark.asyncio
+async def test_stage_start_reuses_legacy_queue_coverage_per_recipient():
+    from app.performance import notification_schedule as schedule
+
+    start = datetime(2026, 12, 14, 3, 20, tzinfo=UTC)
+    work = [_scheduled_work(task_id, "work_summary", start + timedelta(minutes=offset), start + timedelta(hours=1))
+            for task_id, offset in ((1, 0), (2, 2), (3, 2), (4, 2))]
+    work[3].task.created_at = start + timedelta(minutes=6)
+    handlers = {task_id: {"E1"} for task_id in (1, 2, 3, 4)}
+    handlers[2].add("E2")
+    launched = {("cycle", "project-1"): start}
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [("E1", [1, 2])])))
+    post = AsyncMock()
+    tick = start + timedelta(minutes=6)
+    await schedule._collect_stage(db, work, handlers, launched, tick, start, post)
+    assert {call.args[2]: call.kwargs["guard"]["ids"] for call in post.await_args_list} == {"E1": [3], "E2": [2]}
+    assert db.execute.await_count == 1
+    sql = db.execute.await_args.args[0].compile()
+    assert start in sql.params.values()
+    assert ["pending", "dispatching", "sent", "skipped", "unknown"] in sql.params.values()
+
+    post.reset_mock()
+    await schedule._collect_stage(db, work[:1], handlers, launched, tick, start + timedelta(seconds=1), post)
+    await schedule._collect_stage(db, work[:1], handlers, launched, start + timedelta(minutes=30), start, post)
+    post.assert_not_awaited()
+    assert db.execute.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -648,17 +713,24 @@ def test_schedule_dispatch_rechecks_authority_full_membership_and_deadline(monke
     assert not asyncio.run(schedule.validate_schedule_guard(db, "manager", guard, now))
 
 
-def test_schedule_query_compiles_frozen_task_and_switch_start_filters():
+def test_schedule_query_excludes_only_legacy_switched_starts():
     from sqlalchemy.dialects import postgresql
     from app.performance import notification_schedule as schedule
 
     class Db:
         async def execute(self, statement):
-            sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+            compiled = statement.compile(dialect=postgresql.dialect())
+            sql = str(compiled)
             assert "performance_project_member_snapshots" in sql
             assert "performance_result_reconsiderations" in sql
-            assert "? 'identity_switch'" in sql
-            assert "performance_node_tasks.id IN (12)" in sql
+            assert "NOT (EXISTS (SELECT performance_audit_events.id" in sql
+            assert "performance_audit_events.after_state ? %(after_state_1)s" in sql
+            assert "NOT (performance_audit_events.after_state @> %(after_state_2)s::JSONB)" in sql
+            assert compiled.params["after_state_1"] == "identity_switch"
+            assert compiled.params["after_state_2"] == {"identity_switch": {"formal_notifications": True}}
+            assert compiled.params["event_type_1"] == "PERFORMANCE_PROJECT_STARTED"
+            assert "performance_node_tasks.id IN (__[POSTCOMPILE_" in sql
+            assert [12] in compiled.params.values()
             assert "performance_node_tasks.answers" not in sql
             return self
 

@@ -335,7 +335,7 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
 
 
 async def notify_revoked_calibrators(db, project, handlers):
-    from app.integrations.feishu.notification_service import send_notification
+    from app.integrations.feishu.notification_service import send_formal_performance_notification as send_notification
     from app.integrations.feishu.receiver_resolver import performance_notification_config
     from app.integrations.feishu.schemas import MessageConfig
     from app.performance.lifecycle_notifications import bold_card_name
