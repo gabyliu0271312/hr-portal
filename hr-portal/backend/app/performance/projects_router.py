@@ -41,6 +41,7 @@ from app.data.employee_roster_contract import ORGANIZATION_FIELDS, format_job_se
 from app.performance.executor_config import normalize_executor_config
 from app.performance.project_service import PerformanceProjectService, ProjectValidationError, _parse_time, _resolve_node_handlers
 from app.performance.navigation_service import cycle_payload, project_payload, resolve_frontend_access, review_node_category
+from app.performance.calibration_workspace_service import workbench_completion
 from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 from app.performance.member_identity_service import (
     PersonAvatarFields, creator_avatar_key, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
@@ -10867,10 +10868,10 @@ async def workbench_summary(
     rows = _frontend_cycle_rows(access, cycle_id, access.workbench_projects)
     projects = await _workbench_project_payloads(rows, access, db)
     nodes, _tasks, workflows, _templates = await _frontend_project_data(rows, db)
+    actors = {project.id: access.actor_refs_by_cycle.get(project.cycle_ref, access.actor_ref) for project, _ in rows}
     handler_conditions = [and_(PerformanceNodeTask.project_id == project.id,
-        PerformanceNodeTask.cycle_ref == project.cycle_ref, task_handler_condition(actor_ref))
-        for project, _cycle in rows
-        if (actor_ref := access.actor_refs_by_cycle.get(project.cycle_ref, access.actor_ref))]
+        PerformanceNodeTask.cycle_ref == project.cycle_ref, task_handler_condition(actors[project.id]))
+        for project, _cycle in rows if actors[project.id]]
     task_rows = (await db.execute(_workbench_task_statement(or_(*handler_conditions)).order_by(
         PerformanceProjectNodeSnapshot.node_order, PerformanceNodeTask.id,
     ))).all() if handler_conditions else []
@@ -10879,6 +10880,7 @@ async def workbench_summary(
         tasks_by_project.setdefault(node.project_id, []).append((node, task))
     snapshots = {}
     now = datetime.now(UTC)
+    calibration_done = await workbench_completion(db, task_rows, {p.id: p for p, _ in rows}, actors, context, now)
     stages = _cycle_stage_index(rows[0][1]) if rows else {}
     for project, _cycle in rows:
         workflow = workflows.get(int((project.settings or {}).get("template_id") or 0))
@@ -10887,9 +10889,9 @@ async def workbench_summary(
         project_map = {project.id: project}
         snapshots[str(project.id)] = {
             "timeline": _timeline_payload(project, [node for node in nodes.get(project.id, []) if node.node_type != "result_reconsideration"], names, now),
-            "pending": _workbench_task_groups(project_tasks, "pending", project_map, names, now, stages=stages,
+            "pending": _workbench_task_groups(project_tasks, "pending", project_map, names, now, calibration_done, stages=stages,
                 review_task_ids=access.task_ids_by_project.get(project.id, set())),
-            "completed": _workbench_task_groups(project_tasks, "completed", project_map, names, now),
+            "completed": _workbench_task_groups(project_tasks, "completed", project_map, names, now, calibration_done),
         }
     for project in projects:
         project_id = project["project_id"]
@@ -10917,21 +10919,29 @@ async def workbench_tasks(project_id: int | None = None, state: str = Query(defa
         projects.update({item.id: item for item in (await db.execute(select(PerformanceProject).where(
             PerformanceProject.id.in_(missing_ids),
         ))).scalars().all()})
-    return _workbench_task_groups(rows, state, projects, template_names, datetime.now(UTC))
+    now = datetime.now(UTC)
+    calibration_done = await workbench_completion(db, rows, projects, dict.fromkeys(projects, handler), context, now)
+    return _workbench_task_groups(rows, state, projects, template_names, now, calibration_done)
 
 
-def _workbench_task_groups(rows, state, projects, template_names, now, *, stages=None, review_task_ids=()):
+def _workbench_task_groups(rows, state, projects, template_names, now, calibration_done, *, stages=None, review_task_ids=()):
     grouped: dict[int, tuple[PerformanceProjectNodeSnapshot, list[PerformanceNodeTask]]] = {}
     for node, task in rows:
         current_project = projects.get(node.project_id)
-        if state == "pending" and not _task_is_available(task, node, current_project, now):
+        if node.node_type == "calibration":
+            if task.id not in calibration_done:
+                continue
+        elif state == "pending" and not _task_is_available(task, node, current_project, now):
             continue
         if node.id not in grouped:
             grouped[node.id] = (node, [])
         grouped[node.id][1].append(task)
     result = []
     for node, tasks in sorted(grouped.values(), key=lambda item: item[0].node_order):
-        pending_tasks = [task for task in tasks if not _task_completed(task)]
+        if node.node_type == "calibration":
+            pending_tasks = [task for task in tasks if not calibration_done[task.id]]
+        else:
+            pending_tasks = [task for task in tasks if not _task_completed(task)]
         if state == "pending":
             visible_tasks = pending_tasks
         elif pending_tasks:
