@@ -770,6 +770,52 @@ describe('cycle reminder selection', () => {
     wrapper.unmount(); people.mockRestore()
   })
 
+  it('shows the existing read-only 360 evaluation popover only for rows with details', async () => {
+    const { projectManagementApi } = await import('@/api/performance')
+    const row = { ...result().items[0], task_id: 11, project_id: 3, project_name: '项目甲', selectable: true, can_authorize: false }
+    const ratio = {
+      completion: '1/3', evaluated: [{ name: '已评估人', dimission: false }],
+      pending: [{ name: '未评估人甲', dimission: false }, { name: '未评估人乙', dimission: true }],
+      dimission_count: 1, invite_stage: 'in_progress' as const,
+    }
+    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockResolvedValue({
+      items: [{ ...row, completion: '1/3', evaluate_ratio: ratio }, { ...row, task_id: 12, completion: '2/3' }],
+      total: 2, can_remind: true, selectable_count: 2, page: 1, page_size: 50,
+    })
+    const wrapper = mount(PerformanceReminderPanel, {
+      attachTo: document.body, props: { context: { ...context, nodeId: 'review-360' }, mode: 'cycle-remind' },
+    })
+    await flushPromises()
+    const cells = wrapper.findAll('tbody .completion-text')
+    expect(cells.map(cell => cell.text())).toEqual(['1/3', '2/3'])
+    expect(cells[1].find('.evaluate-ratio-anchor').exists()).toBe(false)
+    await cells[0].get('.evaluate-ratio-anchor').trigger('mouseenter')
+    await flushPromises()
+    const popover = document.body.querySelector('.evaluate-ratio-popover')!
+    expect(popover.textContent).toContain('邀请和评估情况')
+    expect(Array.from(popover.querySelectorAll('.evaluate-ratio-group-label'), node => node.textContent)).toEqual(['已评估：1', '未评估：2'])
+    expect(Array.from(popover.querySelectorAll('.member-name'), node => node.textContent?.trim())).toEqual(['已评估人', '未评估人甲', '未评估人乙（已离职）'])
+    expect(popover.querySelector('button')).toBeNull()
+    expect(wrapper.get('.selection-bar .performance-button--primary').text()).toBe('催办')
+    expect(people).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(document.body.querySelector('.evaluate-ratio-popover')).toBeNull()
+  })
+
+  it.each([
+    { ...context, nodeId: 'manager-review' },
+    { ...context, nodeId: 'review-360', resultKind: 'team' as const },
+  ])('keeps completion read-only text outside the project management 360 reminder entry: $nodeId $resultKind', async reminderContext => {
+    const data = result()
+    data.columns.push({ key: 'completion', label: '360° 评估率' })
+    data.items[0] = { ...data.items[0], completion: '0/0', evaluate_ratio: { completion: '0/0', evaluated: [], pending: [], dimission_count: 0, invite_stage: 'not_started' } }
+    const wrapper = mount(PerformanceReminderPanel, { props: { context: reminderContext, mode: 'cycle-remind', provider: async () => data } })
+    await flushPromises()
+    expect(wrapper.get('tbody .completion-text').text()).toBe('0/0')
+    expect(wrapper.find('.evaluate-ratio-anchor').exists()).toBe(false)
+  })
+
   it('uses each related person’s own avatar on cycle reminder rows, including image fallback', async () => {
     const data = result()
     const supervisor = { display_name: '直属上级', avatar_url: '/manager.png', avatar_fallback_text: '甲' }
