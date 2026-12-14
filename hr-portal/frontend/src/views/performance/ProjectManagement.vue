@@ -61,7 +61,7 @@
         </div>
       </template>
     </section>
-    <PerformanceMemberReminderDialog v-if="memberReminderOpen" v-model="memberReminderOpen" :context="memberReminderContext" />
+    <PerformanceMemberReminderDialog v-if="memberReminderContext" v-model="memberReminderOpen" :context="memberReminderContext" />
     <PerformanceTaskOverlay v-model="reminderOpen" :title="reminderContext?.title || '上级评估'" :description="reminderContext?.description" @close="closeReminder">
       <PerformanceReminderPanel v-if="reminderContext" :context="reminderContext" :mode="reminderMode" :description="reminderContext.description" @filter="handleReminderFilter" @opening-policy-disabled="handleOpeningPolicyDisabled" />
     </PerformanceTaskOverlay>

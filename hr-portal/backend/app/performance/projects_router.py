@@ -1372,18 +1372,18 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     calibration_result = None
     if calibration_final is not None:
         submitted = bool(effective["source_tasks"] or task.submitted_at or (effective.get("shared_state") or {}).get("submitted_at"))
-        can_remind = False
+        reminder_task_id = None
         if view == "drawer" and not submitted and project is not None:
-            from app.performance.member_reminders import can_remind_member
-            can_remind = await can_remind_member(project, task.target_employee_no, context, db,
-                source_task_id=task.id, node_id=calibration_final.node_id)
+            from app.performance.member_reminders import calibration_result_reminder_task_id
+            reminder_task_id = await calibration_result_reminder_task_id(project, task, calibration_final, context, db)
         calibration_result = {
             "node_id": calibration_final.node_id,
             "node_name": calibration_final.name,
             "content_page_name": _task_content_page_name(calibration_final),
             "submitted": submitted,
-            **({"status": "completed" if submitted else _reference_status(None, calibration_final, project)} if view == "drawer" else {}),
-            "can_remind": can_remind,
+            **({"status": "completed" if submitted else _reference_status(None, calibration_final, project),
+                "task_id": reminder_task_id} if view == "drawer" else {}),
+            "can_remind": reminder_task_id is not None,
         }
     if locked_tab is not None:
         comparison = locked_tab.get("comparison")
