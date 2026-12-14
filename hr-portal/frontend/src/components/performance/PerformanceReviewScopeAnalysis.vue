@@ -1,6 +1,6 @@
 <template>
   <ProjectPerformanceMatrix v-if="tab === 'matrix'" v-model:filters="filters" :key="scopeKey" embedded readonly :project-id="projectId" :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="matrixProvider" @open-member="openMember" />
-  <ProjectStatisticsReportPanel v-else v-model:filters="filters" :key="scopeKey" embedded :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
+  <ProjectStatisticsReportPanel v-else v-model:filters="filters" :key="scopeKey" embedded hide-empty-rows :cycle-id="cycleId" :filter-context-key="scopeKey" :filter-options-provider="filterOptionsProvider" :filter-preset-provider="filterPresetProvider" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :allow-examples="false" :allow-comments="false" @open-member="openMember" />
 </template>
 
 <script setup lang="ts">

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { api } from '@/api/client'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { performanceCalibrationApi } from '@/api/performanceCalibration'
@@ -48,6 +49,30 @@ describe('calibration shared analysis contracts', () => {
     expect(wrapper.emitted('open-member')?.[0]?.[0]).toMatchObject({ node: { scope_key: 'scope-b', project_id: 20, node_id: 'calibration', phase_id: 'phase-b' }, member: { task_id: 987, id: 123 } })
     expect(vi.mocked(api.get).mock.lastCall?.[0]).toBe('/performance/review/calibration-analysis/members')
     wrapper.unmount()
+  })
+
+  it('hides zero-person rows in all five calibration statistics detail sections', async () => {
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (String(url).endsWith('/filter-options')) return { data: { fields: [] } }
+      const dimension = config?.params.dimension
+      return { data: {
+        source: 'api', dimension, rowLabel: '分类', showSummary: true, totalParticipants: 1,
+        ratings, distribution: { normal: 1 }, departments: [
+          { id: `${dimension}:empty`, name: '零人分类', counts: { normal: 0 } },
+          { id: `${dimension}:missing`, name: '--', counts: { normal: 1 } },
+        ],
+      } }
+    })
+    const wrapper = mount(CalibrationScopeAnalysis, { props: { scopes: [scope, otherScope], cycleId: 3, tab: 'report' }, global: { plugins: [createPinia()], stubs: { PerformanceSearchSelect: true } } })
+    try {
+      await flushPromises()
+      for (const dimension of ['department', 'team', 'sequence', 'level', 'tenure']) {
+        await wrapper.get(`[data-key="${dimension}"]`).trigger('click')
+        await flushPromises()
+        const names = wrapper.get(`[data-report-section="${dimension}"]`).findAll('.matrix-department-name').map(cell => cell.text())
+        expect(names).toEqual(['汇总', '--'])
+      }
+    } finally { wrapper.unmount() }
   })
 
   it('routes statistics, comparisons and both drilldowns only through calibration APIs', async () => {

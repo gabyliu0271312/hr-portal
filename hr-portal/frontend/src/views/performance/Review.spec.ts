@@ -306,6 +306,7 @@ describe('PerformanceReview', () => {
     const content = wrapper.get('.tabbed-surface-card').findComponent({ name: { overview: 'CompletionRatePanel', members: 'ProjectMemberListPanel', matrix: 'ProjectPerformanceMatrix', reports: 'ProjectStatisticsReportPanel' }[tab] })
     if (tab === 'members') expect(content.props('variant')).toBe('review')
     else expect(content.attributes('embedded') === 'true' || content.props('embedded') === true).toBe(true)
+    if (tab === 'reports') expect(content.props('hideEmptyRows')).toBe(true)
     wrapper.unmount()
   })
 
@@ -1584,7 +1585,7 @@ describe('PerformanceReview', () => {
       expect(wrapper.findComponent(MatrixPeopleDialog).exists()).toBe(false)
       await tab('统计报表').trigger('click'); await flushPromises()
       const panel = wrapper.getComponent(ProjectStatisticsReportPanel)
-      expect(panel.props()).toMatchObject({ allowExamples: false, allowComments: false, cycleId: 1 })
+      expect(panel.props()).toMatchObject({ allowExamples: false, allowComments: false, cycleId: 1, hideEmptyRows: true })
       expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/manager-review/analysis/statistics', { params: { project_id: 1, phase_id: 'phase-a', dimension: 'department' } })
       expect(wrapper.getComponent(ProjectReportDistribution).props('report').ratings[0].color).toBeUndefined()
       wrapper.getComponent(ProjectReportDistribution).vm.$emit('people', { dimension: 'department', rowLabel: '汇总', ratingKey: 'A', count: 1 })

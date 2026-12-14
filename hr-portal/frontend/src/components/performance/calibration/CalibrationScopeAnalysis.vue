@@ -6,7 +6,7 @@
       </label>
       <ProjectPerformanceMatrix :key="contextKey" embedded :project-id="projectId" :cycle-id="cycleId" :scope-key="contextKey" :provider="matrixProvider" :people-provider="matrixPeopleProvider" :filter-active="filters.conditions.length > 0" :filter-enabled="true" @filter="openFilter" @open-member="openMember" />
     </template>
-    <ProjectStatisticsReportPanel v-else :key="contextKey" embedded :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-active="filters.conditions.length > 0" :filter-enabled="true" :allow-examples="false" :allow-comments="false" @filter="openFilter" @open-member="openMember" />
+    <ProjectStatisticsReportPanel v-else :key="contextKey" embedded hide-empty-rows :cycle-id="cycleId" :provider="statisticsProvider" :comparison-provider="comparisonProvider" :people-provider="reportPeopleProvider" :filter-active="filters.conditions.length > 0" :filter-enabled="true" :allow-examples="false" :allow-comments="false" @filter="openFilter" @open-member="openMember" />
     <p v-if="memberError" role="alert">{{ memberError }}</p>
     <PerformanceMemberFilter :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId" :model-value="filters" :context-key="scopeKey" :options-provider="filterOptionsProvider" @close="filterOpen = false" @apply="applyFilters" />
   </section>
