@@ -478,6 +478,19 @@ async def can_remind_member(project, employee_no, context, db, source_task_id=No
     return any(receivers for _task, _node, receivers, _handlers in candidates)
 
 
+async def calibration_result_reminder_task_id(project, source, final_node, context, db):
+    try:
+        *_scope, candidates = await _member_tasks(project, source.target_employee_no, context, db,
+            source_task_id=source.id, node_id=final_node.node_id)
+    except HTTPException as exc:
+        if exc.status_code in {403, 404}:
+            return None
+        raise
+    targets = {task.id for task, node, receivers, _handlers in candidates
+               if receivers and node.id == final_node.id and task.task_kind == "evaluation"}
+    return targets.pop() if len(targets) == 1 else None
+
+
 @router.get("/projects/{project_id}/members/{employee_no}/reminder-tasks")
 async def project_member_reminder_tasks(
     project_id: int,

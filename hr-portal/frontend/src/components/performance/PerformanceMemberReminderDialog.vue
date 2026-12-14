@@ -5,11 +5,10 @@
     appearance="submit"
     confirm-variant="primary"
     message="确定催办吗？"
-    :description="targetLoading ? '正在确认催办对象…' : targetError || `确定催办后，会立即向${recipient}发送飞书通知`"
+    :description="targetLoading ? '正在确认催办对象…' : sending ? '正在发送催办，请勿重复提交' : targetError || `确定催办后，会立即向${recipient}发送飞书通知`"
     cancel-text="取消"
     confirm-text="确定"
-    :loading="sending"
-    :confirm-disabled="!hasTarget"
+    :confirm-disabled="!hasTarget || sending"
     @confirm="confirmReminder"
   >
     <template #icon><InfoFilledIcon /></template>
@@ -27,13 +26,11 @@
       </PerformancePopover>
     </template>
   </PerformanceConfirmDialog>
-  <PerformanceConfirmDialog v-model="resultOpen" :message="resultMessage" :description="resultDescription" :show-cancel="false" confirm-text="确定" confirm-variant="primary" @confirm="resultOpen = false">
-    <template #icon><YesOutlinedIcon v-if="resultSuccess" class="performance-member-reminder-dialog__success-icon" /><InfoFilledIcon v-else /></template>
-  </PerformanceConfirmDialog>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { isAxiosError, isCancel } from 'axios'
 import { ElMessage } from 'element-plus'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { projectManagementApi, type PerformanceMemberReminderTask, type PerformanceReminderPreview, type PerformanceReminderResult } from '@/api/performance'
@@ -42,7 +39,6 @@ import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformancePopover from './PerformancePopover.vue'
 import PerformanceReminderPreviewCard from './PerformanceReminderPreviewCard.vue'
 import InfoFilledIcon from './InfoFilledIcon.vue'
-import YesOutlinedIcon from './YesOutlinedIcon.vue'
 import type { ReminderContext } from './performanceReminder'
 
 const props = defineProps<{ modelValue: boolean; context: ReminderContext | null }>()
@@ -58,11 +54,12 @@ const hasTarget = computed(() => !targetLoading.value && !targetError.value && t
 const previewTargets = computed(() => [...new Map(targets.value.map(task => [task.node_id, task])).values()])
 const previewTaskId = ref(0)
 const skipRecentlyReminded = ref(false)
-const sending = ref(false)
-const resultOpen = ref(false)
-const resultSuccess = ref(false)
-const resultMessage = ref('')
-const resultDescription = ref('')
+const pendingTaskIds = ref(new Set<number>())
+const sending = computed(() => targets.value.some(task => pendingTaskIds.value.has(task.task_id)))
+const feedbackScope = computed(() => {
+  const scope = context.value
+  return JSON.stringify([employeeSwitchEpoch.value, scope?.projectId, scope?.cycleId, scope?.employeeNo, scope?.sourceTaskId, scope?.targetKind, scope?.nodeId, scope?.targetTaskId])
+})
 const previewAnchor = ref<HTMLElement | null>(null)
 const previewOpen = ref(false)
 const previewLoading = ref(false)
@@ -126,70 +123,67 @@ async function openPreview() {
     if (request === previewRequest && !disposed) { closePreview(); ElMessage.info('通知预览暂不可用，请稍后重试') }
   } finally { if (request === previewRequest && !disposed) previewLoading.value = false }
 }
-function resultFrom(response: PerformanceReminderResult) {
+function notify(type: 'success' | 'info' | 'warning' | 'error', message: string) {
+  ElMessage[type]({ message, customClass: 'performance-member-reminder-message' })
+}
+function showResult(response: PerformanceReminderResult) {
   const delivered = ['success', 'partial_success'].includes(response.delivery_status) ? response.accepted_task_ids.length : 0
   const skipped = response.skipped_task_ids.length
   const failed = response.failed_task_ids?.length || 0
-  const preview = response.preview_task_ids?.length || (response.delivery_status === 'preview_only' ? 1 : 0)
-  resultSuccess.value = delivered > 0 && !failed && !preview && !skipped
-  resultMessage.value = resultSuccess.value ? '催办成功' : delivered ? '催办部分发送成功' : skipped && !failed && !preview ? '本次催办已跳过' : preview ? '催办未发送' : '催办发送失败'
-  resultDescription.value = resultSuccess.value ? '' : `已发送 ${delivered} 条，跳过 ${skipped} 条${failed ? `，失败 ${failed} 条` : ''}${preview ? `，未发送 ${preview} 条` : ''}。`
+  const preview = response.preview_task_ids?.length || 0
+  if (response.delivery_status === 'success' && delivered && !skipped && !failed && !preview) return notify('success', '催办成功')
+  if (skipped && !delivered && !failed && !preview) return notify('info', `本次催办已跳过 ${skipped} 条`)
+  const counts = `已发送 ${delivered} 条，跳过 ${skipped} 条，失败 ${failed} 条${preview ? `，未发送 ${preview} 条` : ''}`
+  if (delivered) return notify('warning', `催办部分发送成功：${counts}`)
+  if (failed || response.delivery_status === 'failed') return notify('error', `催办发送失败：${counts}`)
+  notify('warning', '催办未发送')
 }
 async function confirmReminder() {
   const scope = context.value
   if (!confirmOpen.value || sending.value || !hasTarget.value || !scope?.employeeNo) return
-  const epoch = generation
-  const submitted = [...targets.value]
-  sending.value = true
-  closePreview()
+  const submittedScope = feedbackScope.value
+  const taskIds = targets.value.map(task => task.task_id)
+  const first = targets.value[0]!
+  const skipRecent = skipRecentlyReminded.value
+  taskIds.forEach(id => pendingTaskIds.value.add(id))
+  confirmOpen.value = false
   try {
-    let response: PerformanceReminderResult
-    if (scope.targetKind === 'reviewer_360') {
-      response = await projectManagementApi.memberRemindBatch(scope.projectId, scope.employeeNo, {
-        source_task_id: scope.sourceTaskId, node_id: scope.nodeId || undefined, target_kind: 'reviewer_360',
-        task_ids: submitted.map(item => item.task_id), skip_recently_reminded: skipRecentlyReminded.value,
-      })
-    } else {
-      response = await projectManagementApi.memberRemind(scope.projectId, scope.employeeNo, {
-        node_id: submitted[0]!.node_id, task_id: submitted[0]!.task_id,
-        ...(scope.sourceTaskId ? { source_task_id: scope.sourceTaskId } : {}), skip_recently_reminded: skipRecentlyReminded.value,
-      })
+    const response = scope.targetKind === 'reviewer_360'
+      ? await projectManagementApi.memberRemindBatch(scope.projectId, scope.employeeNo, {
+          source_task_id: scope.sourceTaskId, node_id: scope.nodeId || undefined, target_kind: 'reviewer_360', task_ids: taskIds, skip_recently_reminded: skipRecent,
+        })
+      : await projectManagementApi.memberRemind(scope.projectId, scope.employeeNo, {
+          node_id: first.node_id, task_id: first.task_id, ...(scope.sourceTaskId ? { source_task_id: scope.sourceTaskId } : {}), skip_recently_reminded: skipRecent,
+        })
+    if (!disposed && submittedScope === feedbackScope.value) showResult(response)
+  } catch (error) {
+    if (!disposed && submittedScope === feedbackScope.value && !isCancel(error)) {
+      const response = isAxiosError(error) ? error.response : undefined
+      const reason = response && [403, 422, 423].includes(response.status) && response.data?.detail
+      notify('error', typeof reason === 'string' ? `催办请求被拒绝：${reason}` : '发送结果未确认，请核对通知记录后再重试。')
     }
-    if (disposed || epoch !== generation) return
-    resultFrom(response)
-  } catch {
-    if (disposed || epoch !== generation) return
-    resultSuccess.value = false
-    resultMessage.value = '催办请求提交失败'
-    resultDescription.value = '发送结果未确认，请核对通知记录后再重试。'
-  } finally { if (!disposed && epoch === generation) sending.value = false }
-  if (disposed || epoch !== generation) return
-  finished.value = true
-  emit('update:modelValue', false)
-  await nextTick()
-  if (!disposed && epoch === generation) resultOpen.value = true
+  } finally {
+    taskIds.forEach(id => pendingTaskIds.value.delete(id))
+  }
 }
 watch(() => [props.modelValue, props.context], ([visible]) => {
   closePreview()
   skipRecentlyReminded.value = false
-  if (!visible && finished.value && !sending.value) return
   generation++
-  if (!visible) { sending.value = false; return }
+  if (!visible) return
   finished.value = false
-  resultOpen.value = false
-  sending.value = false
   targets.value = []
   void loadTargets(generation)
 }, { immediate: true, deep: true })
-watch(employeeSwitchEpoch, () => { generation++; closePreview(); resultOpen.value = false; finished.value = true; emit('update:modelValue', false) })
+watch(employeeSwitchEpoch, () => { generation++; confirmOpen.value = false })
 onBeforeUnmount(() => { disposed = true; generation++; closePreview() })
 </script>
 
 <style scoped>
-.performance-member-reminder-dialog__preview-trigger { display: inline-flex; align-items: center; min-height: 22px; padding:0; border:0; background:transparent; color: var(--color-primary); cursor: pointer; font:inherit; }
+.performance-member-reminder-dialog__preview-trigger { display: inline-flex; align-items: center; min-height: var(--performance-button-line-height); padding:0; border:0; background:transparent; color: var(--color-primary); cursor: pointer; font:inherit; }
 .performance-member-reminder-dialog__preview-trigger:hover, .performance-member-reminder-dialog__preview-trigger:focus-visible { color: var(--color-primary-hover); text-decoration: underline; }
 .performance-member-reminder-dialog__preview-trigger:disabled { opacity:.5; cursor:not-allowed; }
-.performance-member-reminder-dialog__preview-state { display:block; padding: 12px; color: var(--color-text-secondary); }
+.performance-member-reminder-dialog__preview-state { display:block; padding: var(--spacing-3); color: var(--color-text-secondary); }
 .performance-member-reminder-dialog__preview-state select { max-width:100%; font:inherit; }
-.performance-member-reminder-dialog__success-icon { color: var(--color-success); }
+:global(.el-message.performance-member-reminder-message) { z-index: var(--performance-popover-z-index) !important; }
 </style>

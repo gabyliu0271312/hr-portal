@@ -63,7 +63,7 @@
                 <p>{{ unsubmittedCalibrationResult.status === 'not_started' ? '未开始' : '暂未提交' }}</p>
                 <div v-if="!referencePage && unsubmittedCalibrationResult.status !== 'not_started'" class="performance-stage-empty__actions">
                   <UiButton v-if="taskEditable" variant="primary" @click="fillCalibrationResult">填写评估</UiButton>
-                  <PerformanceReminderButton v-else-if="!calibrationDeadlinePassed && unsubmittedCalibrationResult.can_remind" @click="remindCalibrationResult" />
+                  <PerformanceReminderButton v-else-if="!calibrationDeadlinePassed && calibrationReminderTarget" @click="remindCalibrationResult" />
                 </div>
               </div>
             </template>
@@ -241,6 +241,10 @@ const unsubmittedCalibrationResult = computed(() => {
   const result = task.value?.calibration_result
   return result && !result.submitted ? result : null
 })
+const calibrationReminderTarget = computed(() => {
+  const result = unsubmittedCalibrationResult.value
+  return result?.can_remind && result.task_id && result.task_id !== Number(task.value?.task_id) ? result.task_id : null
+})
 const calibrationDeadline = computed(() => task.value?.task_kind === 'calibration' ? Date.parse(task.value.deadline_at || '') : NaN)
 const unsubmittedStageDeadline = computed(() => {
   const tab = managementTab.value
@@ -402,8 +406,9 @@ function fillCalibrationResult() {
 function remindCalibrationResult() {
   clock.value = Date.now()
   const result = unsubmittedCalibrationResult.value
-  if (!result?.can_remind || taskEditable.value || calibrationDeadlinePassed.value) return
-  forwardReminder({ key: 'evaluation', node_id: result.node_id, node_name: result.node_name, employee_no: displayPerson.value.employee_no, status: 'pending', form_schema: [], answers: {}, can_remind: true })
+  const target = calibrationReminderTarget.value
+  if (!result || !target || taskEditable.value || calibrationDeadlinePassed.value) return
+  forwardReminder({ key: 'evaluation', node_id: result.node_id, task_id: target, node_name: result.node_name, employee_no: displayPerson.value.employee_no, status: 'pending', form_schema: [], answers: {}, can_remind: true })
 }
 function fillStage() {
   const stage = stageView.value

@@ -707,6 +707,32 @@ def test_empty_prefix_router_contract_and_client_receivers_are_rejected():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("case", "expected"), [("unique", 5), ("ambiguous", None), ("undeliverable", None), ("forbidden", None)])
+async def test_calibration_result_reminder_matches_only_selectable_final_task(environment, monkeypatch, case, expected):
+    db, context, sender = environment
+    source = db.tasks[3]
+    source.task_kind, source.phase_id = "calibration", "phase-1"
+    db.nodes[13] = node(13, "calibration")
+    db.nodes[13].config["calibration"] = {"role_code": "assessment.calibrator", "phases": [
+        {"phase_id": "phase-1", "assignments": [{"handler_ref": "M1", "employee_no": "E1"}]}]}
+    monkeypatch.setattr(shared.PerformanceObjectAuthorizationService, "authorize", AsyncMock())
+    final = db.nodes[14] = node(14, "evaluation", shared.ROLE_LINE_MANAGER)
+    final.config["template"]["include_final_result"] = True
+    db.tasks[4] = task(4, 14, "evaluation", "M1")  # 操作者本人的任务不可催
+    db.tasks[5] = task(5, 14, "evaluation", "A1")
+    db.tasks[6] = task(6, 14, "evaluation", "T1", member_snapshot_id=20)
+    db.tasks[7] = task(7, 14, "evaluation", "T1", target_employee_no="E2")
+    if case == "ambiguous":
+        db.tasks[8] = task(8, 14, "evaluation", "T1")
+    elif case == "undeliverable":
+        db.mapped.remove("A1")
+    elif case == "forbidden":
+        source.revoked_at = datetime.now(UTC)
+    assert await adapter.calibration_result_reminder_task_id(db.project, source, final, context, db) == expected
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["calibration", "result_communication", "result_reconsideration"])
 async def test_non_management_source_uses_its_own_permission_without_manager_fallback(environment, monkeypatch, kind):
     db, context, sender = environment

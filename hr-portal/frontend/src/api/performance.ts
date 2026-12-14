@@ -1855,7 +1855,7 @@ export const projectManagementApi = {
     return data
   },
   async memberRemindBatch(projectId: number, employeeNo: string, context: { source_task_id?: number; node_id?: string; target_kind?: 'reviewer_360'; task_ids: number[]; skip_recently_reminded: boolean }): Promise<PerformanceReminderResult> {
-    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${projectId}/members/${encodeURIComponent(employeeNo)}/remind-batch`, context)
+    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${projectId}/members/${encodeURIComponent(employeeNo)}/remind-batch`, context, { suppressErrorToast: true })
     return data
   },
   async memberReminderPreview(projectId: number | string, employeeNo: string, context: { node_id: string; task_id: number; source_task_id?: number }): Promise<PerformanceReminderPreview> {
@@ -1863,7 +1863,7 @@ export const projectManagementApi = {
     return data
   },
   async memberRemind(projectId: number | string, employeeNo: string, context: { node_id: string; task_id: number; source_task_id?: number; skip_recently_reminded?: boolean }): Promise<PerformanceReminderResult> {
-    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(employeeNo)}/remind`, context)
+    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(employeeNo)}/remind`, context, { suppressErrorToast: true })
     return data
   },
   async managementMatrix(cycleId: number, scope?: PerformanceManagementScope, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
@@ -2151,7 +2151,7 @@ export type PerformanceTemplateTask = {
   node_name: string
   content_page_name?: string
   phase_id?: string | null
-  calibration_result?: { node_id: string; node_name: string; content_page_name: string; submitted: boolean; status?: PerformanceReferenceTab['status']; can_remind: boolean }
+  calibration_result?: { task_id?: number | null; node_id: string; node_name: string; content_page_name: string; submitted: boolean; status?: PerformanceReferenceTab['status']; can_remind: boolean }
   result_history?: PerformanceReferenceTab['result_history']
   deadline_at?: string | null
   editable: boolean
