@@ -360,11 +360,15 @@ async def dispatch(job, db):
     if payload["request"]["skip_recently_reminded"] and ids:
         recent = set((await db.execute(recent_reminder_ids(ids))).scalars().all())
     candidates = []
+    regroup = set()
     expected_handlers = None
     for task, node, project in tasks:
         handlers = tuple(sorted(handlers_by_id[task.id]))
-        if str(task.id) in recent or (expected_handlers is not None and handlers != expected_handlers):
-            eligible.discard(task.id)
+        if str(task.id) in recent:
+            continue
+        if expected_handlers is not None and handlers != expected_handlers:
+            if node.node_type == "calibration":
+                regroup.add(task.id)
             continue
         if node.node_type == "result_reconsideration" and not await shared._completion_reconsideration_valid(db, task, lock=True):
             eligible.discard(task.id)
@@ -397,6 +401,8 @@ async def dispatch(job, db):
         finally:
             current_switch.reset(token)
     for task_id in claim["task_ids"]:
+        if task_id in regroup:
+            continue
         payload.setdefault("outcomes", []).append({"task_id": task_id,
             "status": status if task_id in processed else "skipped"})
     payload.pop("dispatch", None)

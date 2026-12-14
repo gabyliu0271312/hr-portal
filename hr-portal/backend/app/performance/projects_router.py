@@ -41,7 +41,7 @@ from app.data.employee_roster_contract import ORGANIZATION_FIELDS, format_job_se
 from app.performance.executor_config import normalize_executor_config
 from app.performance.project_service import PerformanceProjectService, ProjectValidationError, _parse_time, _resolve_node_handlers
 from app.performance.navigation_service import cycle_payload, project_payload, resolve_frontend_access, review_node_category
-from app.performance.calibration_workspace_service import workbench_completion
+from app.performance.calibration_workspace_service import management_progress as calibration_management_progress, workbench_completion
 from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 from app.performance.member_identity_service import (
     PersonAvatarFields, creator_avatar_key, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
@@ -7521,12 +7521,19 @@ def _completion_node_status(starts: list[datetime], deadlines: list[datetime], c
     return "active"
 
 
-def _completion_task_counts(node, tasks):
+async def _calibration_progress_grants(db, snapshot_ids):
+    grants = (await db.execute(select(PerformanceNodeTaskAuthorization).join(
+        PerformanceNodeTask, PerformanceNodeTask.id == PerformanceNodeTaskAuthorization.task_id,
+    ).where(PerformanceNodeTask.member_snapshot_id.in_(snapshot_ids), PerformanceNodeTask.task_kind == "calibration",
+        PerformanceNodeTask.revoked_at.is_(None), PerformanceNodeTaskAuthorization.status == "ACTIVE"))).scalars().all()
+    by_task = {}
+    for grant in grants:
+        by_task.setdefault(grant.task_id, []).append(grant)
+    return by_task
+
+
+def _completion_task_counts(tasks):
     tasks = [task for task in tasks if getattr(task, "revoked_at", None) is None]
-    if node.node_type == "calibration":
-        from app.performance.calibration_workspace_service import rule_completed
-        groups = _calibration_rule_task_groups(node, tasks, None)
-        return sum(all(rule_completed(task, rule_id) for task in group) for (_phase, _handler, rule_id), group in groups.items()), len(groups)
     return sum(_task_completed(task) for task in tasks), len(tasks)
 
 
@@ -7566,6 +7573,7 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
             PerformanceResultReconsideration.member_snapshot_id.in_(list(snapshot_ids.values())),
             PerformanceResultReconsideration.withdrawn_at.is_(None),
         ))).scalars().all()) if any(node.node_type in {"result_view", "result_reconsideration"} for node in nodes) else []
+        calibration_grants = await _calibration_progress_grants(db, list(snapshot_ids.values())) if any(node.node_type == "calibration" for node in nodes) else {}
         completion_data = {project_id: (snapshot_id, [], [], [], set(), []) for project_id, snapshot_id in snapshot_ids.items()}
         project_by_snapshot = {snapshot_id: project_id for project_id, snapshot_id in snapshot_ids.items()}
         for member in members:
@@ -7602,6 +7610,7 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
                 PerformanceNodeTask.member_snapshot_id == snapshot_id,
                 PerformanceNodeTask.revoked_at.is_(None),
             ))).scalars().all())
+            calibration_grants = await _calibration_progress_grants(db, [snapshot_id]) if any(node.node_type == "calibration" for node in nodes) else {}
             opened_people = set((await db.execute(select(PerformanceResultOpening.employee_no).where(
                 PerformanceResultOpening.project_id == project.id,
             ))).scalars().all())
@@ -7652,8 +7661,11 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
                     _, appeal_deadline, _ = submission_window(project, reconsideration_node, result_view_node=node)
                     if appeal_deadline is not None:
                         state["reconsideration_deadlines"].append(appeal_deadline)
+            elif node.node_type == "calibration":
+                completed, total, pending = calibration_management_progress(project, node, node_tasks, calibration_grants)
+                state["available_pending"] += sum(task.id in pending and _task_is_available(task, node, project, current) for task in node_tasks)
             else:
-                completed, total = _completion_task_counts(node, node_tasks)
+                completed, total = _completion_task_counts(node_tasks)
                 state["available_pending"] += sum(
                     1 for task in node_tasks
                     if not _task_completed(task) and task.status == "pending" and _task_is_available(task, node, project, current)
@@ -7997,12 +8009,13 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
             PerformanceNodeTask, PerformanceNodeTask.id == PerformanceNodeTaskAuthorization.task_id,
         ).where(PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.member_snapshot_id == snapshot_id,
             PerformanceNodeTaskAuthorization.status == "ACTIVE").order_by(
-                PerformanceNodeTaskAuthorization.created_at, PerformanceNodeTaskAuthorization.id))).scalars().all():
+                PerformanceNodeTaskAuthorization.created_at, PerformanceNodeTaskAuthorization.id).execution_options(populate_existing=node_key == "calibration"))).scalars().all():
             handler_authorizations.setdefault(record.task_id, []).append(record)
         from app.integrations.feishu.notification_service import _global_delivery_mode
         delivery_mode = await _global_delivery_mode(db)
         delivery_handlers = await deliverable_performance_employees(db, list(people_by_no)) if delivery_mode == "normal" else set()
-        nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
+        nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id)
+            .order_by(PerformanceProjectNodeSnapshot.node_order).execution_options(populate_existing=node_key == "calibration"))).scalars().all())
         for node in nodes:
             template = await _completion_node_template(db, project, node)
             if _completion_node_key(node, template) != node_key:
@@ -8011,21 +8024,23 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                 PerformanceNodeTask.project_id == project.id,
                 PerformanceNodeTask.member_snapshot_id == snapshot_id,
                 PerformanceNodeTask.node_snapshot_id == node.id,
-                PerformanceNodeTask.status == "pending",
+                *([] if node_key == "calibration" else [PerformanceNodeTask.status == "pending"]),
                 PerformanceNodeTask.revoked_at.is_(None),
                 *([PerformanceNodeTask.id.in_(candidate_task_ids)] if candidate_task_ids is not None else []),
-            ).order_by(PerformanceNodeTask.id))).scalars().all())
+            ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=node_key == "calibration"))).scalars().all())
+            if node_key == "calibration":
+                _, _, pending_handlers = calibration_management_progress(project, node, tasks, handler_authorizations)
             for task in tasks:
-                if (task.target_employee_no not in member_by_employee or _task_completed(task)
-                    or task.status != "pending" or getattr(task, "revoked_at", None) is not None
+                if (task.target_employee_no not in member_by_employee or getattr(task, "revoked_at", None) is not None
+                    or (node_key != "calibration" and (_task_completed(task) or task.status != "pending"))
                     or not _task_is_available(task, node, project)
                     or (node.node_type == "result_reconsideration" and not await _completion_reconsideration_valid(db, task))
-                    or (node.node_type == "calibration" and not calibration_task_scope(task, node))):
+                    or (node_key == "calibration" and task.id not in pending_handlers)):
                     continue
                 member = member_by_employee[task.target_employee_no]
                 if search and search not in f"{member.display_name} {member.employee_no}".lower():
                     continue
-                handlers = effective_handlers(task.handler_ref, handler_authorizations.get(task.id, []))
+                handlers = pending_handlers[task.id] if node_key == "calibration" else effective_handlers(task.handler_ref, handler_authorizations.get(task.id, []))
                 active_handlers = {handler for handler in handlers if handler in people_by_no and getattr(people_by_no[handler], "employment_status", None) not in {"离职", "已离职"}}
                 eligible_handlers = active_handlers & delivery_handlers if delivery_mode == "normal" else active_handlers
                 if display_task_ids is not None and task.id not in display_task_ids:
@@ -8048,7 +8063,7 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     "aggregate_task_id": task.id,
                     "employee_no": member.employee_no,
                     "display_name": member.display_name,
-                    "status": _review_task_status(task, *[value.isoformat() if value else None for value in _task_window(task, node, project)]),
+                    "status": _review_task_status(None if node_key == "calibration" else task, *[value.isoformat() if value else None for value in _task_window(task, node, project)]),
                     "project_id": project.id,
                     "project_name": project.name,
                     "rating": final_values[task.target_employee_no][3]["label"] if task.target_employee_no in final_values else None,
@@ -8872,8 +8887,11 @@ async def project_management_remind(
     scopes = {project.id: scope for project, scope in projects}
     snapshot_ids = {project.id: await db.scalar(select(_latest_member_snapshot_statement(project.id))) for project, _scope in projects}
     actor = await resolve_trusted_performance_actor(db, context)
-    eligible_rows = await _completion_reminder_rows(payload.cycle_id, payload.node_key, context, db, department=payload.department, result_kind=payload.result_kind)
+    calibration = payload.node_key == "calibration"
+    eligible_rows = await _completion_reminder_rows(payload.cycle_id, payload.node_key, context, db, department=payload.department, result_kind=payload.result_kind,
+        **({"display_task_ids": set(), "candidate_task_ids": set(payload.task_ids)} if calibration else {}))
     eligible_ids = {row["task_id"] for row in eligible_rows if row["selectable"]}
+    calibration_handlers = {row["task_id"]: row["eligible_handlers"] for row in eligible_rows} if calibration else {}
     task_ids = list(dict.fromkeys(payload.task_ids))
     from app.performance.batch_reminders import copy_reminder_log, recent_reminder_ids
     recently_reminded_ids: set[int] = set()
@@ -8905,7 +8923,7 @@ async def project_management_remind(
             or (scope is not None and task.target_employee_no not in scope)
             or (node.node_type == "calibration" and not calibration_task_scope(task, node))
             or _completion_node_key(node) != payload.node_key
-            or _task_completed(task) or task.status != "pending" or not _task_is_available(task, node, project)
+            or (not calibration and (_task_completed(task) or task.status != "pending")) or not _task_is_available(task, node, project)
             or (payload.skip_recently_reminded and task_id in recently_reminded_ids)):
             skipped.append(task_id)
             continue
@@ -8913,7 +8931,7 @@ async def project_management_remind(
         if node.node_type == "result_reconsideration" and not await _completion_reconsideration_valid(db, task, lock=True):
             skipped.append(task_id)
             continue
-        for handler_ref in sorted(await _task_handlers(db, task)):
+        for handler_ref in sorted(calibration_handlers[task_id] if calibration else await _task_handlers(db, task)):
             delivery_key = (project.id, node.id, handler_ref, getattr(task, "phase_id", ""))
             if delivery_key not in deliveries:
                 notification_task = SimpleNamespace(id=task.id, handler_ref=handler_ref, member_snapshot_id=task.member_snapshot_id,
@@ -9152,6 +9170,7 @@ async def _department_completion_rows(projects, db, *, allowed_keys=None):
         nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
         tasks = list((await db.execute(select(PerformanceNodeTask).where(PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.member_snapshot_id == snapshot_id))).scalars().all())
         opened = set((await db.execute(select(PerformanceResultOpening.employee_no).where(PerformanceResultOpening.project_id == project.id))).scalars().all())
+        calibration_grants = await _calibration_progress_grants(db, [snapshot_id]) if (allowed_keys is None or "calibration" in allowed_keys) and any(node.node_type == "calibration" for node in nodes) else {}
         paths_by_employee = {}
         for path, employee_nos in departments.items():
             for employee_no in employee_nos:
@@ -9169,8 +9188,10 @@ async def _department_completion_rows(projects, db, *, allowed_keys=None):
                 target = totals.setdefault(path, {}).setdefault(key, [0, 0])
                 if node.node_type == "result_view":
                     completed, total = len(opened & employee_nos), len(employee_nos)
+                elif node.node_type == "calibration":
+                    completed, total, _ = calibration_management_progress(project, node, tasks_by_department_node.get((path, node.id), []), calibration_grants)
                 else:
-                    completed, total = _completion_task_counts(node, tasks_by_department_node.get((path, node.id), []))
+                    completed, total = _completion_task_counts(tasks_by_department_node.get((path, node.id), []))
                 target[0] += completed
                 target[1] += total
     children_by_parent = {}
