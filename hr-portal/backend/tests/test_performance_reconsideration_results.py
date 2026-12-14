@@ -345,7 +345,7 @@ def test_optional_rating_can_be_cleared_without_restoring_baseline():
 
 @pytest.fixture
 def decision_runtime(monkeypatch):
-    from app.performance import projects_router as router, reconsideration_service as service
+    from app.performance import notification_results, projects_router as router, reconsideration_service as service
     from app.performance.auth_context import PerformanceAccessContext
     from app.performance.models import PerformanceNodeTask, PerformanceProjectNodeSnapshot
 
@@ -371,6 +371,7 @@ def decision_runtime(monkeypatch):
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="H1")))
     monkeypatch.setattr(service, "reconsideration_for_task", AsyncMock(return_value=appeal))
     monkeypatch.setattr(service, "reconsideration_tasks", AsyncMock(return_value=[task, other]))
+    monkeypatch.setattr(notification_results, "enqueue_reconsideration_decision", AsyncMock())
     audit = SimpleNamespace(append_event=lambda event: events.append(event))
     events = []
     monkeypatch.setattr(router, "PerformanceAuditService", lambda _db: audit)

@@ -134,6 +134,17 @@ async def preview_message(
     }
 
 
+async def send_formal_performance_notification(config, context, db, *, biz_type, biz_id, triggered_by=None, card_mentions=None):
+    from app.identity_switch.service import current_switch
+
+    token = current_switch.set(None)
+    try:
+        return await send_notification(config, context, db, biz_type=biz_type, biz_id=biz_id,
+                                       triggered_by=triggered_by, card_mentions=card_mentions)
+    finally:
+        current_switch.reset(token)
+
+
 async def send_notification(
     config: NotificationConfig,
     context: dict[str, Any],

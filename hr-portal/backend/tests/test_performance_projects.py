@@ -1210,11 +1210,14 @@ async def test_calibration_same_handler_rules_stay_separate_with_overlap(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_result_opening_candidates_filter_before_pagination_and_post(monkeypatch):
-    from datetime import UTC, datetime
+@pytest.mark.parametrize("switched", [False, True])
+async def test_result_opening_candidates_filter_before_pagination_and_post(monkeypatch, switched):
+    from dataclasses import replace
     from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.identity_switch.service import SwitchCall, current_switch
     from app.performance import projects_router as router
-    project = SimpleNamespace(id=1, project_ref="p1", name="项目", settings={})
+    project = SimpleNamespace(id=1, project_ref="p1", cycle_ref="cycle:1", name="项目", settings={})
     other = SimpleNamespace(id=2, project_ref="p2", name="其他项目", settings={})
     members = [SimpleNamespace(snapshot_id=10, employee_no=no, display_name=no, organization_ref="集团/研发", employment_status="在职") for no in ["READY", "MISSING", "OPENED", "FUTURE", "MANUAL_OFF", "DUP"]]
     rows = [(project, member) for member in members] + [(other, members[-1])]
@@ -1222,7 +1225,8 @@ async def test_result_opening_candidates_filter_before_pagination_and_post(monke
     grants = [(role, SimpleNamespace(scope_type="PROJECT", scope_ref="p1"))]
     monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=rows))
     monkeypatch.setattr(router, "_opening_access_grants", AsyncMock(return_value=grants))
-    monkeypatch.setattr(router, "_opening_state", AsyncMock(return_value=(None, "final", None, [], [], [])))
+    view = SimpleNamespace(node_id="view")
+    monkeypatch.setattr(router, "_opening_state", AsyncMock(return_value=(view, SimpleNamespace(id=11), None, [], [], [])))
     async def identity_rows(eligible, states, context, db):
         return [router.ResultOpeningPerson(employee_no=member.employee_no, display_name=member.display_name,
                 project_id=project.id, project_name=project.name, can_open=True) for project, member in eligible], []
@@ -1230,11 +1234,12 @@ async def test_result_opening_candidates_filter_before_pagination_and_post(monke
     reasons = {"MISSING": "RESULT_NOT_READY", "FUTURE": "RESULT_VIEW_NOT_STARTED", "MANUAL_OFF": "MANUAL_OPENING_DISABLED"}
     monkeypatch.setattr(router, "_manual_openable", lambda project, member, state, now: reasons.get(member.employee_no))
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="ADMIN")))
-    opening = AsyncMock(return_value=True)
-    monkeypatch.setattr(router, "_open_result", opening)
     async def execute(query):
         return SimpleNamespace(all=lambda: [(1, "OPENED")] if query.column_descriptions[0]["entity"] is router.PerformanceResultOpening else [])
-    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), get=AsyncMock(return_value=None), commit=AsyncMock())
+    cycle = SimpleNamespace(id=1, name="周期", start_at=datetime(2026, 1, 1, tzinfo=UTC), end_at=datetime(2026, 12, 31, tzinfo=UTC))
+    audits = []
+    db = SimpleNamespace(execute=AsyncMock(side_effect=execute), get=AsyncMock(return_value=None), commit=AsyncMock(),
+                         scalar=AsyncMock(side_effect=[31, cycle, 54]), add=audits.append)
     page = await router.result_opening_people(1, page=1, page_size=1, keyword=None, context=context(), db=db)
     assert page.total == 5 and [item.employee_no for item in page.items] == ["DUP"]
     assert not page.items[0].can_open and page.items[0].unavailable_reason == "MULTIPLE_PROJECT_MEMBERSHIPS"
@@ -1247,13 +1252,29 @@ async def test_result_opening_candidates_filter_before_pagination_and_post(monke
         **reasons, "DUP": "MULTIPLE_PROJECT_MEMBERSHIPS", "READY": None,
     }
     assert [item.employee_no for item in all_people.items if item.can_open] == ["READY"]
-    result = await router.open_cycle_results(1, router.ResultOpeningBatchPayload(employee_nos=[member.employee_no for member in members] + ["OUTSIDE"]), context(), db)
-    assert result.accepted_employee_nos == ["READY"]
-    assert result.skipped_reasons == {**reasons, "OPENED": "ALREADY_OPENED", "DUP": "MULTIPLE_PROJECT_MEMBERSHIPS", "OUTSIDE": "PERSON_NOT_FOUND"}
-    opening.assert_awaited_once()
-    grants.clear()
-    eligible, _ = await router._result_opening_candidates(rows, grants, db, now=datetime.now(UTC))
-    assert eligible == []
+    target = replace(context(), subject_type="EMPLOYEE", subject_id=-91, effective_employee_no="ADMIN",
+        feishu_employee_session=True, employee_grant_subject_id=91,
+        operator_user_id=17 if switched else None, switch_session_id="session" if switched else None)
+    token = current_switch.set(SwitchCall("session", 17, "ADMIN", "request", "/performance/action") if switched else None)
+    payload = router.ResultOpeningBatchPayload(employee_nos=[member.employee_no for member in members] + ["OUTSIDE"])
+    try:
+        result = await router.open_cycle_results(1, payload, target, db)
+        assert result.accepted_employee_nos == ["READY"] and result.notification_status == "queued"
+        assert result.skipped_reasons == {**reasons, "OPENED": "ALREADY_OPENED", "DUP": "MULTIPLE_PROJECT_MEMBERSHIPS", "OUTSIDE": "PERSON_NOT_FOUND"}
+        audit, = audits
+        assert (audit.actor_type, audit.actor_ref) == (("PORTAL_USER", "17") if switched else ("EMPLOYEE", "ADMIN"))
+        if switched:
+            assert audit.after_state["identity_switch"]["business_actor_ref"] == "ADMIN"
+        notice = db.scalar.await_args.args[0].compile().params
+        assert (notice["kind"], notice["recipient"], notice["payload"]["guard"]["opening_id"]) == ("result_opened", "READY", 31)
+        grants.clear()
+        with pytest.raises(HTTPException) as error:
+            await router.open_cycle_results(1, payload, target, db)
+        assert (error.value.status_code, error.value.detail) == (403, "RESULT_OPEN_FORBIDDEN")
+        assert db.scalar.await_count == 3
+        db.commit.assert_awaited_once()
+    finally:
+        current_switch.reset(token)
 
 
 @pytest.mark.asyncio

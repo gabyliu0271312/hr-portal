@@ -1,3 +1,4 @@
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 import json
 from types import SimpleNamespace
@@ -1002,22 +1003,27 @@ def test_batch_request_normalizes_selection():
 @pytest.mark.parametrize("switched", [False, True])
 async def test_batch_accept_persists_scope_without_list_or_send(environment, monkeypatch, switched):
     from app.performance import batch_reminders as batch
-    from app.identity_switch.service import current_switch
+    from app.identity_switch.service import SwitchCall, current_switch
     db, context, sender = environment
+    call = SwitchCall("s1", 9, "R1", "req", "team-reminder") if switched else None
+    if call:
+        context = replace(context, subject_type="EMPLOYEE", subject_id=-91, effective_employee_no="R1",
+                          feishu_employee_session=True, employee_grant_subject_id=91,
+                          switch_session_id=call.session_id, operator_user_id=call.operator_user_id)
     db.scalar = AsyncMock(side_effect=[None, 10])
     db.execute = AsyncMock(return_value=result([37]))
     monkeypatch.setattr(batch, "reminder_projects", AsyncMock(return_value=[(db.project, {"E1"})]))
     listing_mock = AsyncMock(side_effect=AssertionError("accept must not build list"))
     monkeypatch.setattr(shared, "_completion_reminder_rows", listing_mock)
-    token = current_switch.set(object() if switched else None)
+    token = current_switch.set(call)
     try:
-        assert await batch.accept_request(batch_request(), context, db) == 37
+        assert await batch.accept_request(batch_request(result_kind="team"), context, db) == 37
     finally:
         current_switch.reset(token)
     params = db.execute.await_args.args[0].compile().params
     assert params["payload"]["projects"] == [{"project_id": 1, "snapshot_id": 10, "employee_nos": ["E1"]}]
-    assert params["payload"]["state"] == ("skipped" if switched else "queued")
-    assert params["enabled"] is not switched
+    assert params["payload"]["state"] == "queued" and params["enabled"] is True
+    assert params["payload"]["owner"].get("identity_switch") == (asdict(call) if call else None)
     assert "ON CONFLICT" in str(db.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
     db.commit.assert_awaited_once()
     listing_mock.assert_not_awaited()
@@ -1068,7 +1074,7 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
 
 
 @pytest.mark.asyncio
-async def test_employee_only_batch_initiator_is_not_an_impersonation_or_a_portal_owner(environment):
+async def test_unverified_employee_cannot_queue_batch_reminders(environment):
     from dataclasses import replace
     from app.performance import batch_reminders as batch
     db, context, sender = environment
@@ -1078,6 +1084,83 @@ async def test_employee_only_batch_initiator_is_not_an_impersonation_or_a_portal
     assert exc.value.status_code == 403 and exc.value.detail == "REMINDER_OWNER_FORBIDDEN"
     sender.assert_not_awaited()
     db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("portal_id", [None, 8])
+async def test_feishu_batch_owner_uses_live_employee_and_current_grants(environment, monkeypatch, portal_id):
+    from app.auth import performance_employee, performance_feishu_oauth
+    from app.performance import auth_context, batch_reminders as batch
+    db, _, sender = environment
+    employee = SimpleNamespace(id=91, employee_no="R1", name="发起人")
+    user = SimpleNamespace(id=portal_id, is_active=True) if portal_id else None
+    monkeypatch.setattr(auth_context, "user_has_op", AsyncMock(return_value=False))
+    employee_permissions = ("employee.current",)
+
+    async def current_grants(_db, subject_type, _subject_id, **_kwargs):
+        return (), employee_permissions if subject_type == "EMPLOYEE" else ()
+
+    monkeypatch.setattr(auth_context, "load_active_authorization", current_grants)
+    monkeypatch.setattr(performance_feishu_oauth, "require_app", lambda: None)
+    monkeypatch.setattr(performance_employee, "live_employee", AsyncMock(return_value=employee))
+    monkeypatch.setattr(performance_employee, "trusted_portal_user", AsyncMock(return_value=user))
+    context = await auth_context.performance_feishu_context(db, employee, user)
+    db.scalar = AsyncMock(side_effect=[None, 10])
+    db.execute = AsyncMock(return_value=result([37]))
+    scope = AsyncMock(return_value=[(db.project, {"E1"})])
+    monkeypatch.setattr(batch, "reminder_projects", scope)
+    assert await batch.accept_request(batch_request(result_kind="team"), context, db) == 37
+    payload = db.execute.await_args.args[0].compile().params["payload"]
+    assert payload["owner"]["subject_type"] == ("PORTAL_USER" if user else "EMPLOYEE")
+    assert payload["owner"]["feishu_employee_id"] == 91
+    assert payload["projects"] == [{"project_id": 1, "snapshot_id": 10, "employee_nos": ["E1"]}]
+    employee_permissions = ("employee.updated",)
+    restored = await batch.load_owner(db, payload["owner"])
+    assert restored.effective_employee_no == "R1"
+    assert restored.permission_codes == ("employee.updated",)
+    performance_employee.live_employee.assert_awaited_once_with(db, 91)
+    performance_employee.trusted_portal_user.return_value = None if user else SimpleNamespace(id=8)
+    with pytest.raises(HTTPException, match="REMINDER_OWNER_FORBIDDEN"):
+        await batch.load_owner(db, payload["owner"])
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [False, True])
+@pytest.mark.parametrize("switched", [False, True])
+async def test_team_batch_uses_target_scope_before_waking_scheduler(environment, monkeypatch, allowed, switched):
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.performance import result_view_scope
+    from app.scheduler import engine
+
+    db, context, sender = environment
+    call = SwitchCall("s1", 9, "R1", "req", "team-reminder") if switched else None
+    context = replace(context, subject_type="EMPLOYEE", subject_id=-91, effective_employee_no="R1",
+                      feishu_employee_session=True, employee_grant_subject_id=91,
+                      switch_session_id=call.session_id if call else None, operator_user_id=call.operator_user_id if call else None)
+    scopes = {db.project.id: {"E1"}} if allowed else {}
+    resolve = AsyncMock(return_value=SimpleNamespace(employee_nos={"E1"} if allowed else set(),
+                                                      projects=[db.project], scopes=scopes))
+    monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", resolve)
+    db.scalar = AsyncMock(side_effect=[None, 10])
+    db.execute = AsyncMock(return_value=result([37]))
+    scheduler = SimpleNamespace(reload_job=AsyncMock(), trigger_job_soon=Mock())
+    monkeypatch.setattr(engine, "get_engine", lambda: scheduler)
+    token = current_switch.set(call)
+    try:
+        if allowed:
+            response = await shared.project_management_reminder_request(batch_request(result_kind="team"), context, db)
+            assert response["data"] == {"job_id": 37}
+            scheduler.trigger_job_soon.assert_called_once_with(37)
+        else:
+            with pytest.raises(HTTPException, match="RESULT_VIEW_FORBIDDEN"):
+                await shared.project_management_reminder_request(batch_request(result_kind="team"), context, db)
+            db.commit.assert_not_awaited()
+            scheduler.trigger_job_soon.assert_not_called()
+    finally:
+        current_switch.reset(token)
+    assert resolve.await_args.args[1] is context
+    sender.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1277,14 +1360,34 @@ async def test_batch_handler_requires_engine_claim(environment):
 
 
 @pytest.mark.asyncio
+async def test_batch_dispatch_records_revocation_as_skipped_before_transport(environment, monkeypatch):
+    from app.performance import batch_reminders as batch
+
+    db, _, sender = environment
+    db.info = {batch.CLAIM_KEY: {"job_id": 37, "run_id": 5, "task_ids": [1]}}
+    job = SimpleNamespace(id=37, enabled=True, payload={"dispatch_run_id": 5, "dispatch": [{"task_id": 1}]})
+    monkeypatch.setattr(batch, "eligible_rows", AsyncMock(side_effect=HTTPException(403, "REMINDER_OWNER_FORBIDDEN")))
+    assert await batch.dispatch(job, db) == (0, "skipped")
+    assert job.payload["state"] == "skipped" and job.payload["reason"] == "REMINDER_OWNER_FORBIDDEN"
+    assert job.payload["outcomes"] == [{"task_id": 1, "status": "skipped"}]
+    assert not job.enabled and "dispatch" not in job.payload
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recent", [False, True])
 @pytest.mark.parametrize("state", ["blocked", "test_receiver", "accepted", "failed", "unknown"])
-async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monkeypatch, recent, state):
+@pytest.mark.parametrize("switched", [False, True])
+async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monkeypatch, recent, state, switched):
+    from app.identity_switch.service import SwitchCall, current_switch
     from app.performance import batch_reminders as batch
     db, context, sender = environment
     db.info = {batch.CLAIM_KEY: {"job_id": 37, "run_id": 5, "task_ids": [1, 4]}}
+    owner = {"identity_switch": asdict(SwitchCall("session", 17, "M1", "request", "/performance/action"))} if switched else {}
+    monkeypatch.setattr(shared, "resolve_trusted_performance_actor", AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "M1")))
+    assert current_switch.get() is None
     job = SimpleNamespace(id=37, payload={"dispatch_run_id": 5, "dispatch": [{"task_id": 1}, {"task_id": 4}],
-        "request": {"skip_recently_reminded": True}})
+        "request": {"skip_recently_reminded": True}, "owner": owner})
     second = task(4)
     db.execute = AsyncMock(side_effect=[result([(db.tasks[1], db.nodes[11], db.project), (second, db.nodes[11], db.project)]), result(["1", "4"] if recent else [])])
     ok = state not in {"failed", "unknown"}
@@ -1307,6 +1410,16 @@ async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monke
         assert (copy.biz_id, copy.result_snapshot, copy.created_at) == ("4", source.result_snapshot, source.created_at)
     expected = "skipped" if recent else "success" if ok else "failed"
     assert job.payload["outcomes"] == [{"task_id": value, "status": expected} for value in [1, 4]]
+    audits = [entry for entry in db.events if getattr(entry, "event_type", None) == "PERFORMANCE_TASK_REMINDER_REQUESTED"]
+    if ok and not recent:
+        assert len(audits) == 2
+        for audit in audits:
+            assert (audit.actor_type, audit.actor_ref) == (("PORTAL_USER", "17") if switched else ("EMPLOYEE", "M1"))
+            if switched:
+                assert audit.after_state["identity_switch"]["business_actor_ref"] == "M1"
+    else:
+        assert not audits
+    assert current_switch.get() is None
     db.commit.assert_not_awaited()
     sql = str(db.execute.await_args_list[1].args[0].compile(dialect=postgresql.dialect()))
     assert "is_test IS false" in sql and "created_at >=" in sql
@@ -1325,6 +1438,51 @@ async def test_batch_owner_loader_rejects_revoked_accounts_and_entry(environment
     with pytest.raises(HTTPException) as error:
         await batch.load_owner(db, owner)
     assert error.value.status_code == 403
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [None, "revoked", "expired", "operator", "generation", "employee"])
+async def test_batch_owner_revalidates_switched_target(environment, monkeypatch, reason):
+    from app.identity_switch import context as switch_context, service
+    from app.identity_switch.models import IdentitySwitchSession
+    from app.performance import batch_reminders as batch
+
+    db, _, sender = environment
+    call = service.SwitchCall("session", 17, "M1", "request", "/performance/action")
+    session = SimpleNamespace(id=call.session_id, operator_user_id=17, target_employee_no="M1", generation=3,
+        expires_at=datetime.now(UTC) + timedelta(minutes=-1 if reason == "expired" else 10),
+        revoked_at=datetime.now(UTC) if reason == "revoked" else None)
+    operator = SimpleNamespace(id=17, is_active=True)
+    db.get = AsyncMock(side_effect=lambda model, key, *, populate_existing: {
+        (IdentitySwitchSession, call.session_id): session, (User, 17): operator,
+    }.get((model, key)))
+    monkeypatch.setattr(service, "get_setting", AsyncMock(return_value=SimpleNamespace(
+        admin_operator_user_id=1, generation=4 if reason == "generation" else 3)))
+    monkeypatch.setattr(service, "can_switch", AsyncMock(return_value=reason != "operator"))
+    employee = {"employee_no": "M1"}
+    monkeypatch.setattr(service, "find_employee", AsyncMock(return_value=employee))
+    target = PerformanceAccessContext(subject_type="EMPLOYEE", subject_id=-91, display_name="目标员工",
+        account_type=None, portal_entry_permissions=("performance.app",), role_grants=(),
+        permission_codes=("target.permission",), feishu_employee_session=True,
+        effective_employee_no="OTHER" if reason == "employee" else "M1", employee_grant_subject_id=91)
+    load_target = AsyncMock(return_value=target)
+    monkeypatch.setattr(switch_context, "load_switched_target", load_target)
+    owner = {"subject_type": "EMPLOYEE", "subject_id": -91, "feishu_employee_id": 91, "employee_no": "M1",
+        "management_role": "hrbp", "management_cycle_id": 1, "switch_session_id": call.session_id,
+        "operator_user_id": 17, "identity_switch": asdict(call)}
+    if reason is None:
+        loaded = await batch.load_owner(db, owner)
+        assert loaded.permission_codes == ("target.permission",)
+        assert (loaded.management_role, loaded.management_cycle_id) == ("hrbp", 1)
+        assert (loaded.operator_user_id, loaded.switch_session_id) == (17, call.session_id)
+        load_target.assert_awaited_once_with(db, employee)
+    else:
+        with pytest.raises(HTTPException) as error:
+            await batch.load_owner(db, owner)
+        assert (error.value.status_code, error.value.detail) == (403, "REMINDER_OWNER_FORBIDDEN")
+        if reason != "employee":
+            load_target.assert_not_awaited()
     sender.assert_not_awaited()
 
 

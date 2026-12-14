@@ -147,6 +147,31 @@ async def test_submission_result_view_window_blocks_early_and_late_without_using
 
 
 @pytest.mark.asyncio
+async def test_switched_reconsideration_enqueues_formally_without_sending(lifecycle, monkeypatch):
+    from app.identity_switch import notifications as switch_notifications
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.integrations.feishu import notification_service
+
+    send, intercept = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(notification_service, "send_notification", send)
+    monkeypatch.setattr(switch_notifications, "intercept_notification", intercept)
+    data = lifecycle
+    token = current_switch.set(SwitchCall("switch", 7, data.actor.actor_ref, "request", "http"))
+    try:
+        response = await service.submit_reconsideration(data.db, 1, "E1", "理由", data.actor)
+    finally:
+        current_switch.reset(token)
+    task, = [row for row in data.db.rows if isinstance(row, PerformanceNodeTask)]
+    notice, = [row for row in data.db.rows if isinstance(row, PerformanceReconsiderationNotification)]
+    assert response["notification_status"] == "pending" and response["task_count"] == 1
+    assert (notice.status, notice.last_error, notice.attempts) == ("pending", None, 0)
+    assert notice.task_id == task.id and task.handler_ref == "H1"
+    assert data.db.commits == 1
+    send.assert_not_awaited()
+    intercept.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_edit_withdraw_resubmit_preserves_history_and_audit(lifecycle):
     data = lifecycle
     db, actor = data.db, data.actor
@@ -448,10 +473,12 @@ async def test_handler_lock_is_project_first_and_refresh_detects_withdraw(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["locked_project", "revoked_after_refresh", "withdrawn", "missing_task", "completed", "inactive_project"])
+@pytest.mark.parametrize("case", ["locked_project", "revoked_after_refresh", "withdrawn", "missing_task", "completed", "inactive_project", "historically_skipped"])
 async def test_dispatch_never_sends_invalid_or_busy_tasks(monkeypatch, case):
     from app.integrations.feishu import notification_service
     row = SimpleNamespace(id=1, task_id=5, status="retrying", attempts=3, next_retry_at=datetime.now(UTC), last_error="old")
+    if case == "historically_skipped":
+        row.status, row.last_error = "skipped", "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED"
     original_retry = row.next_retry_at
     task = SimpleNamespace(id=5, project_id=1, task_kind="result_reconsideration", revoked_at=None, status="completed" if case == "completed" else "pending")
     project = SimpleNamespace(id=1, status="ENDED" if case == "inactive_project" else "STARTED")
@@ -465,8 +492,9 @@ async def test_dispatch_never_sends_invalid_or_busy_tasks(monkeypatch, case):
             return False
 
     async def execute(statement):
-        statements.append(str(statement.compile(dialect=postgresql.dialect())))
-        return result([row])
+        compiled = statement.compile(dialect=postgresql.dialect())
+        statements.append(str(compiled))
+        return result([row] if row.status in compiled.params["status_1"] else [])
 
     async def get(model, key):
         return None if model is not PerformanceNodeTask or case == "missing_task" else task
@@ -489,6 +517,8 @@ async def test_dispatch_never_sends_invalid_or_busy_tasks(monkeypatch, case):
     assert row.attempts == 3 and row.next_retry_at == original_retry
     if case == "locked_project":
         assert row.status == "retrying" and row.last_error == "old" and processed == 0
+    elif case == "historically_skipped":
+        assert row.status == "skipped" and row.last_error == "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED" and processed == 0
     else:
         assert row.status == "skipped" and processed == 1
     assert "FOR UPDATE" not in statements[0]

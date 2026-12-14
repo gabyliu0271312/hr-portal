@@ -97,15 +97,37 @@ async def test_other_formal_evaluator_match_does_not_notify_on_unrelated_submit(
 
 
 @pytest.mark.asyncio
-async def test_identity_switch_intent_is_terminal_skipped_without_background_send(submission):
-    from app.identity_switch.service import current_switch
-    token = current_switch.set(SimpleNamespace(session_id="switch"))
+async def test_switched_comparison_enqueues_formally_without_sending(submission, monkeypatch):
+    from app.identity_switch import notifications as switch_notifications
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.integrations.feishu import notification_service
+
+    send, intercept = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(notification_service, "send_notification", send)
+    monkeypatch.setattr(switch_notifications, "intercept_notification", intercept)
+    token = current_switch.set(SwitchCall("switch", 7, submission.actor.actor_ref, "request", "http"))
     try:
         assert await enqueue(submission) == 1
+        assert await enqueue(submission) == 0
     finally:
         current_switch.reset(token)
-    assert notifications(submission)[0].status == "skipped"
-    assert notifications(submission)[0].last_error == "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED"
+    row, = notifications(submission)
+    assert (row.status, row.last_error, row.attempts) == ("pending", None, 0)
+    assert (row.recipient_ref, row.recipient_task_id, row.payload["actor_ref"]) == ("reviewer", 20, "submitter")
+    send.assert_not_awaited()
+    intercept.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_old_switched_comparison_is_not_replayed(submission):
+    assert await enqueue(submission) == 1
+    previous, = notifications(submission)
+    previous.status, previous.last_error = "skipped", "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED"
+    assert await enqueue(submission) == 0
+    assert await enqueue(submission, rating_signature="new-difference") == 1
+    assert [(row.event_sequence, row.status, row.last_error) for row in notifications(submission)] == [
+        (1, "skipped", "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED"), (2, "pending", None),
+    ]
 
 
 @pytest.mark.asyncio
@@ -179,8 +201,9 @@ async def test_claim_durable_dispatching_has_owner_and_unknown_is_never_requeued
     assert pending.status == "dispatching" and pending.attempts == 1
     assert pending.payload["claim_run_id"] == 123 and pending.next_retry_at > now
     assert stale.status == "unknown" and stale.attempts == 1
-    sql = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
-    assert "FOR UPDATE" not in sql
+    statement = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+    assert "FOR UPDATE" not in str(statement)
+    assert statement.params["status_1"] == ["pending", "retrying", "dispatching"]
 
 
 @pytest.mark.asyncio

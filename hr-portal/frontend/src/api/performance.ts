@@ -356,6 +356,7 @@ export interface ProjectManagementReminderPerson extends PerformanceWorkbenchTas
 export interface ReminderPeoplePage {
   items: ProjectManagementReminderPerson[]
   total: number
+  can_remind: boolean
   selectable_count: number
   page: number
   page_size: number

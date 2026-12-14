@@ -121,8 +121,6 @@ async def enqueue_notifications(db, task, node, project, actor, comparison):
     if not comparison.get("send_notification") or not relevant["matches"]:
         await db.flush()
         return 0
-    from app.identity_switch.service import current_switch
-    switched = current_switch.get() is not None
     actor_ref = str(actor.actor_ref)
     recipients = await _recipients(db, task, node, project, relevant, actor_ref)
     for recipient_ref, recipient_task_id in recipients.items():
@@ -133,8 +131,7 @@ async def enqueue_notifications(db, task, node, project, actor, comparison):
             event_key=f"comparison:{scope}:{sequence}:{_digest(recipient_ref)}",
             event_sequence=sequence,
             payload={"kind": "notification", "scope": scope, "rating_signature": signature, "actor_ref": actor_ref},
-            status="skipped" if switched else "pending", attempts=0, next_retry_at=now,
-            last_error="IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED" if switched else None,
+            status="pending", attempts=0, next_retry_at=now,
         ))
     await db.flush()
     return len(recipients)

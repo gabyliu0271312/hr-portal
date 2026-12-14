@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
@@ -95,19 +96,36 @@ async def reminder_projects(cycle_id, result_kind, context, db):
     return await shared._managed_completion_projects(cycle_id, context, db)
 
 
+def can_submit_reminder(context):
+    if context.feishu_employee_session:
+        employee_id = context.employee_grant_subject_id
+        return bool(employee_id and employee_id > 0 and context.effective_employee_no and (
+            context.subject_type == "PORTAL_USER"
+            or (context.subject_type == "EMPLOYEE" and context.subject_id == -employee_id)
+        ))
+    return context.subject_type == "PORTAL_USER"
+
+
 async def accept_request(payload, context, db):
     from app.identity_switch.service import current_switch
     from app.performance import projects_router as shared
 
     if payload.node_key not in {key for key, _ in shared._COMPLETION_NODE_DEFINITIONS} or payload.node_key == "view-result":
         raise HTTPException(422, "REMINDER_NODE_NOT_SUPPORTED")
-    switched = current_switch.get() is not None or bool(context.switch_session_id or context.operator_user_id)
-    if context.subject_type == "EMPLOYEE" and not switched:
+    if not can_submit_reminder(context):
         raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
+    call = current_switch.get()
+    if call or context.switch_session_id or context.operator_user_id:
+        if call is None or (call.session_id, call.operator_user_id, call.employee_no) != (
+            context.switch_session_id, context.operator_user_id, context.effective_employee_no,
+        ):
+            raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
     owner = {"subject_type": context.subject_type, "subject_id": context.subject_id,
         "management_role": context.management_role, "management_cycle_id": context.management_cycle_id,
         "management_project_id": context.management_project_id,
         "operator_user_id": context.operator_user_id, "switch_session_id": context.switch_session_id}
+    if context.feishu_employee_session:
+        owner.update(feishu_employee_id=context.employee_grant_subject_id, employee_no=context.effective_employee_no)
     request = payload.model_dump(mode="json")
     if payload.selection.employee_no is None:
         request["selection"].pop("employee_no")
@@ -136,9 +154,11 @@ async def accept_request(payload, context, db):
             frozen.append({"project_id": project.id, "snapshot_id": snapshot_id,
                 "employee_nos": sorted(scope) if scope is not None else None})
     state = {"owner": owner, "request": request, "fingerprint": fingerprint, "projects": frozen,
-        "state": "skipped" if switched else "queued", "reason": "IDENTITY_SWITCH" if switched else None}
+        "state": "queued", "reason": None}
+    if call is not None:
+        owner["identity_switch"] = asdict(call)
     statement = pg_insert(ScheduledJob).values(kind=KIND, business_id=business_id, cron="* * * * *",
-        payload=state, enabled=not switched).on_conflict_do_nothing(index_elements=["kind", "business_id"]).returning(ScheduledJob.id)
+        payload=state, enabled=True).on_conflict_do_nothing(index_elements=["kind", "business_id"]).returning(ScheduledJob.id)
     job_id = (await db.execute(statement)).scalar_one_or_none()
     if job_id is None:
         existing = await db.scalar(select(ScheduledJob).where(ScheduledJob.kind == KIND, ScheduledJob.business_id == business_id))
@@ -152,7 +172,41 @@ async def accept_request(payload, context, db):
 async def load_owner(db, owner):
     from app.core.deps import user_has_op
     subject_type, subject_id = owner["subject_type"], owner["subject_id"]
-    if owner.get("switch_session_id") or owner.get("operator_user_id") or subject_type != "PORTAL_USER":
+    if owner.get("switch_session_id") or owner.get("operator_user_id"):
+        from app.identity_switch.context import reload_switched_target
+        from app.identity_switch.service import SwitchCall
+
+        raw = owner.get("identity_switch")
+        if not raw:
+            raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
+        call = SwitchCall(**raw)
+        if (call.session_id, call.operator_user_id) != (owner["switch_session_id"], owner["operator_user_id"]):
+            raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
+        context = await reload_switched_target(db, call)
+        if (not can_submit_reminder(context) or (context.subject_type, context.subject_id) != (subject_type, subject_id)
+                or context.effective_employee_no != call.employee_no
+                or context.employee_grant_subject_id != owner.get("feishu_employee_id")
+                or (context.feishu_employee_session and owner.get("employee_no") != call.employee_no)):
+            raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
+        return replace(context, management_role=owner.get("management_role"),
+            management_cycle_id=owner.get("management_cycle_id"), management_project_id=owner.get("management_project_id"))
+    if "feishu_employee_id" in owner:
+        from app.auth.performance_employee import live_employee, trusted_portal_user
+        from app.auth.performance_feishu_oauth import require_app
+        from app.performance.auth_context import performance_feishu_context
+
+        require_app()
+        employee = await live_employee(db, owner["feishu_employee_id"])
+        if employee.employee_no != owner.get("employee_no"):
+            raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
+        user = await trusted_portal_user(db, employee)
+        identity = ("PORTAL_USER", user.id) if user else ("EMPLOYEE", -employee.id)
+        if identity != (subject_type, subject_id):
+            raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
+        context = await performance_feishu_context(db, employee, user)
+        return replace(context, management_role=owner.get("management_role"),
+            management_cycle_id=owner.get("management_cycle_id"), management_project_id=owner.get("management_project_id"))
+    if subject_type != "PORTAL_USER":
         raise HTTPException(403, "REMINDER_OWNER_FORBIDDEN")
     user = await db.get(User, subject_id)
     if user is None or not user.is_active:
@@ -273,7 +327,7 @@ async def prepare_next(job, db, run_id):
 
 
 async def dispatch(job, db):
-    from app.identity_switch.service import current_switch
+    from app.identity_switch.service import SwitchCall, current_switch
     from app.performance import projects_router as shared
     from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
     from app.performance.models import PerformanceNodeTask, PerformanceProject, PerformanceProjectNodeSnapshot
@@ -281,8 +335,19 @@ async def dispatch(job, db):
     if claim is None or claim["job_id"] != job.id or claim["run_id"] != job.payload.get("dispatch_run_id"):
         raise RuntimeError("Batch reminders require an engine-owned persisted dispatch")
     if current_switch.get() is not None:
-        raise RuntimeError("Identity-switch delivery is forbidden")
-    context, rows = await eligible_rows(job, db, claim["task_ids"])
+        raise RuntimeError("Batch reminder worker must run outside the request context")
+    try:
+        context, rows = await eligible_rows(job, db, claim["task_ids"])
+    except HTTPException as exc:
+        if exc.status_code not in {403, 404, 410}:
+            raise
+        payload = deepcopy(job.payload)
+        payload.setdefault("outcomes", []).extend({"task_id": task_id, "status": "skipped"} for task_id in claim["task_ids"])
+        payload.pop("dispatch", None)
+        payload.update(state="skipped", reason=str(exc.detail))
+        job.payload, job.enabled = payload, False
+        await db.flush()
+        return 0, "skipped"
     eligible = {row["task_id"] for row in rows}
     handlers_by_id = {row["task_id"]: row["eligible_handlers"] for row in rows}
     payload = deepcopy(job.payload)
@@ -319,13 +384,18 @@ async def dispatch(job, db):
     processed = {task.id for task, _, _ in candidates}
     if status == "success":
         actor = await shared.resolve_trusted_performance_actor(db, context)
-        for task, node, project in candidates:
-            PerformanceAuditService(db).append_event(AuditEventInput(
-                event_type="PERFORMANCE_TASK_REMINDER_REQUESTED", cycle_ref=project.cycle_ref,
-                employee_no=task.target_employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
-                subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id),
-                after_state={"action": "remind", "node_id": node.node_id, "delivery_status": "sent", "job_id": job.id},
-            ))
+        switch = payload["owner"].get("identity_switch")
+        token = current_switch.set(SwitchCall(**switch) if switch else None)
+        try:
+            for task, node, project in candidates:
+                PerformanceAuditService(db).append_event(AuditEventInput(
+                    event_type="PERFORMANCE_TASK_REMINDER_REQUESTED", cycle_ref=project.cycle_ref,
+                    employee_no=task.target_employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref,
+                    subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id),
+                    after_state={"action": "remind", "node_id": node.node_id, "delivery_status": "sent", "job_id": job.id},
+                ))
+        finally:
+            current_switch.reset(token)
     for task_id in claim["task_ids"]:
         payload.setdefault("outcomes", []).append({"task_id": task_id,
             "status": status if task_id in processed else "skipped"})

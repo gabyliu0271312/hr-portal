@@ -155,10 +155,16 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
     projects = {}
     for event, row in rows:
         state = event.after_state or {}
-        if (state.get("identity_switch") or state.get("project_id") != row.id or not event.employee_no):
+        if state.get("project_id") != row.id or not event.employee_no:
             continue
+        actor_type, actor_ref = event.actor_type, event.actor_ref
+        if "identity_switch" in state:
+            switch = state["identity_switch"]
+            if not isinstance(switch, dict) or switch.get("formal_notifications") is not True:
+                continue
+            actor_type, actor_ref = switch.get("business_actor_type"), switch.get("business_actor_ref")
         projects[row.id] = row
-        changes.setdefault(row.id, []).append(event)
+        changes.setdefault(row.id, []).append((event, actor_type, actor_ref))
     count = 0
     for project_id, events in changes.items():
         row = projects[project_id]
@@ -168,21 +174,23 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
         snapshot = PerformanceAuthorizationSnapshot
         people = (await db.execute(select(person).join(snapshot, snapshot.id == person.snapshot_id).where(
             snapshot.cycle_ref == row.cycle_ref,
-            (person.employee_no.in_({event.employee_no for event in events} | {event.actor_ref for event in events})) |
-            person.portal_user_id.in_({int(event.actor_ref) for event in events if event.actor_type == "PORTAL_USER" and event.actor_ref.isdigit()}),
+            (person.employee_no.in_({event.employee_no for event, _, _ in events} | {ref for _, _, ref in events if ref})) |
+            person.portal_user_id.in_({int(ref) for _, kind, ref in events if kind == "PORTAL_USER" and ref and ref.isdigit()}),
         ))).scalars().all()
         names = {item.employee_no: item.display_name for item in people}
         portal_names = {str(item.portal_user_id): item.display_name for item in people if item.portal_user_id}
         notice_people = NoticePeople()
         lines = []
-        for event in events:
+        for event, actor_type, actor_ref in events:
             member_name = (event.after_state or {}).get("display_name") or names.get(event.employee_no)
             if not member_name:
                 continue
-            actor = names.get(event.actor_ref) if event.actor_type == "EMPLOYEE" else portal_names.get(event.actor_ref)
+            actor = names.get(actor_ref) if actor_type == "EMPLOYEE" else portal_names.get(actor_ref)
+            actor_no = actor_ref if actor_type == "EMPLOYEE" else None
             action = "新增了" if event.event_type == "PROJECT_REVIEWEE_ADDED" else "删除了"
+            by = notice_people.name(actor_no, actor) if actor else ("系统" if actor_type == "SYSTEM" else "管理员")
             person_name = notice_people.name(event.employee_no, member_name)
-            lines.append(f"• {actor or ('系统' if event.actor_type == 'SYSTEM' else '管理员')}{action}{person_name}")
+            lines.append(f"• {by}{action}{person_name}")
         cycle = await _cycle(db, row)
         if not lines or cycle is None:
             continue
@@ -222,15 +230,17 @@ async def _can_receive_late_feedback(db, source, target, target_node, source_nod
     start, end = shared._task_window(target, target_node, project)
     if end is None or now > end or (start is not None and now < start):
         return False
-    submitted = await db.scalar(select(PerformanceAuditEvent).where(
-        PerformanceAuditEvent.cycle_ref == project.cycle_ref,
-        PerformanceAuditEvent.employee_no == target.target_employee_no,
-        PerformanceAuditEvent.event_type == "PERFORMANCE_TASK_SUBMITTED",
-        PerformanceAuditEvent.subject_type == "PERFORMANCE_NODE_TASK",
-        PerformanceAuditEvent.subject_ref == str(target.id),
-        PerformanceAuditEvent.actor_type == "EMPLOYEE",
-        PerformanceAuditEvent.actor_ref == recipient,
-        PerformanceAuditEvent.event_at <= submitted_at,
+    audit = PerformanceAuditEvent
+    submitted = await db.scalar(select(audit.id).where(
+        audit.cycle_ref == project.cycle_ref,
+        audit.employee_no == target.target_employee_no,
+        audit.event_type == "PERFORMANCE_TASK_SUBMITTED",
+        audit.subject_type == "PERFORMANCE_NODE_TASK",
+        audit.subject_ref == str(target.id),
+        ((~audit.after_state.has_key("identity_switch")) & (audit.actor_type == "EMPLOYEE") & (audit.actor_ref == recipient))
+        | audit.after_state.contains({"identity_switch": {"formal_notifications": True,
+            "business_actor_type": "EMPLOYEE", "business_actor_ref": recipient}}),
+        audit.event_at <= submitted_at,
     ).limit(1))
     if submitted is None:
         return False
@@ -250,13 +260,11 @@ def _late_feedback_slot(submitted_at):
 
 
 async def enqueue_late_feedback(db, task, node, project, *, first_submission, actor_ref=None):
-    from app.identity_switch.service import current_switch
     from app.performance import projects_router as shared
     from app.performance.lifecycle_notifications import enqueue
 
     if (not first_submission or project is None or project.status != PROJECT_STATUS_STARTED
-            or task.task_kind != "evaluation" or node is None or _role(node) != ROLE_REVIEWER_360
-            or current_switch.get() is not None):
+            or task.task_kind != "evaluation" or node is None or _role(node) != ROLE_REVIEWER_360):
         return
     _, deadline = shared._task_window(task, node, project)
     if deadline is None or task.submitted_at is None or task.submitted_at <= deadline:

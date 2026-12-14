@@ -389,7 +389,7 @@ describe('ProjectManagement', () => {
     routeQuery.node_key = 'manager-review'
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     const tasks = Array.from({ length: 151 }, (_, index) => ({ task_id: index + 1, project_id: 3, project_name: '测试项目', can_authorize: false, employee_no: `E${index}`, display_name: `测试成员${index}`, status: 'pending', selectable: index !== 0, due_at: null, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }))
-    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockImplementation(async (_cycle, _node, _keyword, page = 1, pageSize = 50) => ({ items: tasks.slice((page - 1) * pageSize, page * pageSize), total: tasks.length, selectable_count: 150, page, page_size: pageSize }))
+    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockImplementation(async (_cycle, _node, _keyword, page = 1, pageSize = 50) => ({ items: tasks.slice((page - 1) * pageSize, page * pageSize), total: tasks.length, can_remind: true, selectable_count: 150, page, page_size: pageSize }))
     const wrapper = mount(Reminder, { attachTo: document.body })
     try {
       await flushPromises()
