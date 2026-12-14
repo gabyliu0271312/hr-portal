@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 enableAutoUnmount(afterEach)
 import { defineComponent, reactive } from 'vue'
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
+import { ElMessage } from 'element-plus'
 import { api } from '@/api/client'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { performanceApi, performanceFilterPresetApi, performanceFocusGroupApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceFocusGroupOverview, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview, type ProjectMember, type ProjectMemberPage } from '@/api/performance'
@@ -24,7 +25,7 @@ vi.mock('@/api/performanceFieldSettings', async () => ({ getPerformanceFilterCon
 
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
-  return { ...actual, fetchPerformanceColumnPreference: vi.fn().mockResolvedValue({ column_keys: null }), savePerformanceColumnPreference: vi.fn().mockImplementation(async (_scope, column_keys) => ({ column_keys })), projectManagementApi: { ...actual.projectManagementApi, warmMemberFilterCandidates: vi.fn(), overview: vi.fn(), timeline: vi.fn(), managementMatrix: vi.fn(), members: vi.fn(), exportMembers: vi.fn(), matrix: vi.fn(), memberDetail: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn(), cycleMemberFilterOptions: vi.fn().mockResolvedValue({ fields: [] }), cycleMemberFilterPresets: vi.fn().mockResolvedValue({ items: [] }) } }
+  return { ...actual, fetchPerformanceColumnPreference: vi.fn().mockResolvedValue({ column_keys: null }), savePerformanceColumnPreference: vi.fn().mockImplementation(async (_scope, column_keys) => ({ column_keys })), projectManagementApi: { ...actual.projectManagementApi, filterOptions: vi.fn().mockResolvedValue({ fields: [] }), warmMemberFilterCandidates: vi.fn(), overview: vi.fn(), timeline: vi.fn(), managementMatrix: vi.fn(), members: vi.fn(), exportMembers: vi.fn(), matrix: vi.fn(), memberDetail: vi.fn(), memberReminderTasks: vi.fn().mockResolvedValue({ items: [], total: 0, can_remind: false }), memberRemindBatch: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn(), cycleMemberFilterOptions: vi.fn().mockResolvedValue({ fields: [] }), cycleMemberFilterPresets: vi.fn().mockResolvedValue({ items: [] }) } }
 })
 
 import ProjectManagement from './ProjectManagement.vue'
@@ -77,6 +78,13 @@ const ElTableColumnStub = defineComponent({
   template: '<td><slot name="header" /><template v-for="row in tableRows"><slot :row="row" /></template></td>',
 })
 
+function blockUnexpectedRequests() {
+  const previous = api.defaults.adapter
+  const requests: string[] = []
+  api.defaults.adapter = async config => { requests.push(`${config.method} ${config.url}`); throw new Error('Unexpected request') }
+  onTestFinished(() => { api.defaults.adapter = previous; expect(requests).toEqual([]) })
+}
+
 function mountView() {
   return mount(ProjectManagement, {
     attachTo: document.body,
@@ -84,6 +92,7 @@ function mountView() {
       plugins: [pinia],
       stubs: {
         'el-icon': { template: '<span><slot /></span>' },
+        ElSkeleton: true,
         ElTable: ElTableStub,
         ElTableColumn: ElTableColumnStub,
       },
@@ -190,6 +199,7 @@ describe('ProjectManagement', () => {
   })
 
   it('keeps member 360 reminders separate from the result-opening overlay and scopes detail reminders', async () => {
+    blockUnexpectedRequests()
     Object.assign(routeQuery, { rootReviewId: '5', member_project_id: '3', employee_no: 'E001' })
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     const wrapper = mount(ProjectManagement, { global: { plugins: [pinia], stubs: { PerformanceReviewCategorySidebar: true, PerformanceReviewEvaluationDrawer: { props: ['modelValue', 'taskId', 'detailLoader', 'employeeNo', 'nodeName', 'person', 'activeTab', 'readonly', 'member', 'projectId'], template: '<div />' }, ProjectMemberListPanel: true, CompletionRatePanel: true } } })
@@ -208,6 +218,42 @@ describe('ProjectManagement', () => {
     await flushPromises()
     expect(dialog.props('context')).toMatchObject({ nodeId: 'feedback', targetTaskId: undefined, targetKind: 'reviewer_360' })
     wrapper.unmount()
+  })
+
+  it('closes the 360 hover on remind and shows a green message after confirming in project management', async () => {
+    blockUnexpectedRequests()
+    onTestFinished(() => ElMessage.closeAll('success'))
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const member: ProjectMember = {
+      id: 1, project_id: 3, employee_no: 'E1', display_name: '被评估人', can_remind: true, completion: '0/1',
+      evaluate_ratio: { completion: '0/1', evaluated: [], pending: [{ name: '评估人', dimission: false }], dimission_count: 0, invite_stage: 'in_progress' },
+      avatar_url: null, rating: null, rating_tone: null, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null,
+    }
+    vi.mocked(mockedApi.cycleMembers).mockResolvedValue({ items: [member], total: 1, page: 1, page_size: 50 })
+    vi.mocked(mockedApi.memberReminderTasks).mockResolvedValueOnce({ can_remind: true, total: 1, items: [{ task_id: 71, project_id: 3, employee_no: 'E1', display_name: '被评估人', node_id: 'feedback', node_name: '360°反馈', task_kind: 'evaluation', status: 'pending', due_at: null, selectable: true, can_authorize: false }] })
+    let finishSend!: (result: Awaited<ReturnType<typeof mockedApi.memberRemindBatch>>) => void
+    const send = vi.mocked(mockedApi.memberRemindBatch).mockClear().mockImplementationOnce(() => new Promise(resolve => { finishSend = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.evaluate-ratio-anchor').trigger('mouseenter')
+    document.querySelector<HTMLButtonElement>('.evaluate-ratio-popover [aria-label="催办 1 名未评估人"]')!.click()
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(document.querySelector('.evaluate-ratio-popover')).toBeNull()
+    const confirm = document.querySelector('[role="alertdialog"]')!
+    expect(confirm.textContent).toContain('确定催办吗？')
+    expect(send).not.toHaveBeenCalled()
+    confirm.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--danger')!.click()
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith(3, 'E1', expect.objectContaining({ target_kind: 'reviewer_360', task_ids: [71] }))
+    expect(wrapper.getComponent({ name: 'PerformanceMemberReminderDialog' }).props('modelValue')).toBe(false)
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.querySelector('.el-message--success')).toBeNull()
+    finishSend({ accepted_task_ids: [71], skipped_task_ids: [], delivery_status: 'success' })
+    await flushPromises()
+    expect(document.querySelector('.el-message--success')?.textContent?.trim()).toBe('催办成功')
   })
 
   it.each([false, true])('keeps member selection delegation buttons visible with capability=%s', async allowed => {

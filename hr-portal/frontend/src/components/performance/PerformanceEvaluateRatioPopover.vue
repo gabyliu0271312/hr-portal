@@ -84,7 +84,10 @@ function openManagement() {
   close()
   emit('manage')
 }
-function remind() { emit('remind', pending.value.length) }
+function remind() {
+  close()
+  emit('remind', pending.value.length)
+}
 </script>
 
 <style scoped>

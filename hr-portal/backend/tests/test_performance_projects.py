@@ -11090,21 +11090,21 @@ async def test_calibration_drawer_projects_shared_submission_and_own_window(cali
     monkeypatch.setattr(data.routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="C1", actor_type="EMPLOYEE")))
     monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="other"))
     monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"other": []}))
-    reminder = AsyncMock(return_value=state == "open")
-    monkeypatch.setattr(member_reminders, "can_remind_member", reminder)
+    reminder = AsyncMock(return_value=final_task.id if state == "open" else None)
+    monkeypatch.setattr(member_reminders, "calibration_result_reminder_task_id", reminder)
     access = context()
     detail = await data.routes._template_task_detail(data.task, data.node, access, data.db, view="drawer")
     submitted = state in {"final_submitted_empty", "calibration_submitted"}
     assert detail["calibration_result"] == {"node_id": "final", "node_name": "年度终评", "content_page_name": "年度评估填写",
         "submitted": submitted, "status": "completed" if submitted else "not_started" if state == "not_started" else "pending",
-        "can_remind": state == "open"}
+        "can_remind": state == "open", "task_id": final_task.id if state == "open" else None}
     assert (detail["task_id"], detail["node_id"], detail["phase_id"], detail["deadline_at"]) == (data.task.id, "cal", "first", deadline)
     assert detail["editable"] is detail["submit_allowed"] is (state != "expired")
     assert "不共享的草稿" not in str(detail["answers"])
     if submitted:
         reminder.assert_not_awaited()
     else:
-        reminder.assert_awaited_once_with(project, "E1", access, data.db, source_task_id=data.task.id, node_id="final")
+        reminder.assert_awaited_once_with(project, data.task, data.final, access, data.db)
     if state == "expired":
         with pytest.raises(HTTPException) as exc:
             await data.routes._save_self_summary(data.task.id, data.routes.SelfSummaryAnswersPayload(answers={"editable": "已截止"}), True, access, data.db, "evaluation")
@@ -13341,6 +13341,87 @@ async def test_cycle_reminder_people_use_snapshot_progress_and_profile_visibilit
     assert rows[0]["previous_position_level"] is None
     assert rows[0]["job_category"] is None
     assert rows[0]["organization_path"] == "集团/研发"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["named", "denied", "out-of-scope", "anonymous-all", "anonymous-reviewee"])
+async def test_review_360_reminder_page_returns_only_visible_evaluation_details(monkeypatch, policy):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.integrations.feishu import notification_service
+    from app.performance import projects_router as routes
+    from app.performance.models import PerformanceNodeTask, PerformanceProjectMember, PerformanceProjectNodeSnapshot
+
+    anonymous_object = {"anonymous-all": "all", "anonymous-reviewee": "reviewee"}.get(policy)
+    settings = {"anonymous_360_snapshot": {"config": {"enable": True, "anonymous_object": anonymous_object}}} if anonymous_object else {}
+    project = SimpleNamespace(id=3, name="项目", cycle_ref="C1", settings=settings)
+    members = [PerformanceProjectMember(snapshot_id=10, employee_no=no, display_name=no) for no in ("E1", "E2")]
+    invitation = SimpleNamespace(id=5, node_id="invite", node_type="reviewer_360_invite", config={})
+    evaluation = SimpleNamespace(id=6, node_id="feedback", node_type="evaluation", config={"template": {"executor_types": ["REVIEWER_360"]}})
+    invitations = [SimpleNamespace(id=i, target_employee_no=no, handler_ref=no, task_kind="reviewer_360_invite", status="pending", submitted_at=None, available_at=None, due_at=None) for i, no in enumerate(("E1", "E2"), 1)]
+    reviews = [SimpleNamespace(target_employee_no="E1", handler_ref=no, status=state, submitted_at=None) for no, state in [("R1", "completed"), ("R2", "pending"), ("R3", "pending")]]
+    snapshots = {member.employee_no: member for member in members}
+    for name, value in {
+        "_managed_completion_projects": [(project, {"E1", "E2"})],
+        "resolve_trusted_performance_actor": SimpleNamespace(actor_ref="E1"),
+        "load_subject_visibility_rules": {"activity_manager": []},
+        "resolve_subject_visibility_role": "activity_manager",
+        "_previous_published_position_levels": {},
+        "_project_final_ratings": ({}, {}, {}),
+        "_delegatable_stages": {},
+        "hydrate_task_people_rows": None,
+    }.items():
+        monkeypatch.setattr(routes, name, AsyncMock(return_value=value))
+    detail_scope = AsyncMock(return_value={"E2"} if policy == "out-of-scope" else None)
+    if policy == "denied":
+        detail_scope.side_effect = HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    monkeypatch.setattr(routes, "_project_data_scope", detail_scope)
+    monkeypatch.setattr("app.performance.member_reminders.reminder_snapshot_inputs", AsyncMock(return_value=(members, snapshots)))
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value="blocked"))
+    avatar_loader = AsyncMock(return_value={"R1": {"avatar_url": "/r1.png"}})
+    monkeypatch.setattr("app.people_avatar.load_avatar_fields", avatar_loader)
+    reviewer_identities_read = []
+
+    class Db:
+        async def scalar(self, query): return 10
+        async def execute(self, query):
+            columns = query.column_descriptions
+            first = columns[0]["name"]
+            entity = columns[0]["entity"]
+            params = query.compile().params
+            if [column["entity"] for column in columns] == [PerformanceNodeTask, PerformanceProjectNodeSnapshot]:
+                assert params["target_employee_no_1"] == ["E1"]
+                if policy == "named":
+                    assert params["member_snapshot_id_1"] == 10
+                return SimpleNamespace(all=lambda: [(review, evaluation) for review in reviews])
+            if len(columns) == 5:
+                assert params["id_1"] == [10]
+                reviewer_identities_read.append(True)
+                return SimpleNamespace(all=lambda: [(10, "R1", "已评估", None, "在职"), (10, "R2", "待评估", None, "离职"), (10, "R3", "待评估乙", None, "在职")])
+            if first == "target_employee_no":
+                assert params["id_1"] == [1]
+                values = ["E1"]
+            else:
+                values = {PerformanceNodeTask: invitations, PerformanceProjectNodeSnapshot: [invitation]}.get(entity, [])
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: values))
+
+    response = await routes.project_management_reminder_people(1, "review-360", None, None, 1, 1, context(), Db(), None)
+    assert response["total"] == response["selectable_count"] == 2
+    row, = response["items"]
+    assert row["employee_no"] == "E1" and row["completion"] == "1/3"
+    detail_scope.assert_awaited_once()
+    assert detail_scope.await_args.args[-1] == "performance.frontend.data-view"
+    if policy == "named":
+        assert row["evaluate_ratio"] == {
+            "completion": "1/3", "evaluated": [{"name": "已评估", "dimission": False, "avatar_url": "/r1.png"}],
+            "pending": [{"name": "待评估", "dimission": True}, {"name": "待评估乙", "dimission": False}],
+            "dimission_count": 1, "invite_stage": "in_progress",
+        }
+        assert len(reviewer_identities_read) == 1
+    else:
+        assert "evaluate_ratio" not in row
+        assert not reviewer_identities_read
+        assert "R1" not in avatar_loader.await_args.kwargs["employee_nos"]
 
 
 @pytest.mark.asyncio
