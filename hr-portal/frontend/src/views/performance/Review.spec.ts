@@ -366,6 +366,7 @@ describe('PerformanceReview', () => {
     const content = wrapper.get('.tabbed-surface-card').findComponent({ name: { overview: 'CompletionRatePanel', members: 'ProjectMemberListPanel', matrix: 'ProjectPerformanceMatrix', reports: 'ProjectStatisticsReportPanel' }[tab] })
     if (tab === 'members') expect(content.props('variant')).toBe('review')
     else expect(content.attributes('embedded') === 'true' || content.props('embedded') === true).toBe(true)
+    if (tab === 'reports') expect(content.props('hideEmptyRows')).toBe(true)
     wrapper.unmount()
   })
 
@@ -1968,7 +1969,7 @@ describe('PerformanceReview', () => {
       await expectReadyFilter()
       expect(get.mock.calls.filter(([url]) => url === fieldsEndpoint)).toHaveLength(1)
       const panel = wrapper.getComponent(ProjectStatisticsReportPanel)
-      expect(panel.props()).toMatchObject({ allowExamples: false, allowComments: false, cycleId: 1 })
+      expect(panel.props()).toMatchObject({ allowExamples: false, allowComments: false, cycleId: 1, hideEmptyRows: true })
       expect(get).toHaveBeenCalledWith('/performance/workbench/tasks/manager-review/analysis/statistics', { params: { project_id: 1, phase_id: 'phase-a', dimension: 'department' } })
       expect(wrapper.getComponent(ProjectReportDistribution).props('report').ratings[0].color).toBeUndefined()
       for (const dimension of ['sequence', 'level', 'tenure', 'department', 'team']) {
@@ -1977,7 +1978,7 @@ describe('PerformanceReview', () => {
         const names = panel.get(`[data-report-section="${dimension}"]`).findAll('.matrix-department-name').map(cell => cell.text())
         expect(names).toContain('汇总')
         expect(names).toContain('--')
-        expect(names.includes('零人分类')).toBe(dimension === 'department' || dimension === 'team')
+        expect(names).not.toContain('零人分类')
       }
       wrapper.getComponent(ProjectReportDistribution).vm.$emit('people', { dimension: 'department', rowLabel: '汇总', ratingKey: 'A', count: 1 })
       await flushPromises()

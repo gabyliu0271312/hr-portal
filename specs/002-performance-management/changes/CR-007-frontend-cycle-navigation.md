@@ -484,6 +484,14 @@
 - 项目管理 → 总览 → 催办：受理后照常提示成功、清空勾选并收起底栏；同一页名单后台重查，不切换表格加载态，返回后原地替换数据。临时读失败保留上一份名单，不提示为催办失败；鉴权处理不变。首次加载、搜索、筛选、翻页与授权/转交不切到静默模式；后端受理、投递和权限范围不变。
 - 前端定向回归 4 文件 68 项通过；覆盖延迟名单响应时旧行可见、底栏已收起、加载态关闭，成功回包更新列表，暂时读失败保留名单，403 权限提示不隐藏；完整构建和类型检查通过，UI 规则扫描 0 违规。隔离 Chrome + 当前 Vite 源码 + 模拟 API：两次受理后均在名单回包前清选、关闭弹窗和移除底栏；监听 DOM 未发现新加载遮罩，延迟 200 原地更新，503 保留原名单且不弹服务器错误；无页面异常。未操作生产或发送真实通知。
 
+### CR-007-F14 增量：360°反馈催办页评估率悬浮明细
+
+- 仅项目管理「360°反馈 → 催办」的评估率列接入 `PerformanceEvaluateRatioPopover`，显示已评估、未评估及离职标识。浮层只读，页面底部批量催办不变。匿名、无明细权限或旧响应缺明细时只显示原比例；团队结果及其他环节不变。原位复用，无新蓝图，适用 Spec 012 N00/N11。
+- 原 `GET /project-management/reminder-people` 在现有进度范围与 `performance.frontend.data-view` 交集内，仅为当前页同一项目成员快照追加可选 `evaluate_ratio`。复用 `_communication_progress_detail`，明细和比例同源；匿名评估未返回名单或头像。无新接口、迁移、角色配置或通知写入，停止时只撤销本增量。
+- 自动化：前端 `PerformanceReminderPanel.spec.ts`、`ProjectManagementNavigation.spec.ts` 共 72 项通过；后端 `test_performance_projects.py`、`test_performance_member_reminders.py`（`-k 'remind or communication_progress'`，数据库隔离）共 267 项通过、1314 项未选中、1 条既有依赖弃用告警。覆盖同页同快照、可见/匿名/拒绝分支及批量催办回归。UI 规则 0 违规，`git diff --check` 通过。单独 Vite 生产打包通过（4146 模块）；完整 `npm run build` 被本卡未改动的 `PerformanceReferenceDetail.spec.ts:158` 类型错误（TS2345）阻塞。
+- 隔离浏览器：真实 Vue 路由 + 合成 API，1440×900，`1/3` 悬浮显示已评估 1 人、未评估 2 人及离职标识，`2/3` 缺明细保持数字，Escape 关闭；无页面异常、未匹配 API 或写请求。已核对[实现截图](../ui-blueprints/CR-007-F14-implemented-360-reminder-ratio-hover.png)。未操作生产，F14 整体状态不变。
+- 主分支发布前复验：基于 `origin/main`（`bf642436`）独立检出，前端同两文件 76 项通过，后端同筛选 267 项通过（1317 项未选中、2 条基线告警），完整 `npm run build` 通过（4142 模块），CI 的 UI 变更门禁新增违规 0。补跑管理范围和身份名单套件为 118 项通过、1 项失败；`test_reminder_endpoint_hydrates_only_selected_page` 的测试替身缺 `feishu_employee_session`，已在未改动基线复现，不纳入本次修复。
+
 ## 2026-12-02 成员名单统一选人搜索
 
 - 范围：周期／具体项目成员名单、上级评估、绩效校准（含「全部被校准人」）、绩效沟通并开通结果、团队／关注人员绩效结果、周期总览去催办，以及校准任务授权的「可校准人员／未授权人员」名单。关联本 CR 的成员、催办、授权及只读结果条目、[CR-010](CR-010-result-communication-calibration-display.md) 与 [CR-014-T04](CR-014-calibration-task-workspace.md)。任务或配置文本搜索、矩阵／报表下钻和项目设置预览不批量替换；无新页面或整页蓝图。
