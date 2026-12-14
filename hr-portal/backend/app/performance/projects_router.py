@@ -8466,7 +8466,7 @@ async def create_task_delegation(
     if payload.notify_original and str(task.handler_ref or "").strip():
         config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(
             title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知",
-            content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。",
+            content_template="项目{{project_name}}中的{{node_name}}已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目{{project_name}}中的{{node_name}}已授权给{{recipient_name}}处理。",
         ))
         if config:
             from app.integrations.feishu.template_renderer import render_template
