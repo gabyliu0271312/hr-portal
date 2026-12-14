@@ -7282,7 +7282,7 @@ async def create_task_delegation(
         if original_user and original_user.feishu_user_id:
             notice_result = await send_notification(NotificationConfig(
                 receivers=[FixedUsersRule(type="fixed_users", user_ids=[original_user.id])],
-                message=MessageConfig(title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知", content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。"),
+                message=MessageConfig(title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知", content_template="项目{{project_name}}中的{{node_name}}已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目{{project_name}}中的{{node_name}}已授权给{{recipient_name}}处理。"),
             ), {"project_name": project.name, "node_name": node.name, "recipient_name": recipient.display_name}, db,
                 biz_type="performance_task_authorization", biz_id=str(record.id))
             notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
