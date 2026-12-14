@@ -16524,7 +16524,8 @@ async def test_delegation_empty_reason_effective_handlers_and_operation_notice(t
     assert data.task.handler_ref == "ORIGINAL" and data.task.answers == {"field": "history"} and data.task.draft_answers == {"field": "draft"} and data.task.answer_version == 4
     assert data.db.commits == 1 and len(data.db.events) == 1
     message = data.notices.await_args.args[0].message
-    assert message.title_template == title and verb in message.content_template
+    assert message.title_template == title
+    assert message.content_template == f"项目{{{{project_name}}}}中的{{{{node_name}}}}{verb}给{{{{recipient_name}}}}处理。"
 
 
 @pytest.mark.asyncio

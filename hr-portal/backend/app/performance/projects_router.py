@@ -8483,7 +8483,7 @@ async def create_task_delegation(
     if payload.notify_original and str(task.handler_ref or "").strip():
         config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(
             title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知",
-            content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。",
+            content_template="项目{{project_name}}中的{{node_name}}已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目{{project_name}}中的{{node_name}}已授权给{{recipient_name}}处理。",
         ))
         if config:
             from app.integrations.feishu.template_renderer import render_template
@@ -8832,10 +8832,19 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         db.add(log)
         await db.flush()
         return False, error, log.id
+    from sqlalchemy.exc import SQLAlchemyError
     from app.integrations.feishu.receiver_resolver import PerformanceEmployeeNotification
+    from app.performance.auth_context import PerformanceIdentityMappingConflict, resolve_performance_employee_no
 
-    reminder_employee_no = (getattr(actor, "effective_employee_no", None) if isinstance(config, PerformanceEmployeeNotification)
-        and getattr(actor, "display_name", None) else None)
+    reminder_employee_no = None
+    if isinstance(config, PerformanceEmployeeNotification) and getattr(actor, "display_name", None):
+        reminder_employee_no = getattr(actor, "effective_employee_no", None)
+        if not reminder_employee_no and actor.subject_type == "PORTAL_USER" and not getattr(actor, "switch_session_id", None):
+            try:
+                async with db.begin_nested():
+                    reminder_employee_no = await resolve_performance_employee_no(db, actor)
+            except (PerformanceIdentityMappingConflict, SQLAlchemyError):
+                reminder_employee_no = None
     message = await _performance_task_reminder_message(task, project, node, actor, db,
         reminder_employee_no=reminder_employee_no)
     mentions = message["content"].mentions
