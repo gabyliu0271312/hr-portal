@@ -2559,7 +2559,7 @@ async def test_late_360_prior_submission_matches_only_the_employee_business_acto
     submitted_at = now - timedelta(hours=1)
     project = SimpleNamespace(id=10, cycle_ref="C10")
     task = {"project_id": 10, "cycle_ref": "C10", "member_snapshot_id": 7, "target_employee_no": "M1", "task_kind": "evaluation"}
-    source = SimpleNamespace(**task, node_snapshot_id=20, status="completed")
+    source = SimpleNamespace(**task, id=51, node_snapshot_id=20, status="completed")
     target = SimpleNamespace(**task, id=52, node_snapshot_id=21, revoked_at=None, submitted_at=now - timedelta(hours=2))
     source_node = SimpleNamespace(id=20, node_id="360", project_id=10, node_type="evaluation",
         config={"template": {"executor_role_code": notices.ROLE_REVIEWER_360}})
@@ -2569,10 +2569,17 @@ async def test_late_360_prior_submission_matches_only_the_employee_business_acto
     monkeypatch.setattr(projects_router, "_task_window", lambda *_args: (None, now))
     monkeypatch.setattr(projects_router, "_self_summary_template", AsyncMock(return_value={}))
     monkeypatch.setattr(projects_router, "_viewable_node_reference", lambda *_args: {"node_id": "360"})
-    visibility = AsyncMock(return_value={"reviewers": ["visible"]})
-    monkeypatch.setattr(projects_router, "_reviewer_360_reference", visibility)
+    async def reference(*args, viewer_ref):
+        if viewer_ref == "R1":
+            return {"reviewers": [{"task_id": 51, "reviewer": {"employee_no": "E1", "display_name": "来源"}}]}
+        if viewer_ref == "R2":
+            return {"visibility": "anonymous", "reviewers": [{"reviewer": {"display_name": "匿名评估人"}}]}
+        return {"visibility": "hidden", "reviewers": []}
 
-    assert await notices._can_receive_late_feedback(db, source, target, target_node, source_node, project, "R1", now, submitted_at)
+    visibility = AsyncMock(side_effect=reference)
+    monkeypatch.setattr(projects_router, "_reviewer_360_reference", visibility)
+    for recipient, expected in [("R3", None), ("R2", (None, None)), ("R1", ("E1", "来源"))]:
+        assert await notices._late_feedback_disclosure(db, source, target, target_node, source_node, project, recipient, now, submitted_at) == expected
     compiled = db.scalar.await_args.args[0].compile(dialect=dialect())
     sql = str(compiled)
     assert "NOT ((performance_audit_events.after_state ? %(after_state_1)s))" in sql, sql
@@ -2585,7 +2592,7 @@ async def test_late_360_prior_submission_matches_only_the_employee_business_acto
     assert compiled.params["event_at_1"] == submitted_at
     db.scalar.return_value = None
     visibility.reset_mock()
-    assert not await notices._can_receive_late_feedback(db, source, target, target_node, source_node, project, "R1", now, submitted_at)
+    assert await notices._late_feedback_disclosure(db, source, target, target_node, source_node, project, "R1", now, submitted_at) is None
     visibility.assert_not_awaited()
 
 
@@ -2636,16 +2643,79 @@ async def test_late_360_messages_merge_visible_sources_and_choose_first_task_lis
         scalars=AsyncMock(side_effect=[SimpleNamespace(all=lambda: [10]), SimpleNamespace(all=lambda: source_rows)]))
     monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
     monkeypatch.setattr(notices, "_latest_member", AsyncMock(return_value=member))
-    monkeypatch.setattr(notices, "_late_feedback_targets", AsyncMock(side_effect=[{"R1": (101, later)}, {"R1": (102, early)}, {}]))
+    monkeypatch.setattr(notices, "_late_feedback_targets", AsyncMock(side_effect=[
+        {"R1": (101, later, ("S1", "来源甲"))}, {"R1": (102, early, (None, None))}, {}]))
     enqueue = AsyncMock(return_value=True)
     monkeypatch.setattr(lifecycle_notifications, "enqueue", enqueue)
     assert await notices.collect_late_feedback_notices(db, now) == 1
     args, kwargs = enqueue.await_args
     assert args[1] == "late_360_feedback" and args[3] == "R1"
-    assert "评估对象收到 2 条新评价" in args[5] and "评估人" not in args[5]
+    assert "评估对象收到来自来源甲的新评价" in args[5] and "评估对象收到 1 条新评价" in args[5]
+    assert "评估人" not in args[5]
+    assert [(args[5][start:end], ref) for start, end, ref in args[5].mentions] == [
+        ("评估对象", "E1"), ("来源甲", "S1"), ("评估对象", "E1")]
     assert args[6] == "/performance/review?cycle_id=2&project_id=10&node=early"
     assert kwargs["guard"]["pairs"] == [[51, 101, submitted], [52, 102, submitted]]
     assert [row.outcome for row in source_rows] == ["MERGED", "MERGED", "NOT_AUTHORIZED"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_authorized", [True, False])
+async def test_dispatch_late_360_rebuilds_body_mentions_and_destination(monkeypatch, still_authorized):
+    from unittest.mock import AsyncMock
+    from app.integrations.feishu import notification_service, receiver_resolver
+    from app.performance import lifecycle_notifications as queue, notification_people as notices, projects_router as shared
+
+    now = datetime.now(timezone.utc)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    project = SimpleNamespace(id=10, cycle_ref="C10", status="STARTED")
+    cycle = SimpleNamespace(id=2, name="年度", start_at=now, end_at=now)
+    source_node = SimpleNamespace(id=20, project_id=10, node_id="360", node_type="evaluation",
+        config={"template": {"executor_role_code": notices.ROLE_REVIEWER_360}})
+    target_node = SimpleNamespace(id=31, project_id=10, node_id="later", node_order=2)
+    task = dict(project_id=10, cycle_ref="C10", member_snapshot_id=7, target_employee_no="M1",
+        task_kind="evaluation", status="completed", submitted_at=now - timedelta(hours=2), revoked_at=None)
+    target = SimpleNamespace(**task, id=102, node_snapshot_id=31)
+    sources = {i: SimpleNamespace(**task, id=i, node_snapshot_id=20) for i in (51, 52)}
+    row = SimpleNamespace(kind="late_360_feedback", recipient="R1", status="dispatching", event_key="late",
+        expires_at=now + timedelta(hours=1), payload={"title": "360", "body": "原实名甲、原实名乙",
+            "card_mentions": [[0, 4, "S1"], [5, 9, "S2"]], "path": "/performance/review?node=early",
+            "guard": {"type": "people:late_360", "project_id": 10, "pairs": [[51, 101, stamp], [52, 101, stamp]]}})
+    objects = {notices.PerformanceProject: {10: project}, notices.PerformanceNodeTask: sources,
+        notices.PerformanceProjectNodeSnapshot: {20: source_node}}
+    log = SimpleNamespace(result_snapshot=[{"message_id": "simulated"}])
+    db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, key, **_: objects.get(model, {}).get(key)
+        if model in objects else None if model is queue.PerformanceNotificationSetting else log),
+        scalar=AsyncMock(side_effect=[row, 1, 1] if still_authorized else [row]), flush=AsyncMock(),
+        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [(target, target_node)])))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
+    monkeypatch.setattr(notices, "_latest_member", AsyncMock(return_value=SimpleNamespace(snapshot_id=7, display_name="对象")))
+    monkeypatch.setattr(shared, "_task_handler_allowed", AsyncMock(return_value=still_authorized))
+    monkeypatch.setattr(shared, "_task_window", lambda *_: (None, now + timedelta(days=1)))
+    monkeypatch.setattr(shared, "_self_summary_template", AsyncMock(return_value={}))
+    monkeypatch.setattr(shared, "_viewable_node_reference", lambda *_: {"node_id": "360"})
+    visibility = AsyncMock(side_effect=[{"visibility": "hidden", "reviewers": []},
+        {"visibility": "anonymous", "reviewers": [{"reviewer": {"display_name": "匿名评估人"}}]}])
+    monkeypatch.setattr(shared, "_reviewer_360_reference", visibility)
+    monkeypatch.setattr(queue, "performance_notice_url", lambda path: "https://example.invalid" + path)
+    monkeypatch.setattr(receiver_resolver, "performance_notification_config", AsyncMock(return_value=object()))
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value="normal"))
+    send = AsyncMock(return_value=SimpleNamespace(log_id=1, errors=[]))
+    monkeypatch.setattr(notification_service, "send_notification", send)
+
+    count, _ = await queue.dispatch_notifications(db, [1], 7)
+    if not still_authorized:
+        assert count == 0 and row.status == "skipped"
+        visibility.assert_not_awaited()
+        send.assert_not_awaited()
+        return
+    assert count == 1 and row.status == "sent"
+    send.assert_awaited_once()
+    body = send.await_args.args[1]["body"]
+    assert "对象收到 1 条新评价" in body and "原实名" not in body
+    assert [(body[a:b], ref) for a, b, ref in send.await_args.kwargs["card_mentions"]] == [("对象", "M1")]
+    assert row.payload["guard"]["pairs"] == [[52, 102, stamp]]
+    assert row.payload["path"] == "/performance/review?cycle_id=2&project_id=10&node=later"
 
 
 @pytest.mark.asyncio

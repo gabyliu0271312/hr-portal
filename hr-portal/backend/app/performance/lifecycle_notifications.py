@@ -138,10 +138,10 @@ def limit_notice_members(authorized, scopes):
             for project, scope in authorized if project.id in scopes]
 
 
-async def notice_member_scope(db, context, cycle_id, event_key, role):
+async def notice_member_scope(db, context, cycle_id, event_key, role, *, node=None):
     from app.performance.models import PROJECT_STATUS_STARTED, PerformanceProject
     from app.performance.notification_people import leaver_group_scope
-    from app.performance.notification_results import _calibration_access, _calibration_hrbps, _member
+    from app.performance.notification_results import _calibration_hrbps, _manager_final_access, _member, _project_manager_task
 
     kinds = ("calibration_changed_merge", "reviewer_offboarding") if role == "hrbp" else ("calibration_changed_merge",)
     cycle, notice, guard = await _landing_notice(db, context, cycle_id, event_key, kinds)
@@ -151,7 +151,8 @@ async def notice_member_scope(db, context, cycle_id, event_key, role):
         visible, _complete = await leaver_group_scope(db, notice.recipient, guard)
         return visible
     project = await db.get(PerformanceProject, guard["project_id"])
-    if project is None or project.cycle_ref != cycle.cycle_ref or guard["role"] != role:
+    if (project is None or project.cycle_ref != cycle.cycle_ref or guard["role"] != role
+            or role == "project_manager" and node != guard.get("node")):
         raise HTTPException(404, "PERFORMANCE_NOTICE_NOT_FOUND")
     if project.status != PROJECT_STATUS_STARTED:
         return {}
@@ -160,8 +161,13 @@ async def notice_member_scope(db, context, cycle_id, event_key, role):
         member = await _member(db, project, target)
         if member is None or member.id != member_id:
             continue
-        allowed = (notice.recipient in await _calibration_hrbps(db, project, cycle, member) if role == "hrbp"
-                   else await _calibration_access(db, project, cycle, member, notice.recipient, role))
+        if role == "hrbp":
+            allowed = notice.recipient in await _calibration_hrbps(db, project, cycle, member)
+        elif role == "project_manager":
+            dest = await _project_manager_task(db, project, member, notice.recipient)
+            allowed = dest and dest[1] == node
+        else:
+            allowed = await _manager_final_access(db, project, cycle, member, notice.recipient)
         if allowed:
             members.add(target)
     return {project.id: members} if members else {}
@@ -250,7 +256,7 @@ async def dispatch_notifications(db, ids, run_id):
         if row.expires_at <= now or (settings is not None and not settings.feishu_push_enabled):
             row.status, row.outcome = "skipped", "EXPIRED_OR_NOT_AUTHORIZED"
             continue
-        if (row.payload.get("guard") or {}).get("calibration") and row.kind == "cal_authorized":
+        if (row.payload.get("guard") or {}).get("calibration") and row.kind in ("cal_authorized", "cal_parent_granted"):
             from app.performance.notification_delegation import refresh_calibration_grant
             refreshed = await refresh_calibration_grant(db, row.recipient, row.payload, now)
             if refreshed is None:
@@ -263,8 +269,33 @@ async def dispatch_notifications(db, ids, run_id):
                 row.status, row.outcome, row.due_at = "pending", "WAITING_FOR_STAGE", due_at
                 row.claim_run_id, row.claimed_at = None, None
                 continue
+        if row.kind == "calibration_changed_merge" and (row.payload.get("guard") or {}).get("role") == "project_manager":
+            from app.performance.notification_results import refresh_project_report
+            refreshed = await refresh_project_report(db, row)
+            if refreshed is None:
+                row.status, row.outcome = "skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH"
+                continue
+            row.payload = refreshed
+        elif row.kind in ("todo", "late_360_feedback", "key_work_change"):
+            if row.kind == "key_work_change":
+                from app.performance.notification_people import refresh_key_work
+                refreshed = await refresh_key_work(db, row.recipient, row.payload, now)
+            elif row.kind == "late_360_feedback":
+                from app.performance.notification_people import refresh_late_feedback
+                refreshed = await refresh_late_feedback(db, row.recipient, row.payload, now)
+            else:
+                from app.performance.notification_schedule import refresh_todo
+                refreshed = (await refresh_todo(db, row.recipient, row.payload, now, row.expires_at)
+                             if settings is None or settings.todo_task_notification_enabled else None)
+            if refreshed is None:
+                row.status, row.outcome = "skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH"
+                continue
+            row.payload = refreshed
+        elif not await _allowed(db, row, now):
+            row.status, row.outcome = "skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH"
+            continue
         path = row.payload.get("path")
-        if not await _allowed(db, row, now) or (path and not internal_path(path)):
+        if path and not internal_path(path):
             row.status, row.outcome = "skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH"
             continue
         url = performance_notice_url(path) if path else None

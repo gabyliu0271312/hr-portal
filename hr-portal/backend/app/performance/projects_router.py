@@ -1129,6 +1129,10 @@ async def _calibration_answer_submissions(task, sources, db):
     return [{"display_name": names[actor_ref], "submitted_at": submitted_at} for actor_ref, submitted_at in dict.fromkeys(actors) if actor_ref in names]
 
 
+def _has_formal_result(result):
+    return bool(result["source_tasks"] or (result.get("shared_state") or {}).get("submitted_at"))
+
+
 async def _shared_answer_submissions(task, result, db):
     state = result.get("shared_state")
     if not state or not state.get("source_actor_ref"):
@@ -1654,14 +1658,13 @@ async def _save_shared_task(task, node, payload, submit, actor, project, schema,
     incoming = {**base, **payload.answers}
     sanitized = sanitize_self_summary_answers(schema, incoming)
     answers = shared_results.merge_writable(schema, state["answers"], sanitized)
-    before_result, before_calibration = None, None
+    before_result, before_final = None, None
     first_submission = task.submitted_at is None if project is not None else False
     if submit:
         if project is not None and context is not None:
-            from app.performance.notification_results import capture_calibration, capture_result
+            from app.performance.notification_results import capture_final_result, capture_result
             before_result = await capture_result(db, project, task, context)
-            if task.task_kind == "calibration":
-                before_calibration = await capture_calibration(db, project, task, node, schema)
+            before_final = await capture_final_result(db, project, task, node, actor=actor)
         for section, field, index, value in iter_self_summary_field_instances(schema, answers):
             if self_summary_instance_unknown(section, answers, index):
                 continue
@@ -1712,11 +1715,11 @@ async def _save_shared_task(task, node, payload, submit, actor, project, schema,
         await _enqueue_task_comparison(db, task, node, project, actor, comparison)
     if submit and project is not None:
         if context is not None:
-            from app.performance.notification_results import enqueue_calibration_change, enqueue_result_change
+            from app.performance.notification_results import enqueue_final_result_change, enqueue_result_change
             await enqueue_result_change(db, project, task, context, before_result)
+            await enqueue_final_result_change(db, project, task, node, actor, before_final)
             if task.task_kind == "calibration":
                 from app.performance.notification_delegation import enqueue_calibration_result_change
-                await enqueue_calibration_change(db, project, task, node, actor, context, schema, before_calibration)
                 await enqueue_calibration_result_change(db, project, node, task, actor,
                     before["answers"], state["answers"], state["revision"])
             elif first_submission and _result_reference_kind(node) == "reviewer_360":
@@ -1803,14 +1806,14 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
     comparison, projected_comparison, before_comparison = (None, None, None)
     if submit and isinstance(task, PerformanceNodeTask):
         comparison, projected_comparison, before_comparison = await _prepare_task_comparison(db, task, node, project, answers, payload)
-    before_result, before_calibration = None, None
+    before_result, before_final = None, None
     notify_submission = submit and project is not None and isinstance(task, PerformanceNodeTask)
     first_submission = notify_submission and task.submitted_at is None
-    if notify_submission and not reconsideration:
-        from app.performance.notification_results import capture_calibration, capture_result
-        before_result = await capture_result(db, project, task, context)
-        if calibration:
-            before_calibration = await capture_calibration(db, project, task, node, schema)
+    if notify_submission:
+        from app.performance.notification_results import capture_final_result, capture_result
+        if not reconsideration:
+            before_result = await capture_result(db, project, task, context)
+        before_final = await capture_final_result(db, project, task, node, actor=actor)
     before_answers = dict((task.answers if submit else current_draft) or {})
     if submit:
         task.answers = answers if reconsideration else {**{key: value for key, value in trusted_answers.items() if key not in writable_ids}, **answers}
@@ -1822,13 +1825,19 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
     if getattr(task, "task_kind", None) == "calibration":
         PerformanceAuditService(db).append_event(AuditEventInput(event_type="CALIBRATION_ADJUSTED" if submit else "CALIBRATION_DRAFT_SAVED", cycle_ref=task.cycle_ref, employee_no=task.target_employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref, subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id), before_state={"answers": before_answers}, after_state={"answers": task.answers if submit else task.draft_answers, "project_id": task.project_id, "node_id": node.node_id, "phase_id": task.phase_id}))
     if isinstance(task, PerformanceNodeTask) and task.task_kind != "calibration":
+        key_work_change = {}
+        if (notify_submission and not first_submission and task.task_kind == node.node_type == "work_summary"
+                and project.status == PROJECT_STATUS_STARTED and (node.config or {}).get("template")):
+            from app.performance.member_export_data import key_work_changed
+            if key_work_changed(schema, before_answers, task.answers):
+                key_work_change = {"key_work_changed": True}
         PerformanceAuditService(db).append_event(AuditEventInput(
             event_type="PERFORMANCE_TASK_SUBMITTED" if submit else "PERFORMANCE_TASK_DRAFT_SAVED",
             cycle_ref=task.cycle_ref, employee_no=task.target_employee_no,
             actor_type=actor.actor_type, actor_ref=actor.actor_ref,
             subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id),
             before_state={"version": task.answer_version, **({"comparison": before_comparison} if comparison is not None else {})},
-            after_state={"project_id": task.project_id, "node_id": node.node_id, "version": task.answer_version + 1,
+            after_state={"project_id": task.project_id, "node_id": node.node_id, "version": task.answer_version + 1, **key_work_change,
                          **({"changed_field_ids": _changed_answer_field_ids(writable_ids, before_answers, task.answers)} if submit and not reconsideration else {}),
                          **({"comparison": task.comparison_state} if comparison is not None else {})},
         ))
@@ -1861,11 +1870,11 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
             ))
         elif project is not None:
             if notify_submission:
-                from app.performance.notification_results import enqueue_calibration_change, enqueue_result_change
+                from app.performance.notification_results import enqueue_final_result_change, enqueue_result_change
                 await enqueue_result_change(db, project, task, context, before_result)
+                await enqueue_final_result_change(db, project, task, node, actor, before_final)
                 if calibration:
                     from app.performance.notification_delegation import enqueue_calibration_result_change
-                    await enqueue_calibration_change(db, project, task, node, actor, context, schema, before_calibration)
                     await enqueue_calibration_result_change(db, project, node, task, actor,
                         trusted_answers, task.answers, task.answer_version)
                 elif first_submission and _result_reference_kind(node) == "reviewer_360":
@@ -1884,7 +1893,8 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
         shared.completed_at = task.completed_at
         shared.status = task.status
     if submit and reconsideration and project is not None:
-        from app.performance.notification_results import enqueue_reconsideration_decision
+        from app.performance.notification_results import enqueue_final_result_change, enqueue_reconsideration_decision
+        await enqueue_final_result_change(db, project, task, node, actor, before_final)
         await enqueue_reconsideration_decision(db, project, task, appeal, shared_tasks, actor, context,
             previous_closed=previous_closed, previous_answers=previous_answers)
     await db.commit()
@@ -7262,7 +7272,8 @@ async def update_project(
             _matched, task_people, _report_only = await PerformanceProjectService(db).preview_people(cycle, preview_settings, project_id=project.id)
             data["evaluated_count"] = len(task_people)
         project = await PerformanceProjectService(db).update_project(
-            project, data, actor_type=context.subject_type, actor_id=context.subject_id
+            project, data, actor_type=context.subject_type, actor_id=context.subject_id,
+            actor_name=context.display_name,
         )
     except CalibrationConflict as exc:
         await db.rollback()
@@ -8444,7 +8455,12 @@ async def create_task_delegation(
         task.id = None
         db.add(task)
         await db.flush()
+    from app.performance.notification_delegation import assignment_notice_settings, enqueue_delegation_created
+
     active = await _task_delegations(db, task.id)
+    notice_settings = {} if node.node_type == "calibration" else assignment_notice_settings(
+        task, active, payload.action, recipient.employee_no, payload.notify_original,
+    )
     if payload.action == "TRANSFER":
         if any(item.authorization_type == "TRANSFER" and item.recipient_employee_no == recipient.employee_no for item in active):
             raise HTTPException(status_code=409, detail="TASK_ALREADY_TRANSFERRED")
@@ -8454,6 +8470,7 @@ async def create_task_delegation(
         raise HTTPException(status_code=409, detail="TASK_ALREADY_AUTHORIZED")
     parent = source_parent or (next((item for item in active if item.recipient_employee_no == actor.actor_ref and (item.authorization_settings or {}).get("allow_reauthorize")), None) if actor.actor_ref != str(task.handler_ref) else None)
     authorization_settings = payload.model_dump(exclude={"action", "recipient_employee_no", "reason", "source_authorization_id", "batch_key"})
+    authorization_settings.update(notice_settings)
     if batch_id:
         authorization_settings.update(batch_id=batch_id, batch_key=payload.batch_key)
     if payload.idempotency_key:
@@ -8481,29 +8498,10 @@ async def create_task_delegation(
     ))
     trace_stage("notify")
     notification_status = "not_requested"
-    if payload.notify_original and str(task.handler_ref or "").strip():
-        config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(
-            title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知",
-            content_template="项目{{project_name}}中的{{node_name}}已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目{{project_name}}中的{{node_name}}已授权给{{recipient_name}}处理。",
-        ))
-        if config:
-            from app.integrations.feishu.template_renderer import render_template
-            from app.performance.lifecycle_notifications import NoticePeople, bold_card_name
-
-            values = {"project_name": bold_card_name(project.name), "node_name": bold_card_name(node.name),
-                      "recipient_name": recipient.display_name}
-            people = NoticePeople()
-            rendered, _ = render_template(config.message.content_template, {
-                **values, "recipient_name": people.name(recipient.employee_no, recipient.display_name),
-            })
-            notice_result = await send_notification(config, values, db,
-                biz_type="performance_task_authorization", biz_id=str(record.id), card_mentions=people.render(rendered).mentions)
-            notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
-        else:
-            notification_status = "recipient_unmapped"
+    queued_original = await enqueue_delegation_created(db, project, node, task, record, context.display_name)
+    if notice_settings.get("notice_originals") or (node.node_type == "calibration" and payload.notify_original and queued_original is not None):
+        notification_status = "queued" if queued_original else "not_queued"
     record.authorization_settings = {**record.authorization_settings, "notification_status": notification_status}
-    from app.performance.notification_delegation import enqueue_delegation_created
-    await enqueue_delegation_created(db, project, node, task, record, context.display_name)
     trace_stage("commit")
     await db.commit()
     trace_stage("complete", written_count=1)
@@ -8594,22 +8592,14 @@ async def revoke_task_delegation(
     previous_handlers = await capture_delegation_revoke(db, project, node, task)
     revoked_at = datetime.now(UTC)
     await _apply_task_delegation_revoke(db, project, task, record, actor, revoked_at)
-    await enqueue_delegation_revoked(db, actor, [(project, node, task, record, previous_handlers)], revoked_at, context.display_name)
-    if getattr(node, "node_type", None) == "calibration" and (record.authorization_settings or {}).get("notify_original") is True:
-        notification_status = "recipient_unmapped"
-        if str(task.handler_ref or "").strip():
-            config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(title_template="绩效校准任务授权撤销通知", content_template="项目“{{project_name}}”中的“{{node_name}}”授权已撤销，被授权人的校准任务和由该任务授权产生的子任务已回收。"))
-            if config:
-                from app.performance.lifecycle_notifications import bold_card_name
-
-                notice_result = await send_notification(config, {"project_name": bold_card_name(project.name), "node_name": bold_card_name(node.name)}, db,
-                    biz_type="performance_task_authorization_revoke", biz_id=str(record.id))
-                notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
-        record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": notification_status}
+    parent_notice = await enqueue_delegation_revoked(db, actor, [(project, node, task, record, previous_handlers)], revoked_at, context.display_name)
+    if getattr(node, "node_type", None) == "calibration":
+        record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": parent_notice}
     trace_stage("commit")
     await db.commit()
     trace_stage("complete", written_count=1)
-    return {"id": record.id, "status": record.status, "answer_version": task.answer_version}
+    return {"id": record.id, "status": record.status, "answer_version": task.answer_version,
+            **({"notification_status": parent_notice} if getattr(node, "node_type", None) == "calibration" else {})}
 
 
 @router.delete("/project-management/authorization-records/{batch_id}")
@@ -11653,7 +11643,7 @@ async def _workbench_member_column_schema(rows, project, context, handler, db, r
 
 
 @router.get("/workbench/tasks/{node_id}/people")
-async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None, member_search: bool = False):
+async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None, member_search: bool = False, notice: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
     paged = isinstance(page, int)
     page_size = page_size if isinstance(page_size, int) else 50
     sort_by = sort_by if isinstance(sort_by, str) else "task_id"
@@ -11665,6 +11655,14 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
         from app.performance.calibration_workspace_service import resolve_scope
         _project, _node, _actor, business_scope, _records = await resolve_scope(db, project_id, node_id, scope_key, context, phase_id=phase_id if isinstance(phase_id, str) else None)
         scope += (PerformanceNodeTask.id.in_([task.id for task in business_scope["tasks"]]),)
+    if notice is not None:
+        from app.performance.lifecycle_notifications import notice_member_scope
+        cycle_id = await db.scalar(select(PerformanceCycle.id).join(PerformanceProject,
+            PerformanceProject.cycle_ref == PerformanceCycle.cycle_ref).where(PerformanceProject.id == project_id))
+        if cycle_id is None:
+            raise HTTPException(404, "PERFORMANCE_NOTICE_NOT_FOUND")
+        allowed = await notice_member_scope(db, context, cycle_id, notice, "project_manager", node=node_id)
+        scope += (PerformanceNodeTask.target_employee_no.in_(allowed.get(project_id, set())),)
     schema_rows = await _workbench_task_member_rows(db, scope, handler)
     project = await db.get(PerformanceProject, project_id)
     if state == "all":

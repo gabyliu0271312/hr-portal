@@ -3,7 +3,7 @@ from datetime import UTC, datetime, time, timedelta
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import aliased
 
 from app.performance.assessment_roles import ROLE_LINE_MANAGER, ROLE_REVIEWER_360, node_role_code
@@ -204,6 +204,86 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
     return count
 
 
+async def _submitted_by(db, task, recipient, cutoff):
+    audit = PerformanceAuditEvent
+    return await db.scalar(select(audit.id).where(
+        audit.cycle_ref == task.cycle_ref, audit.employee_no == task.target_employee_no,
+        audit.event_type == "PERFORMANCE_TASK_SUBMITTED", audit.subject_type == "PERFORMANCE_NODE_TASK",
+        audit.subject_ref == str(task.id), audit.event_at <= cutoff,
+        ((~audit.after_state.has_key("identity_switch")) & (audit.actor_type == "EMPLOYEE") & (audit.actor_ref == recipient))
+        | audit.after_state.contains({"identity_switch": {"formal_notifications": True,
+            "business_actor_type": "EMPLOYEE", "business_actor_ref": recipient}}),
+    ).limit(1)) is not None
+
+
+async def _key_work_groups(db, start, slot, now, *, ids=None, recipient=None):
+    from app.performance.notification_schedule import _handlers, _work
+
+    audit, summary, task = PerformanceAuditEvent, aliased(PerformanceNodeTask), PerformanceNodeTask
+    changed = select(summary.project_id, summary.member_snapshot_id, summary.target_employee_no).join(audit,
+        (audit.subject_ref == summary.id.cast(audit.subject_ref.type)) & (audit.cycle_ref == summary.cycle_ref)
+        & (audit.employee_no == summary.target_employee_no)).where(
+        summary.task_kind == "work_summary", summary.revoked_at.is_(None), summary.submitted_at.is_not(None),
+        audit.event_type == "PERFORMANCE_TASK_SUBMITTED", audit.subject_type == "PERFORMANCE_NODE_TASK",
+        audit.event_at >= start, audit.event_at < slot, audit.after_state.contains({"key_work_changed": True}),
+        ~audit.after_state.has_key("identity_switch") | audit.after_state.contains({"identity_switch": {"formal_notifications": True}}))
+    condition = tuple_(task.project_id, task.member_snapshot_id, task.target_employee_no).in_(changed) & (task.task_kind == "evaluation")
+    work = [item for item in await _work(db, ids, condition=condition) if _role(item.node) == ROLE_REVIEWER_360
+            and item.task.status == "completed" and item.task.submitted_at is not None and item.task.source_type != "VOLUNTARY"
+            and item.end is not None and now < item.end and (item.start is None or item.start <= slot)]
+    handlers = await _handlers(db, work, recipient=recipient)
+    groups = {}
+    for item in sorted(work, key=lambda entry: entry.order):
+        for employee in handlers.get(item.task.id, ()):
+            if await _submitted_by(db, item.task, employee, slot):
+                groups.setdefault((item.project.id, item.node.id, employee), []).append(item)
+    return groups
+
+
+def _key_work_card(work, start, slot):
+    from app.performance.notification_schedule import _deadline
+
+    item = work[0]
+    people = NoticePeople()
+    members = {entry.member.employee_no: entry.member.display_name for entry in work}
+    names = "、".join(people.name(employee, name) for employee, name in members.items())
+    body = people.render(f"你可以前往确认是否需要调整评估内容。\n以下人员的重点工作发生了变更：\n{names}\n\n"
+        f"最近截止时间：{_deadline(min(entry.end for entry in work))}\n\n{cycle_lines(item.cycle)}")
+    guard = {"type": "people:key_work", "project_id": item.project.id, "node_id": item.node.id,
+             "ids": [entry.task.id for entry in work], "start": start.isoformat(), "slot": slot.isoformat()}
+    return f"{item.node.name}内容变更", body, _review_path(item.cycle, item.project, item.node), guard
+
+
+async def collect_key_work_notices(db, now, *, enabled_since):
+    from app.performance.lifecycle_notifications import enqueue
+
+    window = digest_window(now, enabled_since)
+    if not window:
+        return 0
+    start, slot = window
+    count = 0
+    for (project, node, recipient), work in (await _key_work_groups(db, start, slot, now)).items():
+        title, body, path, guard = _key_work_card(work, start, slot)
+        count += await enqueue(db, "key_work_change", [project, node, _day(slot)], recipient, title, body, path,
+            guard=guard, due_at=slot, expires_at=slot + timedelta(hours=2))
+    return count
+
+
+async def refresh_key_work(db, recipient, payload, now):
+    from app.performance.lifecycle_notifications import body_payload
+
+    guard = payload.get("guard") or {}
+    if guard.get("type") != "people:key_work":
+        return None
+    start, slot = datetime.fromisoformat(guard["start"]), datetime.fromisoformat(guard["slot"])
+    groups = await _key_work_groups(db, start, slot, now, ids=guard["ids"], recipient=recipient)
+    work = groups.get((guard["project_id"], guard["node_id"], recipient))
+    if not work:
+        return None
+    title, body, path, guard = _key_work_card(work, start, slot)
+    return {"title": title, **body_payload(body), "path": path, "guard": guard, "button_text": payload.get("button_text")}
+
+
 async def _latest_member(db, project, employee_no):
     from app.performance import projects_router as shared
 
@@ -213,7 +293,7 @@ async def _latest_member(db, project, employee_no):
     ))
 
 
-async def _can_receive_late_feedback(db, source, target, target_node, source_node, project, recipient, now, submitted_at):
+async def _late_feedback_disclosure(db, source, target, target_node, source_node, project, recipient, now, submitted_at):
     from app.performance import projects_router as shared
 
     if (target is None or target_node is None or source_node is None or target.revoked_at is not None
@@ -226,31 +306,28 @@ async def _can_receive_late_feedback(db, source, target, target_node, source_nod
             or target.cycle_ref != project.cycle_ref or target.target_employee_no != source.target_employee_no
             or target.member_snapshot_id != source.member_snapshot_id
             or not await shared._task_handler_allowed(db, target, recipient)):
-        return False
+        return None
     start, end = shared._task_window(target, target_node, project)
     if end is None or now > end or (start is not None and now < start):
-        return False
-    audit = PerformanceAuditEvent
-    submitted = await db.scalar(select(audit.id).where(
-        audit.cycle_ref == project.cycle_ref,
-        audit.employee_no == target.target_employee_no,
-        audit.event_type == "PERFORMANCE_TASK_SUBMITTED",
-        audit.subject_type == "PERFORMANCE_NODE_TASK",
-        audit.subject_ref == str(target.id),
-        ((~audit.after_state.has_key("identity_switch")) & (audit.actor_type == "EMPLOYEE") & (audit.actor_ref == recipient))
-        | audit.after_state.contains({"identity_switch": {"formal_notifications": True,
-            "business_actor_type": "EMPLOYEE", "business_actor_ref": recipient}}),
-        audit.event_at <= submitted_at,
-    ).limit(1))
-    if submitted is None:
-        return False
+        return None
+    if not await _submitted_by(db, target, recipient, submitted_at):
+        return None
     template = await shared._self_summary_template(target, target_node, db)
     relation = shared._viewable_node_reference(template, source_node.node_id)
     if not relation:
-        return False
+        return None
     payload = await shared._reviewer_360_reference(project, source.member_snapshot_id,
         source.target_employee_no, source_node, [source], relation, db, viewer_ref=recipient)
-    return bool(payload["reviewers"])
+    if not payload["reviewers"]:
+        return None
+    if payload.get("visibility") == "anonymous":
+        return (None, None)
+    if payload.get("visibility", "named") == "named":
+        for entry in payload["reviewers"]:
+            if entry.get("task_id") == source.id:
+                reviewer = entry["reviewer"]
+                return reviewer["employee_no"], reviewer["display_name"]
+    return None
 
 
 def _late_feedback_slot(submitted_at):
@@ -275,7 +352,7 @@ async def enqueue_late_feedback(db, task, node, project, *, first_submission, ac
         guard={"project_id": project.id, "source_task": task.id, "submitted_at": task.submitted_at.isoformat()})
 
 
-async def _late_feedback_targets(db, source, project, source_node, submitter, submitted_at, now):
+async def _late_feedback_targets(db, source, project, source_node, submitter, submitted_at, now, *, only_recipient=None):
     from app.performance import projects_router as shared
 
     audit, task, node = PerformanceAuditEvent, PerformanceNodeTask, PerformanceProjectNodeSnapshot
@@ -291,11 +368,73 @@ async def _late_feedback_targets(db, source, project, source_node, submitter, su
             task.id != source.id, submitted_before_source).order_by(node.node_order, task.id))).all()
     targets = {}
     for previous, previous_node in rows:
-        for recipient in await shared._task_handlers(db, previous):
-            if recipient != submitter and recipient not in targets and await _can_receive_late_feedback(
-                    db, source, previous, previous_node, source_node, project, recipient, now, submitted_at):
-                targets[recipient] = (previous.id, previous_node)
+        candidates = (only_recipient,) if only_recipient is not None else await shared._task_handlers(db, previous)
+        for recipient in candidates:
+            if recipient == submitter or recipient in targets:
+                continue
+            reviewer = await _late_feedback_disclosure(db, source, previous, previous_node, source_node,
+                project, recipient, now, submitted_at)
+            if reviewer is not None:
+                targets[recipient] = (previous.id, previous_node, reviewer)
     return targets
+
+
+async def _late_feedback_entries(db, project, source_id, timestamp, now, *, submitter=None, only_recipient=None):
+    source = await db.get(PerformanceNodeTask, source_id)
+    if (source is None or source.project_id != project.id or source.cycle_ref != project.cycle_ref
+            or source.task_kind != "evaluation" or source.revoked_at is not None or source.submitted_at is None):
+        return {}
+    source_node = await db.get(PerformanceProjectNodeSnapshot, source.node_snapshot_id)
+    member = await _latest_member(db, project, source.target_employee_no)
+    if source_node is None or member is None or member.snapshot_id != source.member_snapshot_id:
+        return {}
+    targets = await _late_feedback_targets(db, source, project, source_node, submitter,
+        datetime.fromisoformat(timestamp), now, only_recipient=only_recipient)
+    return {recipient: ([source_id, task_id, timestamp], node, source.target_employee_no, member.display_name, reviewer)
+            for recipient, (task_id, node, reviewer) in targets.items()}
+
+
+def _late_feedback_card(cycle, project, entries):
+    people = NoticePeople()
+    members = {}
+    for _, _, employee, name, reviewer in entries:
+        members.setdefault((employee, name), []).append(reviewer)
+    lines = []
+    for (employee, name), reviewers in members.items():
+        target = people.name(employee, name)
+        named = [people.name(ref, label) for ref, label in reviewers if ref]
+        if named:
+            lines.append(f"{target}收到来自{'、'.join(named)}的新评价")
+        anonymous = len(reviewers) - len(named)
+        if anonymous:
+            lines.append(f"{target}收到 {anonymous} 条新评价")
+    body = people.render("有成员收到新的 360 评价，可前往查看评价详情。\n" + "\n".join(lines) + f"\n\n{cycle_lines(cycle)}")
+    node = min((entry[1] for entry in entries), key=lambda item: (item.node_order, item.id))
+    guard = {"type": "people:late_360", "project_id": project.id, "pairs": [entry[0] for entry in entries]}
+    return body, _review_path(cycle, project, node), guard
+
+
+async def refresh_late_feedback(db, recipient, payload, now):
+    from app.performance.lifecycle_notifications import body_payload
+
+    guard = payload.get("guard") or {}
+    if guard.get("type") != "people:late_360":
+        return None
+    project = await db.get(PerformanceProject, guard["project_id"])
+    if project is None or project.status != PROJECT_STATUS_STARTED:
+        return None
+    cycle = await _cycle(db, project)
+    if cycle is None:
+        return None
+    entries = []
+    for source_id, _, timestamp in guard["pairs"]:
+        targets = await _late_feedback_entries(db, project, source_id, timestamp, now, only_recipient=recipient)
+        if recipient in targets:
+            entries.append(targets[recipient])
+    if not entries:
+        return None
+    body, path, guard = _late_feedback_card(cycle, project, entries)
+    return {"title": payload["title"], "button_text": payload.get("button_text"), **body_payload(body), "path": path, "guard": guard}
 
 
 async def collect_late_feedback_notices(db, now):
@@ -319,32 +458,15 @@ async def collect_late_feedback_notices(db, now):
             if cycle is None or project.status != PROJECT_STATUS_STARTED:
                 continue
             guard = row.payload["guard"]
-            source = await db.get(PerformanceNodeTask, guard["source_task"])
-            if (source is None or source.project_id != project.id or source.cycle_ref != project.cycle_ref
-                    or source.task_kind != "evaluation" or source.revoked_at is not None or source.submitted_at is None):
-                continue
-            source_node = await db.get(PerformanceProjectNodeSnapshot, source.node_snapshot_id)
-            member = await _latest_member(db, project, source.target_employee_no)
-            if source_node is None or member is None or member.snapshot_id != source.member_snapshot_id:
-                continue
-            submitted_at = datetime.fromisoformat(guard["submitted_at"])
-            for recipient, (task_id, node) in (await _late_feedback_targets(
-                    db, source, project, source_node, row.recipient, submitted_at, now)).items():
-                group = groups.setdefault((recipient, row.due_at), {"members": {}, "pairs": [], "node": node})
-                employee, name, total = group["members"].get(member.id, (source.target_employee_no, member.display_name, 0))
-                group["members"][member.id] = (employee, name, total + 1)
-                group["pairs"].append([source.id, task_id, guard["submitted_at"]])
-                if (node.node_order, node.id) < (group["node"].node_order, group["node"].id):
-                    group["node"] = node
+            entries = await _late_feedback_entries(db, project, guard["source_task"], guard["submitted_at"],
+                now, submitter=row.recipient)
+            for recipient, entry in entries.items():
+                groups.setdefault((recipient, row.due_at), []).append(entry)
                 row.outcome = "MERGED"
-        for (recipient, due), group in groups.items():
-            people = NoticePeople()
-            lines = "\n".join(f"{people.name(employee, name)}收到 {total} 条新评价" for employee, name, total in group["members"].values())
-            body = people.render(f"有成员收到新的 360 评价，可前往查看评价详情。\n{lines}\n\n{cycle_lines(cycle)}")
+        for (recipient, due), entries in groups.items():
+            body, path, guard = _late_feedback_card(cycle, project, entries)
             count += await enqueue(db, "late_360_feedback", [project.id, due.isoformat()], recipient,
-                "被评估人收到新的 360 评价", body,
-                _review_path(cycle, project, group["node"]), due_at=due, expires_at=due + timedelta(hours=2),
-                guard={"type": "people:late_360", "project_id": project.id, "pairs": group["pairs"]})
+                "被评估人收到新的 360 评价", body, path, due_at=due, expires_at=due + timedelta(hours=2), guard=guard)
     return count
 
 
@@ -570,22 +692,6 @@ async def guard_allows(db, recipient, guard):
     if kind == "people:admin":
         return (await _can_manage(db, project, "project_admin", "performance.frontend.data-view")
             and await confirmed_project_administrator(db, project, recipient))
-    if kind == "people:late_360":
-        now = datetime.now(UTC)
-        for source_id, target_id, submitted_at in guard["pairs"]:
-            source = await db.get(PerformanceNodeTask, source_id)
-            target = await db.get(PerformanceNodeTask, target_id)
-            if not source or not target or source.revoked_at is not None or source.submitted_at is None:
-                return False
-            member = await _latest_member(db, project, source.target_employee_no)
-            if member is None or member.snapshot_id != source.member_snapshot_id:
-                return False
-            if not await _can_receive_late_feedback(db, source, target,
-                    await db.get(PerformanceProjectNodeSnapshot, target.node_snapshot_id),
-                    await db.get(PerformanceProjectNodeSnapshot, source.node_snapshot_id),
-                    project, recipient, now, datetime.fromisoformat(submitted_at)):
-                return False
-        return bool(guard["pairs"])
     if kind == "people:leaver":
         if not await _can_manage(db, project, "hrbp", "performance.frontend.data-view"):
             return False

@@ -43,6 +43,8 @@
             :project-id="props.projectId"
             :key="isCalibrationNode && node.scope_key ? `${analysisScopeKey}:${node.status}` : analysisScopeKey"
             ref="memberPanel"
+            :notice-key="props.noticeKey"
+            @clear-notice-filter="emit('clear-notice-filter')"
             :manager-return="managerReturn"
             v-model:filters="analysisFilters"
             :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
@@ -102,7 +104,9 @@
             <ProjectMemberListPanel
               v-if="displayConfig?.table === 'members' && props.projectId && node.node_id"
               :project-id="props.projectId"
-              :key="`${props.projectId}-${node.node_id}`"
+              :notice-key="props.noticeKey"
+              @clear-notice-filter="emit('clear-notice-filter')"
+              :key="`${props.projectId}-${node.node_id}-${props.noticeKey || ''}`"
               v-model:filters="analysisFilters"
               :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
               :stable-loading="stableLoading"
@@ -172,6 +176,7 @@ const props = defineProps<{
   feedbackState?: 'not_started' | 'started'
   projectId?: number | null
   cycleId?: number | null
+  noticeKey?: string
   memberPreferenceScope?: PerformanceColumnPreferenceScope
   memberProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['provider']
   managerReturn?: InstanceType<typeof ProjectMemberListPanel>['$props']['managerReturn']
@@ -199,7 +204,7 @@ const analysisCycleId = computed(() => {
   const id = Number(props.cycleId ?? props.memberPreferenceScope?.cycle_ref)
   return Number.isSafeInteger(id) && id > 0 ? id : null
 })
-const analysisScopeKey = computed(() => JSON.stringify([props.projectId, analysisCycleId.value, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, employeeSwitchEpoch.value]))
+const analysisScopeKey = computed(() => JSON.stringify([props.projectId, analysisCycleId.value, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.noticeKey, employeeSwitchEpoch.value]))
 function setAnalysisFilters(value: PerformanceMemberFilters) { analysisFilters.value = value }
 watch(() => props.node?.node_id, () => { evaluationTab.value = 'members' })
 const memberPanel = ref<InstanceType<typeof ProjectMemberListPanel> | null>(null)
@@ -259,6 +264,7 @@ onBeforeUnmount(() => { ++distributionRequest })
 
 const emit = defineEmits<{
   retry: []
+  'clear-notice-filter': []
   'open-node': [node: PerformanceReviewNode]
   'remind-evaluate': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; pendingCount: number }]
   'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; memberListEntry?: boolean }]

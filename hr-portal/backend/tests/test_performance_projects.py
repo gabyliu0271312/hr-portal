@@ -16,7 +16,8 @@ def delegation_notice_hooks(monkeypatch):
     from unittest.mock import AsyncMock
     from app.performance import notification_delegation
 
-    created, capture, revoked = AsyncMock(), AsyncMock(return_value=set()), AsyncMock()
+    created = AsyncMock(side_effect=lambda db, project, node, task, record, actor: bool(record.authorization_settings.get("notice_originals")))
+    capture, revoked = AsyncMock(return_value=set()), AsyncMock()
     monkeypatch.setattr(notification_delegation, "enqueue_delegation_created", created)
     monkeypatch.setattr(notification_delegation, "capture_delegation_revoke", capture)
     monkeypatch.setattr(notification_delegation, "enqueue_delegation_revoked", revoked)
@@ -1929,8 +1930,8 @@ def test_project_schedule_reconsideration_submission_and_processing_order(appeal
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["DRAFT", "STARTED"])
-async def test_project_deletes_last_calibration_rule_despite_previous_completion(monkeypatch, status):
+@pytest.mark.parametrize("status,notify", [("DRAFT", True), ("STARTED", False), ("STARTED", True)])
+async def test_project_deletes_last_calibration_rule_despite_previous_completion(monkeypatch, status, notify):
     from copy import deepcopy
     from unittest.mock import AsyncMock
     from app.performance.calibration_service import canonical_flow, resolve_calibration
@@ -1941,15 +1942,26 @@ async def test_project_deletes_last_calibration_rule_despite_previous_completion
     target.settings = {"configuration_completed": True, "flow_settings": flow}
     updated = deepcopy(flow)
     removed = updated["node_settings"]["calibration-1"]["calibration"]["phases"][0]["rules"].pop()
-    db = SimpleNamespace(add=lambda row: None, commit=AsyncMock(), refresh=AsyncMock())
+    db = SimpleNamespace(add=lambda row: None, commit=AsyncMock(), refresh=AsyncMock(), scalar=AsyncMock(return_value=73))
     service = PerformanceProjectService(db)
     monkeypatch.setattr(service, "_validate_manual_opening_policy", AsyncMock())
     monkeypatch.setattr(service, "_validate_draft_conflicts", AsyncMock())
     monkeypatch.setattr(service, "_sync_node_task_times", AsyncMock())
-    delta = AsyncMock(return_value=({"revoked_tasks": 1}, set()))
+    delta = AsyncMock(return_value=({"revoked_tasks": 1}, {"C1"}))
     monkeypatch.setattr("app.performance.project_service.apply_calibration_delta", delta)
-    payload = {"flow_settings": updated, "calibration_operations": [{"operation": "delete_rule", "node_id": "calibration-1", "phase_id": "first", "rule_id": removed["rule_id"]}]}
-    await service.update_project(target, payload, actor_type="PORTAL_USER", actor_id=1)
+    async def after_commit(*args, **kwargs):
+        db.commit.assert_awaited_once()
+        return []
+    sender = AsyncMock(side_effect=after_commit)
+    monkeypatch.setattr("app.performance.calibration_service.notify_revoked_calibrators", sender)
+    payload = {"notify_calibrators": notify, "flow_settings": updated, "calibration_operations": [{"operation": "delete_rule", "node_id": "calibration-1", "phase_id": "first", "rule_id": removed["rule_id"]}]}
+    await service.update_project(target, payload, actor_type="PORTAL_USER", actor_id=1, actor_name="管理员甲")
+    if status == "STARTED" and notify:
+        db.scalar.assert_awaited_once()
+        sender.assert_awaited_once_with(db, target, {"C1"}, actor_name="管理员甲", cycle_id=73)
+    else:
+        db.scalar.assert_not_awaited()
+        sender.assert_not_awaited()
     assert target.settings["flow_settings"]["node_settings"]["calibration-1"]["calibration"]["phases"][0]["rules"] == []
     assert target.settings["flow_settings"]["node_times"] == flow["node_times"]
     assert target.settings["configuration_completed"] is (status == "STARTED")
@@ -7589,7 +7601,8 @@ async def test_project_start_freezes_rating_colors_changed_before_start(statisti
     ])
     timestamp = datetime(2026, 12, 7, tzinfo=UTC)
     rule = models.PerformanceReviewRule(id=4, name="价值观评级", review_type="评级", status="active",
-        config={"levels": old_levels}, remark="", created_at=timestamp, updated_at=timestamp)
+        config={"levels": old_levels}, remark="", created_by_type="PORTAL_USER", created_by_ref="1",
+        created_at=timestamp, updated_at=timestamp)
     question = models.PerformanceReviewQuestion(id=5, rule_id=4, description="", display_mode="标签样式")
     target = project("STARTING")
     cycle = statistics_db.cycle
@@ -10692,7 +10705,11 @@ def test_cr013_calibration_old_window_and_cross_node_distribution_guard():
 
 
 @pytest.mark.asyncio
-async def test_cr013_calibration_delta_overlap_revoke_and_readd_preserves_history():
+@pytest.mark.parametrize("start_hours,end_hours,completed,remove_phase,expected", [
+    (-1, 1, False, False, {"C1"}), (-1, 1, False, True, {"C1"}),
+    (1, 2, False, True, set()), (-2, -1, False, False, set()), (-1, 1, True, False, set()),
+])
+async def test_cr013_calibration_delta_overlap_revoke_and_readd_preserves_history(start_hours, end_hours, completed, remove_phase, expected):
     from copy import deepcopy
     from datetime import UTC, datetime, timedelta
     from app.performance.calibration_service import canonical_flow, resolve_calibration, apply_calibration_delta, calibration_task_scope
@@ -10704,7 +10721,7 @@ async def test_cr013_calibration_delta_overlap_revoke_and_readd_preserves_histor
     phase = old["node_settings"]["calibration-1"]["calibration"]["phases"][0]
     phase["rules"][0]["allow_authorize"] = True
     phase["rules"].append({**deepcopy(phase["rules"][0]), "rule_id": "second-rule", "allow_authorize": False})
-    old["node_times"] = {"calibration-1": {"phase_times": {"first": {"start_at": (now-timedelta(hours=1)).isoformat(), "end_at": (now+timedelta(hours=1)).isoformat()}}}}
+    old["node_times"] = {"calibration-1": {"phase_times": {"first": {"start_at": (now+timedelta(hours=start_hours)).isoformat(), "end_at": (now+timedelta(hours=end_hours)).isoformat()}}}}
     people = _calibration_people()
     member = people["E1"]
     node = SimpleNamespace(id=4, project_id=target.id, node_id="calibration-1", node_type="calibration", config={"calibration": resolve_calibration({"node_id": "calibration-1"}, old, people, ["E1"])})
@@ -10744,10 +10761,16 @@ async def test_cr013_calibration_delta_overlap_revoke_and_readd_preserves_histor
     assert node.config["calibration"]["phases"][0]["rule_sources"][0]["rule_id"] == "second-rule"
     assert task.revoked_at is None and delegation.status == "REVOKED"
     assert calibration_task_scope(task, node)
+    if completed:
+        task.calibration_rule_completions = {"rules": {"second-rule": {"completed_at": now.isoformat()}}}
     removed = deepcopy(new)
-    removed["node_settings"]["calibration-1"]["calibration"]["phases"][0]["rules"] = []
+    if remove_phase:
+        removed["node_settings"]["calibration-1"]["calibration"]["phases"] = []
+        removed["node_times"]["calibration-1"]["phase_times"].clear()
+    else:
+        removed["node_settings"]["calibration-1"]["calibration"]["phases"][0]["rules"] = []
     outcome, recipients = await apply_calibration_delta(db, target, new, removed, actor_type="PORTAL_USER", actor_id=1)
-    assert outcome["revoked_tasks"] == 1 and recipients == {"C1"}
+    assert outcome["revoked_tasks"] == 1 and recipients == expected
     assert task.answers == {"value": "A"} and task.draft_answers == {"value": "B"}
     assert task.status == "completed" and task.answer_version == 7 and task.submitted_at == now
     assert not calibration_task_scope(task, node)
@@ -14166,18 +14189,13 @@ async def test_revoke_task_authorization_preserves_submitted_and_draft_answers(m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("notify,node_type,mapped,delivery,expected", [
-    (True, "calibration", True, "success", "success"),
-    (True, "calibration", True, "failed", "failed"),
-    (True, "calibration", True, "preview_only", "preview_only"),
-    (True, "calibration", True, "skipped", "skipped"),
-    (True, "calibration", False, "success", "recipient_unmapped"),
-    (False, "calibration", True, "success", None),
-    (None, "calibration", True, "success", None),
-    (True, "evaluation", True, "success", None),
-    (True, "calibration", True, "forbidden", None),
+@pytest.mark.parametrize("notify,node_type,delivery", [
+    (True, "calibration", "queued"), (True, "calibration", "not_queued"),
+    (True, "calibration", "not_requested"), (False, "calibration", "not_requested"),
+    (None, "calibration", "not_requested"), (True, "evaluation", "not_requested"),
+    (True, "calibration", "forbidden"),
 ])
-async def test_calibration_revoke_notice_follows_original_setting_and_shared_delivery(monkeypatch, delegation_notice_hooks, notify, node_type, mapped, delivery, expected):
+async def test_calibration_revoke_notice_follows_original_setting_and_shared_delivery(monkeypatch, delegation_notice_hooks, notify, node_type, delivery):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as router
     from fastapi import HTTPException
@@ -14188,17 +14206,14 @@ async def test_calibration_revoke_notice_follows_original_setting_and_shared_del
     node = SimpleNamespace(project_id=3, node_type=node_type, name="校准", config={"calibration": {"role_code": "assessment.calibrator", "phases": [{"phase_id": "p1", "assignments": [{"handler_ref": "ORIGINAL", "employee_no": "E1"}]}]}})
     monkeypatch.setattr(router, "_task_management_scope", AsyncMock(return_value=set()))
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="OUTSIDE" if delivery == "forbidden" else "OPERATOR")))
-    sending = AsyncMock(return_value=SimpleNamespace(status="skipped" if delivery == "preview_only" else delivery, errors=["NOTIFICATION_PREVIEW_ONLY"] if delivery == "preview_only" else []))
+    delegation_notice_hooks.revoked.return_value = delivery
+    sending = AsyncMock()
     monkeypatch.setattr(router, "send_notification", sending)
     class Db:
-        def __init__(self): self.commits = 0; self.identity_queries = []
+        def __init__(self): self.commits = 0
         async def execute(self, statement): return SimpleNamespace(first=lambda: (task, node, project, record), scalars=lambda: SimpleNamespace(all=lambda: [record, child]))
         async def refresh(self, *args, **kwargs): pass
-        async def scalar(self, statement):
-            if statement.column_descriptions[0]["entity"] is router.User:
-                self.identity_queries.append(str(statement.compile(compile_kwargs={"literal_binds": True})))
-                return SimpleNamespace(id=42, feishu_user_id="open-original") if mapped else None
-            return project
+        async def scalar(self, statement): return project
         def add(self, item): pass
         async def commit(self): self.commits += 1
     db = Db()
@@ -14208,30 +14223,20 @@ async def test_calibration_revoke_notice_follows_original_setting_and_shared_del
         assert error.value.detail == "TASK_AUTHORIZATION_REVOKE_FORBIDDEN"
         assert record.status == child.status == "ACTIVE" and db.commits == 0
         sending.assert_not_awaited()
+        delegation_notice_hooks.revoked.assert_not_awaited()
         return
     result = await router.revoke_task_delegation(3, 7, 11, context(), db)
-    assert result == {"id": 11, "status": "REVOKED", "answer_version": 9}
+    assert result == {"id": 11, "status": "REVOKED", "answer_version": 9,
+                      **({"notification_status": delivery} if node_type == "calibration" else {})}
     assert child.status == "REPLACED" and "revoke_notification_status" not in child.authorization_settings
-    assert record.authorization_settings.get("revoke_notification_status") == expected
+    assert record.authorization_settings.get("revoke_notification_status") == (delivery if node_type == "calibration" else None)
     assert record.authorization_settings["notification_status"] == "success" and record.authorization_settings["source_rule_id"] == "rule-a"
     assert task.answers == {"grade": "A"} and task.draft_answers == {"grade": "B"} and db.commits == 1
-    if notify is True and node_type == "calibration":
-        assert len(db.identity_queries) == 1 and "'ORIGINAL'" in db.identity_queries[0]
-    else:
-        assert not db.identity_queries
-    if expected not in {None, "recipient_unmapped"}:
-        sending.assert_awaited_once()
-        config = sending.await_args.args[0]
-        assert config.receivers[0].user_ids == [42]
-        assert config.message.title_template == "绩效校准任务授权撤销通知"
-        assert "子任务已回收" in config.message.content_template
-        assert sending.await_args.kwargs == {"biz_type": "performance_task_authorization_revoke", "biz_id": "11"}
-    else:
-        sending.assert_not_awaited()
     with pytest.raises(HTTPException) as error:
         await router.revoke_task_delegation(3, 7, 11, context(), db)
     assert error.value.detail == "TASK_AUTHORIZATION_NOT_ACTIVE"
-    assert sending.await_count == (1 if expected not in {None, "recipient_unmapped"} else 0)
+    delegation_notice_hooks.revoked.assert_awaited_once()
+    sending.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -16419,7 +16424,7 @@ def task_delegation_backend(monkeypatch, delegation_notice_hooks):
         async def flush(self):
             for index, record in enumerate(self.records, 1): record.id = index
         async def commit(self): self.commits += 1
-    return SimpleNamespace(routes=routes, models=models, task=task, node=node, project=target, recipient=recipient, identity=identity, db=Db(), scope=scope, notices=notices)
+    return SimpleNamespace(routes=routes, models=models, task=task, node=node, project=target, recipient=recipient, identity=identity, db=Db(), scope=scope, notices=notices, queued=delegation_notice_hooks.created)
 
 
 @pytest.mark.asyncio
@@ -16518,18 +16523,36 @@ def test_calibration_f04_source_id_validation():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action,handlers,title,verb", [("AUTHORIZE", {"ORIGINAL", "RECIPIENT"}, "绩效任务授权通知", "已授权"), ("TRANSFER", {"RECIPIENT"}, "绩效任务转交通知", "已转交")])
-async def test_delegation_empty_reason_effective_handlers_and_operation_notice(task_delegation_backend, action, handlers, title, verb):
+@pytest.mark.parametrize("action,handlers", [("AUTHORIZE", {"ORIGINAL", "RECIPIENT"}), ("TRANSFER", {"RECIPIENT"})])
+@pytest.mark.parametrize("notify", [True, False])
+async def test_delegation_empty_reason_effective_handlers_and_operation_notice(task_delegation_backend, action, handlers, notify):
     data = task_delegation_backend
-    result = await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action=action, recipient_employee_no="RECIPIENT", notify_original=True), context(), data.db)
-    assert result["notification_status"] == "success"
+    payload = data.routes.PerformanceTaskAuthorizationPayload(action=action, recipient_employee_no="RECIPIENT", notify_original=notify, idempotency_key="operation")
+    result = await data.routes.create_task_delegation(3, 7, payload, context(), data.db)
+    assert result["notification_status"] == ("queued" if notify else "not_requested")
     assert await data.routes._task_handlers(data.db, data.task) == handlers
-    assert data.db.records[0].reason == ""
+    record, = data.db.records
+    assert record.reason == "" and record.authorization_settings["notice_owner"] == "ORIGINAL"
+    assert record.authorization_settings.get("notice_originals", []) == (["ORIGINAL"] if notify else [])
     assert data.task.handler_ref == "ORIGINAL" and data.task.answers == {"field": "history"} and data.task.draft_answers == {"field": "draft"} and data.task.answer_version == 4
+    replay = await data.routes.create_task_delegation(3, 7, payload, context(), data.db)
+    assert replay == {**result, "idempotent": True}
     assert data.db.commits == 1 and len(data.db.events) == 1
-    message = data.notices.await_args.args[0].message
-    assert message.title_template == title
-    assert message.content_template == f"项目{{{{project_name}}}}中的{{{{node_name}}}}{verb}给{{{{recipient_name}}}}处理。"
+    data.queued.assert_awaited_once()
+    data.notices.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delegation_requested_original_notice_not_queued_is_not_reported_as_delivered(task_delegation_backend):
+    data = task_delegation_backend
+    data.queued.side_effect = None
+    data.queued.return_value = False
+    payload = data.routes.PerformanceTaskAuthorizationPayload(action="AUTHORIZE", recipient_employee_no="RECIPIENT", notify_original=True, idempotency_key="no-queue")
+    for replay in (False, True):
+        result = await data.routes.create_task_delegation(3, 7, payload, context(), data.db)
+        assert result["notification_status"] == "not_queued" and result["idempotent"] == replay
+    data.queued.assert_awaited_once()
+    data.notices.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -16702,11 +16725,35 @@ async def test_delegation_transfer_replaces_previous_authorizations(task_delegat
     await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action="AUTHORIZE", recipient_employee_no="RECIPIENT"), context(), data.db)
     assert await data.routes._task_handlers(data.db, data.task) == {"ORIGINAL", "RECIPIENT"}
     data.recipient.employee_no = "TRANSFERRED"
-    await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action="TRANSFER", recipient_employee_no="TRANSFERRED", reason="  "), context(), data.db)
+    await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action="TRANSFER", recipient_employee_no="TRANSFERRED", notify_original=True), context(), data.db)
     assert [record.status for record in data.db.records] == ["REPLACED", "ACTIVE"]
     assert data.db.records[1].reason == ""
+    assert data.db.records[1].authorization_settings["notice_owner"] == "ORIGINAL"
+    assert set(data.db.records[1].authorization_settings["notice_originals"]) == {"ORIGINAL", "RECIPIENT"}
     assert await data.routes._task_handlers(data.db, data.task) == {"TRANSFERRED"}
     assert data.task.handler_ref == "ORIGINAL" and data.task.answers == {"field": "history"}
+
+    data.recipient.employee_no = "SECOND"
+    await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action="TRANSFER", recipient_employee_no="SECOND", notify_original=True), context(), data.db)
+    second = data.db.records[-1].authorization_settings
+    assert second["notice_owner"] == "TRANSFERRED" and second["notice_originals"] == ["TRANSFERRED"]
+    data.recipient.employee_no = "EXTRA"
+    await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action="AUTHORIZE", recipient_employee_no="EXTRA", notify_original=True), context(), data.db)
+    after = data.db.records[-1].authorization_settings
+    assert after["notice_owner"] == "SECOND" and after["notice_originals"] == ["SECOND"]
+    data.notices.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delegation_transfer_does_not_notify_readonly_or_retained_handlers_as_lost(task_delegation_backend):
+    data = task_delegation_backend
+    for recipient, readonly in (("READONLY", True), ("RECIPIENT", False)):
+        record = data.models.PerformanceNodeTaskAuthorization(task_id=7, project_id=3, cycle_ref="C1", authorization_type="AUTHORIZE", grantor_employee_no="ORIGINAL", recipient_employee_no=recipient, status="ACTIVE", read_only=readonly, authorization_settings={})
+        data.db.add(record)
+    await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(action="TRANSFER", recipient_employee_no="RECIPIENT", notify_original=True), context(), data.db)
+    assert data.db.records[-1].authorization_settings["notice_originals"] == ["ORIGINAL"]
+    assert await data.routes._task_handlers(data.db, data.task) == {"RECIPIENT"}
+    data.notices.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -17391,7 +17438,8 @@ async def test_delegation_idempotency_survives_completion_and_lost_permission(ta
     data.scope.side_effect = HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     again = await data.routes.create_task_delegation(3, 7, payload, context(), data.db)
     assert again == {**first, "status": status, "idempotent": True}
-    assert len(data.db.records) == len(data.db.events) == data.db.commits == data.notices.await_count == 1
+    assert len(data.db.records) == len(data.db.events) == data.db.commits == data.queued.await_count == 1
+    data.notices.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -17406,7 +17454,8 @@ async def test_delegation_idempotency_rejects_changed_body_before_state_checks(t
     with pytest.raises(HTTPException) as error:
         await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(**{**body, **change}), context(), data.db)
     assert (error.value.status_code, error.value.detail) == (409, "TASK_IDEMPOTENCY_CONFLICT")
-    assert len(data.db.records) == len(data.db.events) == data.db.commits == data.notices.await_count == 1
+    assert len(data.db.records) == len(data.db.events) == data.db.commits == data.queued.await_count == 1
+    data.notices.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -17432,7 +17481,8 @@ async def test_delegation_same_active_transfer_recipient_new_key_is_conflict(tas
     with pytest.raises(HTTPException) as error:
         await data.routes.create_task_delegation(3, 7, data.routes.PerformanceTaskAuthorizationPayload(**body, idempotency_key="two"), context(), data.db)
     assert (error.value.status_code, error.value.detail) == (409, "TASK_ALREADY_TRANSFERRED")
-    assert len(data.db.records) == len(data.db.events) == data.db.commits == data.notices.await_count == 1
+    assert len(data.db.records) == len(data.db.events) == data.db.commits == data.queued.await_count == 1
+    data.notices.assert_not_awaited()
 
 
 @pytest.mark.asyncio

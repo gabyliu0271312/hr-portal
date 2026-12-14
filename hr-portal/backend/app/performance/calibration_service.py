@@ -214,6 +214,7 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
     from sqlalchemy import select
     from app.performance.models import PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceAuthorizationSnapshotPerson, PerformanceNodeTask, PerformanceNodeTaskAuthorization
     from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+    from app.performance.calibration_workspace_service import responsibility_completed
     from app.performance.project_service import _parse_time
     nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id, PerformanceProjectNodeSnapshot.node_type == "calibration").order_by(PerformanceProjectNodeSnapshot.id).with_for_update().execution_options(populate_existing=True))).scalars().all())
     snapshot = await db.scalar(select(PerformanceProjectMemberSnapshot).where(PerformanceProjectMemberSnapshot.project_id == project.id).order_by(PerformanceProjectMemberSnapshot.id.desc()))
@@ -304,7 +305,10 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
             if assignment is None:
                 task.revoked_at = now
                 outcome["revoked_tasks"] += 1
-                notify.add(task.handler_ref)
+                window = calibration_phase_window(old_flow, node, task.phase_id)
+                start, end = (task.available_at, task.due_at) if window is None else (_parse_time(window.get("start_at")), _parse_time(window.get("end_at")))
+                if start is not None and end is not None and start <= now < end and not responsibility_completed(task, node):
+                    notify.add(task.handler_ref)
                 PerformanceAuditService(db).append_event(AuditEventInput(event_type="CALIBRATION_TASK_REVOKED", cycle_ref=project.cycle_ref, actor_type=actor_type, actor_ref=str(actor_id), employee_no=task.target_employee_no, subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id), after_state={"reason": "calibration_source_removed", "project_id": project.id, "revoked_at": now.isoformat()}))
             records = list((await db.execute(select(PerformanceNodeTaskAuthorization).where(PerformanceNodeTaskAuthorization.task_id == task.id, PerformanceNodeTaskAuthorization.status == "ACTIVE").with_for_update())).scalars().all())
             by_record = {record.id: record for record in records}
@@ -334,20 +338,29 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
     return outcome, notify
 
 
-async def notify_revoked_calibrators(db, project, handlers):
+CALIBRATION_REMOVED_TITLE = "校准任务已被删除"
+CALIBRATION_REMOVED_BODY = "{{actor_name}} 删除了你的校准任务，你无需再完成该任务，但已修改的绩效结果仍然生效。"
+
+
+async def notify_revoked_calibrators(db, project, handlers, *, actor_name, cycle_id):
     from app.integrations.feishu.notification_service import send_formal_performance_notification as send_notification
     from app.integrations.feishu.receiver_resolver import performance_notification_config
-    from app.integrations.feishu.schemas import MessageConfig
-    from app.performance.lifecycle_notifications import bold_card_name
+    from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
+    from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, performance_notice_url
 
+    url = performance_notice_url(f"/performance/workbench?cycle_id={cycle_id}") if cycle_id else None
+    if not url or not actor_name:
+        return [{"employee_no": handler, "status": "failed", "errors": ["CALIBRATION_NOTICE_CONTEXT_MISSING"]} for handler in sorted(handlers)]
     results = []
     for handler in sorted(handlers):
         try:
-            config = await performance_notification_config(db, handler, message=MessageConfig(title_template="校准任务已删除", content_template="绩效项目“{{project_name}}”中你的部分校准任务已删除，请查看最新任务。"))
+            config = await performance_notification_config(db, handler,
+                message=MessageConfig(title_template=CALIBRATION_REMOVED_TITLE, content_template=CALIBRATION_REMOVED_BODY),
+                card_button=CardButtonConfig(enabled=True, text=PERFORMANCE_CARD_BUTTON, url=url))
             if config is None:
                 results.append({"employee_no": handler, "status": "recipient_unmapped"})
                 continue
-            result = await send_notification(config, {"project_name": bold_card_name(project.name)}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
+            result = await send_notification(config, {"actor_name": actor_name}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
             await db.commit()
             results.append({"employee_no": handler, "status": result.status, "errors": result.errors})
         except Exception:

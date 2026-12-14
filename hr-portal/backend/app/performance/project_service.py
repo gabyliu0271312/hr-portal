@@ -1294,7 +1294,7 @@ class PerformanceProjectService:
         await self.db.refresh(project)
         return project
 
-    async def update_project(self, project: PerformanceProject, payload: dict[str, Any], *, actor_type: str, actor_id: int) -> PerformanceProject:
+    async def update_project(self, project: PerformanceProject, payload: dict[str, Any], *, actor_type: str, actor_id: int, actor_name=None) -> PerformanceProject:
         if isinstance(project, PerformanceProject):
             from app.performance.models import PerformanceTemplate
             original_template = (project.settings or {}).get("template_id")
@@ -1388,7 +1388,8 @@ class PerformanceProjectService:
         await self.db.refresh(project)
         if payload.get("notify_calibrators") and notify:
             from app.performance.calibration_service import notify_revoked_calibrators
-            project.calibration_change_result["notification_results"] = await notify_revoked_calibrators(self.db, project, notify)
+            cycle_id = await self.db.scalar(select(PerformanceCycle.id).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+            project.calibration_change_result["notification_results"] = await notify_revoked_calibrators(self.db, project, notify, actor_name=actor_name, cycle_id=cycle_id)
         return project
 
     def _expired_node_names(self, nodes: list[dict], flow: dict[str, Any]) -> list[str]:
