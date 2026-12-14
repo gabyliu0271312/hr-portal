@@ -134,6 +134,50 @@ def grant(data, identity, task_id, recipient, parent=None, source="a", mode="NON
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delegate_first", [True, False])
+async def test_workbench_calibration_follows_each_actors_open_scopes(data, monkeypatch, delegate_first):
+    grant(data, 81, 1, "SECRET")
+    grant(data, 82, 2, "E2", readonly=True)
+    data.session.commit()
+    future = datetime(2099, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(routes, "_task_window", lambda t, *_: (future if t.phase_id == "p2" else None, None))
+
+    async def counts(actor):
+        data.actor.actor_ref = actor
+        result = []
+        for state in ("pending", "completed"):
+            items = await routes.workbench_tasks(1, state, None, data.db)
+            result.append([(i["task_id"], i["pending_count"], i["completed_count"]) for i in items])
+        return result
+
+    async def finish(actor, rule):
+        data.actor.actor_ref = actor
+        rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+        row = next(r for r in rows if r["project_id"] == 1 and r["phase_id"] == "p1" and r["source_rule_id"] == rule)
+        payload = routes.CalibrationCompletionPayload(node_id=row["node_id"], phase_id=row["phase_id"], scope_key=row["scope_key"])
+        preview = await completion.preview_completion(data.db, 1, payload, None)
+        await completion.confirm_completion(data.db, 1, routes.CalibrationCompletionConfirmPayload(
+            **payload.model_dump(), scope_version=preview["scope_version"]), None)
+        data.session.expire_all()
+
+    assert await counts("E2") == [[], []]
+    assert await counts("SECRET") == [[(1, 1, 0)], []]
+    if delegate_first:
+        await finish("SECRET", "a")
+        assert await counts("SECRET") == [[], [(1, 0, 1)]]
+    assert await counts("H") == [[(1, 2, 0)], []]
+    await finish("H", "a")
+    assert await counts("H") == [[(1, 1, 1)], []]
+    await finish("H", "b")
+    assert await counts("H") == [[], [(1, 0, 2)]]
+    if not delegate_first:
+        assert await counts("SECRET") == [[(1, 1, 0)], []]
+        await finish("SECRET", "a")
+    assert await counts("SECRET") == [[], [(1, 0, 1)]]
+    assert data.tasks[0].status == "pending" and data.tasks[0].submitted_at is None
+
+
+@pytest.mark.asyncio
 async def test_visible_adjusters_use_only_current_frozen_phase_and_effective_grants(data, monkeypatch):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient

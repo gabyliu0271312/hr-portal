@@ -5064,9 +5064,11 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
     first.settings.update({"template_id": 101, "flow_settings": {}})
     second.settings.update({"template_id": 102, "flow_settings": {}})
     first_node = SimpleNamespace(id=11, project_id=1, node_id="review", node_type="evaluation", node_order=1, name="旧名称", config={})
-    second_node = SimpleNamespace(id=12, project_id=2, node_id="cal", node_type="calibration", node_order=1, name="校准", config={})
+    second_node = SimpleNamespace(id=12, project_id=2, node_id="cal", node_type="calibration", node_order=1, name="校准", config={"calibration": {
+        "role_code": "assessment.calibrator", "phases": [{"phase_id": "p1", "assignments": [{"handler_ref": "E001", "employee_no": "E002"}]}],
+    }})
     pending = SimpleNamespace(id=21, project_id=1, status="pending", submitted_at=None, task_kind="evaluation", phase_id=None, available_at=None, due_at=None)
-    completed = SimpleNamespace(id=22, project_id=2, status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), task_kind="calibration", phase_id=None, available_at=None, due_at=None)
+    completed = SimpleNamespace(id=22, project_id=2, cycle_ref=second.cycle_ref, node_snapshot_id=12, status="pending", submitted_at=None, task_kind="calibration", phase_id="p1", handler_ref="E001", target_employee_no="E002", calibration_completed_at=datetime(2026, 9, 20, tzinfo=UTC), available_at=None, due_at=None)
     workflows = [SimpleNamespace(template_id=101, nodes=[{"node_id": "review", "name": "上级评估"}]), SimpleNamespace(template_id=102, nodes=[])]
     access = _frontend_access(cycles=[cycle], workbench_projects=[(first, cycle), (second, cycle)])
     monkeypatch.setattr(routes, "resolve_frontend_access", AsyncMock(return_value=access))
@@ -5084,6 +5086,8 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: workflows))
             if "performance_project_node_snapshots" in sql and "performance_node_tasks" not in sql:
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [first_node, second_node]))
+            if "FROM performance_node_task_authorizations" in sql and "FROM performance_project_node_snapshots" not in sql:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
             return SimpleNamespace(all=lambda: [(first_node, pending), (second_node, completed)])
 
     db = Db()
@@ -5096,7 +5100,7 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
     task_query = next(query for query in db.queries if "performance_node_tasks" in str(query))
     task_sql = str(task_query.compile(compile_kwargs={"literal_binds": True}))
     assert "performance_node_task_authorizations" in task_sql and "TRANSFER" in task_sql
-    assert len(db.queries) == 5
+    assert len(db.queries) == 6
 
 
 @pytest.mark.asyncio
@@ -5134,8 +5138,8 @@ async def test_workbench_task_groups_keep_pending_future_and_calibration_semanti
     complete_task = SimpleNamespace(id=22, project_id=1, status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), task_kind="calibration", phase_id=None, available_at=None, due_at=None, calibration_completed_at=datetime(2026, 9, 20, tzinfo=UTC), calibration_rule_completions=None)
     rows = [(open_node, open_task), (future_node, future_task), (calibration_node, complete_task)]
     now = datetime(2026, 9, 20, tzinfo=UTC)
-    pending = routes._workbench_task_groups(rows, "pending", {1: project}, {}, now)
-    completed = routes._workbench_task_groups(rows, "completed", {1: project}, {}, now)
+    pending = routes._workbench_task_groups(rows, "pending", {1: project}, {}, now, {22: True})
+    completed = routes._workbench_task_groups(rows, "completed", {1: project}, {}, now, {22: True})
     assert [item["node_id"] for item in pending] == ["open"]
     assert [item["node_id"] for item in completed] == ["cal"]
     assert completed[0]["completed_count"] == 1

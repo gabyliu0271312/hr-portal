@@ -333,6 +333,54 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
     return (cycle, projects, {project.id: {employee for employee in scopes[project.id] if (project.id, employee) in selected} for project in projects}), items, schema
 
 
+async def _allowed_targets(db, project, context):
+    from app.performance import projects_router as routes
+    if getattr(context, "management_role", None):
+        try:
+            return await routes._project_data_scope(context, project, db, "performance.frontend.data-view")
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+            return set()
+    return None
+
+
+async def workbench_completion(db, rows, projects, actors, context, now):
+    from app.performance import projects_router as routes
+    by_node, node_for_task = {}, {}
+    for node, task in rows:
+        if (node.node_type == "calibration" and task.task_kind == "calibration"
+                and task.project_id == node.project_id and task.cycle_ref == projects[node.project_id].cycle_ref):
+            by_node.setdefault(node.id, (node, []))[1].append(task)
+            node_for_task[task.id] = node.id
+    if not by_node:
+        return {}
+    grants = (await db.execute(select(PerformanceNodeTaskAuthorization).where(
+        PerformanceNodeTaskAuthorization.task_id.in_(node_for_task.keys()),
+        PerformanceNodeTaskAuthorization.status == "ACTIVE",
+    ).order_by(PerformanceNodeTaskAuthorization.id))).scalars().all()
+    by_node_grants = {}
+    for grant in grants:
+        node_id = node_for_task[grant.task_id]
+        node, _ = by_node[node_id]
+        if grant.project_id == node.project_id and grant.cycle_ref == projects[node.project_id].cycle_ref:
+            by_node_grants.setdefault(node_id, []).append(grant)
+    completed, allowed = {}, {}
+    for node, tasks in by_node.values():
+        project = projects[node.project_id]
+        if project.id not in allowed:
+            allowed[project.id] = await _allowed_targets(db, project, context)
+        groups, _ = await project_scopes(db, project, node, actors[project.id], context,
+            tasks=tasks, records=by_node_grants.get(node.id, []), allowed_targets=allowed[project.id])
+        for group in groups:
+            if group["read_only"] or not all(routes._task_is_available(t, node, project, now) for t in group["tasks"]):
+                continue
+            done = group_completed(group)
+            for task in group["tasks"]:
+                completed[task.id] = completed.get(task.id, True) and done
+    return completed
+
+
 async def list_scopes(db, cycle_id, context):
     from app.performance import projects_router as routes
     cycle = await routes._get_cycle(db, cycle_id)
@@ -379,15 +427,7 @@ async def list_scopes(db, cycle_id, context):
     for project in projects:
         project_tasks = tasks_by_project.get(project.id, [])
         project_records = records_by_project.get(project.id, [])
-        allowed_targets = None
-        if getattr(context, "management_role", None):
-            try:
-                allowed_targets = await routes._project_data_scope(context, project, db, "performance.frontend.data-view")
-            except HTTPException as error:
-                if error.status_code == 403:
-                    allowed_targets = set()
-                else:
-                    raise
+        allowed_targets = await _allowed_targets(db, project, context)
         for node in nodes_by_project.get(project.id, []):
             groups, _records = await project_scopes(
                 db, project, node, str(actor.actor_ref), context,
