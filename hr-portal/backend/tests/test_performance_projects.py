@@ -13166,10 +13166,53 @@ async def test_fuse_off_still_preview_only_even_when_blocked(monkeypatch):
 
 
 def test_calibration_completion_counts_handlers_not_individual_reviewees():
-    from app.performance.projects_router import _completion_task_counts
-    node = SimpleNamespace(project_id=3, node_type="calibration", config={"calibration": {"role_code": "assessment.calibrator", "phases": [{"phase_id": "p1", "assignments": [{"handler_ref": handler, "employee_no": employee} for handler, employee in [("M1", "E1"), ("M1", "E2"), ("M2", "E3")]]}]}})
-    tasks = [SimpleNamespace(project_id=3, task_kind="calibration", phase_id="p1", handler_ref=handler, target_employee_no=employee, status=state, submitted_at=None, calibration_completed_at="2026-11-11" if state == "completed" else None) for handler, employee, state in [("M1", "E1", "completed"), ("M1", "E2", "pending"), ("M2", "E3", "completed")]]
-    assert _completion_task_counts(node, tasks) == (1, 2)
+    from app.performance.calibration_workspace_service import management_progress
+    project = SimpleNamespace(id=3, cycle_ref="cycle")
+    node = SimpleNamespace(id=11, project_id=3, node_type="calibration", config={"calibration": {"role_code": "assessment.calibrator", "phases": [{"phase_id": "p1", "assignments": [{"handler_ref": handler, "employee_no": employee} for handler, employee in [("M1", "E1"), ("M1", "E2"), ("M2", "E3")]]}]}})
+    tasks = [SimpleNamespace(id=i, project_id=3, task_kind="calibration", phase_id="p1", handler_ref=handler, target_employee_no=employee, status=state, submitted_at=None, calibration_completed_at="2026-11-11" if state == "completed" else None) for i, (handler, employee, state) in enumerate([("M1", "E1", "completed"), ("M1", "E2", "pending"), ("M2", "E3", "completed")], 1)]
+    assert management_progress(project, node, tasks, {}) == (1, 2, {2: {"M1"}})
+
+
+@pytest.mark.asyncio
+async def test_calibration_overview_and_department_count_writable_groups():
+    from app.performance import projects_router as routes
+    project = SimpleNamespace(id=3, cycle_ref="cycle", settings={})
+    members = [SimpleNamespace(employee_no=f"E{i}", department="Dept") for i in range(4)]
+    phases, tasks = [], []
+    for phase, handler in [("first", "original"), ("added", "later")]:
+        phases.append({"phase_id": phase, "assignments": [{"handler_ref": handler, "employee_no": m.employee_no,
+            "source_rule_ids": [phase]} for m in members], "rule_sources": [{"rule_id": phase, "rule": {"scope": "PROJECT_ALL"}}]})
+        for member in members:
+            tasks.append(SimpleNamespace(id=len(tasks) + 1, project_id=3, node_snapshot_id=11, phase_id=phase,
+                target_employee_no=member.employee_no, handler_ref=handler, task_kind="calibration", status="completed",
+                available_at=None, due_at=None, submitted_at=None, calibration_rule_completions=None))
+    node = SimpleNamespace(id=11, node_id="cal", project_id=3, node_type="calibration", name="校准",
+        config={"calibration": {"role_code": "assessment.calibrator", "phases": phases}})
+    def grant(id, status="ACTIVE", read_only=False, **settings):
+        return SimpleNamespace(id=id, task_id=1, project_id=3, cycle_ref="cycle", authorization_type="AUTHORIZE",
+            grantor_employee_no="original", recipient_employee_no=f"assistant{id}", status=status, read_only=read_only,
+            authorization_settings={"source_rule_id": "first", **settings})
+    assistant = grant(1)
+    grants = [assistant, grant(2, read_only=True), grant(3, parent_authorization_id=2), grant(4, status="REVOKED"), grant(5, parent_authorization_id=4)]
+    class Db:
+        async def scalar(self, statement): return 22
+        async def execute(self, statement):
+            model = statement.column_descriptions[0]["entity"]
+            rows = {routes.PerformanceProjectMember: members, routes.PerformanceProjectNodeSnapshot: [node],
+                routes.PerformanceNodeTask: tasks, routes.PerformanceNodeTaskAuthorization: grants, routes.PerformanceResultOpening: []}[model]
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+    async def check(done):
+        overview = next(n for n in await routes._project_completion_nodes([project], Db()) if n['key'] == 'calibration')
+        department = (await routes._department_completion_rows([(project, None)], Db()))['rows'][0]['metrics']['calibration']
+        assert (overview['completed_count'], overview['total_count'], overview['can_remind']) == (done, 3, done < 3)
+        assert (department['completed_count'], department['total_count']) == (done, 3)
+    await check(0)
+    assistant.authorization_settings['calibration_completed_at'] = 'done'
+    await check(1)
+    for task in tasks[:4]: task.calibration_rule_completions = {'rules': {'first': {'completed_by': 'original'}}}
+    await check(2)
+    for task in tasks[4:]: task.calibration_rule_completions = {'rules': {'added': {'completed_by': 'later'}}}
+    await check(3)
 
 
 @pytest.mark.asyncio

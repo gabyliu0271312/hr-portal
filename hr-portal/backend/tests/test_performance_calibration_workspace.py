@@ -240,6 +240,166 @@ def grant(data, identity, task_id, recipient, parent=None, source="a", mode="NON
 
 
 @pytest.fixture
+def management_calibration_reminders(data, monkeypatch):
+    from uuid import uuid4
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.performance import batch_reminders as batch
+    from app.performance.auth_context import PerformanceAccessContext
+    from app.scheduler.models import ScheduledJob
+
+    db, project, task = data.db, data.projects[0], data.tasks[0]
+    grant(data, 81, task.id, "SECRET")
+    grant(data, 82, task.id, "E2")
+    grant(data, 83, task.id, "E1", readonly=True)
+    data.tasks[2].revoked_at = datetime.now(UTC)
+    data.session.commit()
+    ScheduledJob.__table__.create(data.session.get_bind())
+    db.info = data.session.info
+    manager = PerformanceAccessContext(subject_type="PORTAL_USER", subject_id=8, display_name="项目管理员",
+        account_type=None, portal_entry_permissions=(), role_grants=(), permission_codes=())
+    monkeypatch.setattr(routes, "_managed_completion_projects", AsyncMock(return_value=[(project, None)]))
+    monkeypatch.setattr(batch, "load_owner", AsyncMock(return_value=manager))
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"other": []}))
+    monkeypatch.setattr(routes, "resolve_subject_visibility_role", AsyncMock(return_value="other"))
+    monkeypatch.setattr(routes, "hydrate_task_people_rows", AsyncMock())
+    monkeypatch.setattr(routes, "hydrate_avatar_bindings", AsyncMock())
+    monkeypatch.setattr("app.integrations.feishu.notification_service._global_delivery_mode", AsyncMock(return_value="normal"))
+    monkeypatch.setattr(routes, "deliverable_performance_employees", AsyncMock(return_value={"H", "E1", "E2", "SECRET"}))
+    send = AsyncMock(return_value=(True, None, None))
+    monkeypatch.setattr(routes, "_send_performance_task_reminder", send)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: manager
+    app.dependency_overrides[routes.get_session] = lambda: db
+
+    async def finish(person, rule):
+        data.actor.actor_ref = person
+        rows = (await workspace.list_scopes(db, 1, None))["tasks"]
+        row = next(r for r in rows if r["project_id"] == project.id and r["phase_id"] == "p1" and r["source_rule_id"] == rule)
+        payload = routes.CalibrationCompletionPayload(node_id="cal", phase_id="p1", scope_key=row["scope_key"])
+        preview = await completion.preview_completion(db, project.id, payload, None)
+        await completion.confirm_completion(db, project.id, routes.CalibrationCompletionConfirmPayload(
+            **payload.model_dump(), scope_version=preview["scope_version"]), None)
+        data.session.expire_all()
+        data.actor.actor_ref = "MANAGER"
+
+    async def listed(employee="E1"):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/performance/project-management/reminder-people", params={
+                "cycle_id": 1, "node_key": "calibration", **({"employee_no": employee} if employee else {})})
+        assert response.status_code == 200
+        return response.json()
+
+    async def queue(ids, employee="E1"):
+        request = batch.ReminderRequest(cycle_id=1, node_key="calibration", skip_recently_reminded=False,
+            request_id=uuid4(), selection={"is_select_all": False, "selected_task_ids": ids,
+                "deselected_task_ids": [], "employee_no": employee})
+        return await db.get(ScheduledJob, await batch.accept_request(request, manager, db))
+
+    data.actor.actor_ref = "MANAGER"
+    return SimpleNamespace(db=db, task=task, send=send, finish=finish, listed=listed, queue=queue)
+
+
+@pytest.mark.asyncio
+async def test_management_calibration_reminder_people_after_grade_submission(management_calibration_reminders):
+    scene = management_calibration_reminders
+    scene.task.status, scene.task.submitted_at = "completed", datetime.now(UTC)
+    await scene.db.commit()
+
+    async def assert_targets(*people):
+        page = await scene.listed()
+        assert page["total"] == page["selectable_count"] == len(page["items"]) == int(bool(people))
+        if people:
+            row, = page["items"]
+            assert row["task_id"] == row["aggregate_task_id"] == scene.task.id and row["selectable"]
+            expected_names = {f"姓名{person}" for person in people}
+            assert set(row["reminder_target"].split("、")) == expected_names
+            assert {p["display_name"] for p in row["reminder_targets"]} == expected_names
+
+    await assert_targets("H", "SECRET", "E2")
+    await scene.finish("H", "a")
+    await assert_targets("H", "SECRET", "E2")
+    await scene.finish("H", "b")
+    await assert_targets("SECRET", "E2")
+    await scene.finish("SECRET", "a")
+    await assert_targets("E2")
+    await scene.finish("E2", "a")
+    await assert_targets()
+    scene.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_management_calibration_sync_remind_only_unfinished_handler(management_calibration_reminders):
+    scene = management_calibration_reminders
+    await scene.finish("H", "a")
+    await scene.finish("H", "b")
+    await scene.finish("SECRET", "a")
+    scene.task.status, scene.task.submitted_at = "completed", datetime.now(UTC)
+    await scene.db.commit()
+    payload = routes.CycleReminderTasksPayload(cycle_id=1, node_key="calibration", task_ids=[scene.task.id], skip_recently_reminded=False)
+    result = await routes.project_management_remind(payload, SimpleNamespace(management_role="project_admin"), scene.db)
+    assert result["accepted_task_ids"] == [scene.task.id]
+    assert [call.args[0].handler_ref for call in scene.send.await_args_list] == ["E2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_last", [False, True], ids=["send-remaining", "skip-all-completed"])
+async def test_management_calibration_reminder_rechecks_each_handler_at_dispatch(management_calibration_reminders, finish_last):
+    from app.performance import batch_reminders as batch
+
+    scene = management_calibration_reminders
+    row, = (await scene.listed())["items"]
+    selected_id = row["task_id"]
+    job = await scene.queue([selected_id])
+    assert await batch.prepare_next(job, scene.db, run_id=1)
+    await scene.db.commit()
+    await scene.finish("H", "a")
+    await scene.finish("H", "b")
+    await scene.finish("SECRET", "a")
+    if finish_last:
+        await scene.finish("E2", "a")
+    remaining = [] if finish_last else ["E2"]
+    scene.send.assert_not_awaited()
+    processed, _ = await batch.dispatch(job, scene.db)
+    assert [call.args[0].handler_ref for call in scene.send.await_args_list] == remaining
+    assert processed == len(remaining)
+    assert job.payload["outcomes"] == [{"task_id": selected_id, "status": "skipped" if finish_last else "success"}]
+
+
+@pytest.mark.asyncio
+async def test_management_calibration_reminder_regroups_diverging_claims(data, management_calibration_reminders):
+    from app.performance import batch_reminders as batch
+
+    scene = management_calibration_reminders
+    first, second = data.tasks[:2]
+    grant(data, 84, second.id, "SECRET")
+    grant(data, 85, second.id, "E2")
+    data.tasks[3].revoked_at = datetime.now(UTC)
+    await scene.db.commit()
+    selected = [row["task_id"] for row in (await scene.listed(None))["items"]]
+    assert set(selected) == {first.id, second.id}
+    job = await scene.queue(selected, None)
+    assert await batch.prepare_next(job, scene.db, run_id=1)
+    assert {claim["task_id"] for claim in job.payload["dispatch"]} == set(selected)
+    await scene.db.commit()
+
+    await scene.finish("H", "a")
+    assert (await batch.dispatch(job, scene.db))[0] == 1
+    outcome, = job.payload["outcomes"]
+    assert outcome["status"] == "success"
+    assert await batch.prepare_next(job, scene.db, run_id=2)
+    assert job.payload["dispatch"] == [{"task_id": (set(selected) - {outcome['task_id']}).pop()}]
+    await scene.db.commit()
+    assert (await batch.dispatch(job, scene.db))[0] == 1
+    assert not await batch.prepare_next(job, scene.db, run_id=3)
+    assert job.payload["state"] == "completed"
+    assert sorted((row["task_id"], row["status"]) for row in job.payload["outcomes"]) == [(first.id, "success"), (second.id, "success")]
+    assert sorted((call.args[0].id, call.args[0].handler_ref) for call in scene.send.await_args_list) == [
+        (first.id, "E2"), (first.id, "H"), (first.id, "SECRET"), (second.id, "E2"), (second.id, "SECRET")]
+
+
+@pytest.fixture
 def delegation_notices(data, monkeypatch):
     from app.performance import notification_delegation as notices
 

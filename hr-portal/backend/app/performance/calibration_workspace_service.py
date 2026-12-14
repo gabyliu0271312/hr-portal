@@ -136,12 +136,15 @@ def scope_key(project, node, phase_id, handler, rule_id, records=()):
     return "cal-" + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
 
+_ALL_CALIBRATORS = object()
+
+
 def scope_groups(project, node, tasks, records, actor_ref):
     from app.performance import projects_router as routes
     by_id = {task.id: task for task in tasks}
     records = [record for record in records if record.task_id in by_id and record.project_id == project.id and record.cycle_ref == project.cycle_ref and record.status == "ACTIVE"]
     transferred = {record.task_id for record in records if record.authorization_type == "TRANSFER"}
-    owned = [task for task in tasks if str(task.handler_ref) == actor_ref and task.id not in transferred]
+    owned = [task for task in tasks if (actor_ref is _ALL_CALIBRATORS or str(task.handler_ref) == actor_ref) and task.id not in transferred]
     result = []
     for (phase_id, handler, rule_id), values in routes._calibration_rule_task_groups(node, owned, None).items():
         result.append({"scope_key": scope_key(project, node, phase_id, handler, rule_id), "tasks": values, "authorizations": [], "source_rule_ids": [rule_id] if rule_id is not None else None, "source_rule_id": rule_id, "mode": "INHERIT", "read_only": False})
@@ -154,7 +157,7 @@ def scope_groups(project, node, tasks, records, actor_ref):
         by_record = {record.id: record for record in active}
         for group in delegated:
             first = group[0]
-            if first.recipient_employee_no != actor_ref:
+            if actor_ref is not _ALL_CALIBRATORS and first.recipient_employee_no != actor_ref:
                 continue
             chain = [first]
             while (chain[-1].authorization_settings or {}).get("parent_authorization_id") is not None:
@@ -266,10 +269,35 @@ async def resolve_scope(db, project_id, node_id, key, context, *, lock=False, ph
     raise HTTPException(404, "TASK_NOT_FOUND")
 
 
-def group_completed(group):
+def _group_entries(group):
     if group["authorizations"]:
-        return all((record.authorization_settings or {}).get("calibration_completed_at") for record in group["authorizations"])
-    return all(rule_completed(task, group["source_rule_id"]) for task in group["tasks"])
+        for record in group["authorizations"]:
+            yield record.task_id, record.recipient_employee_no, bool((record.authorization_settings or {}).get("calibration_completed_at"))
+    else:
+        for task in group["tasks"]:
+            yield task.id, task.handler_ref, rule_completed(task, group["source_rule_id"])
+
+
+def group_completed(group):
+    return all(done for _, _, done in _group_entries(group))
+
+
+def management_progress(project, node, tasks, grants_by_task):
+    tasks = [task for task in tasks if calibration_task_scope(task, node)]
+    records = [record for task in tasks for record in grants_by_task.get(task.id, ())]
+    completed = total = 0
+    pending = {}
+    for group in scope_groups(project, node, tasks, records, _ALL_CALIBRATORS):
+        if group["read_only"]:
+            continue
+        total += 1
+        finished = True
+        for task_id, handler, done in _group_entries(group):
+            if not done:
+                pending.setdefault(task_id, set()).add(handler)
+                finished = False
+        completed += finished
+    return completed, total, pending
 
 
 async def analysis_scope(db, cycle_id, keys, context):
