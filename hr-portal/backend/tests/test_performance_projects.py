@@ -11067,21 +11067,21 @@ async def test_calibration_drawer_projects_shared_submission_and_own_window(cali
     monkeypatch.setattr(data.routes, "resolve_trusted_performance_actor", AsyncMock(return_value=SimpleNamespace(actor_ref="C1", actor_type="EMPLOYEE")))
     monkeypatch.setattr(data.routes, "resolve_subject_visibility_role", AsyncMock(return_value="other"))
     monkeypatch.setattr(data.routes, "load_subject_visibility_rules", AsyncMock(return_value={"other": []}))
-    reminder = AsyncMock(return_value=state == "open")
-    monkeypatch.setattr(member_reminders, "can_remind_member", reminder)
+    reminder = AsyncMock(return_value=final_task.id if state == "open" else None)
+    monkeypatch.setattr(member_reminders, "calibration_result_reminder_task_id", reminder)
     access = context()
     detail = await data.routes._template_task_detail(data.task, data.node, access, data.db, view="drawer")
     submitted = state in {"final_submitted_empty", "calibration_submitted"}
     assert detail["calibration_result"] == {"node_id": "final", "node_name": "年度终评", "content_page_name": "年度评估填写",
         "submitted": submitted, "status": "completed" if submitted else "not_started" if state == "not_started" else "pending",
-        "can_remind": state == "open"}
+        "can_remind": state == "open", "task_id": final_task.id if state == "open" else None}
     assert (detail["task_id"], detail["node_id"], detail["phase_id"], detail["deadline_at"]) == (data.task.id, "cal", "first", deadline)
     assert detail["editable"] is detail["submit_allowed"] is (state != "expired")
     assert "不共享的草稿" not in str(detail["answers"])
     if submitted:
         reminder.assert_not_awaited()
     else:
-        reminder.assert_awaited_once_with(project, "E1", access, data.db, source_task_id=data.task.id, node_id="final")
+        reminder.assert_awaited_once_with(project, data.task, data.final, access, data.db)
     if state == "expired":
         with pytest.raises(HTTPException) as exc:
             await data.routes._save_self_summary(data.task.id, data.routes.SelfSummaryAnswersPayload(answers={"editable": "已截止"}), True, access, data.db, "evaluation")

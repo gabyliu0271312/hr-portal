@@ -859,12 +859,13 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     } finally { wrapper.unmount() }
   })
 
-  it.each(['fill', 'remind', 'readonly', 'expired'])('shows the unsubmitted final result tab with the %s calibration action', async state => {
+  it.each(['fill', 'remind', 'readonly', 'expired', 'missing-target', 'source-as-target'])('shows the unsubmitted final result tab with the %s calibration action', async state => {
     vi.setSystemTime(new Date('2026-12-02T12:30:00Z'))
     const expired = state === 'expired'
     vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({
       ...structuredClone(task), task_kind: 'calibration', node_id: 'cal', node_name: '自定义校准名', project_id: 3, phase_id: 'p2',
-      calibration_result: { node_id: 'final', node_name: '年度绩效评估', content_page_name: '终评填写', submitted: false, can_remind: state !== 'readonly' },
+      calibration_result: { node_id: 'final', node_name: '年度绩效评估', content_page_name: '终评填写', submitted: false, can_remind: state !== 'readonly',
+        task_id: state === 'missing-target' ? undefined : state === 'source-as-target' ? 145 : 207 },
       deadline_at: expired ? '2026-12-02T12:15:00Z' : '2026-12-02T13:00:00Z',
       submitted_at: null, editable: expired || state === 'fill', submit_allowed: expired || state === 'fill', answers: {},
     })
@@ -890,9 +891,10 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     } else if (state === 'remind') {
       expect(action?.textContent).toContain('催办')
       action?.click()
-      expect(wrapper.emitted('remind')).toEqual([[expect.objectContaining({ node_id: 'final', employee_no: 'E001' }), 145]])
+      expect(wrapper.emitted('remind')).toEqual([[expect.objectContaining({ node_id: 'final', employee_no: 'E001', task_id: 207 }), 145]])
     } else {
       expect(action).toBeNull()
+      expect(wrapper.emitted('remind')).toBeUndefined()
       expect(wrapper.emitted('edit')).toBeUndefined()
     }
   })
