@@ -531,7 +531,7 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
     assert [notice[3]["ids"] for notice in stage_notices] == [[1, 2], [3]]
     by_kind = {key[0]: value for key, value in rows.items()}
     by_kind["stage_start"] = stage_notices[0]
-    assert by_kind["stage_start"][2] == "/performance/workbench?cycle_id=2"
+    assert by_kind["stage_start"][2] == by_kind["todo"][2] == "/performance/workbench?cycle_id=2"
     for kind in ("stage_start", "todo", "progress_daily"):
         assert "\n**绩效项目**\n• **work\\_summary**\n" in by_kind[kind][1]
     assert r"• **评分 \*\[复核\]\***" + "\n" in by_kind["stage_start"][1]

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound
 from app.performance.cycle_service import _parse_node_datetime
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, member_in_hrbp_scope
-from app.performance.lifecycle_notifications import NoticePeople, bold_card_name, body_payload, cycle_lines, enqueue
+from app.performance.lifecycle_notifications import NoticePeople, bold_card_name, body_payload, cycle_lines, enqueue, review_menu_path
 from app.performance.management_scope import named_project_scope
 from app.performance.models import (
     PROJECT_STATUS_STARTED, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
@@ -206,8 +206,12 @@ async def enqueue_reconsideration_decision(db, project, task, appeal, shared_tas
         for recipient in effective_handlers(row.handler_ref, [item for item in authorizations if item.task_id == row.id]):
             if recipient and recipient not in {appeal.employee_no, actor_no} and not (node_id and recipient == manager):
                 recipients.setdefault(recipient, row.id)
+    if not recipients:
+        return
+    appeal_node_id = await db.scalar(select(PerformanceProjectNodeSnapshot.node_id).where(
+        PerformanceProjectNodeSnapshot.id == appeal.node_snapshot_id, PerformanceProjectNodeSnapshot.project_id == project.id))
+    path = review_menu_path(cycle.id, project.id, appeal_node_id)
     for recipient, task_id in recipients.items():
-        path = "/performance/review/template-task?" + urlencode(dict(task_id=task_id, project_id=project.id))
         await enqueue(db, "reconsideration_decision", [appeal.id, appeal.version], recipient, title,
             body, path, guard={**guard, "task_id": task_id})
 

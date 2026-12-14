@@ -261,10 +261,10 @@ def _delivery_outcome(result, log):
 
 
 async def dispatch_notifications(db, claimed_ids, run_id):
-    from app.core.config import settings
+    from app.performance.lifecycle_notifications import performance_notice_url, review_menu_path
     from app.integrations.feishu.models import FeishuNotificationLog
     from app.integrations.feishu.notification_service import send_notification
-    from app.integrations.feishu.receiver_resolver import performance_notification_config, performance_task_url
+    from app.integrations.feishu.receiver_resolver import performance_notification_config
     from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 
     processed = 0
@@ -285,10 +285,11 @@ async def dispatch_notifications(db, claimed_ids, run_id):
             row.status, row.last_error = "skipped", "COMPARISON_NO_LONGER_AUTHORIZED"
             continue
         now = datetime.now(UTC)
-        url = performance_task_url(row.recipient_task_id, row.project_id)
+        recipient_node = await db.get(PerformanceProjectNodeSnapshot, tasks[row.recipient_task_id].node_snapshot_id)
+        url = performance_notice_url(review_menu_path(cycle.id, project.id, recipient_node.node_id))
         config = await performance_notification_config(db, row.recipient_ref,
             message=MessageConfig(title_template="绩效评估差异提醒", content_template="相关环节的正式评估结果存在差异，请进入绩效任务查看授权内容。"),
-            card_button=CardButtonConfig(enabled=bool(settings.PUBLIC_BASE_URL), text="查看评估", url=url),
+            card_button=CardButtonConfig(enabled=bool(url), text="查看评估", url=url or ""),
         )
         if config is None:
             _retry(row, "TASK_HANDLER_IDENTITY_NOT_FOUND", now)

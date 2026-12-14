@@ -77,7 +77,7 @@ class Db:
         self.mapped = {person.employee_no for person in self.people}
         self.permission_setting = None
         self.user = User(id=8, is_active=True, feishu_user_id="fixture")
-        self.cycle = SimpleNamespace(name="周期", start_at=datetime(2026, 1, 1, tzinfo=UTC), end_at=datetime(2026, 12, 31, tzinfo=UTC))
+        self.cycle = SimpleNamespace(id=7, name="周期", start_at=datetime(2026, 1, 1, tzinfo=UTC), end_at=datetime(2026, 12, 31, tzinfo=UTC))
         self.commit = AsyncMock()
         self.flush = AsyncMock()
 
@@ -1127,7 +1127,10 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
     assert "• **环节12**\n" in elements[0]["content"]
     assert "提醒人：<at id=ou_new_M1></at>" in elements[0]["content"] and "ou_new_R1" not in elements[0]["content"]
     assert elements[2]["text"]["content"] == "前往创梦绩效"
-    assert elements[2]["behaviors"][0]["default_url"].startswith("https://example.invalid/performance/feishu/entry?redirect=")
+    from urllib.parse import urlsplit, parse_qs
+    url = urlsplit(elements[2]["behaviors"][0]["default_url"])
+    assert (url.scheme, url.netloc, url.path) == ("https", "example.invalid", "/performance/feishu/entry")
+    assert parse_qs(url.query)["redirect"] == ["/performance/review?cycle_id=7&project_id=1&node=node-12"]
 
 
 @pytest.mark.asyncio
