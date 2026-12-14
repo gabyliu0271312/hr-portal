@@ -436,6 +436,7 @@ def test_collect_four_schedule_notices_and_retry_without_duplicate(monkeypatch):
     for kind in ("stage_start", "todo", "progress_daily"):
         assert "\n**绩效项目**\n• **work\\_summary**\n" in by_kind[kind][1]
     assert r"• **评分 \*\[复核\]\***" + "\n" in by_kind["stage_start"][1]
+    assert by_kind["todo"][0] == "创梦绩效任务提醒"
     assert by_kind["todo"][3]["ids"] == [4]
     for kind in ("communication_management", "communication_executor"):
         title, body, *_ = by_kind[kind]

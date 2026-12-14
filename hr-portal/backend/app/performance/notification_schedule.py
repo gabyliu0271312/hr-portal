@@ -427,7 +427,7 @@ async def _collect_todo(db, work, handlers, project_started, rule, slot, now, po
             lines.extend(_todo_line(group, possible[(cycle_id, recipient)], completed_invites, slot)
                          for group in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values())
         body = "\n".join(lines) + "\n\n" + _cycle_dates(items[0].cycle)
-        await post("todo", f"{cycle_id}:{slot:%Y-%m-%d}", recipient, "飞书绩效任务提醒", body,
+        await post("todo", f"{cycle_id}:{slot:%Y-%m-%d}", recipient, "创梦绩效任务提醒", body,
                    _href("/performance/workbench", cycle_id=cycle_id), expires_at=slot + GRACE, guard=_guard("todo", items))
 
 
