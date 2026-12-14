@@ -72,11 +72,17 @@ def cycle_lines(cycle):
     return f"评估周期：{cycle.name}\n周期范围：{local_date(cycle.start_at)} - {local_date(cycle.end_at)}"
 
 
+def review_menu_path(cycle_id, project_id, node_id):
+    if not (cycle_id and project_id and node_id):
+        return None
+    return "/performance/review?" + urlencode(dict(cycle_id=cycle_id, project_id=project_id, node=node_id))
+
+
 def performance_notice_url(path):
     from app.core.config import settings
     from app.integrations.feishu.feishu_client import performance_feishu_enabled
 
-    if not settings.PUBLIC_BASE_URL:
+    if not path or not settings.PUBLIC_BASE_URL:
         return None
     if performance_feishu_enabled():
         path = "/performance/feishu/entry?" + urlencode({"redirect": path})

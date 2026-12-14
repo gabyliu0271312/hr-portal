@@ -275,6 +275,8 @@ def delivery(monkeypatch):
     user = SimpleNamespace(id=55, feishu_user_id="open-id")
 
     async def get(model, identity, **kwargs):
+        if model is service.PerformanceProjectNodeSnapshot and identity == 12:
+            return SimpleNamespace(node_id="peer")
         if model is PerformanceComparisonNotification:
             return row
         if model is PerformanceNotificationSetting:
@@ -285,7 +287,7 @@ def delivery(monkeypatch):
             return user
 
     db = SimpleNamespace(get=AsyncMock(side_effect=get), scalar=AsyncMock(return_value=user), flush=AsyncMock())
-    monkeypatch.setattr(service, "_locked_context", AsyncMock(return_value=(row, None, project, {})))
+    monkeypatch.setattr(service, "_locked_context", AsyncMock(return_value=(row, SimpleNamespace(id=4), project, {20: SimpleNamespace(node_snapshot_id=12)})))
     monkeypatch.setattr(service, "_still_authorized", AsyncMock(return_value=True))
     monkeypatch.setattr(transport, "send_notification", AsyncMock(return_value=response()))
     return SimpleNamespace(db=db, row=row, log=log, transport=transport.send_notification)
@@ -315,7 +317,7 @@ async def test_dispatch_uses_employee_target_and_independent_task_link(delivery,
     url = urlsplit(config.card_button.url)
     assert config.recipient_employee_no == 'recipient' and config.receivers == []
     assert url.path == '/performance/feishu/entry'
-    assert parse_qs(url.query)['redirect'] == ['/performance/review/template-task?task_id=20&project_id=1']
+    assert parse_qs(url.query)['redirect'] == ['/performance/review?cycle_id=4&project_id=1&node=peer']
     assert delivery.row.status == 'sent'
 
 

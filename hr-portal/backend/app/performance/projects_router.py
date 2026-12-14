@@ -8787,7 +8787,7 @@ async def _performance_task_reminder_message(task, project, node, actor, db, *, 
         "description": "请尽快前往绩效系统完成该任务。",
         "stage_label": node.name, "stage_type": node.name,
         "deadline_at": deadline.isoformat() if deadline else None,
-        "cycle_name": getattr(cycle, "name", "") or "",
+        "cycle_id": getattr(cycle, "id", None), "cycle_name": getattr(cycle, "name", "") or "",
         "cycle_start_at": cycle.start_at.isoformat() if getattr(cycle, "start_at", None) else None,
         "cycle_end_at": cycle.end_at.isoformat() if getattr(cycle, "end_at", None) else None,
         "reminder_name": actor.display_name if getattr(actor, "display_name", None) else getattr(actor, "effective_employee_no", None) or getattr(actor, "subject_id", ""), "assessee_name": assessee_name,
@@ -8808,19 +8808,10 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
     ).where(PerformanceAuthorizationSnapshotPerson.employee_no == str(task.handler_ref),
             PerformanceProjectMemberSnapshot.project_id == project.id, PerformanceProjectMemberSnapshot.id == task.member_snapshot_id)
-    from urllib.parse import urlencode
-    from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, performance_notice_url
+    from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, performance_notice_url, review_menu_path
 
-    kind = getattr(task, "task_kind", None) or getattr(node, "node_type", None)
-    query = {"task_id": task.id, "project_id": project.id, "node": getattr(node, "node_id", "")}
-    path = "/performance/review/self-summary" if kind == "work_summary" else "/performance/review/template-task"
-    if kind == "calibration":
-        path = "/performance/review"
-        query = {"project_id": project.id, "node": node.node_id}
-    url = performance_notice_url(f"{path}?{urlencode(query)}")
     config = await performance_notification_config(db, task.handler_ref, snapshot_people=snapshot_people,
-        message=MessageConfig(title_template="{{title}}", content_template="{{content}}"),
-        card_button=CardButtonConfig(enabled=bool(url), text=PERFORMANCE_CARD_BUTTON, url=url or ""))
+        message=MessageConfig(title_template="{{title}}", content_template="{{content}}"))
     if config is None:
         from app.integrations.feishu.notification_service import _global_delivery_mode
         failed = await _global_delivery_mode(db) == "normal"
@@ -8853,6 +8844,8 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
                 reminder_employee_no = None
     message = await _performance_task_reminder_message(task, project, node, actor, db,
         reminder_employee_no=reminder_employee_no)
+    url = performance_notice_url(review_menu_path(message["cycle_id"], project.id, getattr(node, "node_id", None)))
+    config.card_button = CardButtonConfig(enabled=bool(url), text=PERFORMANCE_CARD_BUTTON, url=url or "")
     mentions = message["content"].mentions
     result = await send_notification(
         config,

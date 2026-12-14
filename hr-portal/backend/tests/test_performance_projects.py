@@ -2164,7 +2164,7 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
     from app.performance.models import PerformanceNodeTask, PerformanceProject
     from app.integrations.feishu import notification_service
     row = SimpleNamespace(id=1, task_id=5, status="pending", attempts=0, last_error=None, next_retry_at=datetime.now(UTC))
-    task = SimpleNamespace(id=5, project_id=1, handler_ref="P1", status="pending", revoked_at=None)
+    task = SimpleNamespace(id=5, project_id=1, node_snapshot_id=12, handler_ref="P1", status="pending", revoked_at=None)
     logs = {}
     class Savepoint:
         async def __aenter__(self):
@@ -2185,14 +2185,18 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
                 return logs[key]
             if model is PerformanceNodeTask:
                 return task
+            if model is service.PerformanceProjectNodeSnapshot and key == 12:
+                return SimpleNamespace(node_id="appeal")
             if model is PerformanceProject:
-                return SimpleNamespace(id=1, name="项目", status="STARTED")
+                return SimpleNamespace(id=1, name="项目", status="STARTED", cycle_ref="C3")
             return None
         async def refresh(self, row):
             pass
         async def scalar(self, query):
             if "performance_projects" in str(query):
-                return SimpleNamespace(id=1, name="项目", status="STARTED")
+                return SimpleNamespace(id=1, name="项目", status="STARTED", cycle_ref="C3")
+            if "performance_cycles" in str(query):
+                return 3
             return SimpleNamespace(id=9, feishu_user_id="ou_1")
     async def appeal(*args):
         return SimpleNamespace(id=2)
@@ -13257,15 +13261,19 @@ async def test_cycle_reminder_preview_mode_never_counts_as_accepted(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delivery,successes,expected", [("success", 1, True), ("failed", 0, False), ("skipped", 0, False), ("partial_success", 1, False)])
-async def test_cycle_reminder_calls_shared_notification_service_with_bound_handler(monkeypatch, delivery, successes, expected):
+@pytest.mark.parametrize("node_id,kind", [("leader", "evaluation"), ("summary", "work_summary"), ("cal", "calibration")])
+async def test_cycle_reminder_calls_shared_notification_service_with_bound_handler(monkeypatch, delivery, successes, expected, node_id, kind):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as router
-    task = SimpleNamespace(id=1, handler_ref="M1", member_snapshot_id=10, target_employee_no="E1")
-    project = SimpleNamespace(id=3, name="真实项目")
-    node = SimpleNamespace(name="上级评估")
+    from app.core.config import settings
+    task = SimpleNamespace(id=1, task_kind=kind, handler_ref="M1", member_snapshot_id=10, target_employee_no="E1")
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://app.invalid")
+    project = SimpleNamespace(id=3, name="真实项目", cycle_ref="C7")
+    node = SimpleNamespace(name="评估环节", node_id=node_id)
     user = SimpleNamespace(id=8, is_active=True, feishu_user_id="ou_fixture")
     class Db:
-        async def scalar(self, statement): return user
+        async def scalar(self, statement):
+            return SimpleNamespace(id=7) if statement.column_descriptions[0]["entity"] is router.PerformanceCycle else user
     sending = AsyncMock(return_value=SimpleNamespace(status=delivery, success_count=successes, log_id=37))
     monkeypatch.setattr(router, "send_notification", sending)
     ok, error, log_id = await router._send_performance_task_reminder(task, project, node, context(), Db())
@@ -13274,6 +13282,7 @@ async def test_cycle_reminder_calls_shared_notification_service_with_bound_handl
     assert config.receivers[0].type == "fixed_users"
     assert config.receivers[0].user_ids == [8]
     assert values["task_id"] == 1
+    assert config.card_button.url == f"https://app.invalid/performance/review?cycle_id=7&project_id=3&node={node_id}"
     assert values["project_name"] == "真实项目"
     assert sending.call_args.kwargs["biz_type"] == "performance_task_reminder"
     if not expected:

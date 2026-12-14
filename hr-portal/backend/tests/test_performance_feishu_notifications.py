@@ -546,8 +546,10 @@ async def test_contactable_employee_outside_task_snapshot_is_not_a_reminder_targ
 
 
 def test_task_links_use_employee_entry_only_for_new_robot(env, monkeypatch):
-    path = '/performance/review/template-task?task_id=7&project_id=9'
-    parts = urlsplit(resolver.performance_task_url(7, 9))
+    from app.performance.lifecycle_notifications import performance_notice_url, review_menu_path
+    path = review_menu_path(7, 9, 'self-review')
+    assert path == '/performance/review?cycle_id=7&project_id=9&node=self-review'
+    parts = urlsplit(performance_notice_url(path))
     assert parts.path == '/performance/feishu/entry' and parse_qs(parts.query)['redirect'] == [path]
     monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
-    assert resolver.performance_task_url(7, 9) == settings.PUBLIC_BASE_URL + path
+    assert performance_notice_url(path) == settings.PUBLIC_BASE_URL + path

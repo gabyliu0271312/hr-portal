@@ -333,7 +333,8 @@ async def test_appeal_cards_select_authorized_role_copy_and_landing(appeal_notic
     assert cards["E1"].args[6] == "/performance/review?cycle_id=3&project_id=10&node=view"
     for person, task_id in [("H2", 2), ("H3", 5)]:
         assert cards[person].args[5].startswith("处理人甲 修改了 员工乙 复议结果" if changed else "处理人甲 提交了 员工乙 结果复议处理结果")
-        assert cards[person].args[6] == f"/performance/review/template-task?task_id={task_id}&project_id=10"
+        assert cards[person].args[6] == "/performance/review?cycle_id=3&project_id=10&node=appeal"
+        assert cards[person].kwargs["guard"]["task_id"] == task_id
     card = cards["M1"]
     assert card.args[4] == "结果复议已处理"
     assert card.args[5].startswith("你的直属下级的绩效复议结论有变更" if changed else "你的直属下级提交的绩效结果复议已处理完成")
@@ -645,6 +646,31 @@ async def test_dispatch_never_sends_invalid_or_busy_tasks(monkeypatch, case):
     else:
         assert row.status == "skipped" and processed == 1
     assert "FOR UPDATE" not in statements[0]
+
+
+@pytest.mark.asyncio
+async def test_appeal_invitation_links_to_handler_menu(monkeypatch):
+    from contextlib import nullcontext
+    from urllib.parse import parse_qs, urlsplit
+    from app.core.config import settings
+    from app.integrations.feishu import notification_service, receiver_resolver
+
+    monkeypatch.setattr(settings, "PERFORMANCE_FEISHU_ENABLED", True)
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://app.invalid")
+    row = SimpleNamespace(id=1, task_id=5, attempts=0, status="pending")
+    project = SimpleNamespace(id=10, cycle_ref="C3", name="年度评估", status="STARTED")
+    task = SimpleNamespace(id=5, project_id=10, node_snapshot_id=42, handler_ref="H1", status="pending", revoked_at=None)
+    node = SimpleNamespace(node_id="appeal")
+    db = SimpleNamespace(execute=AsyncMock(return_value=result([row])), get=AsyncMock(side_effect=[None, task, node, SimpleNamespace(result_snapshot=[{"delivery_state": "accepted"}])]),
+        scalar=AsyncMock(side_effect=[project, 3]), refresh=AsyncMock(), begin_nested=nullcontext)
+    monkeypatch.setattr(service, "reconsideration_for_task", AsyncMock())
+    config = AsyncMock(return_value=object())
+    monkeypatch.setattr(receiver_resolver, "performance_notification_config", config)
+    monkeypatch.setattr(notification_service, "send_notification", AsyncMock(return_value=SimpleNamespace(status="success", success_count=1, log_id=12)))
+    await service.dispatch_notifications(db)
+    assert row.status == "sent" and config.await_args.args == (db, "H1")
+    button = config.await_args.kwargs["card_button"]
+    assert button.enabled and parse_qs(urlsplit(button.url).query)["redirect"] == ["/performance/review?cycle_id=3&project_id=10&node=appeal"]
 
 
 @pytest.mark.asyncio

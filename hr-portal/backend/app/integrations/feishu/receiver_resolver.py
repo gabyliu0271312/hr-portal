@@ -19,13 +19,11 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from urllib.parse import urlencode
 
 import httpx
 from sqlalchemy import String, case, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.data.employee_roster_contract import EmployeeRosterContractError, employee_roster_table, resolve_employee_roster_source_column
 from app.integrations.feishu.feishu_client import FeishuClientError, performance_feishu_enabled
 from app.integrations.feishu.schemas import (
@@ -51,13 +49,6 @@ logger = logging.getLogger("feishu.receiver_resolver")
 class PerformanceEmployeeNotification(NotificationConfig):
     """Internal target selected by authorized performance code, not a public receiver rule."""
     recipient_employee_no: str
-
-
-def performance_task_url(task_id, project_id):
-    path = f"/performance/review/template-task?{urlencode({'task_id': task_id, 'project_id': project_id})}"
-    if performance_feishu_enabled():
-        path = "/performance/feishu/entry?" + urlencode({"redirect": path})
-    return settings.PUBLIC_BASE_URL.rstrip("/") + path
 
 
 async def performance_notification_config(db, employee_no, *, snapshot_people=None, **message_config):
