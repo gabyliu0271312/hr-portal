@@ -25,7 +25,7 @@ from sqlalchemy.orm import load_only
 from app.core.db import get_session
 from app.core.request_trace import trace_stage
 from app.performance.okr_profile import okr_http_scope
-from app.performance.okr_provider import cycle_okr_content
+from app.performance.okr_provider import cycle_okr_content, queue_okr_people
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
@@ -7227,6 +7227,7 @@ async def create_project(
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
     return ProjectResponse(**PerformanceProjectService.serialize(project))
 
 
@@ -7255,6 +7256,7 @@ async def update_project(
     data = payload.model_dump(exclude_unset=True)
     try:
         PerformanceProjectService.validate_audience_change(project, data)
+        task_people = []
         if data.get("evaluator_rules") is not None:
             data["evaluator_rules"] = PerformanceProjectService._validate_rules(data.get("evaluator_rules"))
         if project.status == "DRAFT" and (data.get("evaluator_rules") is not None or data.get("scope_rules") is not None):
@@ -7271,6 +7273,7 @@ async def update_project(
     except ProjectValidationError as exc:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
     return ProjectResponse(**PerformanceProjectService.serialize(project))
 
 
@@ -12302,6 +12305,7 @@ async def add_project_reviewee(
                               visible_add_okr_notice=payload.visible_add_okr_notice)
     await queue_avatar_refresh(db, [person.employee_no])
     await db.commit()
+    queue_okr_people([person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)])
     result = RevieweeSearchOption(
         value=person.employee_no, label=person.display_name,
         sub_label=" · ".join(value for value in (person.employee_no, person.organization_ref or person.department) if value),

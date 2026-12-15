@@ -70,7 +70,7 @@ async def test_reference_enriches_okr_mentions_in_text_order_using_only_listed_s
     objective.update(content="🚀跟 @张三、@李四 核对", mentioned_user_list=[{"open_id": "ou_2"}, {"open_id": "ou_1"}])
     objective["kr_list"][0].update(content="复核@李四。", mentioned_user_list=[{"open_id": "ou_2"}])
     client = _StubFeishuClient(payload)
-    client.get_user_info = AsyncMock(side_effect=lambda uid: {"code": 0, "data": {"user": {"open_id": uid, "name": {"ou_1": "张三", "ou_2": "李四"}[uid]}}})
+    client.get_user_names = AsyncMock(return_value=[{'open_id': 'ou_2', 'name': '李四'}, {'open_id': 'ou_1', 'name': '张三'}])
     provider = FeishuOkrProvider(client, include_mentions=True)
     provider.resolve_open_id = AsyncMock(return_value="ou_owner")
     [view] = await provider.fetch_all(None, "434", user_token="viewer-token", period_ids=["6990181559036610092"])
@@ -80,12 +80,14 @@ async def test_reference_enriches_okr_mentions_in_text_order_using_only_listed_s
     ]
     assert "".join(part.text for part in mapped.content_parts) == mapped.content
     assert [(part.text, part.open_id) for part in mapped.key_results[0].content_parts] == [("复核", None), ("@李四", "ou_2"), ("。", None)]
-    assert client.get_user_info.await_count == 2
-    client.get_user_info.reset_mock()
+    client.get_user_names.assert_awaited_once_with(['ou_1', 'ou_2'])
+    client.get_user_names.reset_mock()
+    [cached] = await provider.fetch_all(None, '434', user_token='viewer-token', period_ids=['6990181559036610092'])
+    assert cached == view and len(client.calls) == 2
     provider._include_mentions = False
     [plain] = await provider.fetch_all(None, "434", user_token="viewer-token", period_ids=["6990181559036610092"])
     assert plain.objectives[0].content_parts is None
-    client.get_user_info.assert_not_awaited()
+    client.get_user_names.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -720,13 +722,13 @@ async def test_out_of_cycle_hidden_and_empty_are_removed_before_default_and_ment
     rows[5]["objective_list"].append({"permission": 0, "content": "@禁止", "mentioned_user_list": [{"open_id": "ou_secret"}]})
     rows[5]["objective_list"][0]["kr_list"][0]["permission"] = 0
     client = _StubFeishuClient(payload)
-    client.get_user_info = AsyncMock()
+    client.get_user_names = AsyncMock()
     provider = FeishuOkrProvider(client, include_mentions=True)
     provider.resolve_open_id = AsyncMock(return_value="ou_owner")
     views = await provider.fetch_all(None, "E", user_token="viewer-token", period_ids=[f"period-{i}" for i in (1,2,3,4,6,5)])
     assert [view.period_id for view in views] == ["period-6", "period-5"]
     assert len(views[1].objectives) == 1 and len(views[1].objectives[0].key_results) == 1
-    client.get_user_info.assert_not_awaited()
+    client.get_user_names.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -740,6 +742,107 @@ async def test_no_token_no_periods_or_switch_never_falls_back_to_app():
     with pytest.raises(FeishuClientError):
         await client.get_json("/okr/v1/users/ou_user/okrs")
     client._ensure_token.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_okr_schedule_warms_two_people_without_reading_bodies_and_rechecks_roster(employee_db, monkeypatch):
+    from app.performance import okr_provider as okr
+    from app.scheduler.handlers import get_handler
+    from types import SimpleNamespace
+    from collections import OrderedDict
+
+    client = _StubFeishuClient()
+    monkeypatch.setattr(okr, 'get_feishu_client', lambda: client)
+    monkeypatch.setattr(okr.okr_profile, 'profile_config', lambda: ('callback', 'origin'))
+    monkeypatch.setattr(okr, '_warm_people', OrderedDict())
+    monkeypatch.setattr(okr, '_identities', OrderedDict())
+    clock = [1000]
+    monkeypatch.setattr(okr, 'monotonic', lambda: clock[0])
+    employee_db.conn.execute(employee_db.roster.insert().values(employee_no='435', corporate_email='other@example.com', active_status='在职'))
+    client.get_json = AsyncMock(return_value={'data': {'items': []}})
+    client.resolve_user_ids = AsyncMock(side_effect=[{'data': {'user_list': [
+        {'user_id': 'ou_434', 'email': 'person@example.com'}, {'user_id': 'ou_435', 'email': 'other@example.com'}]}},
+        {'data': {'user_list': [{'user_id': 'ou_434', 'mobile': '+8613800000000'}]}}])
+    okr.queue_okr_people(['434', '435', '434'])
+    client.resolve_user_ids.assert_not_called()
+    run = get_handler('performance_okr_metadata')
+    job = SimpleNamespace(enabled=True, business_id=0)
+    count, _ = await run(job, employee_db, 'cron')
+    assert count == 2 and client.resolve_user_ids.await_count == 2
+    client.get_json.assert_awaited_once_with('/okr/v1/periods', {'page_size': 10})
+    assert (await run(job, employee_db, 'cron'))[0] == 0
+    provider = FeishuOkrProvider(client)
+    client.get_json = AsyncMock(return_value=OKR_PAYLOAD)
+    assert await provider.resolve_open_id(employee_db, '435') == 'ou_435'
+    assert await provider.fetch_all(employee_db, '434', user_token='viewer', period_ids=['6990181559036610092'])
+    assert client.resolve_user_ids.await_count == 2 and client.get_json.await_count == 1
+    assert client.get_json.await_args.kwargs['user_token'] == 'viewer'
+    client.resolve_user_ids.side_effect = FeishuClientError('denied', 99991672)
+    employee_db.conn.execute(employee_db.roster.update().where(employee_db.roster.c.employee_no == '435').values(corporate_email='changed@example.com'))
+    assert not await provider.resolve_open_id(employee_db, '435')
+    clock[0] += 301
+    assert not await provider.resolve_open_id(employee_db, '434')
+    assert client.resolve_user_ids.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_okr_self_read_reuses_confirmed_viewer_and_never_reuses_body():
+    provider = FeishuOkrProvider(_StubFeishuClient(OKR_PAYLOAD))
+    provider.resolve_open_id = AsyncMock(side_effect=AssertionError('unexpected second contact lookup'))
+    for _ in range(2):
+        assert await provider.fetch_all(None, '434', user_token='viewer-token', period_ids=['6990181559036610092'],
+                                        viewer_identity=('434', 'ou_434'))
+    assert [call[0] for call in provider._client.calls] == ['/okr/v1/users/ou_434/okrs'] * 2
+
+
+@pytest.mark.asyncio
+async def test_okr_failed_period_warmup_does_not_keep_partial_directory(monkeypatch):
+    from app.performance import okr_provider as okr
+    client = _StubFeishuClient()
+    client.get_json = AsyncMock(side_effect=[{'data': {'items': [], 'has_more': True, 'page_token': 'second'}},
+                                            FeishuClientError('failed')])
+    monkeypatch.setattr(okr, '_period_cache', None)
+    monkeypatch.setattr(okr.okr_profile, 'profile_config', lambda: ('callback', 'origin'))
+    monkeypatch.setattr(okr, 'get_okr_provider', lambda: FeishuOkrProvider(client))
+    await okr.warm_cycle_periods(object())
+    assert client.get_json.await_count == 2 and okr._period_cache is None
+
+
+@pytest.mark.asyncio
+async def test_okr_overlapping_calls_only_share_identical_live_requests():
+    import asyncio
+    gate = asyncio.Event()
+    calls = []
+    async def get(path, params, *, user_token):
+        calls.append(user_token)
+        await gate.wait()
+        return OKR_PAYLOAD
+    client = _StubFeishuClient()
+    client.get_json = get
+    provider = _BoundProvider(client, 'ou_434')
+    def read(token):
+        return provider.fetch_all(None, '434', user_token=token, period_ids=['6990181559036610092'])
+    pending = asyncio.gather(read('A'), read('A'), read('B'))
+    await asyncio.sleep(0)
+    gate.set()
+    assert all(await pending)
+    assert calls == ['A', 'B']
+    assert await read('A') and calls == ['A', 'B', 'A']
+
+
+@pytest.mark.asyncio
+async def test_okr_hot_identity_never_overrides_changed_portal_owner(employee_db):
+    from app.performance.models import PerformanceIdentityLink
+    from app.users.models import User
+    client = _StubFeishuClient()
+    client.resolve_user_ids = AsyncMock(return_value={'data': {'user_list': [{'user_id': 'ou_bound'}]}})
+    provider = FeishuOkrProvider(client)
+    assert await provider.resolve_open_id(employee_db, '434') == 'ou_bound'
+    employee_db.conn.execute(User.__table__.insert().values(id=1, login_name='other', display_name='other',
+        password_hash='unused', is_active=True, feishu_user_id='ou_bound'))
+    employee_db.conn.execute(PerformanceIdentityLink.__table__.insert().values(id=1, portal_user_id=1, employee_no='OTHER', is_active=True))
+    assert not await provider.fetch_all(employee_db, '434', user_token='viewer-token', period_ids=['p'])
+    assert not client.calls
 
 
 @pytest.mark.asyncio

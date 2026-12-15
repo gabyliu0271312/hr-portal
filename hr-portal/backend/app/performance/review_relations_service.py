@@ -223,6 +223,8 @@ class ReviewRelationService:
             after_state={"filename": filename, "imported_by": actor_name, "imported_count": imported_count, "result": "成功"},
         ))
         await self.db.commit()
+        from app.performance.okr_provider import queue_okr_people
+        queue_okr_people(set(managers) | {manager for manager, _ in managers.values()})
         return {"imported_count": imported_count}
 
     async def logs(self, cycle, page, page_size):
