@@ -1,5 +1,5 @@
 """Timed performance notices, collected by the shared scheduler in Beijing time."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from urllib.parse import urlencode
@@ -48,9 +48,26 @@ def _latest_rule_slot(rule, now):
     return slot - timedelta(days=1) if slot > now else slot
 
 
+def _schedule_skip(rule, start, end, slot, now, *, todo=False):
+    if not start or not end:
+        return "MISSING_WINDOW"
+    if slot < start:
+        return "STAGE_NOT_STARTED"
+    if slot == end:
+        return "SCHEDULE_AT_DEADLINE"
+    if slot > end or now >= end:
+        return "STAGE_DEADLINE_REACHED"
+    if todo and start.astimezone(BEIJING).date() == slot.date():
+        return "STAGE_START_DAY"
+    if not _frequency_matches(rule, end, slot):
+        return "RULE_NOT_MATCHED"
+
+
 def _rule_matches(rule, start, end, slot):
-    if not start or not end or not start <= slot <= end:
-        return False
+    return _schedule_skip(rule, start, end, slot, slot) is None
+
+
+def _frequency_matches(rule, end, slot):
     today, deadline = slot.date(), end.astimezone(BEIJING).date()
     days = (deadline - today).days
     if rule.frequency == "daily":
@@ -99,9 +116,6 @@ class Work:
     start: datetime | None
     end: datetime | None
     completed: bool
-
-    def active_at(self, instant):
-        return self.start is not None and self.start <= instant and (not self.end or instant <= self.end)
 
     @property
     def order(self):
@@ -288,6 +302,25 @@ def _progress(items, grants):
     return pending, f"{100 * completed / total:.2f}%" if total else "0.00%"
 
 
+def _daily_content(items, grants):
+    included, pending = [], []
+    lines = ["截至现在，你支持团队的绩效评估完成情况如下，请根据实际情况，提醒你支持的团队尽快完成。"]
+    for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
+        stage_lines = []
+        for grp in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values():
+            outstanding, rate = _progress(grp, grants)
+            if outstanding:
+                stage_lines.extend([f"• {bold_card_name(grp[0].node.name)}", f"待完成：{len(_unique_members(outstanding))} 人 完成率：{rate}"])
+                included.extend(grp)
+                pending.extend(outstanding)
+        if stage_lines:
+            lines.extend(["", bold_card_name(project_items[0].project.name), *stage_lines])
+    if not included:
+        return None
+    lines.extend(["", _cycle_dates(items[0].cycle)])
+    return {"body": "\n".join(lines), "guard": _guard("progress_daily", included, pending=pending, role="hrbp")}
+
+
 def _guard(mode, items, *, pending=None, role=None):
     return {"type": "schedule", "mode": mode, "ids": sorted({item.task.id for item in items}),
             "pending": sorted({item.task.id for item in (items if pending is None else pending)}),
@@ -298,6 +331,62 @@ def _window_key(item):
     return [value.timestamp() if value is not None else None for value in (item.start, item.end)]
 
 
+async def _current_items(db, recipient, guard, now, skips, *, daily):
+    ids = set(guard["ids"])
+    work = await _work(db, ids)
+    if not work or len({item.cycle.id for item in work}) != 1:
+        if skips is not None:
+            skips["TASK_SCOPE_INVALID"] += 1
+        return []
+    if skips is not None and len(work) < len(ids):
+        skips["TASK_NO_LONGER_ELIGIBLE"] += len(ids) - len(work)
+    if daily:
+        roles = await _management(db, work, include_admin=False, recipient=recipient)
+        permitted = {key for key, people in roles.items() if people.get(recipient) == "hrbp"}
+    else:
+        handlers = await _handlers(db, work, recipient=recipient)
+        permitted = {key for key, people in handlers.items() if recipient in people}
+    items = []
+    for item in work:
+        task_id = item.task.id
+        if task_id not in ids or (guard.get("windows") or {}).get(str(task_id)) != _window_key(item):
+            reason = "TASK_WINDOW_CHANGED"
+        elif not item.end or (daily and not item.start):
+            reason = "MISSING_WINDOW"
+        elif item.start and now < item.start:
+            reason = "STAGE_NOT_STARTED"
+        elif now >= item.end:
+            reason = "STAGE_DEADLINE_REACHED"
+        elif task_id not in permitted:
+            reason = "PERMISSION_REVOKED"
+        elif not daily and not await _active_pending(db, item):
+            reason = "TASK_COMPLETED_BEFORE_SEND" if item.completed else "TASK_NOT_ACTIONABLE"
+        else:
+            items.append(item)
+            continue
+        if skips is not None:
+            skips[reason] += 1
+    return items
+
+
+async def refresh_progress_daily(db, recipient, payload, now, *, skips=None):
+    guard = payload.get("guard") or {}
+    ids = set(guard.get("ids") or ())
+    pending = set(guard.get("pending") or ())
+    if (guard.get("type") != "schedule" or guard.get("mode") != "progress_daily" or guard.get("role") != "hrbp"
+            or not pending or not pending <= ids):
+        return None
+    items = await _current_items(db, recipient, guard, now, skips, daily=True)
+    if not items:
+        return None
+    content = _daily_content(items, await _progress_grants(db, items))
+    if not content:
+        if skips is not None:
+            skips["NO_PENDING_TASKS"] += 1
+        return None
+    return {**payload, **content}
+
+
 async def validate_schedule_guard(db, recipient, guard, now):
     mode = guard.get("mode")
     ids, pending = set(guard.get("ids") or []), set(guard.get("pending") or [])
@@ -306,17 +395,16 @@ async def validate_schedule_guard(db, recipient, guard, now):
     settings = await db.get(PerformanceNotificationSetting, 1)
     if settings is not None and (not settings.feishu_push_enabled or mode == "progress_daily" and not settings.progress_daily_notification_enabled):
         return False
+    if mode == "progress_daily":
+        refreshed = await refresh_progress_daily(db, recipient, {"guard": guard}, now)
+        return refreshed is not None and refreshed["guard"] == guard
     work = await _work(db, ids)
     if {item.task.id for item in work} != ids or not pending <= ids:
         return False
     if any(guard.get("windows", {}).get(str(item.task.id)) != _window_key(item) for item in work):
         return False
-    if mode == "progress_daily":
-        outstanding, _ = _progress(work, await _progress_grants(db, work))
-        if {item.task.id for item in outstanding} != pending:
-            return False
-    is_management = mode in {"progress_daily", "communication_management"}
-    access = await (_management(db, work, include_admin=mode != "progress_daily", recipient=recipient)
+    is_management = mode == "communication_management"
+    access = await (_management(db, work, recipient=recipient)
                     if is_management else _handlers(db, work, recipient=recipient))
     for item in work:
         task_id = item.task.id
@@ -324,15 +412,11 @@ async def validate_schedule_guard(db, recipient, guard, now):
             return False
         if is_management and access[task_id][recipient] != guard.get("role"):
             return False
-        if mode != "progress_daily":
-            if task_id in pending and (item.completed or not is_management and not await _active_pending(db, item)):
-                return False
-            if task_id not in pending and not item.completed:
-                return False
-        if mode.startswith("communication_"):
-            if item.node.node_type != COMMUNICATION or item.end is None or item.end > now:
-                return False
-        elif task_id in pending and not item.active_at(now):
+        if task_id in pending and (item.completed or not is_management and not await _active_pending(db, item)):
+            return False
+        if task_id not in pending and not item.completed:
+            return False
+        if item.node.node_type != COMMUNICATION or item.end is None or item.end > now:
             return False
     return True
 
@@ -470,20 +554,15 @@ def _todo_body(items, person_work, completed_invites, slot):
     return "\n".join(lines) + "\n\n" + _cycle_dates(items[0].cycle)
 
 
-async def refresh_todo(db, recipient, payload, now, expires_at):
+async def refresh_todo(db, recipient, payload, now, expires_at, *, skips=None):
     from app.performance.projects_router import _completion_node_key
 
     guard = payload.get("guard") or {}
     ids = set(guard.get("ids") or ())
     if guard.get("type") != "schedule" or guard.get("mode") != "todo" or not ids or set(guard.get("pending") or ()) != ids:
         return None
-    work = await _work(db, ids)
-    access = await _handlers(db, work, recipient=recipient)
-    items = [item for item in work if recipient in access.get(item.task.id, ())
-             and (guard.get("windows") or {}).get(str(item.task.id)) == _window_key(item)
-             and (item.start is None or item.start <= now) and item.end is not None and now <= item.end
-             and await _active_pending(db, item)]
-    if not items or len({item.cycle.id for item in items}) != 1:
+    items = await _current_items(db, recipient, guard, now, skips, daily=False)
+    if not items:
         return None
 
     task = PerformanceNodeTask
@@ -503,7 +582,9 @@ async def refresh_todo(db, recipient, payload, now, expires_at):
     return {**payload, "body": body, "guard": _guard("todo", items)}
 
 
-async def _collect_todo(db, work, handlers, project_started, rule, slot, now, post):
+async def _collect_todo(db, work, handlers, project_started, rule, slot, now, post, stats=None):
+    if stats is None:
+        stats = Counter()
     by_person = defaultdict(list)
     possible = defaultdict(list)
     for item in work:
@@ -511,9 +592,13 @@ async def _collect_todo(db, work, handlers, project_started, rule, slot, now, po
         for recipient in task_handlers:
             possible[(item.cycle.id, recipient)].append(item)
         start = _effective_start(item, project_started)
-        if (not start or start.astimezone(BEIJING).date() == slot.date() or item.end is None or item.end < now
-                or not _rule_matches(rule, start, item.end, slot) or not task_handlers
-                or not await _active_pending(db, item)):
+        reason = _schedule_skip(rule, start, item.end, slot, now, todo=True)
+        if not reason and not task_handlers:
+            reason = "NO_ELIGIBLE_HANDLER"
+        if not reason and not await _active_pending(db, item):
+            reason = "NO_PENDING_TASKS" if item.completed else "TASK_NOT_ACTIONABLE"
+        if reason:
+            stats[f"todo.task.{reason}"] += 1
             continue
         for recipient in task_handlers:
             by_person[(item.cycle.id, recipient)].append(item)
@@ -524,34 +609,34 @@ async def _collect_todo(db, work, handlers, project_started, rule, slot, now, po
                    _href("/performance/workbench", cycle_id=cycle_id), expires_at=slot + GRACE, guard=_guard("todo", items))
 
 
-async def _collect_progress(db, work, rule, slot, now, post):
-    current = [item for item in work if item.active_at(now) and _rule_matches(rule, item.start, item.end, slot)]
+async def _collect_progress(db, work, rule, slot, now, post, stats=None):
+    if stats is None:
+        stats = Counter()
+    current = []
+    for item in work:
+        reason = _schedule_skip(rule, item.start, item.end, slot, now)
+        if reason:
+            stats[f"progress_daily.task.{reason}"] += 1
+        else:
+            current.append(item)
     if not current:
         return
     allowed = await _management(db, current, include_admin=False)
     by_person = defaultdict(list)
     for item in current:
+        if not allowed[item.task.id]:
+            stats["progress_daily.task.NO_HRBP_SCOPE"] += 1
         for recipient in allowed[item.task.id]:
             by_person[(item.cycle.id, recipient)].append(item)
     grants = await _progress_grants(db, (item for item in current if allowed[item.task.id]))
     for (cycle_id, recipient), items in by_person.items():
-        included, pending = [], []
-        lines = ["截至现在，你支持团队的绩效评估完成情况如下，请根据实际情况，提醒你支持的团队尽快完成。"]
-        for project_items in _groups(sorted(items, key=lambda item: item.order), lambda item: item.project.id).values():
-            stage_lines = []
-            for grp in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values():
-                outstanding, rate = _progress(grp, grants)
-                if outstanding:
-                    stage_lines.extend([f"• {bold_card_name(grp[0].node.name)}", f"待完成：{len(_unique_members(outstanding))} 人 完成率：{rate}"])
-                    included.extend(grp)
-                    pending.extend(outstanding)
-            if stage_lines:
-                lines.extend(["", bold_card_name(project_items[0].project.name), *stage_lines])
-        if included:
-            lines.extend(["", _cycle_dates(items[0].cycle)])
-            await post("progress_daily", f"{cycle_id}:{slot:%Y-%m-%d}", recipient, "绩效进度日报", "\n".join(lines),
-                       _href("/performance/project-management", cycle_id=cycle_id, management_role="hrbp", tab="overview"),
-                       expires_at=slot + GRACE, guard=_guard("progress_daily", included, pending=pending, role="hrbp"))
+        content = _daily_content(items, grants)
+        if not content:
+            stats["progress_daily.notice.NO_PENDING_TASKS"] += 1
+            continue
+        await post("progress_daily", f"{cycle_id}:{slot:%Y-%m-%d}", recipient, "绩效进度日报", content["body"],
+                   _href("/performance/project-management", cycle_id=cycle_id, management_role="hrbp", tab="overview"),
+                   expires_at=slot + GRACE, guard=content["guard"])
 
 
 async def _collect_communication(db, work, handlers, now, enabled_since, post):
@@ -599,8 +684,10 @@ async def _collect_communication(db, work, handlers, now, enabled_since, post):
 
 
 async def collect_due_notifications(db, now, *, enabled_since):
-    from app.performance.lifecycle_notifications import enqueue
+    from app.performance.lifecycle_notifications import SCHEDULE_STATS_KEY, enqueue
 
+    stats = Counter()
+    getattr(db, "info", {})[SCHEDULE_STATS_KEY] = stats
     settings = await db.get(PerformanceNotificationSetting, 1)
     if settings is not None and not settings.feishu_push_enabled:
         return 0
@@ -615,22 +702,29 @@ async def collect_due_notifications(db, now, *, enabled_since):
         return 0
     work = await _work(db)
     if not work:
+        for kind, due in (("todo", todo_due), ("progress_daily", progress_due)):
+            if due:
+                stats[f"{kind}.run.NO_ELIGIBLE_TASKS"] += 1
         return 0
     handlers = await _handlers(db, work) if stage_enabled or todo_due or communication_due else {}
     count = 0
 
-    async def post(*args, **kwargs):
+    async def post(kind, *args, **kwargs):
         nonlocal count
-        if await enqueue(db, *args, due_at=now, **kwargs):
+        created = await enqueue(db, kind, *args, due_at=now, **kwargs)
+        if kind in ("todo", "progress_daily"):
+            result = "ENQUEUED" if created else "DUPLICATE_NOTIFICATION"
+            stats[f"{kind}.notice.{result}"] += 1
+        if created:
             count += 1
 
     started = await _project_start_times(db, work) if stage_enabled or todo_due else {}
     if stage_enabled:
         await _collect_stage(db, work, handlers, started, now, enabled_since, post)
     if todo_due:
-        await _collect_todo(db, work, handlers, started, todo, todo_slot, now, post)
+        await _collect_todo(db, work, handlers, started, todo, todo_slot, now, post, stats)
     if progress_due:
-        await _collect_progress(db, work, progress, progress_slot, now, post)
+        await _collect_progress(db, work, progress, progress_slot, now, post, stats)
     if communication_due:
         await _collect_communication(db, work, handlers, now, enabled_since, post)
     return count

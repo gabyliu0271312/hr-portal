@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
@@ -15,6 +16,7 @@ from app.performance.models import PerformanceLifecycleNotification as Notice, P
 
 KIND = "performance_lifecycle_notices"
 CLAIM_INFO_KEY = "performance_lifecycle_notice_claim"
+SCHEDULE_STATS_KEY = "performance_schedule_stats"
 BEIJING = ZoneInfo("Asia/Shanghai")
 PERFORMANCE_CARD_BUTTON = "前往创梦绩效"
 _CARD_NAME_ESCAPE = str.maketrans({char: "\\" + char for char in "\\`*_~[]<>"})
@@ -252,6 +254,7 @@ async def dispatch_notifications(db, ids, run_id):
     from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 
     sent = 0
+    stats = getattr(db, "info", {}).pop(SCHEDULE_STATS_KEY, Counter())
     for row_id in ids:
         row = await db.scalar(select(Notice).where(Notice.id == row_id, Notice.status == "dispatching",
             Notice.claim_run_id == run_id).with_for_update())
@@ -282,7 +285,28 @@ async def dispatch_notifications(db, ids, run_id):
                 row.status, row.outcome = "skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH"
                 continue
             row.payload = refreshed
-        elif row.kind in ("stage_start", "todo", "late_360_feedback", "key_work_change"):
+        elif row.kind in ("todo", "progress_daily"):
+            from app.performance.notification_schedule import refresh_progress_daily, refresh_todo
+
+            skips = Counter()
+            flag = "todo_task_notification_enabled" if row.kind == "todo" else "progress_daily_notification_enabled"
+            if settings is not None and not getattr(settings, flag):
+                skips["NOTIFICATION_DISABLED"] += 1
+                refreshed = None
+            elif row.kind == "todo":
+                refreshed = await refresh_todo(db, row.recipient, row.payload, now, row.expires_at, skips=skips)
+            else:
+                refreshed = await refresh_progress_daily(db, row.recipient, row.payload, now, skips=skips)
+            if refreshed is None and not skips:
+                skips["INVALID_SCHEDULE_GUARD"] += 1
+            for reason, count in skips.items():
+                stats[f"{row.kind}.refresh.{reason}"] += count
+            if refreshed is None:
+                row.status = "skipped"
+                row.outcome = next(iter(skips)) if len(skips) == 1 else "NO_ELIGIBLE_TASKS"
+                continue
+            row.payload = refreshed
+        elif row.kind in ("stage_start", "late_360_feedback", "key_work_change"):
             if row.kind == "stage_start":
                 from app.performance.notification_schedule import refresh_stage_start
                 refreshed = (await refresh_stage_start(db, row.recipient, row.payload, now)
@@ -290,13 +314,9 @@ async def dispatch_notifications(db, ids, run_id):
             elif row.kind == "key_work_change":
                 from app.performance.notification_people import refresh_key_work
                 refreshed = await refresh_key_work(db, row.recipient, row.payload, now)
-            elif row.kind == "late_360_feedback":
+            else:
                 from app.performance.notification_people import refresh_late_feedback
                 refreshed = await refresh_late_feedback(db, row.recipient, row.payload, now)
-            else:
-                from app.performance.notification_schedule import refresh_todo
-                refreshed = (await refresh_todo(db, row.recipient, row.payload, now, row.expires_at)
-                             if settings is None or settings.todo_task_notification_enabled else None)
             if refreshed is None:
                 row.status, row.outcome = "skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH"
                 continue
@@ -339,4 +359,7 @@ async def dispatch_notifications(db, ids, run_id):
         else:
             row.status, row.outcome = "unknown", "DELIVERY_UNCONFIRMED"
     await db.flush()
-    return sent, f"performance lifecycle notices: claimed={len(ids)}, delivered={sent}"
+    message = f"performance lifecycle notices: claimed={len(ids)}, delivered={sent}"
+    if stats:
+        message += "; " + ", ".join(f"{key}={stats[key]}" for key in sorted(stats))
+    return sent, message

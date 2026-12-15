@@ -23,6 +23,7 @@ from app.performance.notification_settings_router import (
 
 class MemoryNotificationDb:
     def __init__(self):
+        self.info = {}
         self.setting = None
         self.commits = 0
 
@@ -575,12 +576,147 @@ async def test_progress_daily_counts_writable_calibration_groups_and_rechecks_pe
     guard = post.await_args.kwargs["guard"]
     assert recipient == "H" and "待完成：1 人 完成率：33.33%" in body and guard["pending"] == [1]
     assert await schedule.validate_schedule_guard(db, "H", guard, now)
-    for grant in grants[:2]:
-        grant.authorization_settings["calibration_completed_at"] = now.isoformat()
+    grants[0].authorization_settings["calibration_completed_at"] = now.isoformat()
+    fresh = await schedule.refresh_progress_daily(db, "H", {"guard": guard}, now)
+    assert "待完成：1 人 完成率：66.67%" in fresh["body"]
+    grants[1].authorization_settings["calibration_completed_at"] = now.isoformat()
     assert not await schedule.validate_schedule_guard(db, "H", guard, now)
     post.reset_mock()
     await schedule._collect_progress(db, [item], schedule.ProgressDailyRule(), now, now, post)
     post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_todo_dispatch_rejects_exact_deadline(monkeypatch):
+    from app.performance import notification_schedule as s
+
+    now = datetime(2026, 12, 15, 12, tzinfo=s.BEIJING)
+    item = _scheduled_work(1, "work_summary", now - timedelta(days=1), now)
+    monkeypatch.setattr(s, "_work", AsyncMock(return_value=[item]))
+    monkeypatch.setattr(s, "_handlers", AsyncMock(return_value={1: {"E"}}))
+    payload = {"guard": s._guard("todo", [item])}
+    expires = now + timedelta(minutes=10)
+    assert await s.refresh_todo(None, "E", payload, now - timedelta(microseconds=1), expires)
+    assert await s.refresh_todo(None, "E", payload, now, expires) is None
+
+
+@pytest.mark.asyncio
+async def test_timed_collection_deadline_start_day_and_job_summary(monkeypatch):
+    from app.performance import lifecycle_notifications as queue, notification_schedule as s
+
+    slot = datetime(2026, 12, 15, 12, tzinfo=s.BEIJING)
+    previous, later = slot - timedelta(days=1), slot + timedelta(hours=1)
+    db = MemoryNotificationDb()
+    db.flush = AsyncMock()
+    db.setting = SimpleNamespace(feishu_push_enabled=True, stage_start_notification_enabled=False,
+        todo_task_notification_enabled=True, progress_daily_notification_enabled=True,
+        todo_task_rule={"time": "12:00"}, progress_daily_rule={"time": "12:00"})
+    items = [
+        _scheduled_work(1, "work_summary", previous, slot),
+        _scheduled_work(2, "evaluation", slot - timedelta(minutes=90), later),
+        _scheduled_work(3, "evaluation", previous, later),
+        _scheduled_work(4, "evaluation", later, later + timedelta(days=1)),
+        _scheduled_work(5, "evaluation", previous, later, completed=True),
+        _scheduled_work(6, "evaluation", previous, later),
+    ]
+    monkeypatch.setattr(s, "_work", AsyncMock(return_value=items))
+    monkeypatch.setattr(s, "_project_start_times", AsyncMock(return_value={}))
+    monkeypatch.setattr(s, "_handlers", AsyncMock(return_value={i: {"employee-private"} for i in range(1, 6)}))
+    monkeypatch.setattr(s, "_management", AsyncMock(return_value={2: {"private-hr": "hrbp"}, 3: {"private-hr": "hrbp"},
+                                                                 5: {"other-hr": "hrbp"}, 6: {}}))
+    monkeypatch.setattr(s, "_active_pending", AsyncMock(side_effect=lambda db, item: not item.completed))
+    enqueue = AsyncMock(side_effect=[True, True, False, False])
+    monkeypatch.setattr(queue, "enqueue", enqueue)
+    assert not s._rule_matches(s.TodoTaskRule(), previous, slot, slot)
+    assert s._rule_matches(s.TodoTaskRule(), previous, slot, slot - timedelta(microseconds=1))
+    assert await s.collect_due_notifications(db, slot, enabled_since=previous) == 2
+    todo, daily = enqueue.await_args_list
+    assert todo.args[1:3] == ("todo", "2:2026-12-15") and todo.kwargs["guard"]["ids"] == [3]
+    assert daily.args[1:3] == ("progress_daily", "2:2026-12-15") and daily.kwargs["guard"]["ids"] == [2, 3]
+    _, log = await queue.dispatch_notifications(db, [], 1)
+    for reason in ("todo.task.STAGE_START_DAY", "todo.task.NO_ELIGIBLE_HANDLER", "todo.task.NO_PENDING_TASKS",
+                   "todo.task.SCHEDULE_AT_DEADLINE", "progress_daily.task.SCHEDULE_AT_DEADLINE",
+                   "progress_daily.task.NO_HRBP_SCOPE", "progress_daily.notice.NO_PENDING_TASKS",
+                   "progress_daily.task.STAGE_NOT_STARTED", "progress_daily.notice.ENQUEUED"):
+        assert f"{reason}=1" in log
+    assert "private" not in log and "绩效项目" not in log
+    assert await s.collect_due_notifications(db, slot + timedelta(microseconds=154839), enabled_since=previous) == 0
+    _, log = await queue.dispatch_notifications(db, [], 2)
+    assert "todo.notice.DUPLICATE_NOTIFICATION=1" in log and "progress_daily.notice.DUPLICATE_NOTIFICATION=1" in log
+    assert "ENQUEUED" not in log
+    assert await queue.dispatch_notifications(db, [], 3) == (0, "performance lifecycle notices: claimed=0, delivered=0")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["partial", "complete", "revoked", "disabled", "missing", "bad_role", "bad_pending", "moved", "deadline"])
+async def test_progress_daily_dispatch_refreshes_only_original_hrbp_scope(monkeypatch, case):
+    from dataclasses import replace
+    from app.integrations.feishu import notification_service, receiver_resolver
+    from app.performance import lifecycle_notifications as q, notification_schedule as s
+
+    now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    start, end = now - timedelta(days=1), now + timedelta(hours=1)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now
+    monkeypatch.setattr(q, "datetime", Clock)
+    first, second = [_scheduled_work(i, "evaluation", start, now if case == "deadline" else end) for i in (1, 2)]
+    second.node.id = first.node.id
+    hidden = _scheduled_work(3, "evaluation", start, end, project_id=7)
+    hidden.project.name = "不应外发的项目"
+    expired = _scheduled_work(4, "work_summary", start, now)
+    original = [first, second, hidden, expired] if case == "partial" else [first, second]
+    guard = s._guard("progress_daily", original, role="hrbp")
+    if case == "bad_role":
+        guard["role"] = "project_admin"
+    if case == "bad_pending":
+        guard["pending"] = [999]
+    row = SimpleNamespace(kind="progress_daily", recipient="H", event_key="original-key", status="dispatching",
+        expires_at=now + timedelta(minutes=20), payload={"title": "绩效进度日报", "body": "旧正文", "guard": guard,
+        "path": "/performance/project-management?cycle_id=2&management_role=hrbp&tab=overview"})
+    live = []
+    for item in original:
+        if case == "missing":
+            continue
+        if case == "complete" or case == "partial" and item is second:
+            item.task.status = "completed"
+            item = replace(item, completed=True)
+        if case == "moved":
+            item = replace(item, end=end + timedelta(hours=1))
+        live.append(item)
+    work = AsyncMock(return_value=live)
+    monkeypatch.setattr(s, "_work", work)
+    scope = AsyncMock(return_value={} if case == "revoked" else {1: {"H": "hrbp"}, 2: {"H": "hrbp"},
+                                                                 3: {"H": "project_admin"}, 4: {"H": "hrbp"}})
+    monkeypatch.setattr(s, "_management", scope)
+    setting = SimpleNamespace(feishu_push_enabled=True, progress_daily_notification_enabled=case != "disabled")
+    log = SimpleNamespace(result_snapshot=[{"message_id": "simulated"}])
+    db = SimpleNamespace(scalar=AsyncMock(side_effect=[row, None]), flush=AsyncMock(),
+        get=AsyncMock(side_effect=lambda model, *_, **__: setting if model is PerformanceNotificationSetting else log))
+    monkeypatch.setattr(q, "performance_notice_url", lambda path: "https://example.invalid" + path)
+    monkeypatch.setattr(receiver_resolver, "performance_notification_config", AsyncMock(return_value=object()))
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value="normal"))
+    send = AsyncMock(return_value=SimpleNamespace(log_id=42, errors=[]))
+    monkeypatch.setattr(notification_service, "send_notification", send)
+    count, message = await q.dispatch_notifications(db, [1, 1], 7)
+    if case == "partial":
+        assert count == 1 and row.outcome == "DELIVERED"
+        work.assert_awaited_once_with(db, {1, 2, 3, 4})
+        scope.assert_awaited_once_with(db, live, include_admin=False, recipient="H")
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["biz_id"] == "original-key"
+        body = send.await_args.args[1]["body"]
+        assert "待完成：1 人 完成率：50.00%" in body and "旧正文" not in body
+        assert hidden.project.name not in body and "work" not in body
+        assert row.payload["guard"]["ids"] == [1, 2] and row.payload["guard"]["pending"] == [1]
+        assert "PERMISSION_REVOKED=1" in message and "STAGE_DEADLINE_REACHED=1" in message
+    else:
+        assert count == 0 and row.status == "skipped"
+        assert row.outcome == {"complete": "NO_PENDING_TASKS", "revoked": "PERMISSION_REVOKED",
+            "disabled": "NOTIFICATION_DISABLED", "missing": "TASK_SCOPE_INVALID", "moved": "TASK_WINDOW_CHANGED",
+            "deadline": "STAGE_DEADLINE_REACHED"}.get(case, "INVALID_SCHEDULE_GUARD")
+        send.assert_not_awaited()
 
 
 def _stage_review(task_id, start, source, offset=0):
