@@ -814,6 +814,56 @@ async def test_stage_start_uses_first_tick_after_actual_launch():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_stage_start_excludes_reconsideration_at_submission(monkeypatch, mixed):
+    from app.performance import notification_schedule as schedule, projects_router
+
+    start = datetime(2026, 12, 15, 10, 30, tzinfo=schedule.BEIJING)
+    launched = start - timedelta(days=5)
+    appeal = _scheduled_work(2, "result_reconsideration", start, start + timedelta(days=1))
+    appeal.task.created_at = start
+    formal = _scheduled_work(1, "work_summary", start, start + timedelta(hours=2))
+    monkeypatch.setattr(projects_router, "_completion_reconsideration_valid", AsyncMock(return_value=True))
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+    post = AsyncMock()
+    await schedule._collect_stage(db, [formal, appeal] if mixed else [appeal], {1: {"E1"}, 2: {"E1"}},
+                                  {("cycle", "project-1"): launched}, start + timedelta(seconds=30), launched, post)
+    if not mixed:
+        post.assert_not_awaited()
+        return
+    post.assert_awaited_once()
+    assert post.await_args.args[1] == "2:((1, 1, ''),)"
+    assert post.await_args.kwargs["guard"] == schedule._guard("stage_start", [formal])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["only", "mixed", "withdrawn"])
+async def test_stage_start_rechecks_queued_reconsideration(monkeypatch, case):
+    from app.performance import notification_schedule as schedule, projects_router
+
+    now = datetime.now(UTC)
+    start = now - timedelta(minutes=5)
+    formal = _scheduled_work(1, "work_summary", start, now + timedelta(hours=1))
+    appeal = _scheduled_work(2, "result_reconsideration", start, now + timedelta(days=1))
+    appeal.node.name = "绩效申诉"
+    items = [appeal] if case == "only" else [formal, appeal]
+    payload = {"guard": schedule._guard("stage_start", items), "body": schedule._body_for_stages(items)}
+    monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=[formal] if case == "withdrawn" else items))
+    monkeypatch.setattr(schedule, "_handlers", AsyncMock(return_value={1: {"E1"}, 2: {"E1"}}))
+    monkeypatch.setattr(projects_router, "_completion_reconsideration_valid", AsyncMock(return_value=True))
+    db = SimpleNamespace(scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [2])))
+    refreshed = await schedule.refresh_stage_start(db, "E1", payload, now)
+    if case == "only":
+        assert refreshed is None
+        return
+    if case == "withdrawn":
+        sql = db.scalars.await_args.args[0].compile(compile_kwargs={"literal_binds": True})
+        assert "'result_reconsideration'" in str(sql) and "revoked_at IS NOT NULL" in str(sql)
+    assert refreshed["guard"] == schedule._guard("stage_start", [formal])
+    assert refreshed["body"] == schedule._body_for_stages([formal])
+
+
+@pytest.mark.asyncio
 async def test_stage_start_reuses_legacy_queue_coverage_per_recipient():
     from app.performance import notification_schedule as schedule
 
