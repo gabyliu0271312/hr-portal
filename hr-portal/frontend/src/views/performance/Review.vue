@@ -63,7 +63,7 @@
           <section v-for="region in visibleResultRegions" :key="region.key" class="result-region" :data-region-id="region.key" :aria-label="region.title">
             <h3 v-if="region.kind === 'reference' && region.reference_kind !== 'reviewer_360'">{{ region.title }}</h3>
             <PerformanceResultReviewer360Block v-if="region.reference_kind === 'reviewer_360'" :title="region.title" :contents="region.contents" :visibility="region.visibility" :detail-mode="region.detail_mode" />
-            <PerformanceOkrPanel v-else-if="region.reference_kind === 'okr'" :okr="region.okr || null" :okrs="region.okrs || []" :authorize-url="region.okr_authorize_url" :error="region.okr_error" @retry="loadMyResults" />
+            <PerformanceOkrPanel v-else-if="region.reference_kind === 'okr'" :okr="region.okr || null" :okrs="region.okrs || []" :error="region.okr_error" @retry="loadMyResults" />
             <PerformanceMoreReference v-else-if="region.reference_kind === 'more_reference'" runtime heading-tag="h4" :units="region.more_reference_units" />
             <template v-else>
               <PerformanceTemplateRenderer v-for="content in region.contents" :key="content.task_id" mode="readonly" :sections="content.form_schema" :answers="content.answers" />

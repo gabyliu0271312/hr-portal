@@ -163,12 +163,14 @@ describe('PerformanceReferenceContent · OKR tab', () => {
     wrapper.unmount()
   })
 
-  it('retries after authorization and rechecks access when reopened', async () => {
-    const url = 'https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=test'
-    api.taskOkr.mockReset().mockResolvedValueOnce({ okr_authorize_url: url }).mockResolvedValueOnce({ okr }).mockResolvedValueOnce({ okr: null, okrs: [] })
+  it('retries without a separate OKR authorization and rechecks access when reopened', async () => {
+    api.taskOkr.mockReset().mockResolvedValueOnce({ okr_error: 'session_required' }).mockResolvedValueOnce({ okr }).mockResolvedValueOnce({ okr: null, okrs: [] })
     const wrapper = mount(PerformanceReferenceContent, { props: { reference: baseTab } })
     await flushPromises()
-    expect(wrapper.get('.okr-empty a').attributes('href')).toBe(url)
+    expect(wrapper.get('.okr-empty [role="status"]').text()).toContain('重新进入创梦绩效')
+    expect(wrapper.find('.okr-empty a').exists()).toBe(false)
+    expect(wrapper.find('.okr-period').exists()).toBe(false)
+    expect(wrapper.get('.okr-card__head > :last-child').text()).toBe('OKR 详情')
     await wrapper.get('.okr-empty button').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('提升交付效率')
@@ -178,6 +180,28 @@ describe('PerformanceReferenceContent · OKR tab', () => {
     expect(api.taskOkr).toHaveBeenCalledTimes(3)
     expect(wrapper.text()).not.toContain('提升交付效率')
     expect(wrapper.text()).toContain('暂无 OKR 内容')
+    wrapper.unmount()
+  })
+
+  it('keeps the detail control on a failed request and retries the task', async () => {
+    api.taskOkr.mockReset().mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ okr })
+    const wrapper = mount(PerformanceReferenceContent, { props: { reference: baseTab } })
+    await flushPromises()
+    expect(wrapper.get('.okr-detail').text()).toBe('OKR 详情')
+    expect(wrapper.get('.okr-empty').text()).toContain('OKR 加载失败')
+    await wrapper.get('.okr-empty button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('提升交付效率')
+    wrapper.unmount()
+  })
+
+  it('asks the management drawer to retry an expired session without using a task identity', async () => {
+    api.taskOkr.mockReset()
+    const wrapper = mount(PerformanceReferenceContent, { props: { reference: { ...baseTab, content_loaded: true, okr_error: 'session_required' } } })
+    expect(wrapper.get('.okr-empty').text()).toContain('重新进入创梦绩效')
+    await wrapper.get('.okr-empty button').trigger('click')
+    expect(wrapper.emitted('retryOkr')).toHaveLength(1)
+    expect(api.taskOkr).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

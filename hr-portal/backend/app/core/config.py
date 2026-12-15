@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     PERFORMANCE_OKR_PROVIDER: str = "none"
     # 可选周期白名单（逗号分隔的 period_id），只能收窄项目评估范围
     PERFORMANCE_OKR_PERIOD_IDS: str = ""
+    PERFORMANCE_OKR_OFFLINE_ACCESS: bool = False
     PERFORMANCE_OKR_PROFILE_REDIRECT_URI: str = ""
     # 飞书 OAuth 回调地址，必须与开放平台「安全设置-重定向 URL」白名单完全一致
     FEISHU_REDIRECT_URI: str = "http://localhost:8080/auth/feishu/callback"

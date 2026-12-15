@@ -11,7 +11,7 @@
 - ``feishu``：调用飞书开放平台 OKR v1 接口（周期目录使用应用身份，正文使用查看人身份）。
 
 身份按员工实时花名册的邮箱、手机号解析为当前应用的 Open ID；
-缺少花名册联系方式时兼容已有 Portal 飞书绑定，不写入人员快照或 SSO 绑定。
+只核对绩效应用目录，不复用 Portal 应用的 Open ID。
 """
 from __future__ import annotations
 
@@ -24,24 +24,25 @@ import re
 import httpx
 from urllib.parse import quote
 from typing import Any
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 from time import monotonic
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.performance_feishu_oauth import okr_enabled, viewer_credentials
+from app.auth.performance_employee import DIRECTORY, _open_hash
 from app.core.config import settings
 from app.data.employee_roster_contract import EmployeeRosterContractError, employee_roster_table
-from app.integrations.feishu.feishu_client import FeishuClient, FeishuClientError, bind_okr_open_id, get_feishu_client, validate_okr_employee
-from app.integrations.feishu.employee_identity import explicit_owners, normalize_contact, open_id as valid_open_id, resolve_candidate, roster_people
-from app.performance.models import PerformanceIdentityLink, PerformanceCycle
+from app.integrations.feishu.feishu_client import FeishuClient, FeishuClientError, bind_okr_open_id, get_performance_feishu_client, validate_okr_employee
+from app.integrations.feishu.employee_identity import normalize_contact, open_id as valid_open_id, resolve_candidate, roster_people
+from app.performance.models import PerformanceCycle
 from app.identity_switch.service import current_switch
-from app.performance.auth_context import performance_admin_preview_enabled, resolve_performance_employee_no
+from app.performance.auth_context import performance_admin_preview_enabled
 from app.performance import okr_profile
 from app.performance.okr_profile import OPEN_ID
-from app.users.models import User
 
 
 logger = logging.getLogger("performance.okr")
@@ -220,7 +221,7 @@ def _remember(cache, key, value):
 
 
 def queue_okr_people(employee_nos):
-    if current_switch.get() is not None or not okr_profile.profile_config():
+    if current_switch.get() is not None or not okr_enabled():
         return
     until = monotonic() + 1800
     for no in employee_nos:
@@ -228,8 +229,23 @@ def queue_okr_people(employee_nos):
             _remember(_warm_people, no.strip(), until)
 
 
-def _binding(status, contacts, explicit):
-    return hashlib.sha256(repr((status, tuple(contacts), explicit)).encode()).digest()
+def _binding(status, contacts):
+    return hashlib.sha256(repr((status, tuple(contacts))).encode()).digest()
+
+
+async def _conflicts(db, candidates):
+    if not candidates:
+        return set()
+    roster = employee_roster_table()
+    hashes = {no: _open_hash(uid) for no, uid in candidates.items()}
+    rows = (await db.execute(select(roster.c.employee_no, DIRECTORY.c.open_id_hash)
+        .select_from(DIRECTORY.outerjoin(roster, roster.c.id == DIRECTORY.c.roster_id))
+        .where(DIRECTORY.c.app_id == settings.PERFORMANCE_FEISHU_APP_ID,
+               DIRECTORY.c.verified_until > datetime.now(UTC),
+               (DIRECTORY.c.open_id_hash.in_(list(hashes.values()))) | func.trim(roster.c.employee_no).in_(list(hashes))))).all()
+    owners = {digest: str(no).strip() for no, digest in rows}
+    bindings = {str(no).strip(): digest for no, digest in rows}
+    return {no for no, digest in hashes.items() if owners.get(digest, no) != no or bindings.get(no, digest) != digest}
 
 
 async def _shared_read(key, read):
@@ -319,7 +335,7 @@ async def _cycle_period_ids(provider, cycle):
 
 
 async def warm_cycle_periods(cycle):
-    if current_switch.get() is not None or not okr_profile.profile_config():
+    if current_switch.get() is not None or not okr_enabled():
         return
     try:
         async with asyncio.timeout(2):
@@ -349,10 +365,6 @@ def _cached_identity(client, no, binding):
 
 
 async def _warm_batch(db, client, people):
-    link = PerformanceIdentityLink
-    explicit = dict((await db.execute(select(link.employee_no, User.feishu_user_id)
-        .join(User, link.portal_user_id == User.id)
-        .where(link.employee_no.in_(people), link.is_active.is_(True), User.is_active.is_(True)))).all())
     roster = await roster_people(db, employee_roster_table(), set(people))
     active = {no: contacts for no, (_, status, contacts) in roster.items() if status == '在职' and contacts}
     matches = defaultdict(set)
@@ -370,28 +382,27 @@ async def _warm_batch(db, client, people):
             matches[field, value].add(row['user_id'])
     candidates = {}
     for no, contacts in active.items():
-        bound = valid_open_id(explicit.get(no))
         ids = set().union(*(matches[c] for c in contacts))
-        uid, _ = resolve_candidate('在职', ids, set(), bound)
+        uid, _ = resolve_candidate('在职', ids, set())
         if uid:
-            candidates[no] = (_binding('在职', contacts, bound), uid)
+            candidates[no] = (_binding('在职', contacts), uid)
     counts = Counter(uid for _, uid in candidates.values())
-    owners = await explicit_owners(db, set(counts))
+    conflicts = await _conflicts(db, {no: uid for no, (_, uid) in candidates.items()})
     count = 0
     for no in people:
         _identities.pop(no, None)
         if no in candidates:
             binding, uid = candidates[no]
-            if counts[uid] == 1 and owners.get(uid, no) == no:
+            if counts[uid] == 1 and no not in conflicts:
                 _remember(_identities, no, (client, binding, monotonic() + 300, uid))
                 count += 1
     return count
 
 
 async def refresh_okr_metadata(db):
-    if current_switch.get() is not None or not okr_profile.profile_config():
+    if current_switch.get() is not None or not okr_enabled():
         return 0, 'OKR metadata disabled'
-    client = get_feishu_client()
+    client = get_performance_feishu_client()
     try:
         await _period_catalog(client, refresh=True)
         due = []
@@ -422,7 +433,7 @@ class FeishuOkrProvider:
     name = "feishu"
 
     def __init__(self, client: FeishuClient | None = None, period_ids: list[str] | None = None, *, include_mentions: bool = False):
-        self._client = client or get_feishu_client()
+        self._client = client or get_performance_feishu_client()
         self._period_ids = period_ids or []
         self._include_mentions = include_mentions
 
@@ -463,15 +474,10 @@ class FeishuOkrProvider:
             return None
         validate_okr_employee(employee_no)
         no = employee_no.strip()
-        explicit = valid_open_id((await db.execute(
-            select(User.feishu_user_id)
-            .join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id)
-            .where(PerformanceIdentityLink.employee_no == no, PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True))
-        )).scalar_one_or_none())
         try:
             people = await roster_people(db, employee_roster_table(), {no})
         except EmployeeRosterContractError:
-            return explicit
+            return None
         _, status, contacts = people.get(no, (None, None, ()))
         if status == 'DUPLICATE_EMPLOYEE':
             _identities.pop(no, None)
@@ -479,14 +485,11 @@ class FeishuOkrProvider:
             return None
         if not contacts:
             _identities.pop(no, None)
-            if not explicit:
-                reason = 'CONTACT_NOT_MATCHED' if status in ('在职', '离职') else 'UNKNOWN_EMPLOYMENT_STATUS'
-                logger.info('[okr] employee=%s reason=%s', no, reason)
-            return explicit
-        binding = _binding(status, contacts, explicit)
+            return None
+        binding = _binding(status, contacts)
         cached = _cached_identity(self._client, no, binding)
         if cached:
-            if (await explicit_owners(db, {cached})).get(cached, no) != no:
+            if await _conflicts(db, {no: cached}):
                 _identities.pop(no, None)
                 return None
             return cached
@@ -516,8 +519,8 @@ class FeishuOkrProvider:
             reason = 'FEISHU_ACCESS_DENIED' if code in {99991663, 99991668, 99991672} else 'FEISHU_REQUEST_FAILED'
             logger.warning('[okr] employee=%s reason=%s code=%s', no, reason, code)
             return None
-        uid, reason = resolve_candidate(status, current, history, explicit, history_confirmed=confirmed)
-        if uid and (await explicit_owners(db, {uid})).get(uid, no) != no:
+        uid, reason = resolve_candidate(status, current, history, history_confirmed=confirmed)
+        if uid and await _conflicts(db, {no: uid}):
             uid, reason = None, 'IDENTITY_OWNER_CONFLICT'
         if not uid:
             logger.warning('[okr] employee=%s reason=%s', no, reason)
@@ -575,6 +578,8 @@ def get_okr_provider(*, include_mentions: bool = False) -> FeishuOkrProvider | N
     if name in ("", "none", "disabled", "off"):
         return None
     if name == "feishu":
+        if not okr_enabled():
+            return None
         period_ids = [item.strip() for item in (getattr(settings, "PERFORMANCE_OKR_PERIOD_IDS", "") or "").split(",") if item.strip()]
         return FeishuOkrProvider(period_ids=period_ids, include_mentions=include_mentions)
     logger.warning("[okr] 未支持的 PERFORMANCE_OKR_PROVIDER=%s", name)
@@ -588,31 +593,27 @@ async def fetch_employee_okrs(db, employee_no, *, cycle_ref, context, include_me
         return [], {}
     request, response = http
     response.headers.update(okr_profile.NO_STORE)
-    config = okr_profile.profile_config()
-    if not config or not request.headers.get("authorization"):
-        return [], {"okr_error": "unavailable"}
-    viewer_no = await resolve_performance_employee_no(db, context)
-    viewer = await provider.resolve_open_id(db, viewer_no) if viewer_no else None
-    if not viewer or not OPEN_ID.fullmatch(viewer):
-        return [], {"okr_error": "unavailable"}
-    session = okr_profile.profile_session_key(request)
-    token = okr_profile.viewer_token(request, session, viewer)
-    if token:
-        cycle = (await db.execute(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))).scalar_one_or_none()
-        if not cycle:
+    if not getattr(context, 'feishu_employee_session', False):
+        return [], {"okr_error": "session_required"}
+    viewer_no = context.effective_employee_no
+    credentials = await viewer_credentials(db, request, viewer_no)
+    if not viewer_no or not credentials or not valid_open_id(credentials['viewer']):
+        return [], {"okr_error": "session_required"}
+    viewer, token = credentials['viewer'], credentials['token']
+    cycle = (await db.execute(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))).scalar_one_or_none()
+    if not cycle:
+        return [], {}
+    periods = await _cycle_period_ids(provider, cycle)
+    if periods:
+        queue_okr_people([viewer_no, employee_no])
+    try:
+        return await provider.fetch_all(db, employee_no, user_token=token, period_ids=periods, viewer_identity=(viewer_no, viewer)), {}
+    except FeishuClientError as exc:
+        if exc.code == 1001002:
             return [], {}
-        periods = await _cycle_period_ids(provider, cycle)
-        if periods:
-            queue_okr_people([viewer_no, employee_no])
-        try:
-            return await provider.fetch_all(db, employee_no, user_token=token, period_ids=periods, viewer_identity=(viewer_no, viewer)), {}
-        except FeishuClientError as exc:
-            if exc.code == 1001002:
-                return [], {}
-            if exc.code not in (99991663, 99991668, 99991671, 99991677):
-                raise
-    auth = okr_profile.start_profile_auth(request, response, config[0], session, viewer, scope=okr_profile.OKR_SCOPE)
-    return [], {"okr_authorize_url": auth["authorize_url"]}
+        if exc.code not in (99991663, 99991668, 99991671, 99991677, 99991679):
+            raise
+    return [], {"okr_error": "session_required"}
 
 
 async def cycle_okr_content(db, employee_no, cycle_ref, context, *, include_mentions=False):

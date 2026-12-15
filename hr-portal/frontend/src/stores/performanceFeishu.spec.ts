@@ -61,6 +61,25 @@ describe('绩效飞书双应用', () => {
     await api.post('/performance/auth/feishu/directory/refresh')
     expect(sent).toEqual([undefined, undefined, 'Bearer portal'])
   })
+  it('Portal 菜单深链使用同人校验入口，回调前清除本标签旧身份', async () => {
+    const router = (await import('@/router')).default
+    await router.push('/login')
+    setToken('portal')
+    const calls: unknown[] = []
+    api.defaults.adapter = async cfg => {
+      calls.push([cfg.url, cfg.headers.Authorization])
+      return reply(cfg, cfg.url === '/auth/me' ? { ...me, can_enter_performance_independently: true } : { state: 'p.example', url: window.location.href })
+    }
+    await router.push(performanceHome)
+    expect(router.currentRoute.value.query).toMatchObject({ from: 'portal', redirect: performanceHome })
+    const wrapper = mount(FeishuCallback, { global: { plugins: [router], stubs: { ElButton: true } } })
+    try {
+      await flushPromises()
+      expect(calls).toEqual([['/auth/me', 'Bearer portal'], ['/performance/auth/feishu/portal-url', 'Bearer portal']])
+      expect(getToken()).toBeNull()
+      expect(consumePerformanceOAuth('p.example')).toBe(performanceHome)
+    } finally { wrapper.unmount() }
+  })
   it('Portal 原会话从绩效返回也必须先兑换，允许服务端确认并返回原 Portal 令牌', async () => {
     setToken('portal')
     const calls: string[] = []
@@ -155,6 +174,7 @@ describe('绩效飞书双应用', () => {
       expect([getToken(), getPerformanceToken()]).toEqual([null, 'perf'])
       await useUserStore().logout()
       expect([getToken(), getToken('performance'), localStorage.getItem('hr_portal.token')]).toEqual([null, null, portal])
+      expect(calls).toContain('/performance/auth/feishu/logout')
       expect(calls).not.toContain('/auth/logout')
     } finally { wrapper.unmount() }
   }, 30_000)
@@ -199,7 +219,7 @@ describe('绩效飞书双应用', () => {
     await router.push({ path: '/performance/feishu/entry', query: { redirect: task } })
     expect([router.currentRoute.value.name, router.currentRoute.value.query.redirect]).toEqual(['PerformanceFeishuEntry', task])
     setToken('portal')
-    api.defaults.adapter = async cfg => reply(cfg, cfg.url === '/auth/me' ? me : context)
+    api.defaults.adapter = async cfg => reply(cfg, cfg.url === '/auth/me' ? { ...me, can_enter_performance_independently: false } : context)
     await router.push(task)
     expect(router.currentRoute.value.fullPath).toBe(task)
     await router.push(performanceHome)

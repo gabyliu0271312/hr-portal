@@ -112,8 +112,8 @@ async function openApp(app: AppMeta) {
     canExchange.value = false
     try { if (!await userStore.switchToPortal()) return } catch { return }
   }
-  if (app.key === 'performance' && userStore.canEnterPerformanceIndependently && !userStore.menus.some(m => m.code === app.menuCode)) {
-    await router.push(performanceEntry)
+  if (app.key === 'performance' && userStore.canEnterPerformanceIndependently) {
+    await router.push({ path: performanceEntry, query: { from: 'portal' } })
     return
   }
   await router.push(app.entryPath)

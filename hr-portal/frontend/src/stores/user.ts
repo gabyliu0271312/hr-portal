@@ -141,7 +141,8 @@ export const useUserStore = defineStore('user', () => {
   async function logout() {
     const token = getToken('performance')
     try {
-      if (!standalone.value) await authApi.logout()
+      if (standalone.value) await authApi.performanceFeishuLogout()
+      else await authApi.logout()
     } catch {
       /* 忽略 */
     }

@@ -23,6 +23,8 @@
 - 每周期一次申诉
 - 审计记录
 
+当前增量（2026-12-15）：[PM-T004-T05-F38](features/PM-T004-template-create/atomic-tasks.md) 的 OKR 正文随 [CR-022](changes/CR-022-feishu-employee-entry.md) 绩效员工登录，恢复详情按钮对齐；[CR-020](changes/CR-020-shared-person-avatar.md) 按当前身份重验并复用旧图。仅本地验证；0341 真实 PostgreSQL、普通员工可见权限及生产头像覆盖待验收。
+
 当前增量（2026-12-11）：[CR-022 创梦绩效飞书独立入口](changes/CR-022-feishu-employee-entry.md)在开发环境接入独立应用并验证绩效与 Portal 双向切换、停用及未建号员工边界。真实租户、消息送达和生产均未验收。
 
 当前增量（2026-11-29）：[CR-019 真实异步项目启动](changes/CR-019-asynchronous-project-start/spec.md)已实现共享DOM确认弹窗、真实STARTING/持久调度任务、原子生成/恢复/终态保护与保存期校验。本地后端1543通过/6跳过，前端97通过、构建/UI检查与真实Vue截图通过；最终后端增量37通过。真实PostgreSQL迁移、多进程/重启恢复及登录后API/SQL未验收，未提交部署，任务不整卡勾选。

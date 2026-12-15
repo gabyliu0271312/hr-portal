@@ -1,6 +1,6 @@
 """绩效 OKR 参考内容数据源（飞书 OKR v1）接入测试。
 
-全部为纯单元测试：不连数据库、不触网。
+使用内存数据库和模拟飞书接口。
 """
 from unittest.mock import AsyncMock
 
@@ -106,7 +106,7 @@ async def test_okr_profile_oauth_uses_current_session_and_never_returns_token_or
     redirect = origin + profile.CALLBACK
     page = origin + "/performance/review/self-summary"
     for key, value in {"PERFORMANCE_OKR_PROVIDER": "feishu", "PERFORMANCE_OKR_PROFILE_REDIRECT_URI": redirect,
-                       "FEISHU_APP_ID": "cli_okr", "FEISHU_APP_SECRET": "test-only"}.items():
+                       "PERFORMANCE_FEISHU_APP_ID": "cli_okr", "PERFORMANCE_FEISHU_APP_SECRET": "test-only"}.items():
         monkeypatch.setattr(settings, key, value)
     assert profile.profile_config() == (redirect, origin)
     assert profile.profile_page_url(page, origin) == page
@@ -164,7 +164,7 @@ async def test_profile_signing_preserves_task_authorization_and_rejects_identity
     from app.performance.okr_profile import CALLBACK
     origin = "https://performance.example.test"
     for key, value in {"PERFORMANCE_OKR_PROVIDER": "feishu", "PERFORMANCE_OKR_PROFILE_REDIRECT_URI": origin + CALLBACK,
-                       "FEISHU_APP_ID": "cli_okr", "FEISHU_APP_SECRET": "test-only"}.items():
+                       "PERFORMANCE_FEISHU_APP_ID": "cli_okr", "PERFORMANCE_FEISHU_APP_SECRET": "test-only"}.items():
         monkeypatch.setattr(settings, key, value)
     context = SimpleNamespace(subject_type="EMPLOYEE", effective_employee_no="VIEWER", switch_session_id=None if allowed else "switch")
     assert okr_router.task_profile_available(context) is allowed
@@ -197,18 +197,33 @@ class _StubFeishuClient:
 
 
 @pytest.fixture
-def employee_db(monkeypatch):
+def performance_app(monkeypatch):
+    for key, value in dict(PERFORMANCE_FEISHU_ENABLED=True, PERFORMANCE_FEISHU_APP_ID='perf',
+                           PERFORMANCE_FEISHU_APP_SECRET='test', FEISHU_APP_ID='portal', PERFORMANCE_OKR_PROVIDER='feishu',
+                           PERFORMANCE_OKR_PROFILE_REDIRECT_URI='', PERFORMANCE_OKR_PERIOD_IDS='').items():
+        monkeypatch.setattr(settings, key, value)
+
+
+def bind_directory(db, roster_id, uid):
+    from app.auth.performance_employee import DIRECTORY, _open_hash
+    from datetime import UTC, datetime, timedelta
+    db.conn.execute(DIRECTORY.insert().values(app_id=settings.PERFORMANCE_FEISHU_APP_ID, roster_id=roster_id,
+        open_id_hash=_open_hash(uid), roster_binding='binding', verified_until=datetime.now(UTC) + timedelta(hours=1)))
+
+
+@pytest.fixture
+def employee_db(monkeypatch, performance_app):
     from types import SimpleNamespace
-    from sqlalchemy import Column, MetaData, String, Table, create_engine
+    from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine
     from app.performance import okr_provider
     from app.performance.models import PerformanceIdentityLink
     from app.users.models import User
 
-    roster = Table('roster', MetaData(), *(Column(k, String) for k in
+    roster = Table('roster', MetaData(), Column('id', Integer, primary_key=True), *(Column(k, String) for k in
         ('employee_no', 'corporate_email', 'mobile_phone', 'active_status')))
     monkeypatch.setattr(okr_provider, 'employee_roster_table', lambda: roster)
     with create_engine('sqlite://').begin() as conn:
-        for table in (roster, User.__table__, PerformanceIdentityLink.__table__):
+        for table in (roster, okr_provider.DIRECTORY, User.__table__, PerformanceIdentityLink.__table__):
             table.create(conn)
         conn.execute(roster.insert().values(employee_no=' 434 ', corporate_email=' Person@Example.com ',
             mobile_phone='+8613800000000', active_status='在职'))
@@ -247,14 +262,11 @@ async def test_employee_status_selects_only_safe_okr_identity(employee_db, statu
 @pytest.mark.parametrize('case', ['owner', 'duplicate', 'recycled', 'unverified_history'])
 async def test_okr_rejects_untrusted_contact_identity(employee_db, case):
     from types import SimpleNamespace
-    from app.performance.models import PerformanceIdentityLink
-    from app.users.models import User
     roster = employee_db.roster
     conn = employee_db.conn
     if case == 'owner':
-        conn.execute(User.__table__.insert().values(id=1, login_name='other', display_name='other',
-            password_hash='unused', is_active=True, feishu_user_id='ou_other'))
-        conn.execute(PerformanceIdentityLink.__table__.insert().values(id=1, portal_user_id=1, employee_no='OTHER', is_active=True))
+        conn.execute(roster.insert().values(id=2, employee_no='OTHER', active_status='在职'))
+        bind_directory(employee_db, 2, 'ou_other')
     elif case == 'duplicate':
         conn.execute(roster.insert().values(employee_no='434', active_status='在职', corporate_email='other@example.com'))
     elif case == 'recycled':
@@ -303,7 +315,7 @@ async def test_contact_permission_denial_never_falls_back_to_another_identity(em
 
 
 @pytest.mark.asyncio
-async def test_empty_roster_identity_retains_existing_portal_binding(monkeypatch):
+async def test_empty_roster_identity_never_uses_portal_binding(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from app.performance import okr_provider
@@ -313,7 +325,7 @@ async def test_empty_roster_identity_retains_existing_portal_binding(monkeypatch
     client = SimpleNamespace(resolve_user_ids=AsyncMock())
     class Db:
         async def execute(self, query): return SimpleNamespace(scalar_one_or_none=lambda: "ou_bound")
-    assert await FeishuOkrProvider(client).resolve_open_id(Db(), "434") == "ou_bound"
+    assert await FeishuOkrProvider(client).resolve_open_id(Db(), "434") is None
     client.resolve_user_ids.assert_not_awaited()
 
 
@@ -482,7 +494,7 @@ def test_map_feishu_okr_tolerates_missing_progress_and_kr_list():
     assert objective.key_results == []
 
 
-def test_get_okr_provider_respects_settings(monkeypatch):
+def test_get_okr_provider_respects_settings(monkeypatch, performance_app):
     monkeypatch.setattr(settings, "PERFORMANCE_OKR_PROVIDER", "none")
     assert get_okr_provider() is None
 
@@ -752,8 +764,7 @@ async def test_okr_schedule_warms_two_people_without_reading_bodies_and_rechecks
     from collections import OrderedDict
 
     client = _StubFeishuClient()
-    monkeypatch.setattr(okr, 'get_feishu_client', lambda: client)
-    monkeypatch.setattr(okr.okr_profile, 'profile_config', lambda: ('callback', 'origin'))
+    monkeypatch.setattr(okr, 'get_performance_feishu_client', lambda: client)
     monkeypatch.setattr(okr, '_warm_people', OrderedDict())
     monkeypatch.setattr(okr, '_identities', OrderedDict())
     clock = [1000]
@@ -796,13 +807,12 @@ async def test_okr_self_read_reuses_confirmed_viewer_and_never_reuses_body():
 
 
 @pytest.mark.asyncio
-async def test_okr_failed_period_warmup_does_not_keep_partial_directory(monkeypatch):
+async def test_okr_failed_period_warmup_does_not_keep_partial_directory(monkeypatch, performance_app):
     from app.performance import okr_provider as okr
     client = _StubFeishuClient()
     client.get_json = AsyncMock(side_effect=[{'data': {'items': [], 'has_more': True, 'page_token': 'second'}},
                                             FeishuClientError('failed')])
     monkeypatch.setattr(okr, '_period_cache', None)
-    monkeypatch.setattr(okr.okr_profile, 'profile_config', lambda: ('callback', 'origin'))
     monkeypatch.setattr(okr, 'get_okr_provider', lambda: FeishuOkrProvider(client))
     await okr.warm_cycle_periods(object())
     assert client.get_json.await_count == 2 and okr._period_cache is None
@@ -831,7 +841,7 @@ async def test_okr_overlapping_calls_only_share_identical_live_requests():
 
 
 @pytest.mark.asyncio
-async def test_okr_hot_identity_never_overrides_changed_portal_owner(employee_db):
+async def test_okr_hot_identity_ignores_portal_but_obeys_performance_directory(employee_db):
     from app.performance.models import PerformanceIdentityLink
     from app.users.models import User
     client = _StubFeishuClient()
@@ -841,6 +851,8 @@ async def test_okr_hot_identity_never_overrides_changed_portal_owner(employee_db
     employee_db.conn.execute(User.__table__.insert().values(id=1, login_name='other', display_name='other',
         password_hash='unused', is_active=True, feishu_user_id='ou_bound'))
     employee_db.conn.execute(PerformanceIdentityLink.__table__.insert().values(id=1, portal_user_id=1, employee_no='OTHER', is_active=True))
+    assert await provider.resolve_open_id(employee_db, '434') == 'ou_bound'
+    bind_directory(employee_db, 1, 'ou_replaced')
     assert not await provider.fetch_all(employee_db, '434', user_token='viewer-token', period_ids=['p'])
     assert not client.calls
 
@@ -869,33 +881,36 @@ async def test_period_dates_shanghai_boundaries_pagination_and_cache():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('wrong_viewer', [False, True])
-async def test_task_okr_oauth_roundtrip_binds_viewer_session_and_rechecks_permission(monkeypatch, wrong_viewer):
+async def test_task_okr_login_session_rechecks_permission(monkeypatch, employee_db):
     import httpx
     from types import SimpleNamespace
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
     from datetime import datetime
-    from urllib.parse import parse_qs, urlsplit
+    from app.auth import performance_feishu_oauth as oauth
+    from app.core.jwt import create_performance_employee_token, decode_token_payload
     from app.performance import okr_router, okr_provider, okr_profile
 
     app = FastAPI()
     app.include_router(okr_router.router, prefix='/api/v1')
-    origin = 'https://example.test'
-    for name, value in {'PERFORMANCE_OKR_PROVIDER': 'feishu', 'PERFORMANCE_OKR_PERIOD_IDS': '',
-                        'PERFORMANCE_OKR_PROFILE_REDIRECT_URI': origin + okr_profile.CALLBACK,
-                        'FEISHU_APP_ID': 'cli_test', 'FEISHU_APP_SECRET': 'sample'}.items():
-        monkeypatch.setattr(settings, name, value)
     cycle = SimpleNamespace(start_at=datetime(2020, 1, 1, tzinfo=okr_provider.BEIJING), end_at=datetime(2020, 12, 31, tzinfo=okr_provider.BEIJING))
-    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: cycle)))
-    actor = SimpleNamespace(subject_type='EMPLOYEE', effective_employee_no='V', switch_session_id=None)
+    conn = employee_db.conn
+    oauth.OKR_SESSIONS.create(conn)
+    db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), scalar=AsyncMock(side_effect=conn.scalar), commit=AsyncMock())
+    claims = decode_token_payload(create_performance_employee_token(1, 'a' * 64))
+    await oauth.retain_okr_grant(db, claims, 'V', 'ou_V', dict(access_token='viewer-only', scope=oauth.OKR_SCOPE, expires_in=3600))
+    db.execute = AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: cycle))
+    actor = SimpleNamespace(subject_type='EMPLOYEE', effective_employee_no='V', switch_session_id=None, feishu_employee_session=True)
+    async def context(request: Request):
+        request.state.performance_token_payload = claims if request.headers['authorization'] == 'Bearer first' else {**claims, 'jti': 'other'}
+        return actor
     app.dependency_overrides[okr_router.get_session] = lambda: db
-    app.dependency_overrides[okr_router.get_performance_access_context] = lambda: actor
+    app.dependency_overrides[okr_router.get_performance_access_context] = context
     monkeypatch.setattr(okr_router, '_authorized_task', AsyncMock(return_value=SimpleNamespace(target_employee_no='T', cycle_ref='c')))
     async def resolve(self, db, no):
         return 'ou_' + no
     monkeypatch.setattr(okr_provider.FeishuOkrProvider, 'resolve_open_id', resolve)
     client = _StubFeishuClient()
-    monkeypatch.setattr(okr_provider, 'get_feishu_client', lambda: client)
+    monkeypatch.setattr(okr_provider, 'get_performance_feishu_client', lambda: client)
     async def get(path, params, *, user_token=None):
         if path == '/okr/v1/periods':
             assert not user_token
@@ -907,34 +922,28 @@ async def test_task_okr_oauth_roundtrip_binds_viewer_session_and_rechecks_permis
             payload['data']['okr_list'][0]['permission'] = 0
         return payload
     client.get_json = get
-    async def oauth(client, method, path, **kwargs):
-        if path.endswith('/token'):
-            return {'access_token': 'viewer-only', 'scope': okr_profile.OKR_SCOPE, 'expires_in': 3600}
-        assert path.endswith('/user_info')
-        return {'data': {'open_id': 'ou_other' if wrong_viewer else 'ou_V'}}
-    monkeypatch.setattr(okr_profile, '_feishu_json', oauth)
     path = okr_profile.ROOT + '/tasks/17/okr?include_periods=true'
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin, headers={'Authorization': 'Bearer first'}) as api:
-        start = await api.get(path)
-        assert start.headers['cache-control'] == 'no-store'
-        params = parse_qs(urlsplit(start.json()['okr_authorize_url']).query)
-        assert params['scope'] == ['okr:okr:readonly'] and not client.calls
-        callback = await api.get(okr_profile.CALLBACK, params={'code': 'test', 'state': params['state'][0]})
-        assert 'viewer-only' not in callback.text and 'viewer-only' not in str(callback.headers)
-        loaded = (await api.get(path)).json()
-        if wrong_viewer:
-            assert loaded['okr_authorize_url'] and not loaded['okrs'] and not client.calls
-            return
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://example.test', headers={'Authorization': 'Bearer first'}) as api:
+        response = await api.get(path)
+        assert response.headers['cache-control'] == 'no-store'
+        assert 'viewer-only' not in response.text + str(response.headers) and 'okr_authorize_url' not in response.json()
+        loaded = response.json()
         assert loaded['okr']['period_id'] == 'period-0' and loaded['okrs'] == [loaded['okr']]
         assert (await api.get(path)).json()['okrs'] == [] and len(client.calls) == 2
-        assert (await api.get(path, headers={'Authorization': 'Bearer second'})).json()['okr_authorize_url']
+        assert (await api.get(path, headers={'Authorization': 'Bearer second'})).json()['okr_error'] == 'session_required'
         actor.effective_employee_no = 'other'
-        assert (await api.get(path)).json()['okr_authorize_url'] and len(client.calls) == 2
+        assert (await api.get(path)).json()['okr_error'] == 'session_required' and len(client.calls) == 2
         actor.effective_employee_no = 'V'
-        now = okr_profile.time.time()
-        monkeypatch.setattr(okr_profile, 'time', SimpleNamespace(time=lambda: now + 3601))
+        actor.feishu_employee_session = False
+        assert (await api.get(path)).json()['okr_error'] == 'session_required'
+        actor.feishu_employee_session = True
+        client.get_json = AsyncMock(side_effect=FeishuClientError('scope', 99991679))
+        assert (await api.get(path)).json()['okr_error'] == 'session_required'
+        assert client.get_json.await_count == 1
+        now = oauth.time.time()
+        monkeypatch.setattr(oauth, 'time', SimpleNamespace(time=lambda: now + 3601))
         expired = (await api.get(path)).json()
-        assert expired['okr_authorize_url'] and expired['okrs'] == [] and len(client.calls) == 2
+        assert expired['okr_error'] == 'session_required' and expired['okrs'] == [] and client.get_json.await_count == 1
 
 
 @pytest.fixture

@@ -30,7 +30,6 @@ class EmployeeOkrResponse(BaseModel):
     enabled: bool
     source: str | None = None
     employee_no: str
-    okr_authorize_url: str | None = None
     okr_error: str | None = None
     okr: OkrView | None = None
     okrs: list[OkrView] = Field(default_factory=list)
