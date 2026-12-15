@@ -22,8 +22,10 @@ async function authorize() {
     clearPerformanceOAuth()
     retryPath.value = performanceReturnPath(route.query.redirect)
     try {
-      const result = await authApi.performanceFeishuUrl()
+      const fromPortal = route.query.from === 'portal'
+      const result = await authApi.performanceFeishuUrl(fromPortal)
       if (path !== route.fullPath) return
+      if (fromPortal) userStore.reset('performance')
       rememberPerformanceOAuth(result.state, retryPath.value)
       window.location.replace(result.url)
     } catch (e) {
@@ -68,6 +70,7 @@ watch(() => route.fullPath, () => {
 
 function backToLogin() {
   if (route.name === 'PerformanceFeishuEntry') return void authorize()
+  if (route.name === 'PerformanceFeishuCallback' && String(route.query.state).startsWith('p.')) return void router.replace({ name: 'Login' })
   if (route.name === 'PerformanceFeishuCallback') return void router.replace({ path: performanceEntry, query: { redirect: retryPath.value } })
   router.replace({ name: 'Login' })
 }

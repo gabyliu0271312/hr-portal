@@ -11,8 +11,8 @@
     <PerformanceChangeHistory v-if="showTitle && reference.result_history?.length" :key="reference.key" :history="reference.result_history" :sections="reference.form_schema" :employee-no="reference.employee_no" :node-name="reference.node_name" />
     <PerformanceComparisonNotice v-if="hasContent || reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
-    <p v-if="reference.kind === 'okr' && okrError" role="alert">OKR 加载失败 <button type="button" @click="loadOkr">重试</button></p>
-    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" :authorize-url="authorizeUrl" :error="accessError" @retry="retryOkr" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
+    <p v-if="reference.kind === 'okr' && okrError && (okr || okrs.length)" role="alert">OKR 加载失败 <UiButton variant="link" @click="loadOkr">重试</UiButton></p>
+    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading)" :okr="okr" :okrs="okrs" :error="okrError || accessError" @retry="retryOkr" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
     <PerformanceTemplateRenderer
       v-else-if="hasContent"
       mode="readonly"
@@ -78,7 +78,6 @@ const okrLoading = ref(false)
 const okrError = ref('')
 let requestId = 0
 const okrRequests = new Map<string, Promise<EmployeeOkrResponse>>()
-const authorizeUrl = ref(props.reference.okr_authorize_url)
 const accessError = ref(props.reference.okr_error)
 
 function retryOkr() {
@@ -103,7 +102,6 @@ async function loadOkr() {
     }
     const result = await pending
     if (current === requestId) {
-      authorizeUrl.value = result.okr_authorize_url
       accessError.value = result.okr_error
       okr.value = result.okr || null
       okrs.value = result.okrs || []
@@ -119,7 +117,6 @@ watch([() => props.reference, employeeSwitchEpoch, () => props.active], ([refere
   const inline = props.active && !(previous === reference && epoch !== oldEpoch) ? reference : undefined
   okr.value = inline?.okr || null
   okrs.value = inline?.okrs || []
-  authorizeUrl.value = inline?.okr_authorize_url
   accessError.value = inline?.okr_error
   okrLoading.value = false
   okrError.value = ''
@@ -131,5 +128,5 @@ onBeforeUnmount(() => { ++requestId; okrRequests.clear() })
 <style scoped>
 .reference-content-title{flex:none;margin:0 0 var(--spacing-5);color:var(--color-text-primary);font:var(--font-weight-semibold) var(--font-size-lg)/var(--performance-header-title-line-height) var(--font-sans)}
 .performance-reference-content--360 .reference-content-title{margin-bottom:var(--spacing-4)}
-.performance-reference-content{width:100%;min-height:100%;box-sizing:border-box}.performance-reference-content--history{display:flex;flex:1 0 auto;flex-direction:column;min-height:0}.performance-reference-empty{display:flex;min-height:360px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary)}.performance-reference-empty p{margin:8px 0 20px;color:var(--color-text-tertiary);font-size:16px;line-height:24px}
+.performance-reference-content{width:100%;min-height:100%;box-sizing:border-box}.performance-reference-content--history{display:flex;flex:1 0 auto;flex-direction:column;min-height:0}.performance-reference-empty{display:flex;min-height:var(--performance-evaluation-placeholder-min-height);flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary)}.performance-reference-empty p{margin:var(--spacing-2) 0 var(--spacing-5);color:var(--color-text-tertiary);font-size:var(--font-size-lg);line-height:var(--performance-header-title-line-height)}
 </style>

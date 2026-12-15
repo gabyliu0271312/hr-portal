@@ -50,9 +50,10 @@ export const authApi = {
     api
       .post('/auth/change-password', { old_password, new_password })
       .then((r) => r.data),
-  performanceFeishuUrl: () => api.get<FeishuUrlResp>('/performance/auth/feishu/url').then(r => r.data),
+  performanceFeishuUrl: (fromPortal = false) => api.get<FeishuUrlResp>(fromPortal ? '/performance/auth/feishu/portal-url' : '/performance/auth/feishu/url').then(r => r.data),
   performanceFeishuCallback: (code: string, state: string) =>
     api.post<LoginResp>('/performance/auth/feishu/callback', { code, state }).then(r => r.data),
+  performanceFeishuLogout: () => api.post('/performance/auth/feishu/logout'),
   switchToPortal: () => api.post<LoginResp>('/performance/auth/switch-to-portal').then(r => r.data),
   feishuUrl: () => api.get<FeishuUrlResp>('/auth/feishu/url').then((r) => r.data),
   feishuCallback: (code: string) =>

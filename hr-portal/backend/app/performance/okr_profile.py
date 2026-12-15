@@ -27,8 +27,6 @@ GRANT_COOKIE = "perf_okr_profile_grant"
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
-OKR_SCOPE = "okr:okr:readonly"
-OKR_COOKIE = "perf_okr_viewer"
 okr_http = ContextVar("okr_http", default=None)
 
 
@@ -40,13 +38,6 @@ async def okr_http_scope(request: Request, response: Response):
         okr_http.reset(token)
 
 
-def viewer_token(request, session, viewer):
-    grant = _read(request, OKR_COOKIE, 7200)
-    if grant.get("session") == session and grant.get("viewer") == viewer and grant.get("expires", 0) > time.time():
-        return grant.get("access_token")
-    return None
-
-
 def profile_config():
     uri = settings.PERFORMANCE_OKR_PROFILE_REDIRECT_URI.strip()
     try:
@@ -54,7 +45,7 @@ def profile_config():
     except ValueError:
         return None
     if (settings.PERFORMANCE_OKR_PROVIDER.strip().lower() != "feishu"
-            or not settings.FEISHU_APP_ID.strip() or not settings.FEISHU_APP_SECRET.strip()
+            or not settings.PERFORMANCE_FEISHU_APP_ID.strip() or not settings.PERFORMANCE_FEISHU_APP_SECRET.strip()
             or origin.scheme != "https" or not origin.hostname or origin.username is not None
             or origin.path != CALLBACK or origin.query or origin.fragment):
         return None
@@ -62,7 +53,7 @@ def profile_config():
 
 
 def _box(purpose: str) -> Fernet:
-    key = hmac.digest(settings.FEISHU_APP_SECRET.encode(), f"performance-okr-profile:{settings.FEISHU_APP_ID}:{purpose}".encode(), "sha256")
+    key = hmac.digest(settings.PERFORMANCE_FEISHU_APP_SECRET.encode(), f"performance-okr-profile:{settings.PERFORMANCE_FEISHU_APP_ID}:{purpose}".encode(), "sha256")
     return Fernet(base64.urlsafe_b64encode(key))
 
 
@@ -103,7 +94,7 @@ def existing_profile_signature(request: Request, session: str, viewer: str, url:
     timestamp = int(time.time() * 1000)
     raw = f"jsapi_ticket={grant['ticket']}&noncestr={nonce}&timestamp={timestamp}&url={url}"
     return {"config": {
-        "openId": grant["viewer"], "appId": settings.FEISHU_APP_ID,
+        "openId": grant["viewer"], "appId": settings.PERFORMANCE_FEISHU_APP_ID,
         "signature": hashlib.sha1(raw.encode()).hexdigest(), "timestamp": timestamp,
         "nonceStr": nonce, "url": url, "jsApiList": ["user_profile"], "locale": "zh-CN",
     }}
@@ -118,7 +109,7 @@ def start_profile_auth(request: Request, response: Response, redirect_uri: str, 
         _cookie(response, STATE_COOKIE, {"state": state, "verifier": verifier, "session": session, "viewer": viewer,
                                          "redirect_uri": redirect_uri, "scope": scope}, 300, ROOT)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    params = urlencode({"client_id": settings.FEISHU_APP_ID, "redirect_uri": redirect_uri, "response_type": "code",
+    params = urlencode({"client_id": settings.PERFORMANCE_FEISHU_APP_ID, "redirect_uri": redirect_uri, "response_type": "code",
                         "state": state, "scope": scope, "code_challenge": challenge, "code_challenge_method": "S256"})
     return {"authorize_url": f"https://accounts.feishu.cn/open-apis/authen/v1/authorize?{params}"}
 
@@ -136,17 +127,16 @@ async def complete_profile_auth(request: Request, code: str, state: str) -> HTML
     challenge = _read(request, STATE_COOKIE, 300)
     config = profile_config()
     scope = challenge.get("scope", SCOPE)
-    reading_okr = scope == OKR_SCOPE
     value = None
     ttl = 0
-    matched = bool(config and state and challenge.get("redirect_uri") == config[0]
+    matched = bool(config and scope == SCOPE and state and challenge.get("redirect_uri") == config[0]
                    and hmac.compare_digest(challenge.get("state", "").encode(), state.encode()))
     if matched and code:
         try:
             async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
                 grant = await _feishu_json(client, "POST", "/authen/v2/oauth/token", json={
-                    "grant_type": "authorization_code", "client_id": settings.FEISHU_APP_ID,
-                    "client_secret": settings.FEISHU_APP_SECRET, "redirect_uri": config[0],
+                    "grant_type": "authorization_code", "client_id": settings.PERFORMANCE_FEISHU_APP_ID,
+                    "client_secret": settings.PERFORMANCE_FEISHU_APP_SECRET, "redirect_uri": config[0],
                     "code": code, "code_verifier": challenge["verifier"],
                 })
                 if scope not in grant.get("scope", "").split():
@@ -155,25 +145,21 @@ async def complete_profile_auth(request: Request, code: str, state: str) -> HTML
                 viewer = await _feishu_json(client, "GET", "/authen/v1/user_info", headers=headers)
                 if viewer["data"]["open_id"] != challenge["viewer"]:
                     raise ValueError("Wrong Feishu account")
-                if reading_okr:
-                    ttl = min(int(grant["expires_in"]) - 60, 7200)
-                    value = grant["access_token"]
-                else:
-                    result = (await _feishu_json(client, "POST", "/jssdk/ticket/get", headers=headers))["data"]
-                    ttl = min(int(result["expire_in"]), 7200)
-                    value = result["ticket"]
+                result = (await _feishu_json(client, "POST", "/jssdk/ticket/get", headers=headers))["data"]
+                ttl = min(int(result["expire_in"]), 7200)
+                value = result["ticket"]
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             pass
     success = ttl > 0 and isinstance(value, str) and bool(value)
-    title = "飞书 OKR 授权" if reading_okr else "飞书名片授权"
+    title = "飞书名片授权"
     message = "授权成功。请关闭此页，返回绩效页点击「授权完成，重试」。" if success else "授权未完成。请关闭此页，使用与绩效页对应的飞书账号重试。"
     response = HTMLResponse(f"<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>{title}</title><p>{message}</p></html>",
                             headers={**NO_STORE, "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'"})
     if matched:
         response.delete_cookie(STATE_COOKIE, path=ROOT, secure=True, httponly=True, samesite="lax")
     if success:
-        _cookie(response, OKR_COOKIE if reading_okr else GRANT_COOKIE,
+        _cookie(response, GRANT_COOKIE,
                 {"session": challenge["session"], "viewer": challenge["viewer"],
-                 ("access_token" if reading_okr else "ticket"): value, "expires": int(time.time()) + ttl},
-                ttl, "/api/v1/performance" if reading_okr else ROOT)
+                 "ticket": value, "expires": int(time.time()) + ttl},
+                ttl, ROOT)
     return response

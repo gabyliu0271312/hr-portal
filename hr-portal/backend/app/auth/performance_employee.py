@@ -101,8 +101,8 @@ async def match_open_id(db, open_id):
     row = (await db.execute(_directory_query().where(DIRECTORY.c.open_id_hash == _open_hash(open_id)))).one_or_none()
     if row is None:
         raise _denied()
-    await live_employee(db, row.roster_id, row.roster_binding)
-    return row.roster_id, _session_binding(row)
+    person = await live_employee(db, row.roster_id, row.roster_binding)
+    return person, _session_binding(row)
 
 
 async def refresh_directory(db):

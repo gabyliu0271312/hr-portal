@@ -1166,6 +1166,12 @@
   --performance-template-preview-active-text: #1d252f;
   --performance-reference-okr-tag-background: #4e83fd;
   --performance-reference-okr-empty-background: #e7e9e9;
+  --performance-reference-okr-period-width: 216px;
+  --performance-reference-okr-weight-width: 70px;
+  --performance-reference-okr-progress-width: 180px;
+  --performance-reference-okr-normal-background: rgba(51, 112, 255, .2);
+  --performance-reference-okr-extended-background: rgba(255, 136, 0, .2);
+  --performance-reference-okr-extended-text: #d9730d;
   --performance-more-reference-input-height: 31.3333px;
   --performance-template-header-border: #e5e6eb;
   --performance-template-error-border: #ffccc7;

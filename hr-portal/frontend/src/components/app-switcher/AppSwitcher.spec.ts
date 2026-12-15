@@ -60,14 +60,14 @@ describe('AppSwitcher', () => {
     expect(userStore.switchToPortal).toHaveBeenCalledOnce()
     expect(push.mock.calls).toEqual(allowed ? [['/home']] : [])
   })
-  it('Portal 无菜单的有效员工只能从独立 OAuth 入口进入绩效', async () => {
-    userStore.menus = []
+  it.each([true, false])('Portal 有效员工从同一身份的独立入口进入绩效，旧菜单：%s', async hasMenu => {
+    userStore.menus = hasMenu ? [{ code: 'performance.app' }] : []
     userStore.canEnterPerformanceIndependently = true
     const wrapper = mount(AppSwitcher, { props: { current: 'portal' }, global: { stubs: { Teleport: TeleportStub } } })
     await wrapper.get('.app-switcher__trigger').trigger('click')
     await flushPromises()
     await wrapper.findAll('.app-switcher__item')[1].trigger('click')
-    expect(push).toHaveBeenCalledWith('/performance/feishu/entry')
+    expect(push).toHaveBeenCalledWith({ path: '/performance/feishu/entry', query: { from: 'portal' } })
   })
   it('仅当前一个应用时不弹窗（点击无反应）', async () => {
     userStore.menus = []

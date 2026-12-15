@@ -71,9 +71,16 @@ class Db:
     async def commit(self):
         self.session.commit()
 
+    async def rollback(self):
+        self.session.rollback()
+
 
 @pytest.fixture
 def api(monkeypatch, tmp_path):
+    from app.integrations.feishu.feishu_client import _performance_client
+    _performance_client.cache_clear()
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_PROVIDER', 'none')
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_OFFLINE_ACCESS', False)
     compiles(JSONB, 'sqlite')(lambda *args, **kwargs: 'JSON')
     compiles(BigInteger, 'sqlite')(lambda *args, **kwargs: 'INTEGER')
     engine = create_engine(f'sqlite:///{tmp_path / "test.db"}', connect_args={'check_same_thread': False})
@@ -97,11 +104,18 @@ def api(monkeypatch, tmp_path):
     seed = dict(id=91, employee_no='0009', full_name='同名', employment_status='在职', corporate_email='Person@Example.test', mobile_phone='+8613800000000')
     with engine.begin() as conn:
         conn.execute(roster.insert().values(**seed))
+        spec = importlib.util.spec_from_file_location('okr_migration', path.with_name('0341_perf_okr_sessions.py'))
+        okr_migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(okr_migration)
+        with Operations.context(MigrationContext.configure(conn)):
+            okr_migration.upgrade()
+            assert inspect(conn).get_indexes(oauth.OKR_SESSIONS.name)[0]['column_names'] == ['expires_at']
+            assert conn.scalar(select(roster.c.employee_no)) == seed['employee_no']
     for key, value in {'PERFORMANCE_FEISHU_ENABLED': True, 'PERFORMANCE_FEISHU_APP_ID': 'new-app',
                        'PERFORMANCE_FEISHU_APP_SECRET': 'new-secret', 'PERFORMANCE_FEISHU_REDIRECT_URI': 'https://testserver/auth/performance/feishu/callback',
                        'FEISHU_APP_ID': 'old-app', 'FEISHU_APP_SECRET': 'old-secret'}.items():
         monkeypatch.setattr(settings, key, value)
-    state = SimpleNamespace(contacts=CONTACTS.copy(), open_id='ou_performance', token_calls=0, contact_calls=0, roster=roster, seed=seed, verifiers=set())
+    state = SimpleNamespace(contacts=CONTACTS.copy(), open_id='ou_performance', token_calls=0, contact_calls=0, roster=roster, seed=seed, verifiers=set(), grant={}, refreshes=[])
     original = httpx.AsyncClient
 
     def provider(req):
@@ -110,12 +124,15 @@ def api(monkeypatch, tmp_path):
         if path.endswith('/oauth/token'):
             data = json.loads(req.content)
             assert data['client_id'] == 'new-app' and data['client_secret'] == 'new-secret'
+            if data['grant_type'] == 'refresh_token':
+                state.refreshes.append(data['refresh_token'])
+                return httpx.Response(200, json=state.renewal)
             assert data['redirect_uri'] == settings.PERFORMANCE_FEISHU_REDIRECT_URI
             assert data['code_verifier'] in state.verifiers
             state.token_calls += 1
-            return httpx.Response(200, json={'code': 0, 'access_token': 'user-token'})
+            return httpx.Response(200, json={'code': 0, 'access_token': 'user-token', **state.grant})
         if path.endswith('/user_info'):
-            assert req.headers['Authorization'] == 'Bearer user-token'
+            assert req.headers['Authorization'] in ('Bearer user-token', 'Bearer new-token')
             return httpx.Response(200, json={'code': 0, 'data': {'open_id': state.open_id, 'name': '同名'}})
         if path.endswith('/tenant_access_token/internal'):
             assert json.loads(req.content) == {'app_id': 'new-app', 'app_secret': 'new-secret'}
@@ -171,21 +188,29 @@ def api(monkeypatch, tmp_path):
         yield state
     with engine.begin() as conn:
         with Operations.context(MigrationContext.configure(conn)):
+            okr_migration.downgrade()
+            assert not inspect(conn).has_table(oauth.OKR_SESSIONS.name) and inspect(conn).has_table(roster.name)
             migration.downgrade()
             assert not inspect(conn).has_table(oauth.STATE.name)
+    _performance_client.cache_clear()
     engine.dispose()
     deregister(JSONB)
     deregister(BigInteger)
 
 
-def start(api):
-    response = api.client.get(AUTH + '/feishu/url')
+def start(api, portal=None):
+    response = api.client.get(AUTH + ('/feishu/portal-url' if portal else '/feishu/url'), headers=portal)
     assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
     url, state = response.json()['url'], response.json()['state']
     q = parse_qs(urlsplit(url).query)
-    assert q['client_id'] == ['new-app'] and q['state'] == [state] and 'scope' not in q
+    assert q['client_id'] == ['new-app'] and q['state'] == [state]
+    if oauth.okr_enabled():
+        assert q['scope'] == [oauth.OKR_SCOPE + (' offline_access' if settings.PERFORMANCE_OKR_OFFLINE_ACCESS else '')]
+    else:
+        assert 'scope' not in q
     cookie = response.headers['set-cookie']
-    assert all(v in cookie for v in ('HttpOnly', 'Secure', 'SameSite=lax', oauth.COOKIE_PATH))
+    assert all(v in cookie for v in ('HttpOnly', 'SameSite=lax', oauth.COOKIE_PATH))
+    assert ('Secure' in cookie) == settings.PERFORMANCE_FEISHU_REDIRECT_URI.startswith('https:')
     api.verifier = api.client.cookies.get(oauth.COOKIE)
     api.verifiers.add(api.verifier)
     assert q['code_challenge'] == [base64.urlsafe_b64encode(hashlib.sha256(api.verifier.encode()).digest()).decode().rstrip('=')]
@@ -198,6 +223,108 @@ def callback(api):
 
 def auth(token):
     return {'Authorization': 'Bearer ' + token}
+
+
+def test_portal_entry_requires_same_active_portal_identity(api):
+    headers = auth(create_access_token(add_portal(api).id))
+    path = AUTH + '/feishu/portal-url'
+    assert api.client.get(path).status_code == 401
+    assert api.client.get(path, headers={**headers, 'X-App-Switch-Session': 'test'}).status_code == 403
+    body = start(api, headers)
+    assert body['state'].startswith('p.')
+    assert api.client.post(AUTH + '/feishu/callback', json=body).status_code == 200
+    body = start(api, headers)
+    api.session.get(User, 7).email = 'changed@example.test'
+    api.session.add(User(id=8, login_name='other', display_name='other', email='person@example.test', password_hash='unused', is_active=True))
+    api.session.commit()
+    assert api.client.post(AUTH + '/feishu/callback', json=body).status_code == 403
+    assert api.client.get(path, headers=headers).status_code == 403
+
+
+@pytest.mark.parametrize('action', ['/feishu/logout', '/switch-to-portal'])
+def test_only_current_okr_grant_removed_on_exit(api, monkeypatch, action):
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_PROVIDER', 'feishu')
+    api.grant = dict(scope=oauth.OKR_SCOPE, expires_in=7200)
+    if action == '/switch-to-portal':
+        add_portal(api)
+    first, second = [callback(api).json()['access_token'] for _ in range(2)]
+    assert len(api.session.scalars(select(oauth.OKR_SESSIONS.c.digest)).all()) == 2
+    api.session.commit()
+    assert api.client.post(AUTH + action, headers=auth(first)).is_success
+    assert api.session.scalars(select(oauth.OKR_SESSIONS.c.digest)).all() == [oauth._session(decode_token_payload(second), '0009')[0]]
+
+
+def test_okr_storage_failure_does_not_block_login(api, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_PROVIDER', 'feishu')
+    api.grant = dict(scope=oauth.OKR_SCOPE, expires_in=7200)
+    original = Db.execute
+    async def failure(db, statement, *args):
+        if getattr(statement, 'table', None) is oauth.OKR_SESSIONS:
+            raise OperationalError('storage', {}, RuntimeError())
+        return await original(db, statement, *args)
+    monkeypatch.setattr(Db, 'execute', failure)
+    result = callback(api)
+    assert result.status_code == 200 and 'user-token' not in result.text
+    assert not api.session.scalar(select(oauth.OKR_SESSIONS.c.digest))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scope', ['', oauth.OKR_SCOPE])
+async def test_okr_grant_bound_to_independent_login(api, monkeypatch, scope):
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_PROVIDER', 'feishu')
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_REDIRECT_URI', 'http://testserver/auth/performance/feishu/callback')
+    api.grant = dict(scope=scope, expires_in=7200, refresh_token='rotation-secret')
+    response = callback(api)
+    assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+    claims = decode_token_payload(response.json()['access_token'])
+    req = SimpleNamespace(state=SimpleNamespace(performance_token_payload=claims))
+    db = Db(api.session)
+    data = await oauth.viewer_credentials(db, req, '0009')
+    encrypted = await db.scalar(select(oauth.OKR_SESSIONS.c.encrypted))
+    if not scope:
+        assert data is None and encrypted is None
+        return
+    assert data['viewer'] == 'ou_performance' and data['token'] == 'user-token' and not data['refresh']
+    for secret in ('user-token', 'rotation-secret', 'ou_performance'):
+        assert secret not in encrypted + str(claims) + response.text + str(response.headers)
+    assert not await oauth.viewer_credentials(db, req, 'other')
+    for key in ('jti', 'sub', 'roster_binding', 'subject_type'):
+        req.state.performance_token_payload = {**claims, key: 'different'}
+        assert not await oauth.viewer_credentials(db, req, '0009')
+    req.state.performance_token_payload = claims
+    monkeypatch.setattr(oauth, 'time', SimpleNamespace(time=lambda: data['expires'] + 1))
+    assert not await oauth.viewer_credentials(db, req, '0009')
+    assert not api.refreshes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['success', 'wrong_user', 'revoked', 'lost_scope'])
+async def test_okr_refresh_rotation(api, monkeypatch, case):
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_PROVIDER', 'feishu')
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_OFFLINE_ACCESS', True)
+    api.grant = dict(scope=oauth.OKR_SCOPE, expires_in=100, refresh_token='first')
+    claims = decode_token_payload(callback(api).json()['access_token'])
+    req = SimpleNamespace(state=SimpleNamespace(performance_token_payload=claims))
+    db = Db(api.session)
+    @asynccontextmanager
+    async def transaction():
+        yield db
+        await db.commit()
+    monkeypatch.setattr(oauth, 'AsyncSessionLocal', SimpleNamespace(begin=transaction))
+    read = lambda: oauth.viewer_credentials(db, req, '0009')
+    data = await read()
+    monkeypatch.setattr(oauth, 'time', SimpleNamespace(time=lambda: data['expires'] + 1))
+    api.renewal = dict(code=20037 if case == 'revoked' else 0, access_token='new-token', refresh_token='second',
+                       expires_in=7200, scope='' if case == 'lost_scope' else oauth.OKR_SCOPE)
+    if case == 'wrong_user':
+        api.open_id = 'ou_other'
+    result = await read()
+    if case == 'success':
+        assert result['token'] == 'new-token' and result['refresh'] == 'second' and await read() == result
+    else:
+        assert result is None and not await read()
+    assert api.refreshes == ['first']
 
 
 def test_one_time_state_bound_to_browser_and_pkce(api):
