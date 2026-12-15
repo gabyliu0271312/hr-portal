@@ -78,8 +78,11 @@ class SchedulerEngine:
                 ("performance_start_recovery", {}),
                 ("performance_employment_sync", {}),
                 ("people_avatar_refresh", {}),
+                ("performance_okr_metadata", {}),
                 ("performance_feishu_directory", {}),
             ):
+                if kind == "performance_okr_metadata" and settings.PERFORMANCE_OKR_PROVIDER.strip().lower() != "feishu":
+                    continue
                 if kind == "performance_feishu_directory" and not settings.PERFORMANCE_FEISHU_ENABLED:
                     continue
                 cron = {
@@ -412,7 +415,7 @@ class SchedulerEngine:
 
         Scheduler 自身不直接发飞书消息；通过事件让自动化引擎决定动作。
         """
-        if kind in {"people_avatar_refresh", "performance_feishu_directory"}:
+        if kind in {"people_avatar_refresh", "performance_feishu_directory", "performance_okr_metadata"}:
             return
         try:
             from app.automation.events import AutomationEvent, publish_event

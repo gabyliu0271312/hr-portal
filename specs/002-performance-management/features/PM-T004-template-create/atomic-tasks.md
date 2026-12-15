@@ -876,6 +876,9 @@
 
 - [ ] PM-T004-T05-F38 OKR 参考内容真实读取与填写页渲染（2026-11-04）
 
+  - 2026-12-15 读取优化（read/write 共用）：不改前端加载时机、项目启动、草稿/提交或周期快照。周期配置提交后预热目录和匹配范围（最多 2 秒）；项目名单、关系导入、补人等保存成功后登记工号，统一调度 `performance_okr_metadata` 每分钟刷新目录、每轮最多 200 人、按 50 人分批。进程内预热名单保留 30 分钟，在职身份映射及提及姓名有效 5 分钟，重新核对实时花名册、联系方式唯一性、Portal 绑定和归属；重启、过期或不同进程未命中按需实时解析。自身复用本次身份，连接池复用；同一查看凭证、对象及分页参数仅合并进行中的飞书请求，正文与权限结果不缓存。可见正文中的提及姓名改为批量查询，冷查预算 350ms，失败保留原文。停用元数据调度可停止定时预热，`PERFORMANCE_OKR_PROVIDER=none` 停止外部读取；无迁移。
+  - 主线 27331ac0 隔离验证：PERFORMANCE_OKR_PROVIDER=none 下 pytest 运行 test_performance_okr_provider、test_performance_reference_detail、test_performance_project_start_async、test_performance_cycles、test_performance_projects、test_quality_dependency_hardening，1671 通过、6 跳过、2 警告。模拟飞书覆盖预热后单页正文一次、换令牌并发隔离、重开重验、绑定变化拒绝。未部署，真实飞书 read/write 耗时与前端首屏尚未实测。
+
   - 2026-12-15 用户确认：默认最新有内容的一期、下拉和箭头均限评估周期；严格继承查看人飞书可见性。填写、任务抽屉、管理详情、结果引用统一按项目/任务的 cycle_ref 和北京时间日期完整包含关系过滤；仅短缓存周期目录，不缓存正文。查看人本人 OAuth + PKCE 使用 HTTPS 回调，独立申请 `okr:okr:readonly`，凭证仅在限时加密 Secure/HttpOnly Cookie 中绑定绩效会话和飞书身份，不用应用身份回退读取正文；切换身份、不可验证、未授权、不含可见内容不返回正文。无迁移，不改已启动快照。
 
   - 目标/入口：模板内容设置保存 `reference_kind=more, reference_value=okr`；有权限的任务处理人打开对应填写页，参考页签按当前 `task_id` 调 `/api/v1/performance/okr/tasks/{task_id}/okr`，展示被评估人的 O/KR/进度；未配置 OKR 的任务不调用接口。模板预览只显示骨架，不读取员工数据。

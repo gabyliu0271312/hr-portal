@@ -197,6 +197,8 @@ async def lifespan(app: FastAPI):
         await scheduler_engine.shutdown()
     except Exception:
         pass
+    from app.integrations.feishu.feishu_client import close_feishu_reads
+    await close_feishu_reads()
     await engine.dispose()
 
 

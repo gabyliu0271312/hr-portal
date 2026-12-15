@@ -708,7 +708,16 @@ async def _handler_performance_feishu_directory(job, db, triggered_by):
     return result["matched"], f"未匹配 {result['unmatched']} 人"
 
 
+async def _handler_performance_okr_metadata(job, db, triggered_by):
+    from app.performance.okr_provider import refresh_okr_metadata
+
+    if not job.enabled or job.business_id != 0:
+        return 0, "OKR metadata refresh disabled"
+    return await refresh_okr_metadata(db)
+
+
 JOB_HANDLERS: dict[str, HandlerFn] = {
+    "performance_okr_metadata": _handler_performance_okr_metadata,
     "performance_feishu_directory": _handler_performance_feishu_directory,
     "people_avatar_refresh": _handler_people_avatar_refresh,
     "performance_project_start": _handler_performance_project_start,

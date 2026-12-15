@@ -431,6 +431,8 @@ class PerformanceCycleService:
         self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_CREATED", cycle_ref=cycle.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), after_state=self.serialize(cycle)))
         await self.db.commit()
         await self.db.refresh(cycle)
+        from app.performance.okr_provider import warm_cycle_periods
+        await warm_cycle_periods(cycle)
         return cycle
 
     async def update_cycle(self, cycle: PerformanceCycle, payload: dict[str, Any], *, actor_type: str, actor_id: int) -> PerformanceCycle:
@@ -481,6 +483,8 @@ class PerformanceCycleService:
         self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_UPDATED", cycle_ref=cycle.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), before_state=before, after_state=self.serialize(cycle)))
         await self.db.commit()
         await self.db.refresh(cycle)
+        from app.performance.okr_provider import warm_cycle_periods
+        await warm_cycle_periods(cycle)
         return cycle
 
     async def refresh_people(self, cycle: PerformanceCycle, *, actor_type: str, actor_id: int, reason: str, on_change=None) -> PerformanceCycle:
@@ -616,6 +620,8 @@ class PerformanceCycleService:
         if changes:
             self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_PROJECT_MANAGERS_UPDATED", cycle_ref=locked.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), after_state={"reason": reason.strip(), "changes": changes}))
             await self.db.commit()
+            from app.performance.okr_provider import queue_okr_people
+            queue_okr_people(no for row in changes for no in (row['target_employee_no'], row['after']))
         return await self.people_for_cycle(locked)
 
     @staticmethod

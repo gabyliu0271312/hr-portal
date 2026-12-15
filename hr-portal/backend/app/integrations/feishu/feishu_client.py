@@ -100,6 +100,19 @@ class FeishuClient:
         self._app_secret = app_secret
         self._token: str | None = None
         self._token_expires_at: float = 0.0
+        self._read_client = None
+
+    async def _read_api(self, method, url, **kwargs):
+        if self._read_client is None:
+            self._read_client = httpx.AsyncClient(timeout=10.0, limits=httpx.Limits(keepalive_expiry=30))
+            _open_read_clients.add(self)
+        return await self._read_client.send(httpx.Request(method, url, **kwargs))
+
+    async def close_reads(self):
+        if self._read_client is not None:
+            await self._read_client.aclose()
+            self._read_client = None
+            _open_read_clients.discard(self)
 
     @classmethod
     def from_settings(cls) -> "FeishuClient":
@@ -159,11 +172,10 @@ class FeishuClient:
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json; charset=utf-8",
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                f"{FEISHU_OPEN_API}/contact/v3/users/batch_get_id",
-                params={"user_id_type": "open_id"}, json=payload, headers=headers,
-            )
+        resp = await self._read_api(
+            "POST", f"{FEISHU_OPEN_API}/contact/v3/users/batch_get_id",
+            params={"user_id_type": "open_id"}, json=payload, headers=headers,
+        )
         try:
             data = resp.json()
         except ValueError as exc:
@@ -187,8 +199,7 @@ class FeishuClient:
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json; charset=utf-8",
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(f"{FEISHU_OPEN_API}{path}", params=params or {}, headers=headers)
+        resp = await self._read_api("GET", f"{FEISHU_OPEN_API}{path}", params=params or {}, headers=headers)
         try:
             data = resp.json()
         except ValueError as exc:  # 非 JSON（网关错误页等）
@@ -291,6 +302,10 @@ class FeishuClient:
         return data
 
     # ===== 用户信息 =====
+
+    async def get_user_names(self, open_ids):
+        data = await self.get_json('/contact/v3/users/batch', {'user_id_type': 'open_id', 'user_ids': open_ids})
+        return data['data']['items']
 
     async def get_user_info(self, open_id: str) -> dict:
         """根据 open_id 获取用户信息（用于验证 ID 有效性）。"""
@@ -752,6 +767,14 @@ def get_performance_feishu_client() -> FeishuClient:
     if app_id == (settings.FEISHU_APP_ID or "").strip():
         raise FeishuClientError("PERFORMANCE_FEISHU_APP_NOT_INDEPENDENT")
     return _performance_client(app_id, secret)
+
+
+_open_read_clients = set()
+
+
+async def close_feishu_reads():
+    for client in tuple(_open_read_clients):
+        await client.close_reads()
 
 
 def get_feishu_client() -> FeishuClient:

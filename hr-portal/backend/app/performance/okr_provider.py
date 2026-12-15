@@ -16,7 +16,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+from collections import Counter, OrderedDict, defaultdict
 import re
 
 import httpx
@@ -204,12 +206,64 @@ def map_feishu_okr(payload: dict[str, Any], *, source: str = "feishu", names: di
 BEIJING = ZoneInfo("Asia/Shanghai")
 _period_lock = asyncio.Lock()
 _period_cache = None
+_warm_people = OrderedDict()
+_identities = OrderedDict()
+_names = OrderedDict()
+_pending = {}
 
 
-async def _period_catalog(client):
+def _remember(cache, key, value):
+    cache[key] = value
+    cache.move_to_end(key)
+    if len(cache) > 10000:
+        cache.popitem(last=False)
+
+
+def queue_okr_people(employee_nos):
+    if current_switch.get() is not None or not okr_profile.profile_config():
+        return
+    until = monotonic() + 1800
+    for no in employee_nos:
+        if no and isinstance(no, str) and no.strip():
+            _remember(_warm_people, no.strip(), until)
+
+
+def _binding(status, contacts, explicit):
+    return hashlib.sha256(repr((status, tuple(contacts), explicit)).encode()).digest()
+
+
+async def _shared_read(key, read):
+    pending = _pending.get(key)
+    if pending is not None:
+        try:
+            return await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            if not pending.cancelled() or asyncio.current_task().cancelling():
+                raise
+            return await read()
+    future = asyncio.get_running_loop().create_future()
+    _pending[key] = future
+    try:
+        result = await read()
+        future.set_result(result)
+        return result
+    except asyncio.CancelledError:
+        future.cancel()
+        raise
+    except Exception as exc:
+        future.set_exception(exc)
+        future.exception()
+        raise
+    finally:
+        _pending.pop(key, None)
+
+
+async def _period_catalog(client, *, refresh=False):
     global _period_cache
+    if not refresh and _period_cache and _period_cache[0] is client and monotonic() < _period_cache[1]:
+        return _period_cache[2]
     async with _period_lock:
-        if _period_cache and _period_cache[0] is client and monotonic() < _period_cache[1]:
+        if not refresh and _period_cache and _period_cache[0] is client and monotonic() < _period_cache[1]:
             return _period_cache[2]
         params = {"page_size": 10}
         seen = set()
@@ -233,6 +287,10 @@ async def _period_catalog(client):
                 raise FeishuClientError("Invalid OKR period pagination")
             seen.add(token)
             params["page_token"] = token
+        if _period_cache and _period_cache[0] is client and _period_cache[2] == periods:
+            periods = _period_cache[2]
+        else:
+            _cycle_periods.clear()
         _period_cache = (client, monotonic() + 60, periods)
         return periods
 
@@ -243,6 +301,31 @@ def matching_periods(periods, cycle, allowed, today):
     return sorted((key for key, (first, last) in periods.items()
                    if start <= first <= today and first <= last <= end and (not allowed or key in allowed)),
                   key=lambda key: (periods[key], key), reverse=True)
+
+
+_cycle_periods = OrderedDict()
+
+
+async def _cycle_period_ids(provider, cycle):
+    periods = await _period_catalog(provider._client)
+    today = datetime.now(BEIJING).date()
+    key = (cycle.start_at, cycle.end_at, tuple(provider._period_ids), today)
+    cached = _cycle_periods.get(key)
+    if cached and cached[0] is periods:
+        return cached[1]
+    ids = matching_periods(periods, cycle, provider._period_ids, today)
+    _remember(_cycle_periods, key, (periods, ids))
+    return ids
+
+
+async def warm_cycle_periods(cycle):
+    if current_switch.get() is not None or not okr_profile.profile_config():
+        return
+    try:
+        async with asyncio.timeout(2):
+            await _cycle_period_ids(get_okr_provider(), cycle)
+    except Exception as exc:
+        logger.warning('[okr] period warmup failed type=%s', type(exc).__name__)
 
 
 def _visible_row(row):
@@ -258,6 +341,81 @@ def _visible_row(row):
     return {**row, "objective_list": objectives} if objectives else None
 
 
+def _cached_identity(client, no, binding):
+    entry = _identities.get(no)
+    if entry and entry[0] is client and entry[1] == binding and entry[2] > monotonic():
+        return entry[3]
+    return None
+
+
+async def _warm_batch(db, client, people):
+    link = PerformanceIdentityLink
+    explicit = dict((await db.execute(select(link.employee_no, User.feishu_user_id)
+        .join(User, link.portal_user_id == User.id)
+        .where(link.employee_no.in_(people), link.is_active.is_(True), User.is_active.is_(True)))).all())
+    roster = await roster_people(db, employee_roster_table(), set(people))
+    active = {no: contacts for no, (_, status, contacts) in roster.items() if status == '在职' and contacts}
+    matches = defaultdict(set)
+    for field in ('email', 'mobile'):
+        values = {value for contacts in active.values() for key, value in contacts if key == field}
+        if not values:
+            continue
+        data = await client.resolve_user_ids({field + 's': sorted(values), 'include_resigned': False})
+        for row in data['data']['user_list']:
+            if not row.get('user_id'):
+                continue
+            value = normalize_contact(field, row.get(field) or '')
+            if value not in values or not valid_open_id(row['user_id']):
+                raise FeishuClientError('Unverified contact response')
+            matches[field, value].add(row['user_id'])
+    candidates = {}
+    for no, contacts in active.items():
+        bound = valid_open_id(explicit.get(no))
+        ids = set().union(*(matches[c] for c in contacts))
+        uid, _ = resolve_candidate('在职', ids, set(), bound)
+        if uid:
+            candidates[no] = (_binding('在职', contacts, bound), uid)
+    counts = Counter(uid for _, uid in candidates.values())
+    owners = await explicit_owners(db, set(counts))
+    count = 0
+    for no in people:
+        _identities.pop(no, None)
+        if no in candidates:
+            binding, uid = candidates[no]
+            if counts[uid] == 1 and owners.get(uid, no) == no:
+                _remember(_identities, no, (client, binding, monotonic() + 300, uid))
+                count += 1
+    return count
+
+
+async def refresh_okr_metadata(db):
+    if current_switch.get() is not None or not okr_profile.profile_config():
+        return 0, 'OKR metadata disabled'
+    client = get_feishu_client()
+    try:
+        await _period_catalog(client, refresh=True)
+        due = []
+        now = monotonic()
+        for no, until in list(_warm_people.items()):
+            if until <= now:
+                del _warm_people[no]
+                continue
+            entry = _identities.get(no)
+            if not entry or entry[0] is not client or entry[2] <= now + 90:
+                due.append(no)
+                if len(due) == 200:
+                    break
+        count = 0
+        for start in range(0, len(due), 50):
+            batch = due[start:start + 50]
+            for no in batch:
+                _warm_people.move_to_end(no)
+            count += await _warm_batch(db, client, batch)
+        return count, f'OKR metadata checked={len(due)} resolved={count}'
+    except Exception as exc:
+        raise RuntimeError(f'OKR metadata refresh failed: {type(exc).__name__}') from None
+
+
 class FeishuOkrProvider:
     """飞书 OKR 数据源。"""
 
@@ -268,7 +426,7 @@ class FeishuOkrProvider:
         self._period_ids = period_ids or []
         self._include_mentions = include_mentions
 
-    async def _load_mention_names(self, rows, names, seen, deadline):
+    async def _load_mention_names(self, rows):
         ids = set()
         for row in rows:
             for objective in row.get("objective_list") or [] if isinstance(row, dict) else []:
@@ -277,28 +435,27 @@ class FeishuOkrProvider:
                     for kr in objective.get("kr_list") or []:
                         if isinstance(kr, dict):
                             ids.update(_mentioned_users(kr))
-        pending = sorted(ids - seen)[:max(0, 20 - len(seen))]
-        if not pending or asyncio.get_running_loop().time() >= deadline:
-            return
-        seen.update(pending)
-        limit = asyncio.Semaphore(5)
-
-        async def lookup(open_id):
-            async with limit:
-                try:
-                    result = await self._client.get_user_info(open_id)
-                    user = result.get("data", {}).get("user", {}) if result.get("code") == 0 else {}
-                    name = user.get("name")
-                    if user.get("open_id") == open_id and isinstance(name, str) and name.strip() and "@" not in name:
-                        names[open_id] = name.strip()
-                except (FeishuClientError, httpx.HTTPError, ValueError, TypeError, AttributeError):
-                    pass
-
-        try:
-            async with asyncio.timeout_at(deadline):
-                await asyncio.gather(*(lookup(open_id) for open_id in pending))
-        except TimeoutError:
-            pass
+        names = {}
+        pending = []
+        for uid in sorted(ids)[:20]:
+            cached = _names.get(uid)
+            if cached and cached[0] is self._client and cached[1] > monotonic():
+                names[uid] = cached[2]
+            else:
+                pending.append(uid)
+        if pending:
+            try:
+                async with asyncio.timeout(0.35):
+                    users = await _shared_read(('mentions', id(self._client), tuple(pending)),
+                                               lambda: self._client.get_user_names(pending))
+                for user in users:
+                    uid, name = user.get('open_id'), user.get('name')
+                    if uid in pending and isinstance(name, str) and name.strip() and '@' not in name:
+                        names[uid] = name.strip()
+                        _remember(_names, uid, (self._client, monotonic() + 300, names[uid]))
+            except (TimeoutError, FeishuClientError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+        return names
 
     async def resolve_open_id(self, db: AsyncSession, employee_no: str) -> str | None:
         """employee_no → current application's Feishu open_id."""
@@ -317,17 +474,30 @@ class FeishuOkrProvider:
             return explicit
         _, status, contacts = people.get(no, (None, None, ()))
         if status == 'DUPLICATE_EMPLOYEE':
+            _identities.pop(no, None)
             logger.warning('[okr] employee=%s reason=DUPLICATE_EMPLOYEE', no)
             return None
         if not contacts:
+            _identities.pop(no, None)
             if not explicit:
                 reason = 'CONTACT_NOT_MATCHED' if status in ('在职', '离职') else 'UNKNOWN_EMPLOYMENT_STATUS'
                 logger.info('[okr] employee=%s reason=%s', no, reason)
             return explicit
+        binding = _binding(status, contacts, explicit)
+        cached = _cached_identity(self._client, no, binding)
+        if cached:
+            if (await explicit_owners(db, {cached})).get(cached, no) != no:
+                _identities.pop(no, None)
+                return None
+            return cached
+        _identities.pop(no, None)
         payload = {field + 's': [value] for field, value in contacts}
 
         async def lookup(include_resigned):
-            result = await self._client.resolve_user_ids({**payload, 'include_resigned': include_resigned})
+            result = await _shared_read(
+                ('identity', id(self._client), no, binding, include_resigned),
+                lambda: self._client.resolve_user_ids({**payload, 'include_resigned': include_resigned}),
+            )
             users = (result.get('data') or {}).get('user_list')
             if not isinstance(users, list):
                 raise FeishuClientError('Invalid contact response')
@@ -351,12 +521,14 @@ class FeishuOkrProvider:
             uid, reason = None, 'IDENTITY_OWNER_CONFLICT'
         if not uid:
             logger.warning('[okr] employee=%s reason=%s', no, reason)
+        elif status == '在职':
+            _remember(_identities, no, (self._client, binding, monotonic() + 300, uid))
         return uid
 
-    async def fetch_all(self, db, employee_no, *, user_token, period_ids):
+    async def fetch_all(self, db, employee_no, *, user_token, period_ids, viewer_identity=None):
         if not user_token or not period_ids or current_switch.get() is not None:
             return []
-        open_id = await self.resolve_open_id(db, employee_no)
+        open_id = viewer_identity[1] if viewer_identity and viewer_identity[0] == employee_no else await self.resolve_open_id(db, employee_no)
         if not open_id:
             return []
         bind_okr_open_id(employee_no, open_id)
@@ -369,7 +541,8 @@ class FeishuOkrProvider:
             while True:
                 params = {"user_id_type": "open_id", "offset": str(offset), "limit": "10", "lang": "zh_cn", "period_ids": batch}
                 try:
-                    data = (await self._client.get_json(path, params, user_token=user_token))["data"]
+                    key = ('okr', id(self._client), hashlib.sha256(user_token.encode()).digest(), path, tuple(batch), offset)
+                    data = (await _shared_read(key, lambda: self._client.get_json(path, params, user_token=user_token)))["data"]
                 except FeishuClientError as exc:
                     if exc.code == 1001004 and offset == 0:
                         break
@@ -388,9 +561,7 @@ class FeishuOkrProvider:
                 if (offset >= total if total is not None else len(rows) < 10):
                     break
         rows = [visible[key] for key in period_ids if key in visible]
-        names = {}
-        if self._include_mentions and rows:
-            await self._load_mention_names(rows, names, set(), asyncio.get_running_loop().time() + 3)
+        names = await self._load_mention_names(rows) if self._include_mentions and rows else {}
         return [_map_feishu_okr(row, names=names) for row in rows]
 
 
@@ -430,9 +601,11 @@ async def fetch_employee_okrs(db, employee_no, *, cycle_ref, context, include_me
         cycle = (await db.execute(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))).scalar_one_or_none()
         if not cycle:
             return [], {}
-        periods = matching_periods(await _period_catalog(provider._client), cycle, provider._period_ids, datetime.now(BEIJING).date())
+        periods = await _cycle_period_ids(provider, cycle)
+        if periods:
+            queue_okr_people([viewer_no, employee_no])
         try:
-            return await provider.fetch_all(db, employee_no, user_token=token, period_ids=periods), {}
+            return await provider.fetch_all(db, employee_no, user_token=token, period_ids=periods, viewer_identity=(viewer_no, viewer)), {}
         except FeishuClientError as exc:
             if exc.code == 1001002:
                 return [], {}

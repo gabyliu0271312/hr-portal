@@ -51,20 +51,29 @@ class _InternalJobDb:
 
 
 @pytest.mark.asyncio
-async def test_internal_quality_queue_creation_is_atomic_upsert():
+@pytest.mark.parametrize('provider', ['none', 'feishu'])
+async def test_internal_quality_queue_creation_is_atomic_upsert(monkeypatch, provider):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_PROVIDER', provider)
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
     db = _InternalJobDb()
     engine = SchedulerEngine(lambda: _SessionContext(db))
 
     await engine._ensure_internal_jobs()
 
     assert db.commits == 1
-    assert len(db.statements) == 10
+    count = 11 if provider == 'feishu' else 10
+    assert len(db.statements) == count
     sql = "\n".join(
         str(statement.compile(dialect=postgresql.dialect()))
         for statement in db.statements
     )
-    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == 10
+    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == count
     jobs = {params["kind"]: params for statement in db.statements if (params := statement.compile().params)}
+    if provider == 'feishu':
+        job = jobs.pop('performance_okr_metadata')
+        assert job['cron'] == '* * * * *' and job['business_id'] == 0
+        assert get_handler(job['kind']).__name__ == '_handler_performance_okr_metadata'
     assert list(jobs) == [
         "quality_queue",
         "cost_center_notification_queue",

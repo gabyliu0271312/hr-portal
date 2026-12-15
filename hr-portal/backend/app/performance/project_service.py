@@ -1070,6 +1070,15 @@ class PerformanceProjectService:
             raise ProjectValidationError(str(exc)) from exc
         return set()
 
+    @staticmethod
+    def _queue_okr_reviewers(settings, employee_nos):
+        from app.performance.okr_provider import queue_okr_people
+
+        nodes = (settings.get('flow_settings') or {}).get('node_settings') or {}
+        reviewers = {row.get('reviewer_employee_no') for node in nodes.values()
+                     for row in (node.get('invite') or {}).get('imported_default_invites') or []}
+        queue_okr_people(employee_nos | reviewers)
+
     async def _queue_avatar_refresh(self, employee_nos):
         if employee_nos:
             from app.people_avatar import queue_avatar_refresh
@@ -1292,6 +1301,7 @@ class PerformanceProjectService:
         await self._queue_avatar_refresh(avatar_employee_nos)
         await self.db.commit()
         await self.db.refresh(project)
+        self._queue_okr_reviewers(settings, avatar_employee_nos)
         return project
 
     async def update_project(self, project: PerformanceProject, payload: dict[str, Any], *, actor_type: str, actor_id: int, actor_name=None) -> PerformanceProject:
@@ -1386,6 +1396,7 @@ class PerformanceProjectService:
         await self._queue_avatar_refresh(avatar_employee_nos)
         await self.db.commit()
         await self.db.refresh(project)
+        self._queue_okr_reviewers(settings, avatar_employee_nos)
         if payload.get("notify_calibrators") and notify:
             from app.performance.calibration_service import notify_revoked_calibrators
             cycle_id = await self.db.scalar(select(PerformanceCycle.id).where(PerformanceCycle.cycle_ref == project.cycle_ref))
