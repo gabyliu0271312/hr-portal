@@ -33,10 +33,11 @@ BEIJING = ZoneInfo("Asia/Shanghai")
 GRACE = timedelta(minutes=30)
 START_TASK_CREATION_WINDOW = timedelta(minutes=3)
 COMMUNICATION = "result_communication"
-SUPPORTED = {
+STAGE_START_TYPES = {
     "work_summary", "evaluation", "reviewer_360_invite", "reviewer_360_confirm",
-    "calibration", COMMUNICATION, "result_reconsideration",
+    "calibration", COMMUNICATION,
 }
+SUPPORTED = STAGE_START_TYPES | {"result_reconsideration"}
 
 
 def rule_slot(rule, now):
@@ -422,6 +423,8 @@ async def validate_schedule_guard(db, recipient, guard, now):
 
 
 def _stage_eligible(item):
+    if item.node.node_type not in STAGE_START_TYPES:
+        return False
     return not (item.task.source_type == "VOLUNTARY" and item.node.node_type == "evaluation"
                 and node_role_code((item.node.config or {}).get("template") or {}) == ROLE_REVIEWER_360)
 
@@ -448,8 +451,11 @@ async def refresh_stage_start(db, recipient, payload, now):
     missing = ids - {item.task.id for item in work}
     if missing:
         task = PerformanceNodeTask
-        revoked = await db.scalars(select(task.id).where(task.id.in_(missing), task.revoked_at.is_not(None),
-                                                        task.task_kind == "evaluation", task.source_type == "VOLUNTARY"))
+        revoked = await db.scalars(select(task.id).where(
+            task.id.in_(missing), task.revoked_at.is_not(None),
+            or_(task.task_kind == "result_reconsideration",
+                and_(task.task_kind == "evaluation", task.source_type == "VOLUNTARY")),
+        ))
         if set(revoked.all()) != missing:
             return None
     access = await _handlers(db, items, recipient=recipient)
