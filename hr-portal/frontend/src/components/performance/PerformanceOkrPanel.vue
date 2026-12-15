@@ -14,6 +14,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import type { PerformanceOkrObjective, PerformanceOkrStatus, PerformanceOkrView } from '@/api/performance'
+import UiButton from '../ui/UiButton.vue'
 import PerformanceOkrMentionText from './PerformanceOkrMentionText.vue'
 
 const props = withDefaults(defineProps<{
@@ -133,12 +134,12 @@ function barColor(status?: PerformanceOkrStatus | null) {
         <svg width="120" height="120" viewBox="0 0 120 120" fill="none"><circle cx="60" cy="60" r="44" fill="#f2f3f5"/><rect x="36" y="46" width="48" height="5" rx="2.5" fill="#e0e2e6"/><rect x="36" y="58" width="40" height="5" rx="2.5" fill="#e9ebee"/><rect x="36" y="70" width="30" height="5" rx="2.5" fill="#e9ebee"/><circle cx="86" cy="86" r="14" fill="#eff0f1"/><path d="M86 80v7m0 5v.5" stroke="#c9cdd4" stroke-width="2.4" stroke-linecap="round"/></svg>
       </span>
       <p v-if="authorizeUrl" class="okr-empty__desc">
-        <a :href="authorizeUrl" target="_blank" rel="noopener noreferrer">授权飞书查看 OKR</a>
-        <button type="button" @click="emit('retry')">授权完成，重试</button>
+        <UiButton variant="link" :href="authorizeUrl" target="_blank" rel="noopener noreferrer">授权飞书查看 OKR</UiButton>
+        <UiButton variant="link" @click="emit('retry')">授权完成，重试</UiButton>
       </p>
       <p v-else-if="error" class="okr-empty__desc" role="status">
         {{ error === 'unavailable' ? '暂时无法验证飞书身份' : 'OKR 加载失败' }}
-        <button type="button" @click="emit('retry')">重试</button>
+        <UiButton variant="link" @click="emit('retry')">重试</UiButton>
       </p>
       <p v-else class="okr-empty__desc">暂无 OKR 内容</p>
     </div>
@@ -210,7 +211,7 @@ function barColor(status?: PerformanceOkrStatus | null) {
 /* 空态 */
 .okr-empty { display: flex; flex-direction: column; align-items: center; padding: 24px 0 8px; }
 .okr-empty__image { display: block; width: 120px; height: 120px; }
-.okr-empty__desc a, .okr-empty__desc button { color: #3370ff; background: transparent; border: 0; cursor: pointer; font: inherit; padding: 0 6px; }
+.okr-empty__desc { display: flex; align-items: center; gap: var(--spacing-3); }
 .okr-empty__desc { margin: 16px 0 0; font-size: 14px; line-height: 22px; color: #646a73; }
 
 /* 内容区：距头部 16 */
