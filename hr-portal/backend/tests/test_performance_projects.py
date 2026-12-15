@@ -671,8 +671,12 @@ async def test_reviewer_360_revoke_submit_detects_evaluation_completion_race(rev
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["reviewer_360_invite", "reviewer_360_confirm"])
 @pytest.mark.parametrize("submitted", [False, True])
-async def test_reviewer_360_formal_invite_reuses_voluntary_task_and_restores_original_right_on_revoke(reviewer_360_backend, kind, submitted):
+async def test_reviewer_360_formal_invite_reuses_voluntary_task_and_restores_original_right_on_revoke(reviewer_360_backend, kind, submitted, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.performance import notification_people
     from app.performance.models import PerformanceNodeTask
+    invite = AsyncMock()
+    monkeypatch.setattr(notification_people, 'invite_notice', invite)
     from fastapi import HTTPException
     data = reviewer_360_backend
     voluntary = PerformanceNodeTask(id=999, project_id=1, cycle_ref="C1", member_snapshot_id=10, node_snapshot_id=12,
@@ -686,6 +690,7 @@ async def test_reviewer_360_formal_invite_reuses_voluntary_task_and_restores_ori
     assert voluntary.source_type == "VOLUNTARY" and result.reviewer_360["count"] == 2
     await data.routes._save_self_summary(601, data.routes.SelfSummaryAnswersPayload(version=1, reviewer_360_version=result.version), True, context(), data.db, "evaluation")
     assert len(data.evaluations) == 3 and voluntary.id == 999 and voluntary.source_type == "INVITE"
+    assert [call.args[5] for call in invite.await_args_list] == ([] if submitted else [voluntary])
     assert voluntary.answers == {"text": "原评价"} and voluntary.draft_answers == {"text": "原草稿"} and voluntary.answer_version == 4
     assert (voluntary.submitted_at is not None) is submitted
     if kind == "reviewer_360_confirm":
@@ -2160,11 +2165,17 @@ async def test_reconsideration_submission_creates_tasks_and_durable_notification
 @pytest.mark.parametrize("last", ["accepted", "blocked", "test_receiver"])
 async def test_reconsideration_notification_failure_retries_same_task(monkeypatch, first, last):
     from datetime import UTC, datetime
+    from app.core.config import settings
     from app.performance import reconsideration_service as service
-    from app.performance.models import PerformanceNodeTask, PerformanceProject
+    from app.performance.models import (PerformanceCycle, PerformanceNodeTask, PerformanceNodeTaskAuthorization,
+                                        PerformanceProject, PerformanceProjectMember, PerformanceProjectNodeSnapshot)
     from app.integrations.feishu import notification_service
+    monkeypatch.setattr(settings, "PERFORMANCE_FEISHU_ENABLED", True)
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://app.invalid")
     row = SimpleNamespace(id=1, task_id=5, status="pending", attempts=0, last_error=None, next_retry_at=datetime.now(UTC))
-    task = SimpleNamespace(id=5, project_id=1, node_snapshot_id=12, handler_ref="P1", status="pending", revoked_at=None)
+    task = SimpleNamespace(id=5, project_id=1, cycle_ref="C1", node_snapshot_id=42, handler_ref="P1", status="pending",
+                           revoked_at=None, due_at=datetime(2099, 12, 31, tzinfo=UTC))
+    transfer = SimpleNamespace(id=81, task_id=5, recipient_employee_no="P2", read_only=False)
     logs = {}
     class Savepoint:
         async def __aenter__(self):
@@ -2177,7 +2188,10 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
             return False
     class Db:
         async def execute(self, query):
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [row]))
+            rows = [row]
+            if query.column_descriptions[0]["entity"] is PerformanceNodeTaskAuthorization:
+                rows = [transfer] if deliveries else []
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
         def begin_nested(self):
             return Savepoint()
         async def get(self, model, key):
@@ -2185,24 +2199,22 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
                 return logs[key]
             if model is PerformanceNodeTask:
                 return task
-            if model is service.PerformanceProjectNodeSnapshot and key == 12:
-                return SimpleNamespace(node_id="appeal")
-            if model is PerformanceProject:
-                return SimpleNamespace(id=1, name="项目", status="STARTED", cycle_ref="C3")
+            if model is PerformanceProjectNodeSnapshot:
+                return SimpleNamespace(project_id=1, node_id="appeal", node_type="result_reconsideration")
             return None
         async def refresh(self, row):
             pass
         async def scalar(self, query):
-            if "performance_projects" in str(query):
-                return SimpleNamespace(id=1, name="项目", status="STARTED", cycle_ref="C3")
-            if "performance_cycles" in str(query):
-                return 3
-            return SimpleNamespace(id=9, feishu_user_id="ou_1")
+            return {
+                PerformanceProject: SimpleNamespace(id=1, cycle_ref="C1", name="项目", status="STARTED"),
+                PerformanceCycle: SimpleNamespace(id=3, name="周期", start_at=None, end_at=task.due_at),
+                PerformanceProjectMember: SimpleNamespace(employee_no="E1", display_name="员工乙"),
+            }[query.column_descriptions[0]["entity"]]
     async def appeal(*args):
-        return SimpleNamespace(id=2)
+        return SimpleNamespace(id=2, employee_no="E1", member_snapshot_id=9, closed_at=None)
     deliveries = []
     async def send(*args, **kwargs):
-        deliveries.append(kwargs["biz_id"])
+        deliveries.append((kwargs["biz_id"], args[0].recipient_employee_no))
         state = first if len(deliveries) == 1 else last
         if state == "exception":
             raise RuntimeError("飞书暂时不可用")
@@ -2222,7 +2234,8 @@ async def test_reconsideration_notification_failure_retries_same_task(monkeypatc
         assert row.status == "sent" and row.sent_at and row.last_error is None
     else:
         assert row.status == "skipped" and row.sent_at is None and row.last_error == last
-    assert deliveries == ["5", "5"]
+    assert deliveries == [("5", "P1"), ("5", "P2")]
+    assert logs[2].result_snapshot[0].get("appeal_transfer_id") == (81 if last == "accepted" else None)
 
 
 def context(*permissions: str, refs: tuple[str, ...] = (), portal_entry_permissions: tuple[str, ...] = ()) -> PerformanceAccessContext:

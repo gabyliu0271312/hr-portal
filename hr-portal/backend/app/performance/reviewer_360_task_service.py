@@ -481,8 +481,8 @@ async def apply_delta(db, task, node, project, actor, current):
                 task_kind="evaluation", phase_id="", available_at=available_at,
                 due_at=due_at, status="pending", source_type="DEFAULT" if source == "DEFAULT" else "INVITE")
             db.add(evaluation)
-            if source != "DEFAULT":
-                late_invites.append(evaluation)
+        if source != "DEFAULT" and evaluation.submitted_at is None:
+            late_invites.append(evaluation)
         PerformanceAuditService(db).append_event(AuditEventInput(
             event_type="REVIEWER_360_INVITED", cycle_ref=task.cycle_ref, employee_no=task.target_employee_no,
             actor_type="SYSTEM" if source == "DEFAULT" else actor.actor_type,

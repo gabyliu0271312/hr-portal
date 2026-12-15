@@ -240,7 +240,8 @@ async def test_withdrawal_only_notifies_the_actual_invited_handler(lifecycle, mo
         if statement.column_descriptions[0]["entity"] is FeishuNotificationLog:
             return result([log])
         if statement.column_descriptions[0]["entity"] is notices.PerformanceNodeTaskAuthorization:
-            return result([task.id] if transferred else [])
+            grant = SimpleNamespace(id=81, task_id=task.id, recipient_employee_no="H2", read_only=False)
+            return result([grant] if transferred else [])
         return await execute(statement)
 
     monkeypatch.setattr(db, "execute", load)
@@ -318,6 +319,47 @@ def appeal_notices(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_transferred_appeal_withdrawal_requires_same_delivery_and_writable_grant(appeal_notices):
+    from app.integrations.feishu.models import FeishuNotificationLog
+
+    data = appeal_notices
+    db, notices, appeal = data.db, data.notices, data.appeal
+    project = await db.get(PerformanceProject, appeal.project_id)
+    appeal.closed_at = None
+    appeal.submitted_at = datetime.now(UTC) - timedelta(hours=1)
+    appeal.withdrawn_at = datetime.now(UTC)
+    task = data.tasks[0]
+    task.revoked_at = appeal.withdrawn_at
+    grant = SimpleNamespace(id=81, task_id=task.id, recipient_employee_no="H3", read_only=False)
+    grants = [grant]
+    log = SimpleNamespace(biz_id=str(task.id), receiver_snapshot=[{"source": "performance_employee", "receiver_id": "ou_demo"}],
+        result_snapshot=[{"status": "success", "receiver_id": "ou_demo", "message_id": "om_real",
+                          "delivery_state": "accepted", "appeal_transfer_id": 81}])
+
+    async def execute(statement):
+        if statement.column_descriptions[0]["entity"] is FeishuNotificationLog:
+            return result([log])
+        sql = statement.compile(dialect=postgresql.dialect())
+        assert all(value in sql.params.values() for value in ("TRANSFER", "ACTIVE", project.id, project.cycle_ref))
+        return result(grants)
+
+    db.execute = execute
+    await notices.enqueue_reconsideration_withdrawal(db, project, appeal, [task])
+    data.send.assert_awaited_once()
+    assert data.send.await_args.args[3] == "H3"
+    guard = data.send.await_args.kwargs["guard"]
+    assert guard["transfer_id"] == 81
+    assert await notices.guard_allows(db, "H3", guard)
+    assert not await notices.guard_allows(db, "H1", guard)
+    data.send.reset_mock()
+    for grants in ([], [SimpleNamespace(id=82, task_id=task.id, recipient_employee_no="H3", read_only=False)],
+                   [grant, grant], [SimpleNamespace(id=81, task_id=task.id, recipient_employee_no="H3", read_only=True)]):
+        assert not await notices.guard_allows(db, "H3", guard)
+        await notices.enqueue_reconsideration_withdrawal(db, project, appeal, [task])
+        data.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("changed", [False, True])
 async def test_appeal_cards_select_authorized_role_copy_and_landing(appeal_notices, changed):
     from urllib.parse import parse_qs, urlsplit
@@ -329,16 +371,22 @@ async def test_appeal_cards_select_authorized_role_copy_and_landing(appeal_notic
     assert set(cards) == {"E1", "H2", "H3", "M1"}
     title = "复议结论变更" if changed else "结果复议已处理"
     assert cards["E1"].args[4] == cards["H2"].args[4] == title
-    assert cards["E1"].args[5].startswith("你提交的复议结论有变更" if changed else "你提交的结果复议已处理完成")
+    employee = "你提交的复议结论有变更，可前往创梦绩效查看详情。" if changed else "你提交的结果复议已处理完成，你可前往创梦绩效查看详情。"
+    assert cards["E1"].args[5] == employee + "\n\n评估周期：年度绩效\n周期范围：— - —"
     assert cards["E1"].args[6] == "/performance/review?cycle_id=3&project_id=10&node=view"
     for person, task_id in [("H2", 2), ("H3", 5)]:
-        assert cards[person].args[5].startswith("处理人甲 修改了 员工乙 复议结果" if changed else "处理人甲 提交了 员工乙 结果复议处理结果")
+        action = "处理人甲 修改了 员工乙 复议结果" if changed else "处理人甲 提交了 员工乙 结果复议处理结果"
+        assert cards[person].args[5] == action + "，可前往绩效系统查看详情。\n\n评估周期：年度绩效\n周期范围：— - —"
+        assert [item[2] for item in cards[person].args[5].mentions] == ["H1", "E1"]
         assert cards[person].args[6] == "/performance/review?cycle_id=3&project_id=10&node=appeal"
         assert cards[person].kwargs["guard"]["task_id"] == task_id
     card = cards["M1"]
     assert card.args[4] == "结果复议已处理"
-    assert card.args[5].startswith("你的直属下级的绩效复议结论有变更" if changed else "你的直属下级提交的绩效结果复议已处理完成")
-    assert "被评估人：员工乙" in card.args[5] and ("评估项目：**研发项目**" in card.args[5]) == (not changed)
+    message = ("你的直属下级的绩效复议结论有变更，可前往绩效系统查看详情。" if changed else
+               "你的直属下级提交的绩效结果复议已处理完成，可前往绩效系统查看详情。")
+    details = "" if changed else "\n评估项目：**研发项目**"
+    assert card.args[5] == f"{message}\n被评估人：员工乙{details}\n评估周期：年度绩效\n周期范围：— - —"
+    assert [item[2] for item in card.args[5].mentions] == ["E1"]
     link = urlsplit(card.args[6])
     assert link.path == "/performance/review"
     assert parse_qs(link.query) == {"cycle_id": ["3"], "node": ["__team-results__"], "tab": ["members"],
@@ -649,28 +697,68 @@ async def test_dispatch_never_sends_invalid_or_busy_tasks(monkeypatch, case):
 
 
 @pytest.mark.asyncio
-async def test_appeal_invitation_links_to_handler_menu(monkeypatch):
+@pytest.mark.parametrize('mode', ['initial', 'retry_transfer', 'readonly', 'expired', 'closed', 'no_url',
+                                  'test_receiver', 'blocked', 'unknown'])
+async def test_reconsideration_invitation_dispatch_card_and_current_handler(monkeypatch, mode):
     from contextlib import nullcontext
     from urllib.parse import parse_qs, urlsplit
     from app.core.config import settings
-    from app.integrations.feishu import notification_service, receiver_resolver
+    from app.integrations.feishu import notification_service
+    from app.performance import notification_results as notices
 
-    monkeypatch.setattr(settings, "PERFORMANCE_FEISHU_ENABLED", True)
-    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://app.invalid")
-    row = SimpleNamespace(id=1, task_id=5, attempts=0, status="pending")
-    project = SimpleNamespace(id=10, cycle_ref="C3", name="年度评估", status="STARTED")
-    task = SimpleNamespace(id=5, project_id=10, node_snapshot_id=42, handler_ref="H1", status="pending", revoked_at=None)
-    node = SimpleNamespace(node_id="appeal")
-    db = SimpleNamespace(execute=AsyncMock(return_value=result([row])), get=AsyncMock(side_effect=[None, task, node, SimpleNamespace(result_snapshot=[{"delivery_state": "accepted"}])]),
-        scalar=AsyncMock(side_effect=[project, 3]), refresh=AsyncMock(), begin_nested=nullcontext)
-    monkeypatch.setattr(service, "reconsideration_for_task", AsyncMock())
-    config = AsyncMock(return_value=object())
-    monkeypatch.setattr(receiver_resolver, "performance_notification_config", config)
-    monkeypatch.setattr(notification_service, "send_notification", AsyncMock(return_value=SimpleNamespace(status="success", success_count=1, log_id=12)))
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', True)
+    monkeypatch.setattr(settings, 'PUBLIC_BASE_URL', '' if mode == 'no_url' else 'https://app.invalid')
+    row = SimpleNamespace(id=1, task_id=5, attempts=1 if mode == 'retry_transfer' else 0, status='pending')
+    project = SimpleNamespace(id=10, cycle_ref='C3', name='项目', status='STARTED')
+    due = datetime(2099, 1, 10, 10, tzinfo=UTC)
+    task = SimpleNamespace(id=5, project_id=10, cycle_ref='C3', node_snapshot_id=42, member_snapshot_id=9,
+        target_employee_no='E1', handler_ref='H1', status='pending', task_kind='result_reconsideration', revoked_at=None,
+        due_at=datetime(2001, 1, 1, tzinfo=UTC) if mode == 'expired' else due)
+    node = SimpleNamespace(node_id='appeal', project_id=10, node_type='result_reconsideration')
+    cycle = SimpleNamespace(id=3, name='年度绩效', start_at=due-timedelta(days=9), end_at=due)
+    grant = SimpleNamespace(id=81, task_id=5, recipient_employee_no='H2', read_only=mode == 'readonly')
+    state = mode if mode in {'test_receiver', 'blocked', 'unknown'} else 'accepted'
+    log = SimpleNamespace(result_snapshot=[{'delivery_state': state, 'message_id': 'om_real' if state in {'accepted', 'test_receiver'} else None}])
+    async def execute(statement):
+        if statement.column_descriptions[0]['entity'] is notices.PerformanceNodeTaskAuthorization:
+            return result([grant] if mode in {'retry_transfer', 'readonly'} or state != 'accepted' else [])
+        return result([row])
+    async def get(model, key):
+        from app.integrations.feishu.models import FeishuNotificationLog
+        return {PerformanceNodeTask: task, service.PerformanceProjectNodeSnapshot: node, FeishuNotificationLog: log}.get(model)
+    db = SimpleNamespace(execute=execute, get=get, scalar=AsyncMock(return_value=project),
+                         refresh=AsyncMock(), begin_nested=nullcontext)
+    appeal = SimpleNamespace(closed_at=due if mode == 'closed' else None, employee_no='E1', member_snapshot_id=9)
+    monkeypatch.setattr(service, 'reconsideration_for_task', AsyncMock(return_value=appeal))
+    monkeypatch.setattr(notices, '_cycle', AsyncMock(return_value=cycle))
+    member = AsyncMock(return_value=SimpleNamespace(display_name='员工乙', employee_no='E1'))
+    monkeypatch.setattr(notices, '_member', member)
+    send = AsyncMock(return_value=SimpleNamespace(status='success', success_count=1, log_id=12))
+    monkeypatch.setattr(notification_service, 'send_notification', send)
     await service.dispatch_notifications(db)
-    assert row.status == "sent" and config.await_args.args == (db, "H1")
-    button = config.await_args.kwargs["card_button"]
-    assert button.enabled and parse_qs(urlsplit(button.url).query)["redirect"] == ["/performance/review?cycle_id=3&project_id=10&node=appeal"]
+    if mode in {'readonly', 'expired', 'closed', 'no_url'}:
+        send.assert_not_awaited()
+        assert row.status == ('retrying' if mode == 'no_url' else 'skipped')
+        return
+    if state != 'accepted':
+        send.assert_awaited_once()
+        assert row.status == ('retrying' if state == 'unknown' else 'skipped')
+        assert 'appeal_transfer_id' not in log.result_snapshot[0]
+        return
+    assert row.status == 'sent', row.last_error
+    member.assert_awaited_once_with(db, project, 'E1', 9)
+    send.assert_awaited_once()
+    config, context, _ = send.await_args.args
+    assert config.recipient_employee_no == ('H2' if mode == 'retry_transfer' else 'H1')
+    render = notification_service.render_template
+    assert render(config.message.title_template, context)[0] == '结果复议'
+    assert render(config.message.content_template, context)[0] == ('员工乙 发起了结果复议，请尽快前往查看并处理。\n'
+        '截止时间：2099-01-10 18:00\n评估周期：年度绩效\n周期范围：2099-01-01 - 2099-01-10')
+    assert send.await_args.kwargs['card_mentions'] == [[0, 3, 'E1']]
+    assert send.await_args.kwargs['biz_type'] == 'performance_reconsideration' and send.await_args.kwargs['biz_id'] == '5'
+    assert config.card_button.enabled and config.card_button.text == '前往创梦绩效'
+    assert parse_qs(urlsplit(config.card_button.url).query)['redirect'] == ['/performance/review?cycle_id=3&project_id=10&node=appeal']
+    assert log.result_snapshot[0].get('appeal_transfer_id') == (81 if mode == 'retry_transfer' else None)
 
 
 @pytest.mark.asyncio

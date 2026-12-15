@@ -2596,6 +2596,40 @@ async def test_late_360_prior_submission_matches_only_the_employee_business_acto
     visibility.assert_not_awaited()
 
 
+def test_failed_snapshot_notice_uses_local_product_name():
+    from app.performance.notification_people import snapshot_reply
+
+    assert snapshot_reply("年度", ["department"], False) == ("人员信息更新失败", "年度 周期内指定人员的部门更新失败，可前往创梦绩效重试。")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('offset,delivered,expected', [(-1, False, False), (0, False, False), (1, False, False),
+                                                      (-1, True, True), (1, True, True), (1440, True, True)])
+async def test_360_invite_only_after_last_day_delivery(monkeypatch, offset, delivered, expected):
+    from unittest.mock import AsyncMock
+    from app.performance import lifecycle_notifications, notification_people as notices
+
+    due = datetime(2026, 1, 9, 10, tzinfo=timezone.utc)
+    cycle = SimpleNamespace(id=2, name='年度', start_at=due, end_at=due)
+    project = SimpleNamespace(id=10, cycle_ref='C10')
+    node = SimpleNamespace(id=20, node_id='feedback')
+    task = SimpleNamespace(target_employee_no='E1')
+    evaluation = SimpleNamespace(id=6, submitted_at=None, handler_ref='R1', member_snapshot_id=8)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=41 if delivered else None))
+    monkeypatch.setattr(notices, '_cycle', AsyncMock(return_value=cycle))
+    monkeypatch.setattr(notices, '_snapshot_person', AsyncMock(return_value=SimpleNamespace(display_name='邀请人')))
+    monkeypatch.setattr(notices, '_latest_member', AsyncMock(return_value=SimpleNamespace(display_name='员工', snapshot_id=8)))
+    send = AsyncMock()
+    monkeypatch.setattr(lifecycle_notifications, 'enqueue', send)
+    await notices.invite_notice(db, project, task, node, SimpleNamespace(actor_ref='I1'), evaluation, due, due + timedelta(minutes=offset))
+    assert send.await_count == int(expected)
+    if expected:
+        args = send.await_args.args
+        assert args[1:5] == ('late_360_invite', '6', 'R1', '360° 评估邀请')
+        assert '邀请人 邀请你对 员工 进行 360° 评估。\n截止时间：2026-01-09 18:00' in args[5]
+        assert args[6] == '/performance/review?cycle_id=2&project_id=10&node=feedback'
+
+
 @pytest.mark.asyncio
 async def test_last_day_360_invite_requires_real_todo_for_same_project_and_stage():
     from unittest.mock import AsyncMock
@@ -2614,6 +2648,9 @@ async def test_last_day_360_invite_requires_real_todo_for_same_project_and_stage
     assert await _last_day_todo_sent(db, project, node, actor, now + timedelta(hours=6), now)
     compiled = db.scalar.await_args.args[0].compile(dialect=dialect())
     assert "@> jsonb_build_array(performance_node_tasks.id)" in str(compiled)
+    assert compiled.params["claimed_at_1"] == datetime(2026, 1, 8, 16, tzinfo=timezone.utc)
+    assert compiled.params["claimed_at_2"] == datetime(2026, 1, 9, 16, tzinfo=timezone.utc)
+    assert compiled.params["claimed_at_3"] == now
     assert {"project_id_1": 10, "node_snapshot_id_1": 20, "cycle_ref_1": "C10",
             "recipient_1": actor, "kind_1": "todo", "status_1": "sent", "outcome_1": "DELIVERED"}.items() <= compiled.params.items()
     db.scalar.return_value = None

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound
 from app.performance.cycle_service import _parse_node_datetime
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, member_in_hrbp_scope
-from app.performance.lifecycle_notifications import NoticePeople, bold_card_name, body_payload, cycle_lines, enqueue, review_menu_path
+from app.performance.lifecycle_notifications import NoticePeople, bold_card_name, body_payload, cycle_lines, enqueue, local_time, review_menu_path
 from app.performance.management_scope import named_project_scope
 from app.performance.models import (
     PROJECT_STATUS_STARTED, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
@@ -159,20 +159,31 @@ async def _manager_appeal_node(db, project, cycle, member, recipient, appeal):
         PerformanceNodeTask.submitted_at.is_not(None), PerformanceNodeTask.revoked_at.is_(None)).limit(1))
 
 
+def appeal_invitation_card(member, deadline, cycle):
+    people = NoticePeople()
+    target = people.name(member.employee_no, member.display_name)
+    return "结果复议", people.render(f"{target} 发起了结果复议，请尽快前往查看并处理。\n截止时间：{local_time(deadline)}\n{cycle_lines(cycle)}")
+
+
+def appeal_employee_card(changed, cycle):
+    title = "复议结论变更" if changed else "结果复议已处理"
+    message = "你提交的复议结论有变更，可前往创梦绩效查看详情。" if changed else "你提交的结果复议已处理完成，你可前往创梦绩效查看详情。"
+    return title, f"{message}\n\n{cycle_lines(cycle)}"
+
+
 async def enqueue_reconsideration_decision(db, project, task, appeal, shared_tasks, actor, context, *, previous_closed, previous_answers):
     if previous_closed and previous_answers == task.answers:
         return
     await db.flush()
     cycle, view = await _cycle(db, project), await _view(db, project)
-    title = "复议结论变更" if previous_closed else "结果复议已处理"
-    employee_body = "你提交的复议结论有变更，可前往飞书绩效查看详情。" if previous_closed else "你提交的结果复议已处理完成，你可前往飞书绩效查看详情。"
     actor_no = str(actor.actor_ref) if actor.actor_type == "EMPLOYEE" else None
     guard = _person_guard(project, appeal.employee_no, "appeal", appeal_id=appeal.id, version=appeal.version, actor_no=actor_no)
     if cycle is None:
         return
+    title, employee_body = appeal_employee_card(previous_closed, cycle)
     if view is not None and actor_no != appeal.employee_no and await _appeal_personal_access(db, project, appeal):
         await enqueue(db, "reconsideration_decision", [appeal.id, appeal.version], appeal.employee_no, title,
-            f"{employee_body}\n\n{cycle_lines(cycle)}", _result_path(cycle, project, view), guard=guard)
+            employee_body, _result_path(cycle, project, view), guard=guard)
     member = await _member(db, project, appeal.employee_no, appeal.member_snapshot_id)
     if member is None:
         return
@@ -216,20 +227,32 @@ async def enqueue_reconsideration_decision(db, project, task, appeal, shared_tas
             body, path, guard={**guard, "task_id": task_id})
 
 
-def _known_delivery(log):
+def _appeal_receipts(log):
     original_ids = {item.get("receiver_id") for item in log.receiver_snapshot or []
                     if item.get("receiver_id") and item.get("source") in {"performance_employee", "fixed_users"}}
-    return any(row.get("status") == "success" and str(row.get("message_id") or "").strip()
-               and row.get("delivery_state", "accepted") == "accepted" and row.get("receiver_id") in original_ids
-               for row in log.result_snapshot or [])
+    for row in log.result_snapshot or []:
+        if (row.get("status") == "success" and str(row.get("message_id") or "").strip()
+                and row.get("delivery_state", "accepted") == "accepted" and row.get("receiver_id") in original_ids):
+            yield log.biz_id, row.get("appeal_transfer_id")
 
 
 def _active_appeal_transfers(project):
-    return select(PerformanceNodeTaskAuthorization.task_id).where(
+    return select(PerformanceNodeTaskAuthorization).where(
         PerformanceNodeTaskAuthorization.project_id == project.id,
         PerformanceNodeTaskAuthorization.cycle_ref == project.cycle_ref,
         PerformanceNodeTaskAuthorization.authorization_type == "TRANSFER",
         PerformanceNodeTaskAuthorization.status == "ACTIVE")
+
+
+async def appeal_transfers(db, project, task_ids):
+    statement = _active_appeal_transfers(project).where(PerformanceNodeTaskAuthorization.task_id.in_(task_ids))
+    transfers = {}
+    for grant in (await db.execute(statement.execution_options(populate_existing=True))).scalars().all():
+        if grant.read_only or grant.task_id in transfers:
+            transfers[grant.task_id] = (None, None)
+        else:
+            transfers[grant.task_id] = (grant.recipient_employee_no, grant.id)
+    return transfers
 
 
 async def _delivered_appeal_invitations(db, appeal, task_ids):
@@ -242,7 +265,7 @@ async def _delivered_appeal_invitations(db, appeal, task_ids):
         FeishuNotificationLog.is_test.is_(False),
         FeishuNotificationLog.success_count > 0,
     ))).scalars().all()
-    return {log.biz_id for log in logs if _known_delivery(log)}
+    return {receipt for log in logs for receipt in _appeal_receipts(log)}
 
 
 async def enqueue_reconsideration_withdrawal(db, project, appeal, tasks):
@@ -258,14 +281,13 @@ async def enqueue_reconsideration_withdrawal(db, project, appeal, tasks):
     people = NoticePeople()
     name = people.name(appeal.employee_no, member.display_name)
     body = people.render(f"{name} 撤回了结果复议。你无需再对 Ta 本次复议进行处理\n\n{cycle_lines(cycle)}")
-    transferred = set((await db.execute(_active_appeal_transfers(project).where(
-        PerformanceNodeTaskAuthorization.task_id.in_([row.id for row in tasks])))).scalars().all())
+    transfers = await appeal_transfers(db, project, [row.id for row in tasks])
     for row in tasks:
-        if str(row.id) in delivered and row.id not in transferred and row.handler_ref and row.handler_ref != appeal.employee_no:
-            await enqueue(db, "reconsideration_withdrawn", [appeal.id, appeal.version], row.handler_ref, "结果复议已撤回",
-                body,
-                guard=_person_guard(project, appeal.employee_no, "withdrawn", appeal_id=appeal.id,
-                    version=appeal.version, task_id=row.id))
+        recipient, transfer_id = transfers.get(row.id, (row.handler_ref, None))
+        if (str(row.id), transfer_id) in delivered and recipient and recipient != appeal.employee_no:
+            await enqueue(db, "reconsideration_withdrawn", [appeal.id, appeal.version], recipient, "结果复议已撤回",
+                body, guard=_person_guard(project, appeal.employee_no, "withdrawn", appeal_id=appeal.id,
+                    version=appeal.version, task_id=row.id, transfer_id=transfer_id))
 
 
 async def _active_member_calibration(db, project, task):
@@ -629,10 +651,15 @@ async def guard_allows(db, recipient, guard):
     if kind == "result:withdrawn":
         if recipient == employee_no or appeal.withdrawn_at is None or appeal.version != guard["version"] or task_id is None:
             return False
-        if str(task_id) not in await _delivered_appeal_invitations(db, appeal, [task_id]):
+        transfer_id = guard.get("transfer_id")
+        if (str(task_id), transfer_id) not in await _delivered_appeal_invitations(db, appeal, [task_id]):
             return False
-        condition = ((PerformanceNodeTask.handler_ref == recipient) & (PerformanceNodeTask.revoked_at == appeal.withdrawn_at)
-                     & PerformanceNodeTask.id.not_in(_active_appeal_transfers(project)))
+        condition = PerformanceNodeTask.revoked_at == appeal.withdrawn_at
+        if transfer_id is None:
+            transferred = _active_appeal_transfers(project).with_only_columns(PerformanceNodeTaskAuthorization.task_id)
+            condition &= (PerformanceNodeTask.handler_ref == recipient) & PerformanceNodeTask.id.not_in(transferred)
+        elif (await appeal_transfers(db, project, [task_id])).get(task_id) != (recipient, transfer_id):
+            return False
     else:
         if (appeal.closed_at is None or appeal.withdrawn_at is not None or appeal.version < guard["version"]
                 or recipient == guard.get("actor_no")):

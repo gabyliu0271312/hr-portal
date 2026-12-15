@@ -99,7 +99,7 @@ def snapshot_reply(cycle_name, fields, success):
     label = "、".join(labels[field] for field in dict.fromkeys(fields))
     if success:
         return "人员信息更新成功", f"{cycle_name} 周期内指定人员的{label}已更新，可前往查看。"
-    return "人员信息更新失败", f"{cycle_name} 周期内指定人员的{label}更新失败，可前往飞书绩效重试。"
+    return "人员信息更新失败", f"{cycle_name} 周期内指定人员的{label}更新失败，可前往创梦绩效重试。"
 
 
 async def snapshot_notice(db, cycle, context, *, success=True, fields=None):
@@ -475,7 +475,7 @@ async def invite_notice(db, project, task, node, actor, evaluation, invite_due, 
 
     if invite_due is None or evaluation.submitted_at is not None:
         return
-    if now < invite_due and not await _last_day_todo_sent(db, project, node, evaluation.handler_ref, invite_due, now):
+    if not await _last_day_todo_sent(db, project, node, evaluation.handler_ref, invite_due, now):
         return
     cycle = await _cycle(db, project)
     inviter = await _snapshot_person(db, project.cycle_ref, actor.actor_ref)
@@ -494,16 +494,17 @@ async def invite_notice(db, project, task, node, actor, evaluation, invite_due, 
 async def _last_day_todo_sent(db, project, node, reviewer, invite_due, now):
     from app.performance.models import PerformanceLifecycleNotification as Notice
 
-    if _day(invite_due) != _day(now):
+    start = datetime.combine(invite_due.astimezone(SHANGHAI).date(), time.min, SHANGHAI)
+    if now < start:
         return False
-    start = datetime.combine(now.astimezone(SHANGHAI).date(), time.min, SHANGHAI)
     covered = select(PerformanceNodeTask.id).where(
         PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.node_snapshot_id == node.id,
         PerformanceNodeTask.cycle_ref == project.cycle_ref,
         Notice.payload["guard"]["ids"].contains(func.jsonb_build_array(PerformanceNodeTask.id)),
     ).correlate(Notice).exists()
     return await db.scalar(select(Notice.id).where(Notice.kind == "todo", Notice.recipient == reviewer,
-        Notice.status == "sent", Notice.outcome == "DELIVERED", Notice.claimed_at >= start, covered).limit(1)) is not None
+        Notice.status == "sent", Notice.outcome == "DELIVERED", Notice.claimed_at >= start,
+        Notice.claimed_at < start + timedelta(days=1), Notice.claimed_at <= now, covered).limit(1)) is not None
 
 
 async def removed_reviewer_notice(db, project, task, node, actor, evaluation, event, revoked_at):
