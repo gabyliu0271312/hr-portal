@@ -52,7 +52,7 @@
           <section v-for="region in visibleResultRegions" :key="region.key" class="result-region" :data-region-id="region.key" :aria-label="region.title">
             <h3 v-if="region.kind === 'reference' && region.reference_kind !== 'reviewer_360'">{{ region.title }}</h3>
             <PerformanceResultReviewer360Block v-if="region.reference_kind === 'reviewer_360'" :title="region.title" :contents="region.contents" :visibility="region.visibility" :detail-mode="region.detail_mode" />
-            <PerformanceOkrPanel v-else-if="region.reference_kind === 'okr'" :okr="region.okr || null" :okrs="region.okrs || []" />
+            <PerformanceOkrPanel v-else-if="region.reference_kind === 'okr'" :okr="region.okr || null" :okrs="region.okrs || []" :authorize-url="region.okr_authorize_url" :error="region.okr_error" @retry="loadMyResults" />
             <PerformanceMoreReference v-else-if="region.reference_kind === 'more_reference'" runtime heading-tag="h4" :units="region.more_reference_units" />
             <template v-else>
               <PerformanceTemplateRenderer v-for="content in region.contents" :key="content.task_id" mode="readonly" :sections="content.form_schema" :answers="content.answers" />
@@ -87,6 +87,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { useRoute, useRouter } from 'vue-router'
 import {
   performanceReviewApi,
@@ -266,7 +267,7 @@ const cycleOptions = computed(() => projectContext.cycles.map(cycle => ({ value:
 const allNodes = computed(() => projectCategories.value.flatMap(category => category.nodes).filter(node => !node.project_id || node.project_id === activeProjectId.value))
 const selectedNode = computed(() => resultScopeKind.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : overview.value?.active_project?.project_id === activeProjectId.value ? allNodes.value.find(node => node.node_id === selectedNodeId.value) || null : null)
 const calibrationSelected = computed(() => selectedNode.value?.node_type === 'calibration' && selectedNode.value.status !== 'not_started' || route.query.calibration_open === '1')
-watch([activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
+watch([employeeSwitchEpoch, activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
 const drawerMember = ref<{ node: PerformanceReviewNode; member: PerformanceReviewMemberContext; task_id: number; active_tab: string } | null>(null)
 const drawerOpen = ref(false)
 const drawerDetailLoader = computed(() => {

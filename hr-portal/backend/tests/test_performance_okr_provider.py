@@ -27,12 +27,12 @@ OKR_PAYLOAD = {
         "total": 1,
         "okr_list": [
             {
-                "id": "7072252816005349396",
+                "id": "7072252816005349396", "permission": 1,
                 "period_id": "6990181559036610092",
                 "name": "2026 年度 OKR",
                 "objective_list": [
                     {
-                        "id": "7073360513731690515",
+                        "id": "7073360513731690515", "permission": 1,
                         "content": "提升交付效率",
                         "weight": 100,
                         "progress_rate": {"percent": 66.666, "status": "1"},
@@ -56,7 +56,8 @@ class _StubFeishuClient:
         self.error = error
         self.calls: list[tuple[str, dict]] = []
 
-    async def get_json(self, path: str, params: dict | None = None) -> dict:
+    async def get_json(self, path: str, params: dict | None = None, *, user_token) -> dict:
+        assert user_token == "viewer-token"
         self.calls.append((path, dict(params or {})))
         if self.error is not None:
             raise self.error
@@ -99,7 +100,7 @@ async def test_employee_status_selects_only_safe_okr_identity(employee_db, statu
         ids = history if payload['include_resigned'] else active
         return {'data': {'user_list': [{'user_id': uid, 'email': 'person@example.com', 'mobile': '13800000000'} for uid in ids]}}
     client = SimpleNamespace(resolve_user_ids=AsyncMock(side_effect=lookup), get_json=AsyncMock(return_value=OKR_PAYLOAD))
-    result = await FeishuOkrProvider(client).fetch(employee_db, '434')
+    result = await FeishuOkrProvider(client).fetch_all(employee_db, '434', user_token='viewer-token', period_ids=['6990181559036610092'])
     if expected:
         assert result and client.get_json.await_args.args[0] == f'/okr/v1/users/{expected}/okrs'
     else:
@@ -134,7 +135,7 @@ async def test_okr_rejects_untrusted_contact_identity(employee_db, case):
             {'user_id': 'ou_other', 'mobile':'13800000000'}]
         return {'data': {'user_list': rows}}
     client = SimpleNamespace(resolve_user_ids=AsyncMock(side_effect=lookup), get_json=AsyncMock())
-    assert await FeishuOkrProvider(client).fetch_all(employee_db, '434') == []
+    assert await FeishuOkrProvider(client).fetch_all(employee_db, '434', user_token='viewer-token', period_ids=['6990181559036610092']) == []
     client.get_json.assert_not_awaited()
     if case in ('duplicate', 'recycled'):
         client.resolve_user_ids.assert_not_awaited()
@@ -156,8 +157,7 @@ async def test_roster_identity_resolution_without_portal_account(employee_db, id
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method", ["fetch", "fetch_all"])
-async def test_contact_permission_denial_never_falls_back_to_another_identity(employee_db, method):
+async def test_contact_permission_denial_never_falls_back_to_another_identity(employee_db):
     from types import SimpleNamespace
     from app.performance.models import PerformanceIdentityLink
     from app.users.models import User
@@ -165,7 +165,7 @@ async def test_contact_permission_denial_never_falls_back_to_another_identity(em
         password_hash='unused', is_active=True, feishu_user_id='ou_bound'))
     employee_db.conn.execute(PerformanceIdentityLink.__table__.insert().values(id=1, portal_user_id=1, employee_no='434', is_active=True))
     client = SimpleNamespace(resolve_user_ids=AsyncMock(side_effect=FeishuClientError("denied", 99991672)), get_json=AsyncMock())
-    assert await getattr(FeishuOkrProvider(client), method)(employee_db, "434") == (None if method == "fetch" else [])
+    assert await FeishuOkrProvider(client).fetch_all(employee_db, "434", user_token="viewer-token", period_ids=["p"]) == []
     client.resolve_user_ids.assert_awaited_once()
     client.get_json.assert_not_awaited()
 
@@ -201,13 +201,14 @@ async def test_roster_to_real_client_contact_and_okr_endpoints(monkeypatch, swit
         if "/auth/v3/" in request.url.path:
             assert json.loads(request.content) == {"app_id": "same-app", "app_secret": "secret"}
             return httpx.Response(200, json={"code": 0, "tenant_access_token": "test-token", "expire": 7200})
-        assert request.headers["Authorization"] == "Bearer test-token"
         if request.url.path.endswith("batch_get_id"):
+            assert request.headers["Authorization"] == "Bearer test-token"
             assert request.url.params["user_id_type"] == "open_id"
             assert json.loads(request.content) == {"emails": ["person@example.com"], "mobiles": ["13800000000"], "include_resigned": False}
             return httpx.Response(200, json={"code": 0, "data": {"user_list": [{"user_id": "ou_current_app"}]}})
         assert request.url.path.endswith("/users/ou_current_app/okrs")
-        assert request.url.params["period_ids"] == "period-1"
+        assert request.headers["Authorization"] == "Bearer viewer-token"
+        assert request.url.params["period_ids"] == "6990181559036610092"
         return httpx.Response(200, json=OKR_PAYLOAD)
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handle), **kwargs))
@@ -219,11 +220,14 @@ async def test_roster_to_real_client_contact_and_okr_endpoints(monkeypatch, swit
         scope = contextlib.nullcontext()
     try:
         with scope:
-            view = await FeishuOkrProvider(FeishuClient("same-app", "secret"), ["period-1"]).fetch(employee_db, "434")
+            views = await FeishuOkrProvider(FeishuClient("same-app", "secret")).fetch_all(employee_db, "434", user_token="viewer-token", period_ids=["6990181559036610092"])
     finally:
         if token is not None: current_switch.reset(token)
-    assert view.objectives[0].content == "提升交付效率"
-    assert len(requests) == 3
+    if switched:
+        assert not views and not requests
+    else:
+        assert views[0].objectives[0].content == "提升交付效率"
+        assert len(requests) == 3
 
 
 @pytest.mark.asyncio
@@ -249,7 +253,8 @@ async def test_authorized_switch_okr_read_is_scoped_and_resets(monkeypatch):
             with pytest.raises(FeishuClientError): validate_okr_employee("OTHER")
             await client.resolve_user_ids({"emails": ["target@example.com"]})
             bind_okr_open_id("TARGET", "ou_target")
-            await client.get_json("/okr/v1/users/ou_target/okrs", {"user_id_type": "open_id"})
+            with pytest.raises(FeishuClientError):
+                await client.get_json("/okr/v1/users/ou_target/okrs", {"user_id_type": "open_id"}, user_token="viewer-token")
             for path in ["/contact/v3/users/ou_target", "/okr/v1/users/ou_other/okrs", "/okr/v1/users/ou_target/okrs?extra=1"]:
                 with pytest.raises(FeishuClientError): await client.get_json(path, {"user_id_type": "open_id"})
             with pytest.raises(FeishuClientError): await client.send_text_to_user("ou_target", "blocked")
@@ -257,7 +262,7 @@ async def test_authorized_switch_okr_read_is_scoped_and_resets(monkeypatch):
         with pytest.raises(FeishuClientError): await client.get_json("/okr/v1/users/ou_target/okrs", {"user_id_type": "open_id"})
         with pytest.raises(FeishuClientError):
             with authorized_okr_read("TARGET", SimpleNamespace(switch_session_id="wrong")): pass
-        assert len(requests) == 2
+        assert len(requests) == 1
     finally:
         current_switch.reset(token)
 
@@ -335,7 +340,7 @@ def test_map_feishu_okr_returns_none_without_data(payload):
 
 
 def test_map_feishu_okr_tolerates_missing_progress_and_kr_list():
-    view = map_feishu_okr({"code": 0, "data": {"okr_list": [{"id": "1", "objective_list": [{"id": "o", "content": "O"}]}]}})
+    view = map_feishu_okr({"code": 0, "data": {"okr_list": [{"id": "1", "permission": 1, "objective_list": [{"id": "o", "permission": 1, "content": "O"}]}]}})
 
     assert view is not None
     assert view.period_label == ""
@@ -362,7 +367,7 @@ async def test_provider_skips_when_employee_has_no_feishu_identity():
     client = _StubFeishuClient(payload=OKR_PAYLOAD)
     provider = _BoundProvider(client, open_id=None)
 
-    assert await provider.fetch(None, "E001") is None
+    assert await provider.fetch_all(None, "E001", user_token="viewer-token", period_ids=["p"]) == []
     assert client.calls == []          # 未绑定身份时不应发起任何请求
 
 
@@ -371,7 +376,7 @@ async def test_provider_fetches_okr_by_open_id():
     client = _StubFeishuClient(payload=OKR_PAYLOAD)
     provider = _BoundProvider(client, open_id="ou_abc123")
 
-    view = await provider.fetch(None, "E001")
+    [view] = await provider.fetch_all(None, "E001", user_token="viewer-token", period_ids=["6990181559036610092"])
 
     assert view is not None
     assert view.objectives[0].content == "提升交付效率"
@@ -386,8 +391,9 @@ async def test_provider_degrades_to_empty_state_on_feishu_error():
     client = _StubFeishuClient(error=FeishuClientError("无权限", code=1001002))
     provider = _BoundProvider(client, open_id="ou_abc123")
 
-    # 参考内容是旁路信息：接口报错按空态降级，不能抛出阻塞填写页
-    assert await provider.fetch(None, "E001") is None
+    with pytest.raises(FeishuClientError):
+        await provider.fetch_all(None, "E001", user_token="viewer-token", period_ids=["p"])
+    assert len(client.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -400,7 +406,7 @@ async def test_task_reference_declares_okr_without_fetching_external_data(monkey
 
     monkeypatch.setattr(projects_router, "_self_summary_template", template)
     task = SimpleNamespace(id=17, target_employee_no="E001")
-    tabs = await projects_router._reference_tabs(task, SimpleNamespace(node_id="current"), None, "ACTOR", None)
+    tabs = await projects_router._reference_tabs(task, SimpleNamespace(node_id="current", config={}), None, "ACTOR", None)
     assert len(tabs) == 1
     assert tabs[0]["kind"] == "okr"
     assert tabs[0]["task_id"] == 17
@@ -419,7 +425,7 @@ async def test_task_okr_api_requires_authorized_task_and_configured_reference(mo
             return SimpleNamespace(id=task_id, task_kind="evaluation", target_employee_no="E001") if task_id == 17 else None
 
     async def allowed(*args, **kwargs):
-        return SimpleNamespace(id=17, task_kind="evaluation", target_employee_no="E001"), SimpleNamespace(node_id="current")
+        return SimpleNamespace(id=17, cycle_ref="cycle-1", task_kind="evaluation", target_employee_no="E001"), SimpleNamespace(node_id="current")
 
     async def configured(*args):
         return {"content": [{"content_slot": "reference", "reference_kind": "more", "reference_value": "okr"}]}
@@ -427,14 +433,14 @@ async def test_task_okr_api_requires_authorized_task_and_configured_reference(mo
     async def denied(*args, **kwargs):
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
 
-    async def fetched(db, employee_no):
+    async def fetched(db, employee_no, cycle_ref, context, **kwargs):
         assert employee_no == "E001"
-        return map_feishu_okr(OKR_PAYLOAD)
+        return {"okr": map_feishu_okr(OKR_PAYLOAD), "okrs": []}
 
     monkeypatch.setattr(projects_router, "_self_summary_task", allowed)
     monkeypatch.setattr(projects_router, "_self_summary_template", configured)
     monkeypatch.setattr(okr_router, "get_okr_provider", lambda: SimpleNamespace(name="feishu"))
-    monkeypatch.setattr(okr_router, "fetch_employee_okr", fetched)
+    monkeypatch.setattr(okr_router, "cycle_okr_content", fetched)
     result = await okr_router.get_task_okr(17, context=object(), db=Db())
     assert result.okr.objectives[0].content == "提升交付效率"
     assert result.employee_no == "E001"
@@ -492,16 +498,16 @@ async def test_summary_default_okr_and_policy_denial_precedes_provider(monkeypat
     from unittest.mock import AsyncMock
     from fastapi import HTTPException
     from app.performance import okr_router, projects_router
-    task = SimpleNamespace(id=17, task_kind="work_summary", target_employee_no="E")
+    task = SimpleNamespace(id=17, cycle_ref="cycle-1", task_kind="work_summary", target_employee_no="E")
     class Db:
         async def get(self, model, key): return task
     monkeypatch.setattr(projects_router, "_self_summary_task", AsyncMock(return_value=(task, SimpleNamespace(node_type="work_summary"))))
     monkeypatch.setattr(projects_router, "_self_summary_template", AsyncMock(return_value={"content": []}))
     policy = AsyncMock(return_value=True)
-    fetched = AsyncMock(return_value=None)
+    fetched = AsyncMock(return_value={"okr": None, "okrs": []})
     monkeypatch.setattr(okr_router, "task_okr_access_allowed", policy)
     monkeypatch.setattr(okr_router, "get_okr_provider", lambda: SimpleNamespace(name="feishu"))
-    monkeypatch.setattr(okr_router, "fetch_employee_okr", fetched)
+    monkeypatch.setattr(okr_router, "cycle_okr_content", fetched)
     assert (await okr_router.get_task_okr(17, context=object(), db=Db())).enabled is True
     fetched.assert_awaited_once()
     fetched.reset_mock()
@@ -546,96 +552,175 @@ def test_maps_every_period_and_keeps_legacy_first_period():
 @pytest.mark.asyncio
 async def test_fetch_all_paginates_52_periods_and_resolves_identity_once():
     client = _StubFeishuClient()
-    async def page(path, params):
+    async def page(path, params, *, user_token):
+        assert user_token == "viewer-token"
         client.calls.append((path, dict(params)))
-        offset = int(params["offset"])
-        return _period_payload(offset, min(10, 52 - offset), 52)
+        ids = params["period_ids"]
+        return _period_payload(int(ids[0].split("-")[1]), len(ids), len(ids))
     client.get_json = page
-    provider = FeishuOkrProvider(client, ["configured-period"])
+    provider = FeishuOkrProvider(client)
     provider.resolve_open_id = AsyncMock(return_value="ou_same/app")
-    views = await provider.fetch_all(None, "E001")
-    assert len(views) == 52
-    assert [view.period_id for view in views] == [f"period-{i}" for i in range(52)]
-    assert [params["offset"] for _, params in client.calls] == ["0", "10", "20", "30", "40", "50"]
+    periods = [f"period-{i}" for i in range(52)]
+    views = await provider.fetch_all(None, "E001", user_token="viewer-token", period_ids=periods)
+    assert [view.period_id for view in views] == periods
+    assert [len(params["period_ids"]) for _, params in client.calls] == [10, 10, 10, 10, 10, 2]
     assert all(path == "/okr/v1/users/ou_same%2Fapp/okrs" for path, _ in client.calls)
-    assert all(params == {"user_id_type": "open_id", "offset": str(i * 10), "limit": "10", "lang": "zh_cn", "period_ids": ["configured-period"]} for i, (_, params) in enumerate(client.calls))
     provider.resolve_open_id.assert_awaited_once_with(None, "E001")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pages,expected", [
-    ([_period_payload(0, 0, 0)], 0),
-    ([_period_payload(0, 2, 52), _period_payload(2, 0, 52)], 0),
-    ([_period_payload(0, 10), _period_payload(10, 2)], 12),
-    ([_period_payload(0, 2, 12), _period_payload(2, 10, 12)], 12),
-    ([_period_payload(0, 10), _period_payload(0, 10)], 0),
-])
-async def test_fetch_all_stops_on_empty_short_or_repeated_page(pages, expected):
+@pytest.mark.parametrize("later", [_period_payload(2, 0, 4), _period_payload(0, 2, 4), FeishuClientError("denied", 99991672)])
+async def test_incomplete_pagination_never_returns_partial_content(later):
     client = _StubFeishuClient()
-    client.get_json = AsyncMock(side_effect=pages)
-    assert len(await _BoundProvider(client, "ou_same").fetch_all(None, "E001")) == expected
-    assert client.get_json.await_count == len(pages)
-
-
-@pytest.mark.asyncio
-async def test_fetch_all_never_returns_partial_periods_on_later_page_error():
-    client = _StubFeishuClient()
-    client.get_json = AsyncMock(side_effect=[_period_payload(0, 10, 52), FeishuClientError("denied", 99991672)])
-    assert await _BoundProvider(client, "ou_same").fetch_all(None, "E001") == []
+    client.get_json = AsyncMock(side_effect=[_period_payload(0, 2, 4), later])
+    with pytest.raises(FeishuClientError):
+        await _BoundProvider(client, "ou_same").fetch_all(None, "E001", user_token="viewer-token", period_ids=["period-0", "period-1"])
     assert client.get_json.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_legacy_fetch_only_requests_first_page():
-    client = _StubFeishuClient(payload=_period_payload(0, 10, 52))
-    result = await _BoundProvider(client, "ou_same").fetch(None, "E001")
-    assert result.period_id == "period-0"
-    assert len(client.calls) == 1
+async def test_out_of_cycle_hidden_and_empty_are_removed_before_default():
+    from copy import deepcopy
+    payload = _period_payload(0, 7, 7)
+    rows = payload["data"]["okr_list"] = [deepcopy(row) for row in payload["data"]["okr_list"]]
+    rows[1]["permission"] = 0
+    rows[2].pop("permission")
+    rows[3]["objective_list"] = []
+    rows[4]["objective_list"][0]["permission"] = 0
+    rows[5]["objective_list"].append({"permission": 0, "content": "@禁止", "mentioned_user_list": [{"open_id": "ou_secret"}]})
+    rows[5]["objective_list"][0]["kr_list"][0]["permission"] = 0
+    client = _StubFeishuClient(payload)
+    provider = FeishuOkrProvider(client)
+    provider.resolve_open_id = AsyncMock(return_value="ou_owner")
+    views = await provider.fetch_all(None, "E", user_token="viewer-token", period_ids=[f"period-{i}" for i in (1,2,3,4,6,5)])
+    assert [view.period_id for view in views] == ["period-6", "period-5"]
+    assert len(views[1].objectives) == 1 and len(views[1].objectives[0].key_results) == 1
 
 
 @pytest.mark.asyncio
-async def test_fetch_all_skips_missing_identity_and_disabled_provider(monkeypatch):
-    from app.performance import okr_provider
-    client = _StubFeishuClient(payload=OKR_PAYLOAD)
-    assert await _BoundProvider(client, None).fetch_all(None, "E001") == []
-    assert client.calls == []
-    monkeypatch.setattr(okr_provider, "get_okr_provider", lambda: None)
-    assert await okr_provider.fetch_employee_okrs(None, "E001") == []
+async def test_no_token_no_periods_or_switch_never_falls_back_to_app():
+    from app.integrations.feishu.feishu_client import FeishuClient
+    client = FeishuClient("app", "secret")
+    client._ensure_token = AsyncMock()
+    provider = _BoundProvider(client, "ou_user")
+    assert not await provider.fetch_all(None, "E", user_token=None, period_ids=["p"])
+    assert not await provider.fetch_all(None, "E", user_token="t", period_ids=[])
+    with pytest.raises(FeishuClientError):
+        await client.get_json("/okr/v1/users/ou_user/okrs")
+    client._ensure_token.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_all_period_wrapper_uses_fetch_all_and_degrades_on_exception(monkeypatch):
+async def test_period_dates_shanghai_boundaries_pagination_and_cache():
+    from datetime import date, datetime
     from types import SimpleNamespace
-    from app.performance import okr_provider
-    views = map_feishu_okrs(_period_payload(0, 2))
-    fetch = AsyncMock(return_value=views)
-    monkeypatch.setattr(okr_provider, "get_okr_provider", lambda: SimpleNamespace(fetch_all=fetch))
-    assert await okr_provider.fetch_employee_okrs(None, "E001") == views
-    fetch.assert_awaited_once_with(None, "E001")
-    fetch.side_effect = RuntimeError("later page failed")
-    assert await okr_provider.fetch_employee_okrs(None, "E001") == []
+    from app.performance.okr_provider import _period_catalog, matching_periods, BEIJING
+    def dt(value):
+        return datetime.fromisoformat(value).replace(tzinfo=BEIJING)
+    def period(key, start, end, status=0):
+        return {"id": key, "status": status, "period_start_time": str(int(dt(start).timestamp()*1000)), "period_end_time": str(int(dt(end).timestamp()*1000))}
+    cycle = SimpleNamespace(start_at=dt("2026-01-01"), end_at=dt("2026-12-31T23:59"))
+    client = _StubFeishuClient()
+    client.get_json = AsyncMock(side_effect=[
+        {"data": {"has_more": True, "page_token": "next", "items": [period("future", "2027-01-01", "2027-02-28"), period("jan", "2026-01-01", "2026-02-28"), period("old", "2025-11-01", "2025-12-31")]}},
+        {"data": {"has_more": False, "items": [period("nov", "2026-11-01", "2026-12-31"), period("hidden", "2026-12-01", "2026-12-31", 3), period("cross", "2026-12-01", "2027-01-01"), period("bad", "2026-12-01", "2026-12-31", 2)]}},
+    ])
+    periods = await _period_catalog(client)
+    assert await _period_catalog(client) == periods and client.get_json.await_count == 2
+    assert client.get_json.await_args.args[1]["page_token"] == "next"
+    assert matching_periods(periods, cycle, [], date(2027, 3, 1)) == ["nov", "jan"]
+    assert matching_periods(periods, cycle, [], date(2026, 8, 1)) == ["jan"]
+    assert matching_periods(periods, cycle, ["old", "nov"], date(2026, 12, 15)) == ["nov"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('wrong_viewer', [False, True])
+async def test_task_okr_oauth_roundtrip_binds_viewer_session_and_rechecks_permission(monkeypatch, wrong_viewer):
+    import httpx
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from datetime import datetime
+    from urllib.parse import parse_qs, urlsplit
+    from app.performance import okr_router, okr_provider, okr_profile
+
+    app = FastAPI()
+    app.include_router(okr_router.router, prefix='/api/v1')
+    origin = 'https://example.test'
+    for name, value in {'PERFORMANCE_OKR_PROVIDER': 'feishu', 'PERFORMANCE_OKR_PERIOD_IDS': '',
+                        'PERFORMANCE_OKR_PROFILE_REDIRECT_URI': origin + okr_profile.CALLBACK,
+                        'FEISHU_APP_ID': 'cli_test', 'FEISHU_APP_SECRET': 'sample'}.items():
+        monkeypatch.setattr(settings, name, value)
+    cycle = SimpleNamespace(start_at=datetime(2020, 1, 1, tzinfo=okr_provider.BEIJING), end_at=datetime(2020, 12, 31, tzinfo=okr_provider.BEIJING))
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: cycle)))
+    actor = SimpleNamespace(subject_type='EMPLOYEE', effective_employee_no='V', switch_session_id=None)
+    app.dependency_overrides[okr_router.get_session] = lambda: db
+    app.dependency_overrides[okr_router.get_performance_access_context] = lambda: actor
+    monkeypatch.setattr(okr_router, '_authorized_task', AsyncMock(return_value=SimpleNamespace(target_employee_no='T', cycle_ref='c')))
+    async def resolve(self, db, no):
+        return 'ou_' + no
+    monkeypatch.setattr(okr_provider.FeishuOkrProvider, 'resolve_open_id', resolve)
+    client = _StubFeishuClient()
+    monkeypatch.setattr(okr_provider, 'get_feishu_client', lambda: client)
+    async def get(path, params, *, user_token=None):
+        if path == '/okr/v1/periods':
+            assert not user_token
+            return {'data': {'items': [{'id': 'period-0', 'status': 0, 'period_start_time': '1577808000000', 'period_end_time': '1582905600000'}]}}
+        assert path == '/okr/v1/users/ou_T/okrs' and user_token == 'viewer-only'
+        client.calls.append(path)
+        payload = _period_payload(0, 1, 1)
+        if len(client.calls) > 1:
+            payload['data']['okr_list'][0]['permission'] = 0
+        return payload
+    client.get_json = get
+    async def oauth(client, method, path, **kwargs):
+        if path.endswith('/token'):
+            return {'access_token': 'viewer-only', 'scope': okr_profile.OKR_SCOPE, 'expires_in': 3600}
+        assert path.endswith('/user_info')
+        return {'data': {'open_id': 'ou_other' if wrong_viewer else 'ou_V'}}
+    monkeypatch.setattr(okr_profile, '_feishu_json', oauth)
+    path = okr_profile.ROOT + '/tasks/17/okr?include_periods=true'
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin, headers={'Authorization': 'Bearer first'}) as api:
+        start = await api.get(path)
+        assert start.headers['cache-control'] == 'no-store'
+        params = parse_qs(urlsplit(start.json()['okr_authorize_url']).query)
+        assert params['scope'] == ['okr:okr:readonly'] and not client.calls
+        callback = await api.get(okr_profile.CALLBACK, params={'code': 'test', 'state': params['state'][0]})
+        assert 'viewer-only' not in callback.text and 'viewer-only' not in str(callback.headers)
+        loaded = (await api.get(path)).json()
+        if wrong_viewer:
+            assert loaded['okr_authorize_url'] and not loaded['okrs'] and not client.calls
+            return
+        assert loaded['okr']['period_id'] == 'period-0' and loaded['okrs'] == [loaded['okr']]
+        assert (await api.get(path)).json()['okrs'] == [] and len(client.calls) == 2
+        assert (await api.get(path, headers={'Authorization': 'Bearer second'})).json()['okr_authorize_url']
+        actor.effective_employee_no = 'other'
+        assert (await api.get(path)).json()['okr_authorize_url'] and len(client.calls) == 2
+        actor.effective_employee_no = 'V'
+        now = okr_profile.time.time()
+        monkeypatch.setattr(okr_profile, 'time', SimpleNamespace(time=lambda: now + 3601))
+        expired = (await api.get(path)).json()
+        assert expired['okr_authorize_url'] and expired['okrs'] == [] and len(client.calls) == 2
 
 
 @pytest.fixture
 def period_task_api(monkeypatch):
     from types import SimpleNamespace
     from app.performance import okr_router, projects_router
-    task = SimpleNamespace(id=17, task_kind="evaluation", target_employee_no="E001")
+    task = SimpleNamespace(id=17, cycle_ref="cycle-1", task_kind="evaluation", target_employee_no="E001")
     node = SimpleNamespace(node_type="evaluation", node_id="current")
     db = SimpleNamespace(get=AsyncMock(return_value=task))
     auth = AsyncMock(return_value=(task, node))
     template = AsyncMock(return_value={"content": [{"content_slot": "reference", "reference_kind": "more", "reference_value": "okr"}]})
     policy = AsyncMock(return_value=True)
     views = map_feishu_okrs(_period_payload(0, 2))
-    single = AsyncMock(return_value=views[0])
-    all_periods = AsyncMock(return_value=views)
+    all_periods = AsyncMock(return_value=(views, {}))
     monkeypatch.setattr(projects_router, "_self_summary_task", auth)
     monkeypatch.setattr(projects_router, "_self_summary_template", template)
     monkeypatch.setattr(okr_router, "task_okr_access_allowed", policy)
     monkeypatch.setattr(okr_router, "get_okr_provider", lambda: SimpleNamespace(name="feishu"))
-    monkeypatch.setattr(okr_router, "fetch_employee_okr", single)
-    monkeypatch.setattr(okr_router, "fetch_employee_okrs", all_periods)
-    return SimpleNamespace(route=okr_router.get_task_okr, db=db, auth=auth, template=template, policy=policy, single=single, all_periods=all_periods, views=views)
+    from app.performance import okr_provider
+    monkeypatch.setattr(okr_provider, "fetch_employee_okrs", all_periods)
+    return SimpleNamespace(route=okr_router.get_task_okr, db=db, auth=auth, template=template, policy=policy, all_periods=all_periods, views=views)
 
 
 @pytest.mark.asyncio
@@ -644,15 +729,12 @@ async def test_switched_task_okr_permission_scope_begins_only_after_authorizatio
     from app.identity_switch.service import SwitchCall, current_switch
     from app.integrations.feishu.feishu_client import validate_okr_employee
     data = period_task_api
-    async def fetched(db, employee_no):
-        validate_okr_employee(employee_no)
-        return data.views
-    data.all_periods.side_effect = fetched
     handle = current_switch.set(SwitchCall("session", 7, "REVIEWER", "request", "/performance/okr/tasks/17/okr"))
     context = SimpleNamespace(switch_session_id="session", operator_user_id=7, effective_employee_no="REVIEWER")
     try:
         result = await data.route(17, context=context, db=data.db, include_periods=True)
-        assert result.okrs == data.views
+        assert not result.okrs and not result.okr
+        data.all_periods.assert_not_awaited()
         with pytest.raises(FeishuClientError): validate_okr_employee("E001")
         data.auth.side_effect = __import__("fastapi").HTTPException(404, "TASK_NOT_FOUND")
         data.all_periods.reset_mock()
@@ -667,17 +749,17 @@ async def test_period_api_default_and_opt_in_response_contract(period_task_api):
     data = period_task_api
     legacy = await data.route(17, context=object(), db=data.db)
     assert legacy.okr == data.views[0] and legacy.okrs == []
-    data.single.assert_awaited_once_with(data.db, "E001")
-    data.all_periods.assert_not_awaited()
+    data.all_periods.assert_awaited_once()
+    data.all_periods.reset_mock()
     result = await data.route(17, context=object(), db=data.db, include_periods=True)
     assert result.okr == data.views[0] and result.okrs == data.views
     assert result.employee_no == "E001" and result.enabled and result.source == "feishu"
-    data.all_periods.assert_awaited_once_with(data.db, "E001")
+    assert data.all_periods.await_args.kwargs["cycle_ref"] == "cycle-1"
     assert data.auth.await_count == data.policy.await_count == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["missing", "unauthorized", "unconfigured", "policy"])
+@pytest.mark.parametrize("reason", ["missing", "unauthorized", "unconfigured", "hidden_reference", "policy"])
 async def test_period_api_denies_before_accessing_provider(period_task_api, monkeypatch, reason):
     from fastapi import HTTPException
     from app.performance import okr_router
@@ -690,13 +772,14 @@ async def test_period_api_denies_before_accessing_provider(period_task_api, monk
         data.auth.side_effect = HTTPException(404, "TASK_NOT_FOUND")
     elif reason == "unconfigured":
         data.template.return_value = {"content": []}
+    elif reason == "hidden_reference":
+        data.template.return_value["content"][0]["settings"] = {"allowView": False}
     else:
         data.policy.return_value = False
     with pytest.raises(HTTPException) as error:
         await data.route(17, context=object(), db=data.db, include_periods=True)
     assert error.value.status_code == (403 if reason == "policy" else 404)
     provider.assert_not_called()
-    data.single.assert_not_awaited()
     data.all_periods.assert_not_awaited()
 
 
@@ -704,7 +787,7 @@ async def test_period_api_denies_before_accessing_provider(period_task_api, monk
 async def test_period_api_empty_and_disabled_responses(period_task_api, monkeypatch):
     from app.performance import okr_router
     data = period_task_api
-    data.all_periods.return_value = []
+    data.all_periods.return_value = ([], {})
     result = await data.route(17, context=object(), db=data.db, include_periods=True)
     assert result.enabled and result.okr is None and result.okrs == []
     data.all_periods.reset_mock()
@@ -721,13 +804,13 @@ async def test_management_detail_loads_all_periods_only_when_configured(manageme
     from app.performance import okr_provider
     data = management_member_data
     views = map_feishu_okrs(_period_payload(0, period_count))
-    fetch = AsyncMock(return_value=views)
+    fetch = AsyncMock(return_value=(views, {}))
     monkeypatch.setattr(okr_provider, "fetch_employee_okrs", fetch)
     await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1)
     fetch.assert_not_awaited()
     data.nodes[-1].config["template"]["content"].append({"content_slot": "reference", "reference_kind": "more", "reference_value": "okr"})
     detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1)
-    fetch.assert_awaited_once_with(data.db, "E1")
+    assert fetch.await_args.kwargs["cycle_ref"] == data.project.cycle_ref
     tab = detail["management_tabs"][-1]
     assert tab["kind"] == "okr" and tab["task_id"] is None
     assert tab["okr"] == (views[0] if views else None) and tab["okrs"] == views

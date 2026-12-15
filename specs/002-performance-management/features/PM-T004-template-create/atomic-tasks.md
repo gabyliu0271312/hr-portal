@@ -842,6 +842,8 @@
 
 - [ ] PM-T004-T05-F38 OKR 参考内容真实读取与填写页渲染（2026-11-04）
 
+  - 2026-12-15 用户确认：默认最新有内容的一期、下拉和箭头均限评估周期；严格继承查看人飞书可见性。填写、任务抽屉、管理详情、结果引用统一按项目/任务的 cycle_ref 和北京时间日期完整包含关系过滤；仅短缓存周期目录，不缓存正文。查看人本人 OAuth + PKCE 使用 HTTPS 回调，独立申请 `okr:okr:readonly`，凭证仅在限时加密 Secure/HttpOnly Cookie 中绑定绩效会话和飞书身份，不用应用身份回退读取正文；切换身份、不可验证、未授权、不含可见内容不返回正文。无迁移，不改已启动快照。
+
   - 目标/入口：模板内容设置保存 `reference_kind=more, reference_value=okr`；有权限的任务处理人打开对应填写页，参考页签按当前 `task_id` 调 `/api/v1/performance/okr/tasks/{task_id}/okr`，展示被评估人的 O/KR/进度；未配置 OKR 的任务不调用接口。模板预览只显示骨架，不读取员工数据。
   - 权限/边界：复用任务对象授权 `_self_summary_task` 与模板引用检查，禁止按客户端自填工号查询；飞书凭证只在后端使用；身份切换拒绝外部读取；默认 `PERFORMANCE_OKR_PROVIDER=none`，无绑定/无数据/飞书失败为空态或可重试失败，不影响填写、草稿和提交。不开新表、不迁移周期快照、不触碰生产。
   - 代码与证据：`okr_provider.py`、`okr_router.py`、`projects_router.py`、`FeishuClient.get_json`、`core/config.py`、`main.py`、`PerformanceReferenceContent.vue`、`PerformanceOkrPanel.vue`、`api/performance.ts`；后端 `test_performance_okr_provider.py` 13通过，OKR+任务+授权联合 409通过/5跳过；前端 OKR/预览 13通过；vue-tsc+Vite 构建通过。后端 `app.main` import 与任务路由存在已核对；真实飞书授权、PC填写/重开及生产部署未验收，暂不勾选。

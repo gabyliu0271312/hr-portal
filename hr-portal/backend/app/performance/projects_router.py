@@ -18,6 +18,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
+from app.performance.okr_profile import okr_http_scope
+from app.performance.okr_provider import cycle_okr_content
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
@@ -474,6 +476,10 @@ def _more_reference_tab(config, employee_no, *, history_task_id=None):
     }
 
 
+def _reference_is_viewable(content):
+    return content is not None and content.get("content_slot") == "reference" and (content.get("settings") or {}).get("allowView") is not False
+
+
 async def _reference_tabs(
     task: PerformanceNodeTask,
     node: PerformanceProjectNodeSnapshot,
@@ -500,7 +506,7 @@ async def _reference_tabs(
             if MORE_REFERENCE_TAB not in order:
                 order.append(MORE_REFERENCE_TAB)
             continue
-        if content.get("reference_kind") == "more" and str(content.get("reference_value") or "").strip() == "okr":
+        if _reference_is_viewable(content) and content.get("reference_kind") == "more" and str(content.get("reference_value") or "").strip() == "okr":
             if not has_okr_reference:
                 order.append("reference-okr")
                 okr_reference_name = str((content.get("reference_settings") or {}).get("page_name") or content.get("name") or "OKR").strip() or "OKR"
@@ -524,12 +530,9 @@ async def _reference_tabs(
         has_okr_reference = await task_okr_access_allowed(db, task, node, project)
     if has_okr_reference:
         okr_loaded = view == "drawer" and tab == "reference-okr"
-        okrs = []
+        okr_content = {"okr": None}
         if okr_loaded:
-            from app.performance.okr_provider import fetch_employee_okrs
-            from app.integrations.feishu.feishu_client import authorized_okr_read
-            with authorized_okr_read(task.target_employee_no, context):
-                okrs = await fetch_employee_okrs(db, task.target_employee_no)
+            okr_content = await cycle_okr_content(db, task.target_employee_no, task.cycle_ref, context)
         result.append({
             "key": "reference-okr",
             "kind": "okr",
@@ -542,8 +545,8 @@ async def _reference_tabs(
             "form_schema": [],
             "answers": {},
             "can_remind": False,
-            "okr": okrs[0] if okrs else None,
-            **({"content_loaded": okr_loaded, "okrs": okrs} if view == "drawer" else {}),
+            **okr_content,
+            **({"content_loaded": okr_loaded} if view == "drawer" else {}),
         })
     if more_reference is not None:
         history_task_id = task.id if _can_read_performance_reference(task, node, project, history_actor, context, more_reference[1]) else None
@@ -1325,7 +1328,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     return payload
 
 
-@router.get("/tasks/{task_id}/self-summary")
+@router.get("/tasks/{task_id}/self-summary", dependencies=[Depends(okr_http_scope)])
 async def get_self_summary(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None)):
     task_args = (task_id, context, db)
     if employee_no:
@@ -1334,7 +1337,7 @@ async def get_self_summary(task_id: int, context: PerformanceAccessContext = Dep
     return await _template_task_detail(task, node, context, db)
 
 
-@router.get("/tasks/{task_id}/template-task")
+@router.get("/tasks/{task_id}/template-task", dependencies=[Depends(okr_http_scope)])
 async def get_template_task(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["drawer", "edit"] | None = None, tab: str | None = Query(default=None, max_length=128)):
     task_args = (task_id, context, db, "evaluation")
     if employee_no:
@@ -3054,11 +3057,9 @@ async def _employee_result_regions(project, view, final_tasks, contents, employe
             continue
         regions.append(region)
         if relation.get("reference_kind") == "more" and relation.get("reference_value") == "okr":
-            from app.performance.okr_provider import fetch_employee_okrs
-            from app.integrations.feishu.feishu_client import authorized_okr_read
-            with authorized_okr_read(employee_no, context):
-                okrs = await fetch_employee_okrs(db, employee_no)
-            region.update(reference_kind="okr", title=page_name or relation.get("name") or "OKR", okr=okrs[0] if okrs else None, okrs=okrs, status="completed" if okrs else "not_started")
+            okr_content = await cycle_okr_content(db, employee_no, project.cycle_ref, context)
+            region.update(reference_kind="okr", title=page_name or relation.get("name") or "OKR",
+                          status="completed" if okr_content["okr"] else "not_started", **okr_content)
             continue
         if relation.get("reference_kind") != "node":
             continue
@@ -3140,7 +3141,7 @@ async def _employee_result_regions(project, view, final_tasks, contents, employe
     return [by_key[key] for key in order if key in by_key]
 
 
-@router.get("/workbench/projects/{project_id}/results")
+@router.get("/workbench/projects/{project_id}/results", dependencies=[Depends(okr_http_scope)])
 async def read_my_project_results(
     project_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
@@ -4290,7 +4291,7 @@ async def project_management_matrix(
     return await _aggregate_project_matrix(projects, scopes, context, db, reject_conflicts=True)
 
 
-@router.get("/result-views/{kind}/projects/{project_id}/members/{employee_no}/detail")
+@router.get("/result-views/{kind}/projects/{project_id}/members/{employee_no}/detail", dependencies=[Depends(okr_http_scope)])
 async def result_view_member_detail(
     kind: Literal["team", "focus"],
     project_id: int,
@@ -5357,18 +5358,11 @@ async def _project_member_detail(
             "form_schema": schema, "answers": answers, "can_remind": False, "content_loaded": content_loaded,
             **feedback,
         })
-    okr_relation = next((content for template in template_metadata.values() for content in template.get("content") or [] if content.get("content_slot") == "reference" and content.get("reference_kind") == "more" and content.get("reference_value") == "okr"), None)
+    okr_relation = next((content for template in template_metadata.values() for content in template.get("content") or [] if _reference_is_viewable(content) and content.get("reference_kind") == "more" and content.get("reference_value") == "okr"), None)
     if okr_relation is not None and not published_reference:
         okr_loaded = view != "drawer" or active_tab == "management-okr"
-        okr = None
-        okrs = []
-        if okr_loaded:
-            from app.performance.okr_provider import fetch_employee_okrs
-            from app.integrations.feishu.feishu_client import authorized_okr_read
-            with authorized_okr_read(employee_no, context):
-                okrs = await fetch_employee_okrs(db, employee_no)
-            okr = okrs[0] if okrs else None
-        tabs.append({"key": "management-okr", "kind": "okr", "node_id": "", "node_name": (okr_relation.get("reference_settings") or {}).get("page_name") or okr_relation.get("name") or "OKR", "task_id": None, "task_kind": None, "employee_no": employee_no, "status": "completed" if okr is not None else "not_started", "deadline_at": None, "submitted_at": None, "submitted_by": None, "form_schema": [], "answers": {}, "can_remind": False, "content_loaded": okr_loaded, "okr": okr, "okrs": okrs})
+        okr_content = await cycle_okr_content(db, employee_no, project.cycle_ref, context) if okr_loaded else {"okr": None, "okrs": []}
+        tabs.append({"key": "management-okr", "kind": "okr", "node_id": "", "node_name": (okr_relation.get("reference_settings") or {}).get("page_name") or okr_relation.get("name") or "OKR", "task_id": None, "task_kind": None, "employee_no": employee_no, "status": "completed" if okr_content["okr"] is not None else "not_started", "deadline_at": None, "submitted_at": None, "submitted_by": None, "form_schema": [], "answers": {}, "can_remind": False, "content_loaded": okr_loaded, **okr_content})
     if not tabs:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
     selected_tab = next(tab for tab in tabs if tab["node_id"] == selected_node.node_id)
@@ -5487,7 +5481,7 @@ async def _project_member_detail(
     return payload
 
 
-@router.get("/projects/{project_id}/members/{employee_no}/detail")
+@router.get("/projects/{project_id}/members/{employee_no}/detail", dependencies=[Depends(okr_http_scope)])
 async def project_member_detail(
     project_id: int,
     employee_no: str,
