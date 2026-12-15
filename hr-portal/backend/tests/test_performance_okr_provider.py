@@ -869,14 +869,21 @@ async def test_period_dates_shanghai_boundaries_pagination_and_cache():
     cycle = SimpleNamespace(start_at=dt("2026-01-01"), end_at=dt("2026-12-31T23:59"))
     client = _StubFeishuClient()
     client.get_json = AsyncMock(side_effect=[
-        {"data": {"has_more": True, "page_token": "next", "items": [period("future", "2027-01-01", "2027-02-28"), period("jan", "2026-01-01", "2026-02-28"), period("old", "2025-11-01", "2025-12-31")]}},
+        {"data": {"has_more": True, "page_token": "next", "items": [
+            period("future", "2027-01-01", "2027-02-28"), period("jan", "2026-01-01", "2026-02-28"),
+            period("old", "2025-11-01", "2025-12-31"), period("sep", "2026-09-01", "2026-10-31"),
+            {**period("year", "2026-01-01", "2026-12-31"), "name": "2026 年度 OKR"},
+        ]}},
         {"data": {"has_more": False, "items": [period("nov", "2026-11-01", "2026-12-31"), period("hidden", "2026-12-01", "2026-12-31", 3), period("cross", "2026-12-01", "2027-01-01"), period("bad", "2026-12-01", "2026-12-31", 2)]}},
     ])
     periods = await _period_catalog(client)
     assert await _period_catalog(client) == periods and client.get_json.await_count == 2
     assert client.get_json.await_args.args[1]["page_token"] == "next"
-    assert matching_periods(periods, cycle, [], date(2027, 3, 1)) == ["nov", "jan"]
-    assert matching_periods(periods, cycle, [], date(2026, 8, 1)) == ["jan"]
+    ids = matching_periods(periods, cycle, [], date(2026, 12, 15))
+    assert ids == ["nov", "sep", "year", "jan"]
+    assert [periods[key][2] for key in ids] == ["2026.11~2026.12", "2026.09~2026.10", "2026.01~2026.12", "2026.01~2026.02"]
+    assert matching_periods(periods, cycle, [], date(2027, 3, 1)) == ids
+    assert matching_periods(periods, cycle, [], date(2026, 8, 1)) == ["year", "jan"]
     assert matching_periods(periods, cycle, ["old", "nov"], date(2026, 12, 15)) == ["nov"]
 
 
@@ -934,8 +941,8 @@ async def test_task_okr_login_session_rechecks_permission(monkeypatch, employee_
         loaded = response.json()
         assert loaded['okr']['period_id'] == 'period-0' and loaded['okrs'] == [loaded['okr']]
         assert loaded['okr_periods'] == [
-            {'period_id': 'empty', 'period_label': '第三月'},
-            {'period_id': 'period-0', 'period_label': '2020.01.01–2020.02.29'},
+            {'period_id': 'empty', 'period_label': '2020.03~2020.03'},
+            {'period_id': 'period-0', 'period_label': '2020.01~2020.02'},
         ]
         denied = (await api.get(path)).json()
         assert denied['okrs'] == [] and denied['okr'] is None and len(client.calls) == 2

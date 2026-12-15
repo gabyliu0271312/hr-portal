@@ -206,18 +206,23 @@ describe('PerformanceReferenceContent · OKR tab', () => {
   })
 
   it('keeps empty periods selectable without additional calls or leaking the previous content', async () => {
-    const okr_periods = [{ period_id: 'new', period_label: '最新周期' }, { period_id: '6990', period_label: '上期' }]
+    const okr_periods = [{ period_id: 'new', period_label: '2026.11~2026.12' }, { period_id: '6990', period_label: '2026.09~2026.10' }]
     api.taskOkr.mockReset().mockResolvedValue({ enabled: true, employee_no: 'E001', okr: null, okrs: [], okr_periods })
     const wrapper = mount(PerformanceReferenceContent, { props: { reference: baseTab } })
     await flushPromises()
-    expect(wrapper.get('.okr-period__label > span').text()).toBe('最新周期')
-    expect(wrapper.findAll('option')).toHaveLength(2)
+    expect(wrapper.get('.okr-period__label > span').text()).toBe('2026.11~2026.12')
+    expect(wrapper.findAll('option').map(option => option.text())).toEqual(['2026.11~2026.12', '2026.09~2026.10'])
     expect(wrapper.find('.okr-empty .metric-template-empty-illustration').exists()).toBe(true)
     await wrapper.get('.okr-period__cursor--next').trigger('click')
-    expect(wrapper.get('.okr-period__label > span').text()).toBe('上期')
+    expect(wrapper.get('.okr-period__label > span').text()).toBe('2026.09~2026.10')
     expect(wrapper.get('.okr-empty').text()).toContain('暂无 OKR 内容')
     await wrapper.setProps({ reference: { ...baseTab, task_id: null, content_loaded: true, okr, okrs: [okr], okr_periods } })
-    expect(wrapper.get('select').element.value).toBe('1')
+    expect(wrapper.get('select').element.value).toBe('0')
+    expect(wrapper.get('.okr-period__label > span').text()).toBe('2026.11~2026.12')
+    expect(wrapper.text()).not.toContain('提升交付效率')
+    expect(wrapper.get('.okr-empty').text()).toContain('暂无 OKR 内容')
+    await wrapper.get('select').setValue('1')
+    expect(wrapper.get('.okr-period__label > span').text()).toBe('2026.09~2026.10')
     expect(wrapper.text()).toContain('提升交付效率')
     await wrapper.get('select').setValue('0')
     expect(wrapper.text()).not.toContain('提升交付效率')

@@ -52,6 +52,10 @@ const periods = computed(() => {
 })
 const selectedPeriod = ref(0)
 watch(() => [props.okr, props.okrs, props.periodOptions], () => {
+  if (props.periodOptions?.length) {
+    selectedPeriod.value = 0
+    return
+  }
   const index = periods.value.findIndex(item => props.okr?.okr_id ? item.okr_id === props.okr.okr_id : item.period_id && item.period_id === props.okr?.period_id)
   selectedPeriod.value = Math.max(0, index)
 }, { immediate: true })
