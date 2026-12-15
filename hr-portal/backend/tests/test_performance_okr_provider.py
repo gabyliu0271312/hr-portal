@@ -193,6 +193,83 @@ class _StubFeishuClient:
         return self.payload or {}
 
 
+@pytest.fixture
+def employee_db(monkeypatch):
+    from types import SimpleNamespace
+    from sqlalchemy import Column, MetaData, String, Table, create_engine
+    from app.performance import okr_provider
+    from app.performance.models import PerformanceIdentityLink
+    from app.users.models import User
+
+    roster = Table('roster', MetaData(), *(Column(k, String) for k in
+        ('employee_no', 'corporate_email', 'mobile_phone', 'active_status')))
+    monkeypatch.setattr(okr_provider, 'employee_roster_table', lambda: roster)
+    with create_engine('sqlite://').begin() as conn:
+        for table in (roster, User.__table__, PerformanceIdentityLink.__table__):
+            table.create(conn)
+        conn.execute(roster.insert().values(employee_no=' 434 ', corporate_email=' Person@Example.com ',
+            mobile_phone='+8613800000000', active_status='在职'))
+        yield SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), conn=conn, roster=roster)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status,active,history,expected', [
+    ('在职', ['ou_now'], ['ou_old','ou_now'], 'ou_now'),
+    ('在职', [], ['ou_old'], None),
+    ('在职', ['ou_a','ou_b'], [], None),
+    ('离职', [], ['ou_old'], 'ou_old'),
+    ('离职', [], ['ou_old','ou_other'], None),
+    ('离职', ['ou_now'], ['ou_now'], None),
+    ('未知', ['ou_now'], ['ou_old'], None),
+])
+async def test_employee_status_selects_only_safe_okr_identity(employee_db, status, active, history, expected):
+    from types import SimpleNamespace
+    employee_db.conn.execute(employee_db.roster.update().values(employee_no='434', active_status=status))
+    async def lookup(payload):
+        ids = history if payload['include_resigned'] else active
+        return {'data': {'user_list': [{'user_id': uid, 'email': 'person@example.com', 'mobile': '13800000000'} for uid in ids]}}
+    client = SimpleNamespace(resolve_user_ids=AsyncMock(side_effect=lookup), get_json=AsyncMock(return_value=OKR_PAYLOAD))
+    result = await FeishuOkrProvider(client).fetch(employee_db, '434')
+    if expected:
+        assert result and client.get_json.await_args.args[0] == f'/okr/v1/users/{expected}/okrs'
+    else:
+        client.get_json.assert_not_awaited()
+    if status == '在职':
+        client.resolve_user_ids.assert_awaited_once_with({'emails':['person@example.com'], 'mobiles':['13800000000'], 'include_resigned':False})
+    if status == '未知':
+        client.resolve_user_ids.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['owner', 'duplicate', 'recycled', 'unverified_history'])
+async def test_okr_rejects_untrusted_contact_identity(employee_db, case):
+    from types import SimpleNamespace
+    from app.performance.models import PerformanceIdentityLink
+    from app.users.models import User
+    roster = employee_db.roster
+    conn = employee_db.conn
+    if case == 'owner':
+        conn.execute(User.__table__.insert().values(id=1, login_name='other', display_name='other',
+            password_hash='unused', is_active=True, feishu_user_id='ou_other'))
+        conn.execute(PerformanceIdentityLink.__table__.insert().values(id=1, portal_user_id=1, employee_no='OTHER', is_active=True))
+    elif case == 'duplicate':
+        conn.execute(roster.insert().values(employee_no='434', active_status='在职', corporate_email='other@example.com'))
+    elif case == 'recycled':
+        conn.execute(roster.insert().values(employee_no='OTHER', active_status='离职', mobile_phone='13800000000',
+            corporate_email='person@example.com'))
+    else:
+        conn.execute(roster.update().values(active_status='离职'))
+    async def lookup(payload):
+        rows = [] if case == 'unverified_history' and not payload['include_resigned'] else [
+            {'user_id': 'ou_other', 'mobile':'13800000000'}]
+        return {'data': {'user_list': rows}}
+    client = SimpleNamespace(resolve_user_ids=AsyncMock(side_effect=lookup), get_json=AsyncMock())
+    assert await FeishuOkrProvider(client).fetch_all(employee_db, '434') == []
+    client.get_json.assert_not_awaited()
+    if case in ('duplicate', 'recycled'):
+        client.resolve_user_ids.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("identities,expected", [
     ([{"user_id": "ou_same", "email": "person@example.com"}, {"user_id": "ou_same", "mobile": "13800000000"}], "ou_same"),
@@ -201,37 +278,25 @@ class _StubFeishuClient:
     ([], None),
     ([{"user_id": "ou_a"}, {"user_id": "ou_b"}], None),
 ])
-async def test_roster_identity_resolution_without_portal_account(monkeypatch, identities, expected):
+async def test_roster_identity_resolution_without_portal_account(employee_db, identities, expected):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    from sqlalchemy import Column, MetaData, String, Table
-    from app.performance import okr_provider
-    table = Table("emp_realtime_roster", MetaData(), Column("employee_no", String), Column("corporate_email", String), Column("mobile_phone", String))
-    monkeypatch.setattr(okr_provider, "employee_roster_table", lambda: table)
     client = SimpleNamespace(resolve_user_ids=AsyncMock(return_value={"code": 0, "data": {"user_list": identities}}))
-    class Db:
-        async def execute(self, query):
-            assert query.compile().params["employee_no_1"] == "434"
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: {"corporate_email": "person@example.com", "mobile_phone": "13800000000"}))
-    assert await FeishuOkrProvider(client).resolve_open_id(Db(), "434") == expected
-    client.resolve_user_ids.assert_awaited_once_with({"emails": ["person@example.com"], "mobiles": ["13800000000"], "include_resigned": True})
+    assert await FeishuOkrProvider(client).resolve_open_id(employee_db, "434") == expected
+    client.resolve_user_ids.assert_awaited_once_with({"emails": ["person@example.com"], "mobiles": ["13800000000"], "include_resigned": False})
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["fetch", "fetch_all"])
-async def test_contact_permission_denial_never_falls_back_to_another_identity(monkeypatch, method):
+async def test_contact_permission_denial_never_falls_back_to_another_identity(employee_db, method):
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    from sqlalchemy import Column, MetaData, String, Table
-    from app.performance import okr_provider
-    table = Table("emp_realtime_roster", MetaData(), Column("employee_no", String), Column("corporate_email", String))
-    monkeypatch.setattr(okr_provider, "employee_roster_table", lambda: table)
+    from app.performance.models import PerformanceIdentityLink
+    from app.users.models import User
+    employee_db.conn.execute(User.__table__.insert().values(id=1, login_name='sample', display_name='test',
+        password_hash='unused', is_active=True, feishu_user_id='ou_bound'))
+    employee_db.conn.execute(PerformanceIdentityLink.__table__.insert().values(id=1, portal_user_id=1, employee_no='434', is_active=True))
     client = SimpleNamespace(resolve_user_ids=AsyncMock(side_effect=FeishuClientError("denied", 99991672)), get_json=AsyncMock())
-    class Db:
-        async def execute(self, query):
-            assert "performance_identity_links" not in str(query)
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: {"corporate_email": "person@example.com"}))
-    assert await getattr(FeishuOkrProvider(client), method)(Db(), "434") == (None if method == "fetch" else [])
+    assert await getattr(FeishuOkrProvider(client), method)(employee_db, "434") == (None if method == "fetch" else [])
+    client.resolve_user_ids.assert_awaited_once()
     client.get_json.assert_not_awaited()
 
 
@@ -252,16 +317,12 @@ async def test_empty_roster_identity_retains_existing_portal_binding(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("switched", [False, True])
-async def test_roster_to_real_client_contact_and_okr_endpoints(monkeypatch, switched):
+async def test_roster_to_real_client_contact_and_okr_endpoints(monkeypatch, switched, employee_db):
     import httpx
     import contextlib
     from types import SimpleNamespace
-    from sqlalchemy import Column, MetaData, String, Table
-    from app.performance import okr_provider
     from app.integrations.feishu.feishu_client import FeishuClient, authorized_okr_read
     from app.identity_switch.service import SwitchCall, current_switch
-    table = Table("emp_realtime_roster", MetaData(), Column("employee_no", String), Column("corporate_email", String), Column("mobile_phone", String))
-    monkeypatch.setattr(okr_provider, "employee_roster_table", lambda: table)
     monkeypatch.setattr(settings, "FEISHU_NOTIFICATION_DELIVERY_ENABLED", False)
     requests = []
     def handle(request):
@@ -273,15 +334,13 @@ async def test_roster_to_real_client_contact_and_okr_endpoints(monkeypatch, swit
         assert request.headers["Authorization"] == "Bearer test-token"
         if request.url.path.endswith("batch_get_id"):
             assert request.url.params["user_id_type"] == "open_id"
-            assert json.loads(request.content) == {"emails": ["person@example.com"], "mobiles": ["13800000000"], "include_resigned": True}
+            assert json.loads(request.content) == {"emails": ["person@example.com"], "mobiles": ["13800000000"], "include_resigned": False}
             return httpx.Response(200, json={"code": 0, "data": {"user_list": [{"user_id": "ou_current_app"}]}})
         assert request.url.path.endswith("/users/ou_current_app/okrs")
         assert request.url.params["period_ids"] == "period-1"
         return httpx.Response(200, json=OKR_PAYLOAD)
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handle), **kwargs))
-    class Db:
-        async def execute(self, query): return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: {"corporate_email": "person@example.com", "mobile_phone": "13800000000"}))
     if switched:
         token = current_switch.set(SwitchCall("session", 7, "REVIEWER", "request", "/performance/okr/tasks/17/okr"))
         scope = authorized_okr_read("434", SimpleNamespace(switch_session_id="session", operator_user_id=7, effective_employee_no="REVIEWER"))
@@ -290,7 +349,7 @@ async def test_roster_to_real_client_contact_and_okr_endpoints(monkeypatch, swit
         scope = contextlib.nullcontext()
     try:
         with scope:
-            view = await FeishuOkrProvider(FeishuClient("same-app", "secret"), ["period-1"]).fetch(Db(), "434")
+            view = await FeishuOkrProvider(FeishuClient("same-app", "secret"), ["period-1"]).fetch(employee_db, "434")
     finally:
         if token is not None: current_switch.reset(token)
     assert view.objectives[0].content == "提升交付效率"
