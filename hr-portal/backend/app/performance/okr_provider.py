@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import logging
+
+import httpx
 from urllib.parse import quote
 from typing import Any, Protocol
 
@@ -26,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.data.employee_roster_contract import EmployeeRosterContractError, employee_roster_table
 from app.integrations.feishu.feishu_client import FeishuClient, FeishuClientError, bind_okr_open_id, get_feishu_client, validate_okr_employee
+from app.integrations.feishu.employee_identity import explicit_owners, normalize_contact, open_id as valid_open_id, resolve_candidate, roster_people
 from app.performance.models import PerformanceIdentityLink
 from app.users.models import User
 
@@ -166,43 +169,53 @@ class FeishuOkrProvider:
         if not employee_no:
             return None
         validate_okr_employee(employee_no)
-        try:
-            table = employee_roster_table()
-            columns = table.c
-            email_col = columns.get("corporate_email")
-            mobile_col = columns.get("mobile_phone")
-            if email_col is not None or mobile_col is not None:
-                values = (await db.execute(
-                    select(*[column for column in (email_col, mobile_col) if column is not None])
-                    .where(columns.employee_no == employee_no)
-                )).mappings().one_or_none()
-                if values is not None:
-                    email = str(values.get("corporate_email") or "").strip()
-                    mobile = str(values.get("mobile_phone") or "").strip()
-                    payload = {
-                        **({"emails": [email]} if email else {}),
-                        **({"mobiles": [mobile]} if mobile else {}),
-                    }
-                    if payload:
-                        resolved = await self._client.resolve_user_ids({**payload, "include_resigned": True})
-                        users = (resolved.get("data") or {}).get("user_list") or []
-                        ids = {str(item.get("user_id")) for item in users if item.get("user_id")}
-                        if len(ids) == 1:
-                            return next(iter(ids))
-                        if len(ids) > 1:
-                            logger.warning("[okr] 花名册联系方式解析到多个飞书用户: employee=%s", employee_no)
-                        return None
-        except EmployeeRosterContractError:
-            pass
-        except FeishuClientError as exc:
-            logger.warning("[okr] 花名册身份解析失败 employee=%s code=%s", employee_no, exc.code)
-            return None
-        open_id = (await db.execute(
+        no = employee_no.strip()
+        explicit = valid_open_id((await db.execute(
             select(User.feishu_user_id)
             .join(PerformanceIdentityLink, PerformanceIdentityLink.portal_user_id == User.id)
-            .where(PerformanceIdentityLink.employee_no == employee_no, PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True))
-        )).scalar_one_or_none()
-        return str(open_id).strip() if open_id else None
+            .where(PerformanceIdentityLink.employee_no == no, PerformanceIdentityLink.is_active.is_(True), User.is_active.is_(True))
+        )).scalar_one_or_none())
+        try:
+            people = await roster_people(db, employee_roster_table(), {no})
+        except EmployeeRosterContractError:
+            return explicit
+        _, status, contacts = people.get(no, (None, None, ()))
+        if status == 'DUPLICATE_EMPLOYEE':
+            logger.warning('[okr] employee=%s reason=DUPLICATE_EMPLOYEE', no)
+            return None
+        if not contacts:
+            if not explicit:
+                reason = 'CONTACT_NOT_MATCHED' if status in ('在职', '离职') else 'UNKNOWN_EMPLOYMENT_STATUS'
+                logger.info('[okr] employee=%s reason=%s', no, reason)
+            return explicit
+        payload = {field + 's': [value] for field, value in contacts}
+
+        async def lookup(include_resigned):
+            result = await self._client.resolve_user_ids({**payload, 'include_resigned': include_resigned})
+            users = (result.get('data') or {}).get('user_list')
+            if not isinstance(users, list):
+                raise FeishuClientError('Invalid contact response')
+            ids = {item['user_id'] for item in users if item.get('user_id')}
+            confirmed = include_resigned and len(contacts) == 2 and all(
+                any(item.get('user_id') and normalize_contact(field, str(item.get(field) or '')) == value for item in users)
+                for field, value in contacts
+            )
+            return ids, confirmed
+
+        try:
+            current, _ = await lookup(False)
+            history, confirmed = await lookup(True) if status == '离职' and not current else (set(), False)
+        except (FeishuClientError, httpx.HTTPError) as exc:
+            code = getattr(exc, 'code', None)
+            reason = 'FEISHU_ACCESS_DENIED' if code in {99991663, 99991668, 99991672} else 'FEISHU_REQUEST_FAILED'
+            logger.warning('[okr] employee=%s reason=%s code=%s', no, reason, code)
+            return None
+        uid, reason = resolve_candidate(status, current, history, explicit, history_confirmed=confirmed)
+        if uid and (await explicit_owners(db, {uid})).get(uid, no) != no:
+            uid, reason = None, 'IDENTITY_OWNER_CONFLICT'
+        if not uid:
+            logger.warning('[okr] employee=%s reason=%s', no, reason)
+        return uid
 
     async def fetch(self, db: AsyncSession, employee_no: str) -> OkrView | None:
         okrs = await self._fetch(db, employee_no, include_periods=False)
@@ -215,7 +228,6 @@ class FeishuOkrProvider:
         validate_okr_employee(employee_no)
         open_id = await self.resolve_open_id(db, employee_no)
         if not open_id:
-            logger.info("[okr] 员工未绑定飞书身份，跳过 OKR 拉取: %s", employee_no)
             return []
 
         bind_okr_open_id(employee_no, open_id)
@@ -236,9 +248,11 @@ class FeishuOkrProvider:
             try:
                 payload = await self._client.get_json(f"/okr/v1/users/{quote(open_id, safe='')}/okrs", params)
             except FeishuClientError as exc:
-                # 1001004 = OKR 数据不存在；外部错误按空态降级，不阻塞填写页
-                logger.warning("[okr] 拉取飞书 OKR 失败 employee=%s code=%s: %s", employee_no, exc.code, exc)
+                reason = 'OKR_NO_DATA' if exc.code == 1001004 else 'FEISHU_REQUEST_FAILED'
+                logger.warning('[okr] employee=%s reason=%s code=%s', employee_no, reason, exc.code)
                 return []
+            if offset == 0 and (payload.get('data') or {}).get('okr_list') == [] and not (payload.get('data') or {}).get('total'):
+                logger.info('[okr] employee=%s reason=OKR_NO_DATA', employee_no)
             if not include_periods:
                 view = map_feishu_okr(payload)
                 return [view] if view is not None else []
