@@ -12,7 +12,7 @@
     <PerformanceComparisonNotice v-if="hasContent || reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
     <p v-if="reference.kind === 'okr' && okrError" role="alert">OKR 加载失败 <button type="button" @click="loadOkr">重试</button></p>
-    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
+    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" :authorize-url="authorizeUrl" :error="accessError" @retry="retryOkr" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
     <PerformanceTemplateRenderer
       v-else-if="hasContent"
       mode="readonly"
@@ -69,7 +69,7 @@ const moreReferenceUnits = computed(() => props.reference.more_reference_units ?
   transaction: { viewable: false },
   import: { viewable: false },
 } : undefined))
-const emit = defineEmits<{ remind: [reference: PerformanceReferenceTab]; fill: [reference: PerformanceReferenceTab] }>()
+const emit = defineEmits<{ retryOkr: []; remind: [reference: PerformanceReferenceTab]; fill: [reference: PerformanceReferenceTab] }>()
 const canFill = computed(() => !props.readonly && props.reference.can_fill === true && Boolean(props.reference.task_id && props.reference.task_kind) && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
 const canRemind = computed(() => !props.readonly && !canFill.value && props.reference.can_remind && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
 const okr = ref(props.reference.okr || null)
@@ -78,29 +78,33 @@ const okrLoading = ref(false)
 const okrError = ref('')
 let requestId = 0
 const okrRequests = new Map<string, Promise<EmployeeOkrResponse>>()
-const okrCache = new Map<string, EmployeeOkrResponse>()
+const authorizeUrl = ref(props.reference.okr_authorize_url)
+const accessError = ref(props.reference.okr_error)
+
+function retryOkr() {
+  if (props.reference.content_loaded === true || !props.reference.task_id) emit('retryOkr')
+  else void loadOkr()
+}
 
 async function loadOkr() {
   const reference = props.reference
-  if (reference.kind !== 'okr' || !reference.task_id || reference.content_loaded === true) return
+  if (!props.active || reference.kind !== 'okr' || !reference.task_id || reference.content_loaded === true) return
   const current = ++requestId
   const key = `${employeeSwitchEpoch.value}:${reference.task_id}:${reference.employee_no}:${reference.key}`
   okrLoading.value = true
   okrError.value = ''
   try {
-    let result = okrCache.get(key)
-    if (!result) {
-      let pending = okrRequests.get(key)
-      if (!pending) {
-        pending = performanceOkrApi.taskOkr(reference.task_id)
-        okrRequests.set(key, pending)
-        const request = pending
-        void request.finally(() => { if (okrRequests.get(key) === request) okrRequests.delete(key) }).catch(() => {})
-      }
-      result = await pending
+    let pending = okrRequests.get(key)
+    if (!pending) {
+      pending = performanceOkrApi.taskOkr(reference.task_id)
+      okrRequests.set(key, pending)
+      const request = pending
+      void request.finally(() => { if (okrRequests.get(key) === request) okrRequests.delete(key) }).catch(() => {})
     }
+    const result = await pending
     if (current === requestId) {
-      okrCache.set(key, result)
+      authorizeUrl.value = result.okr_authorize_url
+      accessError.value = result.okr_error
       okr.value = result.okr || null
       okrs.value = result.okrs || []
     }
@@ -110,15 +114,18 @@ async function loadOkr() {
     if (current === requestId) okrLoading.value = false
   }
 }
-watch(() => [props.reference, employeeSwitchEpoch.value], () => {
+watch([() => props.reference, employeeSwitchEpoch, () => props.active], ([reference, epoch], [previous, oldEpoch]) => {
   ++requestId
-  okr.value = props.reference.okr || null
-  okrs.value = props.reference.okrs || []
+  const inline = props.active && !(previous === reference && epoch !== oldEpoch) ? reference : undefined
+  okr.value = inline?.okr || null
+  okrs.value = inline?.okrs || []
+  authorizeUrl.value = inline?.okr_authorize_url
+  accessError.value = inline?.okr_error
   okrLoading.value = false
   okrError.value = ''
   void loadOkr()
 }, { immediate: true })
-onBeforeUnmount(() => { ++requestId; okrRequests.clear(); okrCache.clear() })
+onBeforeUnmount(() => { ++requestId; okrRequests.clear() })
 </script>
 
 <style scoped>

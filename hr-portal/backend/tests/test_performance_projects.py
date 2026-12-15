@@ -9392,11 +9392,11 @@ async def test_employee_result_okr_only_reads_explicit_self_relation(monkeypatch
         reads.append(employee_no)
         yield
     monkeypatch.setattr(feishu_client, "authorized_okr_read", authorized)
-    fetch = AsyncMock(return_value=[{"period_id": "current"}])
+    fetch = AsyncMock(return_value=([{"period_id": "current"}], {}))
     monkeypatch.setattr(okr_provider, "fetch_employee_okrs", fetch)
     relation = {"content_id": "okr", "content_slot": "reference", "reference_kind": "more", "reference_value": "okr"}
     view = SimpleNamespace(name="结果", config={"template": {"content": []}})
-    args = (SimpleNamespace(id=1), view, [SimpleNamespace(member_snapshot_id=8)], [], "E1", context(), object())
+    args = (SimpleNamespace(id=1, cycle_ref="cycle-1"), view, [SimpleNamespace(member_snapshot_id=8)], [], "E1", context(), object())
     assert len(await routes._employee_result_regions(*args)) == 1
     fetch.assert_not_awaited()
     view.config["template"]["content"] = [relation]
@@ -15561,13 +15561,13 @@ async def test_management_detail_okr_loaded_only_when_configured_without_handler
     from app.performance import okr_provider
     data = management_member_data
     periods = [okr_provider.OkrView(period_id="current", period_label="本期"), okr_provider.OkrView(period_id="previous", period_label="上期")]
-    fetch = AsyncMock(return_value=periods)
+    fetch = AsyncMock(return_value=(periods, {}))
     monkeypatch.setattr(okr_provider, "fetch_employee_okrs", fetch)
     await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1)
     fetch.assert_not_awaited()
     data.nodes[-1].config["template"]["content"].append({"content_slot": "reference", "reference_kind": "more", "reference_value": "okr"})
     detail = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1)
-    fetch.assert_awaited_once_with(data.db, "E1")
+    assert fetch.await_count == 1 and fetch.await_args.kwargs["cycle_ref"] == data.project.cycle_ref
     okr = detail["management_tabs"][-1]
     assert okr["kind"] == "okr" and okr["task_id"] is None and okr["okr"].period_label == "本期"
     assert okr["okrs"] == periods
@@ -15581,7 +15581,7 @@ async def test_management_detail_okr_loaded_only_when_configured_without_handler
     fetch.assert_not_awaited()
     visible.reset_mock()
     lazy_okr = await data.routes._project_member_detail(data.project, "E1", context(), data.db, 1, view="drawer", tab="management-okr")
-    fetch.assert_awaited_once_with(data.db, "E1")
+    assert fetch.await_count == 1 and fetch.await_args.kwargs["cycle_ref"] == data.project.cycle_ref
     visible.assert_not_awaited()
     assert lazy_okr["management_tabs"][-1]["content_loaded"]
     assert lazy_okr["management_tabs"][-1]["okrs"] == periods

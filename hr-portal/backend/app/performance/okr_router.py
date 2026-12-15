@@ -9,16 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.identity_switch.service import current_switch
-from app.integrations.feishu.feishu_client import FeishuClientError, authorized_okr_read
+from app.integrations.feishu.feishu_client import FeishuClientError
 from app.performance.auth_context import (
     PerformanceAccessContext, PerformanceIdentityMappingNotFound, get_performance_access_context,
     performance_admin_preview_enabled, resolve_performance_employee_no,
 )
 from app.performance.models import PerformanceNodeTask
-from app.performance.okr_provider import FeishuOkrProvider, OkrView, fetch_employee_okr, fetch_employee_okrs, get_okr_provider
+from app.performance.okr_provider import FeishuOkrProvider, OkrView, cycle_okr_content, get_okr_provider
 from app.performance.okr_policy import task_okr_access_allowed
 from app.performance.okr_profile import (
-    NO_STORE, OPEN_ID, complete_profile_auth, existing_profile_signature, profile_config,
+    NO_STORE, OPEN_ID, okr_http_scope, complete_profile_auth, existing_profile_signature, profile_config,
     profile_page_url, profile_session_key, start_profile_auth,
 )
 
@@ -30,6 +30,8 @@ class EmployeeOkrResponse(BaseModel):
     enabled: bool
     source: str | None = None
     employee_no: str
+    okr_authorize_url: str | None = None
+    okr_error: str | None = None
     okr: OkrView | None = None
     okrs: list[OkrView] = Field(default_factory=list)
 
@@ -67,7 +69,7 @@ async def _authorized_task(task_id, context, db):
     return task
 
 
-@router.get("/tasks/{task_id}/okr", response_model=EmployeeOkrResponse)
+@router.get("/tasks/{task_id}/okr", response_model=EmployeeOkrResponse, dependencies=[Depends(okr_http_scope)])
 async def get_task_okr(
     task_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
@@ -78,23 +80,11 @@ async def get_task_okr(
     provider = get_okr_provider()
     if provider is None:
         return EmployeeOkrResponse(enabled=False, employee_no=task.target_employee_no)
-    opts = {"include_mentions": True} if task_profile_available(context) else {}
-    with authorized_okr_read(task.target_employee_no, context):
-        if include_periods:
-            okrs = await fetch_employee_okrs(db, task.target_employee_no, **opts)
-            return EmployeeOkrResponse(
-                enabled=True,
-                source=provider.name,
-                employee_no=task.target_employee_no,
-                okr=okrs[0] if okrs else None,
-                okrs=okrs,
-            )
-        return EmployeeOkrResponse(
-            enabled=True,
-            source=provider.name,
-            employee_no=task.target_employee_no,
-            okr=await fetch_employee_okr(db, task.target_employee_no, **opts),
-        )
+    content = await cycle_okr_content(db, task.target_employee_no, task.cycle_ref, context,
+                                      include_mentions=task_profile_available(context))
+    if not include_periods:
+        content["okrs"] = []
+    return EmployeeOkrResponse(enabled=True, source=provider.name, employee_no=task.target_employee_no, **content)
 
 
 class OkrProfileRequest(BaseModel):

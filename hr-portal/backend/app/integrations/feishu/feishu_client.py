@@ -19,7 +19,6 @@ from contextvars import ContextVar
 from functools import lru_cache
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import unquote
 
 import httpx
 
@@ -174,19 +173,16 @@ class FeishuClient:
             raise FeishuClientError(f"飞书接口错误: {msg} (code={data.get('code')})", data.get("code", -1))
         return data
 
-    async def get_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """通用 GET，携带 tenant_access_token（供 OKR 等只读 OpenAPI 使用）。
-
-        与 _post 的差异：只读接口不投递消息，因此不受通知投递保险丝约束；
-        身份切换期间仍然禁止调用，避免串号读取他人数据。
-        """
+    async def get_json(self, path: str, params: dict[str, Any] | None = None, *, user_token: str | None = None) -> dict[str, Any]:
         from app.identity_switch.service import current_switch
         if current_switch.get() is not None:
-            scope = _current_okr_read_scope()
-            match = re.fullmatch(r"/okr/v1/users/([^/?#]+)/okrs", path)
-            if scope is None or match is None or unquote(match.group(1)) not in scope.open_ids or (params or {}).get("user_id_type") != "open_id":
-                raise FeishuClientError("身份切换期间仅允许读取已授权用户的OKR接口")
-        token = await self._ensure_token()
+            raise FeishuClientError("身份切换期间禁止读取飞书数据")
+        if path.startswith("/okr/") and path != "/okr/v1/periods":
+            if not user_token or not re.fullmatch(r"/okr/v1/users/[^/?#]+/okrs", path):
+                raise FeishuClientError("读取 OKR 必须使用查看人授权")
+            token = user_token
+        else:
+            token = await self._ensure_token()
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json; charset=utf-8",

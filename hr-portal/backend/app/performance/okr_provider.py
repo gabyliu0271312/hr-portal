@@ -8,7 +8,7 @@
     PERFORMANCE_OKR_PROVIDER = none | feishu
 
 - ``none``（默认）：不接外部系统，``fetch`` 返回 ``None``，前端展示空态；
-- ``feishu``：调用飞书开放平台 OKR v1 接口（tenant_access_token）。
+- ``feishu``：调用飞书开放平台 OKR v1 接口（周期目录使用应用身份，正文使用查看人身份）。
 
 身份按员工实时花名册的邮箱、手机号解析为当前应用的 Open ID；
 缺少花名册联系方式时兼容已有 Portal 飞书绑定，不写入人员快照或 SSO 绑定。
@@ -21,7 +21,10 @@ import re
 
 import httpx
 from urllib.parse import quote
-from typing import Any, Protocol
+from typing import Any
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from time import monotonic
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -31,7 +34,10 @@ from app.core.config import settings
 from app.data.employee_roster_contract import EmployeeRosterContractError, employee_roster_table
 from app.integrations.feishu.feishu_client import FeishuClient, FeishuClientError, bind_okr_open_id, get_feishu_client, validate_okr_employee
 from app.integrations.feishu.employee_identity import explicit_owners, normalize_contact, open_id as valid_open_id, resolve_candidate, roster_people
-from app.performance.models import PerformanceIdentityLink
+from app.performance.models import PerformanceIdentityLink, PerformanceCycle
+from app.identity_switch.service import current_switch
+from app.performance.auth_context import performance_admin_preview_enabled, resolve_performance_employee_no
+from app.performance import okr_profile
 from app.performance.okr_profile import OPEN_ID
 from app.users.models import User
 
@@ -187,26 +193,69 @@ def map_feishu_okrs(payload: dict[str, Any], *, source: str = "feishu", names: d
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict):
         return []
-    return [_map_feishu_okr(okr, source=source, names=names) for okr in data.get("okr_list") or [] if isinstance(okr, dict)]
+    return [_map_feishu_okr(visible, source=source, names=names) for row in data.get("okr_list") or []
+            if isinstance(row, dict) and (visible := _visible_row(row))]
 
 
 def map_feishu_okr(payload: dict[str, Any], *, source: str = "feishu", names: dict[str, str] | None = None) -> OkrView | None:
-    """把飞书 OKR 响应的首个 OKR 归一化，保持 legacy 单周期语义。"""
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, dict) or not data.get("okr_list"):
+    return next(iter(map_feishu_okrs(payload, source=source, names=names)), None)
+
+
+BEIJING = ZoneInfo("Asia/Shanghai")
+_period_lock = asyncio.Lock()
+_period_cache = None
+
+
+async def _period_catalog(client):
+    global _period_cache
+    async with _period_lock:
+        if _period_cache and _period_cache[0] is client and monotonic() < _period_cache[1]:
+            return _period_cache[2]
+        params = {"page_size": 10}
+        seen = set()
+        periods = {}
+        while True:
+            data = (await client.get_json("/okr/v1/periods", params.copy()))["data"]
+            for item in data["items"]:
+                if item.get("status") != 0 or not item.get("id"):
+                    continue
+                try:
+                    start, end = (datetime.fromtimestamp(int(item[k]) / 1000, BEIJING).date()
+                                  for k in ("period_start_time", "period_end_time"))
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    continue
+                if start <= end:
+                    periods[str(item["id"])] = (start, end)
+            if not data.get("has_more"):
+                break
+            token = data.get("page_token")
+            if not token or token in seen:
+                raise FeishuClientError("Invalid OKR period pagination")
+            seen.add(token)
+            params["page_token"] = token
+        _period_cache = (client, monotonic() + 60, periods)
+        return periods
+
+
+def matching_periods(periods, cycle, allowed, today):
+    start = cycle.start_at.astimezone(BEIJING).date()
+    end = cycle.end_at.astimezone(BEIJING).date()
+    return sorted((key for key, (first, last) in periods.items()
+                   if start <= first <= today and first <= last <= end and (not allowed or key in allowed)),
+                  key=lambda key: (periods[key], key), reverse=True)
+
+
+def _visible_row(row):
+    if row.get("permission") != 1:
         return None
-    okr = data["okr_list"][0]
-    return _map_feishu_okr(okr if isinstance(okr, dict) else {}, source=source, names=names)
-
-
-class OkrProvider(Protocol):
-    """OKR 数据源协议"""
-
-    name: str
-
-    async def fetch(self, db: AsyncSession, employee_no: str) -> OkrView | None: ...
-
-    async def fetch_all(self, db: AsyncSession, employee_no: str) -> list[OkrView]: ...
+    objectives = []
+    for objective in row.get("objective_list") or []:
+        if not isinstance(objective, dict) or objective.get("permission") != 1:
+            continue
+        krs = [kr for kr in objective.get("kr_list") or [] if isinstance(kr, dict) and kr.get("permission", 1) == 1]
+        if (objective.get("content") or "").strip() or any((kr.get("content") or "").strip() for kr in krs):
+            objectives.append({**objective, "kr_list": krs})
+    return {**row, "objective_list": objectives} if objectives else None
 
 
 class FeishuOkrProvider:
@@ -219,10 +268,9 @@ class FeishuOkrProvider:
         self._period_ids = period_ids or []
         self._include_mentions = include_mentions
 
-    async def _load_mention_names(self, payload, names, seen, deadline, include_periods):
-        rows = (payload.get("data") or {}).get("okr_list") or []
+    async def _load_mention_names(self, rows, names, seen, deadline):
         ids = set()
-        for row in rows if include_periods else rows[:1]:
+        for row in rows:
             for objective in row.get("objective_list") or [] if isinstance(row, dict) else []:
                 if isinstance(objective, dict):
                     ids.update(_mentioned_users(objective))
@@ -305,81 +353,52 @@ class FeishuOkrProvider:
             logger.warning('[okr] employee=%s reason=%s', no, reason)
         return uid
 
-    async def fetch(self, db: AsyncSession, employee_no: str) -> OkrView | None:
-        okrs = await self._fetch(db, employee_no, include_periods=False)
-        return okrs[0] if okrs else None
-
-    async def fetch_all(self, db: AsyncSession, employee_no: str) -> list[OkrView]:
-        return await self._fetch(db, employee_no, include_periods=True)
-
-    async def _fetch(self, db: AsyncSession, employee_no: str, *, include_periods: bool) -> list[OkrView]:
-        validate_okr_employee(employee_no)
+    async def fetch_all(self, db, employee_no, *, user_token, period_ids):
+        if not user_token or not period_ids or current_switch.get() is not None:
+            return []
         open_id = await self.resolve_open_id(db, employee_no)
         if not open_id:
             return []
-
         bind_okr_open_id(employee_no, open_id)
-        params: dict[str, Any] = {
-            "user_id_type": "open_id",
-            "offset": "0",
-            "limit": "10",
-            "lang": "zh_cn",
-        }
-        if self._period_ids:
-            params["period_ids"] = self._period_ids
-        okrs: list[OkrView] = []
-        seen_pages = set()
-        offset = 0
-        total = None
-        names: dict[str, str] = {}
-        looked_up: set[str] = set()
-        mention_deadline = None
-        while True:
-            params["offset"] = str(offset)
-            try:
-                payload = await self._client.get_json(f"/okr/v1/users/{quote(open_id, safe='')}/okrs", params)
-            except FeishuClientError as exc:
-                reason = 'OKR_NO_DATA' if exc.code == 1001004 else 'FEISHU_REQUEST_FAILED'
-                logger.warning('[okr] employee=%s reason=%s code=%s', employee_no, reason, exc.code)
-                return []
-            if offset == 0 and (payload.get('data') or {}).get('okr_list') == [] and not (payload.get('data') or {}).get('total'):
-                logger.info('[okr] employee=%s reason=OKR_NO_DATA', employee_no)
-            if self._include_mentions:
-                if mention_deadline is None:
-                    mention_deadline = asyncio.get_running_loop().time() + 3
-                await self._load_mention_names(payload, names, looked_up, mention_deadline, include_periods)
-            if not include_periods:
-                view = map_feishu_okr(payload, names=names)
-                return [view] if view is not None else []
-            page = map_feishu_okrs(payload, names=names)
-            reported_total = (payload.get("data") or {}).get("total")
-            if reported_total is not None:
-                total = int(reported_total)
-            if not page:
-                if total is not None and offset < total:
-                    logger.warning("[okr] 飞书分页提前为空 employee=%s offset=%s total=%s", employee_no, offset, total)
-                    return []
-                break
-            page_ids = tuple((view.okr_id, view.period_id) for view in page)
-            if page_ids in seen_pages:
-                logger.warning("[okr] 飞书返回重复分页 employee=%s offset=%s", employee_no, offset)
-                return []
-            seen_pages.add(page_ids)
-            okrs.extend(page)
-            offset += len((payload.get("data") or {}).get("okr_list") or [])
-            if total is not None:
-                if offset >= total:
+        path = f"/okr/v1/users/{quote(open_id, safe='')}/okrs"
+        visible = {}
+        for index in range(0, len(period_ids), 10):
+            batch = period_ids[index:index + 10]
+            offset = 0
+            seen = set()
+            while True:
+                params = {"user_id_type": "open_id", "offset": str(offset), "limit": "10", "lang": "zh_cn", "period_ids": batch}
+                try:
+                    data = (await self._client.get_json(path, params, user_token=user_token))["data"]
+                except FeishuClientError as exc:
+                    if exc.code == 1001004 and offset == 0:
+                        break
+                    raise
+                rows = data.get("okr_list") or []
+                total = int(data["total"]) if data.get("total") is not None else None
+                page = tuple(row.get("id") for row in rows)
+                if page in seen or (not rows and total is not None and offset < total):
+                    raise FeishuClientError("Invalid OKR pagination")
+                seen.add(page)
+                for row in rows:
+                    key = str(row.get("period_id") or "")
+                    if key in batch and (item := _visible_row(row)):
+                        visible[key] = item
+                offset += len(rows)
+                if (offset >= total if total is not None else len(rows) < 10):
                     break
-            elif len(page) < 10:
-                break
-        return okrs
+        rows = [visible[key] for key in period_ids if key in visible]
+        names = {}
+        if self._include_mentions and rows:
+            await self._load_mention_names(rows, names, set(), asyncio.get_running_loop().time() + 3)
+        return [_map_feishu_okr(row, names=names) for row in rows]
 
 
 def okr_provider_name() -> str:
     return str(getattr(settings, "PERFORMANCE_OKR_PROVIDER", "") or "").strip().lower()
 
 
-def get_okr_provider(*, include_mentions: bool = False) -> OkrProvider | None:
+def get_okr_provider(*, include_mentions: bool = False) -> FeishuOkrProvider | None:
     """按配置返回 OKR 数据源；未配置/未知返回 None（前端展示空态）。"""
     name = okr_provider_name()
     if name in ("", "none", "disabled", "off"):
@@ -391,25 +410,46 @@ def get_okr_provider(*, include_mentions: bool = False) -> OkrProvider | None:
     return None
 
 
-async def fetch_employee_okr(db: AsyncSession, employee_no: str, *, include_mentions: bool = False) -> OkrView | None:
-    """按被评估人工号取 OKR；数据源未启用或员工无数据时返回 None。"""
-    provider = get_okr_provider(include_mentions=True) if include_mentions else get_okr_provider()
-    if provider is None:
-        return None
-    try:
-        return await provider.fetch(db, employee_no)
-    except Exception:  # noqa: BLE001 - 参考内容是旁路信息，任何异常都不应阻塞填写页
-        logger.exception("[okr] 获取 OKR 异常 employee=%s", employee_no)
-        return None
+async def fetch_employee_okrs(db, employee_no, *, cycle_ref, context, include_mentions=False):
+    provider = get_okr_provider(include_mentions=include_mentions)
+    http = okr_profile.okr_http.get()
+    if not provider or not http or current_switch.get() is not None or context is None or context.switch_session_id or context.subject_type == "SYSTEM_ACCOUNT" or performance_admin_preview_enabled(context):
+        return [], {}
+    request, response = http
+    response.headers.update(okr_profile.NO_STORE)
+    config = okr_profile.profile_config()
+    if not config or not request.headers.get("authorization"):
+        return [], {"okr_error": "unavailable"}
+    viewer_no = await resolve_performance_employee_no(db, context)
+    viewer = await provider.resolve_open_id(db, viewer_no) if viewer_no else None
+    if not viewer or not OPEN_ID.fullmatch(viewer):
+        return [], {"okr_error": "unavailable"}
+    session = okr_profile.profile_session_key(request)
+    token = okr_profile.viewer_token(request, session, viewer)
+    if token:
+        cycle = (await db.execute(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))).scalar_one_or_none()
+        if not cycle:
+            return [], {}
+        periods = matching_periods(await _period_catalog(provider._client), cycle, provider._period_ids, datetime.now(BEIJING).date())
+        try:
+            return await provider.fetch_all(db, employee_no, user_token=token, period_ids=periods), {}
+        except FeishuClientError as exc:
+            if exc.code == 1001002:
+                return [], {}
+            if exc.code not in (99991663, 99991668, 99991671, 99991677):
+                raise
+    auth = okr_profile.start_profile_auth(request, response, config[0], session, viewer, scope=okr_profile.OKR_SCOPE)
+    return [], {"okr_authorize_url": auth["authorize_url"]}
 
 
-async def fetch_employee_okrs(db: AsyncSession, employee_no: str, *, include_mentions: bool = False) -> list[OkrView]:
-    """按被评估人工号读取全部可用 OKR 周期。"""
-    provider = get_okr_provider(include_mentions=True) if include_mentions else get_okr_provider()
-    if provider is None:
-        return []
+async def cycle_okr_content(db, employee_no, cycle_ref, context, *, include_mentions=False):
+    from app.integrations.feishu.feishu_client import authorized_okr_read
+    if current_switch.get() is not None or getattr(context, "switch_session_id", None):
+        return {"okr": None, "okrs": []}
     try:
-        return await provider.fetch_all(db, employee_no)
-    except Exception:  # noqa: BLE001 - 与单周期参考内容使用相同的空态降级边界
-        logger.exception("[okr] 获取全部 OKR 异常 employee=%s", employee_no)
-        return []
+        with authorized_okr_read(employee_no, context):
+            views, extra = await fetch_employee_okrs(db, employee_no, cycle_ref=cycle_ref, context=context, include_mentions=include_mentions)
+        return {"okr": next(iter(views), None), "okrs": views, **extra}
+    except Exception as exc:
+        logger.warning("[okr] read failed type=%s code=%s", type(exc).__name__, getattr(exc, "code", None))
+        return {"okr": None, "okrs": [], "okr_error": "failed"}

@@ -2005,6 +2005,8 @@ export type EmployeeOkrResponse = {
   enabled: boolean
   source?: string | null
   employee_no: string
+  okr_authorize_url?: string | null
+  okr_error?: string | null
   okr?: PerformanceOkrView | null
   okrs?: PerformanceOkrView[]
 }
@@ -2088,6 +2090,8 @@ export type PerformanceReferenceTab = {
   expected_count?: number
   evaluate_ratio?: PerformanceEvaluateRatio | null
   /** kind='okr' 时下发的被评估人 OKR（无数据/未启用数据源为 null） */
+  okr_authorize_url?: string | null
+  okr_error?: string | null
   okr?: PerformanceOkrView | null
   okrs?: PerformanceOkrView[]
 }
@@ -2102,6 +2106,8 @@ export type PerformanceResultRegion = {
   reference_kind?: 'node' | 'okr' | 'reviewer_360' | 'more_reference'
   more_reference_units?: PerformanceMoreReferenceUnits
   status?: string
+  okr_authorize_url?: string | null
+  okr_error?: string | null
   okr?: PerformanceOkrView | null
   okrs?: PerformanceOkrView[]
 }
