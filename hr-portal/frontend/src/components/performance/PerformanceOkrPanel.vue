@@ -14,12 +14,14 @@
  */
 import { computed, ref, watch } from 'vue'
 import UiButton from '../ui/UiButton.vue'
-import type { PerformanceOkrObjective, PerformanceOkrStatus, PerformanceOkrView } from '@/api/performance'
+import type { PerformanceOkrObjective, PerformanceOkrPeriod, PerformanceOkrStatus, PerformanceOkrView } from '@/api/performance'
+import MetricTemplateEmptyIllustration from './MetricTemplateEmptyIllustration.vue'
 import PerformanceOkrMentionText from './PerformanceOkrMentionText.vue'
 
 const props = withDefaults(defineProps<{
   okr?: PerformanceOkrView | null
   okrs?: PerformanceOkrView[]
+  periodOptions?: PerformanceOkrPeriod[]
   error?: string | null
   title?: string
   placeholder?: boolean
@@ -42,14 +44,19 @@ const STATUS_LABEL: Record<string, string> = {
 
 const PLACEHOLDER_TEXT = '展示内容以实际数据为准'
 
-const periods = computed(() => props.okrs.length ? props.okrs : props.okr ? [props.okr] : [])
+const periods = computed(() => {
+  const views = props.okrs.length ? props.okrs : props.okr ? [props.okr] : []
+  if (!props.periodOptions?.length) return views
+  const byPeriod = new Map(views.map(view => [view.period_id, view]))
+  return props.periodOptions.map(period => ({ ...byPeriod.get(period.period_id), ...period }))
+})
 const selectedPeriod = ref(0)
-watch(() => [props.okr, props.okrs], () => {
+watch(() => [props.okr, props.okrs, props.periodOptions], () => {
   const index = periods.value.findIndex(item => props.okr?.okr_id ? item.okr_id === props.okr.okr_id : item.period_id && item.period_id === props.okr?.period_id)
   selectedPeriod.value = Math.max(0, index)
 }, { immediate: true })
 const selectedOkr = computed(() => periods.value[selectedPeriod.value] || null)
-const periodLabel = computed(() => selectedOkr.value?.period_label || (props.placeholder ? `${new Date().getFullYear()} 年度 OKR` : ''))
+const periodLabel = computed(() => selectedOkr.value?.period_label || (props.placeholder ? `${new Date().getFullYear()} 年度 OKR` : '暂无可选周期'))
 const objectives = computed<PerformanceOkrObjective[]>(() => selectedOkr.value?.objectives || [])
 const isEmpty = computed(() => objectives.value.length === 0)
 
@@ -109,11 +116,11 @@ function barColor(status?: PerformanceOkrStatus | null) {
   <div class="okr-card">
     <div class="okr-card__head">
       <span class="okr-card__title">{{ title }}</span>
-      <span v-if="placeholder || periods.length" class="okr-period">
+      <span class="okr-period">
         <button type="button" aria-label="上一个OKR周期" :disabled="placeholder || selectedPeriod === 0" class="okr-period__cursor okr-period__cursor--prev" @click="selectedPeriod--">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M16.293 2.293a1 1 0 0 1 0 1.414L8 12l8.293 8.293a1 1 0 0 1-1.414 1.414l-8.293-8.293a2 2 0 0 1 0-2.828l8.293-8.293a1 1 0 0 1 1.414 0Z" fill="currentColor"/></svg>
         </button>
-        <span class="okr-period__label"><span>{{ periodLabel }}</span><select v-if="periods.length && !placeholder" v-model="selectedPeriod" class="okr-period__select" aria-label="选择OKR周期"><option v-for="(period, index) in periods" :key="period.okr_id || index" :value="index">{{ period.period_label }}</option></select></span>
+        <span class="okr-period__label"><span>{{ periodLabel }}</span><select v-if="!placeholder" v-model="selectedPeriod" :disabled="!periods.length" class="okr-period__select" aria-label="选择OKR周期"><option v-for="(period, index) in periods" :key="period.okr_id || period.period_id || index" :value="index">{{ period.period_label }}</option></select></span>
         <!-- 右按钮与 REA DOM 同构：自身仍是「左圆角 + 无右边框」，靠整体 rotate(180deg) 翻到右侧。
              千万不能先把边框 / 圆角手动镜像再旋转——两次镜像会互相抵消，边框跑到错误一侧。 -->
         <button type="button" aria-label="下一个OKR周期" :disabled="placeholder || selectedPeriod >= periods.length - 1" class="okr-period__cursor okr-period__cursor--next" @click="selectedPeriod++">
@@ -127,9 +134,7 @@ function barColor(status?: PerformanceOkrStatus | null) {
     </div>
 
     <div v-if="isEmpty && !placeholder" class="okr-empty">
-      <span class="okr-empty__image" aria-hidden="true">
-        <svg width="120" height="120" viewBox="0 0 120 120" fill="none"><circle cx="60" cy="60" r="44" fill="#f2f3f5"/><rect x="36" y="46" width="48" height="5" rx="2.5" fill="#e0e2e6"/><rect x="36" y="58" width="40" height="5" rx="2.5" fill="#e9ebee"/><rect x="36" y="70" width="30" height="5" rx="2.5" fill="#e9ebee"/><circle cx="86" cy="86" r="14" fill="#eff0f1"/><path d="M86 80v7m0 5v.5" stroke="#c9cdd4" stroke-width="2.4" stroke-linecap="round"/></svg>
-      </span>
+      <MetricTemplateEmptyIllustration />
       <p v-if="error" class="okr-empty__desc" role="status">
         {{ error === 'session_required' ? '请从飞书重新进入创梦绩效后查看 OKR' : 'OKR 加载失败' }}
         <UiButton variant="link" @click="emit('retry')">重试</UiButton>
@@ -197,13 +202,13 @@ function barColor(status?: PerformanceOkrStatus | null) {
 .okr-period__cursor:focus-visible, .okr-period__label:focus-within { outline: var(--ui-page-header-focus-width) solid var(--color-primary); outline-offset: calc(-1 * var(--ui-page-header-focus-width)); }
 .okr-period__label { position: relative; }
 .okr-period__select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.okr-period__select:disabled { cursor: default; }
 .okr-period__cursor--next { transform: rotate(180deg); }
 .okr-period__label { flex: 1 1 auto; width: auto; min-width: 0; height: var(--performance-control-height); box-sizing: border-box; padding: 0 var(--spacing-3); border: var(--performance-rule-button-border-width) solid var(--performance-control-border); background: var(--color-surface-card); font-size: var(--font-size-md); line-height: var(--performance-control-height); color: var(--color-text-primary); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .okr-detail { display: inline-flex; align-items: center; flex: none; gap: var(--spacing-1); height: var(--performance-control-height); padding: var(--spacing-1) var(--performance-button-padding-x); box-sizing: border-box; border: var(--performance-rule-button-border-width) solid var(--performance-control-border); border-radius: var(--radius-md); background: var(--color-surface-card); font-family: inherit; font-feature-settings: normal; font-variant-numeric: normal; font-size: var(--font-size-md); line-height: var(--performance-item-title-line-height); color: var(--color-text-primary); white-space: nowrap; cursor: pointer; }
 
 /* 空态 */
 .okr-empty { display: flex; flex-direction: column; align-items: center; padding: var(--spacing-6) 0 var(--spacing-2); }
-.okr-empty__image { display: block; width: var(--performance-calibration-empty-size); height: var(--performance-calibration-empty-size); }
 .okr-empty__desc { margin: var(--spacing-4) 0 0; font-size: var(--font-size-md); line-height: var(--performance-item-title-line-height); color: var(--performance-text-secondary); }
 
 /* 内容区：距头部 16 */

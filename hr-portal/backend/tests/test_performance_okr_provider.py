@@ -914,7 +914,11 @@ async def test_task_okr_login_session_rechecks_permission(monkeypatch, employee_
     async def get(path, params, *, user_token=None):
         if path == '/okr/v1/periods':
             assert not user_token
-            return {'data': {'items': [{'id': 'period-0', 'status': 0, 'period_start_time': '1577808000000', 'period_end_time': '1582905600000'}]}}
+            return {'data': {'items': [
+                {'id': 'period-0', 'status': 0, 'period_start_time': '1577808000000', 'period_end_time': '1582905600000'},
+                {'id': 'empty', 'name': '第三月', 'status': 0, 'period_start_time': '1582992000000', 'period_end_time': '1585584000000'},
+                {'id': 'outside', 'status': 0, 'period_start_time': '1609430400000', 'period_end_time': '1612022400000'},
+            ]}}
         assert path == '/okr/v1/users/ou_T/okrs' and user_token == 'viewer-only'
         client.calls.append(path)
         payload = _period_payload(0, 1, 1)
@@ -929,7 +933,13 @@ async def test_task_okr_login_session_rechecks_permission(monkeypatch, employee_
         assert 'viewer-only' not in response.text + str(response.headers) and 'okr_authorize_url' not in response.json()
         loaded = response.json()
         assert loaded['okr']['period_id'] == 'period-0' and loaded['okrs'] == [loaded['okr']]
-        assert (await api.get(path)).json()['okrs'] == [] and len(client.calls) == 2
+        assert loaded['okr_periods'] == [
+            {'period_id': 'empty', 'period_label': '第三月'},
+            {'period_id': 'period-0', 'period_label': '2020.01.01–2020.02.29'},
+        ]
+        denied = (await api.get(path)).json()
+        assert denied['okrs'] == [] and denied['okr'] is None and len(client.calls) == 2
+        assert denied['okr_periods'] == loaded['okr_periods']
         assert (await api.get(path, headers={'Authorization': 'Bearer second'})).json()['okr_error'] == 'session_required'
         actor.effective_employee_no = 'other'
         assert (await api.get(path)).json()['okr_error'] == 'session_required' and len(client.calls) == 2
@@ -937,6 +947,10 @@ async def test_task_okr_login_session_rechecks_permission(monkeypatch, employee_
         actor.feishu_employee_session = False
         assert (await api.get(path)).json()['okr_error'] == 'session_required'
         actor.feishu_employee_session = True
+        client.get_json = AsyncMock(return_value={'data': {'total': 0, 'okr_list': []}})
+        assert (await api.get(path)).json() == denied
+        client.get_json = AsyncMock(side_effect=FeishuClientError('hidden', 1001002))
+        assert (await api.get(path)).json() == denied
         client.get_json = AsyncMock(side_effect=FeishuClientError('scope', 99991679))
         assert (await api.get(path)).json()['okr_error'] == 'session_required'
         assert client.get_json.await_count == 1

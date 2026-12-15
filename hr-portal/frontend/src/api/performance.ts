@@ -1994,6 +1994,7 @@ export type PerformanceOkrObjective = {
   status?: PerformanceOkrStatus | null
   key_results: PerformanceOkrKeyResult[]
 }
+export type PerformanceOkrPeriod = { period_id: string; period_label: string }
 export type PerformanceOkrView = {
   source: string
   okr_id: string
@@ -2007,6 +2008,7 @@ export type EmployeeOkrResponse = {
   employee_no: string
   okr_error?: string | null
   okr?: PerformanceOkrView | null
+  okr_periods?: PerformanceOkrPeriod[]
   okrs?: PerformanceOkrView[]
 }
 export type PerformanceReconsiderationAdjustment = {
@@ -2091,6 +2093,7 @@ export type PerformanceReferenceTab = {
   /** kind='okr' 时下发的被评估人 OKR（无数据/未启用数据源为 null） */
   okr_error?: string | null
   okr?: PerformanceOkrView | null
+  okr_periods?: PerformanceOkrPeriod[]
   okrs?: PerformanceOkrView[]
 }
 export type PerformanceResultContent = { task_id?: number; display_key?: string; form_schema: SelfSummarySection[]; answers: Record<string, unknown>; reviewer?: PersonAvatarFields & { employee_no?: string; display_name: string } }
@@ -2106,6 +2109,7 @@ export type PerformanceResultRegion = {
   status?: string
   okr_error?: string | null
   okr?: PerformanceOkrView | null
+  okr_periods?: PerformanceOkrPeriod[]
   okrs?: PerformanceOkrView[]
 }
 export type SelfSummaryOption = PerformanceTemplateOption

@@ -15,7 +15,7 @@ from app.performance.auth_context import (
     performance_admin_preview_enabled, resolve_performance_employee_no,
 )
 from app.performance.models import PerformanceNodeTask
-from app.performance.okr_provider import FeishuOkrProvider, OkrView, cycle_okr_content, get_okr_provider
+from app.performance.okr_provider import FeishuOkrProvider, OkrPeriod, OkrView, cycle_okr_content, get_okr_provider
 from app.performance.okr_policy import task_okr_access_allowed
 from app.performance.okr_profile import (
     NO_STORE, OPEN_ID, okr_http_scope, complete_profile_auth, existing_profile_signature, profile_config,
@@ -32,6 +32,7 @@ class EmployeeOkrResponse(BaseModel):
     employee_no: str
     okr_error: str | None = None
     okr: OkrView | None = None
+    okr_periods: list[OkrPeriod] = Field(default_factory=list)
     okrs: list[OkrView] = Field(default_factory=list)
 
 
@@ -83,6 +84,7 @@ async def get_task_okr(
                                       include_mentions=task_profile_available(context))
     if not include_periods:
         content["okrs"] = []
+        content["okr_periods"] = []
     return EmployeeOkrResponse(enabled=True, source=provider.name, employee_no=task.target_employee_no, **content)
 
 
