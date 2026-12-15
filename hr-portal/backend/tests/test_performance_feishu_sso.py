@@ -257,7 +257,7 @@ def test_employee_context_avatar_uses_only_the_bound_employee_cache(api, has_por
     ctx = read()
     assert ctx['effective_employee_no'] == '0009' and ctx['subject_id'] == (7 if has_portal else -91)
     assert ctx['avatar_fallback_text'] == '同' and 'avatar_url' not in ctx
-    key = people_avatar._Subject(contacts=(('email', 'person@example.test'), ('mobile', api.seed['mobile_phone']))).binding_key
+    key = people_avatar._Subject(status='在职', contacts=(('email', 'person@example.test'), ('mobile', '13800000000'))).binding_key
     cache = people_avatar._CACHE
     api.session.execute(cache.insert(), [dict(app_id=settings.FEISHU_APP_ID, subject_kind='employee', subject_ref=no,
         binding_key=key, avatar_url=url, next_refresh_at=datetime.now(UTC)) for no, url in (

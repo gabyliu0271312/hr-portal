@@ -480,7 +480,7 @@ def test_employee_avatar_uses_shared_cache_for_picker_and_edit(api, monkeypatch)
     people_avatar._CACHE.create(session.bind)
     session.execute(people_avatar._CACHE.insert().values(
         app_id='test-avatar-app', subject_kind='employee', subject_ref='E9',
-        binding_key=people_avatar._Subject(contacts=(('email', email),)).binding_key,
+        binding_key=people_avatar._Subject(status='在职', contacts=(('email', email),)).binding_key,
         open_id='ou_test_9', avatar_url=url, next_refresh_at=datetime.now(UTC),
     ))
     session.commit()
