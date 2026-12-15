@@ -377,12 +377,12 @@ async def withdraw_reconsideration(db, project_id, employee_no, version, actor):
 
 
 async def dispatch_notifications(db):
-    from app.performance.models import PerformanceCycle
     from app.integrations.feishu.models import FeishuNotificationLog
     from app.integrations.feishu.notification_service import send_notification
     from app.integrations.feishu.receiver_resolver import performance_notification_config
     from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
-    from app.performance.lifecycle_notifications import bold_card_name, performance_notice_url, review_menu_path
+    from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, performance_notice_url, review_menu_path
+    from app.performance.notification_results import _cycle, _member, appeal_invitation_card, appeal_transfers
 
     now = datetime.now(UTC)
     rows = list((await db.execute(select(PerformanceReconsiderationNotification).where(
@@ -421,26 +421,45 @@ async def dispatch_notifications(db):
                     row.status = "skipped"
                     continue
                 try:
-                    await reconsideration_for_task(db, task)
+                    appeal = await reconsideration_for_task(db, task)
                 except HTTPException as exc:
                     if exc.status_code != 404:
                         raise
                     row.status, row.last_error = "skipped", "TASK_NOT_FOUND"
                     continue
-                row.attempts += 1
+                if (appeal.closed_at is not None or task.cycle_ref != project.cycle_ref
+                        or task.due_at is not None and datetime.now(UTC) > task.due_at):
+                    row.status, row.last_error = "skipped", "RECONSIDERATION_NOT_ACTIONABLE"
+                    continue
+                transfers = await appeal_transfers(db, project, [task.id])
+                recipient, transfer_id = transfers.get(task.id, (task.handler_ref, None))
+                if not recipient or recipient == appeal.employee_no:
+                    row.status, row.last_error = "skipped", "NO_WRITABLE_HANDLER"
+                    continue
                 node = await db.get(PerformanceProjectNodeSnapshot, task.node_snapshot_id)
-                cycle_id = await db.scalar(select(PerformanceCycle.id).where(PerformanceCycle.cycle_ref == project.cycle_ref))
-                url = performance_notice_url(review_menu_path(cycle_id, project.id, node.node_id))
-                config = await performance_notification_config(db, task.handler_ref,
-                    message=MessageConfig(title_template="绩效结果复议待处理", content_template="项目“{{project_name}}”有新的结果复议，请进入绩效任务查看并处理。"),
-                    card_button=CardButtonConfig(enabled=bool(url), text="处理复议", url=url or ""),
+                cycle = await _cycle(db, project)
+                member = await _member(db, project, appeal.employee_no, appeal.member_snapshot_id)
+                if (not node or node.project_id != project.id or node.node_type != "result_reconsideration"
+                        or not cycle or not member or not member.display_name):
+                    row.status, row.last_error = "skipped", "INVALID_RECONSIDERATION_CONTEXT"
+                    continue
+                row.attempts += 1
+                url = performance_notice_url(review_menu_path(cycle.id, project.id, node.node_id))
+                if not url:
+                    raise ValueError("PUBLIC_BASE_URL_REQUIRED")
+                title, body = appeal_invitation_card(member, task.due_at, cycle)
+                config = await performance_notification_config(db, recipient,
+                    message=MessageConfig(title_template=title, content_template="{{body}}"),
+                    card_button=CardButtonConfig(enabled=True, text=PERFORMANCE_CARD_BUTTON, url=url),
                 )
                 if config is None:
                     raise ValueError("TASK_HANDLER_IDENTITY_NOT_FOUND")
-                result = await send_notification(config, {"project_name": bold_card_name(project.name), "task_id": task.id}, db,
-                    biz_type="performance_reconsideration", biz_id=str(task.id))
+                result = await send_notification(config, {"body": str(body), "task_id": task.id}, db,
+                    biz_type="performance_reconsideration", biz_id=str(task.id), card_mentions=body.mentions)
                 log = await db.get(FeishuNotificationLog, result.log_id) if result.log_id is not None else None
                 facts = [item.get("delivery_state") for item in log.result_snapshot or []] if log else []
+                if transfer_id is not None and facts == ["accepted"]:
+                    log.result_snapshot = [{**log.result_snapshot[0], "appeal_transfer_id": transfer_id}]
             if result.status != "success" or result.success_count < 1:
                 raise ValueError("; ".join(result.errors) or result.status)
             if facts in (["blocked"], ["test_receiver"]):
