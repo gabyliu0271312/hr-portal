@@ -79,6 +79,11 @@ class OkrObjectiveView(BaseModel):
     key_results: list[OkrKeyResultView] = Field(default_factory=list)
 
 
+class OkrPeriod(BaseModel):
+    period_id: str
+    period_label: str
+
+
 class OkrView(BaseModel):
     """一个 OKR（某周期下的一组目标）"""
 
@@ -295,7 +300,9 @@ async def _period_catalog(client, *, refresh=False):
                 except (KeyError, TypeError, ValueError, OverflowError, OSError):
                     continue
                 if start <= end:
-                    periods[str(item["id"])] = (start, end)
+                    name = item.get("name")
+                    label = name.strip() if isinstance(name, str) else ""
+                    periods[str(item["id"])] = (start, end, label or f"{start:%Y.%m.%d}–{end:%Y.%m.%d}")
             if not data.get("has_more"):
                 break
             token = data.get("page_token")
@@ -314,15 +321,15 @@ async def _period_catalog(client, *, refresh=False):
 def matching_periods(periods, cycle, allowed, today):
     start = cycle.start_at.astimezone(BEIJING).date()
     end = cycle.end_at.astimezone(BEIJING).date()
-    return sorted((key for key, (first, last) in periods.items()
+    return sorted((key for key, (first, last, _) in periods.items()
                    if start <= first <= today and first <= last <= end and (not allowed or key in allowed)),
-                  key=lambda key: (periods[key], key), reverse=True)
+                  key=lambda key: (periods[key][:2], key), reverse=True)
 
 
 _cycle_periods = OrderedDict()
 
 
-async def _cycle_period_ids(provider, cycle):
+async def _cycle_period_options(provider, cycle):
     periods = await _period_catalog(provider._client)
     today = datetime.now(BEIJING).date()
     key = (cycle.start_at, cycle.end_at, tuple(provider._period_ids), today)
@@ -330,8 +337,9 @@ async def _cycle_period_ids(provider, cycle):
     if cached and cached[0] is periods:
         return cached[1]
     ids = matching_periods(periods, cycle, provider._period_ids, today)
-    _remember(_cycle_periods, key, (periods, ids))
-    return ids
+    options = [OkrPeriod(period_id=pid, period_label=periods[pid][2]) for pid in ids]
+    _remember(_cycle_periods, key, (periods, options))
+    return options
 
 
 async def warm_cycle_periods(cycle):
@@ -339,7 +347,7 @@ async def warm_cycle_periods(cycle):
         return
     try:
         async with asyncio.timeout(2):
-            await _cycle_period_ids(get_okr_provider(), cycle)
+            await _cycle_period_options(get_okr_provider(), cycle)
     except Exception as exc:
         logger.warning('[okr] period warmup failed type=%s', type(exc).__name__)
 
@@ -603,17 +611,21 @@ async def fetch_employee_okrs(db, employee_no, *, cycle_ref, context, include_me
     cycle = (await db.execute(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == cycle_ref))).scalar_one_or_none()
     if not cycle:
         return [], {}
-    periods = await _cycle_period_ids(provider, cycle)
-    if periods:
-        queue_okr_people([viewer_no, employee_no])
+    periods = await _cycle_period_options(provider, cycle)
+    if not periods:
+        return [], {}
+    extra = {"okr_periods": periods}
+    queue_okr_people([viewer_no, employee_no])
     try:
-        return await provider.fetch_all(db, employee_no, user_token=token, period_ids=periods, viewer_identity=(viewer_no, viewer)), {}
+        views = await provider.fetch_all(db, employee_no, user_token=token,
+            period_ids=[period.period_id for period in periods], viewer_identity=(viewer_no, viewer))
+        return views, extra
     except FeishuClientError as exc:
         if exc.code == 1001002:
-            return [], {}
+            return [], extra
         if exc.code not in (99991663, 99991668, 99991671, 99991677, 99991679):
             raise
-    return [], {"okr_error": "session_required"}
+    return [], {**extra, "okr_error": "session_required"}
 
 
 async def cycle_okr_content(db, employee_no, cycle_ref, context, *, include_mentions=False):

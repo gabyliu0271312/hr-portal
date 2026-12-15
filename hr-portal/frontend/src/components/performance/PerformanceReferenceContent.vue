@@ -12,7 +12,7 @@
     <PerformanceComparisonNotice v-if="hasContent || reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
     <p v-if="reference.kind === 'okr' && okrError && (okr || okrs.length)" role="alert">OKR 加载失败 <UiButton variant="link" @click="loadOkr">重试</UiButton></p>
-    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading)" :okr="okr" :okrs="okrs" :error="okrError || accessError" @retry="retryOkr" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
+    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading)" :okr="okr" :okrs="okrs" :period-options="periodOptions" :error="okrError || accessError" @retry="retryOkr" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
     <PerformanceTemplateRenderer
       v-else-if="hasContent"
       mode="readonly"
@@ -74,6 +74,7 @@ const canFill = computed(() => !props.readonly && props.reference.can_fill === t
 const canRemind = computed(() => !props.readonly && !canFill.value && props.reference.can_remind && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
 const okr = ref(props.reference.okr || null)
 const okrs = ref(props.reference.okrs || [])
+const periodOptions = ref(props.reference.okr_periods)
 const okrLoading = ref(false)
 const okrError = ref('')
 let requestId = 0
@@ -105,6 +106,7 @@ async function loadOkr() {
       accessError.value = result.okr_error
       okr.value = result.okr || null
       okrs.value = result.okrs || []
+      periodOptions.value = result.okr_periods
     }
   } catch (error) {
     if (current === requestId) okrError.value = error instanceof Error ? error.message : 'OKR加载失败'
@@ -117,6 +119,7 @@ watch([() => props.reference, employeeSwitchEpoch, () => props.active], ([refere
   const inline = props.active && !(previous === reference && epoch !== oldEpoch) ? reference : undefined
   okr.value = inline?.okr || null
   okrs.value = inline?.okrs || []
+  periodOptions.value = inline?.okr_periods
   accessError.value = inline?.okr_error
   okrLoading.value = false
   okrError.value = ''
