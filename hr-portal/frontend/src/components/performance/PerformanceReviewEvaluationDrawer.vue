@@ -30,7 +30,7 @@
             <template v-else>
             <PerformanceReviewCompletionNotice v-if="lockedEmptyFinal && !stageDeadlinePassed" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
             <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" compact-action :message="message" @edit="edit" />
-            <PerformanceReferenceContent v-if="!lockedEmptyFinal && (!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed')" :reference="managementTab" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
+            <PerformanceReferenceContent v-if="!lockedEmptyFinal && (!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed')" :reference="managementTab" :readonly="referencePage" @retry-okr="load" @fill="fillReference" @remind="forwardReminder" />
             <div v-else class="performance-stage-empty">
               <img v-if="managementStageNotStarted" src="/performance-not-started.svg" alt="" width="120" height="121">
               <img v-else src="/performance-no-submit.svg" alt="" width="120" height="120">
@@ -81,7 +81,7 @@
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ activeReference.node_name }}</span><PerformanceChangeHistory v-if="activeReference.result_history?.length" :key="activeReference.key" :history="activeReference.result_history" :sections="activeReference.form_schema" :employee-no="displayPerson.employee_no" :node-name="activeReference.node_name" /></div>
             <PerformanceLockedEvaluationContent v-if="activeReference.final_result_locked" :sections="activeReference.form_schema" :answers="activeReference.answers" :comparison="activeReference.comparison" :task-id="activeReference.task_id" :submissions="activeReference.answer_submissions" :anonymous="task?.stage_views?.some(view => view.node_id === activeReference?.node_id && view.anonymous)" />
-            <PerformanceReferenceContent v-else :reference="activeReference" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
+            <PerformanceReferenceContent v-else :reference="activeReference" :readonly="referencePage" @retry-okr="load" @fill="fillReference" @remind="forwardReminder" />
           </div>
         </section>
         <section v-else class="performance-review-evaluation-drawer__tab-content performance-review-evaluation-drawer__tab-placeholder">该页签内容将在后续迭代中开发</section>
@@ -322,7 +322,7 @@ function formatDate(value?: string | null) {
 function mergeTabs(previous: PerformanceReferenceTab[] | undefined, next: PerformanceReferenceTab[] | undefined) {
   return next?.map(tab => {
     const cached = previous?.find(item => item.key === tab.key)
-    return tab.content_loaded === false && cached && cached.content_loaded !== false ? cached : tab
+    return tab.kind !== 'okr' && tab.content_loaded === false && cached && cached.content_loaded !== false ? cached : tab
   })
 }
 async function load() {
@@ -331,7 +331,7 @@ async function load() {
   const requestedTab = activeTab.value
   const selected = managementTab.value || activeReference.value
   const sequence = ++loadSequence
-  if (task.value && (selected ? selected.content_loaded !== false : requestedTab === 'evaluation')) {
+  if (task.value && (selected ? selected.kind !== 'okr' && selected.content_loaded !== false : requestedTab === 'evaluation')) {
     loading.value = false
     error.value = ''
     return
@@ -352,13 +352,12 @@ async function load() {
       void request.finally(() => { if (pendingDetails.get(key) === request) pendingDetails.delete(key) }).catch(() => {})
     }
     const loaded = await pending
-    if (context !== contextSequence || !props.modelValue) return
+    if (context !== contextSequence || !props.modelValue || sequence !== loadSequence) return
     task.value = {
       ...loaded,
       management_tabs: mergeTabs(task.value?.management_tabs, loaded.management_tabs),
       reference_tabs: mergeTabs(task.value?.reference_tabs, loaded.reference_tabs),
     }
-    if (sequence !== loadSequence) return
     if (loaded.management_tabs) {
       const selected = loaded.management_tabs.find(tab => tab.key === activeTab.value || tab.node_id === activeTab.value)
       selectedTab.value = selected?.key || loaded.default_active_tab || loaded.management_tabs[0]?.key || 'evaluation'

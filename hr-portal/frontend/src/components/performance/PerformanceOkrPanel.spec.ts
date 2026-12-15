@@ -72,6 +72,17 @@ describe('PerformanceOkrPanel', () => {
     expect(wrapper.text()).toContain('周期目标 1')
   })
 
+  it('uses the authorized default instead of array position and clears stale data on denial', async () => {
+    const older = { ...okr, period_id: 'older', okr_id: 'old', period_label: '历史周期', objectives: [] }
+    const wrapper = mount(PerformanceOkrPanel, { props: { okr, okrs: [older, okr] } })
+    expect(wrapper.get('select').element.value).toBe('1')
+    expect(wrapper.text()).toContain('提升交付效率')
+    await wrapper.setProps({ okr: null, okrs: [] })
+    expect(wrapper.find('select').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('提升交付效率')
+    expect(wrapper.text()).not.toContain('年度 OKR')
+  })
+
   it('keeps the period switcher identical to the REA two-arrow control', () => {
     // REA DOM：左右按钮完全同构（只有 top/left/bottom 三条边 + 左上左下 6px 圆角），
     // 右按钮靠整体 rotate(180deg) 翻到右侧。若给右按钮再加镜像边框/圆角，两次镜像会互相抵消，
@@ -149,6 +160,24 @@ describe('PerformanceReferenceContent · OKR tab', () => {
     await flushPromises()
     expect(wrapper.findAll('option')).toHaveLength(1)
     expect(wrapper.text()).not.toContain('历史目标')
+    wrapper.unmount()
+  })
+
+  it('retries after authorization and rechecks access when reopened', async () => {
+    const url = 'https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=test'
+    api.taskOkr.mockReset().mockResolvedValueOnce({ okr_authorize_url: url }).mockResolvedValueOnce({ okr }).mockResolvedValueOnce({ okr: null, okrs: [] })
+    const wrapper = mount(PerformanceReferenceContent, { props: { reference: baseTab } })
+    await flushPromises()
+    expect(wrapper.get('.okr-empty a').attributes('href')).toBe(url)
+    await wrapper.get('.okr-empty button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('提升交付效率')
+    await wrapper.setProps({ active: false })
+    await wrapper.setProps({ active: true })
+    await flushPromises()
+    expect(api.taskOkr).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).not.toContain('提升交付效率')
+    expect(wrapper.text()).toContain('暂无 OKR 内容')
     wrapper.unmount()
   })
 

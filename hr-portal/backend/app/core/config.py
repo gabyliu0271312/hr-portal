@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     PERFORMANCE_FEISHU_REDIRECT_URI: str = ""
     # 绩效「OKR」参考内容的数据源：none（默认，不接入，前端展示空态）/ feishu（飞书 OKR v1 接口）
     PERFORMANCE_OKR_PROVIDER: str = "none"
-    # 只取指定 OKR 周期（逗号分隔的 period_id）；为空时取该用户最近的一个 OKR
+    # 可选周期白名单（逗号分隔的 period_id），只能收窄项目评估范围
     PERFORMANCE_OKR_PERIOD_IDS: str = ""
     PERFORMANCE_OKR_PROFILE_REDIRECT_URI: str = ""
     # 飞书 OAuth 回调地址，必须与开放平台「安全设置-重定向 URL」白名单完全一致
