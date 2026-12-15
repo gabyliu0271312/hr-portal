@@ -876,7 +876,8 @@
 
 - [ ] PM-T004-T05-F38 OKR 参考内容真实读取与填写页渲染（2026-11-04）
 
-  - 2026-12-15 生产反馈修复：`okr_periods` 独立于 `okr` / `okrs`，只带周期 ID 和名称，按原评估范围、状态、已开始日期与白名单过滤；未填和不可见两种情况均不泄露正文或目标标识。选择器常驻，默认最新有内容周期，全部为空默认最新可选周期，空态复用 `MetricTemplateEmptyIllustration`。无新迁移。隔离主线 59212f9b 复测：后端 OKR 及引用详情 91 项、前端 OKR/抽屉/引用详情/Review 376 项通过，UI 增量 0 违规，类型检查和构建通过。[Chrome 组件实测](../../ui-blueprints/PM-T004-T05-F38-okr-empty-periods.png)，真实生产验收待发布。
+  - 2026-12-15 周期显示修正：`okr_periods` 按实际开始日倒序，标签统一为 `YYYY.MM~YYYY.MM`，范围过滤仍精确到日。面板默认选目录首项，不以首份可见正文 `okr` 定位。全年评估存在年度、9–10 月、11–12 月时，默认 `2026.11~2026.12`，即使为空也不回退；可手动切换旧期，无额外请求。隔离主线 f5455ce8 复测：后端 OKR/引用详情 91 项、前端 OKR/抽屉/引用详情/Review 376 项通过，UI 增量 0 违规。[Chrome 两种宽度、四种状态实测](../../ui-blueprints/PM-T004-T05-F38-okr-month-descending.png)。无新迁移，待发布后生产验收。
+  - 2026-12-15 生产反馈修复：`okr_periods` 独立于 `okr` / `okrs`，只带周期 ID 和名称，按原评估范围、状态、已开始日期与白名单过滤；未填和不可见两种情况均不泄露正文或目标标识。选择器常驻，空态复用 `MetricTemplateEmptyIllustration`。无新迁移。隔离主线 59212f9b 复测：后端 OKR 及引用详情 91 项、前端 OKR/抽屉/引用详情/Review 376 项通过，UI 增量 0 违规，类型检查和构建通过。[Chrome 组件实测](../../ui-blueprints/PM-T004-T05-F38-okr-empty-periods.png)。
 
   - 2026-12-15 当前规则（覆盖早先的独立授权、Portal 应用及不建表约定）：见 [CR-022 T02/T03](../../changes/CR-022-feishu-employee-entry.md)。绩效登录随取 `okr:okr.content:readonly`，只用查看人凭证读正文，飞书权限与绩效权限取交集。周期目录由绩效应用以 `okr:okr.period:readonly` 读取，目标 Open ID 使用同应用通讯录及目录做双向冲突校验。名片专用 HTTPS 回调留空不影响正文或预热。无会话/失效/用户权限不足返回 `okr_error=session_required`，不要求独立 OKR 授权。保留评估周期过滤、最新有可见内容的一期、模板引用及对象权限，不改快照。
   - 证据：本地 pytest（test_performance_okr_provider、test_performance_feishu_sso、test_quality_dependency_hardening、test_performance_reference_detail）147 通过，SQLite 执行 0341 升降级，PostgreSQL 离线 SQL 与 Alembic 单头已核对。基于主线 0938f275 的隔离工作树追加 test_performance_member_identity 后共 211 通过，1 项催办测试因模拟 context 缺少 feishu_employee_session 失败，换回主线原模块仍可复现。OKR 面板、抽屉、引用详情和 Review 共 378 项 Vitest 通过；[本地 Chrome 十组对齐检查](ui-interaction.md#okr-周期和可见权限pm-t004-t05-f382026-12-15)。未部署，真实 PostgreSQL、受限员工、正式登录与生产加载速度待验收。`PERFORMANCE_OKR_PROVIDER=none` 停止正文和预热。

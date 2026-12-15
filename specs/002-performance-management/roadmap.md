@@ -23,7 +23,7 @@
 - 每周期一次申诉
 - 审计记录
 
-当前增量（2026-12-15）：[PM-T004-T05-F38](features/PM-T004-template-create/atomic-tasks.md) 的 OKR 正文随 [CR-022](changes/CR-022-feishu-employee-entry.md) 绩效员工登录，恢复详情按钮对齐；[CR-020](changes/CR-020-shared-person-avatar.md) 按当前身份重验并复用旧图。仅本地验证；0341 真实 PostgreSQL、普通员工可见权限及生产头像覆盖待验收。
+当前增量（2026-12-15）：[PM-T004-T05-F38](features/PM-T004-template-create/atomic-tasks.md) 的 OKR 正文随 [CR-022](changes/CR-022-feishu-employee-entry.md) 绩效员工登录，恢复详情按钮对齐；周期按起始日期倒序显示年月，默认最新已开始的一期，空期不回退；[CR-020](changes/CR-020-shared-person-avatar.md) 按当前身份重验并复用旧图。仅本地验证；0341 真实 PostgreSQL、普通员工可见权限及生产头像覆盖待验收。
 
 当前增量（2026-12-11）：[CR-022 创梦绩效飞书独立入口](changes/CR-022-feishu-employee-entry.md)在开发环境接入独立应用并验证绩效与 Portal 双向切换、停用及未建号员工边界。真实租户、消息送达和生产均未验收。
 

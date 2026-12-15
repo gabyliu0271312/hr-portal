@@ -300,9 +300,7 @@ async def _period_catalog(client, *, refresh=False):
                 except (KeyError, TypeError, ValueError, OverflowError, OSError):
                     continue
                 if start <= end:
-                    name = item.get("name")
-                    label = name.strip() if isinstance(name, str) else ""
-                    periods[str(item["id"])] = (start, end, label or f"{start:%Y.%m.%d}–{end:%Y.%m.%d}")
+                    periods[str(item["id"])] = (start, end, f"{start:%Y.%m}~{end:%Y.%m}")
             if not data.get("has_more"):
                 break
             token = data.get("page_token")
