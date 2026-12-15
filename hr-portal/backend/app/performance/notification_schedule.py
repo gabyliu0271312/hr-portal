@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import load_only
 
+from app.performance.assessment_roles import ROLE_REVIEWER_360, node_role_code
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.lifecycle_notifications import bold_card_name
 from app.performance.models import (
@@ -300,11 +301,10 @@ def _window_key(item):
 async def validate_schedule_guard(db, recipient, guard, now):
     mode = guard.get("mode")
     ids, pending = set(guard.get("ids") or []), set(guard.get("pending") or [])
-    if mode not in {"stage_start", "progress_daily", "communication_executor", "communication_management"} or not ids or not pending:
+    if mode not in {"progress_daily", "communication_executor", "communication_management"} or not ids or not pending:
         return False
     settings = await db.get(PerformanceNotificationSetting, 1)
-    flag = {"stage_start": "stage_start_notification_enabled", "progress_daily": "progress_daily_notification_enabled"}.get(mode)
-    if settings is not None and (not settings.feishu_push_enabled or flag and not getattr(settings, flag)):
+    if settings is not None and (not settings.feishu_push_enabled or mode == "progress_daily" and not settings.progress_daily_notification_enabled):
         return False
     work = await _work(db, ids)
     if {item.task.id for item in work} != ids or not pending <= ids:
@@ -332,9 +332,14 @@ async def validate_schedule_guard(db, recipient, guard, now):
         if mode.startswith("communication_"):
             if item.node.node_type != COMMUNICATION or item.end is None or item.end > now:
                 return False
-        elif task_id in pending and not (item.active_at(now) or mode == "stage_start" and item.start is None and (not item.end or item.end >= now)):
+        elif task_id in pending and not item.active_at(now):
             return False
     return True
+
+
+def _stage_eligible(item):
+    return not (item.task.source_type == "VOLUNTARY" and item.node.node_type == "evaluation"
+                and node_role_code((item.node.config or {}).get("template") or {}) == ROLE_REVIEWER_360)
 
 
 def _body_for_stages(items):
@@ -344,7 +349,36 @@ def _body_for_stages(items):
         for node_items in _groups(project_items, lambda item: (item.node.id, item.task.phase_id)).values():
             ends = [item.end for item in node_items if item.end]
             lines.extend([f"• {bold_card_name(node_items[0].node.name)}", f"截止时间：{_deadline(min(ends) if ends else None)}"])
-    return "\n".join(lines)
+    return "请尽快前往绩效系统，依次完成以下环节。" + "\n".join(lines) + "\n\n" + _cycle_dates(items[0].cycle)
+
+
+async def refresh_stage_start(db, recipient, payload, now):
+    guard = payload.get("guard") or {}
+    ids = set(guard.get("ids") or ())
+    if guard.get("type") != "schedule" or guard.get("mode") != "stage_start" or not ids or set(guard.get("pending") or ()) != ids:
+        return None
+    work = await _work(db, ids)
+    items = [item for item in work if _stage_eligible(item)]
+    if not items or len({item.cycle.id for item in items}) != 1:
+        return None
+    missing = ids - {item.task.id for item in work}
+    if missing:
+        task = PerformanceNodeTask
+        revoked = await db.scalars(select(task.id).where(task.id.in_(missing), task.revoked_at.is_not(None),
+                                                        task.task_kind == "evaluation", task.source_type == "VOLUNTARY"))
+        if set(revoked.all()) != missing:
+            return None
+    access = await _handlers(db, items, recipient=recipient)
+    for item in items:
+        if (recipient not in access.get(item.task.id, ())
+                or (guard.get("windows") or {}).get(str(item.task.id)) != _window_key(item)
+                or (item.start is not None and item.start > now)
+                or (item.end is not None and item.end < now)
+                or not await _active_pending(db, item)):
+            return None
+    if {item.task.id for item in items} == ids:
+        return payload
+    return {**payload, "body": _body_for_stages(items), "guard": _guard("stage_start", items)}
 
 
 async def _recorded_stage_tasks(db, since):
@@ -379,7 +413,7 @@ def _effective_start(item, project_started):
 async def _collect_stage(db, work, handlers, project_started, now, enabled_since, post):
     stages = defaultdict(list)
     for item in work:
-        if (item.project.cycle_ref, item.project.project_ref) not in project_started:
+        if (item.project.cycle_ref, item.project.project_ref) not in project_started or not _stage_eligible(item):
             continue
         effective_start = _effective_start(item, project_started)
         if (_due(effective_start, now, enabled_since) and (item.end is None or effective_start <= item.end)
@@ -397,8 +431,7 @@ async def _collect_stage(db, work, handlers, project_started, now, enabled_since
                         by_person[recipient].append(item)
         stages_key = tuple(sorted({(item.project.id, item.node.id, item.task.phase_id) for item in cohort}))
         for recipient, items in by_person.items():
-            body = "请尽快前往绩效系统，依次完成以下环节。" + _body_for_stages(items) + "\n\n" + _cycle_dates(items[0].cycle)
-            await post("stage_start", f"{cycle_id}:{stages_key}", recipient, "绩效环节已启动", body,
+            await post("stage_start", f"{cycle_id}:{stages_key}", recipient, "绩效环节已启动", _body_for_stages(items),
                        _href("/performance/workbench", cycle_id=cycle_id), expires_at=start + GRACE, guard=_guard("stage_start", items))
 
 

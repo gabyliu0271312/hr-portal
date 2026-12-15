@@ -282,8 +282,12 @@ async def dispatch_notifications(db, ids, run_id):
                 row.status, row.outcome = "skipped", "NO_LONGER_AUTHORIZED_OR_INVALID_PATH"
                 continue
             row.payload = refreshed
-        elif row.kind in ("todo", "late_360_feedback", "key_work_change"):
-            if row.kind == "key_work_change":
+        elif row.kind in ("stage_start", "todo", "late_360_feedback", "key_work_change"):
+            if row.kind == "stage_start":
+                from app.performance.notification_schedule import refresh_stage_start
+                refreshed = (await refresh_stage_start(db, row.recipient, row.payload, now)
+                             if settings is None or settings.stage_start_notification_enabled else None)
+            elif row.kind == "key_work_change":
                 from app.performance.notification_people import refresh_key_work
                 refreshed = await refresh_key_work(db, row.recipient, row.payload, now)
             elif row.kind == "late_360_feedback":

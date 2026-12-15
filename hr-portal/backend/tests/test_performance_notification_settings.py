@@ -583,6 +583,72 @@ async def test_progress_daily_counts_writable_calibration_groups_and_rechecks_pe
     post.assert_not_awaited()
 
 
+def _stage_review(task_id, start, source, offset=0):
+    item = _scheduled_work(task_id, "evaluation", start, start + timedelta(hours=2))
+    item.node.name = "360°反馈"
+    item.node.config = {"template": {"executor_role_code": "assessment.reviewer_360"}}
+    item.task.source_type = source
+    item.task.created_at = start + timedelta(seconds=offset)
+    return item
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [-1, 0, 10, 137, 171, 180, 181])
+async def test_stage_start_excludes_voluntary_before_grouping(offset):
+    from app.performance import notification_schedule as schedule
+
+    start = datetime(2026, 12, 15, 10, 30, tzinfo=schedule.BEIJING)
+    item = _stage_review(1, start, "VOLUNTARY", offset)
+    post = AsyncMock()
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+    await schedule._collect_stage(db, [item], {1: {"E1"}}, {("cycle", "project-1"): start},
+                                  start + timedelta(minutes=4), start, post)
+    post.assert_not_awaited()
+    db.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stage_start_no_second_card_after_volunteering():
+    from app.performance import notification_schedule as schedule
+
+    start = datetime(2026, 12, 15, 10, 30, tzinfo=schedule.BEIJING)
+    launched = {("cycle", "project-1"): start - timedelta(minutes=10)}
+    work = [_scheduled_work(i, kind, start, start + timedelta(hours=2))
+            for i, kind in [(176, "work_summary"), (177, "evaluation")]]
+    handlers = {176: {"E1"}, 177: {"E1"}, 34621: {"E1"}, 34622: {"E2"}}
+    recorded = []
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: recorded)))
+    post = AsyncMock()
+    await schedule._collect_stage(db, work, handlers, launched, start, start, post)
+    post.assert_awaited_once()
+    first = post.await_args
+    assert first.kwargs["guard"]["ids"] == [176, 177]
+    recorded.append((first.args[2], first.kwargs["guard"]["ids"]))
+    work.extend([_stage_review(34621, start, "VOLUNTARY", 137), _stage_review(34622, start, "VOLUNTARY", 171)])
+    await schedule._collect_stage(db, work, handlers, launched, start + timedelta(minutes=3), start, post)
+    post.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [None, "DEFAULT", "INVITE"])
+async def test_stage_start_only_formal_tasks_contribute_to_key_and_body(source):
+    from app.performance import notification_schedule as schedule
+
+    start = datetime(2026, 12, 15, 10, 30, tzinfo=schedule.BEIJING)
+    formal = _stage_review(1, start, source) if source else _scheduled_work(1, "evaluation", start, start + timedelta(hours=2))
+    voluntary = _stage_review(2, start, "VOLUNTARY")
+    voluntary.node.name = "不应出现的环节"
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
+    post = AsyncMock()
+    await schedule._collect_stage(db, [formal, voluntary], {1: {"E1"}, 2: {"E1"}},
+                                  {("cycle", "project-1"): start}, start, start, post)
+    post.assert_awaited_once()
+    call = post.await_args
+    assert call.args[1] == "2:((1, 1, ''),)"
+    assert formal.node.name in call.args[4] and voluntary.node.name not in call.args[4]
+    assert call.kwargs["guard"] == schedule._guard("stage_start", [formal])
+
+
 @pytest.mark.asyncio
 async def test_stage_start_uses_first_tick_after_actual_launch():
     from app.performance import notification_schedule as schedule
@@ -916,6 +982,60 @@ async def test_offboarding_groups_same_reviewer_and_hrbp_across_projects_and_rec
     second.hrbps.clear()
     assert await people.leaver_group_scope(db, "H1", guard) == ({1: {"E1"}}, False)
     assert not await people.guard_allows(db, "H1", guard)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["only", "mixed", "same_node", "disabled", "denied", "moved", "missing_guard",
+                                  "normal", "revoked_voluntary", "missing_formal"])
+async def test_stage_start_dispatch_rechecks_voluntary(monkeypatch, case):
+    from app.integrations.feishu import notification_service, receiver_resolver
+    from app.performance import lifecycle_notifications as notices, notification_schedule as schedule
+
+    now = datetime.now(UTC)
+    start = now - timedelta(minutes=1)
+    voluntary = _stage_review(2, start, "INVITE")
+    if case == "same_node":
+        formal = _stage_review(1, start, "INVITE")
+        voluntary.node.id = formal.node.id
+    else:
+        formal = _scheduled_work(1, "work_summary", start, start + timedelta(hours=2))
+        formal.node.name = "填写工作总结"
+    items = [voluntary] if case == "only" else [formal] if case == "normal" else [formal, voluntary]
+    guard = schedule._guard("stage_start", items)
+    voluntary.task.source_type = "VOLUNTARY"
+    if case == "moved":
+        guard["windows"]["1"][0] -= 60
+    row = SimpleNamespace(kind="stage_start", recipient="employee", event_key="old-key", status="dispatching",
+                          expires_at=start + schedule.GRACE, payload={"title": "绩效环节已启动", "body": "原始正文",
+                          "path": "/performance/workbench?cycle_id=2", "guard": {} if case == "missing_guard" else guard})
+    live = [formal] if case in {"revoked_voluntary", "missing_formal"} else items
+    monkeypatch.setattr(schedule, "_work", AsyncMock(return_value=live))
+    monkeypatch.setattr(schedule, "_handlers", AsyncMock(return_value={1: set() if case == "denied" else {"employee"}, 2: {"employee"}}))
+    setting = SimpleNamespace(feishu_push_enabled=True, stage_start_notification_enabled=case != "disabled")
+    log = SimpleNamespace(result_snapshot=[{"message_id": "simulated"}])
+    revoked = SimpleNamespace(all=lambda: [2] if case == "revoked_voluntary" else [])
+    db = SimpleNamespace(scalar=AsyncMock(return_value=row), scalars=AsyncMock(return_value=revoked), flush=AsyncMock(),
+                         get=AsyncMock(side_effect=lambda model, *_, **__: setting if model is PerformanceNotificationSetting else log))
+    monkeypatch.setattr(notices, "performance_notice_url", lambda path: "https://example.invalid" + path)
+    monkeypatch.setattr(receiver_resolver, "performance_notification_config", AsyncMock(return_value=object()))
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value="normal"))
+    send = AsyncMock(return_value=SimpleNamespace(log_id=3, errors=[]))
+    monkeypatch.setattr(notification_service, "send_notification", send)
+    count, _ = await notices.dispatch_notifications(db, [1], 7)
+    if case in {"mixed", "same_node", "normal", "revoked_voluntary"}:
+        assert count == 1 and row.status == "sent"
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["biz_id"] == "old-key"
+        assert row.payload["guard"] == schedule._guard("stage_start", [formal])
+        body = send.await_args.args[1]["body"]
+        if case == "normal":
+            assert body == "原始正文"
+        else:
+            assert formal.node.name in body and "原始正文" not in body
+            assert body.count("360°反馈") == int(case == "same_node")
+    else:
+        assert count == 0 and row.status == "skipped"
+        send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
