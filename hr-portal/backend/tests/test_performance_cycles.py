@@ -933,6 +933,65 @@ class _CycleSummaryDb:
 
 
 @pytest.mark.asyncio
+async def test_draft_summary_matches_preview_without_member_snapshot(monkeypatch):
+    from datetime import date
+    from unittest.mock import AsyncMock
+    from sqlalchemy import JSON, Integer, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from app.performance import cycles_router
+    from app.performance.models import (
+        PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
+        PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot,
+    )
+    from app.performance.project_service import PerformanceProjectService
+
+    def rules(*numbers):
+        return {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": list(numbers)}]}]}
+
+    engine = create_engine("sqlite://")
+    metadata = MetaData()
+    for model in (PerformanceCycle, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
+                  PerformanceProject, PerformanceProjectMemberSnapshot, PerformanceProjectMember):
+        Table(model.__tablename__, metadata, *(Column(c.name, Integer() if c.primary_key else JSON() if isinstance(c.type, JSONB) else c.type,
+              primary_key=c.primary_key) for c in model.__table__.columns))
+    metadata.create_all(engine)
+    settings = {"evaluator_rules": rules("A", "B", "C", "D", "E", "F", "G"), "scope_rules": rules("A", "B", "C", "D", "E", "F")}
+    with Session(engine) as session:
+        def insert(model, **values):
+            session.execute(metadata.tables[model.__tablename__].insert().values(**values))
+
+        insert(PerformanceCycle, id=21, cycle_ref="cycle:21", status="LOCKED", leaver_enabled=True,
+               leaver_participation_mode="REPORT_ONLY", leaver_start_date=date(2026, 1, 1), leaver_end_date=date(2026, 12, 31))
+        insert(PerformanceAuthorizationSnapshot, id=1, cycle_ref="cycle:21")
+        for no in "ABCDEFG":
+            insert(PerformanceAuthorizationSnapshotPerson, snapshot_id=1, employee_no=no, display_name=no,
+                   employment_status="离职" if no == "D" else "在职", departure_date=date(2026, 5, 1) if no == "D" else None)
+        insert(PerformanceProject, id=54, cycle_ref="cycle:21", status="DRAFT", settings=settings, evaluated_count=376)
+        insert(PerformanceProject, id=55, cycle_ref="cycle:21", status="DRAFT", settings={"evaluator_rules": rules("E")})
+        insert(PerformanceProject, id=56, cycle_ref="cycle:21", status="STARTED", settings={})
+        insert(PerformanceProjectMemberSnapshot, id=8, project_id=56)
+        insert(PerformanceProjectMember, snapshot_id=8, employee_no="F")
+        cycle = session.get(PerformanceCycle, 21)
+        db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute), scalar=AsyncMock(side_effect=session.scalar))
+        _, tasks, reports = await PerformanceProjectService(db).preview_people(cycle, settings, project_id=54)
+        assert {p.employee_no for p in tasks} == {"A", "B", "C"}
+        assert [p.employee_no for p in reports] == ["D"]
+        service = PerformanceCycleService(db)
+        row = {"id": 54, "status": "DRAFT", "evaluated_count": 376, "evaluator_rules": settings["evaluator_rules"]}
+        service.list_summaries = AsyncMock(side_effect=lambda *a, **kw: {cycle.cycle_ref: (7, 1, [row.copy()])})
+        monkeypatch.setattr(cycles_router, "_summary_for_context", lambda cycle, people, departments, rows, context: SimpleNamespace(projects=rows))
+        context = SimpleNamespace(permission_codes=("performance.projects.manage",), role_grants=())
+        for hidden in ({"A"}, {"A", "B"}, {"A", "B", "C"}):
+            monkeypatch.setattr(cycles_router, "excluded_employee_nos", AsyncMock(return_value=hidden))
+            summary = await cycles_router._cycle_detail_summary(service, cycle, context)
+            assert summary.projects[0]["evaluated_count"] == sum(p.employee_no not in hidden for p in tasks)
+        monkeypatch.setattr(cycles_router, "excluded_employee_nos", AsyncMock(side_effect=HTTPException(403, "PROJECT_DATA_FORBIDDEN")))
+        assert (await cycles_router._cycle_detail_summary(service, cycle, context)).projects[0]["evaluated_count"] == 0
+        assert session.get(PerformanceProject, 54).evaluated_count == 376
+
+
+@pytest.mark.asyncio
 async def test_cycle_list_and_detail_return_only_visible_administrator_avatars(monkeypatch):
     import httpx
     from fastapi import FastAPI
