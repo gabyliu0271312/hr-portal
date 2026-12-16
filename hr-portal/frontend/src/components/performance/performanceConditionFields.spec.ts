@@ -29,7 +29,15 @@ describe('performanceConditionFields', () => {
     expect(PERFORMANCE_CONDITION_FIELDS.departure_date.label).toBe('离职日期')
     expect(isDateConditionField('departure_date')).toBe(true)
     expect(isDateConditionField('hire_date')).toBe(true)
-    expect(REVIEWEE_CONDITION_FIELDS).toHaveLength(10)
+    expect(REVIEWEE_CONDITION_FIELDS).toEqual([
+      'department', 'employee_type', 'hire_date', 'employee', 'employment_status', 'departure_date',
+      'job_family', 'job_category', 'position_level', 'standard_position', 'directLeader', 'superior',
+    ])
+    for (const [field, label] of [['directLeader', '直属上级'], ['superior', '上级']] as const) {
+      expect(PERFORMANCE_CONDITION_FIELDS[field]).toEqual({ label, valueSource: 'people' })
+      const people = [{ value: 'E2', label: '上级 E2' }]
+      expect(conditionValueOptions(field, { people })).toEqual(people)
+    }
   })
 
   it('validates one real date for each of the four comparison operators', () => {

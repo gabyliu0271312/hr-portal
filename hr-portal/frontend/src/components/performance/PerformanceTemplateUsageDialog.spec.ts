@@ -17,9 +17,13 @@ describe('PerformanceTemplateUsageDialog', () => {
   it('renders the shell title and defaults to all-expanded semester list', () => {
     const wrapper = mountDialog()
     expect(wrapper.get('.performance-dialog__header h2').text()).toBe('使用该模板的周期与项目')
-    expect(wrapper.findAll('.template-usage__semester-head')).toHaveLength(2)
+    const periods = wrapper.findAll('button.template-usage__period')
+    expect(periods.map(period => period.text())).toEqual(semesters.map(semester => semester.semester_name))
     expect(wrapper.findAll('.template-usage__activity')).toHaveLength(3)
-    expect(wrapper.findAll('.template-usage__semester')[0].classes()).toContain('is-expanded')
+    for (const period of periods) {
+      expect(period.classes()).toContain('is-expanded')
+      expect(period.attributes('aria-expanded')).toBe('true')
+    }
   })
 
   it('maps the three statuses to four-state labels with dot classes', () => {
@@ -33,11 +37,13 @@ describe('PerformanceTemplateUsageDialog', () => {
 
   it('collapses and expands a semester head', async () => {
     const wrapper = mountDialog()
-    const head = wrapper.findAll('.template-usage__semester-head')[0]
-    await head.trigger('click')
+    const firstPeriod = () => wrapper.get('button.template-usage__period')
+    await firstPeriod().trigger('click')
     expect(wrapper.findAll('.template-usage__activity')).toHaveLength(1)
-    expect(wrapper.findAll('.template-usage__semester')[0].classes()).not.toContain('is-expanded')
-    await head.trigger('click')
+    expect(firstPeriod().classes()).not.toContain('is-expanded')
+    expect(firstPeriod().attributes('aria-expanded')).toBe('false')
+    await firstPeriod().trigger('click')
+    expect(firstPeriod().attributes('aria-expanded')).toBe('true')
     expect(wrapper.findAll('.template-usage__activity')).toHaveLength(3)
   })
 
@@ -51,7 +57,7 @@ describe('PerformanceTemplateUsageDialog', () => {
 
   it('reopens with all semesters expanded regardless of prior collapse', async () => {
     const wrapper = mountDialog()
-    await wrapper.findAll('.template-usage__semester-head')[0].trigger('click')
+    await wrapper.get('button.template-usage__period').trigger('click')
     expect(wrapper.findAll('.template-usage__activity')).toHaveLength(1)
     await wrapper.setProps({ modelValue: false })
     await flushPromises()
