@@ -13,10 +13,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; updated: [] }>()
 
-/** REA 实测：四个维度（checkbox 文案逐字对齐飞书「序列/职级/直属上级/部门」） */
+/** 更新人员信息的四个维度 */
 const UPDATE_OPTIONS = [
   { field: 'job_family', label: '序列' },
-  { field: 'position_level', label: '职级' },
+  { field: 'position_level', label: '岗级' },
   { field: 'direct_supervisor', label: '直属上级' },
   { field: 'department', label: '部门' },
 ] as const
@@ -76,7 +76,7 @@ async function submit() {
               <span class="ufd__notice-icon">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 23c6.075 0 11-4.925 11-11S18.075 1 12 1 1 5.925 1 12s4.925 11 11 11Z" fill="currentColor"/><path d="M13 7.5a1 1 0 1 0-2 0 1 1 0 0 0 2 0Zm-2 4v4h-.5a1 1 0 1 0 0 2h3a1 1 0 1 0 0-2H13c0-.667 0-1.333.002-2 0-1.001.002-2.002 0-3.004a.998.998 0 0 0-.998-.996H11a1 1 0 1 0 0 2Z" fill="#fff"/></svg>
               </span>
-              <span class="ufd__notice-text">仅支持人员在原有序列/职级/直属上级/部门范围内的变更（不支持新增及名称修改）</span>
+              <span class="ufd__notice-text">仅支持人员在原有序列/岗级/直属上级/部门范围内的变更（不支持新增及名称修改）</span>
             </div>
             <div class="ufd__tips">
               <span>更新后将影响信息展示、报表统计范围、任务执行人、角色权限和校准范围等</span>

@@ -314,7 +314,7 @@ function openingColumns(items: ReminderListResult['items'], ratingColumns: Array
     { key: 'department', label: '所属部门', minWidth: 224 },
     { key: 'organization_path', label: '部门全路径', visibleByDefault: false, minWidth: 240 },
     { key: 'project_name', label: '所属项目', visibleByDefault: false, minWidth: 184 },
-    { key: 'previous_position_level', label: '上期职级', visibleByDefault: false, minWidth: 124 },
+    { key: 'previous_position_level', label: '上期岗级', visibleByDefault: false, minWidth: 124 },
     { key: 'employee_type', label: '人员类型', visibleByDefault: false, minWidth: 120 },
   ]
   return [

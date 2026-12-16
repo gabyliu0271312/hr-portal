@@ -110,7 +110,7 @@ describe('ProjectReportMatrix', () => {
   })
 
   it.each([
-    { dimension: 'level' as const, rowLabel: '岗位职级', names: ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', '--'] },
+    { dimension: 'level' as const, rowLabel: '岗级', names: ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', '--'] },
     { dimension: 'tenure' as const, rowLabel: '司龄', names: ['入职未满3个月', '3~6个月', '6个月~1年', '1~3年内', '3年以上', '--'] },
   ])('defaults to API order for $dimension and restores it after clearing manual sort', async ({ dimension, rowLabel, names }) => {
     const report = await mockProjectReportProvider({ cycleId: 1 })
@@ -142,7 +142,7 @@ describe('ProjectReportMatrix', () => {
   it('renders level summary and zero rows without any expandable children', async () => {
     const report = await mockProjectReportProvider({ cycleId: 1 })
     report.dimension = 'level'
-    report.rowLabel = '岗位职级'
+    report.rowLabel = '岗级'
     report.source = 'api'
     report.departments[1].counts = {}
     delete report.heatLevels
@@ -154,7 +154,7 @@ describe('ProjectReportMatrix', () => {
     expect(rows[0].name).toBe('汇总')
     expect(rows.every(row => !row.children)).toBe(true)
     expect(wrapper.findAll('.matrix-tree-toggle')).toHaveLength(0)
-    expect(wrapper.get('.ui-table__header').text()).toContain('岗位职级')
+    expect(wrapper.get('.ui-table__header').text()).toContain('岗级')
     expect(wrapper.text()).toContain('--')
     expect(wrapper.findAll('.matrix-heat-1, .matrix-heat-2, .matrix-heat-3')).toHaveLength(0)
     await wrapper.get('th.is-fixed-right button').trigger('click')
@@ -191,7 +191,7 @@ describe('ProjectReportMatrix', () => {
     const report = await mockProjectReportProvider({ cycleId: 1 })
     report.source = 'api'
     report.dimension = 'level'
-    report.rowLabel = '岗位职级'
+    report.rowLabel = '岗级'
     report.ratings = labels.map((label, index) => ({ key: `rule-level-${index}`, label, color: colors[index] }))
     const wrapper = mount(ProjectReportMatrix, { props: { report } })
     await flushPromises()

@@ -7246,7 +7246,7 @@ async def test_level_statistics_uses_real_final_answers_and_flat_zero_rows(stati
     ]
     result = await project_management_statistics(1, "level", context("performance.projects.manage", refs=("project:x:1",)), db)
     assert result.model_dump() == {
-        "source": "api", "dimension": "level", "rowLabel": "岗位职级", "showSummary": True,
+        "source": "api", "dimension": "level", "rowLabel": "岗级", "showSummary": True,
         "totalParticipants": 5,
         "indicators": [{"key": "rating:rating-field", "label": "绩效评级"}],
         "indicatorKey": "rating:rating-field", "indicatorLabel": "绩效评级",
@@ -7548,7 +7548,7 @@ async def test_level_statistics_empty_cycle_requires_cycle_management(statistics
     statistics_db.projects = []
     result = await project_management_statistics(1, "level", context("performance.cycles.manage"), statistics_db)
     assert result.model_dump() == {
-        "source": "api", "dimension": "level", "rowLabel": "岗位职级", "showSummary": True,
+        "source": "api", "dimension": "level", "rowLabel": "岗级", "showSummary": True,
         "totalParticipants": 0, "ratings": [], "distribution": {}, "heatLevels": {}, "departments": [],
         "indicators": [], "indicatorKey": None, "indicatorLabel": None,
     }
@@ -8306,7 +8306,7 @@ async def test_result_member_schema_and_rows_use_leader_permissions_and_isolated
     monkeypatch.setattr(data.routes, "_previous_published_position_levels", AsyncMock(return_value={}))
     monkeypatch.setattr(data.routes, "hydrate_project_member_rows", AsyncMock())
     for member in data.members:
-        member.department, member.employee_type, member.position_level = "研发", "保密类型", "保密职级"
+        member.department, member.employee_type, member.position_level = "研发", "保密类型", "保密岗级"
     scope = result_view_scope.ResultViewScope(cycle=SimpleNamespace(id=1), actor_ref="M1", projects=[data.project], scopes={1: {"E1", "E2"}})
     monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", AsyncMock(return_value=scope))
     data.routes._enable_member_read_reuse(data.db)

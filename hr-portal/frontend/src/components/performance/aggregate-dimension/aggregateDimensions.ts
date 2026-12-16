@@ -1,6 +1,6 @@
 import type { AggregateDimensionCard, AggregateDimensionKind, AggregateDimensionLanguage, AggregateDimensionSettings, AggregateTenureMapping, AggregateValueMapping } from '@/api/performance'
 
-export const dimensionLabels: Record<AggregateDimensionKind, string> = { job_family: '序列', department: '部门', hire_date: '入职时间', position_level: '职级' }
+export const dimensionLabels: Record<AggregateDimensionKind, string> = { job_family: '序列', department: '部门', hire_date: '入职时间', position_level: '岗级' }
 export const languageLabels: Record<AggregateDimensionLanguage, string> = { 'zh-CN': '中文', 'en-US': 'English' }
 
 const duration = (amount: number, unit: 'month' | 'year' = 'month') => ({ amount, unit })

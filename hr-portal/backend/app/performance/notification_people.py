@@ -95,7 +95,7 @@ async def hrbp_permission_notice(db, cycle, context, permission, action, *, befo
 def snapshot_reply(cycle_name, fields, success):
     if fields is None:
         return "你已成功更新人员与部门信息", f"{cycle_name}周期内的人员与部门信息已更新，可前往查看。"
-    labels = {"job_family": "序列", "position_level": "职级", "direct_supervisor": "直属上级", "department": "部门"}
+    labels = {"job_family": "序列", "position_level": "岗级", "direct_supervisor": "直属上级", "department": "部门"}
     label = "、".join(labels[field] for field in dict.fromkeys(fields))
     if success:
         return "人员信息更新成功", f"{cycle_name} 周期内指定人员的{label}已更新，可前往查看。"

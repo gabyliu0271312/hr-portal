@@ -29,7 +29,7 @@ describe('PerformancePersonChangeRecordsDialog', () => {
         actor_ref: '12',
         changes: [
           { employee_no: 'E001', field: 'job_family', label: '职类（序列）', before: '技术', after: '产品' },
-          { employee_no: 'E001', field: 'position_level', label: '职位层级（职级）', before: null, after: 'P6' },
+          { employee_no: 'E001', field: 'position_level', label: '岗级', before: null, after: 'P6' },
         ],
       },
     ])

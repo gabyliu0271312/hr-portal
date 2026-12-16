@@ -789,7 +789,7 @@ describe('ProjectManagement', () => {
       expect(warm).toHaveBeenLastCalledWith(1, { management_role: 'project_admin' })
       const first = provider()('position_level')
       const second = provider()('department')
-      const field = { key: 'position_level', kind: 'select' as const, label: '职级', options: [{ value: 'P5', label: 'P5' }], operators: [] }
+      const field = { key: 'position_level', kind: 'select' as const, label: '岗级', options: [{ value: 'P5', label: 'P5' }], operators: [] }
       resolveCandidates({ fields: [field] })
       expect(await first).toEqual({ fields: [field] })
       expect(await second).toEqual({ fields: [] })
@@ -1633,7 +1633,7 @@ describe('ProjectManagement', () => {
     await wrapper.findAll('.line-tab')[1].trigger('click')
     await flushPromises()
     const panel = wrapper.getComponent({ name: 'ProjectMemberListPanel' })
-    expect(panel.findAll('.ui-table__sort-label').map(item => item.text())).toEqual(expect.arrayContaining(['年度绩效', '价值贡献']))
+    expect(panel.findAll('.ui-table__sort-label').slice(0, 5).map(item => item.text())).toEqual(['姓名', '年度绩效', '价值贡献', '岗级', '360° 评估率'])
     expect(panel.findAll('.performance-rating-tag').map(item => item.text())).toEqual(['3星+', 'A'])
     panel.getComponent({ name: 'PerformanceManagementTable' }).vm.$emit('row-click', member)
     await flushPromises()
@@ -1736,7 +1736,7 @@ describe('ProjectManagement', () => {
     await wrapper.findAll('.line-tab')[1].trigger('click')
     await flushPromises()
 
-    expect(wrapper.findAll('.ui-table__sort-label').map(item => item.text())).toEqual(['姓名', '绩效评级', '360° 评估率', '直属上级', '序列', '职级', '入职日期', '所属部门'])
+    expect(wrapper.findAll('.ui-table__sort-label').map(item => item.text())).toEqual(['姓名', '绩效评级', '360° 评估率', '岗级', '直属上级', '序列', '入职日期', '所属部门'])
     expect(wrapper.text()).toContain('暂无成员')
     expect(wrapper.findAll('.member-name')).toHaveLength(0)
   })

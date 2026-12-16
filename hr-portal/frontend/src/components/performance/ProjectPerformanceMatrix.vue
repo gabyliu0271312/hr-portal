@@ -21,7 +21,7 @@
         <div class="matrix-table-wrap">
           <table class="matrix-table pending-table pending-header-table">
             <colgroup><col class="pending-level-col" /><col class="pending-people-col" /></colgroup>
-            <thead><tr><th class="sticky-level">职级</th><th>被评估人</th></tr></thead>
+            <thead><tr><th class="sticky-level">岗级</th><th>被评估人</th></tr></thead>
           </table>
           <table class="matrix-table pending-table pending-body-table">
             <colgroup><col class="pending-level-col" /><col class="pending-people-col" /></colgroup>
@@ -59,7 +59,7 @@
             </colgroup>
             <thead>
               <tr>
-                <th class="sticky-level">职级</th>
+                <th class="sticky-level">岗级</th>
                 <th v-for="rating in matrix.ratings" :key="rating.key">
                   <span class="rating-chip" :style="ratingStyle(rating)">{{ rating.label }}</span>
                 </th>

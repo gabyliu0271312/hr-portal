@@ -7,7 +7,7 @@ import source from './PerformanceProfileSeparator.vue?raw'
 
 const person = { employee_no: 'E1', display_name: '员工', profile_fields: [
   { key: 'department', label: '部门', value: '研发中心' },
-  { key: 'position_level', label: '职级', value: 'J3' },
+  { key: 'position_level', label: '岗级', value: 'J3' },
   { key: 'job_sequence', label: '序列', value: '专业族' },
   { key: 'direct_supervisor', label: '上级', value: '经理一' },
   { key: 'hire_date', label: '入职日期', value: '2019-04-03' },

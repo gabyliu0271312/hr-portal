@@ -16,7 +16,7 @@ const stubs = {
 }
 
 const role = { role_key: 'reviewee', role_name: '被评估人', visible_labels: [], visible_fields: ['department'] }
-const options = [{ key: 'department', label: '部门' }, { key: 'position_level', label: '职级' }]
+const options = [{ key: 'department', label: '部门' }, { key: 'position_level', label: '岗级' }]
 
 describe('PerformanceSubjectVisibilityEditor', () => {
   it('reuses shared dialog and checkbox controls and emits ordered fields', async () => {
@@ -26,7 +26,7 @@ describe('PerformanceSubjectVisibilityEditor', () => {
     })
 
     expect(wrapper.get('.dialog h2').text()).toBe('编辑被评估人可见字段')
-    expect(wrapper.findAll('.field').map(field => field.text())).toEqual(['部门:true', '职级:false'])
+    expect(wrapper.findAll('.field').map(field => field.text())).toEqual(['部门:true', '岗级:false'])
     await wrapper.findAll('.field')[1].trigger('click')
     await wrapper.findAll('.subject-visibility-editor__actions button')[1].trigger('click')
 
