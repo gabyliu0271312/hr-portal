@@ -6,11 +6,15 @@ import { pipelineTemplateApi, ucpApi } from '@/api/ucp'
 import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/datetime'
 import PermissionButton from '@/components/PermissionButton.vue'
-import PipelineStats from '@/components/ucp/PipelineStats.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiListToolbar from '@/components/ui/UiListToolbar.vue'
+import { Plus } from '@element-plus/icons-vue'
+import PerformanceListPage from '@/components/performance/PerformanceListPage.vue'
+import PerformanceListToolbar from '@/components/performance/PerformanceListToolbar.vue'
+import PerformancePermissionButton from '@/components/performance/PerformancePermissionButton.vue'
+import PerformanceFilterPopover from '@/components/performance/PerformanceFilterPopover.vue'
+import PerformanceFilterField from '@/components/performance/PerformanceFilterField.vue'
+import PerformanceFilterActions from '@/components/performance/PerformanceFilterActions.vue'
+import { usePerformanceFilterDraft } from '@/composables/usePerformanceFilterDraft'
 import UiPagination from '@/components/ui/UiPagination.vue'
-import UiSurface from '@/components/ui/UiSurface.vue'
 import UiTable, { type UiTableColumn } from '@/components/ui/UiTable.vue'
 import UiTag from '@/components/ui/UiTag.vue'
 import { runStatus, triggerKind, triggerLabel, triggers } from './pipelineDisplay'
@@ -23,33 +27,41 @@ const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(20)
 const keyword = ref('')
-const filterTrigger = ref('')
-const filterStatus = ref<number | string>('')
+const filterAnchor = ref<HTMLElement | null>(null)
+const { applied, draft, activeCount, open, confirm, cancel, clear } = usePerformanceFilterDraft<Record<string, string[]>>(() => ({ trigger: [], status: [] }))
+const statusOptions = [{ value: '1', label: '启用' }, { value: '2', label: '禁用' }, { value: 'template', label: '已保存' }]
+
+function toggleFilter(anchor?: HTMLElement) {
+  if (filterAnchor.value) return closeFilter()
+  if (!anchor) return
+  open()
+  filterAnchor.value = anchor
+}
+
+function closeFilter(apply = false) {
+  if (apply) confirm()
+  else cancel()
+  filterAnchor.value = null
+}
+
 const runningId = ref<number | null>(null)
 const columns: UiTableColumn[] = [
-  { key: 'pipeline_name', label: '名称 / 流水线编码', minWidth: 210, fill: true },
-  { key: 'plans', label: '调度计划', minWidth: 190 },
-  { key: 'started_at', label: '最近执行时间', width: 190 },
-  { key: 'run', label: '执行结果', width: 110 },
-  { key: 'updated_at', label: '配置更新时间', width: 190 },
-  { key: 'status', label: '状态', width: 90 },
-  { key: 'id', label: 'ID', width: 70 },
-  { key: 'actions', label: '操作', width: 210, fixed: 'right' },
+  { key: 'pipeline_name', label: '流程名称', minWidth: 160, fill: true },
+  { key: 'plans', label: '调度计划', minWidth: 190, fitContent: true },
+  { key: 'started_at', label: '最近执行时间', minWidth: 260, fitContent: true },
+  { key: 'run', label: '执行结果', width: 104 },
+  { key: 'updated_at', label: '配置更新时间', width: 184 },
+  { key: 'actions', label: '操作', width: 204, fixed: 'right' },
 ]
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  return items.value.filter(row => (!filterTrigger.value || row.kinds.includes(filterTrigger.value))
-    && (!filterStatus.value || (!row.template && row.status === filterStatus.value))
+  const { trigger: [trigger], status: [status] } = applied.value
+  return items.value.filter(row => (!trigger || row.kinds.includes(trigger))
+    && (!status || (row.template ? 'template' : String(row.status)) === status)
     && `${row.pipeline_name} ${row.pipeline_code}`.toLowerCase().includes(kw))
 })
 const rows = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
-const stats = computed(() => ({
-  流程总数: filtered.value.length,
-  启用流程: filtered.value.filter(row => row.status === 1).length,
-  禁用流程: filtered.value.filter(row => row.status === 2).length,
-  最近失败流程: canView('ucp.executions') ? filtered.value.filter(row => row.run?.status === 'FAILED').length : '—',
-}))
-watch([keyword, filterTrigger, filterStatus, pageSize], () => { page.value = 1 })
+watch([keyword, applied, pageSize], () => { page.value = 1 })
 
 async function loadList() {
   loading.value = true
@@ -124,36 +136,43 @@ onMounted(loadList)
 </script>
 
 <template>
-  <UiSurface>
-    <strong>流程编排</strong>
-    <span class="muted">最近执行时间为流程开始时间，不代表数据入库时间。</span>
-    <PipelineStats :stats="stats" />
-    <UiListToolbar v-model:keyword="keyword" search-placeholder="搜索流水线编码/名称" wrap>
-      <template #filters>
-        <el-select v-model="filterTrigger" placeholder="触发方式" clearable>
-          <el-option v-for="t in triggers" :key="t.value" :label="t.label" :value="t.value" />
-        </el-select>
-        <el-select v-model="filterStatus" placeholder="状态" clearable>
-          <el-option label="启用" :value="1" /><el-option label="禁用" :value="2" />
-        </el-select>
+  <PerformanceListPage title="流程编排">
+    <PerformanceListToolbar
+      v-model:keyword="keyword"
+      search-placeholder="搜索流程名称或编码"
+      search-aria-label="搜索流程名称或编码"
+      :filter-active="activeCount > 0"
+      :filter-count="activeCount"
+      @filter="toggleFilter"
+    >
+      <template #left>
+        <PerformancePermissionButton :allowed="user.hasOp('ucp.pipelines', 'C')" op="C" variant="primary" @click="openDesigner()">
+          <el-icon><Plus /></el-icon><span>新建</span>
+        </PerformancePermissionButton>
       </template>
-      <template #actions>
-        <UiButton :loading="loading" @click="loadList">刷新</UiButton>
-        <PermissionButton menu="ucp.pipelines" op="C" type="primary" @click="openDesigner()">创建流水线</PermissionButton>
+    </PerformanceListToolbar>
+    <PerformanceFilterPopover :visible="!!filterAnchor" :anchor="filterAnchor" aria-label="流程筛选" @close="closeFilter()">
+      <PerformanceFilterField v-model="draft.trigger" :field="{ type: 'select', key: 'trigger', label: '触发方式', options: triggers }" />
+      <PerformanceFilterField v-model="draft.status" :field="{ type: 'select', key: 'status', label: '流程状态', options: statusOptions }" />
+      <template #footer>
+        <PerformanceFilterActions @confirm="closeFilter(true)" @cancel="closeFilter()" @clear="clear" />
       </template>
-    </UiListToolbar>
-    <UiTable :columns="columns" :rows="rows" row-key="id" :loading="loading" aria-label="流程编排">
+    </PerformanceFilterPopover>
+    <UiTable :columns="columns" :rows="rows" row-key="id" :loading="loading" :max-height="600" aria-label="流程编排列表">
       <template #cell="{ column, row, value }">
-        <template v-if="column.key === 'pipeline_name'"><strong :title="value">{{ value }}</strong><div class="muted" :title="row.pipeline_code">{{ row.pipeline_code }}</div></template>
+        <span v-if="column.key === 'pipeline_name'" :title="value">{{ value }}</span>
         <template v-else-if="column.key === 'plans'">
-          <div v-for="plan in row.plans" :key="plan.trigger_code">
+          <div v-for="plan in row.plans" :key="plan.trigger_code" class="tagged-value">
             {{ plan.trigger_type === 'SCHEDULE' ? plan.schedule_config?.cron || '未设置时间' : triggerLabel(plan.trigger_type) }}
             <UiTag :variant="plan.is_active ? 'success' : 'neutral'" size="small">{{ plan.is_active ? '已启用' : '已停用' }}</UiTag>
           </div>
           <span v-if="!row.plans.length">{{ !canView('ucp.events') ? '无查看权限' : row.trigger_type && row.kinds[0] !== 'SCHEDULED' ? triggerLabel(row.trigger_type) : '未配置计划' }}</span>
         </template>
         <template v-else-if="column.key === 'started_at'">
-          <template v-if="row.run">{{ formatDateTime(row.run.started_at) }}<div class="muted">{{ triggerLabel(row.run.trigger_type) }}</div></template>
+          <div v-if="row.run" class="tagged-value" title="流程开始时间，不代表数据入库时间">
+            {{ formatDateTime(row.run.started_at) }}
+            <UiTag variant="blue" size="small">{{ triggerLabel(row.run.trigger_type) }}</UiTag>
+          </div>
           <span v-else>{{ canView('ucp.executions') ? '暂无执行记录' : '无查看权限' }}</span>
         </template>
         <template v-else-if="column.key === 'run'">
@@ -163,22 +182,20 @@ onMounted(loadList)
           <span v-else>—</span>
         </template>
         <template v-else-if="column.key === 'updated_at'">{{ formatDateTime(value) }}</template>
-        <template v-else-if="column.key === 'status'">{{ row.template ? '已保存' : value === 1 ? '启用' : '禁用' }}</template>
-        <template v-else-if="column.key === 'actions'">
+        <div v-else-if="column.key === 'actions'" class="row-actions">
           <PermissionButton menu="ucp.pipelines" op="V" variant="link" @click="openDesigner(row.pipeline_code)">编排</PermissionButton>
           <PermissionButton menu="ucp.pipelines" op="U" variant="link" :loading="runningId === row.id" @click="runPipeline(row)">执行</PermissionButton>
           <PermissionButton v-if="!row.template" menu="ucp.pipelines" op="U" variant="link" @click="toggleStatus(row)">{{ row.status === 1 ? '禁用' : '启用' }}</PermissionButton>
           <PermissionButton menu="ucp.pipelines" op="D" type="danger" link @click="deletePipeline(row)">删除</PermissionButton>
-        </template>
-        <template v-else>{{ value }}</template>
+        </div>
       </template>
     </UiTable>
     <UiPagination :page="page" :page-size="pageSize" :total="filtered.length" :sizes="[20, 50, 100]" @page-change="page = $event" @page-size-change="pageSize = $event" />
-  </UiSurface>
+  </PerformanceListPage>
 </template>
 
 <style scoped>
-.muted { color: var(--color-text-secondary); font-size: var(--font-size-sm); }
-strong + span { margin-left: var(--spacing-3); }
-.el-select { width: calc(var(--spacing-4) * 9); }
+.tagged-value, .row-actions { display: flex; align-items: center; gap: var(--spacing-2); }
+.row-actions { gap: var(--spacing-3); }
+.tagged-value + .tagged-value { margin-top: var(--spacing-1); }
 </style>
