@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, desc, exists, select
+from sqlalchemy import and_, desc, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user, require_op
@@ -49,6 +49,27 @@ def _hide_cost_allocation_orphan():
         ~exists(canonical_event),
     )
 
+
+@router.get("/execution-summaries")
+async def route_execution_summaries(
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_op("ucp.executions", "V")),
+):
+    run = UcpPipelineExecution
+    ranked = select(
+        run.pipeline_code, run.pipeline_run_id, run.trigger_type, run.started_at, run.status,
+        func.row_number().over(
+            partition_by=run.pipeline_code,
+            order_by=(func.coalesce(run.started_at, run.created_at).desc(), run.id.desc()),
+        ).label("position"),
+    ).where(~_hide_cost_allocation_orphan()).subquery()
+    c = ranked.c
+    stmt = select(c.pipeline_code, c.pipeline_run_id, c.trigger_type, c.started_at, c.status).where(
+        c.position == 1
+    ).order_by(c.pipeline_code)
+    return {"items": [dict(row) for row in (await db.execute(stmt)).mappings()]}
+
+
 @router.get("/executions")
 async def route_list_executions(
     pipeline_code: str | None = Query(None),
@@ -65,12 +86,17 @@ async def route_list_executions(
     if status:
         filters.append(UcpPipelineExecution.status == status)
     if trigger_type:
-        filters.append(UcpPipelineExecution.trigger_type == trigger_type)
+        aliases = {
+            "SCHEDULED": ("SCHEDULED", "SCHEDULE", "CRON"),
+            "MANUAL": ("MANUAL",),
+            "EVENT": ("EVENT", "WEBHOOK", "PLATFORM_EVENT"),
+        }
+        key = {"CRON": "SCHEDULED", "SCHEDULE": "SCHEDULED"}.get(trigger_type.upper(), trigger_type.upper())
+        filters.append(func.upper(UcpPipelineExecution.trigger_type).in_(aliases.get(key, (key,))))
 
-    stmt = select(UcpPipelineExecution).where(*filters).order_by(desc(UcpPipelineExecution.created_at))
-    count_stmt = select(UcpPipelineExecution).where(*filters)
-    total = (await db.execute(count_stmt)).scalars().all()
-    total_count = len(total)
+    stmt = select(UcpPipelineExecution).where(*filters).order_by(desc(UcpPipelineExecution.created_at), desc(UcpPipelineExecution.id))
+    count_stmt = select(func.count()).select_from(UcpPipelineExecution).where(*filters)
+    total_count = (await db.execute(count_stmt)).scalar_one()
 
     stmt = stmt.offset(offset).limit(limit)
     items = (await db.execute(stmt)).scalars().all()
