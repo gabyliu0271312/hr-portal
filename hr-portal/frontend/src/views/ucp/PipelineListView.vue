@@ -21,7 +21,8 @@ import { runStatus, triggerKind, triggerLabel, triggers } from './pipelineDispla
 
 const router = useRouter()
 const user = useUserStore()
-const canView = (code: string) => user.menus.some(menu => menu.code === code)
+const showPlans = ref(false)
+const showRuns = ref(false)
 const items = ref<any[]>([])
 const loading = ref(false)
 const page = ref(1)
@@ -66,22 +67,14 @@ watch([keyword, applied, pageSize], () => { page.value = 1 })
 async function loadList() {
   loading.value = true
   try {
-    const [configs, templates, bindings, summaries] = await Promise.all([
-      ucpApi.pipelines(), pipelineTemplateApi.list({ limit: 200 }),
-      canView('ucp.events') ? ucpApi.pipelineTriggers() : null,
-      canView('ucp.executions') ? ucpApi.executionSummaries() : [],
-    ])
-    const runs = new Map(summaries.map(run => [run.pipeline_code, run]))
-    const sources = [...configs.items, ...templates.map(t => ({
-      id: -t.id, pipeline_code: t.template_code, pipeline_name: t.name, updated_at: t.updated_at,
-      trigger_type: '', status: 1,
-    }))]
-    items.value = sources.filter(p => p.pipeline_code !== 'COST_ALLOCATION_LOCKED_INGEST').map(p => {
-      const plans = bindings?.items.filter(t => t.pipeline_template_code === p.pipeline_code) || []
-      const kinds = plans.map(t => triggerKind(t.trigger_type))
+    const overview = await ucpApi.pipelineOverview()
+    showPlans.value = overview.show_plans
+    showRuns.value = overview.show_runs
+    items.value = overview.items.map(p => {
+      const kinds = p.plans.map(plan => triggerKind(plan.trigger_type))
       if (!kinds.length && p.trigger_type) kinds.push(triggerKind(p.trigger_type))
-      return { ...p, template: p.id < 0, plans, kinds, run: runs.get(p.pipeline_code) }
-    }).sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+      return { ...p, template: p.id < 0, kinds }
+    })
     page.value = Math.min(page.value, Math.ceil(filtered.value.length / pageSize.value) || 1)
   } catch (e: any) {
     ElMessage.error('加载流程编排列表失败: ' + (e?.message || e))
@@ -163,17 +156,17 @@ onMounted(loadList)
         <span v-if="column.key === 'pipeline_name'" :title="value">{{ value }}</span>
         <template v-else-if="column.key === 'plans'">
           <div v-for="plan in row.plans" :key="plan.trigger_code" class="tagged-value">
-            {{ plan.trigger_type === 'SCHEDULE' ? plan.schedule_config?.cron || '未设置时间' : triggerLabel(plan.trigger_type) }}
+            {{ plan.trigger_type === 'SCHEDULE' ? plan.cron || '未设置时间' : triggerLabel(plan.trigger_type) }}
             <UiTag :variant="plan.is_active ? 'success' : 'neutral'" size="small">{{ plan.is_active ? '已启用' : '已停用' }}</UiTag>
           </div>
-          <span v-if="!row.plans.length">{{ !canView('ucp.events') ? '无查看权限' : row.trigger_type && row.kinds[0] !== 'SCHEDULED' ? triggerLabel(row.trigger_type) : '未配置计划' }}</span>
+          <span v-if="!row.plans.length">{{ !showPlans ? '无查看权限' : row.trigger_type && row.kinds[0] !== 'SCHEDULED' ? triggerLabel(row.trigger_type) : '未配置计划' }}</span>
         </template>
         <template v-else-if="column.key === 'started_at'">
           <div v-if="row.run" class="tagged-value" title="流程开始时间，不代表数据入库时间">
             {{ formatDateTime(row.run.started_at) }}
             <UiTag variant="blue" size="small">{{ triggerLabel(row.run.trigger_type) }}</UiTag>
           </div>
-          <span v-else>{{ canView('ucp.executions') ? '暂无执行记录' : '无查看权限' }}</span>
+          <span v-else>{{ showRuns ? '暂无执行记录' : '无查看权限' }}</span>
         </template>
         <template v-else-if="column.key === 'run'">
           <PermissionButton v-if="row.run" menu="ucp.executions" op="V" variant="link" @click="router.push({ name: 'UcpRunDetail', params: { id: row.run.pipeline_run_id } })">
