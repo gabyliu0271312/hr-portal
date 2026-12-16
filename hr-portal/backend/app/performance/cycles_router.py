@@ -1,6 +1,7 @@
 ﻿"""Performance cycle configuration API."""
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 
@@ -39,8 +40,12 @@ from app.performance.models import (
     PerformanceCycle,
     PerformanceHrbpPermission,
     PerformanceProject,
+    PerformanceProjectMember,
     PerformanceProjectMemberSnapshot,
+    PROJECT_STATUS_DRAFT,
+    PROJECT_STATUS_STARTING,
 )
+from app.performance.project_service import PerformanceProjectService
 
 router = APIRouter(prefix="/performance/cycles", tags=["performance-cycles"])
 router.include_router(aggregate_dimension_router)
@@ -555,6 +560,41 @@ async def _hydrate_administrator_avatars(db, projects):
     await hydrate_avatar_bindings(db, bindings)
 
 
+async def _draft_evaluated_counts(db, cycles, draft_ids, excluded):
+    people = defaultdict(list)
+    snapshot, person = PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
+    for ref, employee in (await db.execute(
+        select(snapshot.cycle_ref, person).join(person, person.snapshot_id == snapshot.id)
+        .where(snapshot.cycle_ref.in_(cycles))
+    )).all():
+        people[ref].append(employee)
+
+    occupied = defaultdict(Counter)
+    project, members, member = PerformanceProject, PerformanceProjectMemberSnapshot, PerformanceProjectMember
+    for ref, no in (await db.execute(
+        select(project.cycle_ref, member.employee_no).select_from(project)
+        .join(members, members.project_id == project.id).join(member, member.snapshot_id == members.id)
+        .where(project.cycle_ref.in_(cycles), project.status != PROJECT_STATUS_DRAFT)
+    )).all():
+        occupied[ref][no] += 1
+
+    tasks = {}
+    for ref, project_id, settings in (await db.execute(
+        select(project.cycle_ref, project.id, project.settings).where(
+            project.cycle_ref.in_(cycles), project.status.in_([PROJECT_STATUS_DRAFT, PROJECT_STATUS_STARTING]),
+        )
+    )).all():
+        task_people, report_only = PerformanceProjectService._classify_people(people[ref], settings or {}, cycles[ref])
+        occupied[ref].update(p.employee_no for p in task_people)
+        occupied[ref].update(p.employee_no for p in report_only)
+        if project_id in draft_ids:
+            tasks[project_id] = (ref, task_people)
+    return {
+        project_id: sum(occupied[ref][p.employee_no] == 1 and p.employee_no not in excluded[ref] for p in task_people)
+        for project_id, (ref, task_people) in tasks.items()
+    }
+
+
 async def _visible_summaries(service, cycles, context):
     can_manage = "performance.cycles.manage" in context.permission_codes
     refs = None if can_manage else _project_scope_refs(context)
@@ -575,8 +615,20 @@ async def _visible_summaries(service, cycles, context):
                 (snapshot.cycle_ref == ref) & person.employee_no.not_in(nos) for ref, nos in excluded.items()
             ))).group_by(snapshot.cycle_ref)
         )).all()}
-    projects = {p["id"]: excluded[ref] for ref, (_, _, rows) in summaries.items() if ref in excluded for p in rows}
-    visible_counts = {}
+    projects = {}
+    draft_cycles = {}
+    draft_ids = set()
+    for cycle in cycles:
+        ref = cycle.cycle_ref
+        if ref not in excluded:
+            continue
+        for row in summaries[ref][2]:
+            if row["status"] != PROJECT_STATUS_DRAFT:
+                projects[row["id"]] = excluded[ref]
+            elif (row.get("evaluator_rules") or {}).get("groups"):
+                draft_cycles[ref] = cycle
+                draft_ids.add(row["id"])
+    visible_counts = await _draft_evaluated_counts(service.db, draft_cycles, draft_ids, excluded) if draft_ids else {}
     if projects:
         members = PerformanceProjectMemberSnapshot
         latest = select(func.max(members.id)).where(members.project_id.in_(projects)).group_by(members.project_id)
