@@ -1418,7 +1418,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(fill).not.toBeNull()
     fill.click()
     await flushPromises()
-    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 12, employee_no: 'E001', node_id: 'summary' }]])
+    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 12, employee_no: 'E001', node_id: 'summary', task_kind: 'work_summary' }]])
     wrapper.unmount()
   })
 
@@ -1489,7 +1489,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(fill).not.toBeNull()
     fill.click()
     await flushPromises()
-    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 40, employee_no: 'E001', node_id: 'feedback' }]])
+    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 40, employee_no: 'E001', node_id: 'feedback', task_kind: 'evaluation' }]])
     wrapper.unmount()
   })
 

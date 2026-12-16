@@ -2288,6 +2288,42 @@ describe('PerformanceReview', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['evaluation', '上级评估', 22, true],
+    ['result_communication', '绩效沟通并开通结果', 37, true],
+    ['evaluation', '上级评估', 22, false],
+    ['result_communication', '绩效沟通并开通结果', 37, false],
+  ] as const)('opens the selected team member’s %s task from 填写评估 (%s, id=%i, explicit kind=%s)', async (kind, name, id, explicitKind) => {
+    const member = { employee_no: 'E091', display_name: '团队成员', project_id: 3, root_review_id: 91, can_view_detail: true }
+    const stage = { node_id: `stage-${id}`, node_name: name, task_id: id, key: `management-stage-${id}`, status: 'pending' as const }
+    const task = { ...stage, task_kind: kind, entry_mode: 'template_task' as const, person: member, form_schema: [], answers: {} }
+    routeQuery = { cycle_id: '1', node: '__team-results__', tab: 'members' }
+    usePerformanceProjectContextStore().setNavigation(navigationOf(1, { can_view_team_results: true }))
+    vi.spyOn(api, 'get').mockResolvedValue({ data: { fields: [], column_keys: null } })
+    vi.spyOn(resultViewApi, 'members').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 })
+    vi.spyOn(resultViewApi, 'detail').mockResolvedValue({
+      ...task, editable: false, submit_allowed: false, default_active_tab: stage.key,
+      management_tabs: [{ ...stage, employee_no: member.employee_no, task_kind: kind, form_schema: [], answers: {}, can_remind: false }],
+      stage_views: [{ ...stage, node_type: kind, task_kind: explicitKind ? kind : null, can_fill: true, empty: false, anonymous: false }],
+    })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      wrapper.getComponent(ProjectMemberListPanel).vm.$emit('select-member', member)
+      await flushPromises()
+      document.body.querySelector<HTMLButtonElement>('.performance-stage-empty__fill')!.click()
+      await flushPromises()
+      expect(push).toHaveBeenCalledWith(`/performance/review/template-task?task_id=${id}&project_id=3&node=${stage.node_id}&employee_no=E091&cycle_id=1`)
+    } finally { wrapper.unmount() }
+    routeQuery = Object.fromEntries(new URL(push.mock.lastCall![0], 'http://localhost').searchParams)
+    const load = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ ...task, editable: true, submit_allowed: true })
+    const workspace = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { plugins: [pinia] } })
+    try {
+      await flushPromises()
+      expect(load).toHaveBeenCalledWith(String(id), member.employee_no, { view: 'edit' })
+    } finally { workspace.unmount() }
+  })
+
   it.each(['manager', 'team', 'focus'] as const)('limits the overdue locked final notice to the manager and team member lists: %s', async entry => {
     const manager = entry === 'manager'
     const member = { id: 91, task_id: 22, employee_no: 'E091', display_name: '范围内成员', project_id: 1, root_review_id: 91, can_view_detail: true, status: 'completed' as const }
