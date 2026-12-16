@@ -1,6 +1,6 @@
 import type { PerformanceReviewNode } from '@/api/performance'
 
-export function performanceTaskEntryRoute(node: PerformanceReviewNode, projectId: number | undefined, employeeNo?: string) {
+export function performanceTaskEntryRoute(node: Partial<PerformanceReviewNode> & Pick<PerformanceReviewNode, 'node_id'>, projectId: number | undefined, employeeNo?: string) {
   if (node.entry_mode !== 'template_task' || !node.task_id) return null
   const routes: Record<string, string> = {
     work_summary: '/performance/review/self-summary',
