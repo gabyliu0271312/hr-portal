@@ -136,7 +136,7 @@ onMounted(loadList)
 </script>
 
 <template>
-  <PerformanceListPage title="流程编排">
+  <PerformanceListPage class="pipeline-list" title="流程编排">
     <PerformanceListToolbar
       v-model:keyword="keyword"
       search-placeholder="搜索流程名称或编码"
@@ -195,6 +195,25 @@ onMounted(loadList)
 </template>
 
 <style scoped>
+.pipeline-list {
+  box-sizing: border-box;
+  height: auto;
+  min-height: 100%;
+  padding: var(--ui-page-padding);
+}
+.pipeline-list :deep(.list-page-heading) {
+  height: auto;
+  margin-bottom: var(--performance-page-title-gap);
+}
+.pipeline-list :deep(.list-page-title) {
+  font-size: var(--ui-page-title-size);
+  font-weight: var(--ui-page-title-weight);
+  line-height: var(--ui-page-title-line-height);
+  color: var(--ui-page-title-color);
+}
+.pipeline-list :deep(.list-page-content) {
+  padding: var(--ui-surface-padding-block) var(--ui-surface-padding);
+}
 .tagged-value, .row-actions { display: flex; align-items: center; gap: var(--spacing-2); }
 .row-actions { gap: var(--spacing-3); }
 .tagged-value + .tagged-value { margin-top: var(--spacing-1); }
