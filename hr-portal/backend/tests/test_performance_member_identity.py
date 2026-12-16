@@ -228,7 +228,8 @@ async def test_reminder_endpoint_hydrates_only_selected_page(monkeypatch, identi
         {"project_id": 2, "task_id": 2, "employee_no": "E1", "selectable": False},
     ]
     monkeypatch.setattr(routes, "_completion_reminder_rows", AsyncMock(return_value=items))
-    page = await routes.project_management_reminder_people(1, "manager-review", None, None, 1, 1, object(), identity_db)
+    page = await routes.project_management_reminder_people(1, "manager-review", None, None, 1, 1, _tag_context(), identity_db)
+    assert page["can_remind"] and page["selectable_count"] == 1
     assert page["total"] == 2 and len(page["items"]) == 1
     assert page["items"][0]["identity_status"]["live_employment_status"] == "离职"
     assert "identity_status" not in items[1]
@@ -237,7 +238,7 @@ async def test_reminder_endpoint_hydrates_only_selected_page(monkeypatch, identi
 @pytest.mark.asyncio
 async def test_result_opening_hydrates_reviewee_after_permission_and_paging(monkeypatch, identity_db):
     from app.performance import projects_router as routes
-    project = SimpleNamespace(id=1, name="项目")
+    project = SimpleNamespace(id=1, name="项目", cycle_ref="C1")
     member = SimpleNamespace(snapshot_id=10, employee_no="E1", display_name="员工")
     similar = SimpleNamespace(snapshot_id=11, employee_no="E10", display_name="同名员工")
     denied = SimpleNamespace(snapshot_id=11, employee_no="DENIED", display_name="隐藏人员")
@@ -249,9 +250,12 @@ async def test_result_opening_hydrates_reviewee_after_permission_and_paging(monk
         return [routes.ResultOpeningPerson(employee_no=person.employee_no, display_name=person.display_name, project_id=project.id, project_name=project.name, can_open=True) for project, person in rows], []
     monkeypatch.setattr(routes, "_result_opening_rows", opening_rows)
     identity_db.get = AsyncMock(return_value=None)
-    scope = dict(context=SimpleNamespace(management_role=None), db=identity_db)
+    scope = dict(context=_tag_context(), db=identity_db)
     unfiltered = await routes.result_opening_people(1, page=1, page_size=1, keyword=None, **scope)
     assert unfiltered.total == 2 and len(unfiltered.items) == 1
+    hidden = await routes.result_opening_people(1, page=1, page_size=1, keyword=None, employee_no="E1", context=_tag_context("E1"), db=identity_db)
+    assert hidden.total == 0 and hidden.items == []
+    assert [person.employee_no for _, person in routes._result_opening_candidates.await_args.args[0]] == ["E10", "DENIED"]
     result = await routes.result_opening_people(1, page=1, page_size=1, keyword=None, employee_no="E1", **scope)
     assert result.total == 1 and [item.employee_no for item in result.items] == ["E1"]
     assert result.items[0].identity_status["live_employment_status"] == "离职"
@@ -277,6 +281,7 @@ async def test_feedback_reviewee_and_invite_reviewer_use_different_history_bound
                              ("_evaluation_node", node), ("_project_nodes", [node]),
                              ("_latest_member_snapshot_id", 10), ("_snapshot_people", [person])]:
             monkeypatch.setattr(module, name, AsyncMock(return_value=result))
+    monkeypatch.setattr(feedback, "reviewer_360_invitation_tip", AsyncMock(return_value=None))
     monkeypatch.setattr(feedback, "_resolve_cycle_member_employee", AsyncMock(return_value="ACTOR"))
     monkeypatch.setattr(feedback, "_reviewer_tasks", AsyncMock(return_value=[task,
         SimpleNamespace(**{**vars(task), "id": 2}),

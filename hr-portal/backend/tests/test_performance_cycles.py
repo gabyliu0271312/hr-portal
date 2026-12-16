@@ -707,8 +707,11 @@ async def test_360_giveup_locks_cycle_project_task_and_rechecks_submitted(monkey
             return SimpleNamespace() if statement.column_descriptions[0]["entity"] is PerformanceCycle else task
         async def refresh(self, record, **kwargs):
             calls.append((record, kwargs))
+    from app.performance.auth_context import PerformanceAccessContext
+    actor = PerformanceAccessContext("PORTAL_USER", 1, "R1", None, (), (), (), effective_employee_no="R1")
+    task.target_employee_no = "E1"
     with pytest.raises(HTTPException) as error:
-        await feedback.giveup_voluntary_evaluation(7, feedback.GiveUpPayload(task_id=8), context=object(), db=Db())
+        await feedback.giveup_voluntary_evaluation(7, feedback.GiveUpPayload(task_id=8), context=actor, db=Db())
     assert error.value.status_code == 409 and error.value.detail == "TASK_ALREADY_SUBMITTED"
     assert calls[0].column_descriptions[0]["entity"] is PerformanceCycle
     assert calls[0]._for_update_arg is not None
@@ -921,6 +924,11 @@ class _CycleSummaryDb:
             return _PeopleResult(projects)
         if entity is PerformanceTemplateWorkflow:
             return _PeopleResult([workflow for workflow in self.workflows if workflow.template_id in params["template_id_1"]])
+        if "project_id_1" in params:
+            return SimpleNamespace(all=lambda: [(pid, ["ADMIN", "C"]) for pid in params["project_id_1"]])
+        if isinstance(params["cycle_ref_1"], str):
+            assert "ADMIN" in params["employee_no_1"]
+            return SimpleNamespace(all=lambda: [(params["cycle_ref_1"], 4, 2)])
         return SimpleNamespace(all=lambda: [(ref, 5, 2) for ref in params["cycle_ref_1"]])
 
 
@@ -943,7 +951,8 @@ async def test_cycle_list_and_detail_return_only_visible_administrator_avatars(m
     avatars = {"A": {"avatar_url": "https://image.test/a"}, "B": {"avatar_fallback_text": "乙"}}
     cache = AsyncMock(return_value=avatars)
     monkeypatch.setattr("app.people_avatar.load_avatar_fields", cache)
-    context = SimpleNamespace(permission_codes=("performance.projects.manage",), role_grants=[
+    context = SimpleNamespace(permission_codes=("performance.projects.manage",), subject_type="PORTAL_USER", subject_id=1,
+        effective_employee_no="ADMIN", operator_user_id=None, switch_session_id=None, feishu_employee_session=False, role_grants=[
         SimpleNamespace(scope_type="PROJECT", scope_ref=p.project_ref) for p in (projects[0], projects[2])])
     app = FastAPI()
     app.include_router(cycles_router.router)
@@ -1413,7 +1422,7 @@ async def test_cycle_people_route_allows_only_cycle_managers(monkeypatch):
     cycle = PerformanceAccessContext(
         subject_type="PORTAL_USER", subject_id=1, display_name="管理员", account_type=None,
         portal_entry_permissions=("performance.admin",), role_grants=(),
-        permission_codes=("performance.cycles.manage",),
+        permission_codes=("performance.cycles.manage",), effective_employee_no="ADMIN",
     )
     project = PerformanceAccessContext(
         subject_type="PORTAL_USER", subject_id=2, display_name="项目管理员", account_type=None,
@@ -1430,6 +1439,17 @@ async def test_cycle_people_route_allows_only_cycle_managers(monkeypatch):
     assert candidates["total"] == 2
     exact = await cycles_router.page_cycle_people(1, keyword=None, employee_no="E001", offset=0, limit=10, context=cycle, db=object())
     assert exact["total"] == 1 and exact["items"][0]["employee_no"] == "E001"
+    from dataclasses import replace
+    own = replace(cycle, effective_employee_no="E001")
+    visible = await cycles_router.page_cycle_people(1, keyword="e001", offset=0, limit=1, context=own, db=object())
+    assert visible["total"] == 1 and visible["items"][0]["employee_no"] == "E0010"
+    with pytest.raises(HTTPException) as missing:
+        await cycles_router.get_cycle_person_change_records(1, "E001", own, object())
+    assert missing.value.status_code == 404
+    with pytest.raises(HTTPException) as project_error_self:
+        await cycles_router.import_cycle_project_managers(1, cycles_router.ProjectManagerImportIn(
+            reason="测试", people=[{"target_employee_no": " E001 ", "manager_employee_no": "E0010"}]), own, object())
+    assert project_error_self.value.status_code == 403
     with pytest.raises(HTTPException) as search_error:
         await cycles_router.page_cycle_people(1, keyword="e001", offset=0, limit=50, context=project, db=object())
     assert search_error.value.status_code == 403
@@ -2322,8 +2342,9 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract(mon
     app.include_router(cycles_router.router, prefix="/api/v1")
     app.dependency_overrides[cycles_router.get_session] = session
     permissions = ("performance.projects.manage",)
+    viewer_no = "IMPORTER"
     app.dependency_overrides[cycles_router.get_performance_access_context] = lambda: PerformanceAccessContext(
-        subject_type="PORTAL_USER", subject_id=11, display_name="导入人", account_type=None,
+        subject_type="PORTAL_USER", subject_id=11, display_name="导入人", account_type=None, effective_employee_no=viewer_no,
         portal_entry_permissions=("performance.admin",), role_grants=(), permission_codes=permissions,
     )
     avatars = AsyncMock(return_value={
@@ -2408,6 +2429,14 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract(mon
         assert load_workbook(BytesIO(empty.content)).active["A1"].value is None
         assert (await client.get(other_cycle)).json()["options"] == {"projects": [], "members": [], "managers": []}
         avatars.assert_not_awaited()
+        viewer_no = "001"
+        hidden = (await client.get(root)).json()
+        assert hidden["total"] == 1 and hidden["items"][0]["member_employee_no"] == "004"
+        assert {option["value"] for option in hidden["options"]["members"]} == {"004"}
+        hidden_file = await client.get(f"{root}/export", params={"member": "001"})
+        assert load_workbook(BytesIO(hidden_file.content)).active["A1"].value is None
+        assert (await submit(valid)).status_code == 403
+        viewer_no = "IMPORTER"
 
         def relate(project, member, manager):
             return [project, None, None, None, member, None, None, None, None, manager]

@@ -448,6 +448,9 @@ describe('PerformanceReview', () => {
     drawer.vm.$emit('remind', { task_id: 82, node_id: 'appeal', employee_no: 'E001', can_remind: true })
     await flushPromises()
     expect(wrapper.getComponent(PerformanceMemberReminderDialog).props()).toMatchObject({ modelValue: true, context: { projectId: 3, cycleId: 1, employeeNo: 'E001', nodeId: 'appeal', targetTaskId: 82 } })
+    await wrapper.setProps({ cycleId: 2 })
+    expect(wrapper.findComponent(PerformanceReviewEvaluationDrawer).exists()).toBe(false)
+    expect(wrapper.getComponent(PerformanceMemberReminderDialog).props()).toMatchObject({ modelValue: false, context: null })
     wrapper.unmount()
   })
 

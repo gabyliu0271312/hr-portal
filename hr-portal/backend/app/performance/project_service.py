@@ -1513,7 +1513,7 @@ class PerformanceProjectService:
     def _select_people(cls, people, settings):
         return cls._matching_people(people, settings)
 
-    async def calibration_rule_preview(self, project, payload, rule):
+    async def calibration_rule_preview(self, project, payload, rule, *, excluded=frozenset()):
         _, _, _, settings = self._validate_payload({**self.serialize(project), **payload}, project.settings or {})
         flow = self._validate_flow_settings({"node_settings": {"preview": {"calibration": {"phases": [{"rules": [rule]}]}}}})
         rule = flow["node_settings"]["preview"]["calibration"]["phases"][0]["rules"][0]
@@ -1533,7 +1533,7 @@ class PerformanceProjectService:
             task_people, _ = self._classify_people(people, settings, cycle)
             people_by_no = {person.employee_no: person for person in people}
         try:
-            result = match_calibration_rule(rule, people_by_no, [person.employee_no for person in task_people])
+            result = match_calibration_rule(rule, people_by_no, [person.employee_no for person in task_people if person.employee_no not in excluded])
         except ValueError as exc:
             raise ProjectValidationError(str(exc)) from exc
         result.pop("assignments")
@@ -1557,24 +1557,45 @@ class PerformanceProjectService:
             })
         return {**result, "people": rows}
 
-    async def calibration_preview(self, project, payload):
+    async def calibration_preview(self, project, payload, *, excluded=frozenset()):
+        from app.performance.calibration_service import visible_calibration_rule
         _, _, _, settings = self._validate_payload({**self.serialize(project), **payload}, project.settings or {})
         if project.status == PROJECT_STATUS_STARTED:
             snapshots = (await self.db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id, PerformanceProjectNodeSnapshot.node_type == "calibration"))).scalars().all()
-            return {node.node_id: (node.config or {}).get("calibration") for node in snapshots}
-        cycle = await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
-        _, people = await self._cycle_snapshot_people(cycle)
-        task_people, _report_only = self._classify_people(people, settings, cycle)
-        workflow = await self.db.get(PerformanceTemplateWorkflow, settings.get("template_id"))
-        nodes = [node for node in (workflow.nodes if workflow else []) if node.get("node_type") == "calibration"]
-        try:
-            await validate_executor_roles(self.db, [normalize_executor_identity(node) for node in nodes])
-            return {node["node_id"]: resolve_calibration(node, settings.get("flow_settings") or {}, {person.employee_no: person for person in people}, [person.employee_no for person in task_people]) for node in nodes}
-        except ValueError as exc:
-            raise ProjectValidationError(str(exc)) from exc
+            preview = {node.node_id: deepcopy((node.config or {}).get("calibration")) for node in snapshots}
+            if excluded and preview:
+                _, task_people, _ = await self.project_audience(project)
+        else:
+            cycle = await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+            _, people = await self._cycle_snapshot_people(cycle)
+            task_people, _report_only = self._classify_people(people, settings, cycle)
+            workflow = await self.db.get(PerformanceTemplateWorkflow, settings.get("template_id"))
+            nodes = [node for node in (workflow.nodes if workflow else []) if node.get("node_type") == "calibration"]
+            try:
+                await validate_executor_roles(self.db, [normalize_executor_identity(node) for node in nodes])
+                preview = {node["node_id"]: resolve_calibration(node, settings.get("flow_settings") or {}, {person.employee_no: person for person in people}, [person.employee_no for person in task_people]) for node in nodes}
+            except ValueError as exc:
+                raise ProjectValidationError(str(exc)) from exc
+        for calibration in preview.values():
+            if not calibration:
+                continue
+            assigned = set()
+            for phase in calibration.get("phases") or []:
+                for source in phase.get("rule_sources") or []:
+                    source.pop("self_excluded", None)
+                    if source.get("rule"):
+                        source["rule"] = visible_calibration_rule(source["rule"], excluded)
+                for item in [phase, *(phase.get("rule_sources") or [])]:
+                    if "assignments" in item:
+                        item["assignments"] = [row for row in item["assignments"] if row["employee_no"] not in excluded]
+                assigned.update(row["employee_no"] for row in phase.get("assignments") or [])
+            if excluded:
+                evaluated = {person.employee_no for person in task_people} - excluded
+                calibration.update(evaluated_count=len(evaluated), assigned_count=len(assigned & evaluated), unassigned_count=len(evaluated - assigned))
+        return preview
 
-    async def calibration_details(self, project, payload):
-        preview = await self.calibration_preview(project, payload)
+    async def calibration_details(self, project, payload, *, excluded=frozenset()):
+        preview = await self.calibration_preview(project, payload, excluded=excluded)
         if not preview:
             return {}
         if project.status == PROJECT_STATUS_STARTED:
@@ -1590,10 +1611,12 @@ class PerformanceProjectService:
             cycle = await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
             _, people = await self._cycle_snapshot_people(cycle)
             task_people, _ = self._classify_people(people, settings, cycle)
-        evaluated = sorted({str(person.employee_no) for person in task_people})
+        evaluated = sorted({str(person.employee_no) for person in task_people} - excluded)
         people_by_no = {str(person.employee_no): person for person in people}
         rows = []
         for employee_no, person in sorted(people_by_no.items()):
+            if employee_no in excluded:
+                continue
             supervisor = people_by_no.get(getattr(person, "direct_supervisor_employee_no", None))
             hrbp_no = normalize_roster_text(getattr(person, "hrbp_employee_no", None))
             hrbp = people_by_no.get(hrbp_no)

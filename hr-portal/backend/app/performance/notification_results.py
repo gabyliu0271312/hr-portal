@@ -620,7 +620,7 @@ async def guard_allows(db, recipient, guard):
     if kind in {"result:calibration", "result:calibration_merge"}:
         members = guard["members"] if kind == "result:calibration_merge" else {employee_no: guard["member_id"]}
         cycle = await _cycle(db, project)
-        if cycle is None or not members:
+        if cycle is None or not members or recipient in members:
             return False
         for target, member_id in members.items():
             member = await _member(db, project, target)
@@ -648,6 +648,8 @@ async def guard_allows(db, recipient, guard):
     if appeal is None or appeal.project_id != project.id or appeal.employee_no != employee_no:
         return False
     task_id = guard.get("task_id")
+    if task_id is not None and recipient == employee_no:
+        return False
     if kind == "result:withdrawn":
         if recipient == employee_no or appeal.withdrawn_at is None or appeal.version != guard["version"] or task_id is None:
             return False

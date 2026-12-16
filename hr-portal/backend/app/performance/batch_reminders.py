@@ -90,7 +90,7 @@ async def reminder_projects(cycle_id, result_kind, context, db):
     if result_kind == "team" and not context.management_role:
         from app.performance.result_view_scope import TEAM_RESULT_KIND, resolve_result_view_scope
         scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=TEAM_RESULT_KIND)
-        if not scope.employee_nos:
+        if not scope.scopes:
             raise HTTPException(403, "RESULT_VIEW_FORBIDDEN")
         return [(project, scope.scopes[project.id]) for project in scope.projects]
     return await shared._managed_completion_projects(cycle_id, context, db)
@@ -362,7 +362,14 @@ async def dispatch(job, db):
     candidates = []
     regroup = set()
     expected_handlers = None
+    from app.performance.self_exclusion import excluded_employee_nos
+
+    excluded_by_cycle = {}
     for task, node, project in tasks:
+        if project.cycle_ref not in excluded_by_cycle:
+            excluded_by_cycle[project.cycle_ref] = await excluded_employee_nos(db, context, project.cycle_ref)
+        if task.target_employee_no in excluded_by_cycle[project.cycle_ref]:
+            continue
         handlers = tuple(sorted(handlers_by_id[task.id]))
         if str(task.id) in recent:
             continue

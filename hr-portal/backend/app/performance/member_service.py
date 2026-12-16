@@ -35,7 +35,8 @@ async def search_visible_members(db, context, authorized, keyword):
     department = func.coalesce(func.nullif(member.organization_ref, ''), *(
         func.nullif(func.trim(getattr(member, key)), '') for key in reversed(ORGANIZATION_FIELDS)))
     if not dynamic:
-        visible = [project.id for project, scope in authorized if 'department' in rules['hrbp' if scope is not None else 'activity_manager']]
+        visible = [project.id for project, scope in authorized
+                   if 'department' in rules['hrbp' if await routes._limited_project_role(context, project, db, scope) else 'activity_manager']]
         department = case((pid.in_(visible), department), else_=None)
     statement = select(pid.label('project_id'), member.id, member.employee_no, member.display_name,
         member.direct_supervisor_employee_no, member.organization_ref, department.label('department')).join_from(
@@ -282,6 +283,8 @@ async def remove_member(db, project, employee_no, *, actor_type, actor_id,
         for phase in phases:
             for source in phase.get("rule_sources") or []:
                 source["assignments"] = [item for item in source.get("assignments") or [] if item["employee_no"] != employee_no]
+                if "self_excluded" in source:
+                    source["self_excluded"] = [no for no in source["self_excluded"] if no != employee_no]
             phase["assignments"] = [item for item in phase.get("assignments") or [] if item["employee_no"] != employee_no]
         assigned = {item["employee_no"] for phase in phases for item in phase.get("assignments") or []}
         frozen.update({"phases": phases, "evaluated_count": len(generation_nos), "assigned_count": len(assigned), "unassigned_count": len(set(generation_nos) - assigned)})

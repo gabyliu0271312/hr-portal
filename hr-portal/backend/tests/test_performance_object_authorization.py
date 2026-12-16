@@ -193,7 +193,8 @@ class _FocusDb:
         if "FROM performance_hrbp_permissions" in text:
             return self.permission
         if "FROM performance_project_member_snapshots" in text:
-            return SimpleNamespace(id=statement.compile().params["project_id_1"])
+            project_id = statement.compile().params["project_id_1"]
+            return project_id if "max(" in text else SimpleNamespace(id=project_id)
         raise AssertionError(text)
 
     async def execute(self, statement):
@@ -266,6 +267,7 @@ def focus_auth(monkeypatch):
     db = _FocusDb()
     context = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ())
     actor = AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor"))
+    monkeypatch.setattr("app.performance.auth_context.resolve_trusted_performance_actor", AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor")))
     monkeypatch.setattr("app.performance.authorization_service.resolve_trusted_performance_actor", actor)
     monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", AsyncMock(return_value=set()))
     service = PerformanceObjectAuthorizationService(db)
@@ -367,6 +369,7 @@ def named_focus_client(monkeypatch):
     db = _NamedFocusDb()
     context = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
     actor = AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor"))
+    monkeypatch.setattr("app.performance.auth_context.resolve_trusted_performance_actor", AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor")))
     monkeypatch.setattr("app.performance.management_scope.resolve_trusted_performance_actor", actor)
     monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", AsyncMock(return_value=set()))
     app = FastAPI()
@@ -498,20 +501,18 @@ async def test_focus_direct_scope_and_disabled_directory(focus_auth):
 
 
 @pytest.mark.asyncio
-async def test_focus_admin_with_cycles_manage_gets_full_scope_without_employee_identity(focus_auth):
+async def test_focus_admin_with_cycles_manage_excludes_own_employee(focus_auth):
     db, _, actor, facade = focus_auth
-    # 系统管理员：PORTAL_USER + performance.cycles.manage，无员工身份（resolve 不要求 employee）
     admin_context = PerformanceAccessContext(
         "PORTAL_USER", 9, "管理员", None, ("performance.app", "performance.admin"),
         (), ("performance.cycles.manage",),
     )
     _, people = await facade.resolve_focus_group_member_scope(admin_context, cycle_ref="C", group=db.group)
-    assert {person.employee_no for person in people} == {"actor", "A", "B"}
+    assert {person.employee_no for person in people} == {"A", "B"}
     actor.assert_not_awaited()
-    # 项目版同样全量放行
     db.group.tab = "project"
     _, people = await facade.resolve_focus_group_member_scope(admin_context, cycle_ref="C", group=db.group)
-    assert {person.employee_no for person in people} == {"actor", "A", "B"}
+    assert {person.employee_no for person in people} == {"A", "B"}
     # 无 cycles.manage 的 PORTAL_USER 仍走原员工门禁（不进入管理员分支）
     db.group.tab = "semester"
     actor.return_value = TrustedPerformanceActor("EMPLOYEE", "actor")

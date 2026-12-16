@@ -12,7 +12,7 @@ from app.performance.models import PerformanceProject, PerformanceResultOpening
 def reference(monkeypatch):
     record = {"opening_id": 21, "cycle_name": "历史周期", "start_at": "2025-01-01", "end_at": "2025-06-30",
               "ratings": [{"name": "绩效评级", "value": "良好"}], "detail": None}
-    context = object()
+    context = detail.review.PerformanceAccessContext("EMPLOYEE", 0, "查看人", None, (), (), (), effective_employee_no="MANAGER")
     opening = SimpleNamespace(id=21, project_id=3, cycle_ref="past", employee_no="E001")
     project = SimpleNamespace(id=3, cycle_ref="past")
     member = SimpleNamespace(id=31, snapshot_id=42, employee_no="E001")
@@ -40,6 +40,24 @@ def reference(monkeypatch):
     monkeypatch.setattr(detail.review, "_published_result_binding", binding)
     monkeypatch.setattr(detail.review, "_project_member_detail", member_detail)
     return SimpleNamespace(db=db, context=context, project=project, source=source, binding=binding, member_detail=member_detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("viewers", [("E001", "B"), ("A", "E001"), ("E001", "E001")])
+async def test_historical_self_denied_before_loading_results(reference, monkeypatch, viewers):
+    resolve = AsyncMock(return_value=viewers)
+    monkeypatch.setattr("app.performance.self_exclusion.resolve_performance_viewers", resolve)
+    db = reference.db
+    opening = await db.get(PerformanceResultOpening, 21)
+    db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: [(opening, reference.project, None)]))
+    records = await detail.review._performance_reference_records("now", "E001", db, reference.context)
+    assert records == []
+    resolve.assert_awaited_once_with(db, reference.context, "past")
+    with pytest.raises(HTTPException) as denied:
+        await detail.get_performance_reference_detail(10, 21, reference.context, db, None)
+    assert denied.value.status_code == 404
+    reference.binding.assert_not_awaited()
+    reference.member_detail.assert_not_awaited()
 
 
 @pytest.mark.asyncio

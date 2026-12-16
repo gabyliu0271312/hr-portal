@@ -49,6 +49,8 @@ def data(monkeypatch):
     session.add_all([models.PerformanceAuthorizationSnapshotPerson(id=index, snapshot_id=1, employee_no=employee, display_name=f"姓名{employee}") for index, employee in enumerate(("E1", "E2", "H", "SECRET"), 1)])
     session.commit()
     db = AsyncDb(session)
+    from app.performance import self_exclusion
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(side_effect=lambda *_: {actor.actor_ref}))
     monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(side_effect=lambda *_args, **_kwargs: actor))
     monkeypatch.setattr(routes, "_self_summary_task", AsyncMock(side_effect=lambda identity, *_args, **_kwargs: (session.get(models.PerformanceNodeTask, identity), nodes[0])))
     monkeypatch.setattr(routes, "_get_cycle", AsyncMock(return_value=SimpleNamespace(cycle_ref="c")))
@@ -66,6 +68,83 @@ def formal_results(data):
     data.session.add(models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {"include_final_result": True}}))
     data.session.commit()
     return {member.employee_no: member for member in data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == 100))}
+
+
+def test_self_calibration_excludes_pairs_per_phase_and_incremental_source():
+    from app.performance.calibration_service import calibration_skipped_for_self, extend_calibration_member, resolve_calibration
+
+    def rule(identity, *handlers):
+        return {"rule_id": identity, "scope": "PROJECT_ALL", "subject_groups": [{"conditions": [
+            {"field": "employee", "operator": "INCLUDE", "values": list(handlers)}]}]}
+
+    phases = [{"phase_id": "one", "rules": [rule("a", "A")]}]
+    flow = {"node_settings": {"cal": {"calibration": {"phases": phases}}}}
+    people = {employee: SimpleNamespace() for employee in ("A", "C", "D")}
+    node = SimpleNamespace(node_id="cal", node_type="calibration", config={})
+    first = resolve_calibration({"node_id": "cal"}, flow, people, ["A"], require_complete=True)
+    node.config = {"calibration": first}
+    assert first["phases"][0]["assignments"] == []
+    assert calibration_skipped_for_self(node, "A") and not calibration_skipped_for_self(node, "D")
+    assert routes._previous_finished("A", node, []) and not routes._previous_finished("D", node, [])
+    phases.append({"phase_id": "two", "rules": [rule("b", "A", "C"), rule("c", "C")]})
+    frozen = resolve_calibration({"node_id": "cal"}, flow, people, ["D"], require_complete=True)
+    node.config = {"calibration": frozen}
+    added, delta = extend_calibration_member(node, flow, people, ["D"], "A")
+    assert delta[0]["assignments"] == []
+    assert [(row["handler_ref"], row["employee_no"], row["source_rule_ids"]) for row in delta[1]["assignments"]] == [("C", "A", ["b", "c"])]
+    assert not calibration_skipped_for_self(SimpleNamespace(config={"calibration": added}), "A")
+    assert all(item["handler_ref"] != item["employee_no"] for phase in added["phases"] for source in phase["rule_sources"] for item in source["assignments"])
+    phases[0]["rules"] = []
+    with pytest.raises(ValueError, match="校准规则"):
+        resolve_calibration({"node_id": "cal"}, flow, people, ["A"], require_complete=True)
+
+
+@pytest.mark.asyncio
+async def test_started_calibration_preview_omits_hidden_unassigned_and_internal_markers(data, monkeypatch):
+    from app.performance.project_service import PerformanceProjectService
+    service = PerformanceProjectService(data.db)
+    project = data.projects[0]
+    monkeypatch.setattr(service, "serialize", lambda *_: {})
+    monkeypatch.setattr(service, "_validate_payload", lambda *_: (None, None, None, {}))
+    monkeypatch.setattr(service, "project_audience", AsyncMock(return_value=([], [SimpleNamespace(employee_no=no) for no in ("E1", "E2", "SECRET")], [])))
+    frozen = deepcopy(data.nodes[0].config)
+    source = frozen["calibration"]["phases"][0]["rule_sources"][0]
+    source.update(self_excluded=["SECRET"], assignments=[{"employee_no": "E1"}, {"employee_no": "E2"}])
+    data.nodes[0].config = frozen
+    data.session.commit()
+    result = (await service.calibration_preview(project, {}, excluded={"SECRET", "E1"}))["cal"]
+    assert result["assigned_count"] == result["evaluated_count"] == 1
+    assert result["unassigned_count"] == 0 and "self_excluded" not in str(result)
+    assert "E1" not in str(result) and "SECRET" not in str(result)
+    assert source["self_excluded"] == ["SECRET"] and len(source["assignments"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_switched_calibration_cannot_complete_operator_task_or_read_scope_names(data, monkeypatch):
+    from app.performance import self_exclusion
+    snapshot = deepcopy(data.nodes[0].config)
+    rule = snapshot["calibration"]["phases"][0]["rule_sources"][0]["rule"]
+    rule.update(scope="RULE", scope_groups=[{"conditions": [{"field": "employee", "operator": "INCLUDE", "values": ["E1", "E2"]}]}])
+    data.nodes[0].config = snapshot
+    data.session.commit()
+    original = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    switched = object()
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(side_effect=lambda db, context, cycle: {"H", "E1"} if context is switched else {"H"}))
+    result = await workspace.list_scopes(data.db, 1, switched)
+    assert result["pending_member_count"] == 2 and len(result["tasks"]) == 4
+    row = result["tasks"][0]
+    assert row["member_count"] == 1 and "E1" not in str(row)
+    assert rule["scope_groups"][0]["conditions"][0]["values"] == ["E1", "E2"]
+    with pytest.raises(HTTPException) as denied:
+        await workspace.resolve_scope(data.db, 1, "cal", original[1]["scope_key"], switched)
+    assert denied.value.status_code == 404
+    payload = routes.CalibrationCompletionPayload(node_id="cal", phase_id="p1", scope_key=row["scope_key"])
+    preview = await completion.preview_completion(data.db, 1, payload, switched)
+    assert preview["total_count"] == 1
+    await completion.confirm_completion(data.db, 1, routes.CalibrationCompletionConfirmPayload(**payload.model_dump(), scope_version=preview["scope_version"]), switched)
+    assert data.tasks[0].calibration_completed_at is None and data.tasks[1].calibration_completed_at is not None
+    direct = await completion.preview_completion(data.db, 1, payload, None)
+    assert direct["total_count"] == 2 and direct["completed_count"] == 1 and not direct["completed"]
 
 
 @pytest.mark.asyncio
@@ -405,6 +484,7 @@ def delegation_notices(data, monkeypatch):
 
     cycle = SimpleNamespace(id=1, cycle_ref="c", name="年度周期",
         start_at=datetime(2026, 11, 1, 16, tzinfo=UTC), end_at=datetime(2027, 1, 1, 16, tzinfo=UTC))
+    data.session.add(models.PerformanceAuthorizationSnapshotPerson(snapshot_id=1, employee_no="PARENT", display_name="姓名PARENT"))
     monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
     send = AsyncMock()
     monkeypatch.setattr(notices, "enqueue", send)
@@ -422,8 +502,8 @@ async def test_calibration_assisted_grant_uses_direct_parent_scope(data, delegat
     notices, send = delegation_notices
     send.return_value = True
     project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
-    root = grant(data, 81, task.id, "E1") if nested else None
-    parent = "E1" if root else "H"
+    root = grant(data, 81, task.id, "PARENT") if nested else None
+    parent = "PARENT" if root else "H"
     record = grant(data, 82, task.id, "SECRET", parent=root.id if root else None)
     record.grantor_employee_no = parent if self_grant else "ADMIN"
     record.authorization_settings = {**record.authorization_settings, "notify_original": notify}
@@ -528,11 +608,11 @@ async def test_calibration_assisted_revoke_only_notifies_direct_parent_and_lost_
     now = datetime.now(UTC)
     start = now + timedelta(days={"started": -1, "future": 1, "expired": -10}[window])
     monkeypatch.setattr(routes, "_task_window", lambda *_: (start, start + timedelta(days=2)))
-    root = grant(data, 81, task.id, "E1") if nested else None
+    root = grant(data, 81, task.id, "PARENT") if nested else None
     record = grant(data, 82, task.id, "SECRET", parent=root.id if root else None)
     record.authorization_settings = {**record.authorization_settings, "notify_original": notify}
     child = grant(data, 83, task.id, "E2", parent=record.id)
-    parent = "E1" if nested else "H"
+    parent = "PARENT" if nested else "H"
     actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref=parent if self_revoke else "ADMIN")
     data.session.commit()
     previous = await notices.capture_delegation_revoke(data.db, project, node, task)
@@ -573,7 +653,7 @@ async def test_delegation_notices_revoke_only_effectively_lost_calibration_desce
     assert previous == {"H", "E1", "SECRET", "E2"}
     root.status, child.status, grandchild.status = "REVOKED", "REPLACED", "REPLACED"
     await notices.enqueue_delegation_revoked(data.db, data.actor, [(project, node, task, root, previous)], datetime.now(UTC))
-    assert {call.args[3] for call in send.await_args_list} == {"E1", "E2"}
+    assert {call.args[3] for call in send.await_args_list} == {"E2"}
     for call in send.await_args_list:
         assert call.args[6] is None
         assert await notices.guard_allows(data.db, call.args[3], call.kwargs["guard"])

@@ -15,10 +15,11 @@ def _permission_context(*permissions: str):
 
     async def active_context() -> PerformanceAccessContext:
         return PerformanceAccessContext(
-            subject_type="SYSTEM_ACCOUNT",
+            subject_type="PORTAL_USER",
             subject_id=1,
             display_name="测试管理员",
-            account_type="PERFORMANCE_ADMIN",
+            account_type=None,
+            effective_employee_no="TEST_ADMIN",
             portal_entry_permissions=(),
             role_grants=(),
             permission_codes=list(permissions),
@@ -77,7 +78,7 @@ class _StubDb:
         self.deleted = []
         self.audit_events = []
 
-    async def get(self, model, ident):
+    async def get(self, model, ident, **kwargs):
         from app.performance.models import PerformanceCycle
         if model is PerformanceCycle:
             return self.cycle if ident == self.cycle.id else None
@@ -209,6 +210,30 @@ def _make_app(session, permissions, *, context_override=None):
     app.dependency_overrides[focus_groups_router.get_session] = lambda: session
     app.dependency_overrides[get_performance_access_context] = context_override or _permission_context(*permissions)
     return httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+async def test_focus_group_switched_editor_preserves_hidden_members(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from app.performance import self_exclusion
+
+    group = _StubGroup(7, "cycle:1", "semester", "研发", ["A", "B", "C"], "manual")
+    db = _StubDb(_StubCycle(1), [group])
+    actor = replace(await _permission_context("performance.cycles.manage")(), effective_employee_no="B",
+                    switch_session_id="s", operator_user_id=10)
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(return_value=("A", "B")))
+    base = "/api/v1/performance/cycles/1/focus-groups"
+    async with _make_app(db, (), context_override=lambda: actor) as client:
+        assert (await client.get(base)).json()["items"][0]["employee_nos"] == ["C"]
+        assert (await client.get(f"{base}/7")).json()["employee_nos"] == ["C"]
+        payload = {"name": "研发", "scope_setting_mode": 1, "employee_nos": ["D"]}
+        saved = await client.patch(f"{base}/7", json=payload)
+        assert saved.status_code == 200 and saved.json()["employee_nos"] == ["D"]
+        assert group.employee_nos == ["A", "B", "D"]
+        for no in ("A", "B"):
+            assert (await client.patch(f"{base}/7", json={**payload, "employee_nos": [no]})).status_code == 403
+        assert (await client.delete(f"{base}/7")).status_code == 403
+        assert group.employee_nos == ["A", "B", "D"]
 
 
 async def test_focus_groups_list_create_update_delete():
@@ -679,7 +704,7 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
             "cycle_ref": "cycle:1",
             "user_group_id": "",
             "scopes": [[{"key": "department", "condition": "eq", "value": ["研发部"]}]],
-            "owner": {"subject_type": "SYSTEM_ACCOUNT", "subject_id": "1"},
+            "owner": {"subject_type": "PORTAL_USER", "subject_id": "1"},
             "selected": ["E1", "E2"],
             "group_selected": [["E1", "E2"], ["E1"]],
             "group_peoples": [[{"employee_no": no, "display_name": "同名"} for no in group] for group in (("E1", "E2"), ("E1",))],

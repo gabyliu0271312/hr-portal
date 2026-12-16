@@ -23,7 +23,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { performanceFilterPresetApi, projectManagementApi, resultViewApi, type PerformanceFilterPresetScope, type PerformanceMemberFilters, type ProjectManagementCompletionNode } from '@/api/performance'
+import { performanceFilterPresetApi, projectManagementApi, resultViewApi, type PerformanceFilterPresetScope, type PerformanceMemberFilters, type ProjectManagementCompletionNode, type ProjectManagementDepartmentRow, type PerformanceManagementScope } from '@/api/performance'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { useRoute, useRouter } from 'vue-router'
 import PerformanceTaskHeader from '@/components/performance/PerformanceTaskHeader.vue'
@@ -58,18 +58,23 @@ const filterPresetProvider = computed(() => {
 const node = ref<ProjectManagementCompletionNode | null>(null)
 const error = ref('')
 let sequence = 0
-const title = computed(() => executorMode.value ? '结果沟通' : String(route.query.reminder_title || node.value?.title || '绩效任务'))
+const title = computed(() => executorMode.value ? '结果沟通' : node.value?.reminder_title || node.value?.title || '绩效任务')
 const description = computed(() => {
   if (executorMode.value) return '仅展示这条通知中仍待你完成的结果沟通任务'
-  if (route.query.reminder_description) return String(route.query.reminder_description)
   if (!node.value) return ''
-  const rate = route.query.completion_rate ? `${Number(route.query.completion_rate).toFixed(2)}%` : (node.value.completion_rate?.toFixed(2) ?? '--') + '%'
-  const completed = route.query.completed ?? node.value.completed_count ?? '--'
-  const total = route.query.total ?? node.value.total_count ?? '--'
+  if (node.value.reminder_description) return node.value.reminder_description
+  const rate = (node.value.completion_rate?.toFixed(2) ?? '--') + '%'
   const deadline = node.value.deadline_at ? new Date(node.value.deadline_at).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) + '（GMT+8）' : '--'
-  return `完成率：${rate}　|　完成情况：${completed}/${total}　|　截止时间：${deadline}`
+  return `完成率：${rate}　|　完成情况：${node.value.completed_count}/${node.value.total_count}　|　截止时间：${deadline}`
 })
-watch(() => [nodeKey.value, cycleId.value, route.query.management_role, route.query.project_id, executorMode.value, noticeKey.value], async () => {
+function departmentRow(rows: ProjectManagementDepartmentRow[]): ProjectManagementDepartmentRow | undefined {
+  for (const row of rows) {
+    if ((row.id || row.department) === department.value) return row
+    const child = row.children && departmentRow(row.children)
+    if (child) return child
+  }
+}
+watch(scopeKey, async () => {
   const current = ++sequence
   node.value = null
   error.value = ''
@@ -77,11 +82,26 @@ watch(() => [nodeKey.value, cycleId.value, route.query.management_role, route.qu
     if (!/^[0-9a-f]{64}$/.test(noticeKey.value) || !Number.isSafeInteger(cycleId.value) || cycleId.value < 1) error.value = '通知不存在或无权查看'
     return
   }
-  if (route.query.reminder_title && route.query.reminder_description) return
+  const role = route.query.management_role
+  const scope: PerformanceManagementScope = {
+    management_role: role === 'hrbp' || role === 'project_admin' ? role : undefined,
+    project_id: Number(route.query.project_id) || undefined,
+  }
   try {
+    if (department.value) {
+      const report = resultKind.value
+        ? await resultViewApi.departmentCompletion(resultKind.value, cycleId.value)
+        : await projectManagementApi.departmentCompletion(cycleId.value, scope)
+      if (current !== sequence) return
+      const metric = departmentRow(report.rows)?.metrics[nodeKey.value]
+      const column = report.columns.find(item => item.key === nodeKey.value)
+      if (column && metric) node.value = { ...column, ...metric, deadline_at: null, status: 'active' }
+      else error.value = '该部门环节不存在或无权查看'
+      return
+    }
     const result = resultKind.value
       ? await resultViewApi.overview(resultKind.value, cycleId.value)
-      : await projectManagementApi.overview(cycleId.value)
+      : await projectManagementApi.overview(cycleId.value, scope)
     if (current === sequence) node.value = result.completion_nodes?.find(item => item.key === nodeKey.value) || null
   } catch { if (current === sequence) error.value = '绩效环节加载失败，请返回后重试' }
 }, { immediate: true })

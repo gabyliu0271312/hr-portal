@@ -896,17 +896,13 @@ async function handleCompletionAction(payload: { action: 'remind' | 'enable-resu
   }
   if (payload.action !== 'remind' || !activeCycle.value) return
   saveOverviewReturn()
-  const match = payload.description?.match(/完成率：([\d.]+)%[　\s]*\|[　\s]*完成情况：(\d+)\/(\d+)/)
   await router.push({
     name: 'PerformanceProjectReminder',
     query: {
       ...managementQuery(),
       node_key: payload.nodeKey,
-      reminder_title: payload.title,
-      reminder_description: payload.description || '',
       department: payload.departmentPath || '',
       view: overviewViewMode.value,
-      ...(match ? { completion_rate: match[1], completed: match[2], total: match[3] } : {}),
     },
   })
 }

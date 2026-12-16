@@ -364,7 +364,18 @@ async def test_real_sql_api_assignment_reopen_replace_revoke_and_next_request_pe
     context = PerformanceAccessContext('EMPLOYEE', -8, '员工', None, ('performance.app',), grants, permissions,
         effective_employee_no='E8', feishu_employee_session=True, employee_grant_subject_id=8)
     project = SimpleNamespace(id=1, project_ref='P1', cycle_ref='C1', settings={'data_managers': []})
-    assert await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY) is None
+    with pytest.raises(HTTPException) as missing_snapshot:
+        await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY)
+    assert missing_snapshot.value.status_code == 403
+    session.add_all([
+        PerformanceAuthorizationSnapshot(id=1, cycle_ref='C1', status='LOCKED'),
+        PerformanceAuthorizationSnapshotPerson(id=1, snapshot_id=1, employee_no='E8', display_name='员工'),
+        PerformanceProjectMemberSnapshot(id=1, project_id=1, cycle_ref='C1', snapshot_version=1, source_snapshot_id=1),
+        PerformanceProjectMember(id=1, snapshot_id=1, employee_no='E8', display_name='员工'),
+        PerformanceProjectMember(id=2, snapshot_id=1, employee_no='E2', display_name='他人'),
+    ])
+    session.commit()
+    assert await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY) == {'E2'}
     with pytest.raises(HTTPException) as denied:
         await projects._task_management_scope(context, project, db, projects.TASK_CALIBRATION_AUTHORIZATION_KEY)
     assert denied.value.status_code == 403
@@ -657,8 +668,11 @@ async def test_progress_scope_does_not_authorize_tasks_and_owner_rule_is_preserv
     context = PerformanceAccessContext('PORTAL_USER', 8, '员工', None, (), (), ())
     task = SimpleNamespace(id=1, handler_ref='OWNER', target_employee_no='E1')
     node = SimpleNamespace(node_type='evaluation')
-    assert not await projects._authorize_task_delegation(task, node, SimpleNamespace(), context, 'OTHER', None, {1: []}, None)
-    assert await projects._authorize_task_delegation(task, node, SimpleNamespace(), context, 'OWNER', None, {1: []}, None)
+    project = SimpleNamespace(cycle_ref='C1')
+    from dataclasses import replace
+    for actor, allowed in [('OTHER', False), ('OWNER', True), ('E1', False)]:
+        account = replace(context, effective_employee_no=actor)
+        assert await projects._authorize_task_delegation(task, node, project, account, actor, None, {1: []}, None) is allowed
 
 
 def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immediately(api):
@@ -725,10 +739,12 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     session.add(PerformanceRole(id=16, code='performance.project_admin', name='项目管理员', role_type='MANAGEMENT', is_active=True, function_permission_keys=['performance.frontend.progress', 'performance.frontend.data-view']))
     session.commit()
     session.delete(session.get(PerformanceIdentityLink, 1))
+    session.add(User(id=99, login_name='operator99', display_name='操作者', password_hash='unused', is_active=True))
+    session.add(PerformanceAuthorizationSnapshotPerson(id=3, snapshot_id=1, portal_user_id=99, employee_no='E99', display_name='操作者'))
     session.commit()
     async def switched_employee_context():
         return replace(await employee_context(), subject_type='EMPLOYEE', subject_id=0, effective_employee_no='E8', operator_user_id=99,
-            feishu_employee_session=False, employee_grant_subject_id=None)
+            switch_session_id='switch-99', feishu_employee_session=False, employee_grant_subject_id=None)
     app.dependency_overrides[get_performance_access_context] = switched_employee_context
     records = client.get('/api/v1/performance/project-management/authorization-records?cycle_id=1')
     assert records.status_code == 200, records.text

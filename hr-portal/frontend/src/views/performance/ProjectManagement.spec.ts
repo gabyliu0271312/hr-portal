@@ -1455,8 +1455,10 @@ describe('ProjectManagement', () => {
     await wrapper.get('.rate-link').trigger('click')
     expect(push).toHaveBeenCalledWith(expect.objectContaining({
       name: 'PerformanceProjectReminder',
-      query: expect.objectContaining({ node_key: 'manager-review', department: '公司/研发', completion_rate: '60.00', completed: '3', total: '5', view: 'by-org' }),
+      query: expect.objectContaining({ node_key: 'manager-review', department: '公司/研发', view: 'by-org' }),
     }))
+    const query = push.mock.calls.at(-1)?.[0].query
+    for (const key of ['reminder_description', 'completion_rate', 'completed', 'total']) expect(query).not.toHaveProperty(key)
     wrapper.unmount()
     dept.mockRestore()
   })

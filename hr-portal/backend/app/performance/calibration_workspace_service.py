@@ -10,7 +10,8 @@ from sqlalchemy import select
 
 from app.core.request_trace import trace_stage
 from app.performance.authorization_service import PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
-from app.performance.calibration_service import calibration_task_scope
+from app.performance.calibration_service import calibration_task_scope, visible_calibration_rule
+from app.performance.self_exclusion import excluded_employee_nos
 from app.performance.models import PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceProject, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceAuthorizationSnapshotPerson, PROJECT_STATUS_STARTED
 from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 
@@ -184,8 +185,10 @@ def task_handler_allowed(task, actor_ref, records):
     return (str(task.handler_ref) == actor_ref and not transferred) or any(record.recipient_employee_no == actor_ref for record in active)
 
 
-async def project_scopes(db, project, node, actor_ref, context, *, tasks=None, records=None, allowed_targets=None):
+async def project_scopes(db, project, node, actor_ref, context, *, tasks=None, records=None, allowed_targets=None, excluded=None):
     from app.performance import projects_router as routes
+    if excluded is None:
+        excluded = await excluded_employee_nos(db, context, project.cycle_ref)
     preloaded = tasks is not None
     if preloaded:
         tasks = [task for task in tasks if task.node_snapshot_id == node.id and task_handler_allowed(task, actor_ref, records or [])]
@@ -194,6 +197,7 @@ async def project_scopes(db, project, node, actor_ref, context, *, tasks=None, r
             PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.cycle_ref == project.cycle_ref,
             PerformanceNodeTask.node_snapshot_id == node.id, PerformanceNodeTask.task_kind == "calibration",
             PerformanceNodeTask.revoked_at.is_(None), task_handler_condition(actor_ref),
+            PerformanceNodeTask.target_employee_no.not_in(excluded),
         ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=True))).scalars().all())
         records = list((await db.execute(select(PerformanceNodeTaskAuthorization).where(
             PerformanceNodeTaskAuthorization.task_id.in_([task.id for task in tasks]),
@@ -205,7 +209,7 @@ async def project_scopes(db, project, node, actor_ref, context, *, tasks=None, r
         counts = Counter((task.phase_id, task.target_employee_no) for task in tasks)
     visible = []
     for task in tasks:
-        if allowed_targets is not None and task.target_employee_no not in allowed_targets:
+        if task.target_employee_no in excluded or (allowed_targets is not None and task.target_employee_no not in allowed_targets):
             continue
         if not calibration_task_scope(task, node):
             continue
@@ -463,6 +467,7 @@ async def list_scopes(db, cycle_id, context):
     if not projects:
         return {"tasks": [], "pending_member_count": 0}
     actor = await routes.resolve_trusted_performance_actor(db, context, cycle_ref=cycle.cycle_ref, require_employee_identity=True)
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     project_ids = [project.id for project in projects]
     nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(
         PerformanceProjectNodeSnapshot.project_id.in_(project_ids), PerformanceProjectNodeSnapshot.node_type == "calibration",
@@ -473,6 +478,7 @@ async def list_scopes(db, cycle_id, context):
         PerformanceNodeTask.project_id.in_(project_ids), PerformanceNodeTask.cycle_ref == cycle.cycle_ref,
         PerformanceNodeTask.node_snapshot_id.in_([node.id for node in nodes]), PerformanceNodeTask.task_kind == "calibration",
         PerformanceNodeTask.revoked_at.is_(None), task_handler_condition(str(actor.actor_ref)),
+        PerformanceNodeTask.target_employee_no.not_in(excluded),
     ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=True))).all() if nodes else []
     records = list((await db.execute(select(PerformanceNodeTaskAuthorization).where(
         PerformanceNodeTaskAuthorization.project_id.in_(project_ids),
@@ -502,12 +508,12 @@ async def list_scopes(db, cycle_id, context):
         for node in nodes_by_project.get(project.id, []):
             groups, _records = await project_scopes(
                 db, project, node, str(actor.actor_ref), context,
-                tasks=project_tasks, records=project_records, allowed_targets=allowed_targets,
+                tasks=project_tasks, records=project_records, allowed_targets=allowed_targets, excluded=excluded,
             )
             for group in groups:
                 task = group["tasks"][0]
                 phase = next((phase for phase in ((node.config or {}).get("calibration") or {}).get("phases", []) if phase.get("phase_id") == task.phase_id), {})
-                rules = [rule for rule in routes._calibration_source_rules(phase, group["tasks"]) if group["source_rule_id"] is None or rule["rule_id"] == group["source_rule_id"]]
+                rules = [visible_calibration_rule(rule, excluded) for rule in routes._calibration_source_rules(phase, group["tasks"]) if group["source_rule_id"] is None or rule["rule_id"] == group["source_rule_id"]]
                 referenced_people = {item.target_employee_no for item in group["tasks"]}
                 for rule in rules:
                     referenced_people.update(value for key in ("subject_groups", "scope_groups") for block in rule.get(key) or [] for condition in block.get("conditions") or [] if condition.get("field") in {"employee", "person"} for value in condition.get("values") or [])

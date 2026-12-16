@@ -1073,7 +1073,7 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
     if identity == "employee_session":
         context = replace(context, feishu_employee_session=True)
     elif identity in {"switched", "switched_unmapped"}:
-        context = replace(context, switch_session_id="test-switch",
+        context = replace(context, switch_session_id="test-switch", operator_user_id=17,
             effective_employee_no=context.effective_employee_no if identity == "switched" else None)
     else:
         context = replace(context, effective_employee_no=None)
@@ -1092,7 +1092,10 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
             return result(["R1"])
         column_info = stmt.column_descriptions[0]
         if column_info["entity"] is PerformanceIdentityLink:
-            assert identity not in {"employee_session", "switched", "switched_unmapped"}
+            if identity == "switched":
+                assert context.operator_user_id in stmt.compile().params.values()
+                return result(["A1"] if column_info["name"] == "employee_no" else [])
+            assert identity not in {"employee_session", "switched_unmapped"}
             assert context.subject_id in stmt.compile().params.values()
             if identity == "lookup_error":
                 raise SQLAlchemyError("identity query failed")
@@ -1100,7 +1103,7 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
         return await execute(stmt)
 
     async def get_with_portal_actor(model, key):
-        if (model, key) == (User, context.subject_id):
+        if model is User and key in {context.subject_id, context.operator_user_id}:
             return User(id=key, is_active=True)
         return await get(model, key)
 
@@ -1110,8 +1113,17 @@ async def test_managed_member_reminder_uses_handler_employee_not_portal_binding(
     monkeypatch.setattr(notification_service, "get_performance_feishu_client", lambda: client)
     monkeypatch.setattr(notification_service, "resolve_performance_open_id", lookup)
     monkeypatch.setattr(shared, "_send_performance_task_reminder", sender.real_sender)
-    response = await sending(db, context, [2])
-    assert response["accepted_task_ids"] == [2]
+    if identity in {"conflict", "lookup_error", "switched_unmapped"}:
+        with pytest.raises(SQLAlchemyError if identity == "lookup_error" else HTTPException) as denied:
+            await sending(db, context, [2])
+        if identity != "lookup_error":
+            assert denied.value.status_code == 403
+        lookup.assert_not_awaited()
+        client.send_interactive_card_to_user.assert_not_awaited()
+        await sender.real_sender(db.tasks[2], db.project, db.nodes[12], context, db)
+    else:
+        response = await sending(db, context, [2])
+        assert response["accepted_task_ids"] == [2]
     receiver, card_json = client.send_interactive_card_to_user.await_args.args
     assert receiver == "ou_new_R1"
     card = json.loads(card_json)
@@ -1322,6 +1334,22 @@ async def test_batch_page_hydrates_only_current_page(environment, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["A", "B"])
+async def test_reminder_denies_switched_reviewees_before_read_or_send(environment, monkeypatch, target):
+    from app.performance import self_exclusion
+
+    db, context, sender = environment
+    context = replace(context, effective_employee_no="B", operator_user_id=9, switch_session_id="sw")
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(return_value=("A", "B")))
+    for first_only in (False, True):
+        with pytest.raises(HTTPException) as denied:
+            await adapter._member_tasks(db.project, target, context, db, source_task_id=5, first_only=first_only)
+        assert denied.value.status_code == 403
+    sender.assert_not_awaited()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_batch_worker_intersects_frozen_scope_and_snapshot(environment, monkeypatch):
     from app.performance import batch_reminders as batch
     db, context, _ = environment
@@ -1417,6 +1445,28 @@ async def test_batch_handler_requires_engine_claim(environment):
     with pytest.raises(RuntimeError, match="engine-owned"):
         await batch.dispatch(SimpleNamespace(id=37), db)
     sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_dispatch_applies_both_exclusions_before_grouping(environment, monkeypatch):
+    from app.performance import batch_reminders as batch, self_exclusion
+
+    db, context, sender = environment
+    context = replace(context, effective_employee_no="B", operator_user_id=9, switch_session_id="sw")
+    ids = [1, 2, 3]
+    db.info = {batch.CLAIM_KEY: {"job_id": 37, "run_id": 5, "task_ids": ids}}
+    job = SimpleNamespace(id=37, payload={"dispatch_run_id": 5, "request": {"skip_recently_reminded": False}, "owner": {}})
+    tasks = [task(i, node_id=13, kind="evaluation", handler="C", target_employee_no=no) for i, no in zip(ids, ("A", "B", "D"))]
+    db.execute = AsyncMock(return_value=result([(item, db.nodes[13], db.project) for item in tasks]))
+    monkeypatch.setattr(batch, "eligible_rows", AsyncMock(return_value=(context, [
+        {"task_id": value, "eligible_handlers": ["C"]} for value in ids])))
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(return_value=("A", "B")))
+    sender.return_value = (True, None, None)
+    count, _ = await batch.dispatch(job, db)
+    assert count == 1
+    sender.assert_awaited_once()
+    sent = sender.await_args.args[0]
+    assert (sent.target_employee_no, sent.handler_ref) == ("D", "C")
 
 
 @pytest.mark.asyncio
@@ -1614,14 +1664,40 @@ async def test_batch_engine_claim_commits_dispatch_before_send_and_recovers_lost
 
 
 @pytest.mark.asyncio
-async def test_batch_status_only_owner_and_no_task_ids(environment):
-    from app.performance import batch_reminders as batch
+async def test_batch_status_only_owner_and_no_task_ids(environment, monkeypatch):
+    from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine
+    from app.performance import batch_reminders as batch, auth_context
+
     db, context, _ = environment
-    payload = {"owner": {"subject_type": context.subject_type, "subject_id": context.subject_id},
-        "state": "completed", "outcomes": [{"task_id": 1, "status": "success"}, {"task_id": 2, "status": "unknown"}]}
+    context = replace(context, effective_employee_no="B", operator_user_id=9, switch_session_id="sw")
+    owner = dict(subject_type=context.subject_type, subject_id=context.subject_id, operator_user_id=9,
+                 switch_session_id="sw", management_role="hrbp", management_cycle_id=1, management_project_id=1)
+    targets = ["E1", "E2", "A", "B", "REVOKED", "NEW"]
+    payload = {"owner": owner, "request": batch_request().model_dump(mode="json"),
+        "projects": [{"project_id": 1, "snapshot_id": 10, "employee_nos": targets[:-1]}],
+        "state": "completed", "outcomes": [{"task_id": i, "status": status} for i, status in enumerate(
+            ("success", "unknown", "success", "failed", "skipped", "preview_only"), 1)]}
     db.get = AsyncMock(return_value=SimpleNamespace(id=37, kind=batch.KIND, payload=payload))
-    response = await shared.project_management_reminder_request_status(37, context, db)
-    assert response["counts"]["success"] == 1 and response["counts"]["unknown"] == 1
+    monkeypatch.setattr(auth_context, "resolve_trusted_performance_actor", AsyncMock(side_effect=lambda db, ctx, **kw:
+        TrustedPerformanceActor("EMPLOYEE", "A" if ctx.subject_id == 9 else ctx.effective_employee_no)))
+    projects = AsyncMock(return_value=[(db.project, set(targets) - {"REVOKED"})])
+    monkeypatch.setattr(batch, "reminder_projects", projects)
+    metadata = MetaData()
+    snapshots = Table(PerformanceProjectMemberSnapshot.__tablename__, metadata, Column("id", Integer), Column("project_id", Integer))
+    tasks = Table(PerformanceNodeTask.__tablename__, metadata, Column("id", Integer), Column("project_id", Integer),
+                  Column("member_snapshot_id", Integer), Column("target_employee_no", String))
+    with create_engine("sqlite://").begin() as conn:
+        metadata.create_all(conn)
+        conn.execute(snapshots.insert(), dict(id=10, project_id=1))
+        conn.execute(tasks.insert(), [dict(id=i, project_id=1, member_snapshot_id=10, target_employee_no=no)
+                                      for i, no in enumerate(targets, 1)])
+        db.scalars = AsyncMock(side_effect=conn.scalars)
+        response = await shared.project_management_reminder_request_status(37, context, db)
+        assert projects.await_args.args[2].management_role == "hrbp"
+        assert response["counts"] == {"success": 1, "failed": 0, "skipped": 0, "preview_only": 0, "unknown": 1}
+        conn.execute(snapshots.insert(), dict(id=11, project_id=1))
+        stale = await shared.project_management_reminder_request_status(37, context, db)
+        assert not any(stale["counts"].values())
     assert "task_id" not in str(response)
     payload["owner"]["subject_id"] += 1
     with pytest.raises(HTTPException) as error:

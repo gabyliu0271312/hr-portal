@@ -13,6 +13,7 @@ from app.performance.task_authorization_service import task_handler_condition
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.core.request_trace import trace_stage
 from app.performance.calibration_service import distribution_summary
+from app.performance.self_exclusion import excluded_employee_nos
 
 
 def member_key(task):
@@ -223,9 +224,11 @@ async def completion_scope(db, project_id, node_id, phase_id, context, *, lock=F
     ).execution_options(populate_existing=True))
     if node is None:
         raise HTTPException(404, "TASK_NOT_FOUND")
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
     tasks = list((await db.execute(select(PerformanceNodeTask).where(
         PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.cycle_ref == project.cycle_ref,
         PerformanceNodeTask.node_snapshot_id == node.id, PerformanceNodeTask.task_kind == "calibration",
+        PerformanceNodeTask.target_employee_no.not_in(excluded),
         PerformanceNodeTask.revoked_at.is_(None), task_handler_condition(str(actor.actor_ref)),
     ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=True))).scalars().all())
     writable = []
@@ -239,6 +242,8 @@ async def completion_scope(db, project_id, node_id, phase_id, context, *, lock=F
                 continue
             raise
         writable.append(task)
+    if not writable:
+        raise HTTPException(404, "TASK_NOT_FOUND")
     phases = {task.phase_id for task in writable}
     if phase_id is None:
         if len(phases) != 1:

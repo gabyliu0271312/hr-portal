@@ -221,8 +221,10 @@ async def _enqueue_cal_parent(db, cycle, project, node, task, record, tasks, rec
     delayed = start is not None and start > now
     rows = []
     for r in records if delayed else [record]:
+        if r.task_id not in by_task:
+            continue
         t = by_task[r.task_id]
-        if (r.grantor_employee_no == record.grantor_employee_no and (r.authorization_settings or {}).get("notify_original") is True
+        if (t.target_employee_no != parent and r.grantor_employee_no == record.grantor_employee_no and (r.authorization_settings or {}).get("notify_original") is True
                 and t.handler_ref == task.handler_ref and _scope_identity(r) in scopes and scopes[_scope_identity(r)] == scope):
             rows.append((t, node, project, r))
     if not rows:
@@ -269,7 +271,7 @@ async def refresh_calibration_grant(db, recipient, payload, now):
         if context is None:
             continue
         project, node = context
-        if node.node_type != "calibration":
+        if node.node_type != "calibration" or task.target_employee_no == recipient:
             continue
         records = await _active_records(db, [task])
         if parent_notice:
@@ -325,7 +327,7 @@ async def enqueue_delegation_created(db, project, node, task, record, actor_name
     """Call after the flushed ACTIVE record and notification settings are final."""
     from app.performance.projects_router import _task_window
 
-    if record.status != "ACTIVE" or not await _current_task_context(db, task):
+    if record.status != "ACTIVE" or record.recipient_employee_no == task.target_employee_no or not await _current_task_context(db, task):
         return
     now = now or datetime.now(UTC)
     cycle = await _cycle(db, project)
@@ -337,6 +339,7 @@ async def enqueue_delegation_created(db, project, node, task, record, actor_name
         if end is not None and end < now:
             return
         phase_tasks, records = await _phase_rows(db, project, node, task)
+        phase_tasks = [item for item in phase_tasks if item.target_employee_no != recipient]
         group = next((value for value in scope_groups(project, node, phase_tasks, records, recipient)
                       if any(item.id == record.id for item in value["authorizations"])), None)
         if group is None:
@@ -422,6 +425,9 @@ async def enqueue_delegation_created(db, project, node, task, record, actor_name
         return intro + "\n" + details(group)
 
     async def post(kind, receiver, title, group, key, *, original=False, merge=False):
+        group = [row for row in group if row[0].target_employee_no != receiver]
+        if not group:
+            return None
         body = card_body(group, original)
         if not body:
             return None
@@ -496,6 +502,9 @@ async def enqueue_delegation_revoked(db, actor, changes, revoked_at, actor_name=
             grouped[kind, key, task.handler_ref, True].append((project, node, task, record))
 
     for (kind, key, recipient, restored), rows in grouped.items():
+        rows = [row for row in rows if row[2].target_employee_no != recipient]
+        if not rows:
+            continue
         project, node, _task, record = rows[0]
         members, trusted_actor = await _names(db, [row[2] for row in rows], str(actor.actor_ref))
         display = actor_name or trusted_actor
@@ -607,9 +616,10 @@ async def enqueue_calibration_result_change(db, project, node, task, actor, prev
         record.recipient_employee_no for record in records if record.task_id in overlapping_ids
     }
     result_cache = {}
-    for recipient in sorted(recipients - {str(actor.actor_ref), ""}):
+    for recipient in sorted(recipients - {str(actor.actor_ref), task.target_employee_no, ""}):
         candidates = []
-        for group in scope_groups(project, node, tasks, records, recipient):
+        visible_tasks = [item for item in tasks if item.target_employee_no != recipient]
+        for group in scope_groups(project, node, visible_tasks, records, recipient):
             if group["read_only"] or not group_completed(group):
                 continue
             match = next((item for item in group["tasks"] if member_key(item) == target), None)
@@ -649,7 +659,7 @@ async def guard_allows(db, recipient, guard):
     if kind == "delegation:calibration_result_changed":
         source = await db.get(PerformanceNodeTask, guard.get("source"), populate_existing=True)
         context = await _current_task_context(db, source)
-        if context is None:
+        if context is None or source.target_employee_no == recipient:
             return False
         project, node = context
         tasks, records = await _phase_rows(db, project, node, source)
@@ -664,7 +674,7 @@ async def guard_allows(db, recipient, guard):
     for task_id, record_id in items:
         task = await db.get(PerformanceNodeTask, task_id, populate_existing=True)
         context = await _current_task_context(db, task)
-        if context is None:
+        if context is None or task.target_employee_no == recipient:
             return False
         project, node = context
         record = await db.get(PerformanceNodeTaskAuthorization, record_id, populate_existing=True)

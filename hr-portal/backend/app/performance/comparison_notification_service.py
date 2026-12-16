@@ -84,7 +84,7 @@ async def _recipients(db, task, node, project, comparison, actor_ref):
         if not visible or not visible["matches"]:
             continue
         for handler in sorted(await routes._task_handlers(db, recipient_task)):
-            if handler != actor_ref and handler not in recipients and await routes._task_edit_allowed(db, recipient_task, handler):
+            if handler not in {actor_ref, task.target_employee_no} and handler not in recipients and await routes._task_edit_allowed(db, recipient_task, handler):
                 recipients[handler] = recipient_task.id
     return recipients
 
@@ -202,7 +202,7 @@ async def _still_authorized(db, row, cycle, project, tasks):
             or source.target_employee_no != recipient.target_employee_no
             or source.revoked_at is not None or recipient.revoked_at is not None
             or source.status != "completed" or source.submitted_at is None
-            or row.recipient_ref == row.payload.get("actor_ref")):
+            or row.recipient_ref in {source.target_employee_no, row.payload.get("actor_ref")}):
         return False
     rules = [rule for rule in comparisons.active_rules(project, cycle) if rule["id"] == row.rule_id and rule.get("send_notification")]
     if not rules or row.payload.get("scope") != _scope(source, row.rule_id):

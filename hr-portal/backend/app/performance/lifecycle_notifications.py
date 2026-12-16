@@ -153,11 +153,14 @@ async def notice_member_scope(db, context, cycle_id, event_key, role, *, node=No
 
     kinds = ("calibration_changed_merge", "reviewer_offboarding") if role == "hrbp" else ("calibration_changed_merge",)
     cycle, notice, guard = await _landing_notice(db, context, cycle_id, event_key, kinds)
+    from app.performance.self_exclusion import excluded_employee_nos
+
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     if notice.kind == "reviewer_offboarding":
         if guard["type"] != "people:leaver_group" or guard["cycle_id"] != cycle_id:
             raise HTTPException(404, "PERFORMANCE_NOTICE_NOT_FOUND")
         visible, _complete = await leaver_group_scope(db, notice.recipient, guard)
-        return visible
+        return {pid: employees - excluded for pid, employees in visible.items() if employees - excluded}
     project = await db.get(PerformanceProject, guard["project_id"])
     if (project is None or project.cycle_ref != cycle.cycle_ref or guard["role"] != role
             or role == "project_manager" and node != guard.get("node")):
@@ -166,6 +169,8 @@ async def notice_member_scope(db, context, cycle_id, event_key, role, *, node=No
         return {}
     members = set()
     for target, member_id in guard["members"].items():
+        if target in excluded:
+            continue
         member = await _member(db, project, target)
         if member is None or member.id != member_id:
             continue
@@ -189,9 +194,12 @@ async def communication_notice_tasks(db, context, cycle_id, event_key, keyword, 
     cycle, notice, guard = await _landing_notice(db, context, cycle_id, event_key, ("communication_executor",))
     if guard.get("cycle_id") != cycle_id:
         raise HTTPException(404, "PERFORMANCE_NOTICE_NOT_FOUND")
+    from app.performance.self_exclusion import excluded_employee_nos
+
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     ids = set(guard["pending"])
     work = [item for item in await _work(db, ids) if item.cycle.id == cycle.id and item.node.node_type == COMMUNICATION
-            and not item.completed] if ids else []
+            and item.task.target_employee_no not in excluded and not item.completed] if ids else []
     handlers = await _handlers(db, work, recipient=notice.recipient)
     setting = await db.get(PerformanceOtherSetting, 1) if work else None
     items = []

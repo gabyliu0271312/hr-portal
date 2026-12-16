@@ -65,7 +65,7 @@ async def _has_hrbp_team(db, cycle, recipient):
         members = (await db.execute(select(PerformanceProjectMember).where(
             PerformanceProjectMember.snapshot_id == shared._latest_member_snapshot_statement(project.id),
         ))).scalars().all()
-        if any(recipient in matching_hrbp_employee_nos(member, scopes) for member in members):
+        if any(recipient != member.employee_no and recipient in matching_hrbp_employee_nos(member, scopes) for member in members):
             return True
     return False
 
@@ -190,7 +190,7 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
             action = "新增了" if event.event_type == "PROJECT_REVIEWEE_ADDED" else "删除了"
             by = notice_people.name(actor_no, actor) if actor else ("系统" if actor_type == "SYSTEM" else "管理员")
             person_name = notice_people.name(event.employee_no, member_name)
-            lines.append(f"• {by}{action}{person_name}")
+            lines.append((event.employee_no, f"• {by}{action}{person_name}"))
         cycle = await _cycle(db, row)
         if not lines or cycle is None:
             continue
@@ -198,9 +198,13 @@ async def collect_daily_member_changes(db, now, *, enabled_since):
         for recipient in row.administrator_employee_nos or []:
             if not await confirmed_project_administrator(db, row, recipient):
                 continue
+            visible = [line for target, line in lines if target != recipient]
+            if not visible:
+                continue
             count += await enqueue(db, "member_change", f"{row.id}:{_day(end)}", recipient, f"{_day(end)}绩效人员变动",
-                notice_people.render(f"{bold_card_name(row.name)} 发生 {len(lines)} 次人员变动：\n" + "\n".join(lines)), path,
-                due_at=end, expires_at=end + timedelta(hours=2), guard={"type": "people:admin", "project_id": row.id})
+                notice_people.render(f"{bold_card_name(row.name)} 发生 {len(visible)} 次人员变动：\n" + "\n".join(visible)), path,
+                due_at=end, expires_at=end + timedelta(hours=2), guard={"type": "people:admin", "project_id": row.id,
+                    "targets": sorted({target for target, _ in lines if target != recipient})})
     return count
 
 
@@ -370,7 +374,7 @@ async def _late_feedback_targets(db, source, project, source_node, submitter, su
     for previous, previous_node in rows:
         candidates = (only_recipient,) if only_recipient is not None else await shared._task_handlers(db, previous)
         for recipient in candidates:
-            if recipient == submitter or recipient in targets:
+            if recipient in {submitter, source.target_employee_no} or recipient in targets:
                 continue
             reviewer = await _late_feedback_disclosure(db, source, previous, previous_node, source_node,
                 project, recipient, now, submitted_at)
@@ -473,7 +477,7 @@ async def collect_late_feedback_notices(db, now):
 async def invite_notice(db, project, task, node, actor, evaluation, invite_due, now):
     from app.performance.lifecycle_notifications import enqueue
 
-    if invite_due is None or evaluation.submitted_at is not None:
+    if invite_due is None or evaluation.submitted_at is not None or evaluation.handler_ref == task.target_employee_no:
         return
     if not await _last_day_todo_sent(db, project, node, evaluation.handler_ref, invite_due, now):
         return
@@ -627,6 +631,8 @@ async def collect_leaver_notices(db, now, *, enabled_since):
         scopes = await load_cycle_hrbp_scopes(db, row.cycle_ref)
         for task_id, member in affected.items():
             for recipient in matching_hrbp_employee_nos(member, scopes):
+                if recipient == member.employee_no:
+                    continue
                 group = groups.setdefault((cycle.id, reviewer, recipient), (cycle, handler, {}, {}))
                 group[2][member.employee_no] = member.display_name
                 group[3].setdefault(str(row.id), {})[str(task_id)] = member.employee_no
@@ -658,7 +664,7 @@ async def leaver_group_scope(db, recipient, guard):
             continue
         affected = await _leaver_members(db, project, guard["reviewer"], {int(key) for key in tasks}, now)
         allowed = {str(task_id): member.employee_no for task_id, member in affected.items()
-                   if tasks.get(str(task_id)) == member.employee_no and recipient in matching_hrbp_employee_nos(member, scopes)}
+                   if tasks.get(str(task_id)) == member.employee_no and recipient != member.employee_no and recipient in matching_hrbp_employee_nos(member, scopes)}
         complete = complete and allowed == tasks
         if allowed:
             visible[project_id] = set(allowed.values())
@@ -691,19 +697,20 @@ async def guard_allows(db, recipient, guard):
     if project is None or project.status != PROJECT_STATUS_STARTED:
         return False
     if kind == "people:admin":
-        return (await _can_manage(db, project, "project_admin", "performance.frontend.data-view")
+        return (bool(guard.get("targets")) and recipient not in guard["targets"]
+            and await _can_manage(db, project, "project_admin", "performance.frontend.data-view")
             and await confirmed_project_administrator(db, project, recipient))
     if kind == "people:leaver":
         if not await _can_manage(db, project, "hrbp", "performance.frontend.data-view"):
             return False
         affected = await _leaver_members(db, project, guard["reviewer"], guard["task_ids"], datetime.now(UTC))
         scopes = await load_cycle_hrbp_scopes(db, project.cycle_ref, recipient)
-        return any(member.id == guard["member_id"] and recipient in matching_hrbp_employee_nos(member, scopes)
+        return any(member.id == guard["member_id"] and recipient != member.employee_no and recipient in matching_hrbp_employee_nos(member, scopes)
             for member in affected.values())
     if kind not in {"people:invite", "people:removed_invite"}:
         return False
     task = await db.get(PerformanceNodeTask, guard["task_id"])
-    if task is None or task.project_id != project.id or task.cycle_ref != project.cycle_ref or task.submitted_at is not None:
+    if task is None or task.target_employee_no == recipient or task.project_id != project.id or task.cycle_ref != project.cycle_ref or task.submitted_at is not None:
         return False
     node = await db.get(PerformanceProjectNodeSnapshot, task.node_snapshot_id)
     member = await _latest_member(db, project, task.target_employee_no)

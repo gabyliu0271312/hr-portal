@@ -1262,6 +1262,7 @@ async def test_result_opening_candidates_filter_before_pagination_and_post(monke
         feishu_employee_session=True, employee_grant_subject_id=91,
         operator_user_id=17 if switched else None, switch_session_id="session" if switched else None)
     token = current_switch.set(SwitchCall("session", 17, "ADMIN", "request", "/performance/action") if switched else None)
+    monkeypatch.setattr("app.performance.self_exclusion.resolve_performance_viewers", AsyncMock(return_value=("OPERATOR" if switched else "ADMIN", "ADMIN")))
     payload = router.ResultOpeningBatchPayload(employee_nos=[member.employee_no for member in members] + ["OUTSIDE"])
     try:
         result = await router.open_cycle_results(1, payload, target, db)
@@ -1309,6 +1310,7 @@ async def test_result_opening_obeys_current_organization_policy_for_started_proj
     access = _frontend_access(cycles=[cycle], manage_projects=[(project, cycle)], scopes={1: None},
                               features={1: {"performance.frontend.progress"}}, manageable={cycle.cycle_ref})
     monkeypatch.setattr(router, "resolve_frontend_access", AsyncMock(return_value=access))
+    monkeypatch.setattr(router, "_resolve_project_data_scope", AsyncMock(return_value={m.employee_no for m in members}))
     monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=[(project, member) for member in members]))
     monkeypatch.setattr(router, "_opening_access_grants", AsyncMock(return_value=grants))
     monkeypatch.setattr(router, "_result_opening_employment_statuses", AsyncMock(return_value={}))
@@ -1637,7 +1639,7 @@ async def test_result_opening_people_rating_columns_stable_across_pages_and_keyw
 async def test_result_opening_empty_list_skips_profile_queries(monkeypatch, keyword, has_rows):
     from unittest.mock import AsyncMock
     from app.performance import projects_router as router
-    project = SimpleNamespace(id=1, project_ref="p1")
+    project = SimpleNamespace(id=1, project_ref="p1", cycle_ref="C1")
     member = SimpleNamespace(snapshot_id=10, employee_no="E1", display_name="员工")
     monkeypatch.setattr(router, "_opening_project_members", AsyncMock(return_value=[(project, member)] if has_rows else []))
     grants = [(SimpleNamespace(is_active=True, function_permission_keys=["performance.frontend.result-open"]), SimpleNamespace(scope_type="GLOBAL"))]
@@ -1678,7 +1680,7 @@ async def test_result_opening_implicit_project_admin_requires_independent_permis
     async def execute(query):
         values = [role] if query.column_descriptions[0]["entity"] is PerformanceRole else identity
         return SimpleNamespace(scalars=lambda: Scalars(values))
-    grants = await router._opening_access_grants(SimpleNamespace(execute=execute), context("performance.cycles.manage"), [project])
+    grants = await router._opening_access_grants(SimpleNamespace(execute=execute, scalar=AsyncMock(return_value=1 if "ADMIN" in identity else None)), context("performance.cycles.manage"), [project])
     member = SimpleNamespace(employee_no="E1", organization_ref="集团/研发")
     assert router._result_opening_scope(context(), grants, project, member) is expected
     assert not router._result_opening_scope(context(), grants, SimpleNamespace(project_ref="p2"), member)
@@ -2243,6 +2245,7 @@ def context(*permissions: str, refs: tuple[str, ...] = (), portal_entry_permissi
         subject_type="PORTAL_USER",
         subject_id=1,
         display_name="管理员",
+        effective_employee_no="ADMIN",
         account_type=None,
         portal_entry_permissions=portal_entry_permissions,
         role_grants=tuple(PerformanceRoleGrant("project-admin", "PROJECT", ref) for ref in refs),
@@ -2263,6 +2266,44 @@ def project(status="DRAFT", project_ref="project:one"):
         settings={"flow_settings": {"node_settings": {}}},
         template_id=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_project_settings_preserve_hidden_targets_on_save(monkeypatch):
+    from fastapi import HTTPException
+    from unittest.mock import AsyncMock
+    from app.performance import projects_router as routes
+    target = project()
+    target.settings["scope_employee_nos"] = ["ADMIN", "OTHER"]
+    account = context("performance.cycles.manage")
+    db = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    monkeypatch.setattr(routes, "_get_project", AsyncMock(return_value=target))
+    save = AsyncMock(return_value=target)
+    monkeypatch.setattr(routes.PerformanceProjectService, "update_project", save)
+    visible = await routes.get_project(1, account, db)
+    assert visible.scope_employee_nos == ["OTHER"]
+    patch = routes.ProjectPatchPayload(scope_employee_nos=visible.scope_employee_nos)
+    updated = await routes.update_project(1, patch, account, db)
+    assert updated.scope_employee_nos == ["OTHER"]
+    assert save.await_args.args[1]["scope_employee_nos"] == ["ADMIN", "OTHER"]
+    for values in (["ADMIN"], [], ["ADMIN", "OTHER"]):
+        with pytest.raises(HTTPException) as denied:
+            await routes.update_project(1, routes.ProjectPatchPayload(scope_employee_nos=values), account, db)
+        assert denied.value.status_code == 403
+    save.assert_awaited_once()
+
+
+def test_project_settings_hide_targets_not_calibrators():
+    from app.performance.self_exclusion import visible_project_settings
+    groups = [{"conditions": [{"field": "employee", "values": ["A", "B", "C"]}]}]
+    phase = {"rules": [{"subject_groups": groups, "scope_groups": groups}]}
+    settings = {"evaluator_rules": {"groups": groups}, "flow_settings": {"node_settings": {"cal": {"calibration": {"phases": [phase]}}}}}
+    result = visible_project_settings(settings, {"A", "B"})
+    rule = result["flow_settings"]["node_settings"]["cal"]["calibration"]["phases"][0]["rules"][0]
+    assert result["evaluator_rules"]["groups"][0]["conditions"][0]["values"] == ["C"]
+    assert rule["scope_groups"][0]["conditions"][0]["values"] == ["C"]
+    assert rule["subject_groups"][0]["conditions"][0]["values"] == ["A", "B", "C"]
+    assert groups[0]["conditions"][0]["values"] == ["A", "B", "C"]
 
 
 @pytest.mark.asyncio
@@ -2446,13 +2487,13 @@ async def test_reviewee_add_syncs_rules_members_tasks_and_classification(monkeyp
     if scenario.startswith("calibration_"):
         from app.performance.calibration_service import resolve_calibration
         phase_window = {"start_at": "2026-11-06T16:00:00.000Z", "end_at": "2026-11-08T15:59:00.000Z"}
-        rule = {"rule_id": "r1", "subject_groups": [{"conditions": [{"operator": "INCLUDE", "values": ["E2"]}]}], "scope": "PROJECT_ALL", "allow_authorize": False}
+        rule = {"rule_id": "r1", "subject_groups": [{"conditions": [{"operator": "INCLUDE", "values": ["CAL"]}]}], "scope": "PROJECT_ALL", "allow_authorize": False}
         flow = {"node_settings": {"cal": {"calibration": {"phases": [{"phase_id": "phase-1", "rules": [rule]}]}}}, "node_times": {"cal": dict(phase_window)}}
         if scenario == "calibration_override":
             flow["node_times"]["cal"]["phase_times"] = {"phase-1": {"start_at": "2026-11-07T16:00:00.000Z", "end_at": "2026-11-08T16:59:00.000Z"}}
         if scenario == "calibration_explicit_empty":
             flow["node_times"]["cal"]["phase_times"] = {"phase-1": {"start_at": "", "end_at": ""}}
-        frozen = resolve_calibration({"node_id": "cal"}, flow, {"E2": person}, ["E1"])
+        frozen = resolve_calibration({"node_id": "cal"}, flow, {"E2": person, "CAL": SimpleNamespace(employee_no="CAL")}, ["E1"])
         snapshot_time = dict(phase_window) if scenario == "calibration_missing" else {**phase_window, "phase_times": {"phase-1": dict(phase_window)}}
         nodes.append(SimpleNamespace(id=11, node_id="cal", node_type="calibration", config={"template": {}, "time": snapshot_time, "calibration": frozen}))
         target.settings["flow_settings"] = flow
@@ -2485,7 +2526,8 @@ async def test_reviewee_add_syncs_rules_members_tasks_and_classification(monkeyp
     monkeypatch.setattr(people_avatar, "queue_avatar_refresh", queue)
     monkeypatch.setattr(routes, "_project_started", lambda *args: _resolved(target))
     monkeypatch.setattr(routes, "_can_manage_project_like_overview", lambda *args: _resolved(scenario != "denied"))
-    monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", lambda *args: _resolved((SimpleNamespace(status="LOCKED"), [person])))
+    participants = [person, SimpleNamespace(**{**vars(person), "employee_no": "CAL"})] if scenario.startswith("calibration_") else [person]
+    monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", lambda *args: _resolved((SimpleNamespace(status="LOCKED"), participants)))
     monkeypatch.setattr(PerformanceProjectService, "project_audience", lambda *args: _resolved(([SimpleNamespace(employee_no="E1")], [SimpleNamespace(employee_no="E1")], [])))
     if scenario not in {"active", "report_only", "calibration_legacy", "calibration_override"}:
         from fastapi import HTTPException
@@ -2758,8 +2800,9 @@ def test_calibration_member_increment_keeps_old_assignments_and_adds_all_handler
 
 
 def test_admin_preview_requires_dev_debug_and_admin_permission(monkeypatch):
-    admin = context("performance.cycles.manage")
-    portal_admin = context(portal_entry_permissions=("performance.admin",))
+    from dataclasses import replace
+    admin = replace(context("performance.cycles.manage"), effective_employee_no=None)
+    portal_admin = replace(context(portal_entry_permissions=("performance.admin",)), effective_employee_no=None)
     ordinary = context()
     monkeypatch.setattr(settings, "APP_ENV", "dev")
     monkeypatch.setattr(settings, "PERFORMANCE_DEV_ADMIN_DEBUG", False)
@@ -3193,6 +3236,7 @@ async def test_project_management_overview_filters_cycles_and_projects_by_involv
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
             raise AssertionError(model)
 
+    monkeypatch.setattr(projects_router, "_resolve_project_data_scope", AsyncMock(return_value=None))
     result = await projects_router.project_management_overview(None, context(), Db())
     assert [cycle["cycle_id"] for cycle in result["cycles"]] == [1, 2]
     assert result["active_cycle"]["cycle_id"] == 1
@@ -4488,7 +4532,8 @@ async def test_reference_can_fill_uses_trusted_identity_and_task_authorization(r
         data.identity.return_value.actor_type = "SYSTEM_ACCOUNT"
     actor_context = context()
     if permission == "management_scope":
-        actor_context = SimpleNamespace(management_role="activity_manager")
+        from dataclasses import replace
+        actor_context = replace(context(), management_role="project_admin")
         data.routes._project_data_scope = AsyncMock(return_value={"OTHER"})
     assert await data.routes._reference_task_can_fill(task, data.node, data.project, actor_context, data.db) is allowed
     if permission == "owner":
@@ -5394,7 +5439,7 @@ async def test_workbench_tasks_and_people_return_live_due_date(monkeypatch):
 
     target = SimpleNamespace(id=1, cycle_ref="cycle:one", settings={"flow_settings": {"node_times": {"manager-review": {"start_at": "2026-09-16T00:00:00Z", "end_at": "2026-09-25T00:00:00Z"}}}})
     node = SimpleNamespace(id=10, project_id=1, node_id="manager-review", node_type="evaluation", node_order=1, name="上级评估", config={"time": {"end_at": "2026-10-01T00:00:00Z"}})
-    task = SimpleNamespace(id=20, project_id=1, member_snapshot_id=7, target_employee_no="E001", status="pending", available_at=None, due_at=datetime(2026, 10, 1, tzinfo=UTC), handler_ref="M1")
+    task = SimpleNamespace(id=20, project_id=1, cycle_ref=target.cycle_ref, member_snapshot_id=7, target_employee_no="E001", status="pending", available_at=None, due_at=datetime(2026, 10, 1, tzinfo=UTC), handler_ref="M1")
     member = SimpleNamespace(snapshot_id=7, employee_no="E001", display_name="员工甲")
 
     class Db:
@@ -5435,7 +5480,7 @@ async def test_task_people_returns_dynamic_ratings_from_the_current_task(monkeyp
         ],
     }]}})
     member = SimpleNamespace(snapshot_id=7, employee_no="E1", display_name="员工")
-    task = SimpleNamespace(id=20, project_id=1, member_snapshot_id=7, status="completed", submitted_at=datetime.now(UTC), target_employee_no="E1", available_at=None, due_at=None, answers={"grade": "good", "value": "high"})
+    task = SimpleNamespace(id=20, project_id=1, cycle_ref=project.cycle_ref, member_snapshot_id=7, status="completed", submitted_at=datetime.now(UTC), target_employee_no="E1", available_at=None, due_at=None, answers={"grade": "good", "value": "high"})
     async def actor(*args, **kwargs): return SimpleNamespace(actor_ref="M1")
     async def rules(*args): return {"leader": []}
     async def role(*args): return "leader"
@@ -5540,7 +5585,7 @@ async def test_result_communication_people_use_submitted_final_result_rating_wit
         "items": [{"id": "grade", "kind": "rating", "options": schema[0]["fields"][0]["options"]}]}],
     }})
     communication_node = SimpleNamespace(id=20, node_type="result_communication", node_order=2, config={"template": {}})
-    communication_task = SimpleNamespace(member_snapshot_id=7, target_employee_no="E1")
+    communication_task = SimpleNamespace(cycle_ref=project.cycle_ref, member_snapshot_id=7, target_employee_no="E1")
     final_task = SimpleNamespace(id=11, project_id=1, cycle_ref="cycle:1", node_snapshot_id=10,
         task_kind="evaluation", status="completed", member_snapshot_id=7, target_employee_no="E1",
         submitted_at=datetime(2026, 11, 10, tzinfo=UTC), answers={"grade": "good"})
@@ -5755,7 +5800,7 @@ async def test_workbench_summary_batches_projects_timelines_and_task_groups(monk
     }})
     first_result = SimpleNamespace(id=13, project_id=1, node_id="result", node_type="result_view", node_order=2, name="结果", config={})
     second_result = SimpleNamespace(id=14, project_id=2, node_id="result", node_type="result_view", node_order=2, name="结果", config={})
-    pending = SimpleNamespace(id=21, project_id=1, status="pending", submitted_at=None, task_kind="evaluation", phase_id=None, available_at=None, due_at=None)
+    pending = SimpleNamespace(id=21, project_id=1, cycle_ref=first.cycle_ref, target_employee_no="E003", status="pending", submitted_at=None, task_kind="evaluation", phase_id=None, available_at=None, due_at=None)
     completed = SimpleNamespace(id=22, project_id=2, cycle_ref=second.cycle_ref, node_snapshot_id=12, status="pending", submitted_at=None, task_kind="calibration", phase_id="p1", handler_ref="E001", target_employee_no="E002", calibration_completed_at=datetime(2026, 9, 20, tzinfo=UTC), available_at=None, due_at=None)
     workflows = [SimpleNamespace(template_id=101, nodes=[{"node_id": "review", "name": "上级评估"}]), SimpleNamespace(template_id=102, nodes=[])]
     group = {"id": "stage-1", "name": "统一评估"}
@@ -5974,7 +6019,7 @@ async def test_workbench_pending_group_uses_current_handler_task(monkeypatch):
 
     monkeypatch.setattr(projects_router, "resolve_trusted_performance_actor", actor)
     node = SimpleNamespace(id=10, project_id=1, node_id="summary", node_type="work_summary", node_order=1, name="工作总结", config={})
-    task = SimpleNamespace(id=20, available_at=None, due_at=None)
+    task = SimpleNamespace(id=20, cycle_ref="C1", target_employee_no="E001", handler_ref="E001", task_kind="work_summary", available_at=None, due_at=None)
 
     class Db:
         async def execute(self, query):
@@ -6010,8 +6055,8 @@ async def test_workbench_pending_excludes_tasks_before_live_project_start(monkey
     }}})
     open_node = SimpleNamespace(id=10, project_id=1, node_id="open", node_type="work_summary", node_order=1, name="已开始", config={})
     future_node = SimpleNamespace(id=11, project_id=1, node_id="future", node_type="evaluation", node_order=2, name="未开始", config={})
-    open_task = SimpleNamespace(id=20, available_at=None, due_at=None)
-    future_task = SimpleNamespace(id=21, available_at=None, due_at=None)
+    open_task = SimpleNamespace(id=20, cycle_ref="C1", target_employee_no="E001", handler_ref="E001", task_kind="work_summary", available_at=None, due_at=None)
+    future_task = SimpleNamespace(id=21, cycle_ref="C1", target_employee_no="E002", available_at=None, due_at=None)
 
     class Db:
         async def execute(self, _query):
@@ -6258,7 +6303,7 @@ async def test_frontend_access_resolves_tasks_management_and_cycle_hrbp(roles_en
         SimpleNamespace(id=14, project_id=1, node_id="manager", node_type="evaluation", config={"template": {"executor_role_code": "assessment.line_manager"}}),
         SimpleNamespace(id=15, project_id=1, node_id="appeal", node_type="result_reconsideration", config={}),
     ]
-    tasks = [SimpleNamespace(id=21, project_id=1, cycle_ref="cycle:1", node_snapshot_id=11, handler_ref="E001", status="pending")]
+    tasks = [SimpleNamespace(id=21, project_id=1, cycle_ref="cycle:1", node_snapshot_id=11, handler_ref="E001", target_employee_no="E001", task_kind="work_summary", status="pending")]
     roles = [SimpleNamespace(code=code, is_active=roles_enabled, role_type=kind, is_system=True, function_permission_keys=["performance.frontend.progress"]) for code, kind in [
         ("assessment.reviewee", "ASSESSMENT"), ("assessment.reviewer_360", "ASSESSMENT"),
         ("performance.project_admin", "MANAGEMENT"), ("performance.hrbp", "MANAGEMENT"),
@@ -6375,7 +6420,12 @@ async def test_project_matrix_uses_submitted_rating_from_final_result_node(monke
         def __init__(self):
             self.calls = 0
 
+        async def scalar(self, statement):
+            return 21
+
         async def execute(self, _statement):
+            if _statement.column_descriptions[0]["name"] == "employee_no":
+                return Result([m.employee_no for m in members])
             if _statement.column_descriptions[0]["entity"] is projects_router.PerformanceProjectMemberSnapshot:
                 return SimpleNamespace(all=lambda: [])
             self.calls += 1
@@ -6499,6 +6549,8 @@ def statistics_db(monkeypatch):
             params = statement.compile().params
             if "max(performance_project_member_snapshots.id)" in str(statement):
                 return self.snapshots.get(params["project_id_1"])
+            if "performance_authorization_snapshot_people.id" in str(statement):
+                return 1 if params["employee_no_1"] == "MANAGER" else None
             assert "performance_cycles.id" in str(statement)
             return next((cycle for cycle in [self.cycle, *self.history_cycles] if cycle and cycle.id == params["id_1"]), None)
 
@@ -6539,6 +6591,8 @@ def statistics_db(monkeypatch):
             elif model is PerformanceProjectMember:
                 snapshot_id = params.get("snapshot_id_1", self.snapshots.get(params.get("project_id_1")))
                 rows = [item for item in self.members if item.snapshot_id == snapshot_id]
+                if statement.column_descriptions[0]["name"] == "employee_no":
+                    rows = [item.employee_no for item in rows if item.employee_no not in params.get("employee_no_1", [])]
                 if len(statement.column_descriptions) == 3:
                     selected = sorted((item for item in rows if item.employee_no in params["employee_no_1"]),
                                       key=lambda item: (item.display_name, item.employee_no))[:params["param_1"]]
@@ -7148,6 +7202,32 @@ async def test_new_comparison_http_contract_and_invalid_kind(statistics_db):
 
 
 @pytest.mark.asyncio
+async def test_self_exclusion_statistics_ignore_hidden_grades(statistics_db, monkeypatch):
+    from dataclasses import replace
+    from app.performance import projects_router as routes
+    db = statistics_db
+    db.members = [_statistics_member(no) for no in "ABCD"]
+    db.tasks = [_statistics_task(no, "five", task_id=i, submitted=no in "AC") for i, no in enumerate("ABCD", 1)]
+    account = context("performance.projects.manage", refs=("project:x:1",))
+    switched = replace(account, effective_employee_no="B", operator_user_id=8, switch_session_id="test")
+
+    async def viewers(_db, identity, cycle_ref):
+        assert cycle_ref == db.cycle.cycle_ref
+        return ("A", "B") if identity.switch_session_id else ("A", "A")
+
+    monkeypatch.setattr("app.performance.self_exclusion.resolve_performance_viewers", viewers)
+    direct = await routes.project_management_statistics(1, "level", account, db)
+    assert direct.totalParticipants == 3 and direct.distribution == {"one": 0, "five": 1}
+    visible = await routes.project_management_statistics(1, "level", switched, db)
+    assert visible.totalParticipants == 2 and visible.distribution == direct.distribution
+    db.tasks[:2] = [_statistics_task(no, "one", task_id=i) for i, no in enumerate("AB", 1)]
+    assert (await routes.project_management_statistics(1, "level", switched, db)).model_dump() == visible.model_dump()
+    db.members = db.members[:2]
+    empty = await routes.project_management_statistics(1, "level", switched, db)
+    assert empty.totalParticipants == 0 and not any(empty.distribution.values())
+
+
+@pytest.mark.asyncio
 async def test_level_statistics_uses_real_final_answers_and_flat_zero_rows(statistics_db):
     from app.performance.projects_router import project_management_statistics
 
@@ -7457,7 +7537,7 @@ async def test_level_statistics_only_reads_selected_source_started_projects(stat
     assert result.totalParticipants == 1
     assert result.distribution == {"one": 0, "five": 1}
     snapshot_queries = [query for query in db.queries if "max(performance_project_member_snapshots.id)" in str(query)]
-    assert [query.compile().params["project_id_1"] for query in snapshot_queries] == [1]
+    assert [query.compile().params["project_id_1"] for query in snapshot_queries] == [1, 1]
 
 
 @pytest.mark.asyncio
@@ -7918,8 +7998,8 @@ async def test_workbench_groups_mixed_direct_report_tasks_until_all_complete(mon
     monkeypatch.setattr(projects_router, "resolve_trusted_performance_actor", actor)
     project = SimpleNamespace(id=1, status="STARTED", settings={})
     node = SimpleNamespace(id=10, project_id=1, node_id="manager-review", node_type="evaluation", node_order=1, name="直接上级评估", config={})
-    completed = SimpleNamespace(id=20, project_id=1, status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), available_at=None, due_at=None)
-    pending = SimpleNamespace(id=21, project_id=1, status="pending", submitted_at=None, available_at=None, due_at=None)
+    completed = SimpleNamespace(id=20, project_id=1, cycle_ref="C1", target_employee_no="E001", status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), available_at=None, due_at=None)
+    pending = SimpleNamespace(id=21, project_id=1, cycle_ref="C1", target_employee_no="E002", status="pending", submitted_at=None, available_at=None, due_at=None)
 
     class Db:
         def __init__(self):
@@ -7956,8 +8036,8 @@ async def test_evaluation_member_list_can_return_completed_and_pending_tasks(mon
     monkeypatch.setattr(projects_router, "resolve_trusted_performance_actor", actor)
     project = SimpleNamespace(id=1, cycle_ref="cycle:one", settings={})
     node = SimpleNamespace(id=10, project_id=1, node_id="manager-review", node_type="evaluation", config={"template": {"executor_role_code": "assessment.metric_evaluator"}})
-    completed = SimpleNamespace(id=20, project_id=1, status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), available_at=None, due_at=None, target_employee_no="E001", member_snapshot_id=7)
-    pending = SimpleNamespace(id=21, project_id=1, status="pending", submitted_at=None, available_at=None, due_at=None, target_employee_no="E002", member_snapshot_id=7)
+    completed = SimpleNamespace(id=20, project_id=1, cycle_ref="C1", status="completed", submitted_at=datetime(2026, 9, 20, tzinfo=UTC), available_at=None, due_at=None, target_employee_no="E001", member_snapshot_id=7)
+    pending = SimpleNamespace(id=21, project_id=1, cycle_ref="C1", status="pending", submitted_at=None, available_at=None, due_at=None, target_employee_no="E002", member_snapshot_id=7)
     member_a = SimpleNamespace(snapshot_id=7, employee_no="E001", display_name="员工一", job_family="技术", job_category="研发", position_level="P6", hire_date=datetime(2020, 1, 2).date(), company_org="研发中心", organization_ref="研发中心", employee_type="正式员工", employment_status="在职")
     member_b = SimpleNamespace(snapshot_id=7, employee_no="E002", display_name="员工二", job_family="技术", job_category="研发", position_level="P6", hire_date=datetime(2020, 1, 2).date(), company_org="研发中心", organization_ref="研发中心", employee_type="正式员工", employment_status="在职")
 
@@ -8015,8 +8095,8 @@ async def test_remind_project_tasks_records_only_available_pending_tasks(monkeyp
     from app.performance import projects_router
 
     project = SimpleNamespace(id=3, status="STARTED", cycle_ref="cycle:1", settings={})
-    pending = SimpleNamespace(id=11, project_id=3, status="pending", available_at=None, due_at=None, target_employee_no="E001")
-    completed = SimpleNamespace(id=12, project_id=3, status="completed", available_at=None, due_at=None, target_employee_no="E002")
+    pending = SimpleNamespace(id=11, project_id=3, cycle_ref="C1", status="pending", available_at=None, due_at=None, target_employee_no="E001")
+    completed = SimpleNamespace(id=12, project_id=3, cycle_ref="C1", status="completed", available_at=None, due_at=None, target_employee_no="E002")
     node = SimpleNamespace(node_id="evaluation-1", config={})
 
     class Result:
@@ -9652,14 +9732,14 @@ async def _resolved(value):
     return value
 
 
-def calibration_phase_time_settings():
+def calibration_phase_time_settings(year=2026):
     return {
         "node_settings": {"calibration-1": {"calibration": {"phases": [
             {"phase_id": "first", "rules": []}, {"phase_id": "second", "rules": []},
         ]}}},
         "node_times": {"calibration-1": {"phase_times": {
-            "first": {"start_at": "2026-10-01T09:00+08:00", "end_at": "2026-10-05T18:00+08:00"},
-            "second": {"start_at": "2026-10-06T09:00+08:00", "end_at": "2026-10-10T18:00+08:00"},
+            "first": {"start_at": f"{year}-10-01T09:00+08:00", "end_at": f"{year}-10-05T18:00+08:00"},
+            "second": {"start_at": f"{year}-10-06T09:00+08:00", "end_at": f"{year}-10-10T18:00+08:00"},
         }}},
     }
 
@@ -9776,7 +9856,8 @@ async def test_calibration_phase_times_real_database_api_round_trip():
             transaction = await connection.begin()
             session = AsyncSession(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
             try:
-                cycle = PerformanceCycle(cycle_ref=reference, name="阶段日期回滚验收", period_year=2026, period_type="CUSTOM", start_at=datetime(2026, 10, 1, tzinfo=UTC), end_at=datetime(2026, 11, 1, tzinfo=UTC), lock_rule="IMMEDIATE", created_by_type="PORTAL_USER", created_by_ref="1")
+                year = datetime.now(UTC).year + 1
+                cycle = PerformanceCycle(cycle_ref=reference, name="阶段日期回滚验收", period_year=year, period_type="CUSTOM", start_at=datetime(year, 10, 1, tzinfo=UTC), end_at=datetime(year, 11, 1, tzinfo=UTC), lock_rule="IMMEDIATE", created_by_type="PORTAL_USER", created_by_ref="1")
                 target = PerformanceProject(project_ref=reference, cycle_ref=reference, name="阶段日期回滚验收", status="DRAFT", administrators=[], settings={})
                 session.add(cycle)
                 await session.flush()
@@ -9789,7 +9870,7 @@ async def test_calibration_phase_times_real_database_api_round_trip():
                 app.dependency_overrides[projects_router.get_performance_access_context] = lambda: context("performance.cycles.manage")
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                     url = f"/api/v1/performance/projects/{project_id}"
-                    response = await client.patch(url, json={"name": target.name, "flow_settings": calibration_phase_time_settings()})
+                    response = await client.patch(url, json={"name": target.name, "flow_settings": calibration_phase_time_settings(year)})
                     assert response.status_code == 200, response.text
                     saved = response.json()["flow_settings"]
                     session.expunge_all()
@@ -9808,8 +9889,8 @@ async def test_calibration_phase_times_real_database_api_round_trip():
                     remaining = response.json()["flow_settings"]["node_times"]["calibration-1"]
                     assert list(remaining["phase_times"]) == ["second"]
                     assert remaining["start_at"] == remaining["phase_times"]["second"]["start_at"]
-                    invalid = calibration_phase_time_settings()
-                    invalid["node_times"]["calibration-1"]["phase_times"]["second"]["end_at"] = "2026-10-01T00:00"
+                    invalid = calibration_phase_time_settings(year)
+                    invalid["node_times"]["calibration-1"]["phase_times"]["second"]["end_at"] = f"{year}-10-01T00:00"
                     assert (await client.patch(url, json={"name": "阶段日期回滚验收", "flow_settings": invalid})).status_code == 422
                     assert (await client.get(url)).json()["flow_settings"]["node_times"]["calibration-1"] == remaining
                     app.dependency_overrides[projects_router.get_performance_access_context] = lambda: context()
@@ -10442,7 +10523,7 @@ def test_calibration_single_rule_http_permissions_validation_and_not_found(monke
             assert response.status_code == expected
             if expected == 200:
                 assert response.json() == result
-        preview.assert_awaited_with(get_project.return_value, {"name": "项目一"}, rule)
+        preview.assert_awaited_with(get_project.return_value, {"name": "项目一"}, rule, excluded={"ADMIN"})
         preview.side_effect = ProjectValidationError("校准规则不合法")
         response = client.post(path, json=body)
         assert response.status_code == 422 and response.json() == {"detail": "校准规则不合法"}
@@ -10630,7 +10711,7 @@ async def test_calibration_details_route_uses_project_management_permission(monk
         details.assert_not_awaited()
     else:
         assert await projects_router.calibration_details(1, payload, context(*permissions, refs=refs), object()) == details.return_value
-        details.assert_awaited_once_with(projects_router._get_project.return_value, {"name": "项目一"})
+        details.assert_awaited_once_with(projects_router._get_project.return_value, {"name": "项目一"}, excluded={"ADMIN"})
 
 
 def test_calibration_details_http_contract_validates_payload_and_service_errors(monkeypatch):
@@ -11472,8 +11553,17 @@ async def test_calibration_postgres_preview_start_scope_and_reopen(monkeypatch):
             phases = flow["node_settings"]["calibration-1"]["calibration"]["phases"]
             phases.append({**deepcopy(phases[0]), "phase_id": "second"})
             flow["node_settings"]["view"] = {"result_view": {"automatic_enabled": True, "manual_enabled": False, "automatic_rule": "PREVIOUS_AND_START"}}
-            flow["node_times"] = {"calibration-1": {"phase_times": {key: {"start_at": (now-timedelta(hours=1)).isoformat(), "end_at": (now+timedelta(hours=1)).isoformat()} for key in ("first", "second")}}}
-            target = models.PerformanceProject(project_ref=f"cal-project:{suffix}", cycle_ref=cycle.cycle_ref, name="校准项目", settings={"template_id": template.id, "flow_settings": flow, "evaluator_rules": {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": ["E1", "E2"]}]}]}})
+            def at(hours):
+                return (now + timedelta(hours=hours)).isoformat()
+            flow["node_times"] = {
+                "eval": {"start_at": at(-2), "end_at": at(1)},
+                "calibration-1": {"phase_times": {
+                    "first": {"start_at": at(-1), "end_at": at(2)},
+                    "second": {"start_at": at(2), "end_at": at(3)},
+                }},
+                "view": {"start_at": at(3), "appeal_deadline": at(4)},
+            }
+            target = models.PerformanceProject(project_ref=f"cal-project:{suffix}", cycle_ref=cycle.cycle_ref, name="校准项目", settings={"configuration_completed": True, "template_id": template.id, "flow_settings": flow, "evaluator_rules": {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": ["E1", "E2"]}]}]}})
             db.add(target)
             await db.flush()
             service = PerformanceProjectService(db)
@@ -11538,10 +11628,17 @@ async def test_calibration_postgres_preview_start_scope_and_reopen(monkeypatch):
                 response = await client.get(f"/api/v1/performance/tasks/{tasks[0].id}/template-task")
                 assert response.status_code == 200, response.text
                 assert response.json()["task_kind"] == "calibration"
-                response = await client.patch(f"/api/v1/performance/tasks/{tasks[0].id}/template-task/draft", json={"answers": {"assessment-text": "校准调整内容"}, "version": tasks[0].answer_version})
+                task_url = f"/api/v1/performance/tasks/{tasks[0].id}/template-task"
+                draft = {"answers": {"assessment-text": "校准调整内容"}, "version": tasks[0].answer_version}
+                revision = response.json()["result_version"]
+                rejected = await client.patch(f"{task_url}/draft", json=draft)
+                assert rejected.status_code == 409 and rejected.json()["detail"] == "RESULT_VERSION_REQUIRED"
+                response = await client.patch(f"{task_url}/draft", json={**draft, "result_version": revision})
                 assert response.status_code == 200, response.text
-                stored = await db.get(models.PerformanceNodeTask, tasks[0].id)
-                assert stored.answers["assessment-text"] == "校准调整内容"
+                stored = await db.get(models.PerformanceNodeTask, tasks[0].id, populate_existing=True)
+                assert not (stored.answers or {}).get("assessment-text")
+                reopened = await client.get(task_url)
+                assert reopened.json()["draft_answers"]["assessment-text"] == "校准调整内容"
                 audit = await db.scalar(select(models.PerformanceAuditEvent.id).where(models.PerformanceAuditEvent.event_type == "CALIBRATION_DRAFT_SAVED", models.PerformanceAuditEvent.subject_ref == str(stored.id)))
                 assert audit is not None
                 app.dependency_overrides[get_performance_access_context] = lambda: context(refs=("project:other",))
@@ -11756,7 +11853,7 @@ async def test_project_data_manager_selection_uses_project_administrators(statis
     target = statistics_db.projects[0]
     target.settings["data_managers"] = selected
     if expected:
-        assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") is None
+        assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") == {m.employee_no for m in statistics_db.members}
         target.administrator_employee_nos = []
     with pytest.raises(HTTPException) as error:
         await _project_data_scope(context("performance.projects.manage", refs=(target.project_ref,)), target, statistics_db, "performance.frontend.data-view")
@@ -11770,12 +11867,12 @@ async def test_project_data_manager_role_config_is_enforced_per_request(statisti
     from app.performance.projects_router import _project_data_scope
 
     target = statistics_db.projects[0]
-    assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") is None
+    assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") == {m.employee_no for m in statistics_db.members}
     if change == "inactive":
         statistics_db.roles[0].is_active = False
     elif change == "function":
         statistics_db.roles[0].function_permission_keys = ["performance.frontend.progress"]
-        assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.progress") is None
+        assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.progress") == {m.employee_no for m in statistics_db.members}
     else:
         statistics_db.roles[0].code = "custom.same-name"
     with pytest.raises(HTTPException) as error:
@@ -11844,7 +11941,7 @@ async def test_project_hrbp_global_rules_apply_to_data_scope_without_overriding_
     setting.hrbp_invisible_rules = [{"conditions": [{"field": "employee", "operator": "include", "values": ["VISIBLE", "CHILD"]}]}]
     target.settings["data_managers"] = ["PROJECT_ADMIN", "HRBP"]
     target.administrator_employee_nos = ["MANAGER"]
-    assert await projects_router._project_data_scope(context(), target, db, "performance.frontend.data-view") is None
+    assert await projects_router._project_data_scope(context(), target, db, "performance.frontend.data-view") == {m.employee_no for m in db.members}
 
 
 @pytest.mark.asyncio
@@ -11868,7 +11965,7 @@ async def test_project_data_manager_dual_identity_combines_eligible_sources(stat
     target = statistics_db.projects[0]
     target.settings["data_managers"] = ["HRBP", "PROJECT_ADMIN"]
     target.administrator_employee_nos = ["MANAGER"]
-    assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") is None
+    assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") == {m.employee_no for m in statistics_db.members}
     statistics_db.roles[0].is_active = False
     assert await _project_data_scope(context(), target, statistics_db, "performance.frontend.data-view") == {"VISIBLE", "CHILD"}
 
@@ -11934,7 +12031,7 @@ async def test_project_data_managers_isolated_postgres_api_scope_and_revocation(
             transaction = await connection.begin()
             try:
                 await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-                tables = (await connection.execute(text("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'performance_%'"))).scalars().all()
+                tables = (await connection.execute(text("SELECT tablename FROM pg_tables WHERE schemaname='public' AND (tablename LIKE 'performance_%' OR tablename='app_identity_switch_settings')"))).scalars().all()
                 for table in tables:
                     await connection.execute(text(f'CREATE TABLE "{schema}"."{table}" (LIKE public."{table}" INCLUDING ALL)'))
                 serial_columns = (await connection.execute(text("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema=:schema AND column_default LIKE 'nextval(%'"), {"schema": schema})).all()
@@ -11962,8 +12059,14 @@ async def test_project_data_managers_isolated_postgres_api_scope_and_revocation(
                     await session.commit()
                     app = FastAPI()
                     app.include_router(projects_router.router, prefix="/api/v1")
-                    app.dependency_overrides[projects_router.get_session] = lambda: session
-                    app.dependency_overrides[projects_router.get_performance_access_context] = lambda: context()
+                    async def request_session():
+                        async with AsyncSession(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as request_db:
+                            yield request_db
+
+                    app.dependency_overrides[projects_router.get_session] = request_session
+                    from dataclasses import replace
+                    manager = replace(context(), effective_employee_no="HRBP1")
+                    app.dependency_overrides[projects_router.get_performance_access_context] = lambda: manager
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                         members_url = "/api/v1/performance/projects/920/members"
                         matrix_url = "/api/v1/performance/projects/920/matrix"
@@ -11976,7 +12079,7 @@ async def test_project_data_managers_isolated_postgres_api_scope_and_revocation(
                         response = await client.get(members_url)
                         assert "direct_supervisor" in response.json()["items"][0]["visible_profile_fields"]
                         assert response.json()["items"][0]["hire_date"] == "2020-01-01"
-                        app.dependency_overrides[projects_router.get_performance_access_context] = lambda: context()
+                        app.dependency_overrides[projects_router.get_performance_access_context] = lambda: manager
                         assert (await client.get(matrix_url)).json()["total"] == 4
                         assert (await client.get(report_url)).json()["totalParticipants"] == 4
                         app.dependency_overrides[projects_router.get_performance_access_context] = lambda: context("performance.cycles.manage")
@@ -11984,7 +12087,7 @@ async def test_project_data_managers_isolated_postgres_api_scope_and_revocation(
                         assert response.status_code == 200, response.text
                         session.expunge_all()
                         assert (await session.scalar(select(PerformanceProject.settings).where(PerformanceProject.id == 920)))["data_managers"] == ["HRBP"]
-                        app.dependency_overrides[projects_router.get_performance_access_context] = lambda: context()
+                        app.dependency_overrides[projects_router.get_performance_access_context] = lambda: manager
                         response = await client.get(members_url + "?page_size=1")
                         assert response.status_code == 200, response.text
                         assert response.json()["total"] == 2
@@ -12007,14 +12110,16 @@ async def test_project_data_managers_isolated_postgres_api_scope_and_revocation(
                         assert (await client.get(members_url)).json()["total"] == 2
                         role.is_active = False
                         await session.commit()
-                        assert (await client.get(overview_url)).json()["projects"] == []
+                        denied = await client.get(overview_url)
+                        assert denied.status_code == 403 and denied.json() == {"detail": "PROJECT_DATA_FORBIDDEN"}
                         role.is_active = True
                         role.function_permission_keys = ["performance.frontend.progress", "performance.frontend.data-view"]
                         permission = await session.get(PerformanceHrbpPermission, 960)
                         permission.scope = ["其他部门"]
                         await session.commit()
                         assert (await client.get(members_url)).status_code == 403
-                        assert (await client.get(overview_url)).json()["projects"] == []
+                        denied = await client.get(overview_url)
+                        assert denied.status_code == 403 and denied.json() == {"detail": "PROJECT_DATA_FORBIDDEN"}
                         permission.scope = ["集团/研发"]
                         await session.commit()
                         assert (await client.get(members_url)).json()["total"] == 2
@@ -12394,7 +12499,7 @@ async def test_member_lists_keep_supervisor_name_visibility_and_zero_360_rate(mo
     target = SimpleNamespace(id=1, cycle_ref="C1", administrators=[], settings={})
     member = PerformanceProjectMember(id=1, snapshot_id=7, employee_no="E1", display_name="员工", direct_supervisor_employee_no="M1", employee_type="正式员工")
     node = SimpleNamespace(id=2, project_id=1, node_type="result_communication" if entry == "communication" else "evaluation", node_id="manager", config={"template": {"executor_role_code": "assessment.line_manager"}})
-    task = SimpleNamespace(id=3, project_id=1, member_snapshot_id=7, target_employee_no="E1", status="pending", available_at=None, due_at=None)
+    task = SimpleNamespace(id=3, project_id=1, cycle_ref=target.cycle_ref, member_snapshot_id=7, target_employee_no="E1", status="pending", available_at=None, due_at=None)
     async def get_project(*args): return target
     async def scope(*args): return None
     async def actor(*args, **kwargs): return SimpleNamespace(actor_ref="VIEWER")
@@ -12604,7 +12709,7 @@ async def test_360_feedback_list_preserves_rejected_and_completed_states(monkeyp
     from app.performance import review_360_feedback_router as feedback
     from unittest.mock import AsyncMock
     monkeypatch.setattr(feedback, "reviewer_360_invitation_tip", AsyncMock(return_value=None))
-    target = SimpleNamespace(id=1, settings={})
+    target = SimpleNamespace(id=1, cycle_ref="C1", settings={})
     node = SimpleNamespace(id=10, node_id="feedback", node_type="evaluation", config={"template": {"executor_role_code": "assessment.reviewer_360"}}, node_order=1)
     task = SimpleNamespace(id=3, member_snapshot_id=7, target_employee_no="E1", status=status, source_type="VOLUNTARY", submitted_at=datetime(2026, 1, 1, tzinfo=UTC) if submitted else None, due_at=datetime(2020, 1, 1, tzinfo=UTC))
     async def project(*args): return target
@@ -13621,7 +13726,7 @@ async def test_task_authorization_view_without_operation_permission(statistics_d
     async def get(model, key):
         return db.cycle if model is routes.PerformanceCycle else await original_get(model, key)
     db.get = get
-    assert await routes._task_authorization_projects(1, context(), db, function_key) == [(target, None)]
+    assert await routes._task_authorization_projects(1, context(), db, function_key) == [(target, {"E001"})]
     with pytest.raises(HTTPException) as denied:
         await routes._task_management_scope(context(), target, db, function_key)
     assert denied.value.detail == "PROJECT_DATA_FORBIDDEN"
@@ -14193,7 +14298,7 @@ async def test_task_delegation_grantor_and_reauthorize_boundaries(monkeypatch):
     from fastapi import HTTPException
     task = SimpleNamespace(id=1, handler_ref="ORIGINAL", target_employee_no="E1")
     node = SimpleNamespace(node_type="evaluation")
-    project = SimpleNamespace(settings={})
+    project = SimpleNamespace(cycle_ref="C1", settings={})
     active = [SimpleNamespace(recipient_employee_no="DELEGATE", authorization_type="AUTHORIZE", authorization_settings={"allow_reauthorize": False})]
     async def delegations(*args): return active
     async def scope(*args): raise HTTPException(status_code=403, detail="PROJECT_DATA_FORBIDDEN")
@@ -16446,6 +16551,7 @@ def task_delegation_backend(monkeypatch, delegation_notice_hooks):
     monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(side_effect=lambda *args, **kwargs: identity))
     scope = AsyncMock(return_value=None)
     monkeypatch.setattr(routes, "_task_management_scope", scope)
+    monkeypatch.setattr(routes, "_resolve_project_data_scope", scope)
     notices = AsyncMock(return_value=SimpleNamespace(errors=[], status="success"))
     monkeypatch.setattr(routes, "send_notification", notices)
     class Db:

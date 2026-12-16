@@ -56,7 +56,7 @@ async def _management_performance_reference(project_id, member_id, context, db, 
     with subject_read_batch(db):
         config = await review._project_member_detail(project, member.employee_no, context, db, member_id, reference_source_only=True)
         actor = await named_management_actor(context, project, db)
-    reference = await review._performance_reference_summary(config, project.cycle_ref, member.employee_no, db, opening_id=opening_id)
+    reference = await review._performance_reference_summary(config, project.cycle_ref, member.employee_no, db, context, opening_id=opening_id)
     return reference, actor
 
 
@@ -111,6 +111,7 @@ async def _reference_detail(source, opening_id, context, db, tab, *, management=
         project = await db.get(PerformanceProject, opening.project_id)
         if project is None or project.cycle_ref != opening.cycle_ref:
             raise _not_found()
+        await review.require_other_employee(db, context, project.cycle_ref, opening.employee_no, "PERFORMANCE_REFERENCE_NOT_FOUND")
         state, _, snapshot_id = await review._published_result_binding(project, opening.employee_no, opening, db)
         member = next((row for row in state[3] if row.snapshot_id == snapshot_id and row.employee_no == opening.employee_no), None)
         if member is None:

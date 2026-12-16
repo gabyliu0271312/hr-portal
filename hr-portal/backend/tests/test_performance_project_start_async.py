@@ -224,8 +224,13 @@ async def test_start_route_returns_accepted_even_if_immediate_dispatch_is_unavai
     monkeypatch.setattr(router, "_can_manage_project", lambda *_args: True)
     monkeypatch.setattr(PerformanceProjectService, "request_start", AsyncMock(return_value=(target, 9)))
     monkeypatch.setattr("app.scheduler.engine.get_engine", Mock(side_effect=RuntimeError("not running")))
-    value = await router.start_project(31, SimpleNamespace(subject_type="PORTAL_USER", subject_id=1), None)
-    assert value.status == "STARTING"
+    context = router.PerformanceAccessContext("PORTAL_USER", 1, "管理员", None, (), (), (), effective_employee_no="admin")
+    db = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(cycle_ref=target.cycle_ref)))
+    people = [SimpleNamespace(employee_no=no) for no in ("admin", "other")]
+    monkeypatch.setattr(PerformanceProjectService, "preview_people", AsyncMock(return_value=(people, people, [])))
+    value = await router.start_project(31, context, db)
+    assert value.status == "STARTING" and value.evaluated_count == 1
+    assert target.evaluated_count == 2
 
 
 @pytest.mark.asyncio

@@ -269,8 +269,27 @@ async def test_rule_changes_apply_to_next_authorization_read_without_overwriting
     session.commit()
     context = PerformanceAccessContext('PORTAL_USER', 8, '员工', None, ('performance.app',), grants, permissions)
     project = SimpleNamespace(id=1, project_ref='P1', cycle_ref='C1', settings={'data_managers': []})
-    assert await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY) is None
+    from app.performance.models import (
+        PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
+        PerformanceProjectMemberSnapshot, PerformanceProjectMember,
+    )
     from fastapi import HTTPException
+    Base.metadata.create_all(session.get_bind(), tables=[model.__table__ for model in (
+        PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
+        PerformanceProjectMemberSnapshot, PerformanceProjectMember,
+    )])
+    session.add(PerformanceAuthorizationSnapshot(id=1, cycle_ref='C1', status='LOCKED'))
+    session.add(PerformanceProjectMemberSnapshot(id=1, project_id=1, cycle_ref='C1', snapshot_version=1, source_snapshot_id=1))
+    for no in ('E8', 'E9'):
+        session.add(PerformanceProjectMember(snapshot_id=1, employee_no=no, display_name='员工'))
+    session.commit()
+    with pytest.raises(HTTPException) as unbound:
+        await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY)
+    assert unbound.value.status_code == 403
+    session.add(PerformanceAuthorizationSnapshotPerson(snapshot_id=1, portal_user_id=8, employee_no='E8', display_name='员工'))
+    session.add(PerformanceAuthorizationSnapshotPerson(snapshot_id=1, employee_no='E9', display_name='员工'))
+    session.commit()
+    assert await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY) == {'E9'}
     with pytest.raises(HTTPException) as denied:
         await projects._task_management_scope(context, project, db, projects.TASK_CALIBRATION_AUTHORIZATION_KEY)
     assert denied.value.status_code == 403

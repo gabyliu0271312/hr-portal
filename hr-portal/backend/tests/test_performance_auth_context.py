@@ -35,6 +35,33 @@ from app.performance.models import (
 from app.performance.router import PerformanceLoginIn, login_performance_system_account
 
 
+@pytest.mark.asyncio
+async def test_self_exclusion_uses_distinct_operator_and_target(monkeypatch):
+    from dataclasses import replace
+    from app.performance.self_exclusion import excluded_employee_nos, require_other_employee
+
+    async def resolve(db, ctx, *, cycle_ref, require_employee_identity):
+        assert cycle_ref == "past" and require_employee_identity
+        if ctx.subject_id == 1:
+            assert not ctx.effective_employee_no and not ctx.role_grants and not ctx.switch_session_id
+            return auth_context.TrustedPerformanceActor("EMPLOYEE", "A")
+        return auth_context.TrustedPerformanceActor("EMPLOYEE", ctx.effective_employee_no)
+
+    monkeypatch.setattr(auth_context, "resolve_trusted_performance_actor", resolve)
+    direct = PerformanceAccessContext("EMPLOYEE", -2, "B", None, (), (), (), effective_employee_no="B")
+    switched = replace(direct, operator_user_id=1, switch_session_id="session")
+    assert await excluded_employee_nos(None, direct, "past") == {"B"}
+    assert await excluded_employee_nos(None, switched, "past") == {"A", "B"}
+    await require_other_employee(None, switched, "past", "C")
+    for target in ("A", "B"):
+        with pytest.raises(HTTPException) as denied:
+            await require_other_employee(None, switched, "past", target)
+        assert denied.value.status_code == 404
+    with pytest.raises(HTTPException) as invalid:
+        await excluded_employee_nos(None, replace(switched, operator_user_id=None), "past")
+    assert invalid.value.status_code == 403
+
+
 class _ScalarResult:
     def __init__(self, value):
         self.value = value
@@ -322,6 +349,19 @@ def identity_db(monkeypatch):
 
 def _employee_context(**kwargs):
     return PerformanceAccessContext("PORTAL_USER", 8, "同名员工", None, ("performance.app",), (), ("performance.cycles.manage",), **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_switched_inactive_operator_cannot_recover_identity_from_snapshot(identity_db):
+    from app.performance.models import PerformanceAuthorizationSnapshotPerson
+    from app.users.models import User
+    db, session, _ = identity_db
+    session.get(PerformanceAuthorizationSnapshotPerson, 1).portal_user_id = 8
+    account = _employee_context(effective_employee_no="E002", operator_user_id=8, switch_session_id="switch")
+    assert await auth_context.resolve_performance_viewers(db, account, "cycle:own") == ("E001", "E002")
+    session.get(User, 8).is_active = False
+    with pytest.raises(auth_context.PerformanceIdentityMappingNotFound):
+        await auth_context.resolve_performance_viewers(db, account, "cycle:own")
 
 
 @pytest.mark.asyncio

@@ -421,7 +421,23 @@ def _relations(employee_no, calibrator, people):
     return set()
 
 
-def match_calibration_rule(rule, people, member_nos):
+def visible_calibration_rule(rule, excluded):
+    rule = {**rule, "scope_groups": deepcopy(rule["scope_groups"])} if "scope_groups" in rule else dict(rule)
+    for group in rule.get("scope_groups") or []:
+        for condition in group.get("conditions") or []:
+            if condition.get("field") in {"employee", "person"}:
+                condition["values"] = [value for value in condition.get("values") or [] if str(value).strip() not in excluded]
+    return rule
+
+
+def calibration_skipped_for_self(node, employee_no):
+    phases = ((getattr(node, "config", None) or {}).get("calibration") or {}).get("phases") or []
+    return any(employee_no in source.get("self_excluded", ()) for phase in phases for source in phase.get("rule_sources") or []) and not any(
+        item["employee_no"] == employee_no for phase in phases for item in phase.get("assignments") or []
+    )
+
+
+def match_calibration_rule(rule, people, member_nos, *, self_matches=None):
     groups = rule.get("subject_groups") or []
     scope_groups = [] if rule.get("scope", "PROJECT_ALL") == "PROJECT_ALL" else rule.get("scope_groups") or []
     references = {value for group in groups for condition in group["conditions"] for value in condition["values"]}
@@ -442,8 +458,13 @@ def match_calibration_rule(rule, people, member_nos):
                 in_scope = False
                 for index, group in enumerate(scope_groups):
                     if all(_matches_scope(employee_no, condition, people, relations) for condition in group["conditions"]):
-                        scope_members[index].add(employee_no)
+                        if handler != employee_no:
+                            scope_members[index].add(employee_no)
                         in_scope = True
+            if in_scope and handler == employee_no:
+                if self_matches is not None:
+                    self_matches.append(employee_no)
+                continue
             if in_scope:
                 effective_handlers.add(handler)
                 selected.add(employee_no)
@@ -476,13 +497,15 @@ def resolve_calibration(node, settings, people, member_nos, *, require_complete=
                 if require_complete:
                     raise ValueError("请明确指定校准人，不能使用空白校准规则启动项目")
                 continue
-            rule_assignments = match_calibration_rule(rule, people, member_nos)["assignments"]
+            self_matches = []
+            rule_assignments = match_calibration_rule(rule, people, member_nos, self_matches=self_matches)["assignments"]
             for item in rule_assignments:
                 key = (item["handler_ref"], item["employee_no"])
                 assignment = assignments.setdefault(key, {**item, "allow_authorize": False, "source_rule_ids": []})
                 assignment["allow_authorize"] |= item["allow_authorize"]
                 assignment["source_rule_ids"].append(rule_id)
-            sources.append({"rule_id": rule_id, "rule": deepcopy(rule), "assignments": rule_assignments})
+            sources.append({"rule_id": rule_id, "rule": deepcopy(rule), "assignments": rule_assignments,
+                            **({"self_excluded": self_matches} if self_matches else {})})
         result.append({"phase_id": phase_id, "rule_sources": sources, "assignments": [assignments[key] for key in sorted(assignments)]})
     assigned = {item["employee_no"] for phase in result for item in phase["assignments"]}
     return {"role_code": CALIBRATOR_ROLE_CODE, "evaluated_count": len(member_nos), "assigned_count": len(assigned), "unassigned_count": len(set(member_nos) - assigned), "phases": result}
@@ -512,6 +535,8 @@ def extend_calibration_member(node, flow, people, old_member_nos, employee_no):
         delta = resolve_calibration({"node_id": node.node_id}, delta_flow, people, [employee_no], require_complete=True)["phases"][0]
         for source, added in zip(sources, delta["rule_sources"]):
             source["assignments"].extend(added["assignments"])
+            if added.get("self_excluded"):
+                source["self_excluded"] = sorted(set(source.get("self_excluded", ())) | set(added["self_excluded"]))
         phase["rule_sources"] = sources
         phase["assignments"] = aggregate_sources(sources)
         delta_phases.append(delta)

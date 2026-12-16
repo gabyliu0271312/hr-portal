@@ -149,7 +149,7 @@ async def test_receiver_projection_not_submitter_projection_drives_effective_eva
     monkeypatch.setattr(service.comparisons, "ordinary_evaluation", lambda node: True)
     monkeypatch.setattr(service, "_recipient_comparison", lambda comparison, task, node: comparison)
     monkeypatch.setattr(service, "_recipient_projection", AsyncMock(side_effect=[None, {"matches": [1]}]))
-    monkeypatch.setattr(routes, "_task_handlers", AsyncMock(return_value={"submitter", "readonly", "transferred", "duplicate"}))
+    monkeypatch.setattr(routes, "_task_handlers", AsyncMock(return_value={"submitter", "subject", "readonly", "transferred", "duplicate"}))
     monkeypatch.setattr(routes, "_task_edit_allowed", AsyncMock(side_effect=lambda db, task, handler: handler != "readonly"))
     result = await service._recipients(db, source, first, SimpleNamespace(id=1), comparison, "submitter")
     assert result == {"duplicate": 21, "transferred": 21}
@@ -465,7 +465,7 @@ async def test_internal_comparison_job_uses_short_kind_and_existing_scheduler():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", [None, "rule_deleted", "transferred", "revoked", "rating_changed", "old_sequence", "hidden"])
+@pytest.mark.parametrize("invalid", [None, "rule_deleted", "transferred", "revoked", "rating_changed", "old_sequence", "hidden", "self"])
 async def test_send_time_revalidates_active_rule_transfer_sequence_ratings_and_visibility(monkeypatch, invalid):
     from app.performance import projects_router as routes
     source = SimpleNamespace(id=10, node_snapshot_id=3, project_id=1, cycle_ref="c", member_snapshot_id=2,
@@ -476,6 +476,8 @@ async def test_send_time_revalidates_active_rule_transfer_sequence_ratings_and_v
     project = SimpleNamespace(id=1, status="STARTED", cycle_ref="c")
     row = SimpleNamespace(task_id=10, recipient_task_id=20, cycle_ref="c", rule_id="rule", recipient_ref="reviewer", event_sequence=3,
                           payload={"scope": service._scope(source, "rule"), "rating_signature": "rating", "actor_ref": "submitter"})
+    if invalid == "self":
+        row.recipient_ref = source.target_employee_no
     db = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(event_sequence=2 if invalid == "old_sequence" else 3)),
                          execute=AsyncMock(return_value=rows_result([first, second])))
     rule = {"id": "rule", "first_node_id": "first", "second_node_id": "second", "send_notification": True}

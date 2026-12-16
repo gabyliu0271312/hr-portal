@@ -2,7 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { performanceNavigationApi, projectManagementApi } from '@/api/performance'
+import { performanceNavigationApi, projectManagementApi, resultViewApi } from '@/api/performance'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import ProjectAuthorizationRecords from './ProjectAuthorizationRecords.vue'
 import ProjectCalibrationAuthorization from './ProjectCalibrationAuthorization.vue'
@@ -40,15 +41,30 @@ async function setup(component: any, initial: string | boolean = true, stubRemin
 }
 
 describe('management child page context', () => {
-  it('uses the overview entry metadata without repeating the overview request', async () => {
-    const { wrapper, router } = await setup(ProjectManagementReminder)
-    vi.mocked(projectManagementApi.overview).mockClear()
-    await router.replace({ query: { ...router.currentRoute.value.query, node_key: 'work-summary', reminder_title: '填写工作总结', reminder_description: '完成率：0.00%　|　完成情况：0/601　|　截止时间：--' } })
+  it('ignores historical reminder metrics from the URL and refreshes on identity change', async () => {
+    const overview = vi.mocked(projectManagementApi.overview)
+    overview.mockResolvedValueOnce({ completion_nodes: [{ key: 'self-review', title: '自评', completed_count: 1, total_count: 3, completion_rate: 33.33 }] } as any)
+    const { wrapper } = await setup(ProjectManagementReminder, '/?cycle_id=9&management_role=hrbp&project_id=29&node_key=self-review&reminder_title=other&reminder_description=0/601&completed=0&total=601&completion_rate=0')
+    const description = () => wrapper.getComponent({ name: 'PerformanceReminderPanel' }).props('description')
+    expect(overview).toHaveBeenCalledWith(9, { management_role: 'hrbp', project_id: 29 })
+    expect(wrapper.getComponent({ name: 'PerformanceTaskHeader' }).props('title')).toBe('自评')
+    expect(description()).toContain('1/3')
+    employeeSwitchEpoch.value++
     await flushPromises()
-    expect(projectManagementApi.overview).not.toHaveBeenCalled()
-    expect(wrapper.getComponent({ name: 'PerformanceTaskHeader' }).props('title')).toBe('填写工作总结')
-    expect(wrapper.getComponent({ name: 'PerformanceReminderPanel' }).props('description')).toContain('0/601')
+    expect(overview).toHaveBeenCalledTimes(2)
+    expect(description()).toBe('')
     wrapper.unmount()
+  })
+  it('refreshes the selected department rather than using the whole project totals', async () => {
+    const department = vi.spyOn(projectManagementApi, 'departmentCompletion').mockResolvedValue({
+      columns: [{ key: 'self-review', title: '自评' }],
+      rows: [{ department: '总公司', metrics: {}, children: [{ id: '总公司/研发', department: '研发', metrics: { 'self-review': { completed_count: 1, total_count: 2, completion_rate: 50 } } }] }],
+    })
+    const { wrapper } = await setup(ProjectManagementReminder, '/?cycle_id=9&node_key=self-review&department=总公司/研发')
+    expect(wrapper.getComponent({ name: 'PerformanceReminderPanel' }).props('description')).toContain('1/2')
+    expect(projectManagementApi.overview).not.toHaveBeenCalled()
+    wrapper.unmount()
+    department.mockRestore()
   })
   it('opens only the notice-scoped communication tasks without exposing management actions', async () => {
     const notice = 'a'.repeat(64)
@@ -99,8 +115,11 @@ describe('management child page context', () => {
     await flushPromises()
     expect(getPanel().props('filterOptionsProvider')).toBeTypeOf('function')
     expect(getPanel().props('filterPresetProvider')).toBeDefined()
+    const team = vi.spyOn(resultViewApi, 'overview').mockResolvedValue({ completion_nodes: [] } as any)
     await router.replace({ query: { cycle_id: '9', source: 'team-results', node_key: 'self-review', reminder_title: '自评', reminder_description: '未完成' } })
     await flushPromises()
+    expect(team).toHaveBeenCalledWith('team', 9)
+    team.mockRestore()
     expect(getPanel().props('filterOptionsProvider')).toBeUndefined()
     wrapper.unmount()
   })
@@ -163,6 +182,19 @@ describe('management child page context', () => {
     expect(wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('showPagination')).toBe(false)
     finish({ cycle_id: 9, authorization_records: [], transfer_records: [] })
     await flushPromises()
+    expect(wrapper.text()).toContain('0 个记录')
+    wrapper.unmount()
+  })
+
+  it('discards authorization records arriving after switching identities', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof projectManagementApi.authorizationRecords>>) => void
+    vi.mocked(projectManagementApi.authorizationRecords).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { wrapper } = await setup(ProjectAuthorizationRecords)
+    employeeSwitchEpoch.value++
+    await flushPromises()
+    finish({ cycle_id: 9, authorization_records: [{ id: 'old', reviewees: ['旧身份'] } as any], transfer_records: [] })
+    await flushPromises()
+    expect(projectManagementApi.authorizationRecords).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('0 个记录')
     wrapper.unmount()
   })

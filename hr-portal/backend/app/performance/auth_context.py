@@ -225,6 +225,8 @@ async def resolve_trusted_performance_actor(
         if require_employee_identity:
             raise
         return TrustedPerformanceActor(actor_type=SUBJECT_TYPE_PORTAL_USER, actor_ref=str(context.subject_id))
+    if require_employee_identity and not employee_no:
+        raise PerformanceIdentityMappingNotFound("缺少有效员工身份")
     if cycle_ref is not None and (context.feishu_employee_session or not context.effective_employee_no):
         people = (await db.execute(select(PerformanceAuthorizationSnapshotPerson).join(
             PerformanceAuthorizationSnapshot,
@@ -244,6 +246,26 @@ async def resolve_trusted_performance_actor(
     if context.subject_type == "EMPLOYEE":
         raise HTTPException(403, "当前员工不在该周期的绩效员工快照中")
     return TrustedPerformanceActor(actor_type=SUBJECT_TYPE_PORTAL_USER, actor_ref=str(context.subject_id))
+
+
+async def resolve_performance_viewers(db, context, cycle_ref=None):
+    operator_id = context.operator_user_id
+    if bool(operator_id) != bool(context.switch_session_id) or (operator_id and not context.effective_employee_no):
+        raise PerformanceIdentityMappingNotFound("无效切换身份")
+    effective = await resolve_trusted_performance_actor(
+        db, context, cycle_ref=cycle_ref, require_employee_identity=True,
+    )
+    if effective.actor_type != SUBJECT_TYPE_EMPLOYEE or not effective.actor_ref:
+        raise PerformanceIdentityMappingNotFound("缺少有效员工身份")
+    if not operator_id:
+        return effective.actor_ref, effective.actor_ref
+    operator = PerformanceAccessContext(SUBJECT_TYPE_PORTAL_USER, operator_id, "", None, (), (), ())
+    original = await resolve_trusted_performance_actor(
+        db, operator, cycle_ref=cycle_ref, require_employee_identity=True,
+    )
+    if original.actor_type != SUBJECT_TYPE_EMPLOYEE or not original.actor_ref:
+        raise PerformanceIdentityMappingNotFound("缺少操作者员工身份")
+    return original.actor_ref, effective.actor_ref
 
 
 def _unauthorized(detail: str) -> HTTPException:

@@ -160,6 +160,8 @@ def evaluate_object_authorization(
     _assert_process_state(request)
 
     def has_scope(identity_type: str) -> bool:
+        if request.actor_type == "EMPLOYEE" and request.employee_no == request.actor_ref and identity_type != DYNAMIC_IDENTITY_TYPE_SELF:
+            return False
         return request.employee_no in scopes_by_identity.get(identity_type, set())
 
     if request.action == OBJECT_ACTION_RESULT_READ:
@@ -213,7 +215,7 @@ def evaluate_object_authorization(
         if has_scope(DYNAMIC_IDENTITY_TYPE_HRBP):
             return
     elif request.action == OBJECT_ACTION_PUBLISH:
-        if is_active_publication_recipient:
+        if is_active_publication_recipient and not (request.actor_type == "EMPLOYEE" and request.actor_ref == request.employee_no):
             return
         if has_scope(DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER):
             return
@@ -291,6 +293,8 @@ class PerformanceObjectAuthorizationService:
         from app.performance.management_scope import management_projects, named_management_actor
         from app.performance.models import PerformanceProjectMember, PerformanceProjectMemberSnapshot
 
+        from app.performance.self_exclusion import excluded_employee_nos
+
         role = context.management_role
         role_keys = {"hrbp": "hrbp", "project_admin": "activity_manager"}
         if role is None:
@@ -345,6 +349,7 @@ class PerformanceObjectAuthorizationService:
         else:
             semester_people = set().union(*members_by_project.values())
 
+        excluded = await excluded_employee_nos(self.db, context, cycle.cycle_ref)
         scopes = {}
         for group in eligible_groups:
             bound = {str(value) for value in (group.activity_ids or [])}
@@ -353,7 +358,7 @@ class PerformanceObjectAuthorizationService:
             associated = [project for project, _ in projects if str(project.id) in bound or project.project_ref in bound]
             employee_nos = set().union(*(members_by_project.get(project.id, set()) for project in associated)) if group.tab == "project" else semester_people
             if employee_nos:
-                scopes[group.id] = ManagedFocusGroupScope(employee_nos, [project.name for project in associated])
+                scopes[group.id] = ManagedFocusGroupScope(employee_nos - excluded, [project.name for project in associated])
         return actor, people_by_no, scopes
 
     async def resolve_focus_group_member_scope(self, context, *, cycle_ref, group):
@@ -378,11 +383,14 @@ class PerformanceObjectAuthorizationService:
         people = list((await self.db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
             PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.id,
         ))).scalars().all())
+        from app.performance.self_exclusion import excluded_employee_nos
+
+        excluded = await excluded_employee_nos(self.db, context, cycle_ref)
         if is_unscoped_focus_group_cycle_admin(context):
             return TrustedPerformanceActor(
                 actor_type=SUBJECT_TYPE_PORTAL_USER,
                 actor_ref=str(context.subject_id),
-            ), list(people)
+            ), [person for person in people if person.employee_no not in excluded]
         try:
             actor = await resolve_trusted_performance_actor(
                 self.db, context, cycle_ref=cycle_ref, require_employee_identity=True,
@@ -461,7 +469,7 @@ class PerformanceObjectAuthorizationService:
         scope &= {person.employee_no for person in people}
         if not scope:
             raise PerformanceObjectAuthorizationDenied("无权维护该人员组成员")
-        return actor, [person for person in people if person.employee_no in scope]
+        return actor, [person for person in people if person.employee_no in scope and person.employee_no not in excluded]
 
     async def require_locked_snapshot(self, cycle_ref: str) -> None:
         snapshot = (
@@ -478,6 +486,8 @@ class PerformanceObjectAuthorizationService:
 
     async def authorize(self, request: ObjectAuthorizationRequest) -> None:
         await self.require_locked_snapshot(request.cycle_ref)
+        if request.action == OBJECT_ACTION_CALIBRATE and request.actor_type == "EMPLOYEE" and request.employee_no == request.actor_ref:
+            raise PerformanceObjectAuthorizationDenied("无权校准该员工")
         if request.action == OBJECT_ACTION_CALIBRATE and any(value is not None for value in (request.project_id, request.node_id, request.phase_id)):
             await self._authorize_project_calibration(request)
             return

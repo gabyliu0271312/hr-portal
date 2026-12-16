@@ -32,6 +32,34 @@ def context(role="hrbp", project=None):
     )
 
 
+@pytest.mark.asyncio
+async def test_permanent_exclusion_full_limited_and_switched_scopes(scope_db, monkeypatch):
+    from dataclasses import replace
+    from app.performance import auth_context
+
+    db = scope_db
+    db.insert(PerformanceProjectMember, id=14, snapshot_id=10, employee_no="ADMIN", display_name="管理人", organization_ref="集团/A")
+    db.session.commit()
+    project = await db.get(PerformanceProject, 1)
+    key = "performance.frontend.data-view"
+    assert await router._project_data_scope(context(), project, db, key) == {"VISIBLE1"}
+    assert await router._project_data_scope(context("project_admin"), project, db, key) == {"VISIBLE1", "HIDDEN", "GLOBAL_HIDDEN", "OUTSIDE1"}
+    resolve = auth_context.resolve_trusted_performance_actor
+
+    async def switched(session, ctx, **kwargs):
+        if ctx.subject_id == 8:
+            return auth_context.TrustedPerformanceActor("EMPLOYEE", "VISIBLE1")
+        return await resolve(session, ctx, **kwargs)
+
+    monkeypatch.setattr(auth_context, "resolve_trusted_performance_actor", switched)
+    for role in ("hrbp", "project_admin"):
+        ctx = replace(context(role), operator_user_id=8, switch_session_id="active")
+        scope = await router._project_data_scope(ctx, project, db, key)
+        assert scope == (set() if role == "hrbp" else {"HIDDEN", "GLOBAL_HIDDEN", "OUTSIDE1"})
+        assert await router._limited_project_role(ctx, project, db, scope) == (role == "hrbp")
+    assert await router._project_data_scope(context(), project, db, key) == {"VISIBLE1"}
+
+
 @pytest.fixture
 def scope_db(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -92,7 +120,14 @@ async def test_admin_access_rechecks_target_cycle_after_snapshot_removal(scope_d
     db.insert(PerformanceAuthorizationSnapshotPerson, id=2, snapshot_id=2, employee_no="ADMIN", display_name="管理人")
     db.insert(PerformanceAuthorizationSnapshotPerson, id=3, snapshot_id=1, employee_no="TWIN", display_name="管理人")
     db.session.commit()
-    named = replace(context("project_admin"), permission_codes=(), switch_session_id="synthetic-switch")
+    named = replace(context("project_admin"), permission_codes=(), switch_session_id="synthetic-switch", operator_user_id=8)
+    from app.performance import auth_context
+    trusted = auth_context.resolve_trusted_performance_actor
+    async def resolve(session, ctx, **kwargs):
+        if ctx.subject_id == 8:
+            return auth_context.TrustedPerformanceActor("EMPLOYEE", "TWIN")
+        return await trusted(session, ctx, **kwargs)
+    monkeypatch.setattr(auth_context, "resolve_trusted_performance_actor", resolve)
     ordinary = replace(named, management_role=None)
     monkeypatch.setattr(router, "_opening_role_grants", AsyncMock(return_value=[]))
     key = "performance.frontend.data-view"
@@ -114,7 +149,7 @@ async def test_admin_access_rechecks_target_cycle_after_snapshot_removal(scope_d
         with subject_read_batch(db):
             for ctx in (named, ordinary):
                 if allowed:
-                    assert await router._project_data_scope(ctx, project, db, key) is None
+                    assert await router._project_data_scope(ctx, project, db, key) == {"VISIBLE1", "OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN"}
                 else:
                     with pytest.raises(HTTPException) as denied:
                         await router._project_data_scope(ctx, project, db, key)
@@ -131,7 +166,7 @@ async def test_named_roles_are_independent_and_cycle_manager_cannot_expand_scope
     db = scope_db
     project = db.session.get(PerformanceProject, 1)
     assert await router._project_data_scope(context(), project, db, "performance.frontend.data-view") == {"VISIBLE1"}
-    assert await router._project_data_scope(context("project_admin"), project, db, "performance.frontend.data-view") is None
+    assert await router._project_data_scope(context("project_admin"), project, db, "performance.frontend.data-view") == {"VISIBLE1", "OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN"}
     assert not router._can_manage_project(context(), project)
     assert not router._is_cycle_manager(context())
     permitted = await management_projects(1, context(project=2), db, ("performance.frontend.data-view",))
@@ -868,7 +903,7 @@ async def test_member_read_scope_reuse_is_identity_function_and_request_scoped(s
     assert await router._project_data_scope(ctx, project, db, "performance.frontend.progress") == {"VISIBLE1"}
     assert db.execute.await_count > queries
     switched = replace(ctx, management_role="project_admin")
-    assert await router._project_data_scope(switched, project, db, "performance.frontend.data-view") is None
+    assert await router._project_data_scope(switched, project, db, "performance.frontend.data-view") == {"VISIBLE1", "OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN"}
     role = db.session.get(PerformanceRole, 1)
     role.function_permission_keys = []
     db.session.flush()
