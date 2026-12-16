@@ -465,8 +465,13 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     person = SimpleNamespace(employee_no="HR1", display_name="HR", portal_user_id=1)
     cycle = SimpleNamespace(id=1, cycle_ref="C1", name="周期", start_at=date(2026, 1, 1), end_at=date(2026, 12, 31))
     node = SimpleNamespace(id=10, project_id=1, node_id="summary", node_type="work_summary", config={})
-    task = SimpleNamespace(id=20, project_id=1, cycle_ref="C1", node_snapshot_id=10, handler_ref="HR1", status="pending", revoked_at=None)
+    task = SimpleNamespace(id=20, project_id=1, cycle_ref="C1", node_snapshot_id=10, handler_ref="HR1", status="pending",
+                           revoked_at=None, task_kind="work_summary", target_employee_no="HR1")
+    manager_node = SimpleNamespace(id=11, project_id=1, node_id="manager", node_type="evaluation",
+                                   config={"template": {"executor_role_code": "assessment.line_manager"}})
+    self_review = SimpleNamespace(**{**vars(task), "id": 21, "task_kind": "evaluation", "node_snapshot_id": 11})
     roles = [SimpleNamespace(code=code, is_active=True, is_system=True, role_type=kind, function_permission_keys=["performance.frontend.data-view"]) for code, kind in [
+        ("assessment.line_manager", "ASSESSMENT"),
         ("performance.hrbp", "MANAGEMENT"), ("performance.project_admin", "MANAGEMENT"), ("assessment.reviewee", "ASSESSMENT"),
     ]]
     permissions = [SimpleNamespace(cycle_ref="C1", hrbp_employee_no="HR1", scope=["公司/研发"], invisible_people=[])]
@@ -474,7 +479,7 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     values = {
         PerformanceAuthorizationSnapshotPerson: [(person, SimpleNamespace(cycle_ref="C1"))],
         PerformanceCycle: [cycle], PerformanceProject: [project], PerformanceProjectMember: member_rows,
-        PerformanceProjectNodeSnapshot: [node], PerformanceNodeTask: [task], PerformanceRole: roles,
+        PerformanceProjectNodeSnapshot: [node, manager_node], PerformanceNodeTask: [task, self_review], PerformanceRole: roles,
         PerformanceHrbpPermission: permissions,
     }
 
@@ -501,6 +506,7 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     assert access.manage_projects == []
     assert access.own_task_project_ids == {1}
     assert access.task_ids_by_project == {1: {20}}
+    assert access.visible_node_ids_by_project == {1: {10}}
     assert [item.id for item, _cycle in access.review_projects] == [1]
     setting.hrbp_invisible_rules = []
     assert (await navigation.resolve_frontend_access(Db(), context)).management_scopes == {1: {"E1"}}

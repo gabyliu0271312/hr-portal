@@ -38,6 +38,7 @@ from app.integrations.feishu.receiver_resolver import deliverable_performance_em
 from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 from app.users.models import User
 from app.performance.self_summary_service import build_self_summary_schema, hydrate_self_summary_template, iter_self_summary_field_instances, project_reference_content, project_result_view_contents, result_view_content_sources, project_self_summary_answers, resolve_self_summary_content, sanitize_self_summary_answers, self_summary_field_requires_value, self_summary_instance_unknown, self_summary_value_empty
+from app.performance.self_exclusion import excluded_employee_nos, require_other_employee, task_visible, visible_project_settings, visible_task_rows
 from app.performance.subject_visibility_service import load_subject_visibility_rules, mask_profile_values, resolve_subject_visibility_role, subject_profile_items, subject_read_batch
 from app.data.employee_roster_contract import ORGANIZATION_FIELDS, format_job_sequence, organization_leaf, organization_path
 from app.performance.executor_config import normalize_executor_config
@@ -272,7 +273,8 @@ async def _self_summary_task(task_id: int, actor: PerformanceAccessContext, db: 
         trusted = await resolve_trusted_performance_actor(db, actor, cycle_ref=None if row[0].task_kind == "result_reconsideration" else row[0].cycle_ref, require_employee_identity=True)
     except PerformanceIdentityMappingNotFound:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND") from None
-    if not await _task_handler_allowed(db, row[0], trusted.actor_ref):
+    excluded = await excluded_employee_nos(db, actor, row[0].cycle_ref)
+    if not task_visible(row[0], row[1], trusted.actor_ref, excluded) or not await _task_handler_allowed(db, row[0], trusted.actor_ref):
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     allowed_kinds = {"evaluation", "calibration", "result_communication", "result_reconsideration", "reviewer_360_invite", "reviewer_360_confirm"} if task_kind == "evaluation" else {task_kind}
     if row[0].task_kind == "result_reconsideration":
@@ -292,7 +294,7 @@ async def _self_summary_task(task_id: int, actor: PerformanceAccessContext, db: 
         target_rows = (await db.execute(target_query)).all()
         row = None
         for candidate in target_rows:
-            if await _task_handler_allowed(db, candidate[0], trusted.actor_ref):
+            if task_visible(candidate[0], candidate[1], trusted.actor_ref, excluded) and await _task_handler_allowed(db, candidate[0], trusted.actor_ref):
                 row = candidate
                 break
         if not row:
@@ -2876,7 +2878,8 @@ def _previous_finished(employee_no: str, previous: PerformanceProjectNodeSnapsho
         return True
     related = [task for task in tasks if task.target_employee_no == employee_no and task.node_snapshot_id == previous.id and getattr(task, "revoked_at", None) is None]
     if previous.node_type == "calibration":
-        return bool(related) and all(_calibration_completed(task, previous) for task in related)
+        from app.performance.calibration_service import calibration_skipped_for_self
+        return all(_calibration_completed(task, previous) for task in related) if related else calibration_skipped_for_self(previous, employee_no)
     return not related or any(task.status == "completed" and task.submitted_at is not None for task in related)
 
 
@@ -3039,6 +3042,14 @@ async def _opening_access_grants(db: AsyncSession, context: PerformanceAccessCon
                     grants.append((role, SimpleNamespace(scope_type="ORG", scope_ref=scope, project_ref=project.project_ref,
                         invisible_people=set(permission.invisible_people or []) | global_invisible)))
     return grants
+
+
+async def _visible_opening_members(db, cycle_id, context):
+    rows = await _opening_project_members(db, cycle_id)
+    if not rows:
+        return []
+    excluded = await excluded_employee_nos(db, context, rows[0][0].cycle_ref)
+    return [(project, member) for project, member in rows if member.employee_no not in excluded]
 
 
 async def _opening_project_members(db: AsyncSession, cycle_id: int) -> list[tuple[PerformanceProject, PerformanceProjectMember]]:
@@ -3221,7 +3232,7 @@ async def result_opening_people(
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
-    rows = await _opening_project_members(db, cycle_id)
+    rows = await _visible_opening_members(db, cycle_id, context)
     if context.management_role:
         from app.performance.management_scope import management_projects
         permitted = await management_projects(cycle_id, context, db, ("performance.frontend.result-open",))
@@ -3271,7 +3282,7 @@ async def open_cycle_results(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    rows = await _opening_project_members(db, cycle_id)
+    rows = await _visible_opening_members(db, cycle_id, context)
     if context.management_role:
         from app.performance.management_scope import management_projects
         permitted = await management_projects(cycle_id, context, db, ("performance.frontend.result-open",))
@@ -3710,7 +3721,7 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None, 
         ))
         return {"page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
                 "records": [], "ongoing_records": [_ongoing_performance_reference_record(cycle, task)] if cycle is not None else []}
-    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, opening_id=opening_id)
+    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, context, opening_id=opening_id)
     if include_ongoing:
         summary["ongoing_records"] = await _ongoing_performance_references(task, actor, context, reference[1], db)
     return summary
@@ -3760,10 +3771,13 @@ async def _ongoing_performance_references(source, actor, context, units, db):
             continue
         if cycle.cycle_ref not in actors:
             try:
-                actors[cycle.cycle_ref] = await resolve_trusted_performance_actor(
+                excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+                actors[cycle.cycle_ref] = None if task.target_employee_no in excluded else await resolve_trusted_performance_actor(
                     db, context, cycle_ref=cycle.cycle_ref, require_employee_identity=True,
                 )
-            except PerformanceIdentityMappingNotFound:
+            except (PerformanceIdentityMappingNotFound, HTTPException) as exc:
+                if isinstance(exc, HTTPException) and exc.status_code != 403:
+                    raise
                 actors[cycle.cycle_ref] = None
         if not _can_read_performance_reference(task, node, project, actors[cycle.cycle_ref], context, units):
             continue
@@ -3782,14 +3796,14 @@ def _ongoing_performance_reference_record(cycle, task):
             "status_label": "进行中", "read_task_id": str(task.id)}
 
 
-async def _performance_reference_summary(reference, cycle_ref, employee_no, db, *, opening_id=None):
+async def _performance_reference_summary(reference, cycle_ref, employee_no, db, context, *, opening_id=None):
     return {
         "page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
-        "records": await _performance_reference_records(cycle_ref, employee_no, db, opening_id=opening_id),
+        "records": await _performance_reference_records(cycle_ref, employee_no, db, context, opening_id=opening_id),
     }
 
 
-async def _performance_reference_records(cycle_ref, employee_no, db, *, opening_id=None):
+async def _performance_reference_records(cycle_ref, employee_no, db, context, *, opening_id=None):
     current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == cycle_ref).scalar_subquery()
     statement = select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
         PerformanceProject, PerformanceProject.id == PerformanceResultOpening.project_id,
@@ -3805,8 +3819,17 @@ async def _performance_reference_records(cycle_ref, employee_no, db, *, opening_
     candidates = (await db.execute(statement.order_by(
         PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(), PerformanceResultOpening.id.desc(),
     ))).all()
-    records = []
+    records, allowed = [], {}
     for opening, project, cycle in candidates:
+        if project.cycle_ref not in allowed:
+            try:
+                allowed[project.cycle_ref] = employee_no not in await excluded_employee_nos(db, context, project.cycle_ref)
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+                allowed[project.cycle_ref] = False
+        if not allowed[project.cycle_ref]:
+            continue
         try:
             state, _, snapshot_id = await _published_result_binding(project, employee_no, opening, db)
         except HTTPException as exc:
@@ -4181,7 +4204,7 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
     if readonly:
         fields = set(rules["leader"])
     elif not _is_cycle_manager(context):
-        fields = set(rules["hrbp" if scope is not None else "activity_manager"])
+        fields = set(rules["hrbp" if await _limited_project_role(context, project, db, scope) else "activity_manager"])
     else:
         if members is None:
             statement = select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == _latest_member_snapshot_statement(project.id))
@@ -4753,7 +4776,7 @@ async def _result_view_scope(kind, cycle_id, context, db):
     scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=kind)
     if scope.cycle is None:
         raise HTTPException(status_code=404, detail="CYCLE_NOT_FOUND")
-    if not scope.employee_nos:
+    if not scope.scopes:
         raise HTTPException(status_code=403, detail="RESULT_VIEW_FORBIDDEN")
     return scope
 
@@ -5386,7 +5409,7 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
             permitted = await management_projects(cycle_id, content, db, ("performance.frontend.data-view",))
         else:
             access = await resolve_frontend_access(db, context)
-            managed = [(project, access.management_scopes.get(project.id)) for project, cycle in access.manage_projects
+            managed = [(project, await _project_data_scope(context, project, db, "performance.frontend.data-view")) for project, cycle in access.manage_projects
                        if cycle.id == cycle_id and "performance.frontend.data-view" in access.management_features.get(project.id, set())]
             permitted = managed
             content = context
@@ -5696,7 +5719,7 @@ async def export_management_member_workbook(
 async def _member_visibility_role(context, project, member, scope, actor_ref, db):
     if _is_cycle_manager(context):
         return await resolve_subject_visibility_role(db, context, actor_ref, member, SimpleNamespace(node_type="", config={}), project)
-    return "hrbp" if scope is not None else "activity_manager"
+    return "hrbp" if await _limited_project_role(context, project, db, scope) else "activity_manager"
 
 
 async def _report_rating_modified_times(project, nodes, members, tasks, effective_results, metadata, db):
@@ -6839,9 +6862,38 @@ async def _project_data_scope(context: PerformanceAccessContext, project: Perfor
         value = cache[key]
         return None if value is None else set(value)
     scope = await _resolve_project_data_scope(context, project, db, function_key)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    if scope is None:
+        async def all_members():
+            snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
+            if snapshot_id is None:
+                return set()
+            return set((await db.execute(select(PerformanceProjectMember.employee_no).where(
+                PerformanceProjectMember.snapshot_id == snapshot_id,
+                PerformanceProjectMember.employee_no.not_in(excluded),
+            ))).scalars().all())
+        from app.performance.subject_visibility_service import read_subject_reference
+        scope = await read_subject_reference(db, ("management_members", project.id, excluded), all_members)
+    scope = scope.difference(excluded)
     if isinstance(cache, dict):
-        cache[key] = None if scope is None else frozenset(scope)
+        cache[key] = frozenset(scope)
     return scope
+
+
+async def _limited_project_role(context, project, db, scope):
+    if context.management_role:
+        return context.management_role == "hrbp"
+    if scope is None or _is_cycle_manager(context):
+        return False
+    if not any(grant.code.startswith("custom.") for grant in context.role_grants):
+        if "PROJECT_ADMIN" not in (project.settings or {}).get("data_managers", []):
+            return True
+    from app.performance.subject_visibility_service import read_subject_reference
+    return await read_subject_reference(db, ("limited_role", context, project.id), lambda: _limited_data_view(context, project, db))
+
+
+async def _limited_data_view(context, project, db):
+    return await _resolve_project_data_scope(context, project, db, "performance.frontend.data-view") is not None
 
 
 async def _resolve_project_data_scope(context: PerformanceAccessContext, project: PerformanceProject, db: AsyncSession, function_key: str) -> set[str] | None:
@@ -6955,6 +7007,21 @@ async def _assert_cycle_project_view(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前项目管理范围不匹配")
 
 
+async def _visible_project_response(project, context, db, task_people=None):
+    data = PerformanceProjectService.serialize(project)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    if task_people is None and data["evaluated_count"] and project.status in {"DRAFT", "STARTING"}:
+        cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+        _, task_people, _ = await PerformanceProjectService(db).preview_people(cycle, project.settings or {}, project_id=project.id)
+    if task_people is not None:
+        data["evaluated_count"] = sum(person.employee_no not in excluded for person in task_people)
+    elif data["evaluated_count"]:
+        numbers = await db.scalar(select(PerformanceProjectMemberSnapshot.source_filter["task_generation_employee_nos"]).where(
+            PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id)))
+        data["evaluated_count"] = len(set(numbers or ()) - excluded)
+    return ProjectResponse(**visible_project_settings(data, excluded))
+
+
 @router.get("/cycles/{cycle_id}/projects", response_model=ProjectPage)
 async def list_projects(
     cycle_id: int,
@@ -6971,7 +7038,7 @@ async def list_projects(
         cycle.cycle_ref, keyword, project_refs=refs, page=page, page_size=page_size
     )
     return ProjectPage(
-        items=[ProjectResponse(**PerformanceProjectService.serialize(project)) for project in projects],
+        items=[await _visible_project_response(project, context, db) for project in projects],
         total=total,
         page=page,
         page_size=page_size,
@@ -7054,9 +7121,11 @@ async def _evaluator_conflict_people(db, cycle_id, payload, context):
     if project is not None and project.status != "DRAFT":
         raise HTTPException(status_code=409, detail={"code": "PROJECT_AUDIENCE_LOCKED", "message": "项目已启动，被评估人范围只能通过前台项目管理调整"})
     try:
-        return await PerformanceProjectService(db).evaluator_conflicts(
+        people, reports = await PerformanceProjectService(db).evaluator_conflicts(
             cycle, {"evaluator_rules": payload.evaluator_rules, "scope_rules": payload.scope_rules}, project_id=payload.project_id,
         )
+        excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+        return [p for p in people if p.employee_no not in excluded], reports
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -7126,20 +7195,23 @@ async def evaluator_preview(
             rules = (actual_project.settings or {}).get("evaluator_rules") or {"groups": []}
         else:
             matched, task_people, report_only = await service.preview_people(cycle, settings, project_id=payload.project_id)
+        excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+        def visible_count(people):
+            return sum(person.employee_no not in excluded for person in people)
         group_counts = []
         for index in range(len(rules.get("groups") or [])):
             if actual_project is not None:
                 group_matched, _group_tasks, _group_report_only = await service.project_audience(actual_project, group_index=index)
             else:
                 group_matched, _group_tasks, _group_report_only = await service.preview_people(cycle, settings, group_index=index, project_id=payload.project_id)
-            group_counts.append(len(group_matched))
+            group_counts.append(visible_count(group_matched))
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return EvaluatorPreviewResponse(
-        matched_count=len(matched),
-        task_generation_count=len(task_people),
-        report_count=len(matched),
-        report_only_count=len(report_only),
+        matched_count=visible_count(matched),
+        task_generation_count=visible_count(task_people),
+        report_count=visible_count(matched),
+        report_only_count=visible_count(report_only),
         group_counts=group_counts,
     )
 
@@ -7191,6 +7263,8 @@ async def evaluator_preview_people(
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     selected = matched if payload.list_kind == "matched" else task_people if payload.list_kind == "task" else report_only
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    selected = [p for p in selected if p.employee_no not in excluded]
     if employee_no is not None:
         selected = [person for person in selected if person.employee_no == employee_no]
     if keyword and keyword.strip():
@@ -7215,6 +7289,9 @@ async def create_project(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅周期管理员可创建项目")
     cycle = await _get_cycle(db, cycle_id)
     data = payload.model_dump(exclude_unset=True)
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if data != visible_project_settings(data, excluded):
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     try:
         if data.get("evaluator_rules") is not None:
             data["evaluator_rules"] = PerformanceProjectService._validate_rules(data.get("evaluator_rules"))
@@ -7228,7 +7305,7 @@ async def create_project(
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
-    return ProjectResponse(**PerformanceProjectService.serialize(project))
+    return await _visible_project_response(project, context, db, task_people)
 
 
 @router.get("/projects/{project_id}", response_model=ProjectResponse)
@@ -7240,7 +7317,7 @@ async def get_project(
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权查看当前项目")
-    return ProjectResponse(**PerformanceProjectService.serialize(project))
+    return await _visible_project_response(project, context, db)
 
 @router.patch("/projects/{project_id}", response_model=ProjectResponse)
 async def update_project(
@@ -7254,6 +7331,19 @@ async def update_project(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
     cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     data = payload.model_dump(exclude_unset=True)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    stored = PerformanceProjectService.serialize(project)
+    projected = visible_project_settings(stored, excluded)
+    safe_input = visible_project_settings(data, excluded)
+    for key in ("scope_employee_nos", "scope_rules", "evaluator_rules", "flow_settings"):
+        if key not in data:
+            continue
+        if data[key] != safe_input[key]:
+            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        if stored[key] != projected[key]:
+            if data[key] != projected[key]:
+                raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+            data[key] = stored[key]
     try:
         PerformanceProjectService.validate_audience_change(project, data)
         task_people = []
@@ -7274,7 +7364,7 @@ async def update_project(
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
-    return ProjectResponse(**PerformanceProjectService.serialize(project))
+    return await _visible_project_response(project, context, db)
 
 
 @router.get("/projects/{project_id}/review-360/default-invite-template", response_class=Response)
@@ -7341,7 +7431,7 @@ async def calibration_rule_preview(project_id: int, payload: CalibrationRulePrev
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        result = await PerformanceProjectService(db).calibration_rule_preview(project, payload.project.model_dump(exclude_unset=True), payload.rule)
+        result = await PerformanceProjectService(db).calibration_rule_preview(project, payload.project.model_dump(exclude_unset=True), payload.rule, excluded=await excluded_employee_nos(db, context, project.cycle_ref))
         await hydrate_avatar_rows(db, result.get("people", ()))
         return result
     except ProjectValidationError as exc:
@@ -7354,7 +7444,7 @@ async def calibration_preview(project_id: int, payload: ProjectPayload, context:
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        return await PerformanceProjectService(db).calibration_preview(project, payload.model_dump(exclude_unset=True))
+        return await PerformanceProjectService(db).calibration_preview(project, payload.model_dump(exclude_unset=True), excluded=await excluded_employee_nos(db, context, project.cycle_ref))
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -7365,7 +7455,7 @@ async def calibration_details(project_id: int, payload: ProjectPayload, context:
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        result = await PerformanceProjectService(db).calibration_details(project, payload.model_dump(exclude_unset=True))
+        result = await PerformanceProjectService(db).calibration_details(project, payload.model_dump(exclude_unset=True), excluded=await excluded_employee_nos(db, context, project.cycle_ref))
         people_lists = {id(node["people"]): node["people"] for node in result.values() if "people" in node}
         await hydrate_avatar_rows(db, (person for rows in people_lists.values() for person in rows))
         return result
@@ -7401,13 +7491,14 @@ async def start_project(
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
+    await excluded_employee_nos(db, context, project.cycle_ref)
     try:
         project, job_id = await PerformanceProjectService(db).request_start(
             project, actor_type=context.subject_type, actor_id=context.subject_id
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    response = ProjectResponse(**PerformanceProjectService.serialize(project))
+    response = await _visible_project_response(project, context, db)
     if job_id is not None:
         from app.scheduler.engine import get_engine
         import logging
@@ -7916,7 +8007,7 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
     elif result_kind == "team" and not context.management_role:
         from app.performance.result_view_scope import TEAM_RESULT_KIND, resolve_result_view_scope
         result_scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=TEAM_RESULT_KIND)
-        if not result_scope.employee_nos:
+        if not result_scope.scopes:
             raise HTTPException(status_code=403, detail="RESULT_VIEW_FORBIDDEN")
         projects = [(project, result_scope.scopes[project.id]) for project in result_scope.projects]
     else:
@@ -8119,17 +8210,26 @@ async def _task_management_scope_or_empty(context, project, db, function_key):
 
 async def _task_authorization_view_scope(context, project, db, function_key):
     scope = set()
+    allowed = False
     for key in ("performance.frontend.progress", "performance.frontend.data-view", function_key):
-        permitted = await _task_management_scope_or_empty(context, project, db, key)
+        try:
+            permitted = await _task_management_scope(context, project, db, key)
+        except HTTPException as exc:
+            if exc.status_code != 403 or exc.detail != "PROJECT_DATA_FORBIDDEN":
+                raise
+            continue
+        allowed = True
         if permitted is None:
             return None
         scope.update(permitted)
-    if not scope:
+    if not allowed:
         raise HTTPException(status_code=403, detail="PROJECT_DATA_FORBIDDEN")
     return scope
 
 
 async def _authorize_task_delegation(task: PerformanceNodeTask, node: PerformanceProjectNodeSnapshot, project: PerformanceProject, context: PerformanceAccessContext, actor_ref: str, db: AsyncSession, active_by_task: dict[int, list[PerformanceNodeTaskAuthorization]] | None = None, progress_scope: set[str] | None | object = _SCOPE_NOT_PROVIDED) -> bool:
+    if task.target_employee_no in await excluded_employee_nos(db, context, project.cycle_ref):
+        return False
     if context.management_role:
         try:
             named_scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
@@ -8167,8 +8267,11 @@ async def _authorize_task_delegation(task: PerformanceNodeTask, node: Performanc
 
 async def _task_recipient_scope(context, project, node, db):
     try:
-        scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
-        return scope if node.node_type == "calibration" else None
+        key = _task_authorization_key(node)
+        if node.node_type == "calibration":
+            return await _resolve_project_data_scope(context, project, db, key)
+        await _task_management_scope(context, project, db, key)
+        return None
     except HTTPException as exc:
         if exc.status_code != 403 or exc.detail != "PROJECT_DATA_FORBIDDEN":
             raise
@@ -8188,8 +8291,7 @@ async def _delegation_candidates_for_task(task, node, project, context, actor_re
         scopes[key] = await _task_recipient_scope(context, project, node, db)
     scope = scopes[key]
     return [{"employee_no": person.employee_no, "display_name": person.display_name, "department_path": "/".join(str(getattr(person, key)) for key in ("company_org", "department", "department_2", "department_3", "department_4", "department_5") if getattr(person, key, None)), "direct_supervisor_employee_no": person.direct_supervisor_employee_no} for person in people
-            if person.employee_no != task.handler_ref and person.employment_status not in {"离职", "已离职"}
-            and (node.node_type == "calibration" or person.employee_no != task.target_employee_no)
+            if person.employee_no not in {task.handler_ref, task.target_employee_no} and person.employment_status not in {"离职", "已离职"}
             and (scope is None or person.employee_no in scope)
             and (not restrict_subordinates or person.direct_supervisor_employee_no == task.handler_ref)]
 
@@ -8358,6 +8460,7 @@ async def create_task_delegation(
     if not row:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     task, node, project, materialize = row
+    await require_other_employee(db, context, project.cycle_ref, task.target_employee_no, "TASK_NOT_FOUND")
     if node.node_type == "calibration":
         trace_stage("lock", action="authorization_create", task_count=1)
     if not materialize:
@@ -8540,6 +8643,7 @@ async def list_task_delegations(
 
 
 async def _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor, *, management=False):
+    await require_other_employee(db, context, project.cycle_ref, task.target_employee_no, "TASK_NOT_FOUND")
     if management or context.management_role or record.grantor_employee_no != actor.actor_ref:
         scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
         if scope is not None and task.target_employee_no not in scope:
@@ -8755,6 +8859,29 @@ async def project_management_reminder_request_status(
         or owner.get("operator_user_id") != context.operator_user_id):
         raise HTTPException(404, "REMINDER_REQUEST_NOT_FOUND")
     outcomes = (job.payload or {}).get("outcomes", [])
+    if outcomes:
+        from app.performance.batch_reminders import reminder_projects
+        request = job.payload["request"]
+        scoped = replace(context, management_role=owner.get("management_role"),
+                         management_cycle_id=owner.get("management_cycle_id"), management_project_id=owner.get("management_project_id"))
+        projects = await reminder_projects(request["cycle_id"], request.get("result_kind"), scoped, db)
+        fixed = {item["project_id"]: item for item in job.payload["projects"]}
+        limits = []
+        for project, scope in projects:
+            snapshot = fixed.get(project.id)
+            if not snapshot:
+                continue
+            allowed = [PerformanceNodeTask.project_id == project.id,
+                       PerformanceNodeTask.member_snapshot_id == snapshot["snapshot_id"],
+                       PerformanceNodeTask.member_snapshot_id == _latest_member_snapshot_statement(project.id),
+                       PerformanceNodeTask.target_employee_no.not_in(await excluded_employee_nos(db, scoped, project.cycle_ref))]
+            for members in (scope, snapshot["employee_nos"]):
+                if members is not None:
+                    allowed.append(PerformanceNodeTask.target_employee_no.in_(members))
+            limits.append(and_(*allowed))
+        visible = set((await db.scalars(select(PerformanceNodeTask.id).where(or_(*limits),
+            PerformanceNodeTask.id.in_([item["task_id"] for item in outcomes])))).all()) if limits else set()
+        outcomes = [item for item in outcomes if item["task_id"] in visible]
     return {"job_id": job.id, "state": job.payload.get("state"),
         "counts": {state: sum(row["status"] == state for row in outcomes) for state in ("success", "failed", "skipped", "preview_only", "unknown")}}
 
@@ -8864,7 +8991,7 @@ async def project_management_remind(
     if payload.result_kind == "team" and not context.management_role:
         from app.performance.result_view_scope import TEAM_RESULT_KIND, resolve_result_view_scope
         result_scope = await resolve_result_view_scope(db, context, cycle_id=payload.cycle_id, kind=TEAM_RESULT_KIND)
-        if not result_scope.employee_nos:
+        if not result_scope.scopes:
             raise HTTPException(status_code=403, detail="RESULT_VIEW_FORBIDDEN")
         projects = [(project, result_scope.scopes[project.id]) for project in result_scope.projects]
     else:
@@ -8985,7 +9112,7 @@ async def _named_management_overview(cycle_id, project_id, context, db, *, inclu
         return {"cycles": cycles, "active_cycle": active_cycle, "categories": categories, "active_role": role,
             "projects": next(item["projects"] for item in categories if item["key"] == role),
             "completion_nodes": [],
-            "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if scope is not None),
+            "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if role == "hrbp"),
             "category": dict(_PROJECT_MANAGEMENT_CATEGORY)}
     scopes, active_projects = {}, []
     for project, _scope in permitted:
@@ -9003,7 +9130,7 @@ async def _named_management_overview(cycle_id, project_id, context, db, *, inclu
         scopes = {project_id: matches.get(project_id, set()) if scope is None else scope & matches.get(project_id, set())
                   for project_id, scope in scopes.items()}
     completion_nodes = await _project_completion_nodes(active_projects, db, scopes=scopes) if active_projects else []
-    opening_rows = await _opening_project_members(db, active_cycle["cycle_id"])
+    opening_rows = await _visible_opening_members(db, active_cycle["cycle_id"], context)
     opening_rows = await _filter_member_pairs(matches, opening_rows)
     allowed_ids = {project.id for project, _scope in permitted}
     opening_rows = [(project, member) for project, member in opening_rows if project.id in allowed_ids]
@@ -9030,7 +9157,7 @@ async def _named_management_overview(cycle_id, project_id, context, db, *, inclu
     return {"cycles": cycles, "active_cycle": active_cycle, "categories": categories, "active_role": role,
         "projects": next(item["projects"] for item in categories if item["key"] == role),
         "completion_nodes": completion_nodes,
-        "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if scope is not None),
+        "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if role == "hrbp"),
         "category": dict(_PROJECT_MANAGEMENT_CATEGORY)}
 
 
@@ -9058,9 +9185,11 @@ async def project_management_overview(
     active_ref = next(cycle.cycle_ref for cycle in access.cycles if cycle.id == active_cycle["cycle_id"])
     if active_ref not in access.manageable_cycle_refs:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CYCLE_NOT_FOUND")
-    scopes = {project.id: access.management_scopes[project.id] for project, _cycle in managed if "performance.frontend.progress" in access.management_features.get(project.id, set())}
+    visible_scopes = {project.id: await _project_data_scope(context, project, db, "performance.frontend.progress")
+                      for project, _cycle in managed if "performance.frontend.progress" in access.management_features.get(project.id, set())}
+    scopes = visible_scopes
     overview_cycle = next(cycle for cycle in access.cycles if cycle.id == active_cycle["cycle_id"])
-    matches = await _overview_filter_matches(active_cycle["cycle_id"], (overview_cycle, [project for project, _cycle in managed], {project.id: access.management_scopes.get(project.id) for project, _cycle in managed}), context, db, filters)
+    matches = await _overview_filter_matches(active_cycle["cycle_id"], (overview_cycle, [project for project, _cycle in managed if project.id in visible_scopes], visible_scopes), context, db, filters)
     if matches is not None:
         scopes = {project_id: matches.get(project_id, set()) if scope is None else scope & matches.get(project_id, set()) for project_id, scope in scopes.items()}
     projects = [{
@@ -9076,7 +9205,7 @@ async def project_management_overview(
             "category": dict(_PROJECT_MANAGEMENT_CATEGORY)}
     active_projects = [project for project, _cycle in managed if project.id in scopes]
     completion_nodes = await _project_completion_nodes(active_projects, db, scopes=scopes) if active_projects else []
-    opening_rows = await _opening_project_members(db, active_cycle["cycle_id"])
+    opening_rows = await _visible_opening_members(db, active_cycle["cycle_id"], context)
     opening_rows = await _filter_member_pairs(matches, opening_rows)
     opening_projects = list({project.id: project for project, _member in opening_rows}.values())
     opening_grants = await _opening_access_grants(db, context, opening_projects)
@@ -9214,8 +9343,7 @@ async def _task_authorization_projects(cycle_id, context, db, function_key):
             if exc.status_code == 403:
                 continue
             raise
-        if scope is None or scope:
-            result.append((project, scope))
+        result.append((project, scope))
     if not result:
         raise HTTPException(status_code=403, detail="TASK_AUTHORIZATION_FORBIDDEN")
     return result
@@ -9603,7 +9731,9 @@ async def project_management_calibration_authorization(
         for workflow in workflows:
             options = distribution_assessment_options(list(workflow.nodes or []), list(workflow.content_library or []))
             assessment_names_by_template[str(workflow.template_id)] = {option["id"]: option["label"] for option in options}
+    from app.performance.calibration_service import visible_calibration_rule
     for project, scope in projects:
+        excluded = await excluded_employee_nos(db, context, project.cycle_ref)
         operation_scope = await _task_management_scope_or_empty(context, project, db, TASK_CALIBRATION_AUTHORIZATION_KEY)
         flow = ((project.settings or {}).get("flow_settings") or {}) if project else {}
         assessment_names = assessment_names_by_template.get(str((project.settings or {}).get("template_id") or ""), {})
@@ -9681,7 +9811,7 @@ async def project_management_calibration_authorization(
                         avatar_bindings.append((task_people[task.id], person.employee_no, ""))
                     if "direct_supervisor" in visible and supervisor in people_by_no:
                         avatar_bindings.append((task_people[task.id], supervisor, "direct_supervisor_"))
-                rules = [rule for rule in _calibration_source_rules(phase, group) if rule_id is None or rule["rule_id"] == rule_id]
+                rules = [visible_calibration_rule(rule, excluded) for rule in _calibration_source_rules(phase, group) if rule_id is None or rule["rule_id"] == rule_id]
                 if rule_id is not None:
                     assignments = [{**assignment, "allow_authorize": bool(rules[0].get("allow_authorize"))} for assignment in assignments]
                     records_by_id = {record.id: record for record in active_records}
@@ -9737,7 +9867,7 @@ async def project_management_calibration_authorization(
                     notify_original = notifications[0] if all(type(value) is bool and value == notifications[0] for value in notifications) else None
                     can_continue = bool(settings.get("allow_reauthorize"))
                     child_authorized = {record.task_id for record in active_records if (record.authorization_settings or {}).get("parent_authorization_id") in source_ids.values()}
-                    child_rules = [rule for rule in _calibration_source_rules(phase, child_tasks) if rule_id is None or rule["rule_id"] == rule_id]
+                    child_rules = [visible_calibration_rule(rule, excluded) for rule in _calibration_source_rules(phase, child_tasks) if rule_id is None or rule["rule_id"] == rule_id]
                     child_distribution = distribution_summary(flow, node, phase_id, assessment_names, source_rule_ids=[rule["rule_id"] for rule in child_rules])
                     inherit_distribution = settings.get("distribution_mode", "INHERIT") == "INHERIT"
                     if not inherit_distribution:
@@ -9820,7 +9950,7 @@ async def _report_project_scope(cycle_id, context, db, result_kind=None, project
     elif result_kind is not None:
         from app.performance.result_view_scope import resolve_result_view_scope
         result_scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=result_kind)
-        if not result_scope.employee_nos:
+        if not result_scope.scopes:
             raise HTTPException(403, "RESULT_VIEW_FORBIDDEN")
         scopes, visible = result_scope.scopes, result_scope.projects
     else:
@@ -10882,6 +11012,7 @@ async def workbench_summary(
     task_rows = (await db.execute(_workbench_task_statement(or_(*handler_conditions)).order_by(
         PerformanceProjectNodeSnapshot.node_order, PerformanceNodeTask.id,
     ))).all() if handler_conditions else []
+    task_rows = await visible_task_rows(db, context, task_rows, actors, node_first=True)
     tasks_by_project = {}
     for node, task in task_rows:
         tasks_by_project.setdefault(node.project_id, []).append((node, task))
@@ -10918,6 +11049,7 @@ async def workbench_tasks(project_id: int | None = None, state: str = Query(defa
     if project_id is not None:
         stmt = stmt.where(PerformanceNodeTask.project_id == project_id)
     rows = (await db.execute(stmt.order_by(PerformanceProjectNodeSnapshot.node_order, PerformanceNodeTask.id))).all()
+    rows = await visible_task_rows(db, context, rows, handler, node_first=True)
     project = await db.get(PerformanceProject, project_id) if project_id is not None else None
     template_names = await _template_node_names(db, project) if project else {}
     projects = {project_id: project} if project_id is not None else {}
@@ -11309,6 +11441,7 @@ async def _communication_review_filter_items(cycle_id, context, db, project_id, 
     handler = str((await resolve_trusted_performance_actor(db, context)).actor_ref)
     scope = _review_task_scope_conditions(project_id, node_id, phase_id)
     rows = await _workbench_task_member_rows(db, (*scope, PerformanceProjectNodeSnapshot.node_type == "result_communication"), handler)
+    rows = await visible_task_rows(db, context, rows, handler)
     if not rows:
         raise HTTPException(403, "REVIEW_ANALYSIS_FORBIDDEN")
     return await _communication_filter_data(project, rows, context, handler, db, fields_only=fields_only, include_hrbp=include_hrbp)
@@ -11345,6 +11478,7 @@ async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node
     if project_id is not None:
         statement = statement.where(PerformanceProject.id == project_id)
     projects = list((await db.execute(statement)).scalars().all())
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     scopes, visible = {}, []
     for project in projects:
         snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
@@ -11358,7 +11492,7 @@ async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node
                    PerformanceNodeTask.member_snapshot_id == snapshot_id,
                    PerformanceNodeTask.cycle_ref == cycle.cycle_ref,
                    PerformanceNodeTask.revoked_at.is_(None)))).all() if snapshot_id is not None else []
-        employees = {employee_no for employee_no, node in rows if _is_review_analysis_node(node)}
+        employees = {employee_no for employee_no, node in rows if employee_no not in excluded and _is_review_analysis_node(node)}
         if employees:
             scopes[project.id] = employees
             visible.append(project)
@@ -11671,6 +11805,7 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
         allowed = await notice_member_scope(db, context, cycle_id, notice, "project_manager", node=node_id)
         scope += (PerformanceNodeTask.target_employee_no.in_(allowed.get(project_id, set())),)
     schema_rows = await _workbench_task_member_rows(db, scope, handler)
+    schema_rows = await visible_task_rows(db, context, schema_rows, handler)
     project = await db.get(PerformanceProject, project_id)
     if state == "all":
         schema_rows = await _latest_review_member_rows(schema_rows, project, db)
@@ -11900,11 +12035,14 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
         .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
         .where(*scope)
     )
-    statement = statement.where(task_handler_condition(handler))
+    project = await db.get(PerformanceProject, project_id)
+    if project is None:
+        return {"enabled": False, "total_people": 0, "rated_people": 0, "rules": [], "lines": []}
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    statement = statement.where(task_handler_condition(handler), PerformanceNodeTask.target_employee_no.not_in(excluded))
     rows = (await db.execute(statement.order_by(PerformanceNodeTask.id))).all()
     rows = [row for row in rows if getattr(row[0], "revoked_at", None) is None and (row[1].node_type != "calibration" or calibration_task_scope(row[0], row[1]))]
-    project = await db.get(PerformanceProject, project_id)
-    if project is None or not rows:
+    if not rows:
         return {"enabled": False, "total_people": 0, "rated_people": 0, "rules": [], "lines": []}
     node = rows[0][1]
     flow = ((project.settings or {}).get("flow_settings") or {})
@@ -12025,6 +12163,7 @@ async def remind_project_tasks(
     )
     if not is_admin_preview:
         statement = statement.where(PerformanceNodeTask.handler_ref == actor.actor_ref)
+    statement = statement.where(PerformanceNodeTask.target_employee_no.not_in(await excluded_employee_nos(db, context, project.cycle_ref)))
     rows = (await db.execute(statement)).all()
     tasks_by_id = {task.id: (task, node) for task, node in rows}
     accepted_task_ids: list[int] = []
@@ -12091,6 +12230,9 @@ async def copy_project(
         cycle = await _get_cycle(db, target_cycle_id)
         await _assert_cycle_project_view(db, cycle, context)
         target_cycle_ref = cycle.cycle_ref
+    await excluded_employee_nos(db, context, project.cycle_ref)
+    if target_cycle_ref != project.cycle_ref:
+        await excluded_employee_nos(db, context, target_cycle_ref)
     try:
         copied = await PerformanceProjectService(db).copy_project(
             project, data, target_cycle_ref=target_cycle_ref,
@@ -12099,7 +12241,7 @@ async def copy_project(
     except ProjectValidationError as exc:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    return ProjectResponse(**PerformanceProjectService.serialize(copied))
+    return await _visible_project_response(copied, context, db)
 
 
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -12162,12 +12304,15 @@ async def _project_started(db: AsyncSession, project_id: int) -> PerformanceProj
 
 
 async def _reviewee_management_scope(context, project, people, db):
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    permitted = {person.employee_no for person in people} - excluded
     if not context.management_role:
-        return None
+        return permitted
     from app.performance.management_scope import MANAGEMENT_FEATURES, named_project_scope
     for key in MANAGEMENT_FEATURES:
         try:
-            return await named_project_scope(context, project, db, key, candidates=people)
+            scope = await named_project_scope(context, project, db, key, candidates=people)
+            return permitted if scope is None else scope & permitted
         except HTTPException as exc:
             if exc.status_code != 403:
                 raise
@@ -12246,6 +12391,7 @@ async def check_project_reviewee_conflict(
     cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     if cycle is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周期不存在")
+    await require_other_employee(db, context, project.cycle_ref, payload.employee_no)
     if context.management_role:
         _snapshot, people = await PerformanceProjectService(db)._cycle_snapshot_people(cycle)
         scope = await _reviewee_management_scope(context, project, people, db)

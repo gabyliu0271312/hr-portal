@@ -42,8 +42,8 @@ Project = Annotated[str | None, Query(max_length=2048)]
 Employee = Annotated[str | None, Query(max_length=64)]
 
 
-async def _cycle_service(cycle_id: int, db=Depends(get_session)):
-    service = ReviewRelationService(db)
+async def _cycle_service(cycle_id: int, actor: Actor, db=Depends(get_session)):
+    service = ReviewRelationService(db, actor)
     return service, await service.cycles.get_cycle(cycle_id)
 
 

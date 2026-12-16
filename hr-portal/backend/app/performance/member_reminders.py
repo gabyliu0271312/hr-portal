@@ -119,7 +119,7 @@ async def preload_member_reminders(project, members, context, db, *, tasks=None,
         if source_snapshot_id not in authorization_cache:
             authorization_cache[source_snapshot_id] = await db.get(PerformanceAuthorizationSnapshot, source_snapshot_id)
     authorizations = {source_snapshot_id: authorization_cache[source_snapshot_id] for source_snapshot_id in source_snapshot_ids}
-    key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     _request_cache(db, "performance_member_reminder_preload")[key] = {
         "actor": actor if actor is not None else await shared.resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref),
         "snapshots": snapshots, "authorizations": authorizations,
@@ -303,7 +303,7 @@ async def _member_scope(project, employee_no, context, db, source_task_id=None, 
         return actor, snapshot, member, source, "source"
 
     scope_cache = _request_cache(db, "performance_member_reminder_management") if first_only else {}
-    scope_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    scope_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     management = scope_cache.get(scope_key)
     if management is None:
         managed = await shared._can_manage_project_like_overview(context, project, db)
@@ -356,11 +356,15 @@ async def _member_tasks(project, employee_no, context, db, source_task_id=None, 
     from app.performance import projects_router as shared
     from app.integrations.feishu.notification_service import _global_delivery_mode
 
+    from app.performance.self_exclusion import excluded_employee_nos
+
+    if employee_no in await excluded_employee_nos(db, context, project.cycle_ref):
+        raise HTTPException(403, "PROJECT_MEMBER_REMIND_FORBIDDEN")
     preload_cache = _request_cache(db, "performance_member_reminder_preload")
-    preload_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    preload_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     preloaded = preload_cache.get(preload_key) if first_only else None
     scope_cache = _request_cache(db, "performance_member_reminder_scope") if first_only else {}
-    scope_key = (project.id, employee_no, source_task_id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    scope_key = (project.id, employee_no, source_task_id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     scoped = scope_cache.get(scope_key)
     if scoped is None:
         scoped = await _member_scope(project, employee_no, context, db, source_task_id, preloaded=preloaded, first_only=first_only)

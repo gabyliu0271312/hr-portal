@@ -202,6 +202,8 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
     nodes_by_id = {node.id: node for node in nodes}
     for node in nodes:
         nodes_by_project.setdefault(node.project_id, []).append(node)
+    from app.performance.self_exclusion import excluded_employee_nos, task_visible
+    exclusions = {}
     tasks_by_project = {}
     for task in tasks:
         tasks_by_project.setdefault(task.project_id, []).append(task)
@@ -254,6 +256,10 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
                 if node is None or node.project_id != project.id or task.cycle_ref != project.cycle_ref:
                     continue
                 if node.node_type == "result_reconsideration" and task.id not in valid_reconsiderations:
+                    continue
+                if task.cycle_ref not in exclusions:
+                    exclusions[task.cycle_ref] = await excluded_employee_nos(db, context, task.cycle_ref)
+                if not task_visible(task, node, actor_ref, exclusions[task.cycle_ref]):
                     continue
                 result.own_task_project_ids.add(project.id)
                 role = node_role_code({"node_type": node.node_type, **((node.config or {}).get("template") or {})})

@@ -11,6 +11,35 @@ from app.performance.focus_group_members_router import (
 )
 
 
+@pytest.mark.asyncio
+async def test_rule_members_round_trip_keeps_switched_targets_hidden(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from app.performance import focus_group_members_router as routes
+    from app.performance.auth_context import PerformanceAccessContext
+
+    group = SimpleNamespace(id=1, tab="semester", scope_setting_mode=0, employee_nos=["A", "B", "C", "D"])
+    context = PerformanceAccessContext("PORTAL_USER", 2, "B", None, (), (), ("performance.cycles.manage",),
+                                       effective_employee_no="B", operator_user_id=1, switch_session_id="switch")
+    db = AsyncMock()
+    monkeypatch.setattr(routes, "_cycle", AsyncMock(return_value=SimpleNamespace(cycle_ref="C1")))
+    monkeypatch.setattr(routes, "_group", AsyncMock(return_value=group))
+    monkeypatch.setattr(routes, "excluded_employee_nos", AsyncMock(return_value=frozenset({"A", "B"})))
+    monkeypatch.setattr(routes, "_snapshot_people", AsyncMock(return_value=[]))
+    monkeypatch.setattr(routes, "_member_added_by", AsyncMock(return_value={}))
+    audit = Mock()
+    monkeypatch.setattr(routes, "_audit_member_update", audit)
+    payload = routes.FocusGroupMembersPayload(employee_nos=["D"])
+    saved = await routes.update_focus_group_members(1, 1, payload, context, db)
+    assert group.employee_nos == ["A", "B", "D"] and saved["employee_nos"] == ["D"]
+    for target in ("A", "B"):
+        with pytest.raises(HTTPException) as error:
+            await routes.remove_focus_group_member(1, 1, target, context, db)
+        assert error.value.status_code == 403
+    db.commit.assert_awaited_once()
+    audit.assert_called_once()
+
+
 def test_parse_member_filters_accepts_measured_contract():
     raw = (
         '{"leaderIds":["E1"],"departmentIds":["技术中台/效率工具组"],'

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_session
 from app.data.employee_roster_contract import format_job_sequence, organization_leaf
 from app.performance.member_identity_service import hydrate_avatar_rows
+from app.performance.self_exclusion import excluded_employee_nos
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.authorization_service import (
     AuditEventInput, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService,
@@ -95,6 +96,14 @@ async def _scope(db, context, cycle, group):
         )
     except PerformanceObjectAuthorizationDenied as exc:
         raise HTTPException(403, str(exc)) from exc
+
+
+async def _visible_nos(db, context, cycle, group, snapshot_people):
+    if is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context):
+        excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+        return ({person.employee_no for person in snapshot_people} | set(group.employee_nos or [])) - excluded
+    _, people = await _scope(db, context, cycle, group)
+    return {person.employee_no for person in people}
 
 
 def _member_profile(person, names):
@@ -198,13 +207,6 @@ async def _member_added_by(db, cycle, group, snapshot_people) -> dict[str, dict[
     return result
 
 
-async def _change_log_scope(db, context, cycle, group):
-    if is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context):
-        return None
-    _, people = await _scope(db, context, cycle, group)
-    return {person.employee_no for person in people}
-
-
 async def _change_events(db: AsyncSession, cycle: PerformanceCycle, group: PerformanceFocusGroup, limit: int, offset: int, allowed_nos):
     statement = select(PerformanceAuditEvent).where(
         PerformanceAuditEvent.cycle_ref == cycle.cycle_ref,
@@ -212,13 +214,9 @@ async def _change_events(db: AsyncSession, cycle: PerformanceCycle, group: Perfo
         PerformanceAuditEvent.subject_type == "PERFORMANCE_FOCUS_GROUP",
         PerformanceAuditEvent.subject_ref == str(group.id),
     ).order_by(PerformanceAuditEvent.event_at.desc(), PerformanceAuditEvent.id.desc())
-    if allowed_nos is not None:
-        events = [event for event in (await db.execute(statement)).scalars().all()
-                  if allowed_nos & (set(event.before_state.get("employee_nos") or []) ^ set(event.after_state.get("employee_nos") or []))]
-        return len(events), events[offset:offset + limit]
-    total = len((await db.execute(statement)).scalars().all())
-    events = list((await db.execute(statement.offset(offset).limit(limit))).scalars().all())
-    return total, events
+    events = [event for event in (await db.execute(statement)).scalars().all()
+              if allowed_nos & (set(event.before_state.get("employee_nos") or []) ^ set(event.after_state.get("employee_nos") or []))]
+    return len(events), events[offset:offset + limit]
 
 
 @router.get("/{cycle_id}/focus-groups/{group_id}/change-log")
@@ -239,22 +237,19 @@ async def get_focus_group_change_log(
     """
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
-    allowed_nos = await _change_log_scope(db, context, cycle, group)
-    if allowed_nos is not None and not allowed_nos:
+    snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
+    allowed_nos = await _visible_nos(db, context, cycle, group, snapshot_people)
+    if not allowed_nos:
         return {"total": 0, "items": []}
     total, events = await _change_events(db, cycle, group, size, (current - 1) * size, allowed_nos)
-    if not events:
-        return {"total": total, "items": []}
-    snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     names = {person.employee_no: person.display_name for person in snapshot_people}
     actor_names = await _actor_names(db, events, snapshot_people)
     items = []
     for event in events:
         before = set(event.before_state.get("employee_nos") or [])
         after = set(event.after_state.get("employee_nos") or [])
-        if allowed_nos is not None:
-            before &= allowed_nos
-            after &= allowed_nos
+        before &= allowed_nos
+        after &= allowed_nos
         added = sorted(after - before)
         removed = sorted(before - after)
         operator = actor_names.get((event.actor_type, event.actor_ref)) or event.actor_ref
@@ -315,16 +310,17 @@ async def get_focus_group_change_people(
     """返回该变更记录人员的快照画像，支持筛选和分页。"""
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
-    allowed_nos = await _change_log_scope(db, context, cycle, group)
+    snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
+    allowed_nos = await _visible_nos(db, context, cycle, group, snapshot_people)
     event = await db.get(PerformanceAuditEvent, event_id)
     if (event is None or event.cycle_ref != cycle.cycle_ref or event.event_type != MEMBERS_UPDATED_EVENT
             or event.subject_type != "PERFORMANCE_FOCUS_GROUP" or event.subject_ref != str(group.id)):
         raise HTTPException(404, "人员组变更记录不存在")
     changed_nos = set(event.before_state.get("employee_nos") or []) ^ set(event.after_state.get("employee_nos") or [])
+    if not changed_nos & allowed_nos:
+        raise HTTPException(404, "人员组变更记录不存在")
     employee_nos = [value for value in dict.fromkeys(user_ids.split(",")) if value in changed_nos
-                    and (allowed_nos is None or value in allowed_nos)
-                    and (not employee_no or value == employee_no)]
-    snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
+                    and value in allowed_nos and (not employee_no or value == employee_no)]
     items = _change_people_items(snapshot_people, employee_nos)
     if keyword:
         fields = ("employee_no", "display_name", "direct_supervisor_name", "organization_ref",
@@ -427,11 +423,8 @@ async def get_focus_group_members(
     """
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, require_manual=False)
-    visible_employee_nos = None
-    if not (is_unscoped_focus_group_cycle_admin(context) or _is_unscoped_standalone_cycle_admin(context)):
-        _, scoped_people = await _scope(db, context, cycle, group)
-        visible_employee_nos = {person.employee_no for person in scoped_people}
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
+    visible_employee_nos = await _visible_nos(db, context, cycle, group, snapshot_people)
     added_by = await _member_added_by(db, cycle, group, snapshot_people)
     result = _members(group, snapshot_people, added_by, visible_employee_nos=visible_employee_nos)
     if keyword:
@@ -589,7 +582,9 @@ async def append_focus_group_members(
         await db.flush()
     snapshot_people = await _snapshot_people(db, cycle.cycle_ref)
     added_by = await _member_added_by(db, cycle, group, snapshot_people)
-    visible_employee_nos = None if is_unscoped_focus_group_cycle_admin(context) else scoped_employee_nos
+    visible_employee_nos = scoped_employee_nos
+    if is_unscoped_focus_group_cycle_admin(context):
+        visible_employee_nos = set(group.employee_nos) - await excluded_employee_nos(db, context, cycle.cycle_ref)
     result = _members(group, snapshot_people, added_by, visible_employee_nos=visible_employee_nos)
     if added:
         await db.commit()
@@ -606,6 +601,8 @@ async def remove_focus_group_member(
     cycle = await _cycle(db, cycle_id)
     group = await _group(db, cycle, group_id, lock=True, require_manual=False)
     employee_no = employee_no.strip()
+    if employee_no in await excluded_employee_nos(db, context, cycle.cycle_ref):
+        raise HTTPException(403, "包含无权维护的成员")
     if group.scope_setting_mode == 1:
         actor, people = await _scope(db, context, cycle, group)
         if not any(person.employee_no == employee_no for person in people):
@@ -636,7 +633,10 @@ async def update_focus_group_members(
     before = list(group.employee_nos or [])
     existing = set(before)
     admin = is_unscoped_focus_group_cycle_admin(context)
-    visible_employee_nos = None
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if not excluded.isdisjoint(requested):
+        raise HTTPException(403, "包含无权维护的成员")
+    visible_employee_nos = requested_set | (existing - excluded)
     if group.scope_setting_mode == 1:
         actor, people = await _scope(db, context, cycle, group)
         allowed = {person.employee_no for person in people}
@@ -655,7 +655,7 @@ async def update_focus_group_members(
             raise HTTPException(403, "该人员组不允许手动维护成员")
         if requested_set - existing:
             raise HTTPException(403, "规则维护的周期级人员组仅允许移除成员")
-        group.employee_nos = requested
+        group.employee_nos = [value for value in before if value in excluded] + requested
         actor_type, actor_ref = context.subject_type, str(context.subject_id)
     _audit_member_update(db, cycle, group, before, actor_type, actor_ref)
     await db.flush()

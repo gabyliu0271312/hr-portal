@@ -6,6 +6,8 @@
 
 每条变更至少说明：背景、影响范围、原行为、新行为、兼容性、测试要求、关联功能和验收结果。
 
+- [CR-023 创梦绩效本人永久回避](CR-023-permanent-self-exclusion/spec.md)：管理与评价全角色、全周期回避，切换身份双重回避，校准按阶段排除自配对。[开发任务](CR-023-permanent-self-exclusion/atomic-tasks.md) · [交互约束](CR-023-permanent-self-exclusion/ui-interaction.md)。15 张任务卡本地隔离验收通过，未发布。
+
 - [CR-022 创梦绩效飞书独立入口](CR-022-feishu-employee-entry.md)：全员独立登录与绩效通知；左上角仅显示可登录的应用，原 Portal 入口不变。本地真实浏览器/API/PostgreSQL 切换已验证，未部署。
 - [CR-019 真实异步项目启动](CR-019-asynchronous-project-start/spec.md)：DOM共享确认弹窗、动态节点提示、STARTING持久任务/原子提交/恢复及保存校验已实现；定向后端1543项、前端97项、构建/UI检查与真实Vue截图通过；真实PostgreSQL迁移、并发和整链API未验收，未部署。
 - [CR-018 筛选条件顺序与默认条件设置](CR-018-default-filter-condition-settings.md)：照搬飞书 32 键目录，弹窗/保存/回读/摘要及成员高级筛选消费已实现；定向前后端测试通过，真实 PostgreSQL 迁移与部署未执行，未勾选。

@@ -60,7 +60,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { projectManagementApi, type ProjectCalibrationAuthorization } from '@/api/performance'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
@@ -203,7 +203,20 @@ async function confirmRevoke() {
   if (!row || saving.value) return
   revoking.value = true
   confirmOpen.value = false
-  try { for (const record of row.authorizations) await projectManagementApi.revokeTaskAuthorization(row.project_id, record.task_id, record.id); await load(); notice.value = '授权已撤销，历史内容保留' } catch { notice.value = '部分撤销结果未确认，请刷新后重试' } finally { revoking.value = false; revokeTarget.value = null }
+  const scope = calibratorSearchKey.value
+  try {
+    for (const record of row.authorizations) {
+      if (scope !== calibratorSearchKey.value || revokeTarget.value !== row) return
+      await projectManagementApi.revokeTaskAuthorization(row.project_id, record.task_id, record.id)
+    }
+    if (revokeTarget.value !== row) return
+    await load()
+    if (revokeTarget.value === row) notice.value = '授权已撤销，历史内容保留'
+  } catch {
+    if (revokeTarget.value === row) notice.value = '部分撤销结果未确认，请刷新后重试'
+  } finally {
+    if (revokeTarget.value === row) { revoking.value = false; revokeTarget.value = null }
+  }
 }
 function formatDate(value: string | null) { return value ? new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16) + '（GMT+8）' : '--' }
 function goBack() { void router.push({ name: 'PerformanceProjectManagement', query: { cycle_id: String(cycleId.value), management_role: route.query.management_role, project_id: route.query.project_id, from_authorization: '1' } }) }
@@ -216,13 +229,20 @@ watch(() => [route.query.cycle_id, route.query.management_role, route.query.proj
   confirmOpen.value = false
   target.value = null
   revokeTarget.value = null
+  revoking.value = false
   stageWindow.value = null
   notice.value = ''
   void load()
 })
+onBeforeUnmount(() => { sequence++; revokeTarget.value = null })
 onMounted(async () => {
-  try { if (!cycleStore.navigationReady) await cycleStore.ensureNavigation(cycleId.value); await load() }
-  catch { error.value = '校准授权加载失败，请稍后重试'; initialLoading.value = false }
+  const current = sequence
+  try {
+    if (!cycleStore.navigationReady) await cycleStore.ensureNavigation(cycleId.value)
+    if (current === sequence) await load()
+  } catch {
+    if (current === sequence) { error.value = '校准授权加载失败，请稍后重试'; initialLoading.value = false }
+  }
 })
 </script>
 

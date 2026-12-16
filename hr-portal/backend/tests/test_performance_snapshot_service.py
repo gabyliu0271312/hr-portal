@@ -538,18 +538,20 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
     cycle = SimpleNamespace(id=1, cycle_ref="C1")
     team, focus = scopes.TEAM_RESULT_KIND, scopes.FOCUS_RESULT_KIND
     member = lambda ref: SimpleNamespace(target_ref=ref, target_type=DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE)
-    trusted = AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="M1"))
+    context = scopes.PerformanceAccessContext("EMPLOYEE", 1, "经理", None, (), (), (), effective_employee_no="M1")
+    trusted = AsyncMock(wraps=scopes.resolve_trusted_performance_actor)
     assignments = AsyncMock(return_value={
-        DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER: [member("E1")],
-        DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [member("E2")],
+        DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER: [member("E1"), member("M1")],
+        DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [member("E2"), member("M1")],
     })
     monkeypatch.setattr(scopes, "resolve_trusted_performance_actor", trusted)
     monkeypatch.setattr(scopes.PerformanceAuthorizationSnapshotService, "resolve_scopes_batch", assignments)
     projects = [SimpleNamespace(id=i, project_ref=f"P{i}") for i in (1, 2)]
-    groups = [SimpleNamespace(view_permission=1, tab="activity", project_ref="P1", activity_ids=[], employee_nos=["E2", "E3", "E4"])]
+    groups = [SimpleNamespace(view_permission=1, tab="activity", project_ref="P1", activity_ids=[], employee_nos=["E2", "E3", "E4", "M1"])]
     permission = SimpleNamespace(hrbp_employee_no="M1", scope=["A"], invisible_people=["E4"])
     values = {PerformanceHrbpPermission: [], scopes.PerformanceFocusGroup: groups, scopes.PerformanceProject: projects,
               scopes.PerformanceProjectMemberSnapshot: [
+                  (1, SimpleNamespace(employee_no="M1", organization_ref="A")),
                   (1, SimpleNamespace(employee_no="E1", organization_ref="B")),
                   (1, SimpleNamespace(employee_no="E2", organization_ref="B")),
                   (1, SimpleNamespace(employee_no="E3", organization_ref="A/子部门", hrbp_employee_no="M1")),
@@ -565,7 +567,7 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
 
     db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, pk: cycle if model is scopes.PerformanceCycle else None),
                          scalar=AsyncMock(return_value=object()), execute=execute)
-    result = await scopes.resolve_result_view_scopes(db, object(), cycle_id=1, kinds=(team, focus))
+    result = await scopes.resolve_result_view_scopes(db, context, cycle_id=1, kinds=(team, focus))
     assert result[team].scopes == {1: {"E1"}}
     assert result[focus].scopes == {1: {"E2"}}
     assert reads == list(values)
@@ -575,12 +577,16 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
     assignments.assert_awaited_once()
 
     values[PerformanceHrbpPermission] = [permission]
-    result = await scopes.resolve_result_view_scopes(db, object(), cycle_id=1, kinds=(team, focus))
+    result = await scopes.resolve_result_view_scopes(db, context, cycle_id=1, kinds=(team, focus))
     assert result[team].scopes == {1: {"E1"}}
     assert result[focus].scopes == {1: {"E2", "E3"}}
     values[PerformanceHrbpPermission] = []
-    result = await scopes.resolve_result_view_scope(db, object(), cycle_id=1, kind=focus)
+    result = await scopes.resolve_result_view_scope(db, context, cycle_id=1, kind=focus)
     assert result.scopes == {1: {"E2"}}
+
+    values[scopes.PerformanceProjectMemberSnapshot] = [(1, SimpleNamespace(employee_no="M1", organization_ref="A"))]
+    result = await scopes.resolve_result_view_scope(db, context, cycle_id=1, kind=team)
+    assert result.scopes == {1: set()} and not result.employee_nos
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.performance.auth_context import PerformanceAccessContext, resolve_trusted_performance_actor
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.management_scope import named_project_scope
+from app.performance.self_exclusion import excluded_employee_nos
 from app.performance.models import (
     DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE,
     DYNAMIC_IDENTITY_TYPE_APPEAL_HANDLER,
@@ -180,6 +181,7 @@ async def resolve_result_view_scopes(
     for project_id, member in rows:
         project_members.setdefault(project_id, []).append(member)
 
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     private_groups = [group for group in groups if normalize_focus_group_view_permission(group.view_permission) == 0] if hrbp_scopes else []
     public_groups = [group for group in groups if normalize_focus_group_view_permission(group.view_permission) == 1] if private_groups else []
     with subject_read_batch(db):
@@ -207,5 +209,5 @@ async def resolve_result_view_scopes(
                                    and matching_hrbp_employee_nos(member, hrbp_scopes))
                 if allowed:
                     result[kind].projects.append(project)
-                    result[kind].scopes[project.id] = allowed
+                    result[kind].scopes[project.id] = allowed - excluded
     return result

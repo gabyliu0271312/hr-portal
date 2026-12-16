@@ -495,6 +495,7 @@ async def test_start_freezes_snapshot_under_cycle_lock_and_already_started_is_no
 async def test_create_response_returns_server_id_revision_and_reopen_rules(monkeypatch):
     from datetime import datetime, timezone
     from unittest.mock import AsyncMock
+    from app.performance.auth_context import PerformanceAccessContext
     from app.performance.cycle_service import PerformanceCycleService
     from app.performance.cycles_router import create_cycle, get_cycle
 
@@ -511,15 +512,14 @@ async def test_create_response_returns_server_id_revision_and_reopen_rules(monke
     monkeypatch.setattr(db, "refresh", AsyncMock(), raising=False)
     monkeypatch.setattr(PerformanceCycleService, "validate_templates", AsyncMock())
     monkeypatch.setattr(PerformanceCycleService, "_sync_snapshot", AsyncMock())
-    monkeypatch.setattr(PerformanceCycleService, "snapshot_counts", AsyncMock(return_value=(0, 0)))
-    monkeypatch.setattr(PerformanceCycleService, "projects_for_cycle", AsyncMock(return_value=[]))
+    monkeypatch.setattr(db, "execute", AsyncMock(return_value=SimpleNamespace(all=list, scalars=lambda: SimpleNamespace(all=list))))
     monkeypatch.setattr("app.performance.snapshot_service.PerformanceAuthorizationSnapshotService.lock_snapshot", AsyncMock())
     monkeypatch.setattr("app.performance.authorization_service.PerformanceAuditService.append_event", lambda *_: None)
     payload = CyclePayload(name="周期", period_year=2026, period_type="YEAR", template_ids=[1],
                            start_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
                            end_at=datetime(2026, 12, 31, tzinfo=timezone.utc),
                            lock_rule="IMMEDIATE", semester_diff_rules=[rule()])
-    context = SimpleNamespace(permission_codes={"performance.cycles.manage"}, subject_type="EMPLOYEE", subject_id=1)
+    context = PerformanceAccessContext("EMPLOYEE", 1, "管理员", None, (), (), ("performance.cycles.manage",), effective_employee_no="E1")
     response = await create_cycle(payload, context, db)
     assert response.semester_diff_rules[0].id
     assert response.semester_diff_rules[0].id == created[0].semester_diff_rules[0]["id"]

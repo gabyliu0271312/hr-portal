@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import load_only
 
-from app.performance.assessment_roles import ROLE_REVIEWER_360, node_role_code
+from app.performance.assessment_roles import ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.lifecycle_notifications import bold_card_name
 from app.performance.models import (
@@ -204,6 +204,9 @@ async def _handlers(db, work, recipient=None):
         if not any(grant.authorization_type == "TRANSFER" for grant in active):
             writable.add(str(task.handler_ref))
         people = effective_handlers(task.handler_ref, active) & writable
+        template = (item.node.config or {}).get("template") or {}
+        if node_role_code({**template, "node_type": item.node.node_type}) != ROLE_REVIEWEE or task.handler_ref != task.target_employee_no:
+            people.discard(task.target_employee_no)
         eligible[task.id] = ({recipient} & people) if recipient else people
     return await _active_people_by_task(db, work, eligible)
 
@@ -249,6 +252,7 @@ async def _management(db, work, *, include_admin=True, recipient=None):
                                         and await confirmed_project_administrator(db, project, employee)}
             admins = verified[project.id] - hrbps
         output[item.task.id] = {**dict.fromkeys(admins, "project_admin"), **dict.fromkeys(hrbps, "hrbp")}
+        output[item.task.id].pop(item.task.target_employee_no, None)
     active = await _active_people_by_task(db, work, output)
     return {task_id: {employee: roles[employee] for employee in active[task_id]} for task_id, roles in output.items()}
 

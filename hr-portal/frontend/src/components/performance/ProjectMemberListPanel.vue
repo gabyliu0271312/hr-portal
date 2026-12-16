@@ -409,7 +409,12 @@ const loadMembers = async (reason?: 'filter') => {
     loadedMemberScope.value = scope
   } catch (cause: any) {
     if (sequence === requestSequence) {
-      if (drilldown.value) { members.value = []; total.value = 0 }
+      members.value = []
+      total.value = 0
+      loadedMemberScope.value = ''
+      selectedKeys.value = []
+      selectedRows.value = {}
+      managerInviteTaskId.value = null
       error.value = cause?.response?.status === 403 ? '你没有当前成员范围的访问权限' : `${drilldown.value ? '人员' : '成员'}列表加载失败，请稍后重试`
     }
   } finally {
@@ -484,12 +489,13 @@ function loadWorkbook(kind: import('@/api/performance').ProjectMemberWorkbookKin
   }, props.managementRole, signal)
 }
 
-async function exportProviderRows() {
+async function exportProviderRows(scope: string) {
   const provider = props.provider!
   const query = { ...memberCriteria(), pageSize: 100 }
   const rows: MemberRow[] = []
   for (let page = 1; ; page++) {
     const result = await provider({ ...query, page })
+    if (!panel.value || scope !== memberScopeKey.value) throw new Error('MEMBER_SCOPE_CHANGED')
     rows.push(...result.items)
     if (rows.length >= result.total) return rows
     if (!result.items.length) throw new Error('INCOMPLETE_MEMBER_EXPORT')
@@ -510,14 +516,16 @@ async function exportManagementRows(query: Omit<MemberQuery, 'page' | 'pageSize'
 }
 
 async function exportRows() {
+  const scope = memberScopeKey.value
   let rows: MemberRow[]
-  if (props.provider) rows = await exportProviderRows()
+  if (props.provider) rows = await exportProviderRows(scope)
   else if (props.reviewContext) {
     const { keyword, filters, employeeNo } = memberCriteria()
     const result = await taskPeople({ keyword, filters, employeeNo, page: undefined })
     const items = Array.isArray(result) ? result : (result as { items?: PerformanceWorkbenchTaskPerson[] }).items || []
     rows = sortPerformanceRows(items as MemberRow[], sortBy.value, sortOrder.value, memberSortValue)
   } else rows = (await exportManagementRows(memberCriteria())).items
+  if (!panel.value || scope !== memberScopeKey.value) throw new Error('MEMBER_SCOPE_CHANGED')
   return [
     visibleColumns.value.map(column => column.label),
     ...rows.map(member => visibleColumns.value.map(column => String(cellValue(member, column.key)))),
@@ -605,6 +613,8 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
 watch(memberScopeKey, () => {
   managerInviteTaskId.value = null
   loadedMemberScope.value = ''
+  keyword.value = ''
+  exportNotice.value = ''
   page.value = 1
   employeeNo.value = null
   memberFilters.value = { logic: 'and', conditions: [] }

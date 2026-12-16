@@ -209,8 +209,10 @@ async def _postgres_scenario(monkeypatch):
             tables.append(table)
             for foreign_key in table.foreign_keys:
                 include(foreign_key.column.table)
-        for model in (PerformanceCycle, PerformanceProject, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceNodeTask, PerformanceAuthorizationSnapshot, PerformanceOtherSetting):
-            include(model.__table__)
+        from app.performance.models import PerformanceAuthorizationSnapshotPerson, PerformanceProjectMember
+        for table in Base.metadata.tables.values():
+            if table.name.startswith("performance_"):
+                include(table)
         metadata = MetaData()
         roster = Table("test_roster", metadata, Column("employee_no", String), Column("full_name", String), Column("department", String))
         async with engine.begin() as connection:
@@ -239,11 +241,16 @@ async def _postgres_scenario(monkeypatch):
             db.add(PerformanceCycle(id=1, cycle_ref="cycle-test", name="test-cycle", period_year=2026, period_type="year", start_at=now-timedelta(days=1), end_at=now+timedelta(days=7), lock_rule="IMMEDIATE", status="LOCKED", created_by_type="PORTAL_USER", created_by_ref="10"))
             db.add(PerformanceAuthorizationSnapshot(id=1, cycle_ref="cycle-test", status="LOCKED"))
             await db.flush()
+            db.add_all([
+                PerformanceAuthorizationSnapshotPerson(snapshot_id=1, employee_no="E001", display_name="employee-one"),
+                PerformanceAuthorizationSnapshotPerson(snapshot_id=1, employee_no="E002", display_name="employee-two", portal_user_id=10),
+            ])
             db.add(PerformanceProject(id=1, project_ref="project-test", cycle_ref="cycle-test", name="test-project", status="STARTED"))
             await db.flush()
             db.add(PerformanceProjectMemberSnapshot(id=1, project_id=1, cycle_ref="cycle-test", snapshot_version=1, source_snapshot_id=1))
             db.add(PerformanceProjectNodeSnapshot(id=1, project_id=1, node_id="summary", node_type="work_summary", name="summary", node_order=1, config={"template": {"content": [{"content_id": "summary", "type": "work_summary", "name": "Summary", "items": [{"id": "work", "label": "Work", "settings": {"required": True}}]}]}}))
             await db.flush()
+            db.add_all([PerformanceProjectMember(snapshot_id=1, employee_no=no, display_name=no) for no in ("E001", "E002")])
             db.add_all([PerformanceNodeTask(id=i, project_id=1, cycle_ref="cycle-test", member_snapshot_id=1, node_snapshot_id=1, target_employee_no=number, handler_ref=number, task_kind="work_summary", status="pending") for i, number in [(1,"E001"),(2,"E002")]])
             await db.commit()
         app = FastAPI()
@@ -378,6 +385,7 @@ async def _postgres_scenario(monkeypatch):
                     return {"code": 0}
             from app.integrations.feishu import feishu_client
             monkeypatch.setattr(feishu_client, "get_feishu_client", lambda: Transport())
+            monkeypatch.setattr(settings, "FEISHU_NOTIFICATION_DELIVERY_ENABLED", True)
             result = await client.post(f"/api/v1/performance/identity-switch/notification-tests/{run_id}/deliver", headers=auth(10), json={"verify_style": True})
             assert result.status_code == 200, result.text
             assert result.json()["planned_count"] == 500 and result.json()["original_delivery_count"] == 0
@@ -434,17 +442,47 @@ def test_switched_project_admin_uses_trusted_number_not_display_name(matches, al
         def scalars(self): return self
         def all(self): return self.values
         def __iter__(self): return iter(self.values)
+    from app.performance.models import PerformanceAuthorizationSnapshotPerson, PerformanceIdentityLink, PerformanceProjectMember, PerformanceRole
+
     class Database:
-        def __init__(self): self.responses = [[role]]
-        async def execute(self, statement): return Result(self.responses.pop(0))
+        def __init__(self, operator_in_cycle=True):
+            self.operator_in_cycle = operator_in_cycle
+
+        async def get(self, model, pk):
+            assert pk == 17
+            return SimpleNamespace(email=None, is_active=True)
+
+        async def execute(self, statement):
+            column = statement.column_descriptions[0]
+            if column["entity"] is PerformanceRole:
+                return Result([role])
+            if column["entity"] is PerformanceIdentityLink:
+                return SimpleNamespace(scalar_one_or_none=lambda: "E002" if column["name"] == "employee_no" else None)
+            if column["entity"] is PerformanceAuthorizationSnapshotPerson:
+                return Result([SimpleNamespace(employee_no="E002", portal_user_id=17)] if self.operator_in_cycle else [])
+            assert column["entity"] is PerformanceProjectMember
+            params = statement.compile().params
+            assert params["snapshot_id_1"] == 91
+            assert set(params["employee_no_1"]) == {"E001", "E002"}
+            return Result(["E003"])
+
         async def scalar(self, statement):
-            assert statement.compile().params["employee_no_1"] == "E001"
+            params = statement.compile().params
+            if "project_id_1" in params:
+                assert params["project_id_1"] == 1
+                return 91
+            assert params["employee_no_1"] == "E001"
             return 1
-    context = PerformanceAccessContext("EMPLOYEE", 0, "same-name", None, ("performance.app",), (), (), effective_employee_no="E001")
+    context = PerformanceAccessContext("EMPLOYEE", 0, "same-name", None, ("performance.app",), (), (), effective_employee_no="E001",
+                                       switch_session_id="switch", operator_user_id=17)
     project = SimpleNamespace(id=1, cycle_ref="cycle", administrator_employee_nos=matches, administrators=["same-name"], settings={"data_managers": ["PROJECT_ADMIN"]})
     async def scenario():
         if allowed:
-            assert await _project_data_scope(context, project, Database(), "performance.frontend.data-view") is None
+            assert await _project_data_scope(context, project, Database(), "performance.frontend.data-view") == {"E003"}
+            db = Database(operator_in_cycle=False)
+            with pytest.raises(HTTPException) as missing:
+                await _project_data_scope(context, project, db, "performance.frontend.data-view")
+            assert missing.value.status_code == 403
         else:
             with pytest.raises(HTTPException) as caught:
                 await _project_data_scope(context, project, Database(), "performance.frontend.data-view")

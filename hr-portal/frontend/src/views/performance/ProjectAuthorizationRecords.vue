@@ -71,7 +71,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { useRoute, useRouter } from 'vue-router'
 import { projectManagementApi, type AuthorizationRecordFilters, type ProjectAuthorizationRecord } from '@/api/performance'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
@@ -227,15 +228,23 @@ function revoke(row: ProjectAuthorizationRecord) {
 async function confirmRevoke() {
   const row = revokeTarget.value
   if (!row?.can_revoke || loading.value) return
+  const current = sequence
   confirmOpen.value = false
   loading.value = true
   try {
     if (row.batch_id) await projectManagementApi.revokeAuthorizationBatch(cycleId.value, row.batch_id)
     else if (row.project_id && row.task_id && row.authorization_id) await projectManagementApi.revokeTaskAuthorization(row.project_id, row.task_id, row.authorization_id)
     else return
-    await load()
+    if (current !== sequence) return
+    revokeTarget.value = null
     notice.value = '授权已撤销，已保存和提交内容保留'
-  } catch { notice.value = '撤销失败，请刷新记录后重试' } finally { loading.value = false; revokeTarget.value = null }
+    await load()
+  } catch {
+    if (current !== sequence) return
+    notice.value = '撤销失败，请刷新记录后重试'
+    revokeTarget.value = null
+    loading.value = false
+  }
 }
 watch(activeTab, () => {
   page.value = 1
@@ -246,7 +255,9 @@ watch(activeTab, () => {
     void load()
   }
 }, { flush: 'sync' })
-watch(() => [cycleId.value, route.query.management_role, route.query.project_id], () => {
+watch([cycleId, () => route.query.management_role, () => route.query.project_id, employeeSwitchEpoch], () => {
+  data.value = { authorization_records: [], transfer_records: [] }
+  highlightKey.value = ''
   confirmOpen.value = false
   revokeTarget.value = null
   notice.value = ''
@@ -256,6 +267,7 @@ watch(() => [cycleId.value, route.query.management_role, route.query.project_id]
   void load()
 })
 onMounted(() => void load())
+onBeforeUnmount(() => { sequence++ })
 </script>
 
 <style scoped>

@@ -266,7 +266,12 @@ function handleCompletionAction(payload: { action: 'remind' | 'enable-result'; n
   if (payload.action !== 'remind') return
   void router.push({ name: 'PerformanceProjectReminder', query: { cycle_id: String(props.cycleId), node_key: payload.nodeKey, department: payload.departmentPath || '', source: 'team-results' } })
 }
-watch(analysisFiltersKey, () => { drawerOpen.value = false; drawerMember.value = null })
+watch([filterScope, analysisFiltersKey], () => {
+  drawerOpen.value = false
+  drawerMember.value = null
+  reminderOpen.value = false
+  reminderContext.value = null
+})
 const overviewKey = computed(() => JSON.stringify([filterScope.value, overviewFiltersKey.value]))
 watch([overviewKey, activeTab], ([key, tab], previous) => {
   if (key !== previous[0]) {
