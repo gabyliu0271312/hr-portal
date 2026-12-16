@@ -1,16 +1,16 @@
 <template>
   <UiFullScreenModal :title="isEdit ? '编辑角色' : '新建角色'" :show-footer="false" @back="goBack">
     <template #actions>
-      <PermissionButton
-        menu="performance.admin"
+      <PerformancePermissionButton
+        :allowed="canSave"
         :op="isEdit ? 'U' : 'C'"
-        type="primary"
+        variant="primary"
         aria-label="保存角色"
         :disabled="saving || loading"
         @click="save"
       >
         保存
-      </PermissionButton>
+      </PerformancePermissionButton>
     </template>
 
     <div class="role-create-content">
@@ -64,7 +64,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
-import { performanceRoleApi, type PerformanceRoleListItem } from '@/api/performance'
+import { performanceApi, performanceRoleApi, type PerformanceRoleListItem } from '@/api/performance'
 import AddOutlinedIcon from '@/components/performance/AddOutlinedIcon.vue'
 import UiFullScreenModal from '@/components/ui/UiFullScreenModal.vue'
 import UiSurface from '@/components/ui/UiSurface.vue'
@@ -73,7 +73,7 @@ import PerformanceFormItem from '@/components/performance/PerformanceFormItem.vu
 import PerformanceFunctionPermissionTree from '@/components/performance/PerformanceFunctionPermissionTree.vue'
 import PerformanceTextButton from '@/components/performance/PerformanceTextButton.vue'
 import PerformanceTextField from '@/components/performance/PerformanceTextField.vue'
-import PermissionButton from '@/components/PermissionButton.vue'
+import PerformancePermissionButton from '@/components/performance/PerformancePermissionButton.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -124,11 +124,19 @@ function rolePermissionPolicy(role: PerformanceRoleListItem) {
   return { selected: role.function_permission_keys || [], disabled: ALL_KEYS }
 }
 
+const canSave = ref(false)
+
 async function loadRole() {
-  if (!isEdit.value) return
   loading.value = true
   try {
+    const context = await performanceApi.getAccessContext()
+    if (!context.permission_codes.includes('performance.authorization.manage')) return
+    if (!isEdit.value) {
+      canSave.value = true
+      return
+    }
     const role = await performanceRoleApi.get(roleId.value)
+    canSave.value = true
     roleName.value = role.name
     description.value = role.description || ''
     isSystemRole.value = role.is_system
@@ -155,6 +163,7 @@ function notifyLanguageUnavailable() {
 }
 
 async function save() {
+  if (!canSave.value) return
   const name = roleName.value.trim()
   if (!name) {
     nameError.value = '角色名称不能为空'

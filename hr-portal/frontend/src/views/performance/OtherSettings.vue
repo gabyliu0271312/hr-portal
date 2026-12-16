@@ -5,6 +5,7 @@
       <span>{{ loadError }}</span>
       <PerformancePermissionButton :allowed="true" op="V" @click="loadSettings">重新加载</PerformancePermissionButton>
     </div>
+    <template v-else>
     <PerformanceAuthorizationTransferCard :authorization-prompt="settings.authorization_prompt_zh" :transfer-prompt="settings.transfer_prompt_zh" :disabled="disabled" @show-example="showPending('查看示例')" @edit="editPrompt" />
     <PerformanceAuthorizationPromptDialog :key="promptKind" v-model="promptOpen" :kind="promptKind" :chinese="promptChinese" :english="promptEnglish" :saving="saving" :save-error="promptError" @confirm="savePrompt" />
     <PerformanceOtherSettingsToggleCard
@@ -38,6 +39,7 @@
       @update:checked="saveSetting('manual_result_opening_enabled', $event)"
     />
     <PerformanceOtherSettingsOverdueCard :checked="overdueValues" :disabled="disabled" @update:checked="saveOverdue" @open-cycle-settings="openCycleSettings" />
+    </template>
   </section>
 </template>
 <script setup lang="ts">
@@ -45,7 +47,6 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { performanceOtherSettingsApi, performanceReviewer360TagsApi, type PerformanceOtherSettings, type PerformanceReviewer360Tags } from '@/api/performance'
-import { useUserStore } from '@/stores/user'
 import PerformanceAuthorizationPromptDialog from '@/components/performance/PerformanceAuthorizationPromptDialog.vue'
 import PerformanceAuthorizationTransferCard from '@/components/performance/PerformanceAuthorizationTransferCard.vue'
 import PerformanceOtherSettings360Card from '@/components/performance/PerformanceOtherSettings360Card.vue'
@@ -78,12 +79,11 @@ const settings = ref<PerformanceOtherSettings>({
 })
 const promptChinese = computed(() => promptKind.value === 'transfer' ? settings.value.transfer_prompt_zh || defaultTransferChinese : settings.value.authorization_prompt_zh || defaultChinese)
 const promptEnglish = computed(() => promptKind.value === 'transfer' ? settings.value.transfer_prompt_en || defaultTransferEnglish : settings.value.authorization_prompt_en || defaultEnglish)
-const userStore = useUserStore()
 const loading = ref(true)
 const loaded = ref(false)
 const saving = ref(false)
 const loadError = ref('')
-const disabled = computed(() => !loaded.value || loading.value || saving.value || !userStore.hasOp('performance.admin', 'U'))
+const disabled = computed(() => !loaded.value || loading.value || saving.value)
 const overdueKeys = ['overdue_single_submission_enabled', 'overdue_voluntary_360_submission_enabled', 'cycle_overdue_submission_override_enabled'] as const
 const overdueValues = computed(() => overdueKeys.map(key => settings.value[key]))
 async function loadSettings() {
@@ -185,6 +185,6 @@ onMounted(() => { void loadSettings(); void loadTags() })
 </script>
 <style scoped>
 .other-settings-page { min-height: 0; color: var(--color-text-primary); font-family: var(--font-sans); }
-.other-settings-page > h1 { margin: 0 0 var(--spacing-4); color: var(--color-text-primary); font-size: 18px; font-weight: 600; line-height: 26px; }
+.other-settings-page > h1 { margin: 0 0 var(--spacing-4); color: var(--color-text-primary); font-size: var(--ui-page-title-size); font-weight: 600; line-height: var(--ui-page-title-line-height); }
 .other-settings-page__error { display: flex; align-items: center; gap: var(--spacing-3); margin-bottom: var(--spacing-4); color: var(--color-danger); }
 </style>
