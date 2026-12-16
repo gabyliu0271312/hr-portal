@@ -225,6 +225,15 @@ export interface SeedResult {
 /* ── API ── */
 
 export const ucpApi = {
+  pipelineOverview: () => api.get<{
+    show_plans: boolean
+    show_runs: boolean
+    items: Array<Pick<PipelineConfigItem, 'id' | 'pipeline_code' | 'pipeline_name' | 'updated_at' | 'trigger_type' | 'status'> & {
+      plans: Array<{ trigger_code: string; trigger_type: string; is_active: number; cron: string | null }>
+      run: Omit<PipelineRunSummary, 'pipeline_code'> | null
+    }>
+  }>('/ucp/pipeline-overview').then(r => r.data),
+
   executionSummaries: () =>
     api.get<{ items: PipelineRunSummary[] }>('/ucp/execution-summaries').then((r) => r.data.items),
 
