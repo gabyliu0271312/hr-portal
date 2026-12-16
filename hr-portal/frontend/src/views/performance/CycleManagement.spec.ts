@@ -897,7 +897,7 @@ describe('CycleManagement', () => {
     wrapper.unmount()
   })
 
-  it.each([['department', '部门'], ['position_level', '职级']])('shows the required %s selector error at the field', async (kind, label) => {
+  it.each([['department', '部门'], ['position_level', '岗级']])('shows the required %s selector error at the field', async (kind, label) => {
     const options = { job_family: [], department: [], position_level: [] }
     const cards = [{ id: 'dimension', names: { 'zh-CN': '名称' }, rows: [{ names: { 'zh-CN': '映射' }, values: [] }] }]
     mocks.aggregateDimensions.mockResolvedValue({ settings: [{ kind, enabled: true, languages: ['zh-CN'], cards, revision: 1 }], options })

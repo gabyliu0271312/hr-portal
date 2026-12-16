@@ -655,7 +655,7 @@ def test_focus_group_scope_rules_reject_incomplete_and_unconfirmed_dimension():
 
     with pytest.raises(HTTPException, match="规则不完整"):
         _normalize_resolve_rules([])
-    with pytest.raises(HTTPException, match="序列职级映射未确认"):
+    with pytest.raises(HTTPException, match="序列与岗级的映射未确认"):
         _normalize_resolve_rules([[{"key": "sequenceLevel", "condition": "eq", "value": ["P6"]}]])
     assert _normalize_resolve_rules([[{
         "key": "department", "condition": "eq", "value": ["研发部"],

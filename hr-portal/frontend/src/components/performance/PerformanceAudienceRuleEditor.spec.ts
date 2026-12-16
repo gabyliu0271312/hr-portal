@@ -26,7 +26,7 @@ describe('independent snapshot selectors', () => {
     [PerformanceEmploymentStatusSelect, 'employment_statuses', '在职状态'],
     [PerformanceJobFamilySelect, 'job_families', '职位族'],
     [PerformanceJobCategorySelect, 'job_categories', '职位类'],
-    [PerformancePositionLevelSelect, 'position_levels', '职级'],
+    [PerformancePositionLevelSelect, 'position_levels', '岗级'],
     [PerformanceStandardPositionSelect, 'standard_positions', '标准职位'],
   ] as const)('loads the correct snapshot source for %s without caller field configuration', async (component, key, label) => {
     const request = vi.spyOn(performanceProjectApi, 'listEvaluatorOptions').mockResolvedValue({ ...snapshotOptions, [key]: [{ value: '快照值', label: '快照值' }] })
@@ -150,7 +150,7 @@ describe('PerformanceAudienceRuleEditor', () => {
     ['employment_status', '在职状态', 'employment_statuses'],
     ['job_family', '职位族', 'job_families'],
     ['job_category', '职位类', 'job_categories'],
-    ['position_level', '职级', 'position_levels'],
+    ['position_level', '岗级', 'position_levels'],
     ['standard_position', '标准职位', 'standard_positions'],
   ] as const)('loads %s snapshot options lazily and keeps saved selections through retries', async (field, label, source) => {
     const wrapper = mount(PerformanceAudienceRuleEditor, {

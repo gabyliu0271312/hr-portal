@@ -171,7 +171,7 @@ describe('cycle member advanced filters', () => {
     resolveColumns({ column_keys: ['name'], columns: [{ key: 'name', label: '姓名' }], allowed_column_keys: ['name'], default_column_keys: ['name'], locked_column_keys: ['name'], sort_keys: [] })
     await flushPromises()
     expect(wrapper.get('thead').text()).toContain('姓名')
-    expect(wrapper.get('thead').text()).not.toContain('职级')
+    expect(wrapper.get('thead').text()).not.toContain('岗级')
     expect(wrapper.text()).toContain(member.display_name)
     expect(wrapper.getComponent(PerformanceExportButton).props('disabled')).toBe(false)
     expect(projectManagementApi.cycleMembers).toHaveBeenCalledTimes(1)
@@ -180,14 +180,14 @@ describe('cycle member advanced filters', () => {
   it('delays the quiet candidate spinner and keeps failure recovery visible', async () => {
     vi.useFakeTimers()
     try {
-      const level = { ...field, key: 'position_level', label: '职级', options: [] }
+      const level = { ...field, key: 'position_level', label: '岗级', options: [] }
       let fail!: (error: Error) => void
       const provider = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
         .mockResolvedValue({ fields: [{ ...level, options: [{ value: 'P5', label: 'P5' }] }] })
       const value = mount(PerformanceMemberFilterValue, { props: { modelValue: [], field: level, cycleId: 1, optionsProvider: provider, quietLoading: true }, attachTo: document.body })
       value.getComponent(PerformanceSelectShell).vm.openMenu()
       await vi.advanceTimersByTimeAsync(149)
-      const dropdown = () => document.querySelector('[role="listbox"][aria-label="职级选项"]')!
+      const dropdown = () => document.querySelector('[role="listbox"][aria-label="岗级选项"]')!
       expect(dropdown().textContent).toBe('')
       expect(dropdown().querySelector('[role="progressbar"]')).toBeNull()
       await vi.advanceTimersByTimeAsync(1)
@@ -473,7 +473,7 @@ describe('cycle member advanced filters', () => {
     expect(wrapper.findComponent(PerformanceMemberFilterField).props('fields')).toEqual([field])
   })
   it('opens on the first click, blocks submission until fields load, and does not wait for default settings', async () => {
-    const level = { ...field, key: 'position_level', label: '职级' }
+    const level = { ...field, key: 'position_level', label: '岗级' }
     const department = { ...field, key: 'department', label: '直属部门' }
     const rules = createFieldSettingsPreview().default_filter_condition.filter_conditions
     const settings = ['level', 'directLeader'].map(key => ({ ...rules.find(rule => rule.filter_key === key)!, default: true }))
@@ -505,12 +505,12 @@ describe('cycle member advanced filters', () => {
     wrapper.getComponent(PerformanceMemberFilterField).vm.open(); await flushPromises()
     const picker = document.body.querySelector('[aria-label="条件1字段选项"]')!
     expect(picker.textContent).not.toContain('正在加载可用字段')
-    expect(picker.querySelector('[role="option"]')?.textContent).toContain('职级')
+    expect(picker.querySelector('[role="option"]')?.textContent).toContain('岗级')
     expect(provider).toHaveBeenCalledTimes(1)
   })
 
   it('keeps a draft edited with authorized fallback defaults when optional settings settle', async () => {
-    const fields = [{ ...field, key: 'position_level', label: '职级' }]
+    const fields = [{ ...field, key: 'position_level', label: '岗级' }]
     let resolveSettings!: (value: []) => void
     vi.mocked(getPerformanceFilterConditions).mockReturnValueOnce(new Promise(done => { resolveSettings = done }))
     const provider = vi.fn().mockResolvedValue({ fields })
@@ -534,7 +534,7 @@ describe('cycle member advanced filters', () => {
     const provider = vi.fn()
       .mockReturnValueOnce(new Promise(done => { resolveOld = done }))
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ fields: [{ ...field, key: 'position_level', label: '职级' }] })
+      .mockResolvedValueOnce({ fields: [{ ...field, key: 'position_level', label: '岗级' }] })
       .mockRejectedValueOnce({ response: { status: 403 } })
     const wrapper = mount(defineComponent({
       components: { PerformanceWorkspaceFilter }, props: { scope: { type: String, required: true } },
@@ -592,7 +592,7 @@ describe('cycle member advanced filters', () => {
     expect(projectManagementApi.cycleMemberFilterPresets).toHaveBeenCalledTimes(1)
   })
   it.each(['members', 'workspace'])('opens the %s filter and edits fields while settings and candidates are pending', async entry => {
-    const level = { ...field, key: 'position_level', label: '职级', options: [] }
+    const level = { ...field, key: 'position_level', label: '岗级', options: [] }
     const department = { ...field, key: 'department', label: '所属部门', kind: 'organization' as const, options: [] }
     const name = { ...field, key: 'name', label: '人员', kind: 'person' as const, options: [] }
     let reject!: (error: Error) => void
@@ -610,13 +610,13 @@ describe('cycle member advanced filters', () => {
     expect(dialog.querySelector('button[type="submit"]:enabled')).not.toBeNull()
     expect(provider.mock.calls).toEqual([[]])
     const filter = wrapper.getComponent(PerformanceMemberFilter)
-    const levelInput = dialog.querySelector<HTMLInputElement>('input[aria-label="职级"]')!
+    const levelInput = dialog.querySelector<HTMLInputElement>('input[aria-label="岗级"]')!
     levelInput.click()
     await flushPromises()
     expect(provider.mock.calls).toEqual([[], ['position_level', undefined]])
     reject(new Error('offline'))
     await flushPromises()
-    expect(document.querySelector('[aria-label="职级选项"] [role="alert"]')?.textContent).toContain('选项加载失败')
+    expect(document.querySelector('[aria-label="岗级选项"] [role="alert"]')?.textContent).toContain('选项加载失败')
     expect(dialog.querySelector('button[type="submit"]:enabled')).not.toBeNull()
     ;[...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('添加条件'))!.click()
     await flushPromises()
@@ -654,7 +654,7 @@ describe('cycle member advanced filters', () => {
   })
 
   it('caches loaded candidates per scope and reuses them when reopened', async () => {
-    const level = { ...field, key: 'position_level', label: '职级', options: [] }
+    const level = { ...field, key: 'position_level', label: '岗级', options: [] }
     const provider = vi.fn((key?: string) => Promise.resolve({ fields: [key ? { ...level, options: [{ value: 'P5', label: 'P5' }] } : level] }))
     const wrapper = mount(PerformanceWorkspaceFilter, { attachTo: document.body, props: { cycleId: 1, contextKey: 'scope-a', optionsProvider: provider } })
     await flushPromises()
@@ -662,7 +662,7 @@ describe('cycle member advanced filters', () => {
       await wrapper.get('.filter-button').trigger('click')
       const select = wrapper.getComponent(PerformanceMemberFilterValue).getComponent(PerformanceSelectShell)
       select.vm.openMenu(); await flushPromises()
-      expect(document.querySelector('[role="listbox"][aria-label="职级选项"] [role="option"]')?.textContent?.trim()).toBe('P5')
+      expect(document.querySelector('[role="listbox"][aria-label="岗级选项"] [role="option"]')?.textContent?.trim()).toBe('P5')
       wrapper.getComponent(PerformanceMemberFilter).vm.$emit('close'); await flushPromises()
     }
     expect(provider.mock.calls).toEqual([[], ['position_level', undefined]])
@@ -704,7 +704,7 @@ describe('cycle member advanced filters', () => {
     const make = (key: string, label: string, kind: MemberFilterField['kind']): MemberFilterField => ({ key, label, kind, operators: [{ value: 'in', label: '包含' }, { value: 'not_in', label: '不包含' }], options: [] })
     const fields = [
       make('name', '人员', 'person'),
-      make('position_level', '职级', 'select'),
+      make('position_level', '岗级', 'select'),
       make('department', '所属部门', 'organization'),
       make('direct_supervisor', '直属上级', 'person'),
       make('job_sequence', '序列（筛选结果不含子序列）', 'sequence'),
@@ -733,7 +733,7 @@ describe('cycle member advanced filters', () => {
     const make = (key: string, label: string, kind: MemberFilterField['kind']): MemberFilterField => ({ key, label, kind, operators: [{ value: 'in', label: '包含' }, { value: 'not_in', label: '不包含' }], options: [] })
     const fields = [
       make('direct_supervisor', '直属上级', 'person'),
-      make('position_level', '职级', 'select'),
+      make('position_level', '岗级', 'select'),
       make('name', '人员', 'person'),
     ]
     vi.mocked(projectManagementApi.cycleMemberFilterOptions).mockResolvedValue({ fields })

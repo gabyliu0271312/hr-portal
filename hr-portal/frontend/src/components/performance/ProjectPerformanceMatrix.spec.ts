@@ -573,7 +573,7 @@ describe('ProjectPerformanceMatrix', () => {
       expect(surface.props()).toMatchObject({ radius: 'all', minWidth: '0', shadow: true })
       expect(surface.findComponent(PerformanceListToolbar).props('searchFill')).toBe(true)
       expect(dialog.getComponent(UiFullScreenModal).props('contentScroll')).toBe('inner')
-      expect(dialog.get('.matrix-people-subtitle').text()).toContain('职级：J6')
+      expect(dialog.get('.matrix-people-subtitle').text()).toContain('岗级：J6')
       const table = dialog.getComponent(PerformanceManagementTable)
       const uiTable = dialog.getComponent(UiTable)
       expect(table.props('scrollMode')).toBe('page')

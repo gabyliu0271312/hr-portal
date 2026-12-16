@@ -4220,7 +4220,7 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
         if not members:
             role = await _member_visibility_role(context, project, None, scope, actor_ref, db)
             fields.update(rules[role])
-    schema = column_schema(rating_columns, fields, nodes, "management", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"})
+    schema = column_schema(rating_columns, fields, nodes, "management", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"}, readonly=readonly)
     if not readonly:
         schema["_exact_department_path"] = True
         schema["_resolve_filter_people"] = True
@@ -4241,7 +4241,7 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
 
 
 async def _management_member_schema(context, db, *, project=None, scope=None, cycle_id=None, authorized=None, readonly=False):
-    from app.performance.member_columns_service import SCHEMA_KEYS
+    from app.performance.member_columns_service import SCHEMA_KEYS, member_default_keys
     if project is not None:
         return await _project_member_column_schema(project, scope, context, db, readonly=readonly)
     if authorized is None:
@@ -4277,6 +4277,8 @@ async def _management_member_schema(context, db, *, project=None, scope=None, cy
                     target = next(field for field in merged[key] if field["key"] == identity)
                     option_ids = {option["value"] for option in target["options"]}
                     target["options"] = target["options"] + [option for option in value["options"] if option["value"] not in option_ids]
+    if not readonly:
+        merged["default_column_keys"] = member_default_keys(merged["default_column_keys"])
     return merged
 
 
@@ -10168,7 +10170,7 @@ async def _report_statistics_data(
 
     keys = [rating["key"] for rating in ratings]
     row_label = {
-        "level": "岗位职级", "tenure": "司龄", "department": "部门",
+        "level": "岗级", "tenure": "司龄", "department": "部门",
         "team": "直属上级", "sequence": "序列（BU/职位族/职位）",
     }[dimension]
     row_sort = _statistics_sort_key(dimension)
@@ -10562,7 +10564,7 @@ async def project_management_self_final_comparison(
 
 
 def _statistics_paths(member: PerformanceProjectMember, dimension: str) -> list[tuple[str, ...]]:
-    """返回成员的组织或序列路径，或单级职级。团队和司龄在报表聚合时分组。"""
+    """返回成员的组织或序列路径，或单级岗级。团队和司龄在报表聚合时分组。"""
     if dimension == "department":
         parts = [str(getattr(member, key, None) or "").strip() for key in ("company_org", "department", "department_2", "department_3", "department_4", "department_5")]
         path = tuple(part for part in parts if part)

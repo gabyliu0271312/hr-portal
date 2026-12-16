@@ -59,7 +59,7 @@ class CycleValidationError(ValueError):
     pass
 
 
-# 「更新人员信息」支持的维度（对齐 REA 提炼报告：序列/职级/直属上级/部门）
+# 「更新人员信息」支持的维度
 PERSON_INFO_UPDATE_DIMENSIONS = ("job_family", "position_level", "direct_supervisor", "department")
 
 # 变更记录展示用字段标签
@@ -79,7 +79,7 @@ PERSON_INFO_FIELD_LABELS = {
     "job_family": "职类（序列）",
     "job_category": "子职类",
     "standard_position": "岗位",
-    "position_level": "职位层级（职级）",
+    "position_level": "岗级",
     "hire_date": "入职日期",
 }
 

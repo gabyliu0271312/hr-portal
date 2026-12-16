@@ -315,7 +315,7 @@ def _normalize_resolve_rules(scopes: list[list[dict[str, object]]]) -> list[dict
         for item in scope_group:
             key = str(item.get("key") or "")
             if key == "sequenceLevel":
-                raise HTTPException(status_code=422, detail="暂不支持人员范围维度：sequenceLevel（序列职级映射未确认）")
+                raise HTTPException(status_code=422, detail="暂不支持人员范围维度：sequenceLevel（序列与岗级的映射未确认）")
             field = RESOLVE_SCOPE_FIELD_MAP.get(key)
             if field is None:
                 raise HTTPException(status_code=422, detail=f"暂不支持人员范围维度：{key or '未知'}")
@@ -548,7 +548,7 @@ async def focus_group_options(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ) -> FocusGroupOptionsOut:
-    """筛选/维护选项（组织树、序列树、人员、职级等）。
+    """筛选/维护选项（组织树、序列树、人员、岗级等）。
 
     与成员列表（/members）同鉴权：能访问人员组管理即可加载，不要求周期管理权限。
     组织/序列数据对成员列表访问者本就可见（成员行已返回部门路径），此处不扩大信息面。
@@ -590,7 +590,7 @@ async def focus_group_options(
             {"key": "superior", "label": "上级", "operators": ["eq", "neq"], "option_source": "people"},
             {"key": "directLeader", "label": "直属上级", "operators": ["eq", "neq"], "option_source": "people"},
             {"key": "category", "label": "序列", "operators": ["eq", "neq"], "option_source": "job_families"},
-            {"key": "level", "label": "职级", "operators": ["eq", "neq"], "option_source": "position_levels"},
+            {"key": "level", "label": "岗级", "operators": ["eq", "neq"], "option_source": "position_levels"},
             {"key": "joinDate", "label": "入职时间", "operators": ["lt", "ge", "gt", "le"], "option_source": "hire_date_range"},
             {"key": "employeeType", "label": "人员类型", "operators": ["eq", "neq"], "option_source": "employee_types"},
             {"key": "dimissionTime", "label": "离职时间", "operators": ["lt", "ge", "gt", "le"], "option_source": "departure_date_range"},

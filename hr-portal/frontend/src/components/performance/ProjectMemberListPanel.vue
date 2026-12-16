@@ -143,7 +143,7 @@ const projectColumns: MemberColumnOption[] = [
   { key: 'completion', label: '360° 评估率' },
   { key: 'direct_supervisor', label: '直属上级' },
   { key: 'job_sequence', label: '序列' },
-  { key: 'position_level', label: '职级' },
+  { key: 'position_level', label: '岗级' },
   { key: 'hire_date', label: '入职日期' },
   { key: 'department', label: '所属部门' },
 ]
@@ -155,7 +155,7 @@ const reviewColumns: MemberColumnOption[] = [
   { key: 'completion', label: '360° 评估率' },
   { key: 'direct_supervisor', label: '直属上级' },
   { key: 'job_sequence', label: '序列' },
-  { key: 'position_level', label: '职级' },
+  { key: 'position_level', label: '岗级' },
   { key: 'hire_date', label: '入职日期' },
   { key: 'department', label: '所属部门' },
 ]
@@ -196,7 +196,13 @@ const availableColumns = computed<MemberColumnOption[]>(() => {
 })
 const columnDrawerOpen = ref(false)
 const selectedColumnKeys = ref<string[]>([])
-const defaultColumnKeys = computed(() => schema.value?.default_column_keys || availableColumns.value.filter(column => column.visible_by_default !== false).map(column => column.key))
+const defaultColumnKeys = computed(() => {
+  if (schema.value?.default_column_keys) return schema.value.default_column_keys
+  const keys = availableColumns.value.filter(column => column.visible_by_default !== false).map(column => column.key)
+  const grade = keys.indexOf('position_level')
+  if (!props.readonly && !drilldown.value && grade !== -1) keys.splice(3, 0, ...keys.splice(grade, 1))
+  return keys
+})
 let usesDefaultColumns = true
 function normalizeColumnKeys(keys: string[]) {
   const allowed = new Set(availableColumns.value.map(column => column.key))

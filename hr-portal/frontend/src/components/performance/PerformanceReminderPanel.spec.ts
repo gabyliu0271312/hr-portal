@@ -164,7 +164,7 @@ describe('PerformanceReminderPanel', () => {
     expect(drawer.props('columns').map((column: { key: string }) => column.key)).toEqual(['display_name', 'completion', 'hrbp', 'hire_date', 'project_name'])
     await wrapper.get('.performance-table-summary__columns').trigger('click')
     await flushPromises()
-    expect(document.querySelector('.column-drawer__available')?.textContent).not.toMatch(/所属部门|部门全路径|上期职级|人员类型|直属上级|序列/)
+    expect(document.querySelector('.column-drawer__available')?.textContent).not.toMatch(/所属部门|部门全路径|上期岗级|人员类型|直属上级|序列/)
   })
 
   it('preserves opening selection and confirmation after a failed POST', async () => {

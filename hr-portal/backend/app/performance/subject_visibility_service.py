@@ -21,7 +21,7 @@ from app.performance.models import (
 
 SUBJECT_VISIBILITY_FIELDS = (
     ("department", "部门"),
-    ("position_level", "职级"),
+    ("position_level", "岗级"),
     ("job_sequence", "序列"),
     ("direct_supervisor", "直属上级"),
     ("hrbp", "HRBP"),

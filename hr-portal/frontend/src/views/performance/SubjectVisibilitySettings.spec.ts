@@ -11,7 +11,7 @@ const page = {
   total: 10,
   page: 1,
   page_size: 10,
-  field_options: [{ key: 'department', label: '部门' }, { key: 'position_level', label: '职级' }],
+  field_options: [{ key: 'department', label: '部门' }, { key: 'position_level', label: '岗级' }],
 }
 
 const stubs = {

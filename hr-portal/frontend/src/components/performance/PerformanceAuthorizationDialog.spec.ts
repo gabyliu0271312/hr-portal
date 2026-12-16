@@ -29,7 +29,7 @@ function authRuleOptions() {
       { key: 'superior', label: '上级', operators: ['include', 'exclude'], option_source: 'people' },
       { key: 'directLeader', label: '直属上级', operators: ['include', 'exclude'], option_source: 'people' },
       { key: 'job_family', label: '序列', operators: ['include', 'exclude'], option_source: 'job_families' },
-      { key: 'position_level', label: '职级', operators: ['include', 'exclude'], option_source: 'position_levels' },
+      { key: 'position_level', label: '岗级', operators: ['include', 'exclude'], option_source: 'position_levels' },
       { key: 'hire_date', label: '入职时间', operators: ['before', 'not_before', 'after', 'not_after'], option_source: 'hire_date_range' },
       { key: 'employee_type', label: '人员类型', operators: ['include', 'exclude'], option_source: 'employee_types' },
     ],

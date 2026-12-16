@@ -484,7 +484,7 @@ async def test_management_workbooks_share_scope_and_export_only_formal_visible_r
         assert (await client.post(url, json={"kind": "members", "project_id": 3})).status_code == 404
 
     members = list(responses["members"].active.values)
-    assert members[0] == ("姓名", "工号", "邮箱", "飞书用户 ID", "User ID", "职级", "当前雇佣状态")
+    assert members[0] == ("姓名", "工号", "邮箱", "飞书用户 ID", "User ID", "岗级", "当前雇佣状态")
     assert members[1:] == [("VISIBLE1", "VISIBLE1", None, None, None, "P5", None)]
     evaluation = responses["assessment"]
     assert evaluation.sheetnames == ["填写工作总结", "自评", "上级评估", "结果沟通"]

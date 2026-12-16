@@ -20,7 +20,7 @@ AUTH_RULE_FIELDS = [
     ("superior", "上级", ["include", "exclude"], "people"),
     ("directLeader", "直属上级", ["include", "exclude"], "people"),
     ("job_family", "序列", ["include", "exclude"], "job_families"),
-    ("position_level", "职级", ["include", "exclude"], "position_levels"),
+    ("position_level", "岗级", ["include", "exclude"], "position_levels"),
     ("hire_date", "入职时间", ["before", "not_before", "after", "not_after"], "hire_date_range"),
     ("employee_type", "人员类型", ["include", "exclude"], "employee_types"),
 ]

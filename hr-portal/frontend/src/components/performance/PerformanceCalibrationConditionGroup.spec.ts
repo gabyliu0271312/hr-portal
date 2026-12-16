@@ -344,11 +344,11 @@ describe('PerformanceCalibrationRuleDrawer', () => {
     department.click()
     await wrapper.vm.$nextTick()
     expect(document.body.textContent).toContain('部门等级')
-    expect(document.body.textContent).not.toContain('职级')
+    expect(document.body.textContent).not.toContain('岗级')
     const other = document.body.querySelector('input[aria-label="指定其他维度内执行分布"]') as HTMLInputElement
     other.click()
     await wrapper.vm.$nextTick()
-    expect(document.body.textContent).toContain('职级')
+    expect(document.body.textContent).toContain('岗级')
     const whole = document.body.querySelector('input[aria-label="校准范围内整体执行"]') as HTMLInputElement
     whole.click()
     await wrapper.vm.$nextTick()

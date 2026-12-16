@@ -17,7 +17,7 @@ describe('performanceConditionFields', () => {
       ['employment_status', '在职状态', 'employment_statuses'],
       ['job_family', '职位族', 'job_families'],
       ['job_category', '职位类', 'job_categories'],
-      ['position_level', '职级', 'position_levels'],
+      ['position_level', '岗级', 'position_levels'],
       ['standard_position', '标准职位', 'standard_positions'],
     ] as const) {
       expect(REVIEWEE_CONDITION_FIELDS).toContain(field)

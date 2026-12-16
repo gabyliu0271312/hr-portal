@@ -233,7 +233,7 @@ describe('PerformanceReview', () => {
 
   it.each(['team', 'focus'] as const)('opens %s filters during preload on every real result tab and shares analysis fields', async kind => {
     routeQuery = reactive({ tab: 'members' })
-    const fields = [{ key: 'position_level', label: '职级', kind: 'select' as const, operators: [{ value: 'in' as const, label: '包含' }], options: [] }]
+    const fields = [{ key: 'position_level', label: '岗级', kind: 'select' as const, operators: [{ value: 'in' as const, label: '包含' }], options: [] }]
     let resolveFields!: (value: { fields: typeof fields }) => void
     const pending = new Promise<{ fields: typeof fields }>(done => { resolveFields = done })
     const options = vi.spyOn(resultViewApi, 'filterOptions').mockReturnValue(pending)
@@ -1925,7 +1925,7 @@ describe('PerformanceReview', () => {
     const member = { id: 91, employee_no: 'E091', display_name: '范围内成员', project_id: 1, root_review_id: 91, can_view_detail: true }
     const fieldsEndpoint = '/performance/workbench/tasks/manager-review/analysis/filter-options'
     const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
-      if (url === fieldsEndpoint) return { data: { fields: [{ key: 'position_level', label: '职级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] } }
+      if (url === fieldsEndpoint) return { data: { fields: [{ key: 'position_level', label: '岗级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] } }
       if (String(url).endsWith('/filter-presets')) return { data: { items: [] } }
       if (String(url).endsWith('/analysis/matrix')) return { data: matrix }
       if (url === '/performance/workbench/tasks/manager-review/analysis/matrix/members') return { data: { items: [member], total: 1, page: 1, page_size: 50 } }
@@ -2174,7 +2174,7 @@ describe('PerformanceReview', () => {
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([row])
     const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 1, reviewContext: { nodeId: 'manager-review', state: 'all' } } })
     await flushPromises()
-    expect(wrapper.findAll('th').map(cell => cell.text())).toEqual(expect.arrayContaining(['年度绩效', '价值贡献']))
+    expect(wrapper.findAll('.ui-table__sort-label').slice(0, 6).map(cell => cell.text())).toEqual(['姓名', '状态', '截止时间', '岗级', '年度绩效', '价值贡献'])
     expect(wrapper.findAll('.performance-rating-tag').map(tag => tag.text())).toEqual(['3星+', 'A'])
     const exportButton = wrapper.findComponent({ name: 'PerformanceExportButton' })
     const exported = await exportButton.props('loadRows')()
@@ -2578,7 +2578,7 @@ describe('PerformanceReview', () => {
     const wrapper = mount(PerformanceReviewContent, { props: { node, projectId: 1, loading: false, error: '', templateName: '' }, global: { plugins: [pinia], stubs: { PerformancePopover: { template: '<div><slot /></div>' } } } })
     await flushPromises()
     const table = wrapper.getComponent({ name: 'PerformanceManagementTable' })
-    expect(table.props('columns').map((column: { label: string }) => column.label)).toEqual(['姓名', '360°邀请确认状态', '截止时间', '360°评估率', '序列', '职级'])
+    expect(table.props('columns').map((column: { label: string }) => column.label)).toEqual(['姓名', '360°邀请确认状态', '截止时间', '360°评估率', '序列', '岗级'])
     expect(performanceWorkbenchApi.taskPeople).toHaveBeenCalledWith(1, 'confirm', 'all', undefined, undefined, 1, 50, undefined, undefined)
     expect(feedback).not.toHaveBeenCalled()
     expect(wrapper.getComponent(PerformanceEvaluateRatioPopover).props('canRemind')).toBe(true)
@@ -2663,7 +2663,7 @@ describe('PerformanceReview', () => {
     vi.mocked(performanceReviewApi.overview).mockResolvedValue({ ...overview, categories: [{ key: 'team', label: '我团队的绩效', nodes: [node] }] })
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([{ task_id: 22, employee_no: 'E2', display_name: '沟通员工', status: 'completed', due_at: null, completion: '3/5', previous_position_level: 'P5', job_family: null, job_category: null, job_sequence: null, position_level: 'P6', hire_date: null, department: null, employee_type: null, employment_status: null, rating_columns: [{ key: 'rating:grade', label: '绩效评级' }], ratings: { 'rating:grade': { label: 'A', color: '#d9f5d6' } } }])
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue({ task_id: 22, task_kind: 'result_communication', entry_mode: 'template_task', node_name: '绩效结果沟通', editable: true, submit_allowed: true, submitted_at: '2026-10-20T00:00:00Z', person: { employee_no: 'E2', display_name: '沟通员工' }, form_schema: [], answers: {} })
-    const filterOptions = vi.spyOn(performanceWorkbenchApi, 'taskAnalysisFilterOptions').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ fields: [{ key: 'position_level', label: '职级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] })
+    const filterOptions = vi.spyOn(performanceWorkbenchApi, 'taskAnalysisFilterOptions').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ fields: [{ key: 'position_level', label: '岗级', kind: 'select', operators: [{ value: 'in', label: '包含' }], options: [] }] })
     const wrapper = mountView(document.body)
     await flushPromises()
     expect(filterOptions).toHaveBeenCalledTimes(1)
@@ -2682,7 +2682,7 @@ describe('PerformanceReview', () => {
     expect(search.element.compareDocumentPosition(filter.element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(wrapper.text()).not.toContain('去完成')
     const table = wrapper.findComponent({ name: 'PerformanceManagementTable' })
-    expect(table.props('columns').map((column: { label: string }) => column.label)).toEqual(['姓名', '状态', '截止时间', '绩效评级', '360°评估率', '序列', '职级', '入职日期', '所属部门', '员工类型', '上期职级'])
+    expect(table.props('columns').map((column: { label: string }) => column.label)).toEqual(['姓名', '状态', '截止时间', '绩效评级', '360°评估率', '序列', '岗级', '入职日期', '所属部门', '员工类型', '上期岗级'])
     expect(wrapper.find('.performance-rating-tag').text()).toBe('A')
     expect(wrapper.text()).toContain('3/5')
     expect(wrapper.text()).toContain('P5')
@@ -3147,7 +3147,7 @@ describe('PerformanceReview', () => {
     const wrapper = mount(PerformanceReview360FeedbackPanel, { props: { projectId: 1, nodeId: 'communication', mode: 'communication' } })
     await flushPromises()
     expect(wrapper.text()).toContain('正式员工')
-    expect(wrapper.text()).not.toContain('职级')
+    expect(wrapper.text()).not.toContain('岗级')
     vi.mocked(performanceWorkbenchApi.taskPeople).mockResolvedValue([{ ...person, employee_type: null, visible_profile_fields: [] }])
     await wrapper.setProps({ projectId: 2 })
     await flushPromises()

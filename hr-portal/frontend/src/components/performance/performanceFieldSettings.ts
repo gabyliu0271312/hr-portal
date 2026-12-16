@@ -33,7 +33,7 @@ export interface PerformanceFieldSettingsAdapter {
 
 export const detailFieldOptions: PerformanceFieldOption[] = [
   { id: 'department', label: '部门', disabled: true },
-  { id: 'level', label: '职级' },
+  { id: 'level', label: '岗级' },
   { id: 'category', label: '序列' },
   { id: 'directLeader', label: '直属上级' },
   { id: 'dottedLeaders', label: '虚线上级' },
@@ -52,7 +52,7 @@ const filterLabels: [string, string, boolean][] = [
   ['directDepartment', '直属部门', true],
   ['pdtProjectKey', '参与的业务项目', false],
   ['pdtCoProjectKey', '合作的业务项目', false],
-  ['level', '职级', true],
+  ['level', '岗级', true],
   ['allCategories', '序列（筛选结果含子序列）', true],
   ['directCategory', '序列（筛选结果不含子序列）', false],
   ['jobTitle', '职务', false],

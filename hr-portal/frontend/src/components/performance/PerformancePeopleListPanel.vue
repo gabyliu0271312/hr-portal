@@ -35,7 +35,7 @@ const columns: PerformanceTableColumn[] = [
   { key: 'job_family', label: '职类', width: 228 },
   { key: 'job_category', label: '子职类', width: 228 },
   { key: 'standard_position', label: '岗位', width: 228 },
-  { key: 'position_level', label: '职位层级' },
+  { key: 'position_level', label: '岗级' },
   { key: 'hire_date', label: '入职日期' },
 ]
 const columnMinWidths = [...columns.map(column => column.width ?? performanceColumnWidth(column.key)), 280]

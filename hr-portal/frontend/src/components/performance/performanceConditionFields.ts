@@ -60,7 +60,7 @@ export const PERFORMANCE_CONDITION_FIELDS: Record<PerformanceConditionField, {
   departure_date: { label: '离职日期', valueSource: 'departure_date' },
   job_family: { label: '职位族', valueSource: 'job_families' },
   job_category: { label: '职位类', valueSource: 'job_categories' },
-  position_level: { label: '职级', valueSource: 'position_levels' },
+  position_level: { label: '岗级', valueSource: 'position_levels' },
   standard_position: { label: '标准职位', valueSource: 'standard_positions' },
   calibrator_relation: { label: '与校准人关系', valueSource: 'fixed', options: CALIBRATOR_RELATION_OPTIONS },
 }

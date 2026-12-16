@@ -22,7 +22,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; 'select-member': [member: ProjectMember] }>()
 const columnKeys = defineModel<string[] | null>('columnKeys', { default: null })
-const subtitle = computed(() => props.description || `符合「${props.cycleName}-终评状态：已完成，${props.cycleName}-职级：${props.level}，${props.cycleName}-绩效评级（终评）：${props.ratingLabel}」的员工`)
+const subtitle = computed(() => props.description || `符合「${props.cycleName}-终评状态：已完成，${props.cycleName}-岗级：${props.level}，${props.cycleName}-绩效评级（终评）：${props.ratingLabel}」的员工`)
 
 const loadPeople = computed<PerformancePeopleProvider>(() => {
   const { provider, people, projectId, level, ratingKey, ratingLabel, bu } = props
