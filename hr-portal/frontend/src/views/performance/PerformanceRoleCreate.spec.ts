@@ -4,7 +4,8 @@ import PerformanceRoleCreate from './PerformanceRoleCreate.vue'
 import roleCreateSource from './PerformanceRoleCreate.vue?raw'
 
 const performanceRoleApi = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), update: vi.fn() }))
-vi.mock('@/api/performance', () => ({ performanceRoleApi }))
+const getAccessContext = vi.hoisted(() => vi.fn())
+vi.mock('@/api/performance', () => ({ performanceRoleApi, performanceApi: { getAccessContext } }))
 
 const routerPush = vi.hoisted(() => vi.fn())
 const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }))
@@ -19,14 +20,16 @@ const stubs = {
     emits: ['back'],
     template: '<header class="page-header"><span>{{ title }}</span><button class="back" @click="$emit(\'back\')">返回</button><slot name="actions" /></header>',
   },
-  PermissionButton: {
+  PerformancePermissionButton: {
+    props: ['allowed'],
     emits: ['click'],
-    template: '<button class="save" @click="$emit(\'click\')"><slot /></button>',
+    template: '<button v-if="allowed" class="save" @click="$emit(\'click\')"><slot /></button>',
   },
 }
 
 describe('PerformanceRoleCreate', () => {
   beforeEach(() => {
+    getAccessContext.mockResolvedValue({ permission_codes: ['performance.authorization.manage'] })
     routerPush.mockReset()
     performanceRoleApi.create.mockReset()
     performanceRoleApi.get.mockReset()
@@ -34,8 +37,16 @@ describe('PerformanceRoleCreate', () => {
     routeParams.value = {}
   })
 
-  it('renders the public header and empty configuration shell', () => {
+  it('没有绩效授权管理权限时隐藏保存角色', async () => {
+    getAccessContext.mockResolvedValueOnce({ permission_codes: ['performance.projects.manage'] })
     const wrapper = mount(PerformanceRoleCreate, { global: { stubs } })
+    await flushPromises()
+    expect(wrapper.find('.save').exists()).toBe(false)
+  })
+
+  it('renders the public header and empty configuration shell', async () => {
+    const wrapper = mount(PerformanceRoleCreate, { global: { stubs } })
+    await flushPromises()
 
     expect(wrapper.find('.page-header').text()).toContain('新建角色')
     expect(wrapper.find('.save').text()).toBe('保存')

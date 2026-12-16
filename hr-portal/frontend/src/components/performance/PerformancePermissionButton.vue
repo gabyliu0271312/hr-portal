@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useUserStore } from '@/stores/user'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceIconButton from './PerformanceIconButton.vue'
 
@@ -21,23 +19,15 @@ const props = withDefaults(defineProps<{
   ariaLabel: undefined,
 })
 
-const userStore = useUserStore()
-const hasPermission = computed(() => props.op === 'V'
-  ? userStore.menus.some(menu => menu.code === 'performance.admin')
-  : userStore.hasOp('performance.admin', props.op))
-const visible = computed(() => props.allowed && hasPermission.value)
-const internalDisabled = computed(() => props.disabled || !hasPermission.value)
-const buttonVariant = computed(() => props.danger ? 'danger' : props.variant)
 </script>
 
 <template>
-  <PerformanceIconButton v-if="visible && icon" :icon="icon" :label="ariaLabel || ''" :variant="iconVariant" :disabled="internalDisabled" />
+  <PerformanceIconButton v-if="props.allowed && icon" :icon="icon" :label="ariaLabel || ''" :variant="iconVariant" :disabled="disabled" />
   <UiButton
-    v-else-if="visible"
-    :variant="buttonVariant"
-    :disabled="internalDisabled"
+    v-else-if="props.allowed"
+    :variant="danger ? 'danger' : variant"
+    :disabled="disabled"
     :aria-label="ariaLabel"
-    :title="!hasPermission ? '无权限' : undefined"
   >
     <slot />
   </UiButton>

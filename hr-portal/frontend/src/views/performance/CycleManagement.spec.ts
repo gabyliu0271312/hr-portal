@@ -126,7 +126,6 @@ async function mountView(path = '/performance/settings/cycles') {
   await router.isReady()
   const pinia = createPinia()
   setActivePinia(pinia)
-  useUserStore().menus = [{ code: 'performance.admin', can_create: true, can_update: true, can_delete: true } as any]
   const wrapper = mount({ template: '<router-view />' }, {
     global: {
       plugins: [router, pinia],
@@ -329,7 +328,10 @@ describe('周期人员和部门快照表格', () => {
     { component: PerformanceDepartmentListPanel, api: mocks.listDepartmentsPage, row: { department_name: '平台组', parent_department: '研发', people_count: 1 }, text: '平台组', columns: 4 },
   ])('使用真实表格展示 $text，并固定右侧操作列', async ({ component, api, row, text, columns }) => {
     api.mockReset().mockResolvedValue({ items: [row], total: 21 })
-    const wrapper = mount(component as typeof PerformancePeopleListPanel, { props: { cycleId: 1 } })
+    const wrapper = mount(component as typeof PerformancePeopleListPanel, {
+      props: { cycleId: 1 },
+      global: { stubs: { teleport: true, ElSelect: true, ElOption: true } },
+    })
     await flushPromises()
 
     const table = wrapper.findComponent({ name: 'ElTable' })
@@ -693,6 +695,24 @@ describe('CycleManagement', () => {
 
     expect(mocks.projectRemove).toHaveBeenCalledWith(11)
     expect(mocks.get).toHaveBeenCalled()
+  })
+
+  it('项目操作只认绩效授权，不依赖 Portal 菜单，也不接受 Portal 补授', async () => {
+    mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [project] }], total: 1, page: 1, page_size: 20 })
+    const admin = await mountView()
+    expect(admin.find('[aria-label="新建项目"]').exists()).toBe(true)
+    expect(admin.find('[aria-label="编辑dee"]').exists()).toBe(true)
+    expect(admin.find('[aria-label="启动dee"]').exists()).toBe(true)
+    expect(admin.find('[aria-label="更多项目操作"]').exists()).toBe(true)
+    admin.unmount()
+
+    mocks.getAccessContext.mockResolvedValue({ permission_codes: [], role_grants: [{ scope_type: 'PROJECT', scope_ref: project.project_ref }] })
+    const denied = await mountView()
+    useUserStore().menus = [{ code: 'performance.admin', can_create: true, can_update: true, can_delete: true } as any]
+    await denied.vm.$nextTick()
+    expect(denied.find('[aria-label="新建项目"]').exists()).toBe(false)
+    expect(denied.find('.project-actions').exists()).toBe(false)
+    denied.unmount()
   })
 
   it('项目管理员悬浮菜单不显示复制，未授权项目隐藏操作入口', async () => {
