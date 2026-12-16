@@ -197,10 +197,14 @@ const availableColumns = computed<MemberColumnOption[]>(() => {
 const columnDrawerOpen = ref(false)
 const selectedColumnKeys = ref<string[]>([])
 const defaultColumnKeys = computed(() => {
-  if (schema.value?.default_column_keys) return schema.value.default_column_keys
-  const keys = availableColumns.value.filter(column => column.visible_by_default !== false).map(column => column.key)
+  const defaults = schema.value?.default_column_keys ?? availableColumns.value.filter(column => column.visible_by_default !== false).map(column => column.key)
+  if (drilldown.value) return defaults
+  const keys = normalizeColumnKeys(defaults)
   const grade = keys.indexOf('position_level')
-  if (!props.readonly && !drilldown.value && grade !== -1) keys.splice(3, 0, ...keys.splice(grade, 1))
+  if (grade !== -1 && grade !== 3) {
+    keys.splice(grade, 1)
+    keys.splice(3, 0, 'position_level')
+  }
   return keys
 })
 let usesDefaultColumns = true

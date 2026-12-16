@@ -8350,7 +8350,8 @@ async def test_result_member_paging_filters_latest_snapshot_before_enrichment(cy
     monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", AsyncMock(return_value=scope))
     async def schema(project, *_args, **kwargs):
         assert kwargs["readonly"] is True
-        return column_schema([{"key": f"rating:p{project.id}", "label": f"项目{project.id}"}], [])
+        fields = ["direct_supervisor", "job_sequence"] if project.id == 1 else ["position_level"]
+        return column_schema([{"key": f"rating:p{project.id}", "label": f"项目{project.id}"}], fields)
     monkeypatch.setattr(routes, "_project_member_column_schema", schema)
     monkeypatch.setattr(routes, "hydrate_project_member_rows", AsyncMock())
     monkeypatch.setattr(routes, "_project_data_scope", AsyncMock(side_effect=AssertionError("不能使用管理权限")))
@@ -8369,6 +8370,7 @@ async def test_result_member_paging_filters_latest_snapshot_before_enrichment(cy
     expected = [] if page == 9 else ["DIRECT10"] if sort_order == "desc" else ["DIRECT"] if page == 2 else ["INDIRECT"]
     assert result.total == 3 and [item.employee_no for item in result.items] == expected
     assert {column.key for column in result.rating_columns} == {"rating:p1", "rating:p2"}
+    assert result.default_column_keys[3] == "position_level"
     assert result.columns and result.locked_column_keys == ["name"]
     assert set(enriched) == (set(expected) if sort_by in {None, "name"} else {"DIRECT10", "DIRECT", "INDIRECT"})
     searched = await routes.result_view_members(kind, 1, "Beta", 1, 1, "name", "asc", context(), data.db)
@@ -16053,6 +16055,15 @@ async def test_management_report_drilldown_projects_exact_columns_and_preserves_
         await routes._report_member_page(*args[:6], "stage:node-20", *args[7:])
     readonly = await routes._report_member_page(*args[:6], None, *args[7:], readonly=True)
     assert "stage:node-20" in readonly.allowed_column_keys and "final_review_modified_at" not in readonly.items[0].column_values
+    assert "position_level" not in readonly.default_column_keys
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"leader": visible}))
+    monkeypatch.setattr(routes, "_previous_published_position_levels", AsyncMock(return_value={}))
+    data.db.info = {}
+    drilldown = await routes._report_member_page(*args[:6], None, *args[7:], readonly=True)
+    members = await routes._report_member_page(*args[:6], None, *args[7:], readonly=True, member_list=True)
+    assert drilldown.default_column_keys.index("position_level") > 3
+    assert members.default_column_keys[3] == "position_level"
+    assert members.allowed_column_keys == drilldown.allowed_column_keys
     assert len(audit_reads) == 1
 
 

@@ -4220,7 +4220,7 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
         if not members:
             role = await _member_visibility_role(context, project, None, scope, actor_ref, db)
             fields.update(rules[role])
-    schema = column_schema(rating_columns, fields, nodes, "management", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"}, readonly=readonly)
+    schema = column_schema(rating_columns, fields, nodes, "management", available_profile_fields=SNAPSHOT_PROFILE_FIELDS | {"previous_position_level", "project_name", "hrbp"})
     if not readonly:
         schema["_exact_department_path"] = True
         schema["_resolve_filter_people"] = True
@@ -4277,8 +4277,7 @@ async def _management_member_schema(context, db, *, project=None, scope=None, cy
                     target = next(field for field in merged[key] if field["key"] == identity)
                     option_ids = {option["value"] for option in target["options"]}
                     target["options"] = target["options"] + [option for option in value["options"] if option["value"] not in option_ids]
-    if not readonly:
-        merged["default_column_keys"] = member_default_keys(merged["default_column_keys"])
+    merged["default_column_keys"] = member_default_keys(merged["default_column_keys"])
     return merged
 
 
@@ -10409,13 +10408,16 @@ async def project_management_comparison(
     return report
 
 
-async def _report_member_page(projects, scopes, employee_nos, keyword, page, page_size, sort_by, sort_order, context, db, *, readonly=False):
+async def _report_member_page(projects, scopes, employee_nos, keyword, page, page_size, sort_by, sort_order, context, db, *, readonly=False, member_list=False):
     _enable_member_read_reuse(db)
     authorized = [(project, scopes[project.id]) for project in projects]
     schema = await _management_member_schema(context, db, authorized=authorized, readonly=readonly)
     if not readonly:
         from app.performance.member_columns_service import report_drilldown_column_schema
         schema = report_drilldown_column_schema(schema)
+    elif not member_list:
+        defaults = set(schema["default_column_keys"])
+        schema["default_column_keys"] = [key for key in schema["allowed_column_keys"] if key in defaults]
     _sort_member_rows([], sort_by, sort_order, [], schema)
     projection = {"filter_keys": {"name"}} if sort_by in {None, "name"} else {}
     items = []
@@ -11606,7 +11608,10 @@ async def calibration_analysis(
         return await _report_candidate_page(projects, scopes, employees, page_size, db)
     if employee_no is not None and analysis_kind != "members":
         keyword = None
-    result = (await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)).model_dump()
+    result = (await _report_member_page(
+        projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db,
+        readonly=True, member_list=analysis_kind == "members",
+    )).model_dump()
     for item in result["items"]:
         item.update(task_contexts[(item["project_id"], item["employee_no"])])
     return result

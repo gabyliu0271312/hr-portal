@@ -274,7 +274,7 @@ async def test_grade_order_after_merging_projects_with_different_visible_fields(
     merged = await projects_router._management_member_schema(None, None, authorized=[(1, None), (2, None)])
     assert merged["default_column_keys"] == ["name", "completion", "direct_supervisor", "position_level", "department"]
     assert column_schema([], ["position_level"])["default_column_keys"] == ["name", "completion", "position_level"]
-    assert column_schema([], ["job_sequence", "direct_supervisor", "position_level"], readonly=True)["default_column_keys"][-1] == "position_level"
+    assert column_schema([], ["job_sequence", "direct_supervisor", "position_level"])["default_column_keys"][3] == "position_level"
 
 
 def test_column_schema_accepts_pydantic_like_rating_objects():
