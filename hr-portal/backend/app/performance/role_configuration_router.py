@@ -34,6 +34,8 @@ from app.performance.models import (
     PerformanceRoleAssignment,
 )
 from app.performance.seed import (
+    FRONTEND_FUNCTION_PERMISSION_KEYS,
+    TASK_AUTHORIZATION_FUNCTION_KEYS,
     PERFORMANCE_ADMIN_ROLE_CODE,
     PERFORMANCE_HRBP_ROLE_CODE,
     PERFORMANCE_PROJECT_ADMIN_ROLE_CODE,
@@ -887,9 +889,19 @@ async def update_performance_role(
     role = await db.get(PerformanceRole, role_id)
     if role is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="角色不存在")
-    if role.is_system:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统角色不可编辑")
     changes = payload.model_dump(exclude_unset=True)
+    if role.is_system:
+        editable_roles = {PERFORMANCE_ADMIN_ROLE_CODE, PERFORMANCE_PROJECT_ADMIN_ROLE_CODE, PERFORMANCE_HRBP_ROLE_CODE}
+        keys = changes.pop("function_permission_keys", None)
+        if (role.role_type != "MANAGEMENT" or role.code not in editable_roles or keys is None
+                or any(value != getattr(role, key) for key, value in changes.items())):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统角色不可编辑")
+        editable_keys = set(FRONTEND_FUNCTION_PERMISSION_KEYS + TASK_AUTHORIZATION_FUNCTION_KEYS)
+        if role.code == PERFORMANCE_PROJECT_ADMIN_ROLE_CODE:
+            editable_keys.add("performance.backend.people-groups.project")
+        if not (set(keys) ^ set(role.function_permission_keys or [])).issubset(editable_keys):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统角色不可编辑")
+        changes = {"function_permission_keys": keys}
     if not changes:
         return _role_out(role)
     if "name" in changes:

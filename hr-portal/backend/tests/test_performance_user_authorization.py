@@ -54,11 +54,11 @@ def api(monkeypatch):
     compiles(BigInteger, 'sqlite')(lambda *_args, **_kwargs: 'INTEGER')
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
     import json
-    from app.performance.models import PerformanceCycle, PerformanceSubjectVisibilitySetting
+    from app.performance.models import PerformanceCycle, PerformanceLifecycleNotification, PerformanceSubjectVisibilitySetting
     connection = engine.raw_connection()
     connection.create_function('jsonb_typeof', 1, lambda value: 'array' if isinstance(json.loads(value), list) else 'object')
     connection.close()
-    tables = [PerformanceAuthRule.__table__] + [model.__table__ for model in (User, Role, Menu, RoleMenu, UserRole, PerformanceCycle, PerformanceSubjectVisibilitySetting, PerformanceRole, PerformancePermission, PerformanceRolePermission, PerformanceRoleAssignment, PerformanceSystemAccount, PerformanceIdentityLink, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceProject, PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherSetting)]
+    tables = [PerformanceAuthRule.__table__] + [model.__table__ for model in (User, Role, Menu, RoleMenu, UserRole, PerformanceCycle, PerformanceLifecycleNotification, PerformanceSubjectVisibilitySetting, PerformanceRole, PerformancePermission, PerformanceRolePermission, PerformanceRoleAssignment, PerformanceSystemAccount, PerformanceIdentityLink, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceProject, PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherSetting)]
     Base.metadata.create_all(engine, tables=tables)
     roster = Table('authorization_roster', MetaData(), Column('id', BigInteger, primary_key=True),
                    *[Column(name, String) for name in ('employee_no', 'full_name', 'employment_status', 'corporate_email', 'mobile_phone')])
@@ -309,9 +309,14 @@ async def test_role_api_permissions_survive_seed_and_fresh_sql_reads(api, monkey
     role_path = f'/api/v1/performance/permission-settings/roles/{role_id}'
     keys = list(performance_seed.TASK_AUTHORIZATION_FUNCTION_KEYS)
 
-    for saved_keys in (keys, [keys[1]], []):
+    original = session.get(PerformanceRole, role_id)
+    name = original.name
+    description = original.description if original.is_system else '已保存的配置'
+    backend = [key for key in original.function_permission_keys if key in performance_seed.BACKEND_FUNCTION_PERMISSION_KEYS]
+    saves = [[*backend, *keys], [*backend, keys[1]], backend]
+    for saved_keys in saves:
         response = client.patch(role_path, json={
-            'description': '已保存的配置', 'function_permission_keys': saved_keys,
+            'name': name, 'description': description, 'function_permission_keys': saved_keys,
         })
         assert response.status_code == 200, response.text
         assert response.json()['function_permission_keys'] == saved_keys
@@ -322,7 +327,7 @@ async def test_role_api_permissions_survive_seed_and_fresh_sql_reads(api, monkey
             session.expunge_all()
             stored = session.get(PerformanceRole, role_id)
             assert stored.function_permission_keys == saved_keys
-            assert stored.description == '已保存的配置'
+            assert stored.name == name and stored.description == description
             reopened = client.get(role_path)
             assert reopened.status_code == 200, reopened.text
             assert reopened.json()['function_permission_keys'] == saved_keys
@@ -332,14 +337,14 @@ async def test_role_api_permissions_survive_seed_and_fresh_sql_reads(api, monkey
         PerformanceAuditEvent.event_type == 'PERFORMANCE_ROLE_UPDATED',
         PerformanceAuditEvent.subject_ref == str(role_id),
     ).order_by(PerformanceAuditEvent.id)).all()
-    assert [event.after_state['function_permission_keys'] for event in events] == [keys, [keys[1]], []]
+    assert [event.after_state['function_permission_keys'] for event in events] == saves
     app.dependency_overrides[get_performance_access_context] = lambda: PerformanceAccessContext(
         'PORTAL_USER', 8, '无权限用户', None, (), (), (),
     )
-    denied = client.patch(role_path, json={'function_permission_keys': keys})
+    denied = client.patch(role_path, json={'function_permission_keys': saves[0]})
     assert denied.status_code == 403
     session.expunge_all()
-    assert session.get(PerformanceRole, role_id).function_permission_keys == []
+    assert session.get(PerformanceRole, role_id).function_permission_keys == backend
 
 
 @pytest.mark.asyncio

@@ -746,7 +746,7 @@ async def test_live_status_isolated_postgres_migration_upgrade_downgrade():
                     $$ LANGUAGE plpgsql;
                 """))
                 await connection.execute(text("CREATE TRIGGER trg_performance_snapshot_people_locked_guard BEFORE INSERT OR UPDATE OR DELETE ON performance_authorization_snapshot_people FOR EACH ROW EXECUTE FUNCTION performance_guard_snapshot_person_mutation()"))
-                await connection.execute(text("INSERT INTO performance_authorization_snapshots VALUES (7, 'LOCKED')"))
+                await connection.execute(text("INSERT INTO performance_authorization_snapshots VALUES (7, 'DRAFT')"))
                 def apply(sync, method):
                     with Operations.context(MigrationContext.configure(sync)):
                         getattr(migration, method)()
@@ -754,6 +754,7 @@ async def test_live_status_isolated_postgres_migration_upgrade_downgrade():
                 assert (await connection.execute(text("SELECT live_employment_status FROM performance_authorization_snapshot_people"))).all() == []
                 await connection.run_sync(lambda sync: apply(sync, "downgrade"))
                 await connection.execute(text("INSERT INTO performance_authorization_snapshot_people (id,snapshot_id,employment_status) VALUES (1,7,'在职'),(2,7,'离职'),(3,7,NULL)"))
+                await connection.execute(text("UPDATE performance_authorization_snapshots SET status='LOCKED' WHERE id=7"))
                 await connection.run_sync(lambda sync: apply(sync, "upgrade"))
                 assert (await connection.execute(text("SELECT employment_status,live_employment_status FROM performance_authorization_snapshot_people ORDER BY id"))).all() == [("在职", "在职"), ("离职", "离职"), (None, None)]
                 await connection.execute(text("UPDATE performance_authorization_snapshot_people SET live_employment_status='离职' WHERE id=1"))

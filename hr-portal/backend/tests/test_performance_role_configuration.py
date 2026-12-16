@@ -182,6 +182,46 @@ async def test_update_system_role_is_rejected():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code, changes", [
+    ("performance.super_admin", {"function_permission_keys": ["performance.frontend.progress"]}),
+    ("assessment.reviewee", {"function_permission_keys": ["performance.frontend.progress"]}),
+    ("performance.admin", {"name": "新名称"}),
+    ("performance.hrbp", {"description": "新描述"}),
+    ("performance.project_admin", {"description_en": "changed"}),
+    ("performance.admin", {"function_permission_keys": ["performance.frontend.forged"]}),
+    ("performance.admin", {"function_permission_keys": ["performance.backend.people-groups.project"]}),
+    ("performance.hrbp", {"function_permission_keys": ["performance.backend.permissions"]}),
+    ("performance.project_admin", {"function_permission_keys": ["performance.backend.system"]}),
+])
+async def test_system_role_rejects_protected_changes_without_audit(code, changes):
+    db = _FakeRoleDb()
+    db.role = _role(system=True, role_type="ASSESSMENT" if code.startswith("assessment.") else "MANAGEMENT")
+    db.role.code = code
+    with pytest.raises(HTTPException) as error:
+        await update_performance_role(8, PerformanceRoleUpdateIn(**changes), _context(), db)
+    assert error.value.status_code == 400
+    assert db.role.function_permission_keys == []
+    assert not db.items and db.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_project_admin_can_toggle_only_project_people_groups_in_backend():
+    db = _FakeRoleDb()
+    locked = "performance.backend.cycles-projects"
+    editable = "performance.backend.people-groups.project"
+    db.role = _role(system=True, function_permission_keys=[locked])
+    db.role.code = "performance.project_admin"
+    for keys in ([locked, editable], [locked]):
+        result = await update_performance_role(8, PerformanceRoleUpdateIn(function_permission_keys=keys), _context(), db)
+        assert result.function_permission_keys == keys
+    with pytest.raises(HTTPException) as error:
+        await update_performance_role(8, PerformanceRoleUpdateIn(function_permission_keys=[]), _context(), db)
+    assert error.value.status_code == 400
+    assert db.role.function_permission_keys == [locked]
+    assert len(db.items) == db.commits == 2
+
+
+@pytest.mark.asyncio
 async def test_update_assessment_role_allows_bilingual_fields():
     db = _FakeRoleDb()
     db.role = _role(role_type="ASSESSMENT", active=True)

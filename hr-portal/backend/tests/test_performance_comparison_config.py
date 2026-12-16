@@ -345,7 +345,8 @@ async def test_snapshot_hydrates_real_question_levels_not_question_name():
 
 
 @pytest.mark.asyncio
-async def test_summary_lock_is_cycle_global_even_when_project_scope_is_empty():
+@pytest.mark.parametrize("state", ["STARTED", "STARTING", "ARCHIVED", "EVER_STARTED"])
+async def test_summary_lock_is_cycle_global_even_when_project_scope_is_empty(state):
     from app.performance.cycle_service import PerformanceCycleService
 
     class SummaryDb:
@@ -355,17 +356,17 @@ async def test_summary_lock_is_cycle_global_even_when_project_scope_is_empty():
         async def execute(self, statement):
             self.statements.append(statement)
             if len(self.statements) == 1:
-                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: ["cycle:1"]))
+                return SimpleNamespace(all=lambda: [("cycle:1", state)])
             return SimpleNamespace(all=lambda: [("cycle:1", 0, 0)])
 
     cycle = SimpleNamespace(cycle_ref="cycle:1")
     db = SummaryDb()
     result = await PerformanceCycleService(db).list_summaries([cycle], project_refs=set())
     assert result == {"cycle:1": (0, 0, [])}
-    assert cycle._comparison_rules_editable is False
+    assert cycle._comparison_rules_editable is (state != "STARTED")
+    assert cycle._semester_stages_editable is False
     lock_sql = str(db.statements[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
-    assert "status = 'STARTED'" in lock_sql
-    assert "performance_audit_events" not in lock_sql
+    assert "'STARTED'" in lock_sql and "'PERFORMANCE_PROJECT_STARTED'" in lock_sql
     assert "project_ref" not in lock_sql
 
 

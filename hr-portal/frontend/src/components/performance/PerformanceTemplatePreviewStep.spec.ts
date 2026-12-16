@@ -596,11 +596,9 @@ describe('PerformanceTemplatePreviewStep', () => {
     await wrapper.findAll('.ptp-stage-card')[1].trigger('click')
     const panel = wrapper.findAll('.ptp-panel')[0]
     expect(panel.text()).toContain('已评估')
-    expect(panel.text()).toContain('评估维度')
-    expect(panel.text()).toContain('员工关系')
-    expect(panel.text()).toContain('人员类型')
+    expect(panel.findAll('.r360-head__filter-text').map(filter => filter.text())).toEqual(['评估维度', '员工关系', '序列', '所属部门'])
     expect(panel.text()).toContain('详情视图')
-    expect(panel.text()).toContain('所属部门')
+    expect(panel.get('.r360-card__desc').text()).toBe('直属上级 | 所属部门 | 系统默认邀请')
     expect(panel.findAll('.r360-form__item')).toHaveLength(2)
     expect(panel.findAll('.r360-form__root-title').map(item => item.text())).toEqual(['360°反馈', '留言'])
     expect(panel.text()).toContain('请结合实际协作情况进行反馈')
