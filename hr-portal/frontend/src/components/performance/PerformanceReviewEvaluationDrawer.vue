@@ -412,7 +412,7 @@ function remindCalibrationResult() {
 function fillStage() {
   const stage = stageView.value
   if (!stage || !task.value || managementTabLocked.value || stage.final_result_locked || !stage.can_fill || stage.task_id == null) return
-  emit('edit', { task_id: stage.task_id, employee_no: displayPerson.value.employee_no, node_id: stage.node_id })
+  emit('edit', { task_id: stage.task_id, employee_no: displayPerson.value.employee_no, node_id: stage.node_id, task_kind: stage.task_kind || stage.node_type })
 }
 function fillReference(reference: PerformanceReferenceTab) {
   if (!reference.can_fill || !reference.task_id || !reference.task_kind || reference.final_result_locked || ['completed', 'not_started'].includes(reference.status)) return

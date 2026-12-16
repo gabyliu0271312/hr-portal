@@ -24,7 +24,7 @@
       @update:active-tab="updateDrawerTab"
       @close="closeDrawer"
       @closed="finishClosingDrawer"
-      @edit="editReconsideration"
+      @edit="editTask"
       @remind="remindReconsideration"
     />
     <PerformanceMemberReminderDialog v-model="reminderOpen" :context="reminderContext" />
@@ -50,6 +50,7 @@ import ProjectMemberListPanel from '@/components/performance/ProjectMemberListPa
 import ProjectPerformanceMatrix from '@/components/performance/ProjectPerformanceMatrix.vue'
 import ProjectStatisticsReportPanel from '@/components/performance/ProjectStatisticsReportPanel.vue'
 import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
+import { performanceTaskEntryRoute } from './performanceTaskEntry'
 
 const props = defineProps<{ kind: 'team' | 'focus'; cycleId: number; cycleName?: string }>()
 const router = useRouter()
@@ -236,9 +237,15 @@ function restoreDrawer() {
   drawerTab.value = String(route.query.activeTab || '')
   drawerOpen.value = true
 }
-async function editReconsideration(payload: { task_id: number | string; employee_no: string; node_id?: string; task_kind?: string; draft_choice?: 'use' | 'discard' }) {
+async function editTask(payload: { task_id: number | string; employee_no: string; node_id?: string; task_kind?: string; draft_choice?: 'use' | 'discard' }) {
   const member = drawerMember.value
-  if (!member || payload.task_kind !== 'result_reconsideration') return
+  if (!member) return
+  if (payload.task_kind !== 'result_reconsideration') {
+    if (props.kind !== 'team' || !payload.node_id || payload.employee_no !== member.employee_no) return
+    const path = performanceTaskEntryRoute({ node_id: payload.node_id, task_id: Number(payload.task_id), task_kind: payload.task_kind, entry_mode: 'template_task' }, member.project_id, member.employee_no)
+    if (path) await router.push(`${path}&cycle_id=${props.cycleId}`)
+    return
+  }
   await router.push({ path: '/performance/review/template-task', query: {
     task_id: String(payload.task_id), employee_no: payload.employee_no, project_id: String(member.project_id),
     cycle_id: String(props.cycleId), node: payload.node_id || '',
