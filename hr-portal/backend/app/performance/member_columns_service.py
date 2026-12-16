@@ -33,7 +33,7 @@ def member_default_keys(keys):
     return keys
 
 
-def column_schema(rating_columns, allowed_profile_fields, nodes=(), scene="management", *, available_profile_fields=None, readonly=False):
+def column_schema(rating_columns, allowed_profile_fields, nodes=(), scene="management", *, available_profile_fields=None):
     if scene not in {"management", "evaluation"}:
         raise ValueError("INVALID_MEMBER_COLUMN_SCENE")
     visible = set(allowed_profile_fields or ())
@@ -74,7 +74,7 @@ def column_schema(rating_columns, allowed_profile_fields, nodes=(), scene="manag
     return {
         "columns": columns,
         "allowed_column_keys": [item["key"] for item in columns],
-        "default_column_keys": defaults if readonly else member_default_keys(defaults),
+        "default_column_keys": member_default_keys(defaults),
         "locked_column_keys": [item["key"] for item in columns if item["locked"]],
         "sort_keys": [item["key"] for item in columns if item["sortable"]],
     }

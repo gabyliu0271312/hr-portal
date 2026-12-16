@@ -260,6 +260,35 @@ describe('PerformanceReview', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each(['team', 'focus'] as const)('places grade fourth in readonly %s results without overriding a manual reorder', async kind => {
+    routeQuery = reactive({ tab: 'members' })
+    const keys = ['name', 'completion', 'direct_supervisor', 'job_sequence', 'position_level']
+    vi.spyOn(resultViewApi, 'members').mockResolvedValue({
+      items: [], total: 0, page: 1, page_size: 50,
+      columns: keys.map(key => ({ key, label: key, locked: key === 'name' })),
+      allowed_column_keys: keys, default_column_keys: keys, locked_column_keys: ['name'], sort_keys: [],
+    })
+    const wrapper = mount(PerformanceResultScopeView, { props: { kind, cycleId: 1 }, global: { plugins: [pinia] } })
+    await flushPromises()
+    const panel = wrapper.getComponent(ProjectMemberListPanel)
+    const headers = () => panel.getComponent({ name: 'PerformanceManagementTable' }).props('columns').map((column: { key: string }) => column.key)
+    expect(headers()).toEqual(['name', 'completion', 'direct_supervisor', 'position_level', 'job_sequence'])
+    panel.getComponent({ name: 'ProjectMemberColumnDrawer' }).vm.$emit('confirm', keys)
+    await flushPromises()
+    expect(headers()).toEqual(keys)
+    expect(keys[4]).toBe('position_level')
+    wrapper.unmount()
+  })
+
+  it.each(['embedded', 'drilldown'] as const)('applies grade order to calibration but not drilldown: %s', async variant => {
+    const provider = vi.fn().mockResolvedValue({ items: [], total: 0 })
+    const wrapper = mount(ProjectMemberListPanel, { props: { projectId: 0, variant, readonly: true, provider }, global: { plugins: [pinia] } })
+    await flushPromises()
+    const columns = wrapper.getComponent({ name: 'PerformanceManagementTable' }).props('columns')
+    expect(columns.findIndex((column: { key: string }) => column.key === 'position_level')).toBe(variant === 'embedded' ? 3 : 5)
+    wrapper.unmount()
+  })
+
   it.each(['team', 'focus'] as const)('renders real %s members with response columns, paging and complete ordered export', async kind => {
     routeQuery = reactive({ tab: 'members' })
     const loadOverview = vi.spyOn(resultViewApi, 'overview')
