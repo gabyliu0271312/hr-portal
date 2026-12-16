@@ -53,6 +53,8 @@ export interface PipelineExecutionItem {
   context_summary?: Record<string, any> | null
 }
 
+export type PipelineRunSummary = Pick<PipelineExecutionItem, 'pipeline_code' | 'pipeline_run_id' | 'trigger_type' | 'started_at' | 'status'>
+
 export interface PipelineExecutionDetail {
   pipeline_run_id: string
   trace_id: string
@@ -223,8 +225,12 @@ export interface SeedResult {
 /* ── API ── */
 
 export const ucpApi = {
+  executionSummaries: () =>
+    api.get<{ items: PipelineRunSummary[] }>('/ucp/execution-summaries').then((r) => r.data.items),
+
   executions: (params: {
     pipeline_code?: string
+    trigger_type?: string
     status?: string
     limit?: number
     offset?: number
