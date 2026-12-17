@@ -97,7 +97,24 @@ export interface TreeDirectory {
   warnings: TreeHealthWarning[]
 }
 
+interface ComparedRange {
+  id: string
+  legacy: string[]
+  projected: string[]
+}
+
+export interface OrgComparison {
+  nodes: (ComparedRange & {
+    code: string; parent_id: string | null; level: number; active: boolean; path: string | null; expected_path: string
+  })[]
+  tags: (ComparedRange & {
+    unlimited: boolean; mixed: boolean; invalid: boolean; selections: string[]
+  })[]
+  changed_users: number
+}
+
 export const treesApi = {
+  orgComparison: () => api.get<OrgComparison>('/trees/org/comparison', { suppressErrorToast: true }).then(r => r.data),
   costCenter: (include_inactive = false) =>
     api
       .get<TreeNode[]>('/trees/cost-center', { params: { include_inactive }, suppressErrorToast: true })
