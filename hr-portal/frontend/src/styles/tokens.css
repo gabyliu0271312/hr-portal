@@ -176,6 +176,7 @@
   --ui-dialog-footer-gap: var(--spacing-6);
   --ui-form-item-gap: var(--spacing-5);
   --ui-form-label-gap: var(--spacing-2);
+  --ui-form-summary-label-width: 8em;
   --ui-form-label-line-height: var(--input-line-height);
   --ui-form-label-weight: var(--font-weight-medium);
   --ui-form-label-height: var(--control-height);

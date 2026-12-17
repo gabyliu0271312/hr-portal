@@ -180,7 +180,7 @@ onBeforeUnmount(() => { ++contextId; ++requestId })
 
 <style scoped>
 .field-summary { display: grid; gap: var(--spacing-3); padding: var(--spacing-4); border: var(--ui-control-border-width) solid var(--color-border-light); border-radius: var(--radius-md); background: var(--color-bg-subtle); }
-.field-summary > div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: var(--spacing-2); align-items: start; }
+.field-summary > div { display: grid; grid-template-columns: var(--ui-form-summary-label-width) minmax(0, 1fr); gap: var(--spacing-2); align-items: start; }
 .field-summary span { color: var(--color-text-secondary); font-size: var(--font-size-xs); }
 .field-summary strong, .field-summary p { margin: 0; overflow-wrap: anywhere; }
 .field-summary__definition p { color: var(--color-text-regular); line-height: 1.6; }
