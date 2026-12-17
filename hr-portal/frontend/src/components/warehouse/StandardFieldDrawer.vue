@@ -183,8 +183,8 @@ onBeforeUnmount(() => { ++contextId; ++requestId })
 .field-summary > div { display: grid; grid-template-columns: var(--ui-form-summary-label-width) minmax(0, 1fr); gap: var(--spacing-2); align-items: start; }
 .field-summary span { color: var(--color-text-secondary); font-size: var(--font-size-xs); }
 .field-summary strong, .field-summary p { margin: 0; overflow-wrap: anywhere; }
-.field-summary__definition p { color: var(--color-text-regular); line-height: 1.6; }
+.field-summary__definition p { color: var(--color-text-regular); line-height: var(--ui-form-description-line-height); }
 .standard-field-drawer { display: grid; gap: var(--spacing-4); color: var(--color-text-primary); }
-.standard-field-drawer__note { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-sm); line-height: 1.6; }
+.standard-field-drawer__note { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-sm); line-height: var(--ui-form-description-line-height); }
 .standard-field-drawer__footer { display: flex; align-items: center; justify-content: flex-end; gap: var(--performance-button-gap); }
 </style>
