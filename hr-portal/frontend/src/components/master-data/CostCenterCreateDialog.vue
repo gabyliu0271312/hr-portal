@@ -10,7 +10,7 @@ const props = defineProps<{
   mode?: 'create' | 'edit' | 'addChild'
   initial?: { id: number; name: string; code: string; parent_id: number | null }
 }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean]; created: [node: TreeNode]; updated: [node: TreeNode] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; created: [node: TreeNode]; updated: [node: TreeNode]; invalidated: [reason: string] }>()
 const store = useUserStore()
 const name = ref(''), code = ref(''), parentId = ref<number | undefined>()
 const nodes = ref<TreeNode[]>([])
@@ -20,7 +20,8 @@ let generation = 0
 onBeforeUnmount(() => { ++generation })
 const title = computed(() => props.mode === 'edit' ? '编辑成本中心' : props.mode === 'addChild' ? '添加子成本中心' : '新建成本中心')
 const canCreate = computed(() => store.hasOp('people.cost_center', props.mode === 'edit' ? 'U' : 'C'))
-const disabled = computed(() => pending.value || loading.value || Boolean(parentError.value) || !canCreate.value)
+const disabled = computed(() => !props.modelValue || pending.value || loading.value || !nodes.value.length || !canCreate.value
+  || (props.mode === 'addChild' && parentId.value == null))
 const parentOptions = computed(() => {
   const walk = (list: TreeNode[], blocked = false): any[] => list.map(node => ({
     value: node.id, label: `${node.name}（${node.code}）`, disabled: blocked || !node.is_active,
@@ -29,28 +30,59 @@ const parentOptions = computed(() => {
   return walk(nodes.value)
 })
 function message(cause: any) {
-  const detail = cause?.response?.data?.detail
-  return (typeof detail === 'string' ? detail : detail?.message) || '保存失败，请重试。'
+  const status = cause?.response?.status
+  if (status === 403) return '维护权限或范围已变化，请重新打开目录。'
+  if (status === 409) return cause.response.data?.detail === '成本中心编码已存在'
+    ? '成本中心编码已存在' : '成本中心存在冲突，请核对上级、名称及目录状态。'
+  if (status === 422) return '请核对上级成本中心、名称及层级限制。'
+  return '操作失败，请稍后重试。'
+}
+const invalidated = ref(false)
+function invalidate(reason: string) {
+  invalidated.value = true
+  nodes.value = []
+  parentId.value = undefined
+  parentError.value = reason
+  emit('invalidated', reason)
 }
 async function loadParents() {
   const current = ++generation
-  loading.value = true; parentError.value = ''; nodes.value = []
+  invalidated.value = false
+  loading.value = true; parentError.value = ''; nodes.value = []; parentId.value = undefined
   try {
     const data = await treesApi.costCenterDirectory(true)
     if (current === generation) {
-      nodes.value = data.tree
-      // 数据就绪后再回显上级：el-tree-select 需在 data 中存在对应节点才会显示
+      if (data.local_maintenance !== true || !data.tree.length) {
+        invalidate('当前成本中心目录仅可查看，请刷新页面。')
+        return
+      }
       const initial = props.initial
+      if (props.mode === 'addChild') {
+        const active = (list: TreeNode[]): boolean => list.some(node => node.is_active && (node.id === initial?.id || active(node.children)))
+        if (!active(data.tree)) {
+          parentError.value = '上级成本中心已失效，请重新选择。'
+          return
+        }
+      }
+      nodes.value = data.tree
       parentId.value = props.mode === 'addChild'
         ? initial?.id
         : initial?.parent_id ?? undefined
     }
-  } catch (cause) { if (current === generation) parentError.value = message(cause) }
-  finally { if (current === generation) loading.value = false }
+  } catch (cause: any) {
+    if (current !== generation) return
+    if ([403, 409].includes(cause?.response?.status)) invalidate(message(cause))
+    else parentError.value = message(cause)
+  } finally { if (current === generation) loading.value = false }
 }
 watch(() => props.modelValue, opened => {
   ++generation
-  if (!opened) return
+  pending.value = false
+  if (!opened) {
+    nodes.value = []
+    parentId.value = undefined
+    return
+  }
   const initial = props.initial
   // 添加子：名称/编码是新建子节点的填写项，置空；仅上级带出当前节点
   name.value = props.mode === 'addChild' ? '' : (initial?.name ?? '')
@@ -65,20 +97,26 @@ async function save() {
   nameError.value = !name.value ? '请输入成本中心名称' : name.value.length > 255 ? '名称不能超过255个字符' : ''
   codeError.value = props.mode === 'edit' ? '' : !code.value ? '请输入成本中心编码' : code.value.length > 64 ? '编码不能超过64个字符' : ''
   if (nameError.value || codeError.value) return
+  const current = generation
   pending.value = true; error.value = ''
   try {
     if (props.mode === 'edit' && props.initial) {
       const node = await treesApi.updateCostCenter(props.initial.id, { name: name.value, parent_id: parentId.value ?? null })
+      if (current !== generation) return
       emit('updated', node)
     } else {
       const node = await treesApi.createCostCenter({ name: name.value, code: code.value, parent_id: parentId.value ?? null })
+      if (current !== generation) return
       emit('created', node)
     }
     emit('update:modelValue', false)
   } catch (cause: any) {
-    error.value = message(cause)
-    if (cause?.response?.status === 409 && /编码/.test(error.value) && props.mode !== 'edit') codeError.value = error.value
-  } finally { pending.value = false }
+    if (current !== generation) return
+    const detail = message(cause)
+    if (cause?.response?.status === 403) invalidate(detail)
+    else if (detail === '成本中心编码已存在' && props.mode !== 'edit') codeError.value = detail
+    else error.value = detail
+  } finally { if (current === generation) pending.value = false }
 }
 </script>
 
@@ -97,9 +135,9 @@ async function save() {
       </div>
       <div class="cost-center-form__item">
         <label for="cc-parent" class="cost-center-form__label">上级成本中心</label>
-        <el-tree-select id="cc-parent" v-model="parentId" class="cost-center-form__tree" :data="parentOptions" check-strictly filterable clearable :disabled="pending || loading || Boolean(parentError)" :placeholder="loading ? '正在加载' : '请选择'" popper-class="ui-dialog-tree-popper" />
+        <el-tree-select id="cc-parent" v-model="parentId" class="cost-center-form__tree" :data="parentOptions" check-strictly filterable :clearable="mode !== 'addChild'" :disabled="pending || loading || Boolean(parentError)" :placeholder="loading ? '正在加载' : mode === 'create' ? '不选则创建一级成本中心' : '请选择'" popper-class="ui-dialog-tree-popper" />
         <p v-if="parentError" class="cost-center-form__error" role="alert">{{ parentError }}</p>
-        <PermissionButton v-if="parentError" menu="people.cost_center" op="V" link @click="loadParents">重新加载成本中心树</PermissionButton>
+        <PermissionButton v-if="parentError && !invalidated" menu="people.cost_center" op="V" link @click="loadParents">重新加载成本中心树</PermissionButton>
       </div>
       <p v-if="error" class="cost-center-form__error" role="alert">{{ error }}</p>
     </form>

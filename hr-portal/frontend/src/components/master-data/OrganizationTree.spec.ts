@@ -1,5 +1,9 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { createPinia } from 'pinia'
+import Organization from '@/views/master-data/Organization.vue'
+import { treesApi } from '@/api/data'
+import { useUserStore } from '@/stores/user'
 import OrganizationTree from './OrganizationTree.vue'
 
 function treeNode(id: number, name: string, level: number, is_active = true, children: any[] = []) {
@@ -24,6 +28,14 @@ describe('OrganizationTree', () => {
     // 默认仅展开根组织：根下的一级(游戏事业部)可见，更深层级(研发中心/发行中心)收起
     expect(wrapper.text()).not.toContain('研发中心')
     expect(wrapper.text()).not.toContain('发行中心')
+    wrapper.unmount()
+  })
+
+  it('reveals a newly created center without expanding unrelated branches', () => {
+    const nodes = [treeNode(10, '根', 0, true, [...fixture, treeNode(11, '其他', 1, true, [treeNode(12, '不展开', 2)])])]
+    const wrapper = mount(OrganizationTree, { props: { nodes, mode: 'cc', revealId: 3 } })
+    expect(wrapper.text()).toContain('研发中心')
+    expect(wrapper.text()).not.toContain('不展开')
     wrapper.unmount()
   })
 
@@ -57,6 +69,48 @@ describe('OrganizationTree', () => {
     const wrapper = mount(OrganizationTree, { props: { nodes: searchFixture, searching: true } })
     expect(wrapper.text()).toContain('研发中心')
     wrapper.unmount()
+  })
+
+  it('shows authorized values and preserves keyboard expansion on automatic updates', async () => {
+    const wrapper = mount(OrganizationTree, { props: { nodes: fixture } })
+    const toggle = wrapper.get('[aria-label="展开游戏事业部"]')
+    await toggle.trigger('keydown.right')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    const updated = { ...fixture[0], synced_at: '2026-11-11T08:00:00Z', hrbp: '甲、乙' }
+    await wrapper.setProps({ nodes: [updated] })
+    expect(wrapper.text()).toContain('研发中心')
+    expect(wrapper.text()).toContain('甲、乙')
+    expect(wrapper.text()).toContain('16:00')
+    await toggle.trigger('keydown.left')
+    expect(wrapper.text()).not.toContain('研发中心')
+    wrapper.unmount()
+  })
+
+  it('reloads on focus, discards stale responses after revocation and hides server details', async () => {
+    const pinia = createPinia()
+    const store = useUserStore(pinia)
+    const load = vi.spyOn(treesApi, 'orgDirectory').mockResolvedValue(fixture)
+    const wrapper = mount(Organization, { global: { plugins: [pinia], stubs: { ElAlert: { props: ['title'], template: '<div>{{ title }}</div>' } } } })
+    try {
+      expect(load).not.toHaveBeenCalled()
+      store.menus = [{ code: 'people.organization' } as typeof store.menus[number]]
+      await flushPromises()
+      expect(wrapper.text()).toContain('游戏事业部')
+      load.mockRejectedValueOnce({ response: { status: 409, data: { detail: 'private SQL' } } })
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+      expect(wrapper.text()).toContain('组织树')
+      expect(wrapper.text()).not.toMatch(/private SQL|游戏事业部/)
+      expect(wrapper.find('.ui-table__header').exists()).toBe(true)
+      window.dispatchEvent(new Event('focus'))
+      store.menus = []
+      await flushPromises()
+      expect(load).toHaveBeenCalledTimes(3)
+      expect(wrapper.text()).not.toContain('游戏事业部')
+    } finally {
+      wrapper.unmount()
+      load.mockRestore()
+    }
   })
 
   it('renders cost-center columns (名称/编码/更新时间/操作) in cc mode', () => {

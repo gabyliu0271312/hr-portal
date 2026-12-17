@@ -203,7 +203,9 @@
       direction="rtl"
       size="500px"
     >
-      <div v-if="tagsTarget">
+      <p v-if="tagsError" role="alert">{{ tagsError }}</p>
+      <p v-else-if="tagsLoading">正在加载可分配标签…</p>
+      <div v-else-if="tagsTarget">
         <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
           为该用户分配数据范围标签。单标签内组织 AND 人员，多标签之间取并集；标签编辑请去
           <strong>系统设置 → 权限管理 → 管理单元</strong>。
@@ -255,7 +257,7 @@
       <template #footer>
         <div style="text-align: right">
           <el-button @click="tagsDrawerOpen = false">取消</el-button>
-          <el-button type="primary" :loading="tagsSaving" @click="saveTags">保存</el-button>
+          <PermissionButton menu="system.users" op="U" type="primary" :disabled="tagsLoading || !!tagsError" :loading="tagsSaving" @click="saveTags">保存</PermissionButton>
         </div>
       </template>
     </el-drawer>
@@ -263,7 +265,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, computed, h } from 'vue'
+import { onMounted, reactive, ref, computed, h, watch } from 'vue'
+import { useUserStore } from '@/stores/user'
 import { ElInput, ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import PermissionButton from '@/components/PermissionButton.vue'
@@ -512,7 +515,6 @@ const lockedHint = (row: UserListItem) => {
 
 onMounted(() => {
   loadRoles()
-  loadAllTags()
   load()
 })
 
@@ -540,7 +542,8 @@ const groupedTags = computed(() => {
 function tagSummary(t: ScopeTagItem): string {
   const parts: string[] = []
   if (t.org_scope_enabled) {
-    parts.push(t.org_scope_unlimited ? '组织不限' : `组织 ${t.selections.length} 节点`)
+    const label = t.dimension === 'cost_center' ? '成本中心' : '组织'
+    parts.push(t.org_scope_unlimited ? `${label}不限` : `${label} ${t.selections.length} 节点`)
   }
   if (t.person_scope_enabled) {
     parts.push(`人员 ${t.filters.length} 条筛选`)
@@ -552,46 +555,60 @@ const MAX_SCOPE_TAGS = 3
 const visibleScopeNames = (names: string[]) => names.slice(0, MAX_SCOPE_TAGS)
 const hiddenScopeCount = (names: string[]) => Math.max(0, names.length - MAX_SCOPE_TAGS)
 
-async function loadAllTags() {
-  try {
-    allTags.value = await scopesApi.list()
-  } catch {
-    allTags.value = []
-  }
-}
+const store = useUserStore()
+const tagsLoading = ref(false)
+const tagsError = ref('')
+let tagRequest = 0
+watch(() => [store.user?.id, JSON.stringify(store.menus)], () => {
+  ++tagRequest
+  tagsDrawerOpen.value = false; tagsTarget.value = null; allTags.value = []; selectedTagIds.value = []
+  tagsSaving.value = false
+}, { flush: 'sync' })
 
 async function openTags(row: UserListItem) {
+  const current = ++tagRequest
   tagsTarget.value = row
   tagsDrawerOpen.value = true
+  tagsLoading.value = true; tagsError.value = ''; allTags.value = []; selectedTagIds.value = []
   try {
-    const tags = await scopesApi.userTags(row.id)
-    selectedTagIds.value = tags.map((t) => t.id)
+    const [available, tags, categoryData] = await Promise.all([
+      scopesApi.list(), scopesApi.userTags(row.id),
+      store.menus.some(m => m.code === 'system.field_categories')
+        ? Promise.all([fieldCategoriesApi.list(), fieldCategoriesApi.getUserVisible(row.id)]).catch(() => null) : null,
+    ])
+    if (current !== tagRequest) return
+    if (tags.some(t => !available.some(a => a.id === t.id))) {
+      tagsError.value = '标签范围已变化，请重新打开。'
+      return
+    }
+    allTags.value = available; selectedTagIds.value = tags.map(t => t.id)
+    allCategories.value = categoryData?.[0] ?? []; selectedCategoryIds.value = categoryData?.[1] ?? []
   } catch {
-    selectedTagIds.value = []
-  }
-  try {
-    allCategories.value = await fieldCategoriesApi.list()
-    selectedCategoryIds.value = await fieldCategoriesApi.getUserVisible(row.id)
-  } catch {
-    allCategories.value = []
-    selectedCategoryIds.value = []
-  }
+    if (current === tagRequest) tagsError.value = '无法核验现有授权，请核对权限后重试。'
+  } finally { if (current === tagRequest) tagsLoading.value = false }
 }
 
 async function saveTags() {
-  if (!tagsTarget.value) return
+  if (!tagsTarget.value || tagsSaving.value || tagsLoading.value || tagsError.value) return
+  const current = tagRequest
+  const id = tagsTarget.value.id
   tagsSaving.value = true
   try {
-    await scopesApi.assignUserTags(tagsTarget.value.id, selectedTagIds.value)
-    await fieldCategoriesApi
-      .setUserVisible(tagsTarget.value.id, selectedCategoryIds.value)
-      .catch(() => {})
+    await scopesApi.assignUserTags(id, selectedTagIds.value)
+    if (current !== tagRequest) return
+    if (allCategories.value.length) {
+      await fieldCategoriesApi.setUserVisible(id, selectedCategoryIds.value).catch(() => {
+        if (current === tagRequest) tagsError.value = '范围标签已保存，额外字段分类保存失败，请重新核对。'
+      })
+    }
+    if (current !== tagRequest || tagsError.value) return
     ElMessage.success('已保存')
     tagsDrawerOpen.value = false
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '保存失败')
+    void load()
+  } catch {
+    if (current === tagRequest) tagsError.value = '标签保存失败，请重新打开并核对授权范围。'
   } finally {
-    tagsSaving.value = false
+    if (current === tagRequest) tagsSaving.value = false
   }
 }
 </script>

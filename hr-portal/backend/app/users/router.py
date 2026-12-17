@@ -40,9 +40,16 @@ async def _get_user_or_404(db: AsyncSession, user_id: int) -> User:
 ScopeNamesByUser = dict[int, dict[str, list[str]]]
 
 
+async def _visible_tag_ids(db, actor):
+    from app.scopes.router import _check_tree_scopes
+    tags = (await db.scalars(select(ScopeTag))).all()
+    return [t.id for t in await _check_tree_scopes(db, actor, tags, listing=True)]
+
+
 async def _scope_names_by_user(
     db: AsyncSession,
     user_ids: list[int],
+    visible_tags,
 ) -> ScopeNamesByUser:
     if not user_ids:
         return {}
@@ -50,7 +57,7 @@ async def _scope_names_by_user(
         await db.execute(
             select(UserScopeTag.user_id, ScopeTag.dimension, ScopeTag.name)
             .join(ScopeTag, ScopeTag.id == UserScopeTag.tag_id)
-            .where(UserScopeTag.user_id.in_(user_ids))
+            .where(UserScopeTag.user_id.in_(user_ids), ScopeTag.id.in_(visible_tags))
             .order_by(UserScopeTag.user_id, ScopeTag.dimension, ScopeTag.name)
         )
     ).all()
@@ -114,6 +121,7 @@ async def list_users(
     page_size: int = Query(20, ge=1, le=100),
 ) -> UserListResp:
     stmt = select(User)
+    visible_tags = await _visible_tag_ids(db, _)
 
     if q:
         like = f"%{q}%"
@@ -125,7 +133,7 @@ async def list_users(
                 User.id.in_(
                     select(UserScopeTag.user_id)
                     .join(ScopeTag, ScopeTag.id == UserScopeTag.tag_id)
-                    .where(ScopeTag.name.ilike(like))
+                    .where(ScopeTag.id.in_(visible_tags), ScopeTag.name.ilike(like))
                 ),
             )
         )
@@ -141,7 +149,7 @@ async def list_users(
     stmt = stmt.order_by(User.id).offset((page - 1) * page_size).limit(page_size)
     users = (await db.execute(stmt)).scalars().unique().all()
 
-    scope_names = await _scope_names_by_user(db, [u.id for u in users])
+    scope_names = await _scope_names_by_user(db, [u.id for u in users], visible_tags)
     avatars = await load_avatar_fields(db, portal_user_ids=[u.id for u in users])
     items = [(await _user_to_list_item(u, scope_names)).model_copy(update=avatars.get(u.id, {})) for u in users]
     return UserListResp(items=items, total=total, page=page, page_size=page_size)
@@ -189,7 +197,7 @@ async def create_user(
 
     await db.commit()
     await db.refresh(user)
-    return await _detail(user, db)
+    return await _detail(user, db, _)
 
 
 # ==================== Detail / Update / Delete ====================
@@ -202,11 +210,11 @@ async def get_user(
     _: User = Depends(require_op("system.users", "V")),
 ) -> UserDetail:
     user = await _get_user_or_404(db, user_id)
-    return await _detail(user, db)
+    return await _detail(user, db, _)
 
 
-async def _detail(user: User, db: AsyncSession) -> UserDetail:
-    scope_names = await _scope_names_by_user(db, [user.id])
+async def _detail(user: User, db: AsyncSession, actor: User) -> UserDetail:
+    scope_names = await _scope_names_by_user(db, [user.id], await _visible_tag_ids(db, actor))
     names = scope_names.get(user.id, {})
     ai_capability_ids = (
         await db.execute(
@@ -250,7 +258,7 @@ async def update_user(
 
     await db.commit()
     await db.refresh(user)
-    return await _detail(user, db)
+    return await _detail(user, db, _)
 
 
 # ==================== Activate / Deactivate ====================
@@ -340,7 +348,7 @@ async def set_user_roles(
     await revoke_unqualified_sessions(db, [user.id])
     await db.commit()
     await db.refresh(user)
-    return await _detail(user, db)
+    return await _detail(user, db, _)
 
 
 # ==================== Feishu SSO 占位 ====================

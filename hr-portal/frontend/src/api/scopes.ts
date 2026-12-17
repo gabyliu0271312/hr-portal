@@ -52,24 +52,24 @@ export interface ScopePayload {
 
 export const scopesApi = {
   list: (params: { dimension?: string } = {}) =>
-    api.get<ScopeTagItem[]>('/scopes', { params }).then((r) => r.data),
+    api.get<ScopeTagItem[]>('/scopes', { params, suppressErrorToast: true }).then((r) => r.data),
 
   get: (id: number) => api.get<ScopeTagItem>(`/scopes/${id}`).then((r) => r.data),
 
   create: (body: ScopePayload) =>
-    api.post<ScopeTagItem>('/scopes', body).then((r) => r.data),
+    api.post<ScopeTagItem>('/scopes', body, { suppressErrorToast: true }).then((r) => r.data),
 
   update: (id: number, body: ScopePayload) =>
-    api.put<ScopeTagItem>(`/scopes/${id}`, body).then((r) => r.data),
+    api.put<ScopeTagItem>(`/scopes/${id}`, body, { suppressErrorToast: true }).then((r) => r.data),
 
   remove: (id: number) =>
-    api.delete<{ ok: boolean }>(`/scopes/${id}`).then((r) => r.data),
+    api.delete<{ ok: boolean }>(`/scopes/${id}`, { suppressErrorToast: true }).then((r) => r.data),
 
   userTags: (user_id: number) =>
-    api.get<ScopeTagItem[]>(`/scopes/_user/${user_id}`).then((r) => r.data),
+    api.get<ScopeTagItem[]>(`/scopes/_user/${user_id}`, { suppressErrorToast: true }).then((r) => r.data),
 
   assignUserTags: (user_id: number, tag_ids: number[]) =>
     api
-      .put<{ ok: boolean; count: number }>(`/scopes/_user/${user_id}`, { tag_ids })
+      .put<{ ok: boolean; count: number }>(`/scopes/_user/${user_id}`, { tag_ids }, { suppressErrorToast: true })
       .then((r) => r.data),
 }

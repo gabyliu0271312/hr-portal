@@ -97,6 +97,10 @@ class RootSession:
 
     async def execute(self, statement, params=None):
         from types import SimpleNamespace as NS
+        if 'SELECT roles.name' in str(statement):
+            return NS(all=lambda: [('超级管理员',)])
+        if 'role_menus' in str(statement):
+            return NS(first=lambda: (1,))
         return NS(all=lambda: list(self.rows), scalars=lambda: NS(all=lambda: list(self.rows)))
 
     def add(self, node):

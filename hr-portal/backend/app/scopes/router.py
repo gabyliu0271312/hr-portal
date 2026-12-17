@@ -29,6 +29,7 @@ from app.scopes.models import (
     ScopeTagSelection,
     UserScopeTag,
 )
+from app.trees.service import cc_reference_scope, org_scope
 from app.users.models import User
 
 
@@ -38,9 +39,9 @@ router = APIRouter(prefix="/scopes", tags=["scopes"])
 # ===== Schemas =====
 
 
-class SelectionIn(BaseModel):
-    node_id: int
-    include_descendants: bool = False
+class SelectionIn(BaseModel, extra='forbid'):
+    node_id: int = Field(strict=True)
+    include_descendants: bool = Field(default=False, strict=True)
 
 
 class SelectionOut(SelectionIn):
@@ -167,7 +168,71 @@ async def _to_out(t: ScopeTag, db: AsyncSession, user=None) -> ScopeOut:
     )
 
 
+async def _check_cc_filters(db, user, tags, payload, listing):
+    from app.data.models import DATA_TABLES
+    from app.permissions.scope_filter import ROSTER_TABLE
+    from app.trees.service import person_candidate_access
+
+    filters = {t.id: [] for t in tags if t.dimension == 'cost_center' and t.person_scope_enabled}
+    if filters:
+        for row in await db.scalars(select(ScopeTagFilter).where(ScopeTagFilter.tag_id.in_(filters))):
+            filters[row.tag_id].append(row)
+    if payload and payload.dimension == 'cost_center' and payload.person_scope_enabled:
+        filters[None] = payload.filters
+    if not filters:
+        return set()
+    try:
+        clause, blocked = await person_candidate_access(user, db)
+    except HTTPException as exc:
+        if listing and exc.status_code == 403:
+            return set(filters)
+        raise
+    columns = DATA_TABLES[ROSTER_TABLE].__table__.c
+    allowed = {}
+    for key, column in [('person', 'full_name'), ('employment_type', 'employee_type'), ('employment_entity', 'company_name')]:
+        values = {v for group in filters.values() for f in group if f.field_code == key for v in f.values}
+        if values and column in columns and column not in blocked:
+            field = columns[column]
+            allowed[key] = set(await db.scalars(select(field).distinct().where(clause, field.in_(values))))
+    return {tid for tid, group in filters.items() if not group or any(
+        not f.values or not set(f.values) <= allowed.get(f.field_code, set()) for f in group)}
+
+
+async def _check_tree_scopes(db, user, tags, *, payload=None, listing=False, lock=False):
+    denied = set()
+    for dimension, resolve in (('org', org_scope), ('cost_center', cc_reference_scope)):
+        existing = [t for t in tags if t.dimension == dimension and t.org_scope_enabled]
+        proposed = payload and payload.dimension == dimension and payload.org_scope_enabled
+        if not existing and not proposed:
+            continue
+        try:
+            scope = await resolve(user, db, lock=lock)
+        except HTTPException as exc:
+            if not listing or exc.status_code not in (403, 409):
+                raise
+            denied.update(t.id for t in existing)
+            continue
+        selected = {t.id: [] for t in existing}
+        if selected:
+            for s in await db.scalars(select(ScopeTagSelection).where(ScopeTagSelection.tag_id.in_(selected))):
+                selected[s.tag_id].append(s)
+        denied.update(t.id for t in existing if not scope.permits(selected[t.id], t.org_scope_unlimited))
+        if not listing and (denied or (proposed and not scope.permits(payload.selections, payload.org_scope_unlimited))):
+            raise HTTPException(403, '节点引用已失效或超出可用范围')
+        if existing and payload and not proposed and not scope.unlimited:
+            raise HTTPException(403, '不能解除原节点范围限制')
+    visible = [tag for tag in tags if tag.id not in denied]
+    hidden = await _check_cc_filters(db, user, visible, payload, listing)
+    if hidden and not listing:
+        raise HTTPException(403, '人员条件失效或超出可用范围')
+    return [tag for tag in visible if tag.id not in hidden]
+
+
 def _validate_payload(payload: ScopeIn) -> None:
+    if payload.selections and (not payload.org_scope_enabled or payload.org_scope_unlimited):
+        raise HTTPException(422, '节点选择与范围模式不一致')
+    if len({s.node_id for s in payload.selections}) != len(payload.selections):
+        raise HTTPException(422, '节点引用不能重复')
     if not payload.org_scope_enabled and not payload.person_scope_enabled:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -220,11 +285,12 @@ async def list_scopes(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> list[ScopeOut]:
-    stmt = select(ScopeTag).order_by(ScopeTag.dimension, ScopeTag.name)
+    stmt = select(ScopeTag).order_by(ScopeTag.dimension, ScopeTag.name).with_for_update(read=True)
     if dimension:
         stmt = stmt.where(ScopeTag.dimension == dimension)
     rows = (await db.execute(stmt)).scalars().all()
-    return [await _to_out(r, db, user) for r in rows]
+    visible = await _check_tree_scopes(db, user, rows, listing=True)
+    return [await _to_out(r, db, user) for r in visible]
 
 
 @router.post(
@@ -238,6 +304,7 @@ async def create_scope(
     user: User = Depends(current_user),
 ) -> ScopeOut:
     _validate_payload(payload)
+    await _check_tree_scopes(db, user, [], payload=payload, lock=True)
     await _validate_person_references(db, payload, user)
 
     exists = (
@@ -291,9 +358,10 @@ async def get_scope(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ) -> ScopeOut:
-    t = await db.get(ScopeTag, tag_id)
+    t = await db.get(ScopeTag, tag_id, with_for_update={'read': True})
     if t is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="标签不存在")
+    await _check_tree_scopes(db, user, [t])
     return await _to_out(t, db, user)
 
 
@@ -311,9 +379,10 @@ async def update_scope(
     _validate_payload(payload)
     await _validate_person_references(db, payload, user)
 
-    t = await db.get(ScopeTag, tag_id)
+    t = await db.get(ScopeTag, tag_id, with_for_update=True)
     if t is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="标签不存在")
+    await _check_tree_scopes(db, user, [t], payload=payload, lock=True)
 
     if t.name != payload.name:
         exists = (
@@ -372,10 +441,12 @@ async def update_scope(
 async def delete_scope(
     tag_id: int,
     db: AsyncSession = Depends(get_session),
+    user: User = Depends(current_user),
 ) -> dict[str, Any]:
-    t = await db.get(ScopeTag, tag_id)
+    t = await db.get(ScopeTag, tag_id, with_for_update=True)
     if t is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="标签不存在")
+    await _check_tree_scopes(db, user, [t], lock=True)
 
     refs = (
         await db.execute(select(UserScopeTag).where(UserScopeTag.tag_id == tag_id))
@@ -399,7 +470,7 @@ class UserTagsIn(BaseModel):
 
 @router.put(
     "/_user/{user_id}",
-    dependencies=[Depends(require_op("system.users", "U"))],
+    dependencies=[Depends(require_op('system.users', 'V')), Depends(require_op('system.users', 'U'))],
 )
 async def assign_user_tags(
     user_id: int,
@@ -407,9 +478,15 @@ async def assign_user_tags(
     db: AsyncSession = Depends(get_session),
     actor: User = Depends(current_user),
 ) -> dict[str, Any]:
-    user = await db.get(User, user_id)
-    if user is None:
+    if await db.scalar(select(User.id).where(User.id == user_id).with_for_update()) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    old_ids = select(UserScopeTag.tag_id).where(UserScopeTag.user_id == user_id)
+    tags = (await db.scalars(select(ScopeTag).where(
+        ScopeTag.id.in_(old_ids) | ScopeTag.id.in_(payload.tag_ids)
+    ).order_by(ScopeTag.id).with_for_update(read=True))).all()
+    if set(payload.tag_ids) - {t.id for t in tags} or len(set(payload.tag_ids)) != len(payload.tag_ids):
+        raise HTTPException(400, '标签不存在或重复')
+    await _check_tree_scopes(db, actor, tags, lock=True)
 
     if payload.tag_ids:
         from app.master_data.models import ScopePersonReference
@@ -418,18 +495,6 @@ async def assign_user_tags(
             ScopePersonReference.tag_id.in_(payload.tag_ids)))).all()
         for ref in refs:
             await list_records(db, actor, ref.entity_id, record_id=ref.record_id)
-        rows = (
-            await db.execute(
-                select(ScopeTag.id).where(ScopeTag.id.in_(payload.tag_ids))
-            )
-        ).all()
-        found = {r[0] for r in rows}
-        missing = set(payload.tag_ids) - found
-        if missing:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST,
-                detail=f"以下标签不存在: {sorted(missing)}",
-            )
 
     await db.execute(delete(UserScopeTag).where(UserScopeTag.user_id == user_id))
     for tid in payload.tag_ids:
@@ -438,7 +503,7 @@ async def assign_user_tags(
     return {"ok": True, "count": len(payload.tag_ids)}
 
 
-@router.get("/_user/{user_id}", response_model=list[ScopeOut])
+@router.get('/_user/{user_id}', response_model=list[ScopeOut], dependencies=[Depends(require_op('system.users', 'V'))])
 async def list_user_tags(
     user_id: int,
     user: User = Depends(current_user),
@@ -452,4 +517,5 @@ async def list_user_tags(
             .order_by(ScopeTag.dimension, ScopeTag.name)
         )
     ).scalars().all()
+    await _check_tree_scopes(db, user, rows)
     return [await _to_out(t, db, user) for t in rows]

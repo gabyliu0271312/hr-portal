@@ -7,6 +7,7 @@ import PersonReferencePicker from './PersonReferencePicker.vue'
 import EntityDefinitionList from './EntityDefinitionList.vue'
 import MasterDataEntities from '@/views/system/MasterDataEntities.vue'
 import Scopes from '@/views/system/Scopes.vue'
+import { distinctApi, treesApi } from '@/api/data'
 
 const api = vi.hoisted(() => ({ recordEntities: vi.fn(), records: vi.fn(), record: vi.fn(), list: vi.fn(), publish: vi.fn(), recordAccess: vi.fn(), setUserRecordAccess: vi.fn(), scopes: vi.fn(), createScope: vi.fn(), updateScope: vi.fn(), persons: vi.fn() }))
 vi.mock('@/api/masterData', () => ({ masterDataApi: api }))
@@ -85,6 +86,115 @@ describe('B01.b read-only records and access', () => {
     wrapper.findComponent(EntityDefinitionList).vm.$emit('publish', entity); await flushPromises()
     expect(api.publish).toHaveBeenCalledWith(12, 4)
     expect(wrapper.findComponent(EntityDefinitionList).props('items')[0].published_at).toBeTruthy(); wrapper.unmount()
+  })
+})
+
+describe('B05 organization references', () => {
+  const tag = { ...oldTag, org_scope_enabled: true, person_scope_enabled: false, filters: [], selections: [{ node_id: 7, include_descendants: true }] }
+  const branch = { id: 7, name: '新名称', code: 'A', parent_id: null, level: 1, is_active: true, is_leaf: true, children: [], can_select: true, can_include_descendants: true, can_unlimited: false }
+  it('checks cost centers on each open without reading employees or keeping revoked selections', async () => {
+    const cc = vi.mocked(treesApi.costCenter)
+    const center = { ...tag, dimension: 'cost_center' }
+    const wrapper = mount(Scopes, options); await flushPromises()
+    const vm = wrapper.vm as any
+    try {
+      expect(distinctApi.employmentTypes).not.toHaveBeenCalled()
+      cc.mockResolvedValueOnce([branch])
+      await vm.openEdit(center); await vm.save()
+      expect(api.updateScope).toHaveBeenCalledWith(3, expect.objectContaining({ dimension: 'cost_center', selections: tag.selections }))
+      cc.mockResolvedValueOnce([{ ...branch, name: '改名中心', can_include_descendants: false }])
+      await vm.openEdit(center); await vm.save()
+      expect(vm.currentTree[0].name).toBe('改名中心')
+      vm.form.org_scope_unlimited = true; await vm.save()
+      vm.drawerOpen = false
+      cc.mockRejectedValueOnce({ response: { status: 403, data: { detail: 'private' } } })
+      await vm.openEdit(center); await vm.save()
+      expect(vm.currentTree).toEqual([])
+      expect(wrapper.text()).toContain('没有成本中心选择权限')
+      expect(api.updateScope).toHaveBeenCalledTimes(1)
+      expect(cc).toHaveBeenCalledTimes(3)
+      expect(treesApi.org).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+  it('blocks pending center creation and ignores the response after changing dimension', async () => {
+    const wrapper = mount(Scopes, options); await flushPromises()
+    const vm = wrapper.vm as any
+    try {
+      let finish!: () => void
+      vi.mocked(treesApi.costCenter).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([branch]) }))
+      vm.openCreate(); vm.form.name = '中心'; vm.form.selections = tag.selections
+      await vm.save(); expect(api.createScope).not.toHaveBeenCalled()
+      vi.mocked(treesApi.org).mockResolvedValueOnce([{ ...branch, name: '同号组织' }])
+      vm.form.dimension = 'org'; finish(); await flushPromises()
+      expect(vm.currentTree[0].name).toBe('同号组织')
+      expect(vm.form.selections).toEqual([])
+    } finally { wrapper.unmount() }
+  })
+  it('reloads by ID on open and blocks stale, unlimited and expanded grants', async () => {
+    const org = vi.mocked(treesApi.org)
+    const wrapper = mount(Scopes, options); await flushPromises()
+    const vm = wrapper.vm as any
+    try {
+      expect(org).not.toHaveBeenCalled()
+      org.mockResolvedValueOnce([branch])
+      vm.openEdit(tag); await flushPromises()
+      expect(vm.currentTree[0].name).toBe('新名称')
+      await vm.save(); await flushPromises()
+      expect(api.updateScope).toHaveBeenCalledWith(3, expect.objectContaining({ selections: tag.selections }))
+      org.mockResolvedValueOnce([{ ...branch, can_include_descendants: false }])
+      vm.openEdit(tag); await flushPromises(); await vm.save()
+      vm.form.org_scope_unlimited = true; await vm.save()
+      vm.form.org_scope_unlimited = false; vm.form.selections = [{ node_id: 99, include_descendants: false }]; await vm.save()
+      expect(api.updateScope).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+  it('rechecks each open without rebuilding unchanged rows, but discards drafts and revoked grants', async () => {
+    const org = vi.mocked(treesApi.org)
+    const wrapper = mount(Scopes, options); await flushPromises()
+    const vm = wrapper.vm as any
+    try {
+      org.mockResolvedValueOnce([branch])
+      await vm.openEdit(tag)
+      const tree = vm.currentTree, selection = vm.form.selections
+      vm.drawerOpen = false
+      org.mockResolvedValueOnce([{ ...branch }])
+      await vm.openEdit({ ...tag, selections: [{ ...tag.selections[0] }] })
+      expect(vm.currentTree).toBe(tree)
+      expect(vm.form.selections).toBe(selection)
+      vm.form.selections = [{ node_id: 7, include_descendants: false }]
+      vm.drawerOpen = false
+      org.mockResolvedValueOnce([{ ...branch, name: '改名' }])
+      await vm.openEdit(tag)
+      expect(vm.currentTree[0].name).toBe('改名')
+      expect(vm.form.selections).toEqual([{ node_id: 7, include_descendants: true }])
+      vm.drawerOpen = false
+      let revoke!: () => void
+      org.mockReturnValueOnce(new Promise((_, reject) => { revoke = () => reject({ response: { status: 403 } }) }))
+      const pending = vm.openEdit(tag)
+      await flushPromises(); await vm.save()
+      expect(vm.drawerOpen).toBe(false)
+      revoke(); await pending
+      expect(vm.currentTree).toEqual([])
+      expect(vm.orgProblem).toContain('权限')
+      expect(api.updateScope).not.toHaveBeenCalled()
+      expect(org).toHaveBeenCalledTimes(4)
+    } finally { wrapper.unmount() }
+  })
+  it('discards stale candidates and blocks save on permission failure', async () => {
+    const wrapper = mount(Scopes, options); await flushPromises()
+    const vm = wrapper.vm as any
+    try {
+      let finish!: () => void
+      vi.mocked(treesApi.org).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([branch]) }))
+      vm.openEdit(tag); await flushPromises(); await vm.save()
+      store.user.id++; finish(); await flushPromises()
+      expect(vm.currentTree).toEqual([])
+      vi.mocked(treesApi.org).mockRejectedValueOnce({ response: { status: 403, data: { detail: 'private' } } })
+      vm.openEdit(tag); await flushPromises(); await vm.save()
+      expect(vm.orgError).toContain('权限')
+      expect(wrapper.text()).not.toContain('private')
+      expect(api.updateScope).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 })
 

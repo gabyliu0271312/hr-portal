@@ -49,6 +49,7 @@ function includeDesc(node: TreeNode): boolean {
 }
 
 function toggleSelect(node: TreeNode, val: boolean) {
+  if (val && node.can_select === false) return
   const next = [...(props.modelValue || [])].filter((s) => s.node_id !== node.id)
   if (val) next.push({ node_id: node.id, include_descendants: false })
   emit('update:modelValue', next)
@@ -84,19 +85,16 @@ const filteredTree = computed<TreeNode[]>(() => {
 })
 
 // 搜索时自动展开命中的祖先
-watch(keyword, (v) => {
-  if (!v) return
+watch([keyword, () => props.tree, () => props.modelValue], ([v]) => {
   const ids = new Set<number>()
   function collect(node: TreeNode, ancestors: number[]) {
-    const matched =
-      node.name.toLowerCase().includes(v.toLowerCase()) ||
-      node.code.toLowerCase().includes(v.toLowerCase())
+    const matched = v ? node.name.toLowerCase().includes(v.toLowerCase()) || node.code.toLowerCase().includes(v.toLowerCase()) : isSelected(node)
     if (matched) ancestors.forEach((id) => ids.add(id))
     for (const c of node.children) collect(c, [...ancestors, node.id])
   }
   for (const t of props.tree) collect(t, [])
-  expanded.value = new Set([...expanded.value, ...ids])
-})
+  for (const id of ids) expanded.value.add(id)
+}, { immediate: true })
 </script>
 
 <template>
@@ -165,6 +163,15 @@ export const TreeNodeRow = defineComponent({
               'span',
               {
                 class: 'tree-toggle',
+                role: 'button', tabindex: hasChildren ? 0 : -1,
+                'aria-label': `${isOpen ? '收起' : '展开'}${props.node.name}`,
+                'aria-expanded': isOpen,
+                onKeydown: (e: KeyboardEvent) => {
+                  if (hasChildren && ['Enter', ' '].includes(e.key)) {
+                    e.preventDefault()
+                    emit('toggle-expand', props.node.id)
+                  }
+                },
                 onClick: () => hasChildren && emit('toggle-expand', props.node.id),
                 style: { visibility: hasChildren ? 'visible' : 'hidden' },
               },
@@ -172,6 +179,8 @@ export const TreeNodeRow = defineComponent({
             ),
             h(ElCheckbox, {
               modelValue: selected,
+              disabled: props.node.can_select === false && !selected,
+              'aria-label': `选择${props.node.name}（${props.node.code}）`,
               'onUpdate:modelValue': (v: string | number | boolean) =>
                 emit('toggle-select', props.node, !!v),
               size: 'small',
@@ -194,10 +203,12 @@ export const TreeNodeRow = defineComponent({
             selected
               ? h(
                   ElTooltip,
-                  { content: '勾选后此节点的所有子级数据也会被纳入', placement: 'top' },
+                  { content: '勾选后此节点的所有子级数据也会被纳入', placement: 'top', trigger: ['hover', 'focus'], triggerKeys: [] },
                   () =>
                     h(ElSwitch, {
                       modelValue: props.includeDesc(props.node),
+                      disabled: props.node.can_include_descendants === false && !props.includeDesc(props.node),
+                      'aria-label': `${props.node.name}含下级`,
                       'onUpdate:modelValue': (v: string | number | boolean) =>
                         emit('toggle-include', props.node, !!v),
                       size: 'small',

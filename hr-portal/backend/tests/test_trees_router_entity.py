@@ -74,7 +74,7 @@ async def test_employment_type_distinct_reads_entity_columns():
     try:
         out = await trees_router.get_employment_types(
             include_inactive=False,
-            db=db,
+            db=db, access=(True, set()),
         )
     finally:
         restore_roster(old_model)
@@ -96,7 +96,7 @@ async def test_persons_reads_name_and_department_entity_columns():
         out = await trees_router.get_persons(
             include_inactive=False,
             keyword="张",
-            db=db,
+            db=db, access=(True, set()),
         )
     finally:
         restore_roster(old_model)
@@ -118,7 +118,7 @@ async def test_tree_distinct_uses_legacy_employee_status_when_current_status_col
     try:
         out = await trees_router.get_employment_types(
             include_inactive=False,
-            db=db,
+            db=db, access=(True, set()),
         )
     finally:
         restore_roster(old_model)
