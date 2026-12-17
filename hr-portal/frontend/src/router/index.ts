@@ -1,7 +1,8 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { useUserStore } from '@/stores/user'
-import { getPerformanceToken, getToken, hasTabSession, PORTAL_TOKEN_KEY, setUnauthorizedHandler } from '@/api/client'
+import { getPerformanceToken, getToken, hasTabSession, PORTAL_TOKEN_KEY, setToken, setUnauthorizedHandler } from '@/api/client'
+import { receiveSettingsSession, SETTINGS_SESSION_HASH } from '@/utils/performanceSettingsNavigation'
 import { performanceEntry, performanceHome, performanceReturnPath } from '@/utils/performanceFeishu'
 import { performanceApi } from '@/api/performance'
 import { canManagePerformanceSettings } from '@/utils/performanceSettingsAccess'
@@ -907,7 +908,14 @@ router.onError((error, to) => {
   }
 })
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
+  if (from === START_LOCATION && to.meta.requiresPerformanceSettingsAccess && to.hash.startsWith(SETTINGS_SESSION_HASH) && !hasTabSession()) {
+    setToken(null, 'performance')
+    const token = await receiveSettingsSession(to.hash)
+    if (!token) return { path: performanceEntry, query: { redirect: to.path }, replace: true }
+    setToken(token, 'performance')
+    return { path: to.path, replace: true }
+  }
   if (employeeSwitchSession.value && (!to.path.startsWith('/performance/') || to.path.startsWith('/performance/settings'))) {
     const previous = employeeSwitchSession.value
     clearEmployeeSwitch()
