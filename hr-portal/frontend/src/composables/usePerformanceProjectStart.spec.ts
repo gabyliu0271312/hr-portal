@@ -67,6 +67,19 @@ describe('projectStartDetails', () => {
 })
 
 describe('usePerformanceProjectStart', () => {
+  it('keeps draft audience and count out of the cycle list when opening and cancelling start', async () => {
+    const { state, selected, cycles } = setup()
+    mocks.get.mockResolvedValue({ ...project, evaluated_count: 1, evaluator_rules: { groups: [{ conditions: [{ field: 'employee', operator: 'include', values: ['A'] }] }] } })
+    await state.startProject(project)
+    expect(state.open.value).toBe(true)
+    expect(selected.value?.projects).toEqual(initial.projects)
+    state.open.value = false
+    await nextTick()
+    expect(cycles.value[0].projects).toEqual(initial.projects)
+    expect(selected.value?.projects).toEqual(initial.projects)
+    expect(mocks.start).not.toHaveBeenCalled()
+  })
+
   it('loads real preview, cancel sends no start command, and duplicate confirm submits once', async () => {
     const { state, selected } = setup()
     await state.startProject(project)

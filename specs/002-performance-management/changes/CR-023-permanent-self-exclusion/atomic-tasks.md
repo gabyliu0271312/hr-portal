@@ -37,6 +37,10 @@
 
 ## 第二阶段 · 业务入口
 
+2026-12-17｜T03/T04 · AC03 方案 A 增量：`test_performance_projects.py::test_draft_admin_own_audience` 使用合成身份、FastAPI 与内存 SQLite，覆盖限定范围内预览、保存重读、重复参评、普通周期管理权限及切换身份拒绝、启动后回避。相关后端用例 71 通过，`PerformanceProjectSettingsPage.spec.ts` 71 通过。Chromium 隔离挂载真实设置页，模板和组织设置使用替身，名单直连本地接口：搜索 A 加入、保存重开 2 人，移除 A、保存重开 1 人。未做生产验收。
+
+PR #169 复核（T03/T04 · AC03）：全局授权同时校验类型和引用；既有草稿预览与冲突检查使用已保存的限定范围；新建计数使用规范化配置；已启动项目按快照预览，不再校验回传的空脱敏条件；打开或取消启动不把草稿名单回写周期列表。后端定向 71 项、前端项目设置/周期管理/启动 3 套件 163 项、`vue-tsc --noEmit` 及 UI 增量检查通过。Chromium 隔离实测：草稿添加和移除后分别重开为 2、1 人，启动弹窗打开及取消时两个列表均保持 1 人；已启动项目仅显示另一人的快照明细。
+
 - [x] **CR-023-T03 成员查询、详情与候选**｜后端读｜依赖：T02｜R01–03、R05、R07 · AC01–04
   - 允许：P 成员列表/详情/筛选/搜索/动作与评估人员预览、`member_service`、`member_columns_service`、`member_filters_service`、`focus_groups_router`、`focus_group_members_router`、`authorization_service` 的人员组范围、`cycles_router`、`review_relations_router`；B(management_scope)、B(member_filters)、B(focus_group_member_filters)、B(focus_groups)、B(projects)。
   - 输入：具名/未具名项目、周期、人员组、关键词、条件与页码。输出：在查询、去重、候选和分页之前裁剪，关联行、人数和历史筛选同源。只处理绩效对象，不删通用员工目录项。
