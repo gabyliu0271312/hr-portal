@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import UiListToolbar from '@/components/ui/UiListToolbar.vue'
 import UiCheckbox from '@/components/ui/UiCheckbox.vue'
 import PermissionButton from '@/components/PermissionButton.vue'
@@ -13,12 +13,13 @@ import { useUserStore } from '@/stores/user'
 
 const store = useUserStore()
 const canView = computed(() => store.menus.some(m => m.code === 'people.cost_center'))
-const canEdit = computed(() => store.hasOp('people.cost_center', 'U'))
-const canAddChild = computed(() => store.hasOp('people.cost_center', 'C'))
-const canDelete = computed(() => store.hasOp('people.cost_center', 'D'))
+const local = ref(false)
+const canEdit = computed(() => local.value && store.hasOp('people.cost_center', 'U'))
+const canAddChild = computed(() => local.value && store.hasOp('people.cost_center', 'C'))
+const canDelete = computed(() => local.value && store.hasOp('people.cost_center', 'D'))
 const includeInactive = ref(false)
 const keyword = ref('')
-const trees = ref<TreeNode[]>([])
+const trees = shallowRef<TreeNode[]>([])
 const loading = ref(false)
 const creating = ref(false)
 const editing = ref(false)
@@ -28,9 +29,10 @@ const removeFailed = ref(false)
 const removeFailedMessage = ref('')
 const removeFailedDesc = ref('')
 const target = ref<TreeNode | null>(null)
-function created() {
+const revealId = ref<number>()
+function created(node: TreeNode) {
   keyword.value = ''
-  load()
+  load(false, node.id)
 }
 function edited() {
   load()
@@ -47,20 +49,21 @@ function removeNodeLocal(id: number) {
 }
 function confirmDelete() {
   deleting.value = false
-  if (!target.value) return
-  treesApi.deleteCostCenter(target.value.id)
+  if (!target.value || !canDelete.value) return
+  const id = target.value.id
+  const current = request
+  treesApi.deleteCostCenter(id)
     .then(() => {
-      // 先本地移除节点（按钮立即消失，无闪屏），再后台对齐树
-      removeNodeLocal(target.value!.id)
+      if (current !== request) return
+      removeNodeLocal(id)
       target.value = null
       load()
     })
-    .catch((cause: any) => {
+    .catch(() => {
+      if (current !== request) return
       target.value = null
       removeFailedMessage.value = '删除失败'
-      removeFailedDesc.value = cause?.response?.data?.detail
-        ? (typeof cause.response.data.detail === 'string' ? cause.response.data.detail : cause.response.data.detail?.message)
-        : '删除未成功，请重试。'
+      removeFailedDesc.value = '删除未成功，请核对权限及下级和引用情况。'
       removeFailed.value = true
     })
 }
@@ -87,42 +90,41 @@ function onDelete(row: TreeNode) {
   deleting.value = true
 }
 const error = ref('')
-const issues = ref<HealthIssue[]>([])
 let request = 0
 
-interface HealthIssue {
-  code: string
-  message: string
-  node_code?: string | null
-  node_id?: number | null
+function invalidate(reason: string) {
+  ++request
+  trees.value = []
+  local.value = loading.value = false
+  error.value = reason
 }
 
-function parseError(cause: any): { text: string; issues: HealthIssue[] } {
-  const detail = cause?.response?.data?.detail
-  const text = (typeof detail === 'string' ? detail : detail?.message) || '读取失败，请核对当前权限后重试。'
-  const list = Array.isArray(detail?.issues) ? detail.issues : []
-  return { text, issues: list }
-}
-async function load() {
+async function load(filterChange = false, createdId?: number) {
   const current = ++request
-  error.value = ''; issues.value = []; loading.value = false
+  revealId.value = createdId
+  error.value = ''
+  local.value = false
+  if (!filterChange) trees.value = []
+  target.value = null
+  creating.value = editing.value = addingChild.value = deleting.value = removeFailed.value = false
+  loading.value = canView.value
   if (!canView.value) return
-  loading.value = true
   try {
     const response = await treesApi.costCenterDirectory(includeInactive.value)
-    if (current === request) {
-      trees.value = response.tree
-    }
-  } catch (cause) {
-    if (current === request) {
-      const parsed = parseError(cause)
-      error.value = parsed.text
-      issues.value = parsed.issues
-    }
-  }
-  finally { if (current === request) loading.value = false }
+    if (current !== request) return
+    trees.value = response.tree
+    local.value = response.local_maintenance === true
+  } catch (cause: any) {
+    if (current !== request) return
+    trees.value = []
+    const status = cause?.response?.status
+    if (status === 403) error.value = '没有成本中心查看权限或可用范围。'
+    else if (status === 409) error.value = '成本中心树结构异常，请联系管理员核对。'
+    else error.value = '成本中心读取失败，请稍后重试。'
+  } finally { if (current === request) loading.value = false }
 }
-watch(() => [canView.value, includeInactive.value, store.user?.id, JSON.stringify(store.menus)], load, { immediate: true, flush: 'sync' })
+watch([canView, () => store.user?.id, () => JSON.stringify(store.menus)], () => load(), { immediate: true, flush: 'sync' })
+watch(includeInactive, () => load(true), { flush: 'sync' })
 onBeforeUnmount(() => { ++request })
 
 const searching = computed(() => Boolean(keyword.value.trim()))
@@ -135,12 +137,7 @@ function filterTree(nodes: TreeNode[], kw: string): TreeNode[] {
       const nameMatch = node.name.toLowerCase().includes(lower)
       const codeMatch = node.code.toLowerCase().includes(lower)
       const children = walk(node.children)
-      if (nameMatch || codeMatch || children.length) {
-        const copy: TreeNode & { __searchMatch?: boolean; __hasSearchDescendant?: boolean } = { ...node, children }
-        copy.__searchMatch = nameMatch || codeMatch
-        copy.__hasSearchDescendant = children.length > 0
-        out.push(copy)
-      }
+      if (nameMatch || codeMatch || children.length) out.push({ ...node, children })
     }
     return out
   }
@@ -157,30 +154,23 @@ const visibleTrees = computed(() => searching.value ? filterTree(trees.value, ke
       <el-alert v-if="!canView" title="需要成本中心查看权限。" type="info" :closable="false" />
 
       <template v-else>
-        <el-alert v-if="error" :title="error" type="error" :closable="false">
-          <ul v-if="issues.length" class="cost-center__issues">
-            <li v-for="issue in issues" :key="`${issue.code}-${issue.node_code ?? ''}-${issue.node_id ?? ''}`">
-              <code>{{ issue.code }}</code> — {{ issue.message }}<span v-if="issue.node_code">（{{ issue.node_code }}）</span>
-            </li>
-          </ul>
-        </el-alert>
         <UiListToolbar v-model:keyword="keyword" search-placeholder="通过名称、编码搜索" search-aria-label="搜索成本中心" search-fill wrap gap="var(--ui-toolbar-gap)">
           <template #actions>
-            <UiCheckbox v-model="includeInactive" :disabled="loading">含停用成本中心</UiCheckbox>
-            <PermissionButton menu="people.cost_center" op="C" type="primary" class="cost-center__create" @click="creating = true">
+            <UiCheckbox v-model="includeInactive">含停用成本中心</UiCheckbox>
+            <PermissionButton v-if="canAddChild" menu="people.cost_center" op="C" type="primary" class="cost-center__create" @click="creating = true">
               <svg class="cost-center__add-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
               新建成本中心
             </PermissionButton>
           </template>
         </UiListToolbar>
-        <div v-loading="loading" class="cost-center__tree">
-          <OrganizationTree v-if="visibleTrees.length || error" :nodes="visibleTrees" :searching="searching" mode="cc" :can-edit="canEdit" :can-add-child="canAddChild" :can-delete="canDelete" @edit="onEdit" @add-child="onAddChild" @delete="onDelete" />
-          <el-empty v-else-if="!loading" description="暂无成本中心" />
-        </div>
+        <OrganizationTree :nodes="visibleTrees" :reveal-id="revealId" :searching="searching" mode="cc" :loading="loading && !trees.length" :aria-busy="loading"
+          :empty-text="error || (searching ? '未找到匹配的成本中心' : '暂无成本中心')"
+          :can-edit="canEdit" :can-add-child="canAddChild" :can-delete="canDelete"
+          @edit="onEdit" @add-child="onAddChild" @delete="onDelete" />
       </template>
-      <CostCenterCreateDialog v-model="creating" mode="create" @created="created" />
-      <CostCenterCreateDialog v-if="target" v-model="editing" mode="edit" :initial="target" @updated="edited" />
-      <CostCenterCreateDialog v-if="target" v-model="addingChild" mode="addChild" :initial="target" @created="created" />
+      <CostCenterCreateDialog v-model="creating" mode="create" @created="created" @invalidated="invalidate" />
+      <CostCenterCreateDialog v-if="target" v-model="editing" mode="edit" :initial="target" @updated="edited" @invalidated="invalidate" />
+      <CostCenterCreateDialog v-if="target" v-model="addingChild" mode="addChild" :initial="target" @created="created" @invalidated="invalidate" />
       <PerformanceConfirmDialog
         v-if="target"
         v-model="deleting"
@@ -222,9 +212,6 @@ const visibleTrees = computed(() => searching.value ? filterTree(trees.value, ke
   min-width: 0;
 }
 .cost-center__card > .el-alert { margin-top: var(--spacing-4); }
-.cost-center__issues { margin: var(--spacing-1) 0 0; padding-left: var(--ui-feedback-list-indent); color: var(--color-text-secondary); font-size: var(--font-size-sm); line-height: var(--input-line-height); }
-.cost-center__issues code { margin-right: var(--spacing-1); color: var(--color-text-danger-strong); font-size: var(--font-size-sm); }
 .cost-center__create { height: var(--ui-toolbar-control-height); border-radius: var(--button-radius); font-size: var(--font-size-md); }
 .cost-center__add-icon { width: var(--icon-size); height: var(--icon-size); margin-right: var(--spacing-1); }
-.cost-center__tree { display: flex; flex-direction: column; min-width: 0; }
 </style>

@@ -77,6 +77,10 @@ export interface TreeNode {
   is_leaf: boolean
   is_active: boolean
   synced_at?: string | null
+  hrbp?: string | null
+  can_select?: boolean
+  can_include_descendants?: boolean
+  can_unlimited?: boolean
   children: TreeNode[]
 }
 
@@ -88,6 +92,7 @@ export interface TreeHealthWarning {
 }
 
 export interface TreeDirectory {
+  local_maintenance: boolean
   tree: TreeNode[]
   warnings: TreeHealthWarning[]
 }
@@ -95,10 +100,10 @@ export interface TreeDirectory {
 export const treesApi = {
   costCenter: (include_inactive = false) =>
     api
-      .get<TreeNode[]>('/trees/cost-center', { params: { include_inactive } })
+      .get<TreeNode[]>('/trees/cost-center', { params: { include_inactive }, suppressErrorToast: true })
       .then((r) => r.data),
   createCostCenter: (body: { name: string; code: string; parent_id: number | null }) =>
-    api.post<TreeNode>('/trees/cost-center/directory', body).then(r => r.data),
+    api.post<TreeNode>('/trees/cost-center/directory', body, { suppressErrorToast: true }).then(r => r.data),
   updateCostCenter: (nodeId: number, body: { name: string; parent_id: number | null }) =>
     api.put<TreeNode>(`/trees/cost-center/${nodeId}`, body).then(r => r.data),
   deleteCostCenter: (nodeId: number) =>
@@ -106,15 +111,16 @@ export const treesApi = {
   costCenterDirectory: (include_inactive = false) =>
     api
       .get<TreeDirectory>('/trees/cost-center/directory', {
+        suppressErrorToast: true,
         params: { include_inactive, _t: Date.now() },
         headers: { 'Cache-Control': 'no-cache' },
       })
       .then((r) => r.data),
   org: (include_inactive = false) =>
-    api.get<TreeNode[]>('/trees/org', { params: { include_inactive } }).then((r) => r.data),
+    api.get<TreeNode[]>('/trees/org', { params: { include_inactive }, suppressErrorToast: true }).then((r) => r.data),
   orgDirectory: (include_inactive = false) =>
     api
-      .get<TreeNode[]>('/trees/org/directory', { params: { include_inactive } })
+      .get<TreeNode[]>('/trees/org/directory', { params: { include_inactive }, suppressErrorToast: true })
       .then((r) => r.data),
 }
 
@@ -134,12 +140,12 @@ export interface PersonItem {
 export const distinctApi = {
   employmentTypes: (include_inactive = false) =>
     api
-      .get<DistinctValue[]>('/trees/employment-type', { params: { include_inactive } })
+      .get<DistinctValue[]>('/trees/employment-type', { params: { include_inactive }, suppressErrorToast: true })
       .then((r) => r.data),
   employmentEntities: (include_inactive = false) =>
     api
-      .get<DistinctValue[]>('/trees/employment-entity', { params: { include_inactive } })
+      .get<DistinctValue[]>('/trees/employment-entity', { params: { include_inactive }, suppressErrorToast: true })
       .then((r) => r.data),
   persons: (params: { include_inactive?: boolean; keyword?: string; limit?: number } = {}) =>
-    api.get<PersonItem[]>('/trees/persons', { params }).then((r) => r.data),
+    api.get<PersonItem[]>('/trees/persons', { params, suppressErrorToast: true }).then((r) => r.data),
 }

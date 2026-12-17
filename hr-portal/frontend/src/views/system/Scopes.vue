@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Edit, Delete, Close } from '@element-plus/icons-vue'
 import PermissionButton from '@/components/PermissionButton.vue'
@@ -77,8 +77,7 @@ const form = reactive<FormState>({
   person_reference_mode: false,
 })
 
-const cc_tree = ref<TreeNode[]>([])
-const org_tree = ref<TreeNode[]>([])
+const currentTree = shallowRef<TreeNode[]>([])
 const include_inactive = ref(false)
 
 const employmentTypes = ref<DistinctValue[]>([])
@@ -91,9 +90,7 @@ const filteredList = computed(() => {
   return list.value.filter((s) => s.dimension === filterDim.value)
 })
 
-const currentTree = computed(() =>
-  form.dimension === 'cost_center' ? cc_tree.value : org_tree.value
-)
+const treeLabel = computed(() => form.dimension === 'org' ? '组织' : '成本中心')
 
 async function loadList() {
   const current = ++listRequest
@@ -103,35 +100,77 @@ async function loadList() {
   try {
     const rows = await scopesApi.list()
     if (current === listRequest) list.value = rows
-  } catch (e: any) {
-    if (current === listRequest) ElMessage.error(e?.response?.data?.detail || '加载失败')
+  } catch {
+    if (current === listRequest) ElMessage.error('标签加载失败，请核对权限后重试。')
   } finally {
     if (current === listRequest) loading.value = false
   }
 }
 
-async function loadTrees() {
-  try {
-    cc_tree.value = await treesApi.costCenter(include_inactive.value)
-    org_tree.value = await treesApi.org(include_inactive.value)
-  } catch {
-    cc_tree.value = []
-    org_tree.value = []
+let treeRequest = 0
+const orgLoading = ref(false)
+const orgError = ref('')
+const selectingTree = computed(() => drawerOpen.value && !form.person_reference_mode && form.org_scope_enabled)
+const nodesById = computed(() => {
+  const candidates = new Map<number, TreeNode>()
+  function collect(nodes: TreeNode[]) {
+    for (const node of nodes) { candidates.set(node.id, node); collect(node.children) }
   }
-}
-
-async function loadEnums() {
-  try {
-    employmentTypes.value = await distinctApi.employmentTypes(include_inactive.value)
-    employmentEntities.value = await distinctApi.employmentEntities(include_inactive.value)
-  } catch {
-    employmentTypes.value = []
-    employmentEntities.value = []
+  collect(currentTree.value)
+  return candidates
+})
+const orgProblem = computed(() => {
+  if (!selectingTree.value) return ''
+  if (orgLoading.value) return `正在加载可用${treeLabel.value}…`
+  if (orgError.value) return orgError.value
+  if (!currentTree.value.length || !currentTree.value.some(n => n.can_select || n.children.length)) return `暂无可用${treeLabel.value}。`
+  if (form.org_scope_unlimited) return currentTree.value[0].can_unlimited ? '' : '没有授予不限范围的权限。'
+  for (const selection of form.selections) {
+    const node = nodesById.value.get(selection.node_id)
+    if (!node?.can_select || (selection.include_descendants && !node.can_include_descendants)) return `原${treeLabel.value}或下级范围已失效，请重新核对。`
   }
+  return ''
+})
+async function loadTree(dimension: 'org' | 'cost_center') {
+  const request = ++treeRequest
+  orgError.value = ''
+  orgLoading.value = true
+  try {
+    const rows = await (dimension === 'org' ? treesApi.org : treesApi.costCenter)(include_inactive.value)
+    if (request !== treeRequest) return
+    if (JSON.stringify(rows) !== JSON.stringify(currentTree.value)) currentTree.value = rows
+  } catch (cause: any) {
+    if (request !== treeRequest) return
+    currentTree.value = []
+    const label = dimension === 'org' ? '组织' : '成本中心'
+    const status = cause?.response?.status
+    orgError.value = status === 403 ? `没有${label}选择权限或可用范围。` : status === 409 ? `${label}树异常，无法核验范围。` : `${label}加载失败，请重新打开标签。`
+  } finally { if (request === treeRequest) orgLoading.value = false }
+  return request === treeRequest
 }
+watch([() => form.dimension, () => form.org_scope_enabled, include_inactive], ([dimension], [previous]) => {
+  if (!drawerOpen.value) return
+  if (dimension !== previous) {
+    form.selections = []; form.org_scope_unlimited = false; currentTree.value = []
+  }
+  if (selectingTree.value) void loadTree(dimension)
+  else { ++treeRequest; orgLoading.value = false; currentTree.value = [] }
+}, { flush: 'sync' })
+watch(drawerOpen, open => {
+  if (!open) { ++treeRequest; orgLoading.value = false }
+}, { flush: 'sync' })
 
-watch(include_inactive, async () => {
-  await Promise.all([loadTrees(), loadEnums()])
+watch([drawerOpen, () => form.person_scope_enabled, include_inactive], async ([open, enabled, inactive], _, onCleanup) => {
+  employmentTypes.value = []; employmentEntities.value = []
+  if (!open || !enabled || form.person_reference_mode) return
+  let stale = false
+  onCleanup(() => { stale = true })
+  try {
+    const [types, entities] = await Promise.all([distinctApi.employmentTypes(inactive), distinctApi.employmentEntities(inactive)])
+    if (!stale) { employmentTypes.value = types; employmentEntities.value = entities }
+  } catch {
+    if (!stale) ElMessage.warning('人员筛选选项不可用，请核对权限。')
+  }
 })
 
 function resetForm() {
@@ -154,23 +193,32 @@ function resetForm() {
 
 function openCreate(stable = false) {
   if (!canView.value || !store.hasOp('system.scopes', 'C')) return
+  ++treeRequest; orgLoading.value = false
   resetForm()
   if (stable) Object.assign(form, { dimension: 'org', org_scope_enabled: false, person_scope_enabled: true, person_reference_mode: true })
+  else {
+    currentTree.value = []
+    void loadTree('cost_center')
+  }
   drawerOpen.value = true
 }
 
-function openEdit(row: ScopeTagItem) {
+async function openEdit(row: ScopeTagItem) {
   if (!canView.value || !store.hasOp('system.scopes', 'U')) return
+  if (row.org_scope_enabled) {
+    if (!await loadTree(row.dimension)) return
+  } else {
+    ++treeRequest; orgLoading.value = false; currentTree.value = []
+  }
   editing.value = row
   form.name = row.name
   form.description = row.description ?? ''
   form.dimension = row.dimension
   form.org_scope_enabled = row.org_scope_enabled
   form.org_scope_unlimited = row.org_scope_unlimited
-  form.selections = row.selections.map((s) => ({
-    node_id: s.node_id,
-    include_descendants: s.include_descendants,
-  }))
+  const unchanged = row.selections.length === form.selections.length && row.selections.every((s, i) =>
+    s.node_id === form.selections[i].node_id && s.include_descendants === form.selections[i].include_descendants)
+  if (!unchanged) form.selections = row.selections.map(({ node_id, include_descendants }) => ({ node_id, include_descendants }))
   form.person_scope_enabled = row.person_scope_enabled
   form.filters = row.filters.map((f) => ({
     field_code: f.field_code,
@@ -201,8 +249,8 @@ function dimLabel(s: ScopeTagItem): string {
 function summary(s: ScopeTagItem): string {
   const parts: string[] = []
   if (s.org_scope_enabled) {
-    if (s.org_scope_unlimited) parts.push('组织不限')
-    else parts.push(`组织 ${s.selections.length} 节点`)
+    const label = dimLabel(s)
+    parts.push(s.org_scope_unlimited ? `${label}不限` : `${label} ${s.selections.length} 节点`)
   }
   if (s.person_scope_enabled) {
     parts.push(s.person_references?.length ? `稳定人员 ${s.person_references.length} 条记录` : `人员 ${s.filters.length} 条筛选`)
@@ -338,7 +386,7 @@ function validate(): string | null {
     !form.org_scope_unlimited &&
     form.selections.length === 0
   )
-    return '请勾选组织节点，或选择「不限范围」'
+    return `请勾选${treeLabel.value}节点，或选择「不限范围」`
   if (form.person_scope_enabled) {
     if (!form.filters.length && !form.person_references.length) return '请至少添加 1 条人员筛选条件或稳定人员记录'
     for (let i = 0; i < form.filters.length; i++) {
@@ -350,7 +398,7 @@ function validate(): string | null {
 }
 
 async function save() {
-  if (saving.value || !canSave.value) return
+  if (!drawerOpen.value || saving.value || !canSave.value || orgProblem.value) return
   const current = identity
   const err = validate()
   if (err) {
@@ -372,7 +420,13 @@ async function save() {
     drawerOpen.value = false
     await loadList()
   } catch (e: any) {
-    if (current === identity) ElMessage.error(e?.response?.data?.detail || '保存失败')
+    if (current !== identity) return
+    const status = e?.response?.status
+    if (selectingTree.value && (status === 403 || status === 409)) {
+      ++treeRequest; currentTree.value = []; list.value = []
+      orgError.value = `${treeLabel.value}范围或权限已变化，请重新打开标签。`
+      await loadList()
+    } else ElMessage.error(status === 400 && e.response.data?.detail === '标签名已存在' ? '标签名已存在' : '标签保存失败，请核对填写内容。')
   } finally {
     if (current === identity) saving.value = false
   }
@@ -389,38 +443,29 @@ async function handleDelete(row: ScopeTagItem) {
     ElMessage.success('已删除')
     await loadList()
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '删除失败')
+    ElMessage.error(e?.response?.status === 403 ? '没有删除权限或范围已失效。' : '删除失败，请核对标签引用。')
+    await loadList()
   }
 }
 
-async function onDimensionChange() {
-  if (form.selections.length > 0) {
+async function onDimensionChange(dimension: 'org' | 'cost_center') {
+  const current = treeRequest
+  if (form.selections.length || form.org_scope_unlimited) {
     try {
-      await ElMessageBox.confirm(
-        '切换维度会清空已勾选的节点，确认继续？',
-        '提示',
-        { type: 'warning' }
-      )
-    } catch {
-      // 回滚
-      form.dimension = form.dimension === 'cost_center' ? 'org' : 'cost_center'
-      return
-    }
-    form.selections = []
+      await ElMessageBox.confirm('切换维度会清空当前节点及不限范围设置，确认继续？', '提示', { type: 'warning' })
+    } catch { return }
   }
+  if (drawerOpen.value && current === treeRequest) form.dimension = dimension
 }
 
 watch(() => [store.user?.id, JSON.stringify(store.menus)], () => {
-  ++identity; ++listRequest
+  ++identity; ++listRequest; ++treeRequest; orgLoading.value = false
   drawerOpen.value = false; saving.value = false; resetForm()
-  list.value = []; cc_tree.value = []; org_tree.value = []; employmentTypes.value = []; employmentEntities.value = []
+  list.value = []; currentTree.value = []; employmentTypes.value = []; employmentEntities.value = []
   void loadList()
 }, { flush: 'sync' })
-onBeforeUnmount(() => { ++identity; ++listRequest })
-onMounted(async () => {
-  await loadList()
-  await Promise.all([loadTrees(), loadEnums()])
-})
+onBeforeUnmount(() => { ++identity; ++listRequest; ++treeRequest })
+onMounted(loadList)
 </script>
 
 <template>
@@ -520,7 +565,7 @@ onMounted(async () => {
           <template v-if="form.org_scope_enabled">
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 12px">
               <el-form-item label="维度" required style="margin-bottom: 0">
-                <el-select v-model="form.dimension" style="width: 100%" @change="onDimensionChange">
+                <el-select :model-value="form.dimension" style="width: 100%" @change="onDimensionChange">
                   <el-option label="成本中心" value="cost_center" />
                   <el-option label="组织" value="org" />
                 </el-select>
@@ -528,17 +573,19 @@ onMounted(async () => {
               <el-form-item label="不限范围" style="margin-bottom: 0">
                 <el-switch
                   v-model="form.org_scope_unlimited"
+                  :disabled="(orgLoading || !currentTree[0]?.can_unlimited) && !form.org_scope_unlimited"
                   active-text="不限（该维度无约束）"
                   inactive-text="按下方勾选"
                 />
               </el-form-item>
             </div>
 
-            <div v-if="!form.org_scope_unlimited">
+            <p v-if="orgProblem" role="status">{{ orgProblem }}</p>
+            <div v-if="!form.org_scope_unlimited && currentTree.length" v-show="!orgLoading">
               <div style="margin-bottom: 8px; font-size: 13px; color: var(--color-text-secondary)">
                 选择节点（{{ form.selections.length }} 个已勾选）
               </div>
-              <HierarchyTreePicker v-model="form.selections" :tree="currentTree" />
+              <HierarchyTreePicker :key="`${form.dimension}:${editing?.id}`" v-model="form.selections" :tree="currentTree" class="tree-scope-picker" />
             </div>
           </template>
           <div v-else style="color: var(--color-text-placeholder); font-size: 13px">
@@ -617,9 +664,19 @@ onMounted(async () => {
       <template #footer>
         <div style="display: flex; justify-content: flex-end; gap: 8px">
           <PermissionButton menu="system.scopes" :op="editing ? 'U' : 'C'" @click="drawerOpen = false">取消</PermissionButton>
-          <PermissionButton menu="system.scopes" :op="editing ? 'U' : 'C'" type="primary" :loading="saving" @click="save">保存</PermissionButton>
+          <PermissionButton menu="system.scopes" :op="editing ? 'U' : 'C'" type="primary" :disabled="!!orgProblem" :loading="saving" @click="save">保存</PermissionButton>
         </div>
       </template>
     </el-drawer>
   </div>
 </template>
+
+<style scoped>
+.tree-scope-picker :deep(.tree-body) {
+  contain: layout paint style;
+}
+.tree-scope-picker :deep(.tree-row) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--ui-tree-name-height);
+}
+</style>

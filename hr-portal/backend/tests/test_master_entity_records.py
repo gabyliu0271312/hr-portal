@@ -583,6 +583,11 @@ async def test_record_acl_scope_reference_and_record_entities_are_fail_closed(en
     assert (await client.get('/api/v1/master-data/record-entities')).json()['items'] == []
     async with factory() as db:
         db.add(EntityRecordAcl(entity_id=eid, user_id=8))
+        center = ScopeTag(name='all-centers-only', dimension='cost_center', org_scope_enabled=True,
+                          org_scope_unlimited=True, person_scope_enabled=False)
+        db.add(center)
+        await db.flush()
+        db.add(UserScopeTag(user_id=8, tag_id=center.id))
         await db.commit()
     no_d = await client.get(f'/api/v1/master-data/entities/{eid}/records')
     assert no_d.status_code == 200 and no_d.json()['total'] == 0 and no_d.json()['items'] == []
@@ -772,7 +777,7 @@ async def test_set_user_record_access_deletes_only_target_user_and_entity(monkey
 async def test_scope_read_endpoints_forward_actor_to_out(monkeypatch, endpoint):
     from app.scopes import router
     db = Mock(spec=AsyncSession)
-    tag = SimpleNamespace(id=1)
+    tag = SimpleNamespace(id=1, dimension='org', org_scope_enabled=False)
     result = Mock()
     result.scalars.return_value.all.return_value = [tag]
     db.execute.return_value = result

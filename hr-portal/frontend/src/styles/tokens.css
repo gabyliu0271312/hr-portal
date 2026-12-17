@@ -1474,6 +1474,7 @@
   --ui-tabs-compact-divider-top: 45px;
   --ui-notice-text-bottom-gap: var(--spacing-1);
   /* 树形表格（REA 实测：展开钮 18×18 r4 图标 12px #646a73，每级缩进 14px，行内容高 26） */
+  --ui-tree-search-width: 310px;
   --ui-tree-indent: 14px;
   --ui-tree-name-height: 26px;
   --ui-tree-expand-size: 18px;

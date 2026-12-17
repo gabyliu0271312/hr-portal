@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import text
+
+from app.permissions import scope_filter
 
 # 成本中心固定技术根（对齐组织树 RootOrg）：编码锁定，名称可改，level=0 不计业务层级。
 CC_ROOT_CODE = "root costcenter"
@@ -8,6 +11,169 @@ CC_ROOT_DEFAULT_NAME = "成本中心"
 
 # 成本中心树健康校验豁免集（固定根不计业务层级）
 CC_ROOT_EXEMPT_CODES = frozenset({CC_ROOT_CODE})
+
+
+class TreeScope:
+    def __init__(self, rows, grants):
+        self.rows = rows
+        self.unlimited = grants is None
+        exact = {g.node_id for g in grants or []}
+        branches = {g.node_id for g in grants or [] if g.include_descendants}
+        self.visible = set()
+        self.selectable = set()
+        self.expandable = set()
+        active = set()
+        covered = set()
+        descendants = {}
+        by_path = {}
+        ancestors = {}
+        for row in rows:
+            if row.is_active and (row.parent_id is None or row.parent_id in active):
+                active.add(row.id)
+            if self.unlimited or row.parent_id in covered or (row.id in branches and row.id in active):
+                covered.add(row.id)
+            if row.id in covered or row.id in exact:
+                self.visible.add(row.id)
+            ancestors[row.id] = (*ancestors.get(row.parent_id, ()), row.id)
+            if row.id in active:
+                for parent in ancestors[row.id]:
+                    descendants.setdefault(parent, set()).add(row.id)
+            if row.is_active and row.path:
+                for i, char in enumerate(row.path):
+                    if char == '/':
+                        by_path.setdefault(row.path[:i+1], set()).add(row.id)
+        self.enabled = self.visible & active
+        self.selectable = self.enabled.copy()
+        # 旧消费按 path 前缀展开；与真实父链不一致时不能授予“含下级”。
+        self.expandable = {r.id for r in rows if r.id in covered and r.id in active
+                           and by_path.get(r.path) == descendants[r.id]}
+
+    def permits(self, selections, unlimited):
+        if unlimited:
+            return self.unlimited and bool(self.selectable) and not selections
+        return bool(selections) and all(
+            s.node_id in (self.expandable if s.include_descendants else self.selectable) for s in selections
+        )
+
+
+async def org_scope(user, db, *, lock=False):
+    from sqlalchemy import select
+    from app.core.deps import user_has_op
+    from app.data.models import OrgNode
+    from app.warehouse.service.org_hierarchy import resolve_org_hierarchy
+
+    if not await user_has_op(user, db, 'system.scopes', 'V') or not await user_has_op(user, db, 'people.organization', 'V'):
+        raise HTTPException(403, '无可用组织范围')
+    grants = None
+    if not await scope_filter._is_super_admin(user, db):
+        grants = []
+        for tag, nodes, _ in await scope_filter._get_user_tags(user.id, db):
+            if tag.dimension != 'org' or not tag.org_scope_enabled or tag.person_scope_enabled:
+                continue
+            if tag.org_scope_unlimited:
+                grants = None
+                break
+            grants.extend(nodes)
+        if grants == []:
+            raise HTTPException(403, '无可用组织范围')
+    stmt = select(OrgNode).order_by(OrgNode.level, OrgNode.code)
+    rows = (await db.scalars(stmt.with_for_update(read=True) if lock else stmt)).all()
+    _, issues = resolve_org_hierarchy(rows, validate_storage=True)
+    if issues or (rows and not rows[0].is_active):
+        raise HTTPException(409, '组织树异常，无法核验范围')
+    scope = TreeScope(rows, grants)
+    if grants and not scope.permits(grants, False):
+        raise HTTPException(403, '组织范围已失效')
+    return scope
+
+
+async def cost_center_scope(user, db):
+    if await scope_filter._is_super_admin(user, db):
+        return None
+    selections = []
+    for tag, nodes, _ in await scope_filter._get_user_tags(user.id, db):
+        if tag.dimension != 'cost_center' or not tag.org_scope_enabled or tag.person_scope_enabled:
+            continue
+        if tag.org_scope_unlimited:
+            return None
+        selections.extend(nodes)
+    if not selections:
+        raise HTTPException(403, '无可用成本中心范围')
+    return selections
+
+
+async def person_candidate_access(user, db):
+    from sqlalchemy import false
+    from app.permissions.masker import get_hidden_columns, get_sensitive_columns
+    from app.permissions.strategy import SCOPE_STRATEGY_PERSON_FIRST
+
+    table = scope_filter.ROSTER_TABLE
+    clause = await scope_filter.build_scope_filter(user, table, db, strategy=SCOPE_STRATEGY_PERSON_FIRST)
+    if clause is false():
+        raise HTTPException(403, '无可用人员范围')
+    blocked = await get_hidden_columns(user, table, db, tool_key=None) | await get_sensitive_columns(user, table, db)
+    return clause, blocked
+
+
+async def cc_reference_scope(user, db, *, lock=False):
+    from sqlalchemy import select
+    from app.core.deps import user_has_op
+    from app.data.models import CostCenterNode
+    from app.warehouse.service.tree_health import analyze_tree
+
+    if lock:
+        await lock_cost_center_tree(db)
+    if not await user_has_op(user, db, 'system.scopes', 'V') or not await user_has_op(user, db, 'people.cost_center', 'V'):
+        raise HTTPException(403, '无可用成本中心范围')
+    grants = await cost_center_scope(user, db)
+    stmt = select(CostCenterNode).order_by(CostCenterNode.level, CostCenterNode.code)
+    rows = (await db.scalars(stmt.with_for_update(read=True) if lock else stmt)).all()
+    root = fixed_cc_root(rows)
+    if rows and (root is None or not analyze_tree('cost_center', rows, CC_ROOT_EXEMPT_CODES).eligible):
+        raise HTTPException(409, '成本中心树异常，无法核验范围')
+    scope = TreeScope(rows, grants)
+    if root:
+        scope.selectable.discard(root.id)
+        scope.expandable.discard(root.id)
+    if grants and not scope.permits(grants, False):
+        raise HTTPException(403, '成本中心范围已失效')
+    return scope
+
+
+def visible_cost_centers(rows, selections, include_inactive):
+    by_id = {row.id: row for row in rows}
+    selected = set()
+    subtrees = set()
+    for entry in selections or []:
+        if entry.node_id not in by_id or not by_id[entry.node_id].is_active:
+            raise HTTPException(403, '成本中心范围已失效')
+        selected.add(entry.node_id)
+        if entry.include_descendants:
+            subtrees.add(entry.node_id)
+    visible = []
+    for row in rows:
+        current = row
+        allowed = selections is None or row.id in selected
+        while current is not None:
+            if not include_inactive and not current.is_active:
+                break
+            allowed = allowed or current.id in subtrees
+            current = by_id.get(current.parent_id)
+        else:
+            if allowed:
+                visible.append(row)
+    return visible
+
+
+def fixed_cc_root(rows):
+    roots = [row for row in rows if row.parent_id is None]
+    if len(roots) == 1 and roots[0].code == CC_ROOT_CODE and roots[0].level == 0 and roots[0].is_active:
+        return roots[0]
+    return None
+
+
+def local_maintenance(rows, selections):
+    return selections is None and bool(rows) and all(row.source_mode == 'local' for row in rows)
 
 
 async def lock_cost_center_tree(db):

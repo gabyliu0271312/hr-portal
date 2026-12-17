@@ -17,8 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Any
 
 from app.core.db import get_session
-from app.core.deps import current_user, require_op
+from app.core.deps import current_user, require_op, user_has_op
 from app.data.models import CostCenterNode, DATA_TABLES, OrgNode
+from app.system.models import SystemLog
+from app.trees.service import CC_ROOT_EXEMPT_CODES, cost_center_scope, fixed_cc_root, local_maintenance, visible_cost_centers
 from app.users.models import User
 from app.warehouse.schemas import TreeHealthIssueOut
 
@@ -30,6 +32,9 @@ router = APIRouter(prefix="/trees", tags=["trees"])
 # 展示入口也必须 fail-closed。其余（层级不连续、启停冲突、同名路径等）降级为
 # warning，读权限入口不被数据形态阻断；授权/执行链（d_execution 等）仍严格 eligible。
 _CC_STRUCTURAL_ISSUES = {
+    "depth_exceeded",
+    "invalid_code",
+    "invalid_fixed_root",
     "duplicate_node_id",  # 节点身份重复 → by_id 覆盖丢节点
     "cycle",              # 循环引用 → 构图错乱
     "orphan_parent",      # 父缺失 → 节点悬浮，构图失真
@@ -61,6 +66,7 @@ class TreeDirectoryOut(BaseModel):
     warnings 为健康校验的非阻断问题（层级不连续 / 启停冲突 / 同名路径等），
     仅提示不阻断展示；结构性问题（孤儿 / 循环 / 重复身份 / 重复编码）仍 409。
     """
+    local_maintenance: bool = False
     tree: list[TreeNodeOut]
     warnings: list[TreeHealthIssueOut] = []
 
@@ -84,25 +90,11 @@ def _build_tree(rows: list[Any], *, hrbps=None) -> list[TreeNodeOut]:
     roots: list[TreeNodeOut] = []
     for r in rows:
         node = by_id[r.id]
-        if r.parent_id and r.parent_id in by_id:
+        if r.parent_id is not None and r.parent_id in by_id:
             by_id[r.parent_id].children.append(node)
         else:
             roots.append(node)
     return roots
-
-
-@router.get("/cost-center", response_model=list[TreeNodeOut])
-async def get_cc_tree(
-    include_inactive: bool = False,
-    _: User = Depends(current_user),
-    db: AsyncSession = Depends(get_session),
-) -> list[TreeNodeOut]:
-    """成本中心树（FR-TREE-004 含失效成本中心开关）"""
-    stmt = select(CostCenterNode).order_by(CostCenterNode.level, CostCenterNode.code)
-    if not include_inactive:
-        stmt = stmt.where(CostCenterNode.is_active.is_(True))
-    rows = (await db.execute(stmt)).scalars().all()
-    return _build_tree(rows)
 
 
 @router.get("/cost-center/directory", response_model=TreeDirectoryOut)
@@ -115,39 +107,43 @@ async def get_cc_directory(
 
     仅菜单授权用户可访问（require_op people.cost_center V）。
     以 tree_health.analyze_tree 做健康校验，按问题类别分级：
-    - 空目录返回空树，供首次创建根节点使用；
+    - 空目录不推断维护权；
     - 非空树结构性问题（孤儿 / 循环 / 重复身份 / 重复编码 / 无根）→ 409，
       绝不静默构树扩大授权；
     - 规范性问题（层级不连续 / 启停冲突 / 同名路径 / 深度不一致等）→ 降级为
       warnings 随树返回，读权限入口不被数据形态阻断（执行/授权链仍严格校验）。
     """
-    from app.trees.service import CC_ROOT_EXEMPT_CODES
     from app.warehouse.service.tree_health import analyze_tree
 
+    selections = await cost_center_scope(_, db)
     stmt = select(CostCenterNode).order_by(CostCenterNode.level, CostCenterNode.code)
     rows = (await db.execute(stmt)).scalars().all()
-    if not rows:
-        return TreeDirectoryOut(tree=[], warnings=[])
+    if not rows and selections is None:
+        return TreeDirectoryOut(tree=[])
     health = analyze_tree("cost_center", rows, CC_ROOT_EXEMPT_CODES)
     structural = [issue for issue in health.issues if issue.code in _CC_STRUCTURAL_ISSUES]
     if structural:
         raise HTTPException(status_code=409, detail={
             "code": "cost_center_tree_invalid",
             "message": "成本中心树未通过结构校验，已拒绝返回目录",
-            "issues": [issue.__dict__ for issue in structural],
+            "issues": [{"code": code} for code in sorted({issue.code for issue in structural})],
         })
-    warnings = [issue for issue in health.issues if issue.code not in _CC_STRUCTURAL_ISSUES]
-    if include_inactive:
-        kept = rows
-    else:
-        kept = [row for row in rows if row.is_active]
-    return TreeDirectoryOut(tree=_build_tree(kept), warnings=warnings)
+    kept = visible_cost_centers(rows, selections, include_inactive)
+    tree = _build_tree(kept)
+    for root in tree:
+        root.parent_id = None
+    warnings = {}
+    if selections is None:
+        for issue in health.issues:
+            warnings[issue.code] = TreeHealthIssueOut(code=issue.code, message=issue.message)
+    writable = health.eligible and fixed_cc_root(rows) is not None and local_maintenance(rows, selections)
+    return TreeDirectoryOut(tree=tree, warnings=list(warnings.values()), local_maintenance=writable)
 
 
-class CostCenterCreate(BaseModel):
+class CostCenterCreate(BaseModel, extra='forbid'):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
     code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
-    parent_id: int | None = Field(default=None, gt=0)
+    parent_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 @router.post(
@@ -159,34 +155,34 @@ async def create_cc_directory(
     _: User = Depends(require_op("people.cost_center", "C")),
     db: AsyncSession = Depends(get_session),
 ) -> TreeNodeOut:
-    from app.trees.service import (
-        business_path_of, chain_depth, cost_center_structure,
-        lock_cost_center_tree, recompute_cost_center_structure,
-    )
+    from app.trees.service import business_path_of, chain_depth, cost_center_structure, lock_cost_center_tree
+    from app.warehouse.service.tree_health import analyze_tree
 
     try:
         await lock_cost_center_tree(db)
-        if body.code == "root costcenter":
-            raise HTTPException(status_code=409, detail="成本中心编码已存在")
+        for op in ('V', 'C'):
+            if not await user_has_op(_, db, 'people.cost_center', op):
+                raise HTTPException(403, '成本中心维护权限已失效')
         rows = (await db.execute(select(CostCenterNode).execution_options(populate_existing=True))).scalars().all()
+        if not local_maintenance(rows, await cost_center_scope(_, db)):
+            raise HTTPException(403, '当前成本中心目录仅可查看')
+        root = fixed_cc_root(rows)
+        if root is None or not analyze_tree('cost_center', rows, CC_ROOT_EXEMPT_CODES).eligible:
+            raise HTTPException(409, '成本中心树未通过维护校验')
         if any(node.code == body.code for node in rows):
             raise HTTPException(status_code=409, detail="成本中心编码已存在")
+        parent_id = body.parent_id if body.parent_id is not None else root.id
+        parent = next((node for node in rows if node.id == parent_id), None)
+        if parent is None:
+            raise HTTPException(status_code=422, detail="上级成本中心不存在")
         try:
             structure = cost_center_structure(rows)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        # 未指定上级时挂到固定根下（固定根存在时）；否则直接作为业务根
-        parent_id = body.parent_id
-        if parent_id is None:
-            root = next((node for node in rows if node.code == "root costcenter"), None)
-            parent_id = root.id if root else None
-        parent = next((node for node in rows if node.id == parent_id), None)
-        if parent_id is not None and parent is None:
-            raise HTTPException(status_code=422, detail="上级成本中心不存在")
-        chain = structure[parent.id][2] if parent is not None else []
+        chain = structure[parent.id][2]
         if any(not node.is_active for node in chain):
             raise HTTPException(status_code=409, detail="上级成本中心及其祖先必须启用")
-        if chain_depth(chain) >= 50:
+        if len(chain) >= 50:
             raise HTTPException(status_code=422, detail="成本中心树超过现有路径计算支持的50级深度")
         path = business_path_of(parent, body.name, structure)
         if len(path) > 1024:
@@ -200,7 +196,9 @@ async def create_cc_directory(
         )
         db.add(node)
         await db.flush()
-        recompute_cost_center_structure([*rows, node])
+        parent.is_leaf = False
+        db.add(SystemLog(category='master_data', action='cost_center_created', status='success', user_id=_.id,
+                         metadata_json={'node_id': node.id, 'parent_id': parent.id, 'source_mode': node.source_mode}))
         out = TreeNodeOut(
             id=node.id, code=node.code, name=node.name, parent_id=node.parent_id,
             level=node.level, is_leaf=node.is_leaf, is_active=node.is_active,
@@ -239,7 +237,7 @@ def _descendant_ids(rows: list[Any], node_id: int) -> set[int]:
     return out
 
 
-@router.put("/cost-center/{node_id}", response_model=TreeNodeOut)
+@router.put('/cost-center/{node_id}', response_model=TreeNodeOut, dependencies=[Depends(require_op('people.cost_center', 'V'))])
 async def update_cc_directory(
     node_id: int,
     body: CostCenterUpdate,
@@ -259,6 +257,8 @@ async def update_cc_directory(
     try:
         await lock_cost_center_tree(db)
         rows = (await db.execute(select(CostCenterNode).execution_options(populate_existing=True))).scalars().all()
+        if not local_maintenance(rows, await cost_center_scope(_, db)):
+            raise HTTPException(403, '当前成本中心目录仅可查看')
         node = next((item for item in rows if item.id == node_id), None)
         if node is None:
             raise HTTPException(status_code=404, detail="成本中心不存在")
@@ -306,7 +306,7 @@ async def update_cc_directory(
         raise
 
 
-@router.delete("/cost-center/{node_id}", status_code=204)
+@router.delete('/cost-center/{node_id}', status_code=204, dependencies=[Depends(require_op('people.cost_center', 'V'))])
 async def delete_cc_directory(
     node_id: int,
     _: User = Depends(require_op("people.cost_center", "D")),
@@ -324,6 +324,8 @@ async def delete_cc_directory(
     try:
         await lock_cost_center_tree(db)
         rows = (await db.execute(select(CostCenterNode).execution_options(populate_existing=True))).scalars().all()
+        if not local_maintenance(rows, await cost_center_scope(_, db)):
+            raise HTTPException(403, '当前成本中心目录仅可查看')
         node = next((item for item in rows if item.id == node_id), None)
         if node is None:
             raise HTTPException(status_code=404, detail="成本中心不存在")
@@ -331,6 +333,11 @@ async def delete_cc_directory(
             raise HTTPException(status_code=409, detail="固定根节点不允许删除")
         if any(item.parent_id == node.id for item in rows):
             raise HTTPException(status_code=409, detail="该成本中心包含下级成本中心，不允许删除")
+        from app.scopes.models import ScopeTag, ScopeTagSelection
+        linked = select(ScopeTagSelection.id).join(ScopeTag, ScopeTag.id == ScopeTagSelection.tag_id).where(
+            ScopeTag.dimension == 'cost_center', ScopeTagSelection.node_id == node_id)
+        if await db.scalar(linked.limit(1)) is not None:
+            raise HTTPException(409, '成本中心已被范围标签引用')
         await db.delete(node)
         remaining = [item for item in rows if item.id != node_id]
         recompute_cost_center_structure(remaining)
@@ -357,20 +364,21 @@ async def get_org_directory(
 
     stmt = select(OrgNode).order_by(OrgNode.level, OrgNode.code)
     rows = (await db.execute(stmt)).scalars().all()
-    projections, issues = resolve_org_hierarchy(rows, max_depth=10)
+    if not rows:
+        return []
+    _projections, issues = resolve_org_hierarchy(rows, max_depth=10, validate_storage=True)
     if issues:
         raise HTTPException(status_code=409, detail={
             "code": "org_hierarchy_invalid",
             "message": "组织树未通过健康校验，已拒绝返回目录",
-            "issues": [issue.__dict__ for issue in issues],
+            "issues": [{"code": code} for code in sorted({issue.code for issue in issues})],
         })
-    active_codes = {item["node_code"] for item in projections if item["is_active"]}
-    inactive_codes = {item["node_code"] for item in projections if not item["is_active"]}
-    kept: list[OrgNode] = [
-        row for row in rows
-        if row.code in {*active_codes, *inactive_codes, "RootOrg"}
-        and (include_inactive or row.code not in inactive_codes)
-    ]
+    kept: list[OrgNode] = []
+    visible_ids = set()
+    for row in rows:
+        if include_inactive or row.code == 'RootOrg' or (row.is_active and row.parent_id in visible_ids):
+            kept.append(row)
+            visible_ids.add(row.id)
     # 根组织（RootOrg）作为 level-0 返回；前端默认仅展开根组织，一级可见、更深收起
     from app.master_data.relations import organization_hrbps
     return _build_tree(kept, hrbps=await organization_hrbps(db, _, kept))
@@ -411,18 +419,54 @@ async def get_org_hierarchy_levels(
     ) for item in projections if include_inactive or item["is_active"]]
 
 
-@router.get("/org", response_model=list[TreeNodeOut])
+class TreeCandidate(TreeNodeOut):
+    can_select: bool
+    can_include_descendants: bool
+    can_unlimited: bool
+    children: list['TreeCandidate'] = []
+
+
+@router.get('/org', response_model=list[TreeCandidate])
 async def get_org_tree(
     include_inactive: bool = False,
-    _: User = Depends(current_user),
+    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
-) -> list[TreeNodeOut]:
-    """组织架构树（include_inactive=含停用组织：勾选后返回状态非启用的组织单元节点）"""
-    stmt = select(OrgNode).order_by(OrgNode.level, OrgNode.code)
-    if not include_inactive:
-        stmt = stmt.where(OrgNode.is_active.is_(True))
-    rows = (await db.execute(stmt)).scalars().all()
-    return _build_tree(rows)
+):
+    from app.trees.service import org_scope
+
+    return _tree_candidates(await org_scope(user, db), include_inactive)
+
+
+@router.get('/cost-center', response_model=list[TreeCandidate])
+async def get_cc_tree(
+    include_inactive: bool = False,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.trees.service import cc_reference_scope
+
+    return _tree_candidates(await cc_reference_scope(user, db), include_inactive)
+
+
+def _tree_candidates(scope, include_inactive):
+    kept = scope.visible if include_inactive else scope.enabled
+    nodes = {}
+    roots = []
+    for row in scope.rows:
+        if row.id not in kept:
+            continue
+        parent = nodes.get(row.parent_id)
+        node = TreeCandidate(id=row.id, name=row.name, code=row.code, is_active=row.is_active,
+                            parent_id=parent.id if parent else None, level=parent.level + 1 if parent else 0,
+                            is_leaf=True, can_select=row.id in scope.selectable,
+                            can_include_descendants=row.id in scope.expandable, can_unlimited=scope.unlimited)
+        nodes[row.id] = node
+        if parent:
+            parent.children.append(node)
+            parent.is_leaf = False
+        else:
+            roots.append(node)
+    return roots
 
 
 # ===== distinct 值枚举（给「管理人员范围」筛选下拉用）=====
@@ -463,8 +507,20 @@ def _roster_status_column(model):
     )
 
 
+async def _person_candidate_scope(user: User = Depends(require_op('system.scopes', 'V')), db: AsyncSession = Depends(get_session)):
+    from app.trees.service import person_candidate_access
+    return await person_candidate_access(user, db)
+
+
+def _person_clause(access, *fields):
+    clause, blocked = access
+    if blocked.intersection(fields):
+        raise HTTPException(403, '无权查看相应人员字段')
+    return clause
+
+
 async def _distinct_values_by_column(
-    column_code: str, include_inactive: bool, db: AsyncSession
+    column_code: str, include_inactive: bool, db: AsyncSession, access
 ) -> list[DistinctValueOut]:
     """通用 distinct 查询：从 emp_realtime_roster 实体列取某字段的 distinct 值
 
@@ -478,7 +534,7 @@ async def _distinct_values_by_column(
     total_count = func.count().label("total_count")
     stmt = (
         select(value_expr.label("value"), active_count, total_count)
-        .where(value_expr.is_not(None), value_expr != "")
+        .where(_person_clause(access, column_code, status_expr.clause.key), value_expr.is_not(None), value_expr != "")
         .group_by(value_expr)
         .order_by(active_count.desc(), value_expr.asc())
     )
@@ -498,21 +554,21 @@ async def _distinct_values_by_column(
 @router.get("/employment-type", response_model=list[DistinctValueOut])
 async def get_employment_types(
     include_inactive: bool = False,
-    _: User = Depends(current_user),
+    access=Depends(_person_candidate_scope),
     db: AsyncSession = Depends(get_session),
 ) -> list[DistinctValueOut]:
     """用工类型 distinct 值（来源：emp_realtime_roster.employee_type）"""
-    return await _distinct_values_by_column("employee_type", include_inactive, db)
+    return await _distinct_values_by_column("employee_type", include_inactive, db, access)
 
 
 @router.get("/employment-entity", response_model=list[DistinctValueOut])
 async def get_employment_entities(
     include_inactive: bool = False,
-    _: User = Depends(current_user),
+    access=Depends(_person_candidate_scope),
     db: AsyncSession = Depends(get_session),
 ) -> list[DistinctValueOut]:
     """用工主体 distinct 值（来源：emp_realtime_roster.company_name）"""
-    return await _distinct_values_by_column("company_name", include_inactive, db)
+    return await _distinct_values_by_column("company_name", include_inactive, db, access)
 
 
 class PersonOut(BaseModel):
@@ -527,7 +583,7 @@ async def get_persons(
     include_inactive: bool = False,
     keyword: str | None = None,
     limit: int = 200,
-    _: User = Depends(current_user),
+    access=Depends(_person_candidate_scope),
     db: AsyncSession = Depends(get_session),
 ) -> list[PersonOut]:
     """人员姓名 distinct 值（来源：emp_realtime_roster.full_name）
@@ -545,7 +601,7 @@ async def get_persons(
     active_expr = func.bool_or(status_expr != "离职").label("active")
     stmt = (
         select(name_expr.label("value"), department_expr.label("department"), active_expr)
-        .where(name_expr.is_not(None), name_expr != "")
+        .where(_person_clause(access, 'full_name', 'company_org', status_expr.clause.key), name_expr.is_not(None), name_expr != "")
         .group_by(name_expr, department_expr)
         .order_by(active_expr.desc(), name_expr.asc())
         .limit(limit)

@@ -40,7 +40,7 @@ const tree = [
 beforeEach(() => {
   vi.resetAllMocks()
   menus.length = 0; menus.push({ code: 'people.cost_center', can_create: true, can_update: true, can_delete: true })
-  api.costCenterDirectory.mockResolvedValue({ tree, warnings: [] })
+  api.costCenterDirectory.mockResolvedValue({ tree, warnings: [], local_maintenance: true })
 })
 
 describe('cost center directory shell', () => {
@@ -59,6 +59,67 @@ describe('cost center directory shell', () => {
     expect(api.costCenterDirectory).toHaveBeenCalledWith(true)
     expect(api.costCenterDirectory.mock.calls.filter(([inactive]) => inactive === false)).toHaveLength(2)
     expect((wrapper.vm as any).creating).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('blocks stale parent choices and a switch to externally managed mode', async () => {
+    const wrapper = mount(CostCenter, options); await flushPromises()
+    api.costCenterDirectory.mockResolvedValueOnce({ tree, local_maintenance: false })
+    await wrapper.get('.act-add').trigger('click'); await flushPromises()
+    const dialog = wrapper.findAllComponents(CostCenterCreateDialog).find(d => d.vm.mode === 'addChild')!
+    const vm = dialog.vm as any
+    expect(vm.disabled).toBe(true)
+    expect(vm.nodes).toEqual([])
+    api.costCenterDirectory.mockResolvedValueOnce({ tree: [], local_maintenance: true })
+    await vm.loadParents()
+    expect(vm.disabled).toBe(true)
+    api.costCenterDirectory.mockResolvedValueOnce({ tree: [{ ...tree[0], id: 9, is_active: false, children: tree }], local_maintenance: true })
+    await vm.loadParents()
+    expect(vm.disabled).toBe(true)
+    await vm.loadParents()
+    expect(vm.disabled).toBe(false)
+    vm.parentId = undefined
+    vm.name = '新增'; vm.code = 'NEW'
+    await vm.save()
+    expect(api.createCostCenter).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('never renders an arbitrary server error in the create dialog', async () => {
+    const wrapper = mount(CostCenter, options); await flushPromises()
+    await wrapper.get('.cost-center__create').trigger('click'); await flushPromises()
+    const vm = wrapper.getComponent(CostCenterCreateDialog).vm as any
+    vm.name = '新增'; vm.code = 'NEW'
+    api.createCostCenter.mockRejectedValueOnce({ response: { status: 500, data: { detail: 'private SQL' } } })
+    await vm.save()
+    expect(vm.error).not.toContain('private SQL')
+    expect(vm.name).toBe('新增')
+    wrapper.unmount()
+  })
+
+  it('ignores old saves across a change of identity and blocks double submit and retries after a 403', async () => {
+    const wrapper = mount(CostCenter, options); await flushPromises()
+    await wrapper.get('.cost-center__create').trigger('click'); await flushPromises()
+    const vm = wrapper.getComponent(CostCenterCreateDialog).vm as any
+    let finish!: () => void
+    api.createCostCenter.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    vm.name = '旧'; vm.code = 'OLD'
+    const old = vm.save()
+    await vm.save()
+    expect(api.createCostCenter).toHaveBeenCalledTimes(1)
+    store.user.id++; await flushPromises()
+    await wrapper.get('.cost-center__create').trigger('click'); await flushPromises()
+    vm.name = '新'; vm.code = 'NEW'
+    finish(); await old; await flushPromises()
+    expect((wrapper.vm as any).creating).toBe(true)
+    expect(vm.pending).toBe(false)
+    api.createCostCenter.mockRejectedValueOnce({ response: { status: 403 } })
+    await vm.save(); await vm.save()
+    expect(vm.disabled).toBe(true)
+    expect(vm.nodes).toEqual([])
+    expect((wrapper.vm as any).trees).toEqual([])
+    expect(wrapper.find('.cost-center__create').exists()).toBe(false)
+    expect(api.createCostCenter).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
 
@@ -98,33 +159,40 @@ describe('cost center directory shell', () => {
     wrapper.unmount()
   })
 
-  it('surfaces permission errors without crashing', async () => {
-    api.costCenterDirectory.mockRejectedValueOnce({ response: { data: { detail: { message: '成本中心树未通过健康校验' } } } })
+  it('clears data, dialogs and maintenance rights on a failed identity change', async () => {
     const wrapper = mount(CostCenter, options); await flushPromises()
     const vm = wrapper.vm as any
-    expect(vm.error).toBe('成本中心树未通过健康校验')
+    vm.onDelete(tree[0])
+    api.costCenterDirectory.mockRejectedValueOnce({ response: { status: 403, data: { detail: 'private SQL' } } })
+    store.user.id++
+    await flushPromises()
+    expect(vm.error).toContain('查看权限')
     expect(vm.trees).toHaveLength(0)
+    expect(vm.target).toBeNull()
+    expect(vm.deleting).toBe(false)
+    expect(wrapper.text()).not.toContain('private SQL')
+    expect(wrapper.find('.cost-center__create').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('keeps toolbar and table headers visible while showing health issues', async () => {
-    api.costCenterDirectory.mockRejectedValueOnce({ response: { data: { detail: {
-      message: '成本中心树未通过健康校验，已拒绝返回目录',
-      issues: [
-        { code: 'duplicate_path', message: '名称路径重复，后代展开可能扩大授权', node_id: 2, node_code: 'A1-1' },
-        { code: 'active_under_inactive', message: '启用节点不能挂在停用父节点下', node_id: 3, node_code: 'B1-1' },
-      ],
-    } } } })
+  it('keeps external or unknown ownership read-only even with menu operations', async () => {
+    api.costCenterDirectory.mockResolvedValueOnce({ tree, warnings: [], local_maintenance: false })
     const wrapper = mount(CostCenter, options); await flushPromises()
     const vm = wrapper.vm as any
-    expect(vm.error).toContain('未通过健康校验')
-    expect(vm.issues).toHaveLength(2)
-    // 表头壳（OrganizationTree）与工具栏在错误时仍然渲染
+    expect([vm.canEdit, vm.canAddChild, vm.canDelete]).toEqual([false, false, false])
+    expect(wrapper.find('.cost-center__create').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps toolbar and table headers without exposing structural error details', async () => {
+    api.costCenterDirectory.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+      message: 'private SQL', issues: [{ code: 'cycle', message: 'private', node_code: 'A1-1' }],
+    } } } })
+    const wrapper = mount(CostCenter, options); await flushPromises()
+    expect((wrapper.vm as any).error).toContain('结构异常')
     expect(wrapper.find('.org-tree').exists()).toBe(true)
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(true)
-    // issues 明细渲染
-    expect(wrapper.text()).toContain('duplicate_path')
-    expect(wrapper.text()).toContain('active_under_inactive')
+    expect(wrapper.text()).not.toMatch(/private|A1-1/)
     wrapper.unmount()
   })
 
