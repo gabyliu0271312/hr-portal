@@ -42,6 +42,8 @@ class TreeScope:
                 for i, char in enumerate(row.path):
                     if char == '/':
                         by_path.setdefault(row.path[:i+1], set()).add(row.id)
+        self.descendants = descendants
+        self.by_path = by_path
         self.enabled = self.visible & active
         self.selectable = self.enabled.copy()
         # 旧消费按 path 前缀展开；与真实父链不一致时不能授予“含下级”。
@@ -85,6 +87,117 @@ async def org_scope(user, db, *, lock=False):
     if grants and not scope.permits(grants, False):
         raise HTTPException(403, '组织范围已失效')
     return scope
+
+
+async def org_comparison(user, db):
+    from sqlalchemy import JSON, func, select
+    from app.core.deps import user_has_op
+    from app.data.models import OrgNode
+    from app.scopes.models import ScopeTag, ScopeTagSelection, UserScopeTag
+    from app.warehouse.service.org_hierarchy import resolve_org_hierarchy
+
+    for menu in ('system.scopes', 'people.organization', 'system.users'):
+        if not await user_has_op(user, db, menu, 'V'):
+            raise HTTPException(403, '无组织对照权限')
+
+    org_tags = select(ScopeTag.id).where(ScopeTag.dimension == 'org', ScopeTag.org_scope_enabled)
+    selections = select(ScopeTagSelection.tag_id, ScopeTagSelection.node_id, ScopeTagSelection.include_descendants,
+                        ScopeTagSelection.value_text.is_not(None).label('legacy')).where(ScopeTagSelection.tag_id.in_(org_tags))
+    assignments = select(UserScopeTag.user_id, UserScopeTag.tag_id).where(UserScopeTag.tag_id.in_(org_tags))
+    tags = select(ScopeTag.id, ScopeTag.org_scope_unlimited, ScopeTag.person_scope_enabled).where(ScopeTag.id.in_(org_tags))
+    nodes = select(OrgNode.id, OrgNode.code, OrgNode.name, OrgNode.parent_id, OrgNode.path, OrgNode.level,
+                   OrgNode.is_active).order_by(OrgNode.level, OrgNode.code)
+
+    def snapshot(query):
+        return select(func.json_agg(query.subquery().table_valued(), type_=JSON)).scalar_subquery()
+
+    stmt = select(snapshot(nodes), snapshot(tags), snapshot(selections), snapshot(assignments))
+    if not await scope_filter._is_super_admin(user, db):
+        full = org_tags.join(UserScopeTag, UserScopeTag.tag_id == ScopeTag.id).where(
+            UserScopeTag.user_id == user.id, ScopeTag.org_scope_unlimited, ~ScopeTag.person_scope_enabled,
+            ~select(ScopeTagSelection.id).where(ScopeTagSelection.tag_id == ScopeTag.id).exists())
+        stmt = stmt.where(full.exists())
+    result = (await db.execute(stmt)).one_or_none()
+    if result is None:
+        raise HTTPException(403, '无组织对照权限')
+    from types import SimpleNamespace
+    rows, tags, selections, assignments = [[SimpleNamespace(**item) for item in data or []] for data in result]
+    projections, issues = resolve_org_hierarchy(rows, validate_storage=True)
+    if issues or (rows and not rows[0].is_active):
+        raise HTTPException(409, '组织树结构异常，停止对照')
+    expected = {}
+    if rows:
+        root = rows[0]
+        expected[root.id] = f'/{root.name}/'
+        for p in projections:
+            expected[p['node_id']] = expected[root.id] + '/'.join(
+                p[f'org_level_{i}_name'] for i in range(1, p['depth'] + 1)) + '/'
+    return _compare_org_ranges(TreeScope(rows, None), expected, tags, selections, assignments)
+
+
+def _compare_org_ranges(scope, expected, tags, selections, assignments):
+    from collections import defaultdict
+
+    by_id = {r.id: r for r in scope.rows}
+    def codes(ids):
+        return sorted(by_id[i].code for i in ids)
+
+    branches = {}
+    nodes = []
+    for row in scope.rows:
+        old = set()
+        if row.is_active and row.path:
+            old = scope.by_path.get(row.path, set()) if row.path.endswith('/') else {
+                r.id for r in scope.rows if r.is_active and r.path and r.path.startswith(row.path)}
+        new = scope.descendants.get(row.id, set())
+        branches[row.id] = old, new
+        nodes.append(dict(id=str(row.id), code=row.code, parent_id=str(row.parent_id) if row.parent_id is not None else None,
+                          path=row.path, expected_path=expected[row.id], level=row.level, active=row.is_active,
+                          legacy=codes(old), projected=codes(new)))
+
+    selected = defaultdict(list)
+    for s in selections:
+        selected[s.tag_id].append(s)
+    independent = {}
+    results = []
+    for tag in sorted(tags, key=lambda t: t.id):
+        picks = selected[tag.id]
+        unlimited = tag.org_scope_unlimited
+        mixed = tag.person_scope_enabled
+        old, new = set(), set()
+        invalid = (bool(picks) == unlimited or len({s.node_id for s in picks}) != len(picks)
+                   or any(s.legacy or s.node_id not in scope.enabled for s in picks))
+        for s in picks:
+            node = by_id.get(s.node_id)
+            if not node or unlimited:
+                continue
+            if s.include_descendants:
+                before, after = branches[node.id]
+                old.update(before)
+                new.update(after)
+            else:
+                if node.is_active:
+                    old.add(node.id)
+                if node.id in scope.enabled:
+                    new.add(node.id)
+        results.append(dict(id=str(tag.id), mixed=mixed, unlimited=unlimited, invalid=invalid,
+                            selections=sorted(f'{s.node_id}:{int(s.include_descendants)}' for s in picks if s.node_id in by_id),
+                            legacy=codes(old), projected=codes(new)))
+        if not mixed:
+            independent[tag.id] = None if unlimited else (old, new)
+
+    by_user = defaultdict(list)
+    for binding in assignments:
+        if binding.tag_id in independent:
+            by_user[binding.user_id].append(independent[binding.tag_id])
+    changed = 0
+    for grants in by_user.values():
+        if None in grants or all(a == b for a, b in grants):
+            continue
+        before, after = zip(*grants)
+        if set().union(*before) != set().union(*after):
+            changed += 1
+    return dict(nodes=nodes, tags=results, changed_users=changed)
 
 
 async def cost_center_scope(user, db):

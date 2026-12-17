@@ -9,7 +9,7 @@
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.exc import IntegrityError
@@ -390,6 +390,14 @@ class OrgHierarchyLevelOut(BaseModel):
     depth: int
     is_active: bool
     levels: dict[str, Any]
+
+
+@router.get('/org/comparison')
+async def get_org_comparison(response: Response, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
+    from app.trees.service import org_comparison
+
+    response.headers['Cache-Control'] = 'no-store'
+    return await org_comparison(user, db)
 
 
 @router.get("/org/hierarchy-levels", response_model=list[OrgHierarchyLevelOut])

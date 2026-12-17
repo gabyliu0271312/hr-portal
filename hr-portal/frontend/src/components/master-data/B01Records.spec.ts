@@ -12,7 +12,7 @@ import { distinctApi, treesApi } from '@/api/data'
 const api = vi.hoisted(() => ({ recordEntities: vi.fn(), records: vi.fn(), record: vi.fn(), list: vi.fn(), publish: vi.fn(), recordAccess: vi.fn(), setUserRecordAccess: vi.fn(), scopes: vi.fn(), createScope: vi.fn(), updateScope: vi.fn(), persons: vi.fn() }))
 vi.mock('@/api/masterData', () => ({ masterDataApi: api }))
 vi.mock('@/api/scopes', () => ({ scopesApi: { list: api.scopes, create: api.createScope, update: api.updateScope } }))
-vi.mock('@/api/data', () => ({ treesApi: { costCenter: vi.fn().mockResolvedValue([]), org: vi.fn().mockResolvedValue([]) }, distinctApi: { persons: api.persons, employmentTypes: vi.fn().mockResolvedValue([]), employmentEntities: vi.fn().mockResolvedValue([]) } }))
+vi.mock('@/api/data', () => ({ treesApi: { orgComparison: vi.fn(), costCenter: vi.fn().mockResolvedValue([]), org: vi.fn().mockResolvedValue([]) }, distinctApi: { persons: api.persons, employmentTypes: vi.fn().mockResolvedValue([]), employmentEntities: vi.fn().mockResolvedValue([]) } }))
 vi.mock('@/api/client', () => ({ api: { get: vi.fn().mockResolvedValue({ data: { items: [], total: 0 } }) } }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }, ElMessageBox: { confirm: vi.fn() } }))
@@ -86,6 +86,64 @@ describe('B01.b read-only records and access', () => {
     wrapper.findComponent(EntityDefinitionList).vm.$emit('publish', entity); await flushPromises()
     expect(api.publish).toHaveBeenCalledWith(12, 4)
     expect(wrapper.findComponent(EntityDefinitionList).props('items')[0].published_at).toBeTruthy(); wrapper.unmount()
+  })
+})
+
+describe('B13 organization comparison', () => {
+  const read = vi.mocked(treesApi.orgComparison)
+  const node = { id: '2', code: 'SYNTH', parent_id: '1', path: '/根/甲/', expected_path: '/根/甲/', level: 1, active: true, legacy: ['SYNTH'], projected: ['SYNTH'] }
+  const initial = { nodes: [node], tags: [], changed_users: 0 }
+  const mountPage = () => mount(Scopes, { global: { ...options.global, stubs: { ...stubs, UiDrawerShell: Box,
+    UiTable: defineComponent({ props: ['rows'], template: '<div>{{ JSON.stringify(rows) }}</div>' }) } } })
+  it('compares stable IDs and state only after rechecking access; drops failed reads', async () => {
+    const wrapper = mountPage()
+    try {
+      expect(wrapper.text()).not.toContain('组织树对照')
+      store.menus.push({ code: 'people.organization' }, { code: 'system.users' }); await flushPromises()
+      expect(read).not.toHaveBeenCalled()
+      read.mockResolvedValueOnce(initial)
+      await click(wrapper, '组织树对照')
+      expect(wrapper.text()).toContain('首次读取')
+      read.mockResolvedValueOnce({ ...initial, nodes: [{ ...node, id: '9', active: false }] })
+      await click(wrapper, '重新对照')
+      expect(wrapper.text()).toContain('存续 ID')
+      expect(wrapper.text()).toContain('启停状态')
+      read.mockRejectedValueOnce({ response: { status: 403, data: { detail: 'private' } } })
+      await click(wrapper, '重新对照')
+      expect(wrapper.text()).toContain('无权')
+      expect(wrapper.text()).not.toMatch(/SYNTH|private/)
+      read.mockResolvedValueOnce(initial); await click(wrapper, '重新对照')
+      expect(wrapper.text()).toContain('首次读取')
+    } finally { wrapper.unmount() }
+  })
+  it('separates current range discrepancies from changes since opening, even for equal counts', async () => {
+    store.menus.push({ code: 'people.organization' }, { code: 'system.users' })
+    const wrapper = mountPage()
+    const tag = { id: '12', invalid: false, mixed: false, unlimited: false, selections: ['2:1'], legacy: ['A'], projected: ['B'] }
+    try {
+      read.mockResolvedValueOnce({ ...initial, tags: [tag], changed_users: 1 })
+      await click(wrapper, '组织树对照')
+      expect(wrapper.text()).toContain('− A')
+      expect(wrapper.text()).toContain('+ B')
+      read.mockResolvedValueOnce({ ...initial, nodes: [{ ...node, code: 'NEW' }], tags: [{ ...tag, invalid: true, selections: [] }] })
+      await click(wrapper, '重新对照')
+      for (const text of ['编码变化', '节点消失', '新增节点', '组织段规则变化', '引用失效或冲突', '并集差异账号数变化']) expect(wrapper.text()).toContain(text)
+      read.mockResolvedValueOnce({ ...initial, tags: [tag], changed_users: 1 })
+      await click(wrapper, '重新对照')
+      expect(wrapper.text()).not.toMatch(/编码变化|组织段规则变化|节点消失/)
+      expect(api.createScope).not.toHaveBeenCalled()
+      expect(api.updateScope).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+  it('discards a late read on identity change', async () => {
+    store.menus.push({ code: 'people.organization' }, { code: 'system.users' })
+    const wrapper = mountPage()
+    let finish!: () => void
+    try {
+      read.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(initial) }))
+      await click(wrapper, '组织树对照'); store.user.id++; finish(); await flushPromises()
+      expect(wrapper.text()).not.toContain('首次读取')
+    } finally { wrapper.unmount() }
   })
 })
 
