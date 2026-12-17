@@ -76,6 +76,39 @@ def events(monkeypatch):
     return result
 
 
+def test_project_manager_reads_only_assigned_project_opening_flag():
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from app.performance.auth_context import PerformanceRoleGrant
+    from app.performance.models import PerformanceProject
+
+    class ProjectDb(MemoryDb):
+        async def get(self, model, key):
+            if model is PerformanceProject:
+                return SimpleNamespace(project_ref=f'p{key}')
+            return self.setting
+
+    db = ProjectDb()
+    api = client(db)
+    manager = replace(context(False), permission_codes=('performance.projects.manage',),
+                      role_grants=(PerformanceRoleGrant('performance.project_admin', 'PROJECT', 'p1'),))
+    api.app.dependency_overrides[get_performance_access_context] = lambda: manager
+    path = URL + '/manual-result-opening'
+    assert api.get(path).status_code == api.get(path + '?project_id=2').status_code == 403
+    assert api.get(path + '?project_id=1').json() == {'manual_result_opening_enabled': True}
+    db.setting = PerformanceOtherSetting(manual_result_opening_enabled=False, overdue_single_submission_enabled=True,
+                                         cycle_overdue_submission_override_enabled=True)
+    assert api.get(path + '?project_id=1').json() == {'manual_result_opening_enabled': False}
+    assert api.get(URL).status_code == api.get(URL + '/cycle-overdue').status_code == 403
+    assert api.patch(URL, json={'manual_result_opening_enabled': True}).status_code == 403
+    manager = replace(manager, permission_codes=('performance.cycles.manage',))
+    assert api.get(path).json() == {'manual_result_opening_enabled': False}
+    assert api.get(URL + '/cycle-overdue').json() == {'allowed': True}
+    manager = replace(manager, switch_session_id='s', operator_user_id=2)
+    assert api.get(path).status_code == api.get(URL + '/cycle-overdue').status_code == 403
+    assert db.commits == 0
+
+
 def test_get_defaults_does_not_write():
     db = MemoryDb()
     response = client(db).get(URL)

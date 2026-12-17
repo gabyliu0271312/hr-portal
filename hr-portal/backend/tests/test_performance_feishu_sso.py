@@ -432,7 +432,8 @@ def test_employee_authorization_applies_to_existing_feishu_session_without_grant
 
 def add_portal(api, *, active=True, email='person@example.test'):
     u = User(id=7, display_name='同名', login_name='test7', password_hash='unused', is_active=active, email=email, feishu_user_id='ou_old')
-    api.session.add_all([u, Role(id=5, name='role'), UserRole(user_id=7, role_id=5), Menu(id=2, code='performance.admin', label='Admin'), RoleMenu(id=8, role_id=5, menu_id=2, can_view=True)])
+    api.session.add_all([u, Role(id=5, name='role'), UserRole(user_id=7, role_id=5), Menu(id=2, code='performance.admin', label='Admin'), RoleMenu(id=8, role_id=5, menu_id=2, can_view=True),
+                         Menu(id=12, code='performance.app', label='App'), RoleMenu(id=18, role_id=5, menu_id=12, can_view=True)])
     api.session.commit()
     return u
 
@@ -493,6 +494,52 @@ def test_switch_operator_is_shared_without_exchanging_the_employee_token(api, mo
         event.remove(IdentitySwitchSession, 'load', utc_expiry)
 
 
+@pytest.mark.parametrize('has_portal', [False, True])
+def test_internal_admin_and_configured_project_admin(api, has_portal):
+    from app.performance.models import PerformanceProject
+    from app.performance.projects_router import get_project
+    api.client.app.get('/test/projects/{project_id}')(get_project)
+    if has_portal:
+        add_portal(api)
+    h = auth(callback(api).json()['access_token'])
+    ctx = lambda: api.client.get(AUTH + '/context', headers=h).json()
+    PerformanceProject.__table__.create(api.session.get_bind())
+    project = PerformanceProject(id=1, cycle_ref='mine', project_ref='p1', name='项目', administrator_employee_nos=['0009'])
+    role = PerformanceRole(id=602, code='performance.project_admin', name='项目管理员', is_system=True,
+                           function_permission_keys=['performance.backend.cycles-projects'])
+    api.session.add_all([
+        role, project,
+        PerformanceProject(id=2, cycle_ref='mine', project_ref='p2', name='同周期', administrators=['同名']),
+        PerformanceProject(id=3, cycle_ref='other', project_ref='p3', name='无快照', administrator_employee_nos=['0009']),
+        PerformanceAuthorizationSnapshot(id=1, cycle_ref='mine'),
+        PerformanceAuthorizationSnapshotPerson(id=2, snapshot_id=1, employee_no='0009', display_name='同名'),
+        PerformancePermission(id=602, name='管理项目', category='project', code='performance.projects.manage'),
+        PerformanceRolePermission(role_id=602, permission_id=602),
+        PerformanceRole(id=604, code='custom.reader', name='其他项目角色'),
+        PerformanceRoleAssignment(id=604, subject_type='PORTAL_USER', subject_id=7,
+                                  role_id=604, scope_type='PROJECT', scope_ref='p2'),
+    ])
+    api.session.commit()
+    assert api.client.get('/test/projects/1', headers=h).status_code == 200
+    assert api.client.get('/test/projects/2', headers=h).status_code == 403
+    assert api.client.get('/test/projects/3', headers=h).status_code == 403
+    assert ctx()['role_grants'] == [{'code': role.code, 'scope_type': 'PROJECT', 'scope_ref': 'p1'}]
+    assert ctx()['permission_codes'] == ['performance.projects.manage']
+    assert api.client.get('/manage', headers=h).status_code == 403
+    role.is_active = False; api.session.commit()
+    assert not ctx()['role_grants']
+    role.is_active = True; project.administrator_employee_nos = []; api.session.commit()
+    assert not ctx()['permission_codes']
+    api.session.add_all([
+        PerformanceRole(id=603, code='performance.admin', name='绩效管理员', is_system=True),
+        PerformancePermission(id=603, name='管理配置', category='admin', code='performance.configuration.manage'),
+        PerformanceRolePermission(role_id=603, permission_id=603),
+        PerformanceRoleAssignment(id=603, subject_type='EMPLOYEE', subject_id=91, subject_employee_no='0009', role_id=603),
+    ]); api.session.commit()
+    assert api.client.get('/manage', headers=h).status_code == 200
+    assert ctx()['can_switch_to_portal'] is has_portal
+
+
 def test_live_switch_and_admin_eligibility(api):
     u = add_portal(api, active=False)
     login = callback(api)
@@ -502,7 +549,7 @@ def test_live_switch_and_admin_eligibility(api):
     assert api.client.get('/manage', headers=h).status_code == 403
     u.is_active = True; api.session.commit()
     assert api.client.get(url, headers=h).json()['can_switch_to_portal']
-    assert api.client.get('/manage', headers=h).status_code == 200
+    assert api.client.get('/manage', headers=h).status_code == 403
     target = api.client.post(switch, headers=h).json()['access_token']
     assert api.client.get('/portal', headers=auth(target)).json() == 7
     assert decode_token_payload(target)['exp'] == decode_token_payload(token)['exp']

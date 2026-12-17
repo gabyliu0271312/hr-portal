@@ -69,6 +69,14 @@ describe('AppSwitcher', () => {
     await wrapper.findAll('.app-switcher__item')[1].trigger('click')
     expect(push).toHaveBeenCalledWith({ path: '/performance/feishu/entry', query: { from: 'portal' } })
   })
+  it('仅有旧绩效后台菜单不能切换到绩效', async () => {
+    userStore.menus = [{ code: 'performance.admin' }]
+    const wrapper = mount(AppSwitcher, { props: { current: 'portal' }, global: { stubs: { Teleport: TeleportStub } } })
+    await wrapper.get('.app-switcher__trigger').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.app-switcher__panel').exists()).toBe(false)
+  })
+
   it('仅当前一个应用时不弹窗（点击无反应）', async () => {
     userStore.menus = []
     const wrapper = mount(AppSwitcher, { props: { current: 'portal' }, global: { stubs: { Teleport: TeleportStub } } })

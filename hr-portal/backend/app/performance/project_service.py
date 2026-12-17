@@ -273,12 +273,16 @@ class PerformanceProjectService:
         )).scalars().all())
         return snapshot, people
 
-    async def evaluator_options(self, cycle: PerformanceCycle, *, keyword: str | None = None) -> dict[str, Any]:
+    async def evaluator_options(self, cycle: PerformanceCycle, *, keyword: str | None = None, scope_rules=None, excluded=()) -> dict[str, Any]:
         needle = keyword.strip().casefold() if keyword is not None else None
         if needle == "":
             return {"people": []}
         _, people = await self._cycle_snapshot_people(cycle)
+        if scope_rules and scope_rules.get("groups"):
+            people = self._matching_people(people, {"evaluator_rules": scope_rules})
         people = self._cycle_eligible_people(people, cycle)
+        if excluded:
+            people = [person for person in people if person.employee_no not in excluded]
         if needle is not None:
             matches = []
             for person in people:

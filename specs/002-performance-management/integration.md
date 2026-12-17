@@ -22,22 +22,7 @@ HR Portal 提供：
 
 ## 2. HR Portal 入口权限接入
 
-现有 HR Portal 权限体系中新增：
-
-```text
-performance.app
-performance.admin
-```
-
-### performance.app
-
-用于控制用户是否能进入绩效管理应用。
-
-### performance.admin
-
-用于控制用户是否能进入绩效后台设置。
-
-注意：进入绩效后台后，具体配置权限仍由绩效系统内部权限控制。
+独立飞书员工不需要 Portal 菜单。未具备独立资格的原 Portal 用户保留 `performance.app` 应用入口；旧 `performance.admin` 菜单不提供应用卡片、后台入口资格或内部权限。后台按[绩效权限模型](permission-model.md)校验。
 
 ## 3. 前端集成
 
@@ -112,8 +97,8 @@ HR Portal 登录
 -> 进入 /performance
 -> 后端根据当前用户查 identity link
 -> 映射绩效人员
--> 判断 performance.app 或 performance.admin
--> 进入绩效系统
+-> 有独立资格时走同人飞书授权；否则校验旧入口 performance.app
+-> 进入绩效系统，按内部权限确定后台可见性
 ```
 
 ### 飞书 SSO 进入
@@ -270,16 +255,10 @@ specs/001-hr-permission-portal/application-access-model.md
 核心原则：
 
 ```text
-HR Portal 决定用户能不能进入绩效管理。
-绩效管理决定用户进入后能做什么。
+HR Portal 决定本人能否登录 Portal，创梦绩效独立核验员工登录资格和内部管理权限。
 ```
 
-HR Portal 侧只控制应用入口和后台入口：
-
-```text
-performance.app
-performance.admin
-```
+旧 Portal 入口只认 `performance.app`；`performance.admin` 菜单不参与绩效鉴权。
 
 绩效系统内部继续控制：
 
@@ -310,6 +289,7 @@ recruitment.admin
 training.app
 training.admin
 ```
+
 ## 13. 视觉风格接入
 
 绩效管理作为大型独立应用，应继承 HR Portal 统一设计系统，而不是单独定义一套视觉主题。

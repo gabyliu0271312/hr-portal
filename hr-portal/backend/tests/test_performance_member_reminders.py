@@ -1602,7 +1602,7 @@ async def test_batch_owner_loader_uses_current_account_permissions_mapping(envir
     from app.core import deps
     db, _, _ = environment
     db.get = AsyncMock(return_value=SimpleNamespace(is_active=True, display_name="当前姓名"))
-    monkeypatch.setattr(deps, "user_has_op", AsyncMock(side_effect=[True, False]))
+    monkeypatch.setattr(deps, "user_has_op", AsyncMock(return_value=True))
     monkeypatch.setattr(batch, "load_active_authorization", AsyncMock(return_value=((), ("fresh.permission",))))
     mapping = AsyncMock(return_value="CURRENT")
     monkeypatch.setattr(batch, "resolve_performance_employee_no", mapping)

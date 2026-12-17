@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.integrations.feishu.models import FeishuNotificationLog
 from app.performance.auth_context import (
-    PERFORMANCE_PORTAL_ADMIN_PERMISSIONS, PerformanceAccessContext,
+    PerformanceAccessContext,
     load_active_authorization, resolve_performance_employee_no,
 )
 from app.scheduler.models import ScheduledJob
@@ -211,18 +211,11 @@ async def load_owner(db, owner):
     user = await db.get(User, subject_id)
     if user is None or not user.is_active:
         raise HTTPException(403, "REMINDER_OWNER_INACTIVE")
-    entries = []
-    for code in ("performance.app", "performance.admin"):
-        if await user_has_op(user, db, code, "V"):
-            entries.append(code)
-    entries = tuple(entries)
-    if not entries:
+    if not await user_has_op(user, db, "performance.app", "V"):
         raise HTTPException(403, "REMINDER_OWNER_ENTRY_FORBIDDEN")
     grants, permissions = await load_active_authorization(db, subject_type, subject_id)
-    if "performance.admin" in entries:
-        permissions = tuple(dict.fromkeys((*permissions, *PERFORMANCE_PORTAL_ADMIN_PERMISSIONS)))
     context = PerformanceAccessContext(subject_type=subject_type, subject_id=subject_id, display_name=user.display_name,
-        account_type=None, portal_entry_permissions=entries, role_grants=grants, permission_codes=permissions,
+        account_type=None, portal_entry_permissions=("performance.app",), role_grants=grants, permission_codes=permissions,
         management_role=owner.get("management_role"), management_cycle_id=owner.get("management_cycle_id"),
         management_project_id=owner.get("management_project_id"))
     await resolve_performance_employee_no(db, context)

@@ -36,7 +36,7 @@
               :icon="item.icon"
               :expanded="permissionsExpanded"
               :active-key="route.name === 'PerformancePermissionRoleDetail' ? 'PerformancePermissionRoles' : String(route.name || '')"
-              :items="PERFORMANCE_ADMIN_SUBMENU_ITEMS.permissions"
+              :items="permissionItems"
               @activate="navigateSection(item.key)"
               @toggle="toggleSubmenu(item.key)"
               @select="goAdminSubmenu"
@@ -89,6 +89,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { performanceAssessmentMethodSettingsApi } from '@/api/performance'
 import { useRoute, useRouter } from 'vue-router'
+import { canAccessSettingsPage } from '@/utils/performanceSettingsAccess'
 import { useUserStore } from '@/stores/user'
 import UiPersonAvatar from '@/components/ui/UiPersonAvatar.vue'
 import { personAvatarProps } from '@/components/ui/personAvatar'
@@ -105,7 +106,13 @@ import {
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
-const menuItems = computed(() => getPerformanceAdminMenuItems(performanceMetricAssessmentEnabled.value))
+const allowed = (name: string) => canAccessSettingsPage(userStore.performanceContext, name)
+const permissionItems = computed(() => PERFORMANCE_ADMIN_SUBMENU_ITEMS.permissions.filter(item => allowed(item.key)))
+const menuItems = computed(() => getPerformanceAdminMenuItems(performanceMetricAssessmentEnabled.value).filter(item => {
+  if (item.key === 'cycles-projects') return allowed('PerformanceCycles')
+  if (item.key === 'permissions') return permissionItems.value.length > 0
+  return allowed('PerformanceTemplates')
+}))
 const activeSection = ref<PerformanceAdminSection>(DEFAULT_PERFORMANCE_ADMIN_SECTION)
 const evaluationExpanded = ref(false)
 const permissionsExpanded = ref(false)
@@ -113,6 +120,7 @@ const metricManagementExpanded = ref(false)
 const systemExpanded = ref(false)
 
 onMounted(async () => {
+  if (!allowed('PerformanceSystemAssessmentMethod')) return
   try {
     performanceMetricAssessmentEnabled.value = (await performanceAssessmentMethodSettingsApi.get()).metric_assessment_enabled
   } catch {

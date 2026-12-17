@@ -224,9 +224,9 @@ async def test_portal_context_combines_portal_entry_and_performance_roles(monkey
 
 
 @pytest.mark.asyncio
-async def test_portal_admin_entry_grants_default_performance_admin_permissions(monkeypatch):
+async def test_portal_menus_do_not_grant_performance_admin_permissions(monkeypatch):
     async def has_entry(_user, _db, menu_code, _operation):
-        return menu_code == "performance.admin"
+        return menu_code in {"performance.app", "performance.admin"}
 
     async def fake_authorization(_db, subject_type, subject_id):
         assert (subject_type, subject_id) == ("PORTAL_USER", 8)
@@ -242,15 +242,8 @@ async def test_portal_admin_entry_grants_default_performance_admin_permissions(m
         _ContextDb(portal_user=portal_user),
     )
 
-    assert context.portal_entry_permissions == ("performance.admin",)
-    assert set(context.permission_codes) == {
-        "performance.authorization.manage",
-        "performance.configuration.manage",
-        "performance.cycles.manage",
-        "performance.projects.manage",
-        "performance.audit.view",
-    }
-    assert "performance.admin_accounts.manage" not in context.permission_codes
+    assert context.portal_entry_permissions == ("performance.app",)
+    assert context.permission_codes == ()
 
 
 @pytest.mark.asyncio
