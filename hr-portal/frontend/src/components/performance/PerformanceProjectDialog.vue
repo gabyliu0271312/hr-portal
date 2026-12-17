@@ -38,7 +38,8 @@ const form = reactive({ name: '', description: '', administratorNos: [] as strin
 const submitted = ref(false)
 const error = computed(() => submitted.value && !form.name.trim() ? '请输入项目名称' : '')
 const dataManagersError = computed(() => !form.dataManagers.length ? '请选择谁可管理人员绩效数据' : '')
-const scopeLocked = computed(() => props.mode === 'edit' && ['STARTED', 'ARCHIVED'].includes(props.project?.status || ''))
+const accessLocked = computed(() => props.mode === 'edit' && props.project?.can_manage_access === false)
+const scopeLocked = computed(() => accessLocked.value || props.mode === 'edit' && ['STARTED', 'ARCHIVED'].includes(props.project?.status || ''))
 function updateScopeLimited(value: boolean) { if (!props.saving && !scopeLocked.value) form.scopeLimited = value }
 function updateScopeRules(value: PerformanceAudienceGroup[]) { if (!props.saving && !scopeLocked.value) form.scopeRules = value }
 const scopeError = computed(() => submitted.value && !scopeLocked.value && form.scopeLimited && (!form.scopeRules.length || form.scopeRules.some(group => !group.conditions.length || group.conditions.some(condition => !condition.field || !condition.values.length))) ? '请完善限定考核范围条件' : '')
@@ -81,7 +82,7 @@ function submit() {
     ...(props.mode !== 'edit' || JSON.stringify(form.administratorNos) !== JSON.stringify(props.project?.administrator_employee_nos ?? [])
       ? { administrator_employee_nos: [...form.administratorNos] } : {}),
     ...(props.mode !== 'create' && form.unresolved.length !== originalUnresolved.value.length ? { unresolved_administrators: [...form.unresolved] } : {}),
-    data_managers: form.dataManagers,
+    ...(!accessLocked.value ? { data_managers: form.dataManagers } : {}),
     ...(scopeLocked.value ? {} : { scope_limited: form.scopeLimited, scope_rules: form.scopeLimited ? { groups: form.scopeRules } : { groups: [] } }),
   })
 }
@@ -131,7 +132,7 @@ watch(() => [props.modelValue, props.project], () => {
           :options="administratorChoices.options"
           placeholder="请选择项目管理员"
           empty-text="周期人员快照中暂无匹配人员"
-          :disabled="saving"
+          :disabled="saving || accessLocked"
           open-on-search
           :remote-search="false"
           multiple
@@ -139,13 +140,13 @@ watch(() => [props.modelValue, props.project], () => {
         />
         <div v-if="form.unresolved.length" aria-label="待确认旧姓名">
           <p class="project-scope-limit__description">待确认的旧姓名尚未授权。要授权，请按工号选择人员；核实后可移除旧姓名。</p>
-          <PerformanceSelectTag v-for="(name, index) in form.unresolved" :key="index" :label="name" :disabled="saving" @remove="form.unresolved.splice(index, 1)" />
+          <PerformanceSelectTag v-for="(name, index) in form.unresolved" :key="index" :label="name" :disabled="saving || accessLocked" @remove="form.unresolved.splice(index, 1)" />
         </div>
       </PerformanceFormItem>
       <PerformanceFormItem label="谁可管理人员绩效数据" required :invalid="Boolean(dataManagersError)" :error-message="dataManagersError" error-id="project-data-managers-error">
         <div class="project-data-managers" role="group" aria-label="谁可管理人员绩效数据" aria-required="true" :aria-invalid="Boolean(dataManagersError)">
           <div v-for="option in dataManagerOptions" :key="option.value" class="project-data-manager-option">
-            <PerformanceCheckbox :model-value="form.dataManagers.includes(option.value)" :label="option.label" :disabled="saving" @update:model-value="toggleDataManager(option.value, $event)" />
+            <PerformanceCheckbox :model-value="form.dataManagers.includes(option.value)" :label="option.label" :disabled="saving || accessLocked" @update:model-value="toggleDataManager(option.value, $event)" />
             <p>{{ option.value === 'PROJECT_ADMIN' ? '可管理被评估人在本周期的绩效数据，具体权限以权限管理模块配置为准' : '可管理本项目业务团队成员在本周期的绩效数据（包含对应部门负责人），具体权限以权限管理模块配置为准' }}</p>
           </div>
         </div>
@@ -153,7 +154,8 @@ watch(() => [props.modelValue, props.project], () => {
       <div class="project-scope-limit__field" :class="{ 'project-scope-limit__field--invalid': Boolean(scopeError) }">
         <div class="project-scope-limit__label-row"><span class="project-scope-limit__label">限定考核范围</span><UiSwitch :model-value="form.scopeLimited" aria-label="限定考核范围" :disabled="saving || scopeLocked" @update:model-value="updateScopeLimited" /></div>
         <p class="project-scope-limit__description">开启后，只能在限定范围内圈选被评估人</p>
-        <p v-if="scopeLocked" class="project-scope-limit__description" role="status">项目已启动，限定考核范围不可修改。如需调整人员，请前往前台「项目管理」。</p>
+        <p v-if="accessLocked" class="project-scope-limit__description" role="status">仅周期管理员可修改项目授权和限定考核范围。</p>
+        <p v-else-if="scopeLocked" class="project-scope-limit__description" role="status">项目已启动，限定考核范围不可修改。如需调整人员，请前往前台「项目管理」。</p>
         <PerformanceAudienceRuleEditor
           v-if="form.scopeLimited"
           :model-value="form.scopeRules"

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.db import get_session
 from app.performance.auth_context import (
     PerformanceAccessContext,
+    project_settings_context,
     require_performance_permission,
     resolve_trusted_performance_actor,
 )
@@ -137,6 +138,30 @@ async def _context(
     ),
 ) -> PerformanceAccessContext:
     return context
+
+
+@router.get('/manual-result-opening')
+async def manual_result_opening(
+    project_id: int | None = None,
+    context: PerformanceAccessContext = Depends(project_settings_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.project_service import PerformanceProjectService
+    from app.performance.projects_router import _can_manage_project, _get_project
+
+    if 'performance.cycles.manage' not in context.permission_codes:
+        if project_id is None or not _can_manage_project(context, await _get_project(db, project_id)):
+            raise HTTPException(403, '无权管理当前项目')
+    return {'manual_result_opening_enabled': await PerformanceProjectService.manual_result_opening_enabled(db)}
+
+
+@router.get('/cycle-overdue')
+async def cycle_overdue(
+    _: PerformanceAccessContext = Depends(require_performance_permission('performance.cycles.manage')),
+    db: AsyncSession = Depends(get_session),
+):
+    setting = await db.get(PerformanceOtherSetting, 1)
+    return {'allowed': bool(setting and setting.overdue_single_submission_enabled and setting.cycle_overdue_submission_override_enabled)}
 
 
 @router.get("/reviewer-360-tags", response_model=Reviewer360TagsOut)

@@ -482,10 +482,20 @@ async def get_performance_access_context(
     return context
 
 
+def require_settings_identity(context):
+    if context.switch_session_id or context.operator_user_id or context.management_role:
+        raise HTTPException(403, "当前身份不能访问绩效后台设置")
+
+
 async def project_settings_context(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
+    require_settings_identity(context)
+    return await settings_access_context(context, db)
+
+
+async def settings_access_context(context, db):
     from app.performance.models import PerformanceProject
     from app.performance.project_administrators import is_project_administrator
     from app.performance.seed import PERFORMANCE_PROJECT_ADMIN_ROLE_CODE
@@ -539,6 +549,7 @@ def require_performance_permission(permission_code: str):
     async def dependency(
         context: PerformanceAccessContext = Depends(get_performance_access_context),
     ) -> PerformanceAccessContext:
+        require_settings_identity(context)
         if permission_code not in context.permission_codes:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

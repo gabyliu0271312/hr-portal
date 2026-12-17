@@ -362,7 +362,7 @@ async function searchReconsiderationHandlers(keyword: string) {
   reconsiderationSearchResults.value = []
   reconsiderationSearching.value = true
   try {
-    const people = await performanceProjectApi.searchEvaluatorPeople(props.cycleId, query)
+    const people = await performanceProjectApi.searchEvaluatorPeople(props.cycleId, query, props.projectId)
     if (version !== reconsiderationSearchVersion) return
     reconsiderationSearchResults.value = people.map(person => ({
       value: person.value,

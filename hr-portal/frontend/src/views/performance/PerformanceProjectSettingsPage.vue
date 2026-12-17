@@ -387,7 +387,7 @@ async function loadManualOpeningSetting() {
   manualOpeningSettingLoaded.value = false
   manualOpeningError.value = ''
   try {
-    manualResultOpeningEnabled.value = (await performanceOtherSettingsApi.get()).manual_result_opening_enabled
+    manualResultOpeningEnabled.value = (await performanceOtherSettingsApi.manualResultOpening(projectId.value)).manual_result_opening_enabled
     manualOpeningSettingLoaded.value = true
   } catch {
     manualOpeningError.value = '组织设置加载失败，暂时无法选择手动开通'
@@ -412,7 +412,7 @@ async function loadTemplateWorkflow() {
     flowError.value = error?.response?.data?.detail?.message || '绩效模板流程加载失败，请稍后重试'
   } finally { if (requestedTemplateId === form.template_id) flowLoading.value = false }
 }
-async function loadEvaluatorOptions() { if (!cycleId.value || evaluatorOptionsLoaded.value || evaluatorOptionsLoading.value) return; evaluatorOptionsLoading.value = true; try { evaluatorOptions.value = await performanceProjectApi.listEvaluatorOptions(cycleId.value); evaluatorOptionsLoaded.value = true; notice.value = '' } catch (error: any) { notice.value = error?.response?.data?.detail || '被评估人名单加载失败，请稍后重试' } finally { evaluatorOptionsLoading.value = false } }
+async function loadEvaluatorOptions() { if (!cycleId.value || evaluatorOptionsLoaded.value || evaluatorOptionsLoading.value) return; evaluatorOptionsLoading.value = true; try { evaluatorOptions.value = await performanceProjectApi.listEvaluatorOptions(cycleId.value, projectId.value); evaluatorOptionsLoaded.value = true; notice.value = '' } catch (error: any) { notice.value = error?.response?.data?.detail || '被评估人名单加载失败，请稍后重试' } finally { evaluatorOptionsLoading.value = false } }
 async function loadProject() {
   if (!projectId.value) return
   try {

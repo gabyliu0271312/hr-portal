@@ -29,6 +29,46 @@ def _payload(**overrides):
 
 
 @pytest.mark.asyncio
+async def test_cycle_template_options_are_read_only_and_scoped(monkeypatch):
+    import httpx
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from sqlalchemy import JSON, Integer, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from app.performance import cycles_router as routes
+    from app.performance.auth_context import PerformanceAccessContext
+    from app.performance.models import PerformanceTemplate
+    from app.performance.template_workflow_service import PerformanceTemplateWorkflowService
+
+    engine = create_engine('sqlite://')
+    table = Table(PerformanceTemplate.__tablename__, MetaData(), *(Column(
+        c.name, Integer() if c.primary_key else JSON() if isinstance(c.type, JSONB) else c.type,
+        primary_key=c.primary_key) for c in PerformanceTemplate.__table__.columns))
+    table.create(engine)
+    app = FastAPI()
+    app.include_router(routes.router)
+    manager = PerformanceAccessContext('PORTAL_USER', 1, '管理员', None, (), (), ('performance.cycles.manage',))
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: manager
+    monkeypatch.setattr(PerformanceCycleService, 'get_cycle', AsyncMock(return_value=SimpleNamespace(template_ids=[2])))
+    node = {'node_type': 'evaluation', 'executor_types': ['REVIEWER_360'], 'executor_role_code': None, 'node_role_code': None}
+    monkeypatch.setattr(PerformanceTemplateWorkflowService, 'get_nodes', AsyncMock(return_value=([{**node, 'content': ['private']}], 0, 0)))
+    path = '/performance/cycles/template-options'
+    with Session(engine) as session:
+        session.execute(table.insert(), [dict(id=i, name=str(i), description='', template_kind=kind, status=status)
+            for i, kind, status in [(1, 'performance', 'active'), (2, 'performance', 'inactive'), (3, 'metric', 'active')]])
+        app.dependency_overrides[routes.get_session] = lambda: SimpleNamespace(execute=AsyncMock(side_effect=session.execute))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as api:
+            assert (await api.get(path)).json() == [{'template_id': 1, 'name': '1', 'description': '', 'status': 'active'}]
+            assert {t['template_id'] for t in (await api.get(path + '?cycle_id=1')).json()} == {1, 2}
+            assert (await api.get(path + '/2/workflow')).status_code == 422
+            assert (await api.get(path + '/3/workflow')).status_code == 422
+            assert (await api.get(path + '/2/workflow?cycle_id=1')).json() == {'nodes': [node]}
+            manager = PerformanceAccessContext('PORTAL_USER', 1, '其他', None, (), (), ('performance.projects.manage',))
+            assert (await api.get(path)).status_code == (await api.get(path + '/1/workflow')).status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_aggregate_dimensions_sql_roundtrip_permission_and_version():
     import httpx
     from fastapi import FastAPI
@@ -901,12 +941,14 @@ class _CycleSummaryDb:
         self.statements = []
 
     async def execute(self, statement):
-        from app.performance.models import PerformanceProject, PerformanceTemplateWorkflow
+        from app.performance.models import PerformanceProject, PerformanceRole, PerformanceTemplateWorkflow
 
         self.statements.append(statement)
         params = statement.compile().params
         query = statement.selects[0] if hasattr(statement, "selects") else statement
         entity = query.column_descriptions[0]["entity"]
+        if entity is PerformanceRole:
+            return SimpleNamespace(all=lambda: [("project-admin", False, [])])
         if entity is PerformanceProject:
             if len(query.column_descriptions) == 2 and query.column_descriptions[0]["name"] == "cycle_ref":
                 states = {(project.cycle_ref, project.status) for project in self.projects
@@ -1011,8 +1053,8 @@ async def test_cycle_list_and_detail_return_only_visible_administrator_avatars(m
     cache = AsyncMock(return_value=avatars)
     monkeypatch.setattr("app.people_avatar.load_avatar_fields", cache)
     context = SimpleNamespace(permission_codes=("performance.projects.manage",), subject_type="PORTAL_USER", subject_id=1,
-        effective_employee_no="ADMIN", operator_user_id=None, switch_session_id=None, feishu_employee_session=False, role_grants=[
-        SimpleNamespace(scope_type="PROJECT", scope_ref=p.project_ref) for p in (projects[0], projects[2])])
+        effective_employee_no="ADMIN", operator_user_id=None, switch_session_id=None, management_role=None, feishu_employee_session=False, role_grants=[
+        SimpleNamespace(code="project-admin", scope_type="PROJECT", scope_ref=p.project_ref) for p in (projects[0], projects[2])])
     app = FastAPI()
     app.include_router(cycles_router.router)
     app.dependency_overrides[cycles_router.get_session] = lambda: db

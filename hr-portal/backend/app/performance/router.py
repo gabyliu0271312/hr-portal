@@ -18,7 +18,7 @@ from app.core.jwt import (TOKEN_SUBJECT_TYPE_PORTAL_USER, create_access_token, c
                           create_performance_system_access_token, decode_token_payload)
 from app.performance.auth_context import (
     PerformanceAccessContext,
-    get_performance_access_context, project_settings_context,
+    get_performance_access_context, settings_access_context,
     performance_admin_preview_enabled,
     require_performance_permission,
     resolve_trusted_performance_actor,
@@ -229,9 +229,10 @@ async def performance_feishu_logout(request: Request, context: PerformanceAccess
 
 @router.get("/context", response_model=PerformanceAccessContextOut)
 async def get_context(
-    context: PerformanceAccessContext = Depends(project_settings_context),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ) -> PerformanceAccessContextOut:
+    context = await settings_access_context(context, db)
     result = PerformanceAccessContextOut(
         subject_type=context.subject_type,
         subject_id=context.subject_id,

@@ -18,6 +18,8 @@
   - 验收标准：后端 API 以访问上下文而非前端菜单判断权限。
   - 2026-12-17 T02/T03、CR-022 独立授权：移除 Portal 菜单对请求、预览、切换身份、异步催办的补权。项目设置使用内部角色权限和周期快照核对管理员工号，范围不用于前台数据授权。无表结构变更、无授权迁移，未删除旧菜单。
   - 本地证据：pytest（auth_context、feishu_sso、member_reminders、projects、cycles 定向）114 通过、1 警告；`test_internal_admin_and_configured_project_admin` 用 FastAPI、SQLite 和模拟飞书验证有/无 Portal、指定项目 200、同周期其他角色项目/无快照项目 403、停用角色及移除工号即时撤权。Vitest 后台入口、应用切换、路由、飞书会话及周期页去重 160 通过，vue-tsc 通过。隔离 Chromium 真实页面配模拟 API：四类管理员从右上角打开新标签，项目管理员只见周期与项目且不能直达角色页，撤权刷新及仅旧菜单拒绝。表格增量 0 违规；整文件 UI 检查 242 处硬编码均命中主线已有行。未验收真实租户、生产权限或部署。
+  - PR #172 复核（2026-12-17）：`test_scoped_project_settings_permissions` 经 FastAPI 与 SQLite 验证模拟身份、前台管理视角、越权改授权字段均 403；候选、搜索、预览、冲突和排除遵循库内项目范围和本人回避。普通描述可保存，回读授权不变、员工审计为可信工号。`test_cycle_template_options_are_read_only_and_scoped`、`test_project_manager_reads_only_assigned_project_opening_flag` 验证模板、开关只读并拒绝越权。上述六个绩效测试模块（含 other_settings）定向 383 通过，身份切换控制另 26 通过，两轮共 4 警告、3 项依赖 PostgreSQL 的专项跳过。
+  - 隔离分支 Chromium（本机模拟 API）：独立绩效与标签专属 Portal 在存在另一共享账号时均保持发起身份，普通 Portal 管理员可进入，旧菜单不能补权；项目管理员不能直达角色页，项目名称可编辑、范围锁定，仅读取本项目手动开通开关；仅周期管理可打开新建周期并选择模板，撤权刷新退出后台。与 #173 合并前后会话及路由文件一致。合并冲突解决后 Vitest 10 组 306 通过（含项目改名不回传授权字段、交接失败与重放），vue-tsc 通过，UI 与表格复用增量均为 0 违规。
 
 - [x] PM-001-T03 实现周期快照授权输入与动态身份解析框架
   - 前置任务：PM-001-T01。
