@@ -20,7 +20,8 @@
           <div v-show="dialogStep === 0" class="panel-body">
             <el-alert v-if="config.write_mode === 'replace'" title="旧配置为清表重写，不等于全量同步。请核对后重新选择写入模式。" type="error" :closable="false" />
             <el-alert v-if="config.write_mode === 'current_snapshot'" title="按完整业务主键更新或新增。未核准缺行处理前保留历史记录。" type="info" :closable="false" />
-            <el-alert v-if="config.write_mode === 'period_full_snapshot'" title="仅更新目标期间。期间有缺行且无法核实完整性时，将停止覆盖。" type="warning" :closable="false" />
+            <el-alert v-if="config.write_mode === 'period_full_snapshot'" title="仅更新目标期间。快照不完整或缺少当期历史记录时，停止覆盖。" type="warning" :closable="false" />
+            <el-alert v-if="config.write_mode === 'upsert' || (!config.write_mode && config.target_asset)" title="旧版追加或更新未区分全量和增量。请核对来源和业务主键后明确选择写入模式。" type="warning" :closable="false" />
 
             <div class="field-grid">
               <label class="field field--wide">
@@ -168,7 +169,6 @@ const businessKeyLabels = computed(() => columns.value.filter(column => column.i
 const ingestionMode = computed<IngestionMode | null>({
   get: () => {
     const mode = config.value.write_mode
-    if (mode === 'upsert') return 'incremental_upsert'
     return ['current_snapshot', 'incremental_upsert', 'append', 'period_full_snapshot'].includes(mode) ? mode : null
   },
   set: (mode) => {

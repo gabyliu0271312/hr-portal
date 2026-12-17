@@ -3081,18 +3081,12 @@ async def execute_standardization(
 
 async def _detect_ods_config(ods_table_name: str, db: AsyncSession) -> dict:
     """根据数据源唯一策略解析ODS→DWD有效更新契约。"""
-    from app.data.models import TableColumn, RegisteredTable
+    from app.data.models import RegisteredTable
     from app.datasources.models import DataSource
     from app.datasources.policy import resolve_policy
+    from app.datasources.sync_service import _get_pk_columns
 
-    pk_rows = (
-        await db.execute(
-            select(TableColumn.column_code)
-            .where(TableColumn.table_name == ods_table_name, TableColumn.is_pk_part.is_(True))
-            .order_by(TableColumn.display_order)
-        )
-    ).all()
-    metadata_keys = [r[0] for r in pk_rows]
+    metadata_keys = await _get_pk_columns(ods_table_name, db)
     source = await db.scalar(select(DataSource).where(DataSource.table_name == ods_table_name))
     asset = await db.scalar(select(RegisteredTable).where(RegisteredTable.table_name == ods_table_name))
     is_period = bool(asset and asset.is_period)

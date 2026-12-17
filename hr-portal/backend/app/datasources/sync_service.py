@@ -4,7 +4,7 @@
 - 自动发现：每次同步时检查源端 key，没注册过的先 ALTER TABLE ADD COLUMN，再 INSERT table_columns
 - 业务主键：从 table_columns 中 is_pk_part=true 的列里取值，组合成 pk_hash
 - 若没有任何 PK 列，回退到整行 dict 的稳定 hash
-- 员工实时花名册按 snapshot 处理，每次同步仅保留最新快照
+- 普通快照保留未返回的历史键，期间快照缺行时停止覆盖
 """
 from __future__ import annotations
 
@@ -16,7 +16,10 @@ from datetime import datetime, UTC, date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
-from app.datasources.policy import group_by_fields, require_period_coverage, validate_batch
+from app.datasources.policy import (
+    SNAPSHOT_MODES, group_by_fields, require_period_coverage, require_snapshot_evidence,
+    resolve_policy, snapshot_scope, validate_batch,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -477,7 +480,7 @@ async def _get_pk_columns(table_name: str, db: AsyncSession) -> list[str]:
                 TableColumn.table_name == table_name,
                 TableColumn.is_pk_part.is_(True),
             )
-            .order_by(TableColumn.display_order)
+            .order_by(TableColumn.display_order, TableColumn.id)
         )
     ).all()
     return [r[0] for r in rows]
@@ -645,7 +648,7 @@ async def _dynamic_upsert(
     db: AsyncSession,
     period_ym: str = "",
     column_labels: dict[str, str] | None = None,
-    ingestion_mode: str = "current_snapshot",
+    ingestion_mode: str = "incremental_upsert",
 ) -> int:
     Model = DATA_TABLES.get(table_name)
     if Model is None:
@@ -728,8 +731,8 @@ async def _dynamic_upsert(
                 )
             r[period_col] = normalized
 
-    # 2) 月度表：收口期间列主键
-    await _ensure_period_meta(table_name, db)
+    if ingestion_mode != 'period_full_snapshot':
+        await _ensure_period_meta(table_name, db)
 
     # 3) 取字段元数据/业务主键列，并要求元数据字段都有实体列
     table_columns = await _source_columns(table_name, db)
@@ -741,7 +744,7 @@ async def _dynamic_upsert(
         raise RuntimeError(f"业务表 {table_name} 缺少实体列: {missing_physical}")
     pk_columns = await _get_pk_columns(table_name, db)
 
-    validate_batch(rows, pk_columns, ingestion_mode, cfg["period_col"] if cfg else None, reject_duplicates=ingestion_mode == "period_full_snapshot")
+    validate_batch(rows, pk_columns, ingestion_mode, cfg["period_col"] if cfg else None, reject_duplicates=ingestion_mode in SNAPSHOT_MODES)
     deduped = list({_calc_pk_hash(row, pk_columns): row for row in rows}.items())
     if ingestion_mode == "period_full_snapshot":
         period_col = cfg["period_col"]
@@ -941,7 +944,7 @@ async def _sync_cc_tree_locked(rows: list[dict], db: AsyncSession) -> None:
     - `启用状态` "启用" / "停用"
 
     同 (level, name) 在源端可能多条（编码不同），按 code 分别建节点；父子靠"父级层级 + 父级名字"匹配。
-    同一 code 的节点复用旧 id（scope 等引用不因同步失效），源端消失的 code 删孤儿。
+    同一 code 的节点复用旧 id（scope 等引用不因同步失效），源端缺少既有外部节点时拒绝同步。
     """
     now = datetime.now(UTC)
 
@@ -1005,6 +1008,9 @@ async def _sync_cc_tree_locked(rows: list[dict], db: AsyncSession) -> None:
                 if parent_code != (old_parent.code if old_parent else None):
                     raise ValueError("外部同步不能重新挂接本地成本中心的上级链")
 
+    if any(n.source_mode != "local" and n.code != CC_ROOT_CODE and n.code not in parsed_by_code for n in existing):
+        raise ValueError("成本中心树存在未核准缺行，已停止同步")
+
     # upsert 节点（复用旧 id）
     nodes_by_code: dict[str, CostCenterNode] = {}
     # (level, name) -> [CostCenterNode]，用于父匹配
@@ -1050,12 +1056,6 @@ async def _sync_cc_tree_locked(rows: list[dict], db: AsyncSession) -> None:
             continue
         candidates = by_level_name.get((parent_level, str(parent_name)), [])
         node.parent_id = candidates[0].id if candidates else None
-
-    # 缺行只清理外部节点，本地节点保留。
-    valid_codes = set(nodes_by_code)
-    for n in existing:
-        if n.source_mode != "local" and n.code not in valid_codes:
-            await db.delete(n)
 
     retained = [*nodes_by_code.values(), *local_nodes, *[n for n in existing if n.code == CC_ROOT_CODE]]
     recompute_cost_center_structure(retained)
@@ -1118,7 +1118,7 @@ async def _sync_org_tree(rows: list[dict], db: AsyncSession) -> None:
       level 按 parent_org_code 链路从 RootOrg 向下推算（Root 下第一个业务组织=第 1 级），is_active=(org_status 为启用态)。
     - parent_org_code == 'RootOrg' 或为空 → 父为虚拟根；否则连到对应编码节点。
     - 异常数据（org_code 空、parent 找不到、成环）跳过并 warning，不静默造错树。
-    - 同一 code 的节点复用旧 id（scope 等引用不因同步失效），源端消失的 code 删孤儿。
+    - 同一 code 的节点复用旧 id（scope 等引用不因同步失效），源端缺少既有外部节点时拒绝同步。
     """
     if rows is None:
         rows = []
@@ -1169,6 +1169,9 @@ async def _sync_org_tree(rows: list[dict], db: AsyncSession) -> None:
     # 读现有节点，按 code 复用（保持 id 稳定，避免 scope 引用断裂）
     existing = (await db.execute(select(OrgNode))).scalars().all()
     existing_by_code = {n.code: n for n in existing}
+
+    if existing_by_code.keys() - units.keys() - {_ORG_ROOT_CODE}:
+        raise ValueError("组织树存在未核准缺行，已停止同步")
 
     # 虚拟根（稳定复用）
     root = existing_by_code.get(_ORG_ROOT_CODE)
@@ -1233,12 +1236,6 @@ async def _sync_org_tree(rows: list[dict], db: AsyncSession) -> None:
     for n in code_to_node.values():
         n.is_leaf = n.id not in parents_with_children
     root.is_leaf = root.id not in parents_with_children
-
-    # 删孤儿：code 不在源端的节点
-    valid_codes = set(units) | {_ORG_ROOT_CODE}
-    for n in existing:
-        if n.code not in valid_codes:
-            await db.delete(n)
 
     await db.flush()
     await _recompute_tree_paths(OrgNode, db)
@@ -1527,7 +1524,6 @@ async def _sync_to_table_impl(
     if table_name not in DATA_TABLES:
         raise RuntimeError(f"暂不支持的业务表: {table_name}")
 
-    from app.datasources.policy import resolve_policy
     policy = resolve_policy(
         ingestion_mode=ingestion_mode,
         sync_semantics=sync_semantics,
@@ -1541,7 +1537,16 @@ async def _sync_to_table_impl(
     if source_type == "upload":
         return 0, "内部上传类型暂不支持「立即拉取」，请使用 Excel 上传接口"
 
-    # 拉数据
+    if policy.business_key_fields and list(policy.business_key_fields) != await _get_pk_columns(table_name, db):
+        raise ValueError("来源与资产业务主键不一致，请重新确认")
+    settings = dict(settings)
+    saved_scope = settings.pop("_snapshot_scope", None)
+    wiki_scope = None
+    if source_type == 'feishu_sheet' and ingestion_mode in SNAPSHOT_MODES and isinstance(saved_scope, dict):
+        wiki_scope = saved_scope.get('wiki')
+        saved_scope = saved_scope.get('config')
+    if ingestion_mode in SNAPSHOT_MODES and saved_scope != snapshot_scope([table_name, source_type, settings]):
+        raise ValueError("快照来源范围未确认或已变化，请核对来源并重新保存同步方式")
     client = make_client(source_type, settings, secrets)
     if hasattr(client, "get_grid_data"):
         # 预加载 UUID→英文code、中文名→英文code 映射,让 client 把北森数据 key 翻译成英文 code
@@ -1559,6 +1564,15 @@ async def _sync_to_table_impl(
         rows = await client.get_grid_data(
             uuid_to_code=uuid_to_code, title_to_code=title_to_code
         )
+    elif source_type == 'feishu_sheet' and ingestion_mode in SNAPSHOT_MODES:
+        key_fields = dict((await db.execute(
+            select(TableColumn.column_code, TableColumn.column_label)
+            .where(TableColumn.table_name == table_name, TableColumn.is_pk_part.is_(True))
+            .order_by(TableColumn.display_order, TableColumn.id)
+        )).all())
+        if not key_fields or (policy.business_key_fields and list(key_fields) != list(policy.business_key_fields)):
+            raise ValueError('飞书表格快照业务主键未登记或已变化')
+        rows = await client.fetch(snapshot=True, key_fields=key_fields, wiki_scope=wiki_scope)
     elif hasattr(client, "fetch"):
         rows = await client.fetch()
     else:
@@ -1566,12 +1580,13 @@ async def _sync_to_table_impl(
 
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("同步批次结构无效")
+    if ingestion_mode in SNAPSHOT_MODES:
+        evidence = getattr(client, "snapshot_evidence", None)
+        require_snapshot_evidence(ingestion_mode, rows, evidence)
+        if evidence.scope != snapshot_scope(settings):
+            raise ValueError("快照来源范围不一致，已停止同步")
     if not rows:
-        if ingestion_mode in {"current_snapshot", "period_full_snapshot"}:
-            raise ValueError("快照不允许空数据批次")
         return 0, "未返回变更记录"
-    if policy.business_key_fields and list(policy.business_key_fields) != await _get_pk_columns(table_name, db):
-        raise ValueError("来源与资产业务主键不一致，请重新确认")
 
     # 丢弃表头未翻译的 UUID 噪音列（含将来接口新增的同类列）
     _strip_uuid_columns(rows or [])
@@ -1588,7 +1603,6 @@ async def _sync_to_table_impl(
     # 注入 scope_role 用的稳定 code（落库前一次性算好）
     _inject_scope_codes(table_name, rows or [])
 
-    # 月度表：inject 类型自动注入期间实体列；field 类型接口自带，直接读第一行值
     period_cfg = PERIOD_TABLES.get(table_name)
     actual_periods: set[str] = set()
     cur_ym = ""
@@ -1602,12 +1616,6 @@ async def _sync_to_table_impl(
                     {**r, period_col: cur_ym} for r in rows if isinstance(r, dict)
                 ]
             actual_periods.add(cur_ym)
-        else:
-            # field 模式：从第一行数据里读月份值（用于孤儿删除范围）
-            if rows:
-                first = rows[0] if isinstance(rows[0], dict) else {}
-                raw_ym = str(first.get(period_col, ""))
-                cur_ym = _normalize_yyyymm(raw_ym) if raw_ym else ""
 
     # 源端字段黑名单：永久丢弃（如成本中心「启用状态」改本地手工维护，北森不再同步）
     drop_set = SOURCE_DROP_COLUMNS.get(table_name)
@@ -1617,9 +1625,7 @@ async def _sync_to_table_impl(
                 for k in drop_set:
                     r.pop(k, None)
 
-    # 写入业务表（统一走 upsert + 删孤儿）
-    # field 模式下源端可能含多月数据（如北森一次返回多月），分组分别写入
-    if period_cfg and period_cfg.get("period_source", "inject") == "field" and rows:
+    if period_cfg and period_cfg.get("period_source", "inject") == "field":
         period_meta = await db.scalar(
             select(TableColumn).where(
                 TableColumn.table_name == table_name,
@@ -1627,35 +1633,13 @@ async def _sync_to_table_impl(
             )
         )
         source_period_key = period_meta.column_label if period_meta else period_col
-        _groups: dict[str, list] = {}
-        for _r in rows:
-            if isinstance(_r, dict):
-                _rv = _normalize_yyyymm(str(_r.get(period_col, _r.get(source_period_key, ""))))
-                if not _rv:
-                    raise RuntimeError(
-                        f"月度表 {table_name} 的期间字段 {period_col} 未返回有效年月"
-                    )
-                _groups.setdefault(_rv, []).append(_r)
-        inserted = 0
-        for _ym, _grp in sorted(_groups.items()):
-            inserted += await _dynamic_upsert(
-                table_name,
-                _grp,
-                db,
-                period_ym=_ym,
-                ingestion_mode=ingestion_mode,
-            )
-        if _groups:
-            actual_periods.update(_groups)
-            cur_ym = max(_groups)
-    else:
-        inserted = await _dynamic_upsert(
-            table_name,
-            rows or [],
-            db,
-            period_ym=cur_ym,
-            ingestion_mode=ingestion_mode,
-        )
+        actual_periods = {
+            _normalize_yyyymm(str(row.get(period_col, row.get(source_period_key, "")))) for row in rows
+        }
+        if len(actual_periods) != 1 or not all(actual_periods):
+            raise ValueError('期间覆盖必须且只能包含一个有效期间')
+        cur_ym = next(iter(actual_periods))
+    inserted = await _dynamic_upsert(table_name, rows, db, period_ym=cur_ym, ingestion_mode=ingestion_mode)
 
     # 派发到树构建：成本中心 → cc_tree；组织单元 → org_tree
     if period_sink is not None:

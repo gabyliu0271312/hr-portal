@@ -3,6 +3,190 @@ from types import SimpleNamespace
 import pytest
 
 
+def _locked_payload():
+    from app.ucp.warehouse_ingest_service import payload_checksum
+
+    rows = [{'employee_no': '001', 'employee_name': '合成', 'project_code': code,
+             'project_name': '示例', 'allocation_percentage': '50.00'} for code in ('A', 'B')]
+    return dict(event_type='allocation_period.locked', source_system='cost_allocation_system',
+                request_id='ca-202612-period-9-v2', batch_id='ca-period-9-lock-20261215T010203Z',
+                period='2026-12', period_id=9, lock_version=2, locked_at='2026-12-15T01:02:03Z',
+                record_count=2, records=rows, records_checksum=payload_checksum(rows))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['valid', 'truncated', 'changed', 'reordered', 'bool', 'empty', 'received',
+    'period', 'override', 'locked_at', 'batch', 'request', 'event', 'unverified', 'resource', 'drift', 'trigger',
+    'run', 'source', 'tampered', 'old', 'same', 'missing_history', 'other_period_id', 'other_resource', 'moved'])
+async def test_locked_snapshot_requires_bound_delivery_and_complete_original_batch(case):
+    from unittest.mock import AsyncMock
+    from sqlalchemy.dialects.postgresql import asyncpg
+    from app.ucp.warehouse_ingest_service import allocation_ingress_scope, locked_allocation_snapshot, payload_checksum
+
+    payload = _locked_payload()
+    if case == 'truncated':
+        payload['records'].pop()
+    if case == 'changed':
+        payload['records'][0]['employee_name'] = '变更'
+    if case == 'reordered':
+        payload['records'].reverse()
+    if case == 'empty':
+        payload.update(records=[], records_checksum=payload_checksum([]), record_count=0)
+    if case == 'override':
+        payload['records'][0]['period'] = '2026-11'
+        payload['records_checksum'] = payload_checksum(payload['records'])
+    payload.update({'bool': {'lock_version': True}, 'period': {'period': '2026-11'},
+                    'locked_at': {'locked_at': '2026-12-14T01:02:03Z'}, 'source': {'source_system': 'other'}}.get(case, {}))
+    resource = SimpleNamespace(id=7, system_id=2, credential_id=3, protocol={'ingress': {'verification_strategy': 'HMAC_SHA256_TIMESTAMPED'}})
+    checksum = payload_checksum(payload)
+    scope = allocation_ingress_scope(resource, 4, 5, checksum)
+    if case == 'drift':
+        resource.credential_id = 8
+    event = SimpleNamespace(id=1, event_id='webhook:7:' + payload['request_id'], external_event_id=payload['request_id'],
+        event_type=payload['event_type'], source='WEBHOOK', resource_id=7, resource_object_id=4, event_definition_id=5,
+        payload=payload, metadata_={} if case == 'unverified' else {'warehouse_ingest': {'verified_scope': scope}})
+    batch = SimpleNamespace(resource_id=7, target_asset='emp_monthly_allocation', event_id=event.event_id,
+        payload_checksum=checksum, received_rows=len(payload['records']), batch_id=payload['batch_id'])
+    delivery = SimpleNamespace(event_id=1, event_uuid=event.event_id, trigger_code='COST_ALLOCATION_LOCKED_TRIGGER',
+                               trigger_id=10, pipeline_run_id='run')
+    if case == 'batch': batch.batch_id = 'other'
+    if case == 'request': event.external_event_id = 'other'
+    if case == 'event': event.source = 'MANUAL'
+    if case == 'trigger': delivery.trigger_code = 'other'
+    if case == 'run': delivery.pipeline_run_id = 'other'
+    if case == 'received': batch.received_rows = 1
+    if case == 'tampered': payload['extra'] = 1
+    prior = (8 if case == 'other_resource' else 7, 8 if case == 'other_period_id' else 9,
+             {'old': 3, 'same': 2, 'missing_history': None}.get(case, 1), '2026-11' if case == 'moved' else '2026-12')
+    db = AsyncMock()
+    db.scalar.return_value = None if case == 'resource' else resource
+    db.execute.side_effect = [None, None, [prior]]
+    check = locked_allocation_snapshot(db, event, batch, delivery, 'run', 'COST_ALLOCATION_LOCKED_TRIGGER', 'COST_ALLOCATION_LOCKED_INGEST')
+    if case != 'valid':
+        with pytest.raises(ValueError, match='分摊快照'):
+            await check
+    else:
+        proof = await check
+        assert proof.expected_rows == proof.received_rows == 2 and proof.scope == scope
+        assert 'ucp_credentials' in str(db.scalar.await_args.args[0].compile(dialect=asyncpg.dialect()))
+        assert 'pg_advisory_xact_lock' in str(db.execute.await_args_list[0].args[0])
+        assert 'SUCCEEDED' in db.execute.await_args.args[0].compile(dialect=asyncpg.dialect()).params.values()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['ok', 'bad_signature', 'unsigned', 'manual', 'wrong_mapping', 'required', 'short_write', 'deleted'])
+async def test_allocation_signed_ingress_to_original_pipeline(monkeypatch, case):
+    import hashlib
+    import hmac
+    import json
+    import time
+    from unittest.mock import AsyncMock, Mock
+    from fastapi import HTTPException
+    from app.ucp import event_bus, pipeline_engine
+    from app.ucp.routers import webhook_platform as route
+    from app.ucp.models import UcpEvent, UcpEventDelivery, UcpWarehouseIngestBatch
+    from app.warehouse.asset_sink import WarehouseAssetSink
+
+    payload = _locked_payload()
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+    stamp = str(int(time.time()))
+    material = '\n'.join([stamp, 'nonce', payload['request_id'], hashlib.sha256(raw).hexdigest()])
+    signature = hmac.new(b'fixture', material.encode(), hashlib.sha256).hexdigest()
+    headers = {'content-type': 'application/json', 'X-Integration-Id': 'cost_allocation_system',
+               'X-Timestamp': stamp, 'X-Nonce': 'nonce', 'X-Request-Id': payload['request_id'],
+               'X-Signature': 'invalid' if case == 'bad_signature' else signature}
+    ingress = dict(verification_strategy='NONE' if case == 'unsigned' else 'HMAC_SHA256_TIMESTAMPED',
+        integration_id='cost_allocation_system', integration_id_header='X-Integration-Id', signature_header='X-Signature',
+        timestamp_header='X-Timestamp', request_id_header='X-Request-Id', nonce_header='X-Nonce',
+        event_id_path='request_id', max_timestamp_diff_seconds=300)
+    resource = SimpleNamespace(id=7, system_id=2, credential_id=3, protocol={'ingress': ingress},
+        resource_code='cost-allocation-locked', status=1, connector_type='webhook_ingress', test_status='VERIFIED')
+    obj = SimpleNamespace(id=4, event_definition_id=5)
+    definition = SimpleNamespace(id=5, event_code=payload['event_type'])
+    db = AsyncMock()
+    db.add = Mock()
+    db.get.return_value = SimpleNamespace(system_code='COST_ALLOCATION_SYSTEM', is_active=1)
+    db.execute.side_effect = [_Result([resource]), _Result([obj]), _Result([definition]), SimpleNamespace(scalar_one_or_none=lambda: 1)]
+    monkeypatch.setattr(route, 'acquire_rate_limit', Mock())
+    monkeypatch.setattr(route, '_read_webhook_body', AsyncMock(return_value=raw))
+    monkeypatch.setattr(route, 'decrypt_credential_secrets', AsyncMock(return_value={'signing_secret': 'fixture'}))
+    monkeypatch.setattr(route, '_warehouse_target_asset', AsyncMock(return_value='emp_monthly_allocation'))
+    monkeypatch.setattr(route, 'process_event_pipeline', AsyncMock())
+    monkeypatch.setattr(event_bus, 'start_pending_event_deliveries', AsyncMock())
+    event = UcpEvent(id=1, trace_id='t')
+    batch = UcpWarehouseIngestBatch(status='RECEIVED')
+
+    async def receive(db, metadata, is_dedup, **kwargs):
+        event.metadata_ = metadata
+        for k, v in kwargs.items(): setattr(event, k, v)
+        return event
+
+    async def reserve(db, **kwargs):
+        for k, v in kwargs.items(): setattr(batch, k, v)
+        return batch, True
+
+    monkeypatch.setattr(route, 'receive_event', receive)
+    monkeypatch.setattr(route, 'reserve_ingest_batch', reserve)
+    request = SimpleNamespace(headers=headers)
+    if case == 'bad_signature':
+        with pytest.raises(HTTPException) as exc:
+            await route.receive_resource_webhook(resource.resource_code, request, db)
+        assert exc.value.status_code == 401 and not event.metadata_
+        return
+    await route.receive_resource_webhook(resource.resource_code, request, db)
+    step = dict(step_id='sink', type='WAREHOUSE_ASSET_SINK', target_asset=batch.target_asset, write_mode='period_full_snapshot',
+        period_field='cost_period', input_key='${event.records}', event_fields=['period'],
+        field_whitelist=['cost_period', 'employee_no', 'code', 'headcount'], mapping=[
+            dict(source='period', target='cost_period', transform='yyyy_mm_to_yyyymm'),
+            dict(source='project_name' if case == 'wrong_mapping' else 'project_code', target='code'),
+            dict(source='allocation_percentage', target='headcount', transform='decimal_divide_100')],
+        validations=[dict(type='group_sum_equals', group_by=['cost_period', 'employee_no'], sum_field='headcount', expected=1)])
+    pipeline = SimpleNamespace(steps=[step], status=1, error_handling='STOP_ON_ERROR', run_as_type='SERVICE_ACCOUNT',
+                               run_as_user_id=None, service_account_code=None)
+    trigger = 'COST_ALLOCATION_LOCKED_TRIGGER'
+    delivery = UcpEventDelivery(id=2, event_id=1, event_uuid=event.event_id, trigger_id=9, trigger_code=trigger,
+                                pipeline_run_id='run', status='RUNNING')
+    db.get.side_effect = lambda model, key: event if model == UcpEvent else delivery
+    db.scalar.side_effect = [pipeline, resource]
+    if case == 'required':
+        step['mapping'].append(dict(source='not_returned', target='employee', required=True))
+    db.execute.side_effect = [None, None, [], SimpleNamespace(scalar_one_or_none=lambda: None), _Result(['SUCCESS'])]
+    db.commit.reset_mock()
+    monkeypatch.setattr('app.core.db.get_session_factory', lambda: lambda: _SessionContext(db))
+    monkeypatch.setattr('app.ucp.warehouse_ingest_service.get_ingest_batch_for_event', AsyncMock(return_value=batch))
+    monkeypatch.setattr('app.ucp.event_reliability.mark_delivery_failed', AsyncMock())
+    monkeypatch.setattr(pipeline_engine, '_load_pipeline_config', AsyncMock(return_value=pipeline))
+    enqueue = AsyncMock()
+    monkeypatch.setattr('app.ucp.outbox_service.enqueue_asset_change', enqueue)
+    write = AsyncMock(return_value=dict(target_asset=batch.target_asset, write_mode='period_full_snapshot',
+        period_value='202612', written_count=1 if case == 'short_write' else 2, deleted_count=int(case == 'deleted')))
+    monkeypatch.setattr(WarehouseAssetSink, 'write', write)
+    code = 'COST_ALLOCATION_LOCKED_INGEST'
+    if case == 'manual':
+        with pytest.raises(ValueError, match='正式事件投递'):
+            await pipeline_engine.execute_pipeline(code, db, trigger_type='event', defer_commit=True,
+                trigger_payload={'event': payload, 'event_snapshot': event.metadata_, 'trigger_code': trigger})
+        write.assert_not_awaited()
+        return
+    await event_bus._run_pipeline_in_background(pipeline_code=code, run_id='run', trace_id='t', event_payload={},
+        run_as_type='SERVICE_ACCOUNT', service_account_code=None, event_db_id=1, event_id=event.event_id,
+        trigger_code=trigger, delivery_id=2)
+    if case == 'ok':
+        assert batch.status == 'SUCCEEDED' and batch.written_rows == 2
+        assert db.commit.await_count == 2
+        enqueue.assert_awaited_once()
+        args = write.await_args.kwargs
+        assert args['snapshot_evidence'].expected_rows == 2 and args['batch_id'] == payload['batch_id']
+        assert args['primary_key'] == ['cost_period', 'employee_no', 'code']
+        assert [r['code'] for r in args['rows']] == ['A', 'B']
+    else:
+        assert batch.status == 'FAILED'
+        enqueue.assert_not_awaited()
+        if case in ('unsigned', 'wrong_mapping', 'required'):
+            write.assert_not_awaited()
+
+
 class _Result:
     def __init__(self, values):
         self.values = values

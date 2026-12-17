@@ -88,6 +88,21 @@ async def test_transform_supports_explicit_mapping_and_same_name_passthrough():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['strict', 'mapped_plus_same_name'])
+async def test_transform_keeps_absent_offer_fields_distinct_from_null(mode):
+    context = PipelineContext('trace', 'run')
+    context.set('merge_offer', {'data': [{}, {'src': None}, {'src': 0}, {'src': False}]})
+    result = await _execute_transform_step({
+        'mapping': {'version': 1, 'mode': mode,
+                    'rules': [{'source_field_id': 'src', 'target_field_id': 'value'}],
+                    'target_field_catalog': [{'field_id': 'value'}]},
+        '_incoming_edges': [{'from': 'merge_offer'}],
+    }, context, None)
+    assert result['data'] == [{}, {'value': None}, {'value': 0}, {'value': False}]
+    assert result['data'][3]['value'] is False
+
+
+@pytest.mark.asyncio
 async def test_transform_rejects_unsupported_mode():
     context = PipelineContext("trace", "run")
     context.set("source", {"data": [{"name": "张三"}]})

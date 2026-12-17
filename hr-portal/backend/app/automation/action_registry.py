@@ -217,26 +217,9 @@ async def _ensure_default_config(table_name: str, db: AsyncSession):
     missing_strategy = detected["missing_row_strategy"]
     biz_keys = detected.get("business_key_fields")
 
-    # 安全门禁 2: full_snapshot + mark_inactive 需检查 DWD 是否有软失效字段
-    # 没有软删除字段时自动降级为 hard_delete（ODS 中消失的行从 DWD 物理删除）
-    risk = "safe"
-    if semantics == "full_snapshot" and missing_strategy == "mark_inactive":
-        from sqlalchemy import text as sa_text
-        cols = (await db.execute(sa_text(
-            "SELECT column_name FROM information_schema.columns WHERE table_name = :tbl AND column_name IN ('is_active', 'is_deleted', 'valid_to')"
-        ), {"tbl": dwd_table})).all()
-        if not cols:
-            missing_strategy = "hard_delete"
-            risk = "warn"
-
     if strategy == "incremental_upsert" and pk_count == 0:
-        semantics = "full_snapshot"
-        strategy = "full_refresh"
-        missing_strategy = "hard_delete"
-        biz_keys = None
-        risk = "warn"
-    elif pk_count == 0:
-        risk = "warn"
+        return None
+    risk = "warn" if not pk_count or missing_strategy != "keep_history" else "safe"
 
     trace_id = f"auto_{uuid.uuid4().hex[:12]}"
     config = OdsDwdAutomationConfig(
@@ -303,47 +286,46 @@ async def _execute_dwd_update(
             "detail": detail,
         }
 
-    await _reconcile_cleaning_mode(config, table_name, db)
-
-    # ODS 数据源策略是 ODS 与 DWD 的共同执行契约；修正旧的独立配置漂移。
+    from types import SimpleNamespace
+    from app.data.models import RegisteredTable
+    from app.datasources.models import DataSource
     from app.warehouse.router import _detect_ods_config
-    if hasattr(db, "execute"):
-        effective_policy = await _detect_ods_config(table_name, db)
-        if (
-            effective_policy["ods_sync_semantics"] == "full_snapshot"
-            and effective_policy["missing_row_strategy"] == "mark_inactive"
-        ):
-            from sqlalchemy import text as sa_text
+    from app.datasources.sync_service import _get_pk_columns
+    from app.warehouse.service.standardization import StandardizationRuleService
 
-            dwd_table = config.target_dwd_table_name or (
-                f"dwd_{table_name.replace('ods_', '').replace('raw_', '').replace('src_', '')}"
-            )
-            state_columns = (
-                await db.execute(
-                    sa_text(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_schema = current_schema() "
-                        "AND table_name = :table_name "
-                        "AND column_name IN ('is_active', 'is_deleted', 'valid_to')"
-                    ),
-                    {"table_name": dwd_table},
-                )
-            ).all()
-            if not state_columns:
-                effective_policy["missing_row_strategy"] = "hard_delete"
-    else:
-        effective_policy = {
-            "ods_sync_semantics": config.ods_sync_semantics,
-            "dwd_write_strategy": config.dwd_write_strategy,
-            "missing_row_strategy": config.missing_row_strategy,
-            "business_key_fields": list(config.business_key_fields or []),
-        }
-    config.ods_sync_semantics = effective_policy["ods_sync_semantics"]
-    config.dwd_write_strategy = effective_policy["dwd_write_strategy"]
-    config.missing_row_strategy = effective_policy["missing_row_strategy"]
-    config.business_key_fields = list(effective_policy.get("business_key_fields") or [])
-    if hasattr(db, "flush"):
-        await db.flush()
+    effective_policy = await _detect_ods_config(table_name, db)
+    period_field = None
+    if effective_policy.get("effective_ingestion_mode") == "period_full_snapshot":
+        period_field = effective_policy.get("period_field")
+    runtime = SimpleNamespace(**effective_policy)
+    keys = list(runtime.business_key_fields or [])
+    full_refresh = 'full_refresh' in (getattr(config, 'dwd_write_strategy', None), runtime.dwd_write_strategy)
+    invalid_period = runtime.missing_row_strategy == 'hard_delete' and (
+        not period_field or not period_value or period_field not in keys
+        or runtime.dwd_write_strategy != 'incremental_upsert'
+    )
+    if full_refresh or invalid_period:
+        detail = "未核准快照缺行处置或无法核实清洗后期间覆盖范围，已停止自动更新"
+        await _update_config_execution_status(config, "review_required", 0, detail, db)
+        return {"status": "review_required", "reason": "snapshot_review_required", "table_name": table_name, "detail": detail}
+    source_keys = await db.scalar(select(DataSource.business_key_fields).where(DataSource.table_name == table_name))
+    target = config.target_dwd_table_name or StandardizationRuleService._derive_dwd_name(table_name)
+    registered = await db.scalar(select(RegisteredTable).where(RegisteredTable.table_name == target))
+    if (
+        not registered or registered.warehouse_layer != 'DWD'
+        or bool(registered.is_period) != bool(period_field)
+        or (period_field and registered.period_col != period_field)
+        or (source_keys and list(source_keys) != keys)
+        or config.dwd_write_strategy != runtime.dwd_write_strategy
+        or (runtime.dwd_write_strategy == 'incremental_upsert' and not keys)
+        or list(config.business_key_fields or []) != keys
+        or await _get_pk_columns(table_name, db) != keys
+        or await _get_pk_columns(target, db) != keys
+    ):
+        detail = '来源、自动化与目标的写入方式、业务主键或期间登记不一致，请核对后再执行'
+        await _update_config_execution_status(config, 'review_required', 0, detail, db)
+        return {'status': 'review_required', 'reason': 'snapshot_metadata_conflict', 'table_name': table_name, 'detail': detail}
+    await _reconcile_cleaning_mode(config, table_name, db)
 
     async with get_session_factory()() as work_db:
         if table_name == "cost_center_monthly" and config.update_mode == "cleaning_rule":
@@ -381,10 +363,12 @@ async def _execute_dwd_update(
                 asset_code=table_name,
                 target_table=config.target_dwd_table_name or None,
                 rule_ids=list(config.standardization_rule_ids or []),
-                dwd_write_strategy=config.dwd_write_strategy,
-                business_key_fields=list(config.business_key_fields or []),
-                ods_sync_semantics=config.ods_sync_semantics,
-                missing_row_strategy=config.missing_row_strategy,
+                dwd_write_strategy=runtime.dwd_write_strategy,
+                business_key_fields=keys,
+                ods_sync_semantics=runtime.ods_sync_semantics,
+                missing_row_strategy="keep_history",
+                snapshot_field=period_field,
+                snapshot_value=period_value if period_field else None,
                 cost_center_period=(
                     str(period_value).replace("-", "")
                     if table_name == "cost_center_monthly"
@@ -406,12 +390,12 @@ async def _execute_dwd_update(
             await _publish_dwd_refreshed(table_name, db, config.target_dwd_table_name)
             return {
                 "status": "success", "mode": "cleaning_rule", "table_name": table_name, "rows": rows,
-                "ods_sync_semantics": config.ods_sync_semantics,
+                "ods_sync_semantics": runtime.ods_sync_semantics,
                 **exec_result,
             }
 
         elif config.update_mode == "passthrough":
-            dwd_table = config.target_dwd_table_name or f"dwd_{table_name.replace('ods_', '').replace('raw_', '').replace('src_', '')}"
+            dwd_table = target
             import re
             if not re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', table_name) or not re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', dwd_table):
                 return {"status": "failed", "reason": "invalid_table_name", "table_name": table_name}
@@ -421,9 +405,10 @@ async def _execute_dwd_update(
                 rows = await _passthrough_sync(
                     table_name,
                     dwd_table,
-                    config,
+                    runtime,
                     work_db,
                     period_value=period_value,
+                    period_field=period_field,
                 )
             except Exception as e:
                 await _update_config_execution_status(config, "failed", 0, str(e)[:500], db)
@@ -438,7 +423,7 @@ async def _execute_dwd_update(
 
 async def _passthrough_sync(
     ods_table: str, dwd_table: str, config, db: AsyncSession,
-    *, period_value: str | None = None,
+    *, period_value: str | None = None, period_field: str | None = None,
 ) -> int:
     """直通同步：按 DWD 写入策略把 ODS 数据写入 DWD。"""
     from sqlalchemy import text as sa_text
@@ -452,6 +437,19 @@ async def _passthrough_sync(
         type_change_using_expr,
     )
     from app.data.dynamic_loader import register_source_table_model
+
+    from app.datasources.policy import covered_period_history, lock_snapshot_period, snapshot_period
+    from app.datasources.sync_service import _calc_pk_hash
+
+    strategy = config.dwd_write_strategy
+    if strategy not in {'incremental_upsert', 'append'}:
+        raise RuntimeError('自动直通不支持未核准的写入方式')
+    if config.missing_row_strategy == 'hard_delete' and not period_field:
+        raise RuntimeError('期间范围未确认')
+    if period_field:
+        if strategy != 'incremental_upsert' or period_field not in config.business_key_fields:
+            raise RuntimeError('期间字段必须属于资产登记的业务主键')
+        period_value = await lock_snapshot_period(db, dwd_table, period_value)
 
     # 同步 table_columns 元数据（每次执行都同步 ODS → DWD）
     from app.data.models import TableColumn
@@ -494,66 +492,20 @@ async def _passthrough_sync(
                 auto_discovered=col.auto_discovered, description=col.description,
                 scope_role=col.scope_role, agg_role=col.agg_role,
             ))
-    await db.commit()
+    await db.flush()
     if schema_changed:
         await register_source_table_model(db, dwd_table, force=True)
 
-    strategy = config.dwd_write_strategy
-
-    # 月度完整快照只处理事件指定期间；不能用全表 hash 删除历史期间。
-    period_mode = getattr(config, "effective_ingestion_mode", None) == "period_full_snapshot" or (
-        config.ods_sync_semantics == "full_snapshot"
-        and getattr(config, "missing_row_strategy", None) == "hard_delete"
-        and any(col.column_code == "cost_period" and col.is_pk_part for col in ods_cols)
-    )
-    snapshot_period = period_value
-    if period_mode:
-        if not snapshot_period:
-            raise RuntimeError("按期间全量快照必须提供期间值")
-        snapshot_period = str(snapshot_period).strip().replace("-", "")
-        if len(snapshot_period) != 6 or not snapshot_period.isdigit():
-            raise RuntimeError("期间值必须是 YYYYMM 或 YYYY-MM")
-
-    if strategy == "full_refresh" and period_mode:
-        raise RuntimeError("按期间全量快照不允许使用全表 full_refresh")
-
-    if strategy == "full_refresh":
-        await db.execute(sa_text(f'DELETE FROM "{dwd_table}"'))
-        source_columns = ["pk_hash", "synced_at"] + [
-            col.column_code
-            for col in ods_cols
-            if col.column_code not in {"id", "pk_hash", "synced_at"}
-        ]
-        if source_columns:
-            columns = ", ".join(f'"{column}"' for column in source_columns)
-            await db.execute(sa_text(
-                f'INSERT INTO "{dwd_table}" ({columns}) '
-                f'SELECT {columns} FROM "{ods_table}"'
-            ))
-        await db.commit()
-        return (await db.execute(sa_text(f'SELECT COUNT(*) FROM "{dwd_table}"'))).scalar() or 0
-    # 获取 ODS 行（在所有检查之前）
-    ods_rows = (await db.execute(sa_text(f'SELECT * FROM "{ods_table}"'))).mappings().all()
-    if period_mode:
-        period_column = next((col.column_code for col in ods_cols if col.column_code == "cost_period"), "cost_period")
-        ods_rows = [row for row in ods_rows if str(row.get(period_column, "")).replace("-", "") == snapshot_period]
-
-    # 确认 ODS 表有 pk_hash 字段
-    has_pk_hash = 'pk_hash' in (ods_rows[0] if ods_rows else {})
-    pk_cols = [col.column_code for col in sorted(ods_cols, key=lambda col: col.display_order) if col.is_pk_part]
+    source = (await db.execute(sa_text(f'SELECT * FROM "{ods_table}"'))).mappings().all()
+    ods_rows = [dict(row) for row in source if not period_field or snapshot_period(row.get(period_field)) == period_value]
+    if config.ods_sync_semantics == "full_snapshot" and not ods_rows:
+        raise RuntimeError("快照不允许空数据批次")
+    pk_cols = config.business_key_fields
     if not pk_cols:
-        pk_cols = config.business_key_fields or []
-
-    # 计算 ODS 当前主键 hash；旧 ODS 可能没有历史 pk_hash 技术列。
-    if not has_pk_hash:
-        from app.warehouse.asset_sink import _business_key_hash
-        for row in ods_rows:
-            row["pk_hash"] = _business_key_hash(row, pk_cols)
-        has_pk_hash = True
-
-    # 无可靠主键或业务主键：拒绝伪增量
-    if not pk_cols:
-        raise RuntimeError("未配置业务主键，不支持增量更新，请在配置中设置 business_key_fields 或改用 full_refresh")
+        raise RuntimeError("未配置业务主键，不支持自动直通")
+    for row in ods_rows:
+        if row.get('pk_hash') is None:
+            row['pk_hash'] = _calc_pk_hash(row, pk_cols)
 
     if strategy == "append":
         # 只插入不存在的行
@@ -570,7 +522,12 @@ async def _passthrough_sync(
         return inserted
 
     # incremental_upsert (默认)
-    dwd_rows = {r['pk_hash']: r for r in (await db.execute(sa_text(f'SELECT * FROM "{dwd_table}"'))).mappings().all()}
+    history = (await db.execute(sa_text(f'SELECT * FROM "{dwd_table}"'))).mappings().all()
+    if period_field:
+        history = covered_period_history(history, ods_rows, pk_cols, period_field, period_value)
+        if any(row.get('pk_hash') is None for row in history):
+            raise ValueError('期间历史记录缺少业务主键摘要，已停止覆盖')
+    dwd_rows = {row['pk_hash'] for row in history}
     inserted, updated = 0, 0
     for row in ods_rows:
         values = _dwd_row_values(dict(row))
@@ -588,44 +545,6 @@ async def _passthrough_sync(
             vals = ', '.join(f':{c}' for c in values.keys())
             await db.execute(sa_text(f'INSERT INTO "{dwd_table}" ({cols}) VALUES ({vals})'), values)
             inserted += 1
-
-    # full_snapshot: 按配置处理 ODS 中不存在的 DWD 行
-    if config.ods_sync_semantics == "full_snapshot" and ods_rows:
-        ods_pks = {r['pk_hash'] for r in ods_rows}
-        stale = [pk for pk in dwd_rows if pk not in ods_pks]
-        if period_mode:
-            period_column = "cost_period"
-            dwd_period_rows = (await db.execute(
-                sa_text(f'SELECT pk_hash FROM "{dwd_table}" WHERE "{period_column}" = :period'),
-                {"period": snapshot_period},
-            )).mappings().all()
-            stale = [row["pk_hash"] for row in dwd_period_rows if row["pk_hash"] not in ods_pks]
-        if stale and config.missing_row_strategy == "hard_delete":
-            placeholders = ', '.join(f':pk_{i}' for i in range(len(stale)))
-            params = {f'pk_{i}': pk for i, pk in enumerate(stale)}
-            await db.execute(sa_text(f'DELETE FROM "{dwd_table}" WHERE ' + (f'"cost_period" = :period AND ' if period_mode else '') + f'pk_hash IN ({placeholders})'), {**params, **({"period": snapshot_period} if period_mode else {})})
-        elif stale and config.missing_row_strategy == "mark_inactive":
-            sample = dwd_rows[list(dwd_rows.keys())[0]] if dwd_rows else {}
-            if 'is_active' in sample:
-                placeholders = ', '.join(f':pk_{i}' for i in range(len(stale)))
-                params = {f'pk_{i}': pk for i, pk in enumerate(stale)}
-                await db.execute(sa_text(f'UPDATE "{dwd_table}" SET is_active = false WHERE pk_hash IN ({placeholders})'), params)
-            elif 'is_deleted' in sample:
-                placeholders = ', '.join(f':pk_{i}' for i in range(len(stale)))
-                params = {f'pk_{i}': pk for i, pk in enumerate(stale)}
-                await db.execute(sa_text(f'UPDATE "{dwd_table}" SET is_deleted = true WHERE pk_hash IN ({placeholders})'), params)
-            elif 'valid_to' in sample:
-                from datetime import UTC, datetime as dt
-                placeholders = ', '.join(f':pk_{i}' for i in range(len(stale)))
-                params = {f'pk_{i}': pk for i, pk in enumerate(stale)}
-                await db.execute(sa_text(f'UPDATE "{dwd_table}" SET valid_to = :now WHERE pk_hash IN ({placeholders})'), {**params, 'now': dt.now(UTC)})
-            else:
-                # 无软失效字段 → 阻断执行，不允许幽灵数据
-                raise RuntimeError(
-                    f"full_snapshot 表 {dwd_table} 缺少软失效字段(is_active/is_deleted/valid_to)，"
-                    "无法标记 ODS 已删除的行。请在 DWD 表中添加 is_active 字段或改用 full_refresh 策略。"
-                    f" 待失效行: {len(stale)}"
-                )
 
     await db.commit()
     return inserted + updated

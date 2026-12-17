@@ -22,6 +22,57 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+_PAGE_KEYS = ("pageIndex", "pageNo", "page", "currentPage", "PageIndex", "PageNo")
+_SIZE_KEYS = ("pageSize", "page_size", "size", "limit", "PageSize")
+_TOTAL_KEYS = ("totalRecords", "totalCount", "total", "recordsTotal", "Total")
+_MORE_KEYS = ("hasMore", "has_more", "HasMore", "more", "hasNext", "hasNextPage")
+_PAGE_COUNT_KEYS = ("totalPages", "pageCount", "total_pages")
+_TRUNCATION_KEYS = ("truncated", "isTruncated", "is_truncated", "partial", "isPartial")
+
+
+def _snapshot(total, received, settings):
+    from app.datasources.policy import SnapshotEvidence, snapshot_scope
+
+    return SnapshotEvidence(expected_rows=total, received_rows=received, pagination_complete=True, scope=snapshot_scope(settings))
+
+
+_SCOPE_KEYS = ('reportId', 'scopeId', 'scopeVersion', 'filterHash', 'snapshotId', 'snapshotVersion', 'revision')
+
+
+def _page_scope(meta):
+    return {key: meta[key] for key in _SCOPE_KEYS if key in meta}
+
+
+def _page_meta(payload, section):
+    meta = payload | section
+    for key in _PAGE_KEYS + _SIZE_KEYS + _TOTAL_KEYS + _MORE_KEYS + _PAGE_COUNT_KEYS + _TRUNCATION_KEYS + _SCOPE_KEYS + ('success',):
+        if key in payload and key in section and str(payload[key]) != str(section[key]):
+            meta["truncated"] = True
+    return meta
+
+
+def _page_total(meta):
+    totals = {str(meta[key]) for key in _TOTAL_KEYS if key in meta}
+    if len(totals) == 1:
+        value = totals.pop()
+        if re.fullmatch(r"[1-9][0-9]{0,18}", value):
+            return int(value)
+    return None
+
+
+def _consistent_page(meta, total, received, page, size, count):
+    return (
+        total is not None and _page_total(meta) == total and received <= total
+        and 0 < count <= size and (received == total or count == size)
+        and all(str(meta[k]) == str(page) for k in _PAGE_KEYS if k in meta)
+        and all(str(meta[k]) == str(size) for k in _SIZE_KEYS if k in meta)
+        and all(str(meta[k]) == str((total + size - 1) // size) for k in _PAGE_COUNT_KEYS if k in meta)
+        and all(meta[k] is (received < total) for k in _MORE_KEYS if k in meta)
+        and all(meta.get(k, False) is False for k in _TRUNCATION_KEYS)
+        and (received < total or not any(meta.get(k) for k in ('nextPageToken', 'next_page_token', 'nextCursor', 'next_cursor', 'nextPage', 'next')))
+        and meta.get("success", True) is True
+    )
+
 
 @dataclass
 class _TokenCache:
@@ -42,7 +93,7 @@ async def _get_token(
 
     北森 token 接口要求 application/x-www-form-urlencoded 提交。
     """
-    cache_key = f"{token_url}|{app_key}"
+    cache_key = hashlib.sha256(json.dumps([token_url, app_key, app_secret]).encode()).hexdigest()
     now = time.time()
     cached = _token_store.get(cache_key)
     if cached and cached.expires_at > now + 60:
@@ -73,6 +124,7 @@ async def _get_token(
 
 class BeisenReportClient:
     def __init__(self, settings: dict, secrets: dict):
+        self.settings = dict(settings)
         self.token_url = settings.get("BEISEN_TOKEN_URL", "")
         self.header_url = settings.get("BEISEN_HEADER_URL", "")
         self.data_url = settings.get("BEISEN_DATA_URL", "")
@@ -167,6 +219,7 @@ class BeisenReportClient:
         """
         import asyncio
 
+        self.snapshot_evidence = None
         uuid_to_code = uuid_to_code or {}
         title_to_code = title_to_code or {}
         self._validate()
@@ -218,7 +271,11 @@ class BeisenReportClient:
                     self.data_url,
                     {"reportId": self.report_id, "page": p, "pageSize": size},
                 )
-                return (resp.json().get("data") or {})
+                payload = resp.json()
+                section = payload.get("data") or {}
+                if payload.get("success") is False or str(payload.get("code", 0)) not in {"0", "200"}:
+                    raise RuntimeError("北森报表返回失败")
+                return _page_meta(payload, section)
 
             # 候选单页大小：从传入值起步，仅向下降级（不超过传入上限，避免无谓的 400 探测）
             _cands: list[int] = []
@@ -249,8 +306,9 @@ class BeisenReportClient:
             #    直到收齐 total 或某一整轮零新增为止（乱序下多轮可逐步把漏行捞全）。
             seen_hashes: set[str] = set()
             datas: list = []
-            total = int(first_section.get("totalRecords") or first_section.get("totalCount")
-                        or first_section.get("total") or first_section.get("recordsTotal") or 0)
+            expected = _page_total(first_section)
+            total = expected or 0
+            complete = expected is not None
             MAX_PAGES = 500       # 单轮安全阀
             MAX_ROUNDS = 8        # 多轮重扫上限
             total_requests = 0
@@ -278,13 +336,23 @@ class BeisenReportClient:
                     if not page_rows:
                         break
                     added = _absorb(page_rows)
+                    complete = (
+                        complete and rnd == 1 and isinstance(page_rows, list)
+                        and all(isinstance(row, dict) for row in page_rows)
+                        and added == len(page_rows)
+                        and _page_scope(section) == _page_scope(first_section)
+                        and str(section.get("reportId", self.report_id)) == str(self.report_id)
+                        and _consistent_page(section, expected, len(datas), page, effective_size, added)
+                    )
                     round_added += added
                     logger.info(
                         "[beisen] round=%d page=%d 返回=%d 新增=%d 累计=%d/%s pageSize=%d",
                         rnd, page, len(page_rows), added, len(datas), total, effective_size,
                     )
-                    if total and len(datas) >= total:
+                    if (total and len(datas) >= total) or any(section.get(k) is False for k in _MORE_KEYS) or (not total and not added):
                         done = True
+                        break
+                    if page == MAX_PAGES:
                         break
                     page += 1
                     await asyncio.sleep(1.2)
@@ -319,6 +387,8 @@ class BeisenReportClient:
                     return title  # 全新字段:用中文名,_ensure_columns 会生成英文 code
                 return k
 
+            if complete and done and len(datas) == expected:
+                self.snapshot_evidence = _snapshot(expected, len(datas), self.settings)
             if not uuid_to_title and not uuid_to_code and not title_to_code:
                 return datas
             translated = []
@@ -335,6 +405,7 @@ class BeisenReportClient:
 
 class BeisenApiClient:
     def __init__(self, settings: dict, secrets: dict):
+        self.settings = dict(settings)
         self.token_url = settings.get("BEISEN_API_TOKEN_URL", "")
         self.data_url = settings.get("BEISEN_API_DATA_URL", "")
         self.method = (settings.get("BEISEN_API_METHOD") or "POST").upper()
@@ -372,20 +443,16 @@ class BeisenApiClient:
             return [item for item in data if isinstance(item, dict)], {}
         if not isinstance(data, dict):
             return [], {}
-        containers = [data]
         nested = data.get("data") or data.get("Data")
-        if isinstance(nested, dict):
-            containers.insert(0, nested)
-        for container in containers:
-            for key in ("items", "Items", "datas", "Datas", "Result", "results"):
-                value = container.get(key)
-                if isinstance(value, list):
-                    return [item for item in value if isinstance(item, dict)], container | data
-            if isinstance(container, list):
-                return [item for item in container if isinstance(item, dict)], data
-        if isinstance(nested, list):
-            return [item for item in nested if isinstance(item, dict)], data
-        return [], data
+        meta = _page_meta(data, nested) if isinstance(nested, dict) else dict(data)
+        for key in ("items", "Items", "datas", "Datas", "Result", "results", "data", "Data"):
+            value = meta.get(key)
+            if isinstance(value, list):
+                items = [item for item in value if isinstance(item, dict)]
+                if len(items) != len(value):
+                    meta["truncated"] = True
+                return items, meta
+        return [], meta
 
     @staticmethod
     def _row_identity(row: dict) -> str:
@@ -398,19 +465,17 @@ class BeisenApiClient:
         支持 page/pageNo/pageIndex/currentPage 与 pageSize/page_size/size/limit
         常见命名；若响应没有 total/hasMore 分页证据，则保持兼容，仅执行一次请求。
         """
+        self.snapshot_evidence = None
         self._validate()
         token = await _get_token(self.token_url, self.app_key, self.app_secret)
         body: dict = {}
+        valid_body = True
         if self.body_template:
             try:
                 body = json.loads(self.body_template) if isinstance(self.body_template, str) else dict(self.body_template)
             except (json.JSONDecodeError, TypeError, ValueError):
-                body = {}
+                valid_body = False
         headers = {"Authorization": f"Bearer {token}"}
-        page_names = ("pageIndex", "pageNo", "page", "currentPage", "PageIndex", "PageNo")
-        size_names = ("pageSize", "page_size", "size", "limit", "PageSize")
-        total_names = ("total", "totalCount", "totalRecords", "count", "Total")
-        more_names = ("hasMore", "has_more", "HasMore", "more")
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             async def request_page(request_body: dict):
@@ -428,14 +493,15 @@ class BeisenApiClient:
                 return self._extract_page(data)
 
             first_items, meta = await request_page(body)
-            total, total_key = self._page_value(meta, total_names)
-            has_more, more_key = self._page_value(meta, more_names)
-            current, page_key = self._page_value(meta, page_names)
+            initial_scope = _page_scope(meta)
+            expected = _page_total(meta)
+            total, _ = self._page_value(meta, _TOTAL_KEYS + ("count",))
+            current, page_key = self._page_value(body, _PAGE_KEYS)
             if page_key is None:
-                current, page_key = self._page_value(body, page_names)
-            size, size_key = self._page_value(meta, size_names)
+                current, page_key = self._page_value(meta, _PAGE_KEYS)
+            size, size_key = self._page_value(body, _SIZE_KEYS)
             if size_key is None:
-                size, size_key = self._page_value(body, size_names)
+                size, size_key = self._page_value(meta, _SIZE_KEYS)
             try:
                 total = int(total) if total is not None else None
             except (TypeError, ValueError):
@@ -452,39 +518,38 @@ class BeisenApiClient:
             rows: list[dict] = []
             seen: set[str] = set()
 
-            def absorb(items: list[dict]):
+            complete = (
+                valid_body and current == 1 and expected is not None
+                and all(str(body[k]) == "1" for k in _PAGE_KEYS if k in body)
+                and all(str(body[k]) == str(size) for k in _SIZE_KEYS if k in body)
+                and not any(k in body for k in ("offset", "cursor", "pageToken", "page_token"))
+            )
+            items = first_items
+            for page in range(1, 1001):
+                before = len(rows)
                 for item in items:
                     identity = self._row_identity(item)
                     if identity not in seen:
                         seen.add(identity)
                         rows.append(item)
-
-            absorb(first_items)
-            needs_pages = bool((total is not None and total > len(rows)) or has_more is True)
-            if not needs_pages:
-                return rows
-            if page_key is None:
-                page_key = "pageIndex"
-            if size_key is None:
-                size_key = "pageSize"
-            max_pages = 1000
-            for _ in range(max_pages - 1):
+                complete = (
+                    complete and len(rows) - before == len(items) and _page_scope(meta) == initial_scope
+                    and _consistent_page(meta, expected, len(rows), page, size, len(items))
+                )
+                has_more, _ = self._page_value(meta, _MORE_KEYS)
                 if total is not None and len(rows) >= total:
+                    if complete:
+                        self.snapshot_evidence = _snapshot(expected, len(rows), self.settings)
                     break
-                if has_more is False:
+                if not items or has_more is False or page == 1000:
                     break
-                next_body = dict(body)
-                next_body[page_key] = current + 1
-                next_body[size_key] = size
-                items, meta = await request_page(next_body)
-                if not items:
+                if has_more is not True and (total is None or len(rows) == before):
                     break
-                before = len(rows)
-                absorb(items)
                 current += 1
-                has_more, _ = self._page_value(meta, more_names)
-                if len(rows) == before and has_more is not True:
-                    break
+                next_body = dict(body)
+                next_body[page_key or "pageIndex"] = current
+                next_body[size_key or "pageSize"] = size
+                items, meta = await request_page(next_body)
             if total is not None and len(rows) < total:
                 logger.warning("[beisen_api] 分页拉取未收齐: received=%d total=%d url=%s", len(rows), total, self.data_url)
             return rows
@@ -496,6 +561,7 @@ class BeisenApiClient:
 
 class HttpGenericClient:
     def __init__(self, settings: dict, secrets: dict):
+        self.settings = dict(settings)
         self.base_url = settings.get("HTTP_BASE_URL", "").rstrip("/")
         self.path = settings.get("HTTP_PATH", "")
         self.method = (settings.get("HTTP_METHOD") or "GET").upper()
@@ -505,6 +571,7 @@ class HttpGenericClient:
         self.credential = secrets.get("HTTP_CREDENTIAL", "")
 
     async def fetch(self, timeout: float = 30.0) -> list[dict]:
+        self.snapshot_evidence = None
         if not self.base_url:
             raise RuntimeError("HTTP_BASE_URL 必填")
         url = self.base_url + (self.path or "")
@@ -515,7 +582,7 @@ class HttpGenericClient:
             try:
                 headers.update(json.loads(self.headers_extra))
             except json.JSONDecodeError:
-                pass
+                raise ValueError("HTTP 请求头配置无效") from None
         if self.auth_type == "bearer" and self.credential:
             headers["Authorization"] = f"Bearer {self.credential}"
         elif self.auth_type == "api_key_header" and self.credential:
@@ -533,7 +600,7 @@ class HttpGenericClient:
             try:
                 body = json.loads(self.body_template)
             except json.JSONDecodeError:
-                body = {}
+                raise ValueError("HTTP 请求参数配置无效") from None
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             if self.method == "GET":
@@ -545,16 +612,30 @@ class HttpGenericClient:
             data = resp.json()
             if isinstance(data, list):
                 return data
+            if not isinstance(data, dict):
+                return []
+            meta = data
+            rows = []
             for k in ("data", "items", "Items", "result", "Result"):
-                v = data.get(k) if isinstance(data, dict) else None
-                if isinstance(v, list):
-                    return v
-                if isinstance(v, dict):
-                    for kk in ("items", "Items", "data"):
-                        vv = v.get(kk)
-                        if isinstance(vv, list):
-                            return vv
-            return []
+                value = data.get(k)
+                if isinstance(value, list):
+                    rows = value
+                    break
+                if isinstance(value, dict):
+                    nested = next((value[key] for key in ("items", "Items", "data") if isinstance(value.get(key), list)), None)
+                    if nested is not None:
+                        rows, meta = nested, _page_meta(data, value)
+                        break
+            total = _page_total(meta)
+            if (isinstance(body, dict) and not urlparse(url).query and not resp.headers.get('link')
+                    and not any(key in body for key in ('offset', 'cursor', 'pageToken', 'page_token'))
+                    and all(str(body[key]) == '1' for key in _PAGE_KEYS if key in body)
+                    and any(key in meta for key in _PAGE_KEYS) and any(key in meta for key in _MORE_KEYS)
+                    and total == len(rows) and all(isinstance(row, dict) for row in rows)
+                    and str(meta.get('code', 0)) in {'0', '200'}
+                    and _consistent_page(meta, total, len(rows), 1, total, len(rows))):
+                self.snapshot_evidence = _snapshot(total, len(rows), self.settings)
+            return rows
 
 
 # ===== 飞书在线表格 =====
@@ -625,6 +706,7 @@ class FeishuBitableClient:
         return [{"source_key": name, "label": name, "sample_values": samples.get(name, [])} for name in names]
 
     async def fetch(self) -> list[dict]:
+        self.snapshot_evidence = None
         app_id = str(self.secrets.get("FEISHU_APP_ID") or "")
         app_secret = str(self.secrets.get("FEISHU_APP_SECRET") or "")
         app_token = str(self.settings.get("FEISHU_BITABLE_APP_TOKEN") or "")
@@ -645,6 +727,10 @@ class FeishuBitableClient:
                 raise RuntimeError(f"????????: {token_body.get('msg') or token_body.get('code')}")
             rows: list[dict] = []
             page_token: str | None = None
+            tokens = set()
+            record_ids = set()
+            expected = None
+            complete = True
             while len(rows) < max_records:
                 params: dict[str, object] = {"page_size": min(page_size, max_records - len(rows))}
                 if page_token:
@@ -660,12 +746,68 @@ class FeishuBitableClient:
                 body = response.json()
                 if body.get("code", 0) != 0:
                     raise RuntimeError(f"??????????: {body.get('msg') or body.get('code')}")
-                data = body.get("data") or {}
-                rows.extend(item["fields"] for item in data.get("items") or [] if isinstance(item, dict) and isinstance(item.get("fields"), dict))
-                if not data.get("has_more") or not data.get("page_token"):
+                data = _page_meta(body, body.get("data") or {})
+                if not page_token:
+                    expected = _page_total(data)
+                    initial_scope = _page_scope(data)
+                complete = complete and _page_scope(data) == initial_scope
+                items = data.get("items") or []
+                before = len(rows)
+                for item in items:
+                    if not isinstance(item, dict) or not isinstance(item.get("fields"), dict):
+                        complete = False
+                        continue
+                    record_id = item.get("record_id")
+                    if isinstance(record_id, str) and record_id:
+                        record_ids.add(record_id)
+                    rows.append(item["fields"])
+                complete = (
+                    complete and len(record_ids) == len(rows) and isinstance(items, list)
+                    and _consistent_page(data, expected, len(rows), len(tokens) + 1, params["page_size"], len(items))
+                )
+                if data.get("has_more") is False and complete and len(rows) == expected:
+                    self.snapshot_evidence = _snapshot(expected, len(rows), self.settings)
                     break
-                page_token = str(data["page_token"])
+                page_token = data.get("page_token")
+                if (not data.get("has_more") or not isinstance(page_token, str) or not page_token
+                        or page_token in tokens or len(rows) == before):
+                    break
+                tokens.add(page_token)
         return rows[:max_records]
+
+
+@dataclass
+class _SheetSnapshot:
+    revision: int | None = None
+
+    def values(self, response, payload, spreadsheet_token, read_range):
+        if not isinstance(payload, dict):
+            raise RuntimeError("飞书表格快照响应无效")
+        if str(payload.get("code")) == "90221":
+            raise RuntimeError("飞书表格读取失败 (code=90221)")
+        data = payload.get("data")
+        if response.status_code != 200 or str(payload.get("code")) != "0" or not isinstance(data, dict):
+            raise RuntimeError("飞书表格快照读取失败")
+        section = data.get("valueRange")
+        if (
+            data.get("spreadsheetToken") != spreadsheet_token or not isinstance(section, dict)
+            or section.get("range") != read_range or section.get("majorDimension", "ROWS") != "ROWS"
+        ):
+            raise RuntimeError("飞书表格快照来源或返回范围不一致")
+        revision = data.get("revision", section.get("revision"))
+        if type(revision) is not int or revision < 0 or self.revision not in (None, revision):
+            raise RuntimeError("飞书表格快照修订号缺失或变化")
+        for meta in (payload, data, section):
+            if "revision" in meta and (type(meta["revision"]) is not int or meta["revision"] != revision):
+                raise RuntimeError("飞书表格快照修订号不一致")
+            if (
+                any(meta.get(k, False) is not False for k in _TRUNCATION_KEYS + _MORE_KEYS)
+                or any(meta.get(k) for k in ("nextPageToken", "next_page_token", "nextCursor", "next_cursor"))
+                or meta.get("success", True) is not True
+            ):
+                raise RuntimeError("飞书表格快照分片未读完")
+        self.revision = revision
+        return section.get("values")
 
 
 class FeishuSheetClient:
@@ -684,6 +826,7 @@ class FeishuSheetClient:
     """
 
     def __init__(self, settings: dict, secrets: dict):
+        self.settings = dict(settings)
         self.base_url = self._str_setting(
             settings, "FEISHU_BASE_URL", "https://open.feishu.cn"
         ).rstrip("/")
@@ -754,16 +897,23 @@ class FeishuSheetClient:
             return token, sheet_from_query
         return raw, ""
 
-    async def _resolve_spreadsheet_token(self, token: str) -> str:
+    async def _resolve_spreadsheet_token(self, token: str, *, snapshot=False) -> str:
         """把 Wiki node token 解析为真实电子表格 obj_token。"""
         tenant_token = await self.get_token()
         url = f"{self.base_url}/open-apis/wiki/v2/spaces/get_node"
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.get(
-                url,
-                params={"token": token, "obj_type": "wiki"},
-                headers={"Authorization": f"Bearer {tenant_token}"},
-            )
+            http_logger = logging.getLogger('httpx')
+            def hide_wiki_url(record):
+                return '/wiki/v2/spaces/get_node' not in record.getMessage()
+            http_logger.addFilter(hide_wiki_url)
+            try:
+                resp = await client.get(
+                    url,
+                    params={"token": token, "obj_type": "wiki"},
+                    headers={"Authorization": f"Bearer {tenant_token}"},
+                )
+            finally:
+                http_logger.removeFilter(hide_wiki_url)
             try:
                 data = resp.json()
             except Exception:
@@ -773,6 +923,9 @@ class FeishuSheetClient:
         if str(data.get("code", "0")) != "0":
             raise RuntimeError(f"飞书 Wiki 节点解析失败 (code={data.get('code')}): {data.get('msg') or data}")
         node = (data.get("data") or {}).get("node") or {}
+        if snapshot and (resp.status_code != 200 or str(data.get('code')) != '0'
+                         or node.get('node_token') != token or not isinstance(node.get('obj_token'), str)):
+            raise RuntimeError('飞书 Wiki 快照节点不一致')
         obj_type = str(node.get("obj_type") or "")
         obj_token = str(node.get("obj_token") or "")
         if obj_type not in ("sheet", "sheets", "spreadsheet"):
@@ -826,7 +979,7 @@ class FeishuSheetClient:
     async def get_token(self, timeout: float = 15.0) -> str:
         """获取 tenant_access_token，带内存缓存。"""
         self._validate()
-        cache_key = f"feishu|{self.token_url}|{self.app_id}"
+        cache_key = hashlib.sha256(json.dumps(['feishu', self.token_url, self.app_id, self.app_secret]).encode()).hexdigest()
         now = time.time()
         cached = _token_store.get(cache_key)
         if cached and cached.expires_at > now + 60:
@@ -875,11 +1028,19 @@ class FeishuSheetClient:
         spreadsheet_token: str,
         token: str,
         read_range: str,
+        *, proof=None,
     ) -> list:
         url = (
             f"{self.base_url}/open-apis/sheets/v2/spreadsheets/"
             f"{spreadsheet_token}/values/{read_range}"
         )
+        if proof is not None:
+            try:
+                resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+                data = resp.json()
+            except (httpx.HTTPError, ValueError):
+                raise RuntimeError("飞书表格快照请求或响应异常") from None
+            return proof.values(resp, data, spreadsheet_token, read_range)
         started_at = time.monotonic()
         logger.info("[feishu_sheet] fetch start range=%s", read_range)
         try:
@@ -919,9 +1080,12 @@ class FeishuSheetClient:
         spreadsheet_token: str,
         token: str,
         read_range: str,
+        *, proof=None,
     ) -> list:
         parsed = self._parse_range_for_chunking(read_range)
         if not parsed:
+            if proof is not None:
+                raise RuntimeError("飞书表格快照范围无效")
             try:
                 return await self._fetch_value_range(client, spreadsheet_token, token, read_range)
             except RuntimeError as exc:
@@ -949,9 +1113,15 @@ class FeishuSheetClient:
             chunk_start, chunk_end = pending_ranges.pop(0)
             chunk_range = f"{sheet_id}!{start_col}{chunk_start}:{end_col}{chunk_end}"
             try:
-                values.extend(await self._fetch_value_range(
-                    client, spreadsheet_token, token, chunk_range
-                ))
+                chunk = await self._fetch_value_range(
+                    client, spreadsheet_token, token, chunk_range, **({"proof": proof} if proof else {})
+                )
+                if proof is not None and (
+                    not isinstance(chunk, list) or len(chunk) != chunk_end - chunk_start + 1
+                    or chunk_start != start_row + len(values) or not all(isinstance(row, list) for row in chunk)
+                ):
+                    raise RuntimeError("飞书表格快照分片行不完整或位置不连续")
+                values.extend(chunk)
             except RuntimeError as exc:
                 if "code=90221" not in str(exc):
                     raise
@@ -965,6 +1135,8 @@ class FeishuSheetClient:
                     chunk_range, chunk_start, middle, middle + 1, chunk_end,
                 )
                 pending_ranges[0:0] = [(chunk_start, middle), (middle + 1, chunk_end)]
+        if proof is not None and len(values) != end_row - start_row + 1:
+            raise RuntimeError("飞书表格快照未覆盖全部物理行")
         return values
 
     def _values_to_rows(self, values: list) -> list[dict]:
@@ -995,10 +1167,7 @@ class FeishuSheetClient:
                 continue
             if self.skip_empty_rows and all(v in (None, "") for v in raw):
                 continue
-            row = {
-                headers[i]: raw[i] if i < len(raw) else None
-                for i in range(len(headers))
-            }
+            row = dict(zip(headers, raw))
             rows.append(row)
         return rows
 
@@ -1029,9 +1198,158 @@ class FeishuSheetClient:
             fields.append({"source_key": label, "label": label, "sample_values": samples[:3]})
         return fields
 
-    async def fetch(self, timeout: float = 60.0) -> list[dict]:
+    async def snapshot_wiki_scope(self):
+        from app.datasources.policy import snapshot_scope
+
+        wiki, query_id = self._extract_wiki_token_and_sheet_id()
+        sheet_id = self._str_setting(self.settings, 'FEISHU_SHEET_ID')
+        params = parse_qs(urlparse(self.wiki_url_or_token).query, keep_blank_values=True)
+        if (self.base_url != 'https://open.feishu.cn'
+                or self.token_url != f'{self.base_url}/open-apis/auth/v3/tenant_access_token/internal'
+                or not re.fullmatch(r'[A-Za-z0-9_-]+', wiki)
+                or ('sheet' in params and (not query_id or params['sheet'] != [query_id]))
+                or (query_id and sheet_id and query_id != sheet_id)):
+            raise RuntimeError('飞书 Wiki 快照节点、工作表或服务地址不符合绑定要求')
+        scope = self._snapshot_range(sheet_id or query_id)
+        try:
+            token = await self._resolve_spreadsheet_token(wiki, snapshot=True)
+        except Exception:
+            raise RuntimeError('飞书 Wiki 快照节点核验失败') from None
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', token):
+            raise RuntimeError('飞书 Wiki 快照目标无效')
+        self.spreadsheet_token = token
+        self.sheet_id = scope[1][0]
+        return snapshot_scope([wiki, token, scope[0]])
+
+    def _snapshot_range(self, sheet_id):
+        from openpyxl.utils import column_index_from_string
+
+        read_range = self.full_range or f"{sheet_id}!{self._str_setting(self.settings, 'FEISHU_RANGE')}"
+        parsed = self._parse_range_for_chunking(read_range)
+        whole = re.fullmatch(r'([A-Za-z0-9_-]+)!\$?([A-Za-z]{1,3})\s*:\s*\$?([A-Za-z]{1,3})', read_range)
+        if whole:
+            parsed = (whole[1], whole[2].upper(), 1, whole[3].upper(), None)
+        if (
+            not parsed or not re.fullmatch(r"[A-Za-z0-9_-]+", parsed[0])
+            or (sheet_id and parsed[0] != sheet_id)
+            or str(self.settings.get("FEISHU_HEADER_ROW", 1)).strip() != str(self.header_row)
+        ):
+            raise RuntimeError('飞书表格快照需要明确工作表、固定矩形或整列范围和有效表头行')
+        _, left, start, right, end = parsed
+        if (len(left) > 3 or len(right) > 3 or (end is not None and not 1 <= start < start + self.header_row <= end <= 1000000)):
+            raise RuntimeError("飞书表格快照范围不支持或缺少业务行")
+        first = column_index_from_string(left)
+        width = column_index_from_string(right) - first + 1
+        if width <= 0:
+            raise RuntimeError("飞书表格快照列范围无效")
+        return read_range, parsed, first, width
+
+    async def _snapshot_grid(self, client, token, sheet):
+        url = f'{self.base_url}/open-apis/sheets/v3/spreadsheets/{self.spreadsheet_token}/sheets/query'
+        try:
+            resp = await client.get(url, headers={'Authorization': f'Bearer {token}'})
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError):
+            raise RuntimeError('飞书表格快照工作表边界读取失败') from None
+        data = payload.get('data') if isinstance(payload, dict) else None
+        if (resp.status_code != 200 or not isinstance(data, dict) or str(payload.get('code')) != '0'
+                or not isinstance(data.get('sheets'), list) or data.get('has_more') or data.get('page_token')):
+            raise RuntimeError('飞书表格快照工作表列表不完整')
+        matches = [s for s in data['sheets'] if isinstance(s, dict) and s.get('sheet_id') == sheet]
+        grid = matches[0].get('grid_properties') if len(matches) == 1 else None
+        if not isinstance(grid, dict):
+            raise RuntimeError('飞书表格快照无法确认指定工作表边界')
+        rows, cols = grid.get('row_count'), grid.get('column_count')
+        if type(rows) is not int or not self.header_row < rows <= 1000000 or type(cols) is not int or cols < 1:
+            raise RuntimeError('飞书表格快照工作表行列数无效')
+        return rows, cols
+
+    async def _snapshot_rows(self, client, token, scope, key_fields):
+        from openpyxl.utils import get_column_letter
+
+        read_range, (sheet, left, start, right, end), first, width = scope
+        proof = _SheetSnapshot()
+        grid = None
+        if end is None:
+            grid = await self._snapshot_grid(client, token, sheet)
+            end, cols = grid
+            if first + width - 1 > cols:
+                raise RuntimeError('飞书表格快照整列范围超过工作表边界')
+            read_range = f'{sheet}!{left}{start}:{right}{end}'
+        values = await self._fetch_values_chunked(client, self.spreadsheet_token, token, read_range, proof=proof)
+        if grid is not None and await self._snapshot_grid(client, token, sheet) != grid:
+            raise RuntimeError('飞书表格快照读取期间工作表边界变化')
+        header = values[self.header_row - 1]
+        if len(header) != width or not all(isinstance(h, str) and h.strip() for h in header):
+            raise RuntimeError("飞书表格快照表头不完整")
+        names = [h.strip() for h in header]
+        if len(set(names)) != width or any(len(row) > width for row in values):
+            raise RuntimeError("飞书表格快照表头重复或列越界")
+
+        columns = {}
+        for code, label in key_fields.items():
+            matches = [i for i, name in enumerate(names) if name in (code, (label or "").strip())]
+            if len(matches) != 1 or matches[0] in columns:
+                raise RuntimeError("飞书表格快照主键列缺失或有歧义")
+            index = matches[0]
+            col = get_column_letter(first + index)
+            column = await self._fetch_values_chunked(
+                client, self.spreadsheet_token, token, f"{sheet}!{col}{start}:{col}{end}", proof=proof
+            )
+            if column[self.header_row - 1] != [header[index]] or any(len(row) > 1 for row in column):
+                raise RuntimeError("飞书表格快照主键列表头或宽度不一致")
+            columns[index] = column
+
+        keys = set()
+        for pos, cells in enumerate(zip(*columns.values(), strict=True)):
+            if pos < self.header_row:
+                continue
+            raw = values[pos]
+            key = tuple(cell[0] if cell else None for cell in cells)
+            if all(v in (None, "") for v in key):
+                if not all(v in (None, "") for v in raw):
+                    raise RuntimeError("飞书表格快照业务行缺少主键")
+                if not self.skip_empty_rows:
+                    raise RuntimeError("飞书表格快照不允许将空行作为业务记录")
+                continue
+            if any(
+                type(v) not in (str, int, float) or not str(v).strip() or index >= len(raw)
+                or type(raw[index]) is not type(v) or raw[index] != v
+                for index, v in zip(columns, key)
+            ):
+                raise RuntimeError("飞书表格快照主键为空或与独立键列位置不一致")
+            identity = tuple(str(v).strip() for v in key)
+            if identity in keys:
+                raise RuntimeError("飞书表格快照业务主键重复")
+            keys.add(identity)
+        rows = self._values_to_rows(values)
+        if not keys or len(keys) != len(rows):
+            raise RuntimeError("飞书表格快照为空或有效业务行数不一致")
+        self.snapshot_evidence = _snapshot(len(keys), len(rows), self.settings)
+        return rows
+
+    async def fetch(self, timeout: float = 60.0, *, snapshot=False, key_fields=None, wiki_scope=None) -> list[dict]:
+        self.snapshot_evidence = None
         self._validate()
-        token = await self.get_token()
+        if snapshot:
+            if not isinstance(key_fields, dict) or not key_fields or any(
+                not isinstance(code, str) or not code.strip() or (label is not None and not isinstance(label, str))
+                for code, label in key_fields.items()
+            ):
+                raise RuntimeError('飞书表格快照需要登记业务主键')
+            fixed = self._str_setting(self.settings, 'FEISHU_SPREADSHEET_TOKEN')
+            if not fixed:
+                if not wiki_scope or await self.snapshot_wiki_scope() != wiki_scope:
+                    raise RuntimeError('飞书 Wiki 快照目标未绑定或已变化')
+            elif wiki_scope or fixed != self.spreadsheet_token or not re.fullmatch(r'[A-Za-z0-9_-]+', fixed):
+                raise RuntimeError('飞书表格快照目标不一致')
+            scope = self._snapshot_range(self.sheet_id)
+        try:
+            token = await self.get_token()
+        except Exception:
+            if snapshot:
+                raise RuntimeError("飞书表格快照认证失败") from None
+            raise
         spreadsheet_token = await self._ensure_spreadsheet_token()
         read_range = await self._range(spreadsheet_token)
 
@@ -1043,6 +1361,16 @@ class FeishuSheetClient:
             pool=min(15.0, timeout),
         )
         async with httpx.AsyncClient(timeout=request_timeout) as client:
+            if snapshot:
+                def hide_sheet_url(record):
+                    return f"/spreadsheets/{spreadsheet_token}/" not in record.getMessage()
+
+                http_logger = logging.getLogger("httpx")
+                http_logger.addFilter(hide_sheet_url)
+                try:
+                    return await self._snapshot_rows(client, token, scope, key_fields)
+                finally:
+                    http_logger.removeFilter(hide_sheet_url)
             values = await self._fetch_values_chunked(client, spreadsheet_token, token, read_range)
         return self._values_to_rows(values)
 

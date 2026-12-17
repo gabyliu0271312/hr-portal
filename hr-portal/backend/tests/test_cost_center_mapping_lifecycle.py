@@ -352,18 +352,19 @@ async def test_cost_center_passthrough_skips_mapping_gate(monkeypatch):
     monkeypatch.setattr(action_registry, "_passthrough_sync", passthrough)
     monkeypatch.setattr(action_registry, "_publish_dwd_refreshed", AsyncMock())
 
-    config = SimpleNamespace(
-        update_mode="passthrough",
-        target_dwd_table_name="dwd_cost_center_monthly",
-        dwd_write_strategy="incremental_upsert",
-        business_key_fields=[],
-        ods_sync_semantics="full_snapshot",
-        missing_row_strategy="mark_inactive",
-    )
+    keys = ['month', 'code']
+    policy = dict(dwd_write_strategy='incremental_upsert', business_key_fields=keys,
+                  ods_sync_semantics='full_snapshot', missing_row_strategy='hard_delete')
+    config = SimpleNamespace(update_mode='passthrough', target_dwd_table_name='dwd_cost_center_monthly', **policy)
+    db = AsyncMock()
+    db.scalar.side_effect = [[], SimpleNamespace(warehouse_layer='DWD', is_period=True, period_col='month')]
+    monkeypatch.setattr('app.warehouse.router._detect_ods_config', AsyncMock(return_value=dict(
+        **policy, effective_ingestion_mode='period_full_snapshot', period_field='month')))
+    monkeypatch.setattr('app.datasources.sync_service._get_pk_columns', AsyncMock(return_value=keys))
     result = await action_registry._execute_dwd_update(
         config,
         "cost_center_monthly",
-        object(),
+        db,
         {"period_value": "202609"},
     )
 

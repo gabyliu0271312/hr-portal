@@ -255,6 +255,15 @@ async def _validate_warehouse_sink_assets(db: AsyncSession, nodes: list[dict]) -
 
 
 
+def report_snapshot_scope(resource, data_object):
+    from app.datasources.policy import snapshot_scope
+
+    return snapshot_scope([
+        resource.system_id, resource.id, resource.adapter_code, resource.credential_id,
+        resource.protocol, resource.report_config, data_object.id, data_object.object_config,
+    ])
+
+
 async def _validate_resource_node_refs(
     db: AsyncSession, nodes: list[dict]
 ) -> None:
@@ -297,6 +306,32 @@ async def _validate_resource_node_refs(
     test_system_ids = set((await db.execute(select(UcpSystem.id).where(UcpSystem.id.in_([n["config"]["system_id"] for n in need_check]), UcpSystem.is_catalog_test_instance == 1))).scalars())
     if test_system_ids:
         raise PipelineTemplateError("目录测试实例不能被 Pipeline 引用")
+
+    from app.ucp.models import UcpResourceDataObject
+    from app.datasources.policy import SNAPSHOT_MODES
+
+    inputs = {
+        node["config"].get("input_key") for node in nodes
+        if node["type"] == "WAREHOUSE_ASSET_SINK"
+        and node["config"].get("write_mode", "upsert") in SNAPSHOT_MODES | {"upsert"}
+    }
+    for node in need_check:
+        cfg = node["config"]
+        previous = cfg.pop("_snapshot_scope", None)
+        if not cfg.get("data_object_id") or not any(
+            f"${{{node['id']}.{suffix}}}" in inputs for suffix in ("data", "result.data")
+        ):
+            continue
+        resource = await db.get(UcpResource, cfg["resource_id"])
+        if resource.adapter_code != "BEISEN_REPORT_PULL_ADAPTER":
+            continue
+        obj = await db.get(UcpResourceDataObject, cfg["data_object_id"])
+        if not resource.is_active or not obj or not obj.is_active or obj.resource_id != resource.id:
+            raise PipelineTemplateError("快照来源对象不可用")
+        scope = report_snapshot_scope(resource, obj)
+        if previous and previous != scope:
+            raise PipelineTemplateError("快照来源范围已变化，请重新选择并核对来源对象")
+        cfg["_snapshot_scope"] = scope
 
 
 def _validate_edge(edge: Any, idx: int, node_ids: set[str]) -> dict:
