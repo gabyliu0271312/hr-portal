@@ -824,6 +824,8 @@ class StandardizationRuleService:
         business_key_fields: list[str] | None,
         ods_sync_semantics: str,
         missing_row_strategy: str,
+        snapshot_field=None,
+        snapshot_value=None,
     ) -> int:
         """Persist already-standardized rows without replacing the DWD table."""
         from sqlalchemy import text as sa_text
@@ -857,6 +859,12 @@ class StandardizationRuleService:
         existing_records = (await self.session.execute(
             sa_text(f'SELECT * FROM {_quote_ident(target_table)}')
         )).mappings().all()
+        if snapshot_field:
+            from app.datasources.policy import covered_period_history
+
+            existing_records = covered_period_history(
+                existing_records, rows, business_key_fields, snapshot_field, snapshot_value,
+            )
         if business_key_fields:
             for existing in existing_records:
                 if existing.get("pk_hash") is None:
@@ -951,6 +959,8 @@ class StandardizationRuleService:
         wage_mode: Literal["shadow", "gray", "rollback"] | None = None,
         wage_component_percent: int | None = None,
         cost_center_period: str | None = None,
+        snapshot_field=None,
+        snapshot_value=None,
         dwd_write_strategy: Literal["full_refresh", "incremental_upsert", "append", "passthrough_view"] = "full_refresh",
         business_key_fields: list[str] | None = None,
         ods_sync_semantics: Literal["full_snapshot", "incremental_append", "incremental_upsert"] = "full_snapshot",
@@ -986,6 +996,20 @@ class StandardizationRuleService:
             if gate["status"] != "allowed":
                 return {"error": "review_required", **gate, "total": 0, "success": 0, "failed": 0, "errors": []}
 
+        from app.datasources.policy import period_snapshot_keys, snapshot_period
+
+        if snapshot_field is not None or snapshot_value is not None:
+            if (not snapshot_field or snapshot_field not in (business_key_fields or [])
+                    or dwd_write_strategy != 'incremental_upsert' or missing_row_strategy != 'keep_history'
+                    or ods_sync_semantics != 'full_snapshot'):
+                return {'error': 'review_required', 'detail': '期间清洗写入策略或业务主键无效'}
+            try:
+                snapshot_value = snapshot_period(snapshot_value)
+            except ValueError as exc:
+                return {'error': 'review_required', 'detail': str(exc)}
+            if asset_code == 'cost_center_monthly' and (snapshot_field != 'month' or snapshot_value != cost_center_period):
+                return {'error': 'review_required', 'detail': '成本中心发布期间与清洗范围不一致'}
+
         # 推导目标表名
         if not target_table:
             target_table = self._derive_dwd_name(asset_code)
@@ -1011,7 +1035,10 @@ class StandardizationRuleService:
         try:
             query = f'SELECT * FROM {_quote_ident(asset_code)}'
             params = {}
-            if asset_code == "cost_center_monthly":
+            if snapshot_field:
+                query += f' WHERE CAST({_quote_ident(snapshot_field)} AS TEXT) IN (:ym, :dashed)'
+                params = {'ym': snapshot_value, 'dashed': snapshot_value[:4] + '-' + snapshot_value[4:]}
+            elif asset_code == "cost_center_monthly":
                 period_column = "month"
                 query += f' WHERE {_quote_ident(period_column)} = :cost_center_period'
                 params["cost_center_period"] = cost_center_period
@@ -1035,6 +1062,11 @@ class StandardizationRuleService:
             source_label_by_code={c.column_code: c.column_label for c in source_columns_meta_for_rules},
         )
         total = len(rows)
+        if snapshot_field:
+            try:
+                source_keys = period_snapshot_keys(rows, business_key_fields, snapshot_field, snapshot_value)
+            except ValueError as exc:
+                return {'error': 'review_required', 'detail': str(exc)}
         cost_center_context = None
         try:
             if asset_code == "cost_center_monthly":
@@ -1090,6 +1122,15 @@ class StandardizationRuleService:
             }
         success = len(transformed); failed = total - success
         target = target_table.strip()
+        if snapshot_field:
+            try:
+                if period_snapshot_keys(transformed, business_key_fields, snapshot_field, snapshot_value) != source_keys:
+                    raise ValueError('期间清洗前后业务主键不一致')
+            except ValueError as exc:
+                return {'error': 'review_required', 'detail': str(exc)}
+            from app.datasources.sync_service import _calc_pk_hash
+            for row in transformed:
+                row['pk_hash'] = _calc_pk_hash(row, business_key_fields)
         # P0: 校验目标层级 — 目标表若已注册，必须是 DWD 层
         target_layer = await self._get_layer(target)
         if target_layer and target_layer != "DWD":
@@ -1123,6 +1164,9 @@ class StandardizationRuleService:
                 target, bcols, column_types, source_field_map, source_columns_meta_for_rules,
             )
             await self._validate_dataset_relation_keys_for_target(target_table=target, output_columns=bcols)
+            if snapshot_field:
+                from app.datasources.policy import lock_snapshot_period
+                await lock_snapshot_period(self.session, target, snapshot_value)
             target_exists = bool(await self.session.scalar(sa_text(
                 "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
                 "WHERE table_schema = current_schema() AND table_name = :table_name)"
@@ -1167,6 +1211,8 @@ class StandardizationRuleService:
                     business_key_fields=business_key_fields,
                     ods_sync_semantics=ods_sync_semantics,
                     missing_row_strategy=missing_row_strategy,
+                    snapshot_field=snapshot_field,
+                    snapshot_value=snapshot_value,
                 )
             # P0-1: 注册 DWD 目标表 — 在同一事务内，失败则回滚全部
             existing_rt = (await self.session.execute(

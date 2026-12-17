@@ -168,18 +168,120 @@ def cc_source(code="P", name="父", level=1, active=True, **path):
             "status": "启用" if active else "停用", **path}
 
 
+@pytest.mark.parametrize('mode', ['current_snapshot', 'period_full_snapshot'])
+async def test_original_sync_checks_scope_and_first_batch_before_writing(monkeypatch, mode):
+    from unittest.mock import AsyncMock
+    from app.datasources.policy import SnapshotEvidence, snapshot_scope
+
+    table = 'probe'
+    if mode == 'period_full_snapshot':
+        monkeypatch.setitem(sync_service.PERIOD_TABLES, table, {'period_col': 'month'})
+    monkeypatch.setitem(DATA_TABLES, table, object())
+    settings = {'filters': ['A', 'B']}
+    scope = snapshot_scope(settings)
+    settings['_snapshot_scope'] = snapshot_scope([table, 'test', settings])
+    client = SimpleNamespace(fetch=AsyncMock(return_value=[{'id': '1'}]))
+    monkeypatch.setattr(sync_service, 'make_client', lambda *_: client)
+    write = AsyncMock(return_value=1)
+    monkeypatch.setattr(sync_service, '_dynamic_upsert', write)
+    db = AsyncMock()
+    async def run(config):
+        return await sync_service._sync_to_table_impl(table, 'test', config, {}, db, ingestion_mode=mode)
+    with pytest.raises(ValueError, match='范围'):
+        await run({**settings, 'filters': ['A']})
+    client.fetch.assert_not_awaited()
+    for evidence in (None, SnapshotEvidence(2, 1, True, scope), SnapshotEvidence(1, 1, False, scope),
+                     SnapshotEvidence(1, 1, True, snapshot_scope({'filters': ['A']}))):
+        client.snapshot_evidence = evidence
+        with pytest.raises(ValueError, match='快照'):
+            await run(settings)
+    write.assert_not_awaited()
+    db.commit.assert_not_awaited()
+    if mode == 'current_snapshot':
+        client.snapshot_evidence = SnapshotEvidence(1, 1, True, scope)
+        db.execute.return_value = FakeResult(rows=[])
+        await run(settings)
+        write.assert_awaited_once()
+
+
+@pytest.mark.parametrize('mode', ['current_snapshot', 'period_full_snapshot', 'incremental_upsert', 'append'])
+async def test_sheet_verifies_registered_key_columns_only_for_snapshots(monkeypatch, mode):
+    from unittest.mock import AsyncMock
+    from app.datasources.policy import SnapshotEvidence, snapshot_scope
+
+    monkeypatch.setitem(DATA_TABLES, 'probe', object())
+    if mode == 'period_full_snapshot':
+        monkeypatch.setitem(sync_service.PERIOD_TABLES, 'probe', {'period_col': 'month', 'period_source': 'field'})
+    rows = [{'month': '202612', '工号': '001'}]
+    client = SimpleNamespace(fetch=AsyncMock(return_value=rows), snapshot_evidence=SnapshotEvidence(1, 1, True, snapshot_scope({})))
+    monkeypatch.setattr(sync_service, 'make_client', lambda *_: client)
+    write = AsyncMock(return_value=1)
+    monkeypatch.setattr(sync_service, '_dynamic_upsert', write)
+    db = AsyncMock()
+    db.scalar.return_value = None
+    db.execute.side_effect = [FakeResult(rows=[('month', None), ('employee_no', '工号')]), FakeResult()]
+    config = snapshot_scope(['probe', 'feishu_sheet', {}])
+    wiki = 'a' * 64 if mode == 'period_full_snapshot' else None
+    settings = {'_snapshot_scope': {'config': config, 'wiki': wiki} if wiki else config}
+    await sync_service._sync_to_table_impl('probe', 'feishu_sheet', settings, {}, db, ingestion_mode=mode)
+    if mode in ('current_snapshot', 'period_full_snapshot'):
+        client.fetch.assert_awaited_once_with(snapshot=True, key_fields={'month': None, 'employee_no': '工号'}, wiki_scope=wiki)
+    else:
+        client.fetch.assert_awaited_once_with()
+    write.assert_awaited_once()
+
+
+async def test_whole_report_count_cannot_prove_two_period_snapshots(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.datasources.policy import SnapshotEvidence, snapshot_scope
+
+    monkeypatch.setitem(DATA_TABLES, 'probe', object())
+    monkeypatch.setitem(sync_service.PERIOD_TABLES, 'probe', {'period_col': 'month', 'period_source': 'field'})
+    rows = [{'month': '202611', 'code': 'A'}, {'month': '202612', 'code': 'A'}]
+    client = SimpleNamespace(fetch=AsyncMock(return_value=rows), snapshot_evidence=SnapshotEvidence(2, 2, True, snapshot_scope({})))
+    monkeypatch.setattr(sync_service, 'make_client', lambda *_: client)
+    write = AsyncMock()
+    monkeypatch.setattr(sync_service, '_dynamic_upsert', write)
+    db = AsyncMock()
+    db.scalar.return_value = None
+    settings = {'_snapshot_scope': snapshot_scope(['probe', 'test', {}])}
+    with pytest.raises(ValueError, match='一个有效期间'):
+        await sync_service._sync_to_table_impl('probe', 'test', settings, {}, db, ingestion_mode='period_full_snapshot')
+    write.assert_not_awaited()
+
+
+async def test_source_key_drift_stops_before_pull(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    monkeypatch.setitem(DATA_TABLES, 'market_probe', object())
+    monkeypatch.setattr(sync_service, '_get_pk_columns', AsyncMock(return_value=['a', 'b', 'c', 'd', 'e']))
+    client = Mock()
+    monkeypatch.setattr(sync_service, 'make_client', client)
+    with pytest.raises(ValueError, match='业务主键不一致'):
+        await sync_service._sync_to_table_impl('market_probe', 'feishu_sheet', {}, {}, AsyncMock(),
+            ingestion_mode='current_snapshot', business_key_fields=['legacy_key'])
+    client.assert_not_called()
+
+
 async def test_cc_sync_preserves_local_children_and_recomputes_paths():
     parent = cc_node(1, "P", "父")
     local = cc_node(2, "L", "本地", 1, "local")
-    stale = cc_node(3, "OLD", "缺行")
-    db = FakeSession([FakeResult(), FakeResult(rows=[parent, local, stale])])
+    db = FakeSession([FakeResult(), FakeResult(rows=[parent, local])])
     await sync_service._sync_cc_tree([cc_source(name="新父名")], db)
-    assert db.deleted == [stale]
+    assert not db.deleted
     assert not parent.is_leaf and local.is_leaf
     assert parent.path == "/新父名/" and local.path == "/新父名/本地/"
     assert local.parent_id == 1 and local.level == 2 and local.source_mode == "local"
     assert "pg_advisory_xact_lock" in str(db.executed[0][0])
     assert not db.rolled_back
+
+
+async def test_cc_sync_missing_external_node_stops_before_writes():
+    stale = cc_node(3, "OLD", "缺行")
+    db = FakeSession([FakeResult(), FakeResult(rows=[stale])])
+    with pytest.raises(ValueError, match="缺行"):
+        await sync_service._sync_cc_tree([cc_source()], db)
+    assert db.rolled_back and not db.deleted and not db.added_all and stale.is_active
 
 
 async def test_cc_sync_empty_source_preserves_local_root():

@@ -33,8 +33,10 @@ from app.datasources.policy import (
     MISSING_ROW_STRATEGIES as _MISSING_ROW_STRATEGIES,
     SYNC_SEMANTICS as _SYNC_SEMANTICS,
     WRITE_STRATEGIES as _WRITE_STRATEGIES,
+    SNAPSHOT_MODES,
     policy_tuple,
     resolve_policy,
+    snapshot_scope,
 )
 
 
@@ -60,7 +62,7 @@ async def _resolve_ingestion_policy(
     keys = list((await db.execute(
         select(TableColumn.column_code)
         .where(TableColumn.table_name == table_name, TableColumn.is_pk_part.is_(True))
-        .order_by(TableColumn.display_order)
+        .order_by(TableColumn.display_order, TableColumn.id)
     )).scalars())
     try:
         policy = resolve_policy(
@@ -186,7 +188,7 @@ def _to_out(ds: DataSource) -> DataSourceOut:
         table_label=ds.table_label,
         source_type=ds.source_type,
         schedule=ds.schedule,
-        settings=ds.settings or {},
+        settings={k: v for k, v in (ds.settings or {}).items() if k != "_snapshot_scope"},
         has_secret={k: bool(v) for k, v in (ds.secrets_encrypted or {}).items()},
         is_active=ds.is_active,
         ingestion_mode=getattr(ds, "ingestion_mode", None),
@@ -348,12 +350,43 @@ async def update_datasource(
     if ds is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="数据源不存在")
 
-    ds.source_type = payload.source_type
-    ds.schedule = payload.schedule
-    ds.is_active = payload.is_active
-    ds.settings = dict(payload.settings)
+    saved_keys = getattr(ds, 'business_key_fields', None)
     if payload.ingestion_mode:
         sync_semantics, write_strategy, missing_row_strategy, business_key_fields = await _resolve_ingestion_policy(db, ds.table_name, payload.ingestion_mode)
+        if saved_keys and saved_keys != business_key_fields:
+            raise HTTPException(409, '来源与资产登记的业务主键不一致，不能通过保存同步方式改键')
+    elif saved_keys and any((payload.sync_semantics, payload.write_strategy, payload.missing_row_strategy, payload.business_key_fields)):
+        if payload.business_key_fields != saved_keys:
+            raise HTTPException(409, '来源业务主键变更需单独核准')
+
+    old_settings = dict(ds.settings or {})
+    prior_scope = old_settings.pop("_snapshot_scope", None)
+    old_source = ds.source_type
+    source_type = payload.source_type or old_source
+    settings = dict(payload.settings)
+    settings.pop("_snapshot_scope", None)
+    scope = snapshot_scope([ds.table_name, source_type, settings])
+    changed = scope != snapshot_scope([ds.table_name, old_source, old_settings]) or bool(payload.secrets)
+    if payload.ingestion_mode in SNAPSHOT_MODES:
+        if not changed or (not prior_scope and ds.ingestion_mode not in SNAPSHOT_MODES):
+            if source_type == 'feishu_sheet' and not str(settings.get('FEISHU_SPREADSHEET_TOKEN') or '').strip():
+                secrets = {**_decrypt_secrets(ds), **payload.secrets}
+                client = make_client(source_type, settings, secrets)
+                try:
+                    target = await client.snapshot_wiki_scope()
+                except RuntimeError as exc:
+                    raise HTTPException(422, str(exc)) from None
+                if isinstance(prior_scope, dict) and prior_scope.get('wiki') != target:
+                    raise HTTPException(409, '飞书 Wiki 指向已变化，请重新核对并明确配置目标')
+                scope = {'config': scope, 'wiki': target}
+            settings["_snapshot_scope"] = scope
+    elif not payload.ingestion_mode and prior_scope and not changed:
+        settings["_snapshot_scope"] = prior_scope
+    ds.source_type = source_type
+    ds.schedule = payload.schedule
+    ds.is_active = payload.is_active
+    ds.settings = settings
+    if payload.ingestion_mode:
         ds.ingestion_mode = payload.ingestion_mode
         ds.sync_semantics = sync_semantics
         ds.write_strategy = write_strategy

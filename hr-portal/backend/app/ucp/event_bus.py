@@ -575,6 +575,7 @@ def _extract_batch_writer_result(execution, target_asset: str) -> dict | None:
 
 _NON_RETRYABLE_INGEST_FAILURE_MARKERS = (
     "WarehouseIngestValidationError",
+    "分摊快照",
     "入仓明细不能为空",
     "字段映射不能为空",
     "字段映射必须",
@@ -613,6 +614,7 @@ async def _run_pipeline_in_background(
     from app.ucp.pipeline_engine import execute_pipeline
     from app.ucp.warehouse_ingest_service import (
         get_ingest_batch_for_event,
+        locked_allocation_snapshot,
         mark_ingest_batch_failed,
         mark_ingest_batch_processing,
         mark_ingest_batch_succeeded,
@@ -630,9 +632,16 @@ async def _run_pipeline_in_background(
                     delivery.started_at = getattr(delivery, "started_at", None) or datetime.now(timezone.utc)
                     delivery.heartbeat_at = datetime.now(timezone.utc)
                     await bg_db.commit()
+            allocation = pipeline_code == 'COST_ALLOCATION_LOCKED_INGEST' or getattr(event_record, 'event_type', None) == COST_ALLOCATION_LOCKED_EVENT_TYPE
             batch = await get_ingest_batch_for_event(
-                bg_db, resource_id=event_record.resource_id, event_id=event_id
+                bg_db, resource_id=event_record.resource_id, event_id=event_id, for_update=allocation
             )
+            if allocation and batch is not None and batch.status == 'SUCCEEDED':
+                if delivery_id is not None and delivery is not None:
+                    from app.ucp.event_reliability import mark_delivery_success
+                    await mark_delivery_success(bg_db, delivery)
+                    await bg_db.commit()
+                return
             pipeline = await bg_db.scalar(
                 select(UcpPipelineConfig).where(UcpPipelineConfig.pipeline_code == pipeline_code)
             )
@@ -641,9 +650,18 @@ async def _run_pipeline_in_background(
                 and step.get("target_asset") == batch.target_asset
                 for step in (pipeline.steps if pipeline else [])
             )
+            event_snapshot = None
+            if allocation:
+                if not is_batch_writer or delivery_id is None or pipeline.status != 1:
+                    raise ValueError('分摊快照缺少正式派发或批次')
+                event_snapshot = await locked_allocation_snapshot(
+                    bg_db, event_record, batch, delivery, run_id, trigger_code, pipeline_code
+                )
+                event_payload = event_record.payload
             if is_batch_writer:
                 mark_ingest_batch_processing(batch, run_id)
-                await bg_db.commit()
+                if not allocation:
+                    await bg_db.commit()
 
             trigger_payload = {
                 "trigger_type": "event",
@@ -668,18 +686,24 @@ async def _run_pipeline_in_background(
                 pipeline_run_id=run_id,
                 trace_id=trace_id,
                 defer_commit=True,
+                event_snapshot=event_snapshot,
             )
             success = execution.status == "SUCCESS"
+            failure_message = getattr(execution, 'error_message', None) or f'Pipeline run {run_id} ended with {execution.status}'
             writer_result = _extract_batch_writer_result(execution, batch.target_asset) if is_batch_writer else None
+            if event_snapshot and success and (not writer_result or writer_result.get('written_count') != event_snapshot.expected_rows
+                    or writer_result.get('period_value') != event_payload['period'].replace('-', '')
+                    or writer_result.get('deleted_count') != 0):
+                raise ValueError('分摊快照写入结果与锁定范围不一致')
             if is_batch_writer and (not success or writer_result is None):
                 await bg_db.rollback()
                 event_record = await bg_db.get(UcpEvent, event_db_id)
                 if event_record is None:
                     return
                 batch = await get_ingest_batch_for_event(
-                    bg_db, resource_id=event_record.resource_id, event_id=event_id
+                    bg_db, resource_id=event_record.resource_id, event_id=event_id, for_update=allocation
                 )
-                if batch is None:
+                if batch is None or batch.status == 'SUCCEEDED':
                     return
                 success = False
             delivery = await bg_db.get(UcpEventDelivery, delivery_id) if delivery_id is not None else None
@@ -688,12 +712,12 @@ async def _run_pipeline_in_background(
                 if success:
                     await mark_delivery_success(bg_db, delivery)
                 else:
-                    retryable = _is_retryable_pipeline_failure(execution.error_message)
+                    retryable = _is_retryable_pipeline_failure(failure_message)
                     await mark_delivery_failed(
                         bg_db,
                         delivery,
                         error_code="PIPELINE_EXECUTION_FAILED",
-                        error_message=execution.error_message or f"Pipeline run {run_id} ended with {execution.status}",
+                        error_message=failure_message,
                         retryable=retryable,
                     )
 
@@ -707,7 +731,7 @@ async def _run_pipeline_in_background(
                     event.completed_at = datetime.now(timezone.utc)
                 elif event.status in {EVENT_STATUS_FAILED, EVENT_STATUS_DEAD_LETTER}:
                     event.error_code = "PIPELINE_EXECUTION_FAILED"
-                    event.error_message = execution.error_message or f"Pipeline run {run_id} ended with {execution.status}"
+                    event.error_message = failure_message
 
             asset_change_payload: dict | None = None
             asset_change_batch: tuple[str, str, int] | None = None
@@ -715,7 +739,7 @@ async def _run_pipeline_in_background(
                 dead_letter = delivery is not None and delivery.status == "DEAD_LETTER"
                 mark_ingest_batch_failed(
                     batch,
-                    execution.error_message or f"Pipeline run {run_id} ended with {execution.status}",
+                    failure_message,
                     dead_letter=dead_letter,
                 )
             elif is_batch_writer and writer_result is not None:
@@ -765,8 +789,10 @@ async def _run_pipeline_in_background(
                 event = await recovery_db.get(UcpEvent, event_db_id)
                 if event is not None:
                     batch = await get_ingest_batch_for_event(
-                        recovery_db, resource_id=event.resource_id, event_id=event_id
+                        recovery_db, resource_id=event.resource_id, event_id=event_id, for_update=True
                     )
+                    if batch is not None and batch.status == 'SUCCEEDED':
+                        return
                     dead_letter = delivery is not None and delivery.status == "DEAD_LETTER"
                     event.status = EVENT_STATUS_DEAD_LETTER if dead_letter else EVENT_STATUS_FAILED
                     event.error_code = "PIPELINE_EXECUTION_EXCEPTION"

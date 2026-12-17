@@ -144,7 +144,11 @@ const hasResolvableFeishuLink = computed(() => {
     return false
   }
 })
-const feishuLinkStatus = computed(() => hasResolvableFeishuLink.value
+const isSheetSnapshot = computed(() => dsForm.source_type === 'feishu_sheet' &&
+  (dsForm.ingestion_mode === 'current_snapshot' || dsForm.ingestion_mode === 'period_full_snapshot'))
+const feishuLinkStatus = computed(() => isSheetSnapshot.value
+  ? '快照支持固定范围（如 A1:D500）或整列（如 A:D）。Wiki 链接不含 sheet 参数时，请填写 Sheet ID 或带工作表 ID 的完整范围。'
+  : hasResolvableFeishuLink.value
   ? '\u5df2\u8bc6\u522b\u98de\u4e66\u8868\u683c\u94fe\u63a5\uff1a\u7cfb\u7edf\u5c06\u81ea\u52a8\u5b9a\u4f4d\u8868\u683c\u4e0e\u5de5\u4f5c\u8868\u3002'
   : '\u8bf7\u7c98\u8d34\u98de\u4e66 Wiki \u6216\u5728\u7ebf\u8868\u683c\u5b8c\u6574\u94fe\u63a5\uff1b\u65e0\u6cd5\u8bc6\u522b\u65f6\u518d\u624b\u52a8\u8865\u5145\u5b9a\u4f4d\u4fe1\u606f\u3002')
 const isPeriodTable = computed(() => injectTables.value.has(tableName))
@@ -187,6 +191,7 @@ function initFormForSourceType(code: string): Record<string, string> {
 
 function shouldShowSourceField(key: string): boolean {
   if (dsForm.source_type !== 'feishu_sheet') return true
+  if (isSheetSnapshot.value && key === 'FEISHU_SHEET_ID') return true
   if (!hasResolvableFeishuLink.value) return true
   return !['FEISHU_SPREADSHEET_TOKEN', 'FEISHU_SHEET_ID'].includes(key)
 }
@@ -228,6 +233,7 @@ function onTypeChange(newType: string) {
 }
 
 function fieldPlaceholder(key: string, original?: string): string {
+  if (isSheetSnapshot.value && key === 'FEISHU_SHEET_ID') return '指定工作表，不默认读取第一张表'
   if (SECRET_KEY_SET.has(key) && dsEditRow.value?.has_secret?.[key])
     return '••• 已保存（留空不变；填新值则覆盖）'
   return original ?? ''
@@ -1080,7 +1086,7 @@ onMounted(() => {
               >
                 <el-option v-for="opt in f.options" :key="opt.value" :label="opt.label" :value="opt.value" />
               </el-select>
-              <div v-if="f.hint" style="font-size: 12px; color: #909399; margin-top: 4px">{{ f.hint }}</div>
+              <div v-if="f.hint && !(isSheetSnapshot && f.key === 'FEISHU_SHEET_ID')" style="font-size: 12px; color: #909399; margin-top: 4px">{{ f.hint }}</div>
               <div v-if="f.key === 'FEISHU_WIKI_URL_OR_TOKEN'" style="font-size: 12px; color: #409eff; margin-top: 4px">{{ feishuLinkStatus }}</div>
             </el-form-item>
           </div>

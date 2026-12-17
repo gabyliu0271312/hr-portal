@@ -25,6 +25,42 @@ from app.warehouse.service.standardization import (
 )
 
 
+import pytest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('old_month,old_id,blocked', [('202611', 'other', False), ('202612', '001', False), ('202612', 'other', True), ('2026-12', 'other', True)])
+async def test_period_cleaning_preserves_unrelated_history_and_rejects_missing_keys(old_month, old_id, blocked):
+    from unittest.mock import AsyncMock, MagicMock
+    from app.warehouse.service.standardization import StandardizationRuleService
+    from app.datasources.sync_service import _calc_pk_hash
+
+    keys = ['month', 'code']
+    row = {'month': '202612', 'code': '001'}
+    row['pk_hash'] = _calc_pk_hash(row, keys)
+    cols = MagicMock()
+    cols.scalars.return_value.all.return_value = ['id', *row]
+    old = {'month': old_month, 'code': old_id, 'id': 1, 'pk_hash': None}
+    history = MagicMock()
+    history.mappings.return_value.all.return_value = [old]
+    db = AsyncMock()
+    db.execute.side_effect = [cols, history, None, None]
+    run = StandardizationRuleService(db)._write_transformed_rows(
+        target_table='dwd_probe', rows=[row], columns=list(row), column_types={},
+        write_strategy='incremental_upsert', business_key_fields=keys, ods_sync_semantics='full_snapshot',
+        missing_row_strategy='keep_history', snapshot_field='month', snapshot_value='202612')
+    if blocked:
+        with pytest.raises(ValueError, match='缺行'):
+            await run
+        assert db.execute.await_count == 2
+    else:
+        assert await run == 1
+        if old_month == '202611':
+            assert db.execute.await_count == 3 and str(db.execute.await_args.args[0]).startswith('INSERT')
+        else:
+            assert str(db.execute.await_args.args[0]).startswith('UPDATE')
+
+
 def test_conversion_numeric_projection_matches_database_numeric_without_precision_loss():
     from app.warehouse.service.conversion import _projection_fingerprint
 

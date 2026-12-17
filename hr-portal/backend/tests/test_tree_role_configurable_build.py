@@ -105,6 +105,15 @@ async def test_resolve_tree_roles_reads_metadata():
     }
 
 
+async def test_org_tree_missing_external_node_stops_before_writes():
+    old = _node("OLD", "原组织")
+    db = FakeSession(existing=[old])
+    with pytest.raises(ValueError, match="缺行"):
+        await _sync_org_tree([{"org_code": "NEW", "org_name": "新组织"}], db)
+    assert not db.added and not db.deleted and old.is_active
+
+
+@pytest.mark.asyncio
 async def test_sync_org_tree_builds_with_configurable_columns():
     """建树器按 tree_role 配置读列：外部字段列名可非常规，仍正确建树。"""
     db = FakeSession(table_columns=[

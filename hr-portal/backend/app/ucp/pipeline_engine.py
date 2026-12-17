@@ -309,6 +309,9 @@ class PipelineContext:
         self.trace_id = trace_id
         self.pipeline_run_id = pipeline_run_id
         self._store: dict[str, Any] = {}
+        self._snapshots = {}
+        self._event_snapshot = None
+        self._transform_outputs = {}
         # 执行统计
         self.stats: _ConditionValue = _ConditionValue()
 
@@ -495,8 +498,8 @@ def _apply_mapping_rules(row: dict, mapping_rules: list[dict]) -> dict:
                 return None
             try:
                 return Decimal(str(value)) / Decimal("100")
-            except (InvalidOperation, TypeError, ValueError) as exc:
-                raise ValueError(f"invalid decimal value for {transform}: {value}") from exc
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError(f"invalid decimal value for {transform}") from None
         raise ValueError(f"unsupported mapping transform: {transform}")
 
     mapped = {}
@@ -525,7 +528,7 @@ def _validate_sink_rows(rows: list[dict], validations: list[dict]) -> None:
                 raise ValueError(f"invalid numeric value for sink validation: {sum_field}") from exc
         for key, actual in groups.items():
             if abs(actual - expected) > tolerance:
-                raise ValueError(f"sink group sum validation failed for {key}: {actual} != {expected}")
+                raise ValueError('聚合校验失败：分组合计超出允许范围')
 
 def _resource_mapping_rules(field_mapping: Any) -> list[dict]:
     """Normalize resource data-object mappings to pipeline mapping rules."""
@@ -696,6 +699,7 @@ async def execute_pipeline(
     resume_after_step_id: str | None = None,
     existing_execution: UcpPipelineExecution | None = None,
     defer_commit: bool = False,
+    event_snapshot=None,
 ) -> UcpPipelineExecution:
     """执行一次完整流水线。
 
@@ -714,6 +718,13 @@ async def execute_pipeline(
     # 1. 加载配置
     pl_config = await _load_pipeline_config(db, pipeline_code)
     steps = pl_config.steps or []
+    if pipeline_code == 'COST_ALLOCATION_LOCKED_INGEST' and event_snapshot is None and not dry_run:
+        raise ValueError('分摊快照缺少已核验的正式事件投递')
+    if event_snapshot is not None:
+        if (pipeline_code != 'COST_ALLOCATION_LOCKED_INGEST' or trigger_type != 'event' or not defer_commit
+                or dry_run or resume_after_step_id or existing_execution or override_params or len(steps) != 1
+                or steps[0].get('type') != 'WAREHOUSE_ASSET_SINK'):
+            raise ValueError('分摊快照仅允许正式事件直接投递到单一资产节点')
     error_handling = pl_config.error_handling or "STOP_ON_ERROR"
     template_version = (await db.execute(
         select(UcpPipelineTemplate.version).where(UcpPipelineTemplate.template_code == pipeline_code)
@@ -761,6 +772,8 @@ async def execute_pipeline(
     if trigger_payload:
         ctx.set("trigger", trigger_payload)
         ctx.set("event", trigger_payload.get("event", trigger_payload))
+        if event_snapshot is not None:
+            ctx._event_snapshot = (trigger_payload['event']['records'], event_snapshot)
     if existing_execution is not None and existing_execution.context_summary:
         previous_context = existing_execution.context_summary
         for key, value in previous_context.items():
@@ -1033,7 +1046,10 @@ async def _execute_step(
     elif step_type == "WAREHOUSE_ASSET_SINK":
         return await _execute_warehouse_asset_sink_step(step_config, ctx, db, pipeline_run_id)
     elif step_type == "TRANSFORM":
-        return await _execute_transform_step(step_config, ctx, db)
+        result = await _execute_transform_step(step_config, ctx, db)
+        if step_config.get('step_id') and result.get('status') == 'success' and not result.get('failed_count'):
+            ctx._transform_outputs[step_config['step_id']] = result['data']
+        return result
     elif step_type == "NOTIFY":
         return await _execute_notify_step(step_config, ctx, db, trace_id, pipeline_run_id)
     elif step_type == "BRANCH":
@@ -1185,10 +1201,11 @@ async def _execute_record_merge_step(step_config: dict, ctx: PipelineContext) ->
     for item in rows:
         row = {key: value for key, value in dict(item).items() if key not in {"lookup_data", "lookup_status"}}
         lookup = item.get("lookup_data") or {}
-        for rule in mappings:
-            target, source = rule.get("target"), rule.get("source")
-            if target and source and row.get(target) in (None, "") and lookup.get(source) not in (None, ""):
-                row[target] = lookup[source]
+        if str(item.get('lookup_status', 'SUCCESS')).upper() == 'SUCCESS':
+            for rule in mappings:
+                target, source = rule.get('target'), rule.get('source')
+                if target and source and target not in row and source in lookup:
+                    row[target] = lookup[source]
         output.append(row)
     return {"status": "success", "data": output, "row_count": len(output), "success_count": len(output)}
 
@@ -1201,9 +1218,36 @@ async def _execute_warehouse_asset_sink_step(
 ) -> dict:
     config = dict(step_config.get("config") or {})
     config.update({key: value for key, value in step_config.items() if key not in {"config", "label"}})
-    rows = ctx.resolve_ref(config.get("input_key", "${event.records}")) or []
+    from app.warehouse.asset_sink_tree import TREE_ASSET_NAMES
+
+    if config.get('target_asset') in TREE_ASSET_NAMES and not str(config.get('input_key') or '').strip():
+        raise ValueError('树资产未明确配置写入输入，不能按流程连线或事件记录推断')
+    rows = ctx.resolve_ref(config.get("input_key", "${event.records}"))
+    if rows is None:
+        rows = []
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("warehouse asset sink input must be a list of records")
+    snapshot = ctx._snapshots.get(id(rows))
+    evidence = snapshot[1] if snapshot and snapshot[0] is rows else None
+    if ctx._event_snapshot is not None:
+        original, evidence = ctx._event_snapshot
+        if (rows is not original or config.get('input_key') != '${event.records}'
+                or config.get('target_asset') != 'emp_monthly_allocation'
+                or config.get('write_mode') != 'period_full_snapshot' or config.get('period_field') != 'cost_period'
+                or config.get('event_fields') != ['period']
+                or config.get('primary_key') not in (None, ['cost_period', 'employee_no', 'code'])
+                or config.get('batch_id') not in (None, ctx.get('event')['batch_id'])):
+            raise ValueError('分摊快照输入、期间或目标不一致')
+        config['batch_id'] = ctx.get('event')['batch_id']
+        config['primary_key'] = ['cost_period', 'employee_no', 'code']
+    edges = step_config.get('_incoming_edges') or []
+    upstream = edges[0]['from'] if len(edges) == 1 else None
+    direct_transform = (
+        config.get('write_mode') == 'upsert' and upstream is not None
+        and config.get('input_key') == f'${{{upstream}.result.data}}'
+        and ctx._transform_outputs.get(upstream) is rows
+        and not config.get('event_fields') and not config.get('mapping') and not config.get('mapping_component')
+    )
     event_fields = config.get("event_fields") or []
     if event_fields:
         event = ctx.get("event") or {}
@@ -1272,7 +1316,19 @@ async def _execute_warehouse_asset_sink_step(
         mapping = config.get("mapping") or []
         if not isinstance(mapping, list):
             raise RuntimeError("legacy_v1 Warehouse Asset Sink mapping must be a list")
+        if ctx._event_snapshot is not None:
+            for rule in mapping:
+                if rule.get('required') and any(row.get(rule.get('source')) in (None, '') for row in input_rows):
+                    raise ValueError('分摊快照缺少映射必填字段')
         mapped_rows = [_apply_mapping_rules(row, mapping) for row in input_rows]
+    if ctx._event_snapshot is not None:
+        ym = ctx.get('event')['period'].replace('-', '')
+        if len(mapped_rows) != len(original) or any(
+            row.get('cost_period') != ym or not src.get('employee_no') or not src.get('project_code')
+            or row.get('employee_no') != src['employee_no'] or row.get('code') != src['project_code']
+            for src, row in zip(original, mapped_rows)
+        ):
+            raise ValueError('分摊快照映射改变了期间或业务主键')
     _validate_sink_rows(mapped_rows, config.get("validations") or [])
     from app.warehouse.asset_sink import WarehouseAssetSink
     result = await WarehouseAssetSink(db).write(
@@ -1283,6 +1339,8 @@ async def _execute_warehouse_asset_sink_step(
         field_whitelist=config.get("field_whitelist") or [],
         batch_id=config.get("batch_id") or pipeline_run_id,
         period_field=config.get("period_field"),
+        snapshot_evidence=evidence,
+        direct_transform=direct_transform and storage_mode == 'legacy_v1',
     )
     return {"status": "success", "data": [], "row_count": result["written_count"], "success_count": result["written_count"], "extra": result}
 
@@ -1341,6 +1399,12 @@ async def _execute_resource_step(
             if data_object is None or data_object.resource_id != resource.id or not data_object.is_active:
                 raise RuntimeError("Selected Beisen report data object is unavailable")
             report_config["object_config"] = dict(data_object.object_config or {})
+            if step_config.get("_snapshot_scope"):
+                from app.ucp.pipeline_template import report_snapshot_scope
+
+                if (not resource.is_active or step_config["_snapshot_scope"] != report_snapshot_scope(resource, data_object)
+                        or step_config.get("params") or not report_config["object_config"].get("report_id")):
+                    raise ValueError("快照来源范围已变化或有参数覆盖，请核对来源对象")
             mapping_rules = _resource_mapping_rules(data_object.field_mapping)
     else:
         conn_config = (
@@ -1393,6 +1457,10 @@ async def _execute_resource_step(
             _apply_mapping_rules(row, mapping_rules) if isinstance(row, dict) else row
             for row in data
         ]
+    if (resource_id and adapter_code == "BEISEN_REPORT_PULL_ADAPTER" and step_config.get("_snapshot_scope")
+            and not result.failed_count and result.row_count == result.success_count == len(data)
+            and getattr(result, "snapshot_evidence", None)):
+        ctx._snapshots[id(data)] = (data, result.snapshot_evidence)
     return {
         "status": result.status,
         "data": data,
@@ -1603,8 +1671,8 @@ async def _execute_transform_step(
     output = []
     for row in rows:
         transformed = {
-            rule["target_field_id"]: row.get(rule["source_field_id"])
-            for rule in rules
+            rule["target_field_id"]: row[rule["source_field_id"]]
+            for rule in rules if rule["source_field_id"] in row
         }
         if mode == "mapped_plus_same_name":
             for field in target_fields:

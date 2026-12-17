@@ -101,14 +101,18 @@ async def test_committed_pipeline_runner_is_deferred_until_commit(monkeypatch):
 
     calls = []
 
-    async def fake_runner(**kwargs):
-        calls.append(kwargs)
+    async def fake_runner(event_db_id):
+        calls.append(event_db_id)
 
-    monkeypatch.setattr(event_bus, "_run_pipeline_in_background", fake_runner)
-    session = SimpleNamespace(info={"ucp_pending_background_runs": [{"run_id": "run-1"}]})
+    monkeypatch.setattr(event_bus, 'start_pending_event_deliveries', fake_runner)
+    session = SimpleNamespace(info={})
+    for run in ('run-1', 'run-2'):
+        event_bus._enqueue_background_pipeline(SimpleNamespace(sync_session=session), event_db_id=9, run_id=run)
+    await asyncio.sleep(0)
+    assert not calls
     event_bus._start_committed_background_pipelines(session)
     await asyncio.sleep(0)
-    assert calls == [{"run_id": "run-1"}]
+    assert calls == [9]
     assert "ucp_pending_background_runs" not in session.info
 
 
