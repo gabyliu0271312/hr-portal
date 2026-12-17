@@ -13,3 +13,6 @@ logs/
 coverage/
 Dockerfile*
 .dockerignore
+tests/mcp/
+*.tmp
+*.log*

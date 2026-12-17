@@ -1,0 +1,11 @@
+[dependency-groups]
+oauth-worker = ["authlib==1.9.12", "cryptography==51.0.1"]
+reference-client = ["mcp==1.30.0", "httpx==0.29.0"]
+
+[tool.mcp-acceptance]
+node = "24.24.0"
+inspector = "@modelcontextprotocol/inspector@2.19.0"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+addopts = "-p no:cacheprovider"
