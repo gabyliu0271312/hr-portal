@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { performanceFocusGroupApi, type PerformanceFocusGroup } from '@/api/performance'
+import type { PerformanceFocusGroup } from '@/api/performance'
 import PerformanceFormItem from '@/components/performance/PerformanceFormItem.vue'
 import PerformanceReadOnlySettingRow from '@/components/performance/PerformanceReadOnlySettingRow.vue'
 
@@ -10,8 +10,8 @@ const props = defineProps<{
   isProject: boolean
 }>()
 
-const userNames = ref<Record<string, string>>({})
-const loadingUsers = ref(false)
+const detailCycleId = ref(props.cycleId)
+watch(() => props.group, () => { detailCycleId.value = props.cycleId })
 
 const scopeModeLabels: Record<number, string> = {
   0: '按规则维护人员范围',
@@ -31,7 +31,11 @@ const roleLabels: Record<string, string> = {
 
 const nameZh = computed(() => props.group.name)
 const descriptionZh = computed(() => props.group.description?.['zh-CN'] || '')
-const followeeNames = computed(() => props.group.followee_user_ids.map(value => userNames.value[value] || '人员信息不可用'))
+const followeeNames = computed(() => {
+  const people = props.cycleId && props.cycleId === detailCycleId.value ? props.group.followee_people : []
+  const names = new Map(people?.map(person => [person.value, person.label]))
+  return props.group.followee_user_ids.map(value => names.get(value) || '人员信息不可用')
+})
 const selectedRoles = computed(() => (props.group.roles_of_managing_scope || []).map(role => roleLabels[role] || role))
 const isManualScope = computed(() => props.group.scope_setting_mode === 1)
 const communicateTimeText = computed(() => {
@@ -44,23 +48,6 @@ const communicateTimeText = computed(() => {
 })
 const projectName = computed(() => props.group.activity_names?.join('、') || props.group.project_ref || '--')
 
-watch([() => props.cycleId, () => props.group.followee_user_ids, () => props.isProject], async ([cycleId, ids, isProject], _, onCleanup) => {
-  let cancelled = false
-  onCleanup(() => { cancelled = true })
-  userNames.value = {}
-  loadingUsers.value = false
-  if (!cycleId || isProject || !ids?.length) return
-  loadingUsers.value = true
-  try {
-    const result = await performanceFocusGroupApi.options(cycleId)
-    if (cancelled) return
-    userNames.value = Object.fromEntries(result.people.map(person => [person.value, person.label]))
-  } catch {
-    if (!cancelled) userNames.value = {}
-  } finally {
-    if (!cancelled) loadingUsers.value = false
-  }
-}, { immediate: true })
 </script>
 
 <template>
@@ -91,9 +78,7 @@ watch([() => props.cycleId, () => props.group.followee_user_ids, () => props.isP
         <template v-else>
           <PerformanceFormItem label="关注人">
             <dd class="focus-group-detail-info__value">
-              <template v-if="loadingUsers">…</template>
-              <template v-else-if="followeeNames.length">{{ followeeNames.join('、') }}</template>
-              <template v-else>--</template>
+              {{ followeeNames.join('、') || '--' }}
             </dd>
           </PerformanceFormItem>
           <PerformanceFormItem label="该人员组对谁可见">
@@ -130,7 +115,7 @@ watch([() => props.cycleId, () => props.group.followee_user_ids, () => props.isP
 .focus-group-detail-info__card {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 20px 20px 0;
+  padding: var(--spacing-5) var(--spacing-5) 0;
   box-sizing: border-box;
   border-radius: var(--radius-lg);
   background: var(--color-surface-card);
@@ -147,7 +132,7 @@ watch([() => props.cycleId, () => props.group.followee_user_ids, () => props.isP
   color: var(--color-text-primary);
   font-size: var(--font-size-lg);
   font-weight: 600;
-  line-height: 24px;
+  line-height: var(--performance-header-title-line-height);
 }
 .focus-group-detail-info__grid {
   display: grid;
@@ -157,16 +142,16 @@ watch([() => props.cycleId, () => props.group.followee_user_ids, () => props.isP
 }
 .focus-group-detail-info__grid :deep(.performance-form-item) {
   min-width: 0;
-  padding-right: 24px;
+  padding-right: var(--spacing-6);
   box-sizing: border-box;
   margin-bottom: var(--performance-input-field-gap);
 }
 .focus-group-detail-info__grid :deep(.performance-form-item__label) {
-  margin-bottom: 8px;
+  margin-bottom: var(--spacing-2);
   font-weight: 500;
-  color: #646a73;
-  font-size: 14px;
-  line-height: 22px;
+  color: var(--performance-text-secondary);
+  font-size: var(--font-size-md);
+  line-height: var(--performance-input-line-height);
 }
 .focus-group-detail-info__grid :deep(.performance-form-item__control) {
   margin-top: 0;
@@ -185,14 +170,14 @@ watch([() => props.cycleId, () => props.group.followee_user_ids, () => props.isP
 .focus-group-detail-info__role-tag {
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  height: var(--ui-tag-line-height);
   padding: 0 var(--spacing-2);
   box-sizing: border-box;
   border-radius: var(--radius-sm);
   background: var(--performance-select-option-selected);
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
-  line-height: 22px;
+  line-height: var(--ui-tag-line-height);
 }
 .focus-group-detail-info__roles-col { display: flex; flex-direction: column; gap: var(--spacing-1); margin: 0; }
 </style>

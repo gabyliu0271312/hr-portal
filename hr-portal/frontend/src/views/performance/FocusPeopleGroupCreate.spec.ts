@@ -276,47 +276,45 @@ describe('FocusPeopleGroupCreate', () => {
     expect(performanceFocusGroupApi.update).toHaveBeenCalledWith(1, 7, expect.objectContaining({ followee_user_ids: ['900162'] }))
   })
 
-  it('详情父页传递周期ID，关注人按周期快照工号显示且缺失时不显示工号', async () => {
+  it('详情直接按已选工号顺序显示本组快照姓名，不加载全套选项', async () => {
     routeState.params.groupId = '7'
-    vi.mocked(performanceFocusGroupApi.get).mockResolvedValue({ ...savedGroup, followee_user_ids: ['900162', 'missing'] } as any)
-    vi.mocked(performanceFocusGroupApi.options).mockResolvedValue(snapshotOptions as any)
+    vi.mocked(performanceFocusGroupApi.get).mockResolvedValue({
+      ...savedGroup, followee_user_ids: ['missing', '900162'],
+      followee_people: [{ value: '900162', label: '周期姓名甲' }],
+    } as any)
     const wrapper = mountDetail()
     await flushPromises()
-    expect(wrapper.getComponent(FocusGroupDetailInfo).props('cycleId')).toBe(1)
-    expect(performanceFocusGroupApi.options).toHaveBeenCalledWith(1)
-    expect(wrapper.text()).toContain('周期姓名甲、人员信息不可用')
+    expect(performanceFocusGroupApi.get).toHaveBeenCalledWith(1, 7)
+    expect(performanceFocusGroupApi.options).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('人员信息不可用、周期姓名甲')
     expect(wrapper.text()).not.toContain('900162')
     expect(wrapper.text()).not.toContain('missing')
   })
 
-  it('详情切换周期时丢弃上一周期延迟姓名响应', async () => {
-    const oldOptions = deferred<any>()
-    vi.mocked(performanceFocusGroupApi.options).mockReturnValueOnce(oldOptions.promise).mockResolvedValueOnce({
-      ...snapshotOptions, people: [{ value: '900162', label: '第二周期姓名' }],
-    } as any)
-    const wrapper = mount(FocusGroupDetailInfo, { props: { cycleId: 1, group: savedGroup as any, isProject: false } })
+  it('切换周期后不沿用上一份详情的姓名', async () => {
+    const detail = (label: string) => ({ ...savedGroup, followee_people: [{ value: '900162', label }] } as any)
+    const wrapper = mount(FocusGroupDetailInfo, { props: { cycleId: 1, group: detail('周期姓名甲'), isProject: false } })
     mountedPages.push(wrapper)
-    expect(wrapper.text()).not.toContain('人员信息不可用')
+    expect(wrapper.text()).toContain('周期姓名甲')
     await wrapper.setProps({ cycleId: 2 })
-    await flushPromises()
-    expect(wrapper.text()).toContain('第二周期姓名')
-    oldOptions.resolve(snapshotOptions)
-    await flushPromises()
-    expect(wrapper.text()).toContain('第二周期姓名')
     expect(wrapper.text()).not.toContain('周期姓名甲')
+    await wrapper.setProps({ group: detail('第二周期姓名') })
+    expect(wrapper.text()).toContain('第二周期姓名')
+    expect(performanceFocusGroupApi.options).not.toHaveBeenCalled()
   })
 
-  it('详情姓名接口失败、空关注人和项目组均不回退到工号', async () => {
-    vi.mocked(performanceFocusGroupApi.options).mockRejectedValue(new Error('读取失败'))
+  it('旧详情缺字段不回退工号，空关注人显示占位，项目组不显示关注人', async () => {
     const wrapper = mount(FocusGroupDetailInfo, { props: { cycleId: 1, group: savedGroup as any, isProject: false } })
     mountedPages.push(wrapper)
     await flushPromises()
     expect(wrapper.text()).toContain('人员信息不可用')
     expect(wrapper.text()).not.toContain('900162')
-    vi.mocked(performanceFocusGroupApi.options).mockClear()
     await wrapper.setProps({ group: { ...savedGroup, followee_user_ids: [] } as any })
-    expect(wrapper.text()).not.toContain('人员信息不可用')
+    const row = () => wrapper.findAllComponents({ name: 'PerformanceFormItem' }).find(item => item.props('label') === '关注人')
+    expect(row()?.get('dd').text()).toBe('--')
     await wrapper.setProps({ group: savedGroup as any, isProject: true })
+    expect(row()).toBeUndefined()
+    expect(wrapper.text()).toContain('关联评估项目')
     expect(performanceFocusGroupApi.options).not.toHaveBeenCalled()
   })
 

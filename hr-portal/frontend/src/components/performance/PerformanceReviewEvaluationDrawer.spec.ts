@@ -40,6 +40,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     localStorage.clear()
     vi.stubGlobal('innerWidth', 1280)
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(structuredClone(task))
+    vi.spyOn(performanceReviewApi, 'taskDraftCheck').mockResolvedValue({ task_id: 145, task_kind: 'evaluation', version: 1, has_draft: false, editable: true, submit_allowed: true })
   })
 
   it('adds the eligible adjusters to the calibration notice and exposes completed dates on hover and focus', async () => {
@@ -265,6 +266,27 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     managed.unmount()
   })
 
+  it('loads actions only on menu open and never applies late permissions to the next member', async () => {
+    let finish!: (value: { can_remove: boolean; task_map: [] }) => void
+    const actions = vi.spyOn(projectManagementApi, 'memberActions').mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue({ can_remove: false, task_map: [] })
+    const detailLoader = vi.fn().mockResolvedValue({ ...task, root_review_id: 7, member_actions_deferred: true })
+    const member = { project_id: 1, employee_no: 'E001', can_remove: true }
+    const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, memberManagement: true, employeeNo: 'E001', member, detailLoader } })
+    const more = () => new DOMWrapper(document.body).get('[aria-label="更多成员操作"]')
+    await flushPromises()
+    expect(actions).not.toHaveBeenCalled()
+    await more().trigger('click')
+    expect(actions).toHaveBeenCalledWith(1, 'E001', 7)
+    expect(document.querySelector('[role=menuitem]')).toBeNull()
+    await wrapper.setProps({ employeeNo: 'E002', member: { ...member, employee_no: 'E002' } })
+    finish({ can_remove: true, task_map: [] })
+    await flushPromises()
+    await more().trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('暂无可用操作')
+    expect(document.querySelector('[role=menuitem]')).toBeNull()
+  })
+
   it('fails closed when capabilities are missing and clears a pending delete on member change', async () => {
     const detailLoader = vi.fn().mockResolvedValue({ ...structuredClone(task), member_actions: { can_remove: true, task_map: [] } })
     const wrapper = mount(PerformanceReviewEvaluationDrawer, { props: { modelValue: true, readonly: true, memberManagement: true, member: { project_id: 1, employee_no: 'E001' }, employeeNo: 'E001', detailLoader } })
@@ -423,10 +445,16 @@ describe('PerformanceReviewEvaluationDrawer', () => {
 
   it('opens history with creator and time on separate rows and shows ordered inline field changes', async () => {
     const changes = [{ section_id: 'value', section_name: '价值贡献', field_id: 'good', field_label: '做得好的', field_type: 'rich_text', before: '<p>2变更结果</p>', after: '<p>4变更结果</p>' }, { section_id: 'value', section_name: '价值贡献', field_id: 'improve', field_label: '待改进的', field_type: 'rich_text', before: '<p>3变更结果</p>', after: '<p>6变更结果</p>' }]
-    const wrapper = mount(PerformanceChangeHistory, { props: { employeeNo: 'E001', nodeName: '模板复议处理', sections: [], history: [{ display_name: '实际提交人', submitted_at: '2026-09-22T07:29:00Z', adjustments: changes }, { display_name: '另一处理人', submitted_at: '2026-09-21T07:29:00Z', adjustments: [] }] } })
+    const wrapper = mount(PerformanceChangeHistory, { props: { employeeNo: 'E001', nodeName: '模板复议处理', sections: [], history: [{ display_name: '实际提交人', avatar_url: '/avatar/actor', avatar_fallback_text: '实', submitted_at: '2026-09-22T07:29:00Z', adjustments: changes }, { display_name: '实际提交人', submitted_at: '2026-09-21T07:29:00Z', adjustments: [] }] } })
     await wrapper.get('.reconsideration-detail__history-link button').trigger('click')
     const dialog = document.body.querySelector<HTMLElement>('.reconsideration-history-dialog')!
     expect(dialog.style.width).toBe('800px')
+    const avatars = dialog.querySelectorAll('.reconsideration-detail__history-creator .ui-person-avatar')
+    expect(Array.from(avatars, tag => tag.querySelector('img')?.getAttribute('src'))).toEqual(['/avatar/actor', undefined])
+    expect(avatars[1].querySelector('.ui-person-avatar__icon')).not.toBeNull()
+    avatars[0].querySelector('img')!.dispatchEvent(new Event('error'))
+    await flushPromises()
+    expect(avatars[0].textContent).toBe('实')
     expect(dialog.querySelector('.reconsideration-detail__history-creator')?.textContent).toContain('实际提交人')
     expect(dialog.querySelector('.reconsideration-detail__history-time')?.textContent).toBe('2026-09-22 15:29（GMT+8）')
     expect(dialog.querySelectorAll('details')[0].open).toBe(true)
@@ -665,7 +693,8 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(wrapper.get('[aria-label="编辑已提交内容"]').classes()).toContain('performance-button--secondary')
     await wrapper.get('[aria-label="编辑已提交内容"]').trigger('click')
     await flushPromises()
-    expect(performanceReviewApi.templateTask).toHaveBeenCalledWith(901, 'E001')
+    expect(performanceReviewApi.taskDraftCheck).toHaveBeenCalledWith(901, 'result_reconsideration', 'E001')
+    expect(performanceReviewApi.templateTask).not.toHaveBeenCalled()
     expect(wrapper.emitted('edit')).toHaveLength(1)
     await wrapper.setProps({ detail: { ...detail, can_edit: false, edit_task_id: null } })
     expect(wrapper.find('[aria-label="编辑已提交内容"]').exists()).toBe(false)
@@ -830,12 +859,13 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     } finally { wrapper.unmount() }
   })
 
-  it.each(['fill', 'remind', 'readonly', 'expired'])('shows the unsubmitted final result tab with the %s calibration action', async state => {
+  it.each(['fill', 'remind', 'readonly', 'expired', 'missing-target', 'source-as-target'])('shows the unsubmitted final result tab with the %s calibration action', async state => {
     vi.setSystemTime(new Date('2026-12-02T12:30:00Z'))
     const expired = state === 'expired'
     vi.mocked(performanceReviewApi.templateTask).mockResolvedValue({
       ...structuredClone(task), task_kind: 'calibration', node_id: 'cal', node_name: '自定义校准名', project_id: 3, phase_id: 'p2',
-      calibration_result: { node_id: 'final', node_name: '年度绩效评估', content_page_name: '终评填写', submitted: false, can_remind: state !== 'readonly' },
+      calibration_result: { node_id: 'final', node_name: '年度绩效评估', content_page_name: '终评填写', submitted: false, can_remind: state !== 'readonly',
+        task_id: state === 'missing-target' ? undefined : state === 'source-as-target' ? 145 : 207 },
       deadline_at: expired ? '2026-12-02T12:15:00Z' : '2026-12-02T13:00:00Z',
       submitted_at: null, editable: expired || state === 'fill', submit_allowed: expired || state === 'fill', answers: {},
     })
@@ -861,9 +891,10 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     } else if (state === 'remind') {
       expect(action?.textContent).toContain('催办')
       action?.click()
-      expect(wrapper.emitted('remind')).toEqual([[expect.objectContaining({ node_id: 'final', employee_no: 'E001' }), 145]])
+      expect(wrapper.emitted('remind')).toEqual([[expect.objectContaining({ node_id: 'final', employee_no: 'E001', task_id: 207 }), 145]])
     } else {
       expect(action).toBeNull()
+      expect(wrapper.emitted('remind')).toBeUndefined()
       expect(wrapper.emitted('edit')).toBeUndefined()
     }
   })
@@ -1265,7 +1296,8 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(document.body.textContent).toContain('上期管理目标')
     expect(document.body.textContent).not.toContain('本期管理目标')
     expect(fetchOkr).not.toHaveBeenCalled()
-    expect(detailLoader).toHaveBeenCalledTimes(1)
+    expect(detailLoader).toHaveBeenCalledTimes(2)
+    expect(detailLoader).toHaveBeenLastCalledWith('management-okr')
     expect(performanceReviewApi.templateTask).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -1386,7 +1418,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(fill).not.toBeNull()
     fill.click()
     await flushPromises()
-    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 12, employee_no: 'E001', node_id: 'summary' }]])
+    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 12, employee_no: 'E001', node_id: 'summary', task_kind: 'work_summary' }]])
     wrapper.unmount()
   })
 
@@ -1457,7 +1489,7 @@ describe('PerformanceReviewEvaluationDrawer', () => {
     expect(fill).not.toBeNull()
     fill.click()
     await flushPromises()
-    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 40, employee_no: 'E001', node_id: 'feedback' }]])
+    expect(wrapper.emitted('edit')).toEqual([[{ task_id: 40, employee_no: 'E001', node_id: 'feedback', task_kind: 'evaluation' }]])
     wrapper.unmount()
   })
 

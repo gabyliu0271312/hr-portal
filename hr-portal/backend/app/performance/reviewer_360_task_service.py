@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.data.employee_roster_contract import normalize_roster_text
+from app.performance.member_identity_service import hydrate_avatar_rows
 from app.performance.models import (
     PerformanceAuditEvent, PerformanceAuthorizationSnapshotPerson, PerformanceNodeTask,
     PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot,
@@ -418,6 +419,7 @@ async def roster(db, task, node, project, *, editable=False, snapshot=False, act
 async def apply_delta(db, task, node, project, actor, current):
     from app.performance import projects_router as shared, review_360_invites_router as invites
     from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+    from app.performance.notification_people import invite_notice, removed_reviewer_notice
 
     target = await evaluation_node(db, project, node)
     snapshot = await db.get(PerformanceProjectMemberSnapshot, task.member_snapshot_id)
@@ -460,6 +462,8 @@ async def apply_delta(db, task, node, project, actor, current):
             actor_type=actor.actor_type, actor_ref=actor.actor_ref, subject_type="REVIEWER_360", subject_ref=employee_no,
             after_state={"project_id": project.id, "node_id": target.node_id, "source_task_id": task.id, "task_id": evaluation.id},
         ))
+        await removed_reviewer_notice(db, project, task, target, actor, evaluation, active.get(employee_no), now)
+    late_invites = []
     for item in current["items"]:
         employee_no = item["employee_no"]
         if not item["is_draft"]:
@@ -469,12 +473,16 @@ async def apply_delta(db, task, node, project, actor, current):
         if employee_no in existing:
             if existing[employee_no].source_type != "VOLUNTARY":
                 continue
-            existing[employee_no].source_type = "DEFAULT" if source == "DEFAULT" else "INVITE"
+            evaluation = existing[employee_no]
+            evaluation.source_type = "DEFAULT" if source == "DEFAULT" else "INVITE"
         else:
-            db.add(PerformanceNodeTask(project_id=project.id, cycle_ref=task.cycle_ref, member_snapshot_id=task.member_snapshot_id,
+            evaluation = PerformanceNodeTask(project_id=project.id, cycle_ref=task.cycle_ref, member_snapshot_id=task.member_snapshot_id,
                 node_snapshot_id=target.id, target_employee_no=task.target_employee_no, handler_ref=employee_no,
                 task_kind="evaluation", phase_id="", available_at=available_at,
-                due_at=due_at, status="pending", source_type="DEFAULT" if source == "DEFAULT" else "INVITE"))
+                due_at=due_at, status="pending", source_type="DEFAULT" if source == "DEFAULT" else "INVITE")
+            db.add(evaluation)
+        if source != "DEFAULT" and evaluation.submitted_at is None:
+            late_invites.append(evaluation)
         PerformanceAuditService(db).append_event(AuditEventInput(
             event_type="REVIEWER_360_INVITED", cycle_ref=task.cycle_ref, employee_no=task.target_employee_no,
             actor_type="SYSTEM" if source == "DEFAULT" else actor.actor_type,
@@ -486,6 +494,8 @@ async def apply_delta(db, task, node, project, actor, current):
         ))
     task.draft_answers = {key: value for key, value in (task.draft_answers or {}).items() if key != SNAPSHOT_KEY} or None
     await db.flush()
+    for evaluation in late_invites:
+        await invite_notice(db, project, task, target, actor, evaluation, due_at, now)
 
 
 async def save_task(db, task, node, project, actor, payload, submit):
@@ -541,6 +551,7 @@ async def save_task(db, task, node, project, actor, payload, submit):
                 and await previous_ready(db, task, node) and not await shared._final_result_locked(task, node, db))
     submit_allowed = submit_allowed and editable
     current = await roster(db, task, node, project, editable=editable, actor_ref=actor.actor_ref)
+    await hydrate_avatar_rows(db, current["items"])
     return {"answers": shared.project_self_summary_answers(schema, task.answers or {}),
             "draft_answers": shared.project_self_summary_answers(schema, task.draft_answers or {}),
             "has_draft": task.draft_answers is not None, "version": task.answer_version,

@@ -1,5 +1,9 @@
 # 绩效管理分期实施建议
 
+## 跨阶段权限变更（2026-12-16）
+
+[CR-023 本人永久回避](changes/CR-023-permanent-self-exclusion/spec.md)｜[15 张开发任务](changes/CR-023-permanent-self-exclusion/atomic-tasks.md)。先确定双身份和统一否决策略，再接入读写、统计、校准、授权、异步与页面，最后整体验收。R01–R09 已确认；T01–T15 本地隔离验收通过。原开发工作区绩效后端 3811 项、前端 2914 项通过；独立分支复核结果与双周期 PC、真实 JWT、导出、校准并发证据分列于任务卡。未发布，未做生产验收。
+
 ## 1. 第一期目标
 
 第一期目标不是做通用 BPM，而是做一个配置型绩效专用流程系统。
@@ -22,6 +26,8 @@
 - 员工查看结果
 - 每周期一次申诉
 - 审计记录
+
+当前增量（2026-12-15）：[PM-T004-T05-F38](features/PM-T004-template-create/atomic-tasks.md) 的 OKR 正文随 [CR-022](changes/CR-022-feishu-employee-entry.md) 绩效员工登录，恢复详情按钮对齐；周期按起始日期倒序显示年月，默认最新已开始的一期，空期不回退；[CR-020](changes/CR-020-shared-person-avatar.md) 按当前身份重验并复用旧图。仅本地验证；0341 真实 PostgreSQL、普通员工可见权限及生产头像覆盖待验收。
 
 当前增量（2026-12-11）：[CR-022 创梦绩效飞书独立入口](changes/CR-022-feishu-employee-entry.md)在开发环境接入独立应用并验证绩效与 Portal 双向切换、停用及未建号员工边界。真实租户、消息送达和生产均未验收。
 

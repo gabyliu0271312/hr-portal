@@ -1238,14 +1238,15 @@ describe('PerformanceTemplateContentSettings', () => {
     wrapper.unmount()
   })
 
-  it('updates the selected stage without changing the empty right-panel contract', async () => {
+  it('selects the first workflow stage on load without selecting a content item', async () => {
     const wrapper = mount(PerformanceTemplateContentSettings, { props: { templateId: 1 } })
     await flushPromises()
-    await wrapper.findAll('.stage-card')[0].trigger('click')
+    expect(wrapper.findAll('.stage-card.selected')).toHaveLength(1)
     expect(wrapper.findAll('.stage-card')[0].classes()).toContain('selected')
     expect(wrapper.get('.text-normal__body').text()).toBe('暂未选择内容')
     expect(wrapper.get('.template-section__title').text()).toBe('工作总结环节')
     expect(wrapper.findAll('.template-operate__button').map((button) => button.text())).toEqual(['添加内容', '添加提示'])
+    wrapper.unmount()
   })
 
   it('opens all assessment content with the shared drawer and keeps the normal add-content title', async () => {
@@ -1275,6 +1276,7 @@ describe('PerformanceTemplateContentSettings', () => {
   it('derives the middle tabs from the selected workflow node and moves the active ink', async () => {
     const wrapper = mount(PerformanceTemplateContentSettings, { props: { templateId: 1 } })
     await flushPromises()
+    await wrapper.findAll('.stage-card')[1].trigger('click')
     expect(wrapper.findAll('.content-tab').map((tab) => tab.text())).toEqual(['配置填写内容', '配置参考内容'])
     await wrapper.findAll('.content-tab')[1].trigger('click')
     expect(wrapper.findAll('.content-tab')[1].classes()).toContain('content-tab--active')

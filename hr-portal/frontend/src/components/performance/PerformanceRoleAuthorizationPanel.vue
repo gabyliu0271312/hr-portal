@@ -30,7 +30,7 @@ const ruleOptions = usePerformanceAuthorizationRuleOptions(computed(() => record
 const rows = computed(() => records.value.map(record => {
   const item = record.kind === 'user' ? record.authorization : record.rule
   return {
-    id: record.kind === 'user' ? `user-${record.authorization.user_id}` : `rule-${record.rule.id}`,
+    id: record.kind === 'user' ? `user-${record.authorization.subject_type ?? 'PORTAL_USER'}-${record.authorization.user_id}` : `rule-${record.rule.id}`,
     record,
     updatedBy: item.updated_by,
     updatedAt: formatDisplayDateTime(item.updated_at),
@@ -94,7 +94,7 @@ async function confirmDelete() {
   if (!record || deletePending.value) return
   deletePending.value = true
   try {
-    if (record.kind === 'user') await performanceRoleAuthorizationApi.revokeUser(props.role.id, record.authorization.user_id)
+    if (record.kind === 'user') await performanceRoleAuthorizationApi.revokeUser(props.role.id, record.authorization.user_id, record.authorization.subject_type)
     else await performanceAuthRuleApi.remove(record.rule.id)
     closeDelete()
     await load()
@@ -125,7 +125,7 @@ async function confirmDelete() {
       </template>
       <template #cell="{ row, column, value }">
         <template v-if="column.key === 'person'">
-          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" record tag :display-name="row.record.authorization.display_name" v-bind="personAvatarProps(ruleOptions.people.get(row.record.authorization.employee_no))" />
+          <PerformanceMemberIdentity v-if="row.record.kind === 'user'" size="sm" record tag :display-name="row.record.authorization.subject_type === 'PORTAL_USER' ? `${row.record.authorization.display_name}（旧 Portal 授权）` : row.record.authorization.display_name" v-bind="personAvatarProps(row.record.authorization)" />
           <PerformanceAuthorizationRuleSummary v-else :scope="row.record.rule.or_scope" :options="ruleOptions" />
         </template>
         <template v-else-if="column.key === 'updatedBy'">
@@ -147,10 +147,7 @@ async function confirmDelete() {
 <style scoped>
 .role-authorization-surface { --performance-table-surface-padding: var(--performance-content-surface-padding); --performance-content-surface-shadow: var(--ui-surface-shadow); --ui-table-empty-height: var(--performance-role-authorization-empty-height); }
 .role-authorization-toolbar { display: flex; flex-wrap: wrap; gap: var(--spacing-2); margin-bottom: var(--spacing-4); }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport) { border-block-end: var(--ui-control-border-width) solid var(--ui-table-border-color); scrollbar-width: auto; }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport::-webkit-scrollbar) { height: var(--performance-table-scrollbar-size); }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport::-webkit-scrollbar-thumb) { border-radius: var(--radius-pill); background: transparent; }
-.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport:is(:hover, :focus-within)::-webkit-scrollbar-thumb) { background: var(--performance-table-scrollbar-thumb); }
+.role-authorization-surface :deep(.is-overflowing-inline > .ui-table__viewport) { border-block-end: var(--ui-control-border-width) solid var(--ui-table-border-color); }
 .role-authorization-surface :deep(.is-overflowing-inline .is-fixed-right) { box-shadow: calc(-1 * var(--ui-control-border-width)) 0 var(--spacing-1) var(--ui-table-border-color), calc(-1 * var(--ui-control-border-width)) 0 var(--color-border); }
 .role-authorization-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: var(--spacing-4); padding-inline: var(--performance-role-authorization-empty-inset) var(--ui-table-cell-padding-inline); color: var(--performance-text-secondary); font: var(--font-weight-normal) var(--font-size-md)/var(--performance-popover-line-height) var(--performance-ui-font-family); }
 .role-authorization-empty svg { display: block; max-width: 100%; }

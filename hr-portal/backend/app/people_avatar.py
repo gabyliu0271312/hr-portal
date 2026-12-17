@@ -18,7 +18,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.core.db import Base
-from app.data.employee_roster_contract import EmployeeRosterContractError, employee_roster_table
+from app.data.employee_roster_contract import (
+    EmployeeRosterContractError, employee_roster_table, resolve_employee_roster_source_column,
+)
+from app.integrations.feishu.employee_identity import (
+    contact_columns as _contact_columns, explicit_owners as _explicit_owners, normalize_contact,
+    open_id as _open_id, resolve_candidate, roster_people,
+)
 from app.integrations.feishu.feishu_client import FEISHU_OPEN_API, FeishuClientError, get_feishu_client
 from app.performance.models import PerformanceIdentityLink, PerformanceProjectMember
 from app.users.models import User
@@ -29,6 +35,7 @@ KIND = "people_avatar_refresh"
 _LOCK_KEY = int.from_bytes(hashlib.blake2b(KIND.encode(), digest_size=8).digest(), "big", signed=True)
 _BATCH_SIZE = 50
 _SCAN_LIMIT = 100
+_UPGRADE_LIMIT = 500
 _REFRESH_AFTER = timedelta(hours=24)
 _RETRY_AFTER = timedelta(minutes=30)
 _SCOPE_ERRORS = {99991663, 99991668, 99991672}
@@ -50,12 +57,13 @@ class _Subject:
     open_id: str | None = None
     contacts: tuple = ()
     fallback: str | None = None
+    status: str | None = None
 
     @property
     def binding_key(self):
         if not self.open_id and not self.contacts:
             return None
-        kind, value = ("portal", self.open_id) if self.open_id else ("roster", self.contacts)
+        kind, value = ("roster2", (self.status, self.contacts, self.open_id)) if self.contacts else ("portal", self.open_id)
         return f"{kind}:{hashlib.sha256(json.dumps(value).encode()).hexdigest()}"
 
     @property
@@ -69,12 +77,21 @@ def _matches_binding(row, key, subject):
     )
 
 
+def _legacy_photo(row, subject, verified_id, now):
+    if (not row or not verified_id or row['open_id'] != verified_id or subject.status != '在职'
+            or not subject.contacts or not (row['binding_key'] or '').startswith('roster:')):
+        return None
+    expected = 'roster:' + hashlib.sha256(json.dumps(subject.contacts).encode()).hexdigest()
+    expires = row['next_refresh_at']
+    if not expires.tzinfo:
+        expires = expires.replace(tzinfo=UTC)
+    if row['binding_key'] == expected and expires > now:
+        return _avatar_url(row['avatar_url'])
+    return None
+
+
 def _employee_nos(values):
     return {value.strip() for value in values if isinstance(value, str) and 0 < len(value.strip()) <= 64}
-
-
-def _open_id(value):
-    return value if isinstance(value, str) and re.fullmatch(r"ou_[A-Za-z0-9_-]{1,125}", value) else None
 
 
 def _fallback(name):
@@ -108,40 +125,6 @@ def _roster():
     return table if "employee_no" in table.c else None
 
 
-def _contact_columns(roster):
-    columns = {}
-    if "corporate_email" in roster.c:
-        columns["email"] = func.lower(func.trim(cast(roster.c.corporate_email, String))).label("email")
-    if "mobile_phone" in roster.c:
-        columns["mobile"] = func.trim(cast(roster.c.mobile_phone, String)).label("mobile")
-    return columns
-
-
-async def _roster_rows(db, employee_nos, explicit, *, with_avatar=True):
-    roster = _roster()
-    if roster is None or not employee_nos:
-        return {}, {}
-    no = func.trim(cast(roster.c.employee_no, String)).label("employee_no")
-    name = roster.c.full_name if "full_name" in roster.c else literal(None).label("full_name")
-    columns = _contact_columns(roster) if with_avatar else {}
-    rows = (await db.execute(select(no, name, *columns.values()).where(no.in_(employee_nos)))).mappings().all()
-    by_no = defaultdict(list)
-    for row in rows:
-        by_no[row["employee_no"]].append(row)
-    unique_rows = {no: result[0] for no, result in by_no.items() if len(result) == 1}
-    contacts = defaultdict(list)
-    for field, column in columns.items():
-        candidates = {row[field] for no, row in unique_rows.items() if no not in explicit and row[field]}
-        if not candidates:
-            continue
-        unique_values = set((await db.execute(select(column).where(column.in_(candidates))
-                            .group_by(column).having(func.count() == 1))).scalars())
-        for employee_no, row in unique_rows.items():
-            if employee_no not in explicit and row[field] in unique_values:
-                contacts[employee_no].append((field, row[field]))
-    return {no: _fallback(row["full_name"]) for no, row in unique_rows.items()}, contacts
-
-
 async def _subjects(db, employee_nos, portal_user_ids, *, with_avatar=True):
     link = PerformanceIdentityLink
     rows = []
@@ -153,14 +136,18 @@ async def _subjects(db, employee_nos, portal_user_ids, *, with_avatar=True):
         )).all()
     requested = employee_nos | {no for user_id, _, _, no in rows if user_id in portal_user_ids and no}
     explicit = {no: open_id for _, active, value, no in rows if no and active and (open_id := _open_id(value))}
-    names, contacts = await _roster_rows(db, requested, explicit, with_avatar=with_avatar)
-    subjects = {("employee", no): _Subject(explicit.get(no), tuple(contacts.get(no, ())), names.get(no))
-                for no in requested}
+    people = await roster_people(db, _roster(), requested, with_contacts=with_avatar)
+    subjects = {}
+    for no in requested:
+        name, status, contacts = people.get(no, (None, None, ()))
+        bound = None if status == 'DUPLICATE_EMPLOYEE' else explicit.get(no)
+        subjects['employee', no] = _Subject(bound, tuple(contacts), _fallback(name), status)
     portal_links = {}
     for user_id, active, value, no in rows:
         if user_id not in portal_user_ids:
             continue
-        subjects["portal", str(user_id)] = _Subject(_open_id(value) if active else None, fallback=names.get(no))
+        fallback = subjects["employee", no].fallback if no else None
+        subjects["portal", str(user_id)] = _Subject(_open_id(value) if active else None, fallback=fallback)
         if active and no:
             portal_links[user_id] = no
     return subjects, portal_links
@@ -173,15 +160,6 @@ async def _cached_rows(db, app_id, keys):
         _CACHE.c.app_id == app_id, tuple_(_CACHE.c.subject_kind, _CACHE.c.subject_ref).in_(list(keys)),
     ))).mappings()
     return {(row["subject_kind"], row["subject_ref"]): row for row in rows}
-
-
-async def _explicit_owners(db, open_ids):
-    if not open_ids:
-        return {}
-    link = PerformanceIdentityLink
-    rows = (await db.execute(select(User.feishu_user_id, link.employee_no).join(link, link.portal_user_id == User.id)
-                            .where(User.feishu_user_id.in_(open_ids), User.is_active.is_(True), link.is_active.is_(True)))).all()
-    return dict(rows)
 
 
 async def load_avatar_fields(db, *, employee_nos=(), portal_user_ids=()) -> dict:
@@ -198,13 +176,16 @@ async def load_avatar_fields(db, *, employee_nos=(), portal_user_ids=()) -> dict
     owners = await _explicit_owners(db, {row["open_id"] for key, row in cached.items()
                                          if subjects[key].contacts and row["avatar_url"] and row["open_id"]})
     fields = {}
+    now = datetime.now(UTC)
     for key, subject in subjects.items():
         row = cached.get(key)
         url = None
-        if (row and _matches_binding(row, key, subject)
-                and (not subject.open_id or row["open_id"] == subject.open_id)
-                and (not subject.contacts or owners.get(row["open_id"], key[1]) == key[1])):
-            url = _avatar_url(row["avatar_url"])
+        if (row and (not subject.open_id or row['open_id'] == subject.open_id)
+                and (not subject.contacts or owners.get(row['open_id'], key[1]) == key[1])):
+            if _matches_binding(row, key, subject):
+                url = _avatar_url(row['avatar_url'])
+            elif subject.open_id and owners.get(subject.open_id) == key[1]:
+                url = _legacy_photo(row, subject, subject.open_id, now)
         fields[key] = {"avatar_url": url, "avatar_fallback_text": subject.fallback}
     result = {no: fields.get(("employee", no), empty.copy()) for no in employee_nos}
     for user_id in portal_user_ids:
@@ -280,23 +261,33 @@ async def _due_subjects(db, app_id, now):
         select(cache.subject_kind, cache.subject_ref).where(cache.app_id == app_id, cache.next_refresh_at <= now),
     ).subquery()
     kind, ref = candidates.c.kind, candidates.c.ref
+    legacy = func.coalesce(cache.binding_key, '').startswith('roster:')
     rows = (await db.execute(select(kind, ref, source.c.ref.is_not(None).label("has_source")).select_from(candidates)
         .outerjoin(source, and_(source.c.kind == kind, source.c.ref == ref))
         .outerjoin(_CACHE, and_(cache.app_id == app_id, cache.subject_kind == kind, cache.subject_ref == ref))
-        .where(func.length(ref).between(1, 64), or_(cache.next_refresh_at.is_(None), cache.next_refresh_at <= now))
-        .order_by(func.coalesce(cache.next_refresh_at, now), kind, ref).limit(_SCAN_LIMIT))).all()
-    return {(kind, ref): has_source for kind, ref, has_source in rows}
+        .where(func.length(ref).between(1, 64), or_(cache.next_refresh_at.is_(None), cache.next_refresh_at <= now, legacy))
+        .order_by((legacy & cache.open_id.is_(None)).desc(), func.coalesce(cache.next_refresh_at, now), kind, ref)
+        .limit(_SCAN_LIMIT))).all()
+    due = {(kind, ref): has_source for kind, ref, has_source in rows}
+    if roster is not None and (status := resolve_employee_roster_source_column(roster, 'employment_status')):
+        active = select(func.trim(cast(roster.c.employee_no, String))).where(func.trim(roster.c[status]) == '在职')
+        upgrades = await db.execute(select(cache.subject_ref).where(
+            cache.app_id == app_id, cache.subject_kind == 'employee', legacy, cache.open_id.is_not(None),
+            cache.avatar_url.is_not(None), cache.subject_ref.in_(active), cache.next_refresh_at > now,
+        ).order_by(cache.next_refresh_at, cache.subject_ref).limit(_UPGRADE_LIMIT))
+        due.update({('employee', no): True for no in upgrades.scalars()})
+    return due
 
 
 async def _contact_matches(transport, token, contacts):
     matches = {}
-    for field, values in contacts.items():
+    for (include_resigned, field), values in contacts.items():
         values = sorted(values)
         for offset in range(0, len(values), _BATCH_SIZE):
             batch = values[offset:offset + _BATCH_SIZE]
             data, denied = await _feishu_contact_request(
                 transport, token, "POST", "batch_get_id", {"user_id_type": "open_id"},
-                {f"{field}s": batch, "include_resigned": True},
+                {f"{field}s": batch, "include_resigned": include_resigned},
             )
             if data is None or not isinstance(rows := data.get("user_list"), list):
                 return {}, True, denied
@@ -308,10 +299,10 @@ async def _contact_matches(transport, token, contacts):
                 if not isinstance(value, str):
                     # Never infer identity from response order.
                     return {}, True, False
-                value = value.strip().lower() if field == "email" else value.strip()
+                value = normalize_contact(field, value)
                 if value in batch:
                     batch_matches[value].add(open_id)
-            matches.update({(field, value): ids for value, ids in batch_matches.items()})
+            matches.update({(include_resigned, field, value): ids for value, ids in batch_matches.items()})
     return matches, False, False
 
 
@@ -423,14 +414,18 @@ async def refresh_avatar_cache(db, job):
     bindings = {}
     for key in keys:
         subject = subjects.get(key, _Subject())
-        if subject.open_id:
+        if subject.open_id and not subject.contacts:
             bindings[key] = subject.open_id
         for field, value in subject.contacts:
-            contacts[field].add(value)
+            contacts[False, field].add(value)
+            if subject.status == '离职':
+                contacts[True, field].add(value)
+    conflicts = set()
     contact_failed = _paused(pause, "contacts", now)
     contact_denied = avatar_denied = False
     unavailable = set()
     urls = {}
+    reused = {}
     if bindings or (contacts and not contact_failed):
         try:
             token = await get_feishu_client()._ensure_token()
@@ -443,21 +438,40 @@ async def refresh_avatar_cache(db, job):
                 if contacts and not contact_failed:
                     matches, contact_failed, contact_denied = await _contact_matches(transport, token, contacts)
                     if contact_failed:
+                        logger.warning('[avatar] reason=%s', 'FEISHU_ACCESS_DENIED' if contact_denied else 'FEISHU_REQUEST_FAILED')
                         pause["contacts"] = retry_at.isoformat()
                     else:
                         indirect = {}
                         for key in keys:
                             subject = subjects.get(key, _Subject())
-                            resolved = set().union(*(matches.get(contact, ()) for contact in subject.contacts))
-                            if len(resolved) == 1:
-                                indirect[key] = next(iter(resolved))
+                            if not subject.contacts:
+                                continue
+                            current = set().union(*(matches.get((False, *c), ()) for c in subject.contacts))
+                            historical_matches = [matches.get((True, *c), ()) for c in subject.contacts]
+                            history = set().union(*historical_matches)
+                            uid, reason = resolve_candidate(subject.status, current, history, subject.open_id,
+                                history_confirmed=len(historical_matches) == 2 and all(historical_matches))
+                            if uid:
+                                indirect[key] = uid
+                            else:
+                                if reason not in {'NO_ACTIVE_IDENTITY', 'CONTACT_NOT_MATCHED'}:
+                                    conflicts.add(key)
+                                logger.info('[avatar] employee=%s reason=%s', key[1], reason)
                         owners = await _explicit_owners(db, set(indirect.values()))
                         claims = Counter(indirect.values())
-                        bindings.update({key: value for key, value in indirect.items()
-                                         if claims[value] == 1 and owners.get(value, key[1]) == key[1]})
-                urls, avatar_failed, avatar_denied, unavailable = await _refresh_urls(transport, token, set(bindings.values()))
-                if avatar_failed:
-                    pause["avatars"] = retry_at.isoformat()
+                        for key, uid in indirect.items():
+                            if claims[uid] == 1 and owners.get(uid, key[1]) == key[1]:
+                                bindings[key] = uid
+                            else:
+                                conflicts.add(key)
+                                logger.warning('[avatar] employee=%s reason=IDENTITY_OWNER_CONFLICT', key[1])
+                reused = {key: url for key, uid in bindings.items()
+                          if (url := _legacy_photo(cached.get(key), subjects.get(key), uid, now))}
+                pending = {uid for key, uid in bindings.items() if key not in reused}
+                if pending:
+                    urls, avatar_failed, avatar_denied, unavailable = await _refresh_urls(transport, token, pending)
+                    if avatar_failed:
+                        pause['avatars'] = retry_at.isoformat()
     if pause and pause != previous_pause:
         job.payload = {**payload, "_avatar_retry_after": pause}
     invalidated = []
@@ -465,7 +479,7 @@ async def refresh_avatar_cache(db, job):
         invalidated.append(_CACHE.c.app_id == app_id)
     else:
         if contact_denied:
-            invalidated.append(_CACHE.c.binding_key.startswith("roster:"))
+            invalidated.append(_CACHE.c.binding_key.startswith("roster"))
         if unavailable:
             invalidated.append(_CACHE.c.open_id.in_(unavailable))
     if invalidated:
@@ -473,26 +487,36 @@ async def refresh_avatar_cache(db, job):
                          .values(avatar_url=None, next_refresh_at=retry_at))
     rows = []
     retries = 0
+    updated = len(urls)
     for key in sorted(keys):
         subject = subjects.get(key, _Subject())
         previous = cached.get(key)
         open_id = bindings.get(key)
         unresolved = bool(subject.contacts) and contact_failed
-        if unresolved and previous and previous["binding_key"] == subject.binding_key:
-            open_id = previous["open_id"]
-        url = urls.get(open_id) if not unresolved else None
+        if unresolved and previous and previous['binding_key'] == subject.binding_key:
+            open_id = previous['open_id']
         invalid = avatar_denied or (unresolved and contact_denied) or open_id in unavailable
-        retry = unresolved or (open_id is not None and url is None)
+        if unresolved and not invalid and previous and (previous['binding_key'] or '').startswith('roster:'):
+            retries += 1
+            continue
+        url = urls.get(open_id) if not unresolved else None
+        next_refresh = now + _REFRESH_AFTER
+        if not invalid and key in reused and not url:
+            url = reused[key]
+            next_refresh = previous["next_refresh_at"]
+            updated += 1
+        retry = unresolved or (open_id is not None and url is None) or (bool(subject.contacts) and not open_id and key not in conflicts)
         if retry and not invalid and previous and _matches_binding(previous, key, subject) and previous["open_id"] == open_id:
             url = _avatar_url(previous["avatar_url"])
         retries += retry
         rows.append({"app_id": app_id, "subject_kind": key[0], "subject_ref": key[1],
                      "binding_key": subject.binding_key, "open_id": open_id, "avatar_url": url,
-                     "next_refresh_at": retry_at if retry else now + _REFRESH_AFTER})
-    statement = insert(_CACHE).values(rows)
-    await db.execute(statement.on_conflict_do_update(
-        index_elements=list(_CACHE.primary_key),
-        set_={name: statement.excluded[name] for name in ("binding_key", "open_id", "avatar_url", "next_refresh_at")},
-        where=may_refresh,
-    ))
-    return len(urls), f"avatar refresh: checked={len(rows)} updated={len(urls)} retry={retries} unavailable={len(unavailable)} denied={int(avatar_denied or contact_denied)}"
+                     "next_refresh_at": retry_at if retry else next_refresh})
+    if rows:
+        statement = insert(_CACHE).values(rows)
+        await db.execute(statement.on_conflict_do_update(
+            index_elements=list(_CACHE.primary_key),
+            set_={name: statement.excluded[name] for name in ('binding_key', 'open_id', 'avatar_url', 'next_refresh_at')},
+            where=may_refresh,
+        ))
+    return updated, f'avatar refresh: checked={len(keys)} updated={updated} retry={retries} unavailable={len(unavailable)} denied={int(avatar_denied or contact_denied)}'

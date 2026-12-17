@@ -120,9 +120,6 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
 .report-matrix :deep(.ui-table__cell--head) { height: var(--performance-report-matrix-header-height); padding: 0 var(--spacing-3); background: var(--performance-report-matrix-surface); font-weight: var(--font-weight-medium); }
 .report-matrix :deep(.ui-table__cell--head.is-align-right:not(.is-fixed-right)) { padding-inline-start: var(--spacing-1); }
 .report-matrix :deep(.ui-table__cell.is-fixed-left) { border-right: var(--ui-control-border-width) solid var(--performance-report-stat-divider); }
-.report-matrix :deep(.ui-table__body) { scrollbar-width: auto; }
-.report-matrix :deep(.ui-table__body::-webkit-scrollbar) { height: var(--performance-report-stat-scrollbar-size); width: var(--performance-table-scrollbar-size); }
-.report-matrix :deep(.ui-table__body::-webkit-scrollbar-thumb) { background: var(--performance-table-scrollbar-thumb); border-radius: var(--radius-pill); }
 .matrix-caption, .matrix-department-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .matrix-caption { display: block; }
 .matrix-value, .matrix-zero, .matrix-total { box-sizing: border-box; height: calc(var(--performance-report-matrix-row-height) - var(--ui-control-border-width)); text-align: right; font: inherit; font-variant-numeric: tabular-nums; }

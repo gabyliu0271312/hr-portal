@@ -6,9 +6,9 @@
         <div v-if="error" class="result-view-state result-view-state--error" role="alert"><p>{{ error }}</p><button type="button" @click="load">重新加载</button></div>
         <CompletionRatePanel v-else :embedded="true" :loading="loading || !overview" :nodes="completionNodes" :cycle-id="cycleId" v-model:view-mode="completionViewMode" v-model:filters="overviewFilters" :filter-context-key="`${filterContextKey}:overview`" :filter-options-provider="overviewOptionsProvider" :filter-preset-provider="overviewPresetProvider" :department-provider="departmentProvider" @action="handleCompletionAction" />
       </template>
-      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" stable-loading member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @select-member="openMember" />
+      <ProjectMemberListPanel v-else-if="activeTab === 'members'" :key="filterContextKey" v-model:filters="analysisFilters" variant="review" stable-loading member-picker :project-id="0" :cycle-id="cycleId" readonly :provider="memberProvider" :notice-key="noticeKey" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" @clear-notice-filter="clearNoticeFilter" @select-member="openMember" />
       <ProjectPerformanceMatrix v-else-if="activeTab === 'matrix'" stable-loading v-model:filters="analysisFilters" embedded :project-id="0" :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" readonly :provider="matrixProvider" :people-provider="matrixPeopleProvider" @open-member="openMember" />
-      <ProjectStatisticsReportPanel v-else :cache-scope="filterContextKey" stable-loading v-model:filters="analysisFilters" embedded :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
+      <ProjectStatisticsReportPanel v-else :cache-scope="filterContextKey" stable-loading v-model:filters="analysisFilters" embedded hide-empty-rows :cycle-id="cycleId" :filter-context-key="`${filterContextKey}:analysis`" :filter-options-provider="analysisOptionsProvider" :filter-preset-provider="analysisPresetProvider" :cycle-name="cycleName" :provider="statisticsProvider" :self-final-provider="selfFinalProvider" :comparison-provider="comparisonProvider" :people-provider="peopleProvider" :note-scope="{ result_kind: kind }" @open-member="openMember" />
     </PerformanceTabbedSurface>
     <PerformanceReviewEvaluationDrawer
       v-if="drawerMember"
@@ -24,7 +24,7 @@
       @update:active-tab="updateDrawerTab"
       @close="closeDrawer"
       @closed="finishClosingDrawer"
-      @edit="editReconsideration"
+      @edit="editTask"
       @remind="remindReconsideration"
     />
     <PerformanceMemberReminderDialog v-model="reminderOpen" :context="reminderContext" />
@@ -50,6 +50,7 @@ import ProjectMemberListPanel from '@/components/performance/ProjectMemberListPa
 import ProjectPerformanceMatrix from '@/components/performance/ProjectPerformanceMatrix.vue'
 import ProjectStatisticsReportPanel from '@/components/performance/ProjectStatisticsReportPanel.vue'
 import PerformanceReviewEvaluationDrawer from '@/components/performance/PerformanceReviewEvaluationDrawer.vue'
+import { performanceTaskEntryRoute } from './performanceTaskEntry'
 
 const props = defineProps<{ kind: 'team' | 'focus'; cycleId: number; cycleName?: string }>()
 const router = useRouter()
@@ -134,10 +135,16 @@ async function load() {
     if (id === request) { overview.value = null; error.value = '绩效结果加载失败，请稍后重试' }
   } finally { if (id === request) loading.value = false }
 }
+const noticeKey = computed(() => props.kind === 'team' && typeof route.query.notice === 'string' ? route.query.notice : undefined)
+function clearNoticeFilter() {
+  const { notice: _notice, ...query } = route.query
+  void router.replace({ query })
+}
 const memberProvider = computed(() => {
-  const kind = props.kind, cycleId = props.cycleId
+  const kind = props.kind, cycleId = props.cycleId, notice = noticeKey.value
   return (query: { keyword?: string; employeeNo?: string; page: number; pageSize: number; sortBy?: string; sortOrder?: 'asc' | 'desc'; filters?: PerformanceMemberFilters }) => {
     const args = [kind, cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder] as const
+    if (notice) return resultViewApi.members(...args, query.filters, query.employeeNo, notice)
     if (query.employeeNo) return resultViewApi.members(...args, query.filters, query.employeeNo)
     return query.filters ? resultViewApi.members(...args, query.filters) : resultViewApi.members(...args)
   }
@@ -230,9 +237,15 @@ function restoreDrawer() {
   drawerTab.value = String(route.query.activeTab || '')
   drawerOpen.value = true
 }
-async function editReconsideration(payload: { task_id: number | string; employee_no: string; node_id?: string; task_kind?: string; draft_choice?: 'use' | 'discard' }) {
+async function editTask(payload: { task_id: number | string; employee_no: string; node_id?: string; task_kind?: string; draft_choice?: 'use' | 'discard' }) {
   const member = drawerMember.value
-  if (!member || payload.task_kind !== 'result_reconsideration') return
+  if (!member) return
+  if (payload.task_kind !== 'result_reconsideration') {
+    if (props.kind !== 'team' || !payload.node_id || payload.employee_no !== member.employee_no) return
+    const path = performanceTaskEntryRoute({ node_id: payload.node_id, task_id: Number(payload.task_id), task_kind: payload.task_kind, entry_mode: 'template_task' }, member.project_id, member.employee_no)
+    if (path) await router.push(`${path}&cycle_id=${props.cycleId}`)
+    return
+  }
   await router.push({ path: '/performance/review/template-task', query: {
     task_id: String(payload.task_id), employee_no: payload.employee_no, project_id: String(member.project_id),
     cycle_id: String(props.cycleId), node: payload.node_id || '',
@@ -253,7 +266,12 @@ function handleCompletionAction(payload: { action: 'remind' | 'enable-result'; n
   if (payload.action !== 'remind') return
   void router.push({ name: 'PerformanceProjectReminder', query: { cycle_id: String(props.cycleId), node_key: payload.nodeKey, department: payload.departmentPath || '', source: 'team-results' } })
 }
-watch(analysisFiltersKey, () => { drawerOpen.value = false; drawerMember.value = null })
+watch([filterScope, analysisFiltersKey], () => {
+  drawerOpen.value = false
+  drawerMember.value = null
+  reminderOpen.value = false
+  reminderContext.value = null
+})
 const overviewKey = computed(() => JSON.stringify([filterScope.value, overviewFiltersKey.value]))
 watch([overviewKey, activeTab], ([key, tab], previous) => {
   if (key !== previous[0]) {

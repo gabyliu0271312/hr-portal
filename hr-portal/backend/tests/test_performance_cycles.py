@@ -707,8 +707,11 @@ async def test_360_giveup_locks_cycle_project_task_and_rechecks_submitted(monkey
             return SimpleNamespace() if statement.column_descriptions[0]["entity"] is PerformanceCycle else task
         async def refresh(self, record, **kwargs):
             calls.append((record, kwargs))
+    from app.performance.auth_context import PerformanceAccessContext
+    actor = PerformanceAccessContext("PORTAL_USER", 1, "R1", None, (), (), (), effective_employee_no="R1")
+    task.target_employee_no = "E1"
     with pytest.raises(HTTPException) as error:
-        await feedback.giveup_voluntary_evaluation(7, feedback.GiveUpPayload(task_id=8), context=object(), db=Db())
+        await feedback.giveup_voluntary_evaluation(7, feedback.GiveUpPayload(task_id=8), context=actor, db=Db())
     assert error.value.status_code == 409 and error.value.detail == "TASK_ALREADY_SUBMITTED"
     assert calls[0].column_descriptions[0]["entity"] is PerformanceCycle
     assert calls[0]._for_update_arg is not None
@@ -921,7 +924,113 @@ class _CycleSummaryDb:
             return _PeopleResult(projects)
         if entity is PerformanceTemplateWorkflow:
             return _PeopleResult([workflow for workflow in self.workflows if workflow.template_id in params["template_id_1"]])
+        if "project_id_1" in params:
+            return SimpleNamespace(all=lambda: [(pid, ["ADMIN", "C"]) for pid in params["project_id_1"]])
+        if isinstance(params["cycle_ref_1"], str):
+            assert "ADMIN" in params["employee_no_1"]
+            return SimpleNamespace(all=lambda: [(params["cycle_ref_1"], 4, 2)])
         return SimpleNamespace(all=lambda: [(ref, 5, 2) for ref in params["cycle_ref_1"]])
+
+
+@pytest.mark.asyncio
+async def test_draft_summary_matches_preview_without_member_snapshot(monkeypatch):
+    from datetime import date
+    from unittest.mock import AsyncMock
+    from sqlalchemy import JSON, Integer, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import Session
+    from app.performance import cycles_router
+    from app.performance.models import (
+        PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
+        PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot,
+    )
+    from app.performance.project_service import PerformanceProjectService
+
+    def rules(*numbers):
+        return {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": list(numbers)}]}]}
+
+    engine = create_engine("sqlite://")
+    metadata = MetaData()
+    for model in (PerformanceCycle, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
+                  PerformanceProject, PerformanceProjectMemberSnapshot, PerformanceProjectMember):
+        Table(model.__tablename__, metadata, *(Column(c.name, Integer() if c.primary_key else JSON() if isinstance(c.type, JSONB) else c.type,
+              primary_key=c.primary_key) for c in model.__table__.columns))
+    metadata.create_all(engine)
+    settings = {"evaluator_rules": rules("A", "B", "C", "D", "E", "F", "G"), "scope_rules": rules("A", "B", "C", "D", "E", "F")}
+    with Session(engine) as session:
+        def insert(model, **values):
+            session.execute(metadata.tables[model.__tablename__].insert().values(**values))
+
+        insert(PerformanceCycle, id=21, cycle_ref="cycle:21", status="LOCKED", leaver_enabled=True,
+               leaver_participation_mode="REPORT_ONLY", leaver_start_date=date(2026, 1, 1), leaver_end_date=date(2026, 12, 31))
+        insert(PerformanceAuthorizationSnapshot, id=1, cycle_ref="cycle:21")
+        for no in "ABCDEFG":
+            insert(PerformanceAuthorizationSnapshotPerson, snapshot_id=1, employee_no=no, display_name=no,
+                   employment_status="离职" if no == "D" else "在职", departure_date=date(2026, 5, 1) if no == "D" else None)
+        insert(PerformanceProject, id=54, cycle_ref="cycle:21", status="DRAFT", settings=settings, evaluated_count=376)
+        insert(PerformanceProject, id=55, cycle_ref="cycle:21", status="DRAFT", settings={"evaluator_rules": rules("E")})
+        insert(PerformanceProject, id=56, cycle_ref="cycle:21", status="STARTED", settings={})
+        insert(PerformanceProjectMemberSnapshot, id=8, project_id=56)
+        insert(PerformanceProjectMember, snapshot_id=8, employee_no="F")
+        cycle = session.get(PerformanceCycle, 21)
+        db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute), scalar=AsyncMock(side_effect=session.scalar))
+        _, tasks, reports = await PerformanceProjectService(db).preview_people(cycle, settings, project_id=54)
+        assert {p.employee_no for p in tasks} == {"A", "B", "C"}
+        assert [p.employee_no for p in reports] == ["D"]
+        service = PerformanceCycleService(db)
+        row = {"id": 54, "status": "DRAFT", "evaluated_count": 376, "evaluator_rules": settings["evaluator_rules"]}
+        service.list_summaries = AsyncMock(side_effect=lambda *a, **kw: {cycle.cycle_ref: (7, 1, [row.copy()])})
+        monkeypatch.setattr(cycles_router, "_summary_for_context", lambda cycle, people, departments, rows, context: SimpleNamespace(projects=rows))
+        context = SimpleNamespace(permission_codes=("performance.projects.manage",), role_grants=())
+        for hidden in ({"A"}, {"A", "B"}, {"A", "B", "C"}):
+            monkeypatch.setattr(cycles_router, "excluded_employee_nos", AsyncMock(return_value=hidden))
+            summary = await cycles_router._cycle_detail_summary(service, cycle, context)
+            assert summary.projects[0]["evaluated_count"] == sum(p.employee_no not in hidden for p in tasks)
+        monkeypatch.setattr(cycles_router, "excluded_employee_nos", AsyncMock(side_effect=HTTPException(403, "PROJECT_DATA_FORBIDDEN")))
+        assert (await cycles_router._cycle_detail_summary(service, cycle, context)).projects[0]["evaluated_count"] == 0
+        assert session.get(PerformanceProject, 54).evaluated_count == 376
+
+
+@pytest.mark.asyncio
+async def test_cycle_list_and_detail_return_only_visible_administrator_avatars(monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from unittest.mock import AsyncMock
+    from app.performance import cycles_router
+
+    projects = [_summary_project(i) for i in (1, 2, 3)]
+    for project, numbers in zip(projects, (["A", "B"], ["HIDDEN"], ["A"])):
+        project.administrator_employee_nos = numbers
+        project.administrators = ["同名"] * len(numbers)
+        project.unresolved_administrators = ["待确认"]
+    db = _CycleSummaryDb(projects)
+    cycle = SimpleNamespace(id=1, cycle_ref="cycle:1", status="DRAFT", **CyclePayload(**_payload()).model_dump())
+    db.get = AsyncMock(return_value=cycle)
+    monkeypatch.setattr(PerformanceCycleService, "list_cycles", AsyncMock(return_value=([cycle], 1)))
+    avatars = {"A": {"avatar_url": "https://image.test/a"}, "B": {"avatar_fallback_text": "乙"}}
+    cache = AsyncMock(return_value=avatars)
+    monkeypatch.setattr("app.people_avatar.load_avatar_fields", cache)
+    context = SimpleNamespace(permission_codes=("performance.projects.manage",), subject_type="PORTAL_USER", subject_id=1,
+        effective_employee_no="ADMIN", operator_user_id=None, switch_session_id=None, feishu_employee_session=False, role_grants=[
+        SimpleNamespace(scope_type="PROJECT", scope_ref=p.project_ref) for p in (projects[0], projects[2])])
+    app = FastAPI()
+    app.include_router(cycles_router.router)
+    app.dependency_overrides[cycles_router.get_session] = lambda: db
+    app.dependency_overrides[cycles_router.get_performance_access_context] = lambda: context
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for path in ("/performance/cycles", "/performance/cycles/1"):
+            response = await client.get(path)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            rows = (data["items"][0] if "items" in data else data)["projects"]
+            assert [p["project_ref"] for p in rows] == ["project:1", "project:3"]
+            assert [p["administrator_avatars"] for p in rows] == [avatars, {"A": avatars["A"]}]
+            cache.assert_awaited_once_with(db, employee_nos={"A", "B"}, portal_user_ids=set())
+            cache.reset_mock()
+        context.permission_codes = ()
+        for path in ("/performance/cycles", "/performance/cycles/1"):
+            assert (await client.get(path)).status_code == 403
+        cache.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -941,7 +1050,7 @@ async def test_cycle_list_and_detail_share_configuration_completed_and_project_f
     assert summaries[cycle.cycle_ref] == (5, 2, detail)
     assert detail[0] == {
         "id": 1, "project_ref": "project:1", "name": "项目1", "description": "项目描述",
-        "administrators": [], "status": "DRAFT", "evaluated_count": 3,
+        "administrator_employee_nos": [], "unresolved_administrators": [], "administrators": [], "status": "DRAFT", "evaluated_count": 3,
         "configuration_completed": completed is True, "template_id": None,
         "start_at": None, "end_at": None, "evaluator_rules": {"groups": []},
         "flow_settings": {}, "node_meta": {},
@@ -1372,7 +1481,7 @@ async def test_cycle_people_route_allows_only_cycle_managers(monkeypatch):
     cycle = PerformanceAccessContext(
         subject_type="PORTAL_USER", subject_id=1, display_name="管理员", account_type=None,
         portal_entry_permissions=("performance.admin",), role_grants=(),
-        permission_codes=("performance.cycles.manage",),
+        permission_codes=("performance.cycles.manage",), effective_employee_no="ADMIN",
     )
     project = PerformanceAccessContext(
         subject_type="PORTAL_USER", subject_id=2, display_name="项目管理员", account_type=None,
@@ -1389,6 +1498,17 @@ async def test_cycle_people_route_allows_only_cycle_managers(monkeypatch):
     assert candidates["total"] == 2
     exact = await cycles_router.page_cycle_people(1, keyword=None, employee_no="E001", offset=0, limit=10, context=cycle, db=object())
     assert exact["total"] == 1 and exact["items"][0]["employee_no"] == "E001"
+    from dataclasses import replace
+    own = replace(cycle, effective_employee_no="E001")
+    visible = await cycles_router.page_cycle_people(1, keyword="e001", offset=0, limit=1, context=own, db=object())
+    assert visible["total"] == 1 and visible["items"][0]["employee_no"] == "E0010"
+    with pytest.raises(HTTPException) as missing:
+        await cycles_router.get_cycle_person_change_records(1, "E001", own, object())
+    assert missing.value.status_code == 404
+    with pytest.raises(HTTPException) as project_error_self:
+        await cycles_router.import_cycle_project_managers(1, cycles_router.ProjectManagerImportIn(
+            reason="测试", people=[{"target_employee_no": " E001 ", "manager_employee_no": "E0010"}]), own, object())
+    assert project_error_self.value.status_code == 403
     with pytest.raises(HTTPException) as search_error:
         await cycles_router.page_cycle_people(1, keyword="e001", offset=0, limit=50, context=project, db=object())
     assert search_error.value.status_code == 403
@@ -2196,7 +2316,8 @@ def test_review_relation_workbook_validation(kind, expected):
 
 
 @pytest.mark.asyncio
-async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
+async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract(monkeypatch):
+    from unittest.mock import AsyncMock
     from io import BytesIO
     from urllib.parse import unquote
     from openpyxl import load_workbook
@@ -2280,10 +2401,16 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
     app.include_router(cycles_router.router, prefix="/api/v1")
     app.dependency_overrides[cycles_router.get_session] = session
     permissions = ("performance.projects.manage",)
+    viewer_no = "IMPORTER"
     app.dependency_overrides[cycles_router.get_performance_access_context] = lambda: PerformanceAccessContext(
-        subject_type="PORTAL_USER", subject_id=11, display_name="导入人", account_type=None,
+        subject_type="PORTAL_USER", subject_id=11, display_name="导入人", account_type=None, effective_employee_no=viewer_no,
         portal_entry_permissions=("performance.admin",), role_grants=(), permission_codes=permissions,
     )
+    avatars = AsyncMock(return_value={
+        "001": {"avatar_url": "https://example.invalid/member.png", "avatar_fallback_text": "王"},
+        "002": {"avatar_url": "https://example.invalid/manager.png", "avatar_fallback_text": "李"},
+    })
+    monkeypatch.setattr("app.people_avatar.load_avatar_fields", avatars)
     root = "/api/v1/performance/cycles/1/review-relations"
     other_cycle = root.replace("/1/", "/2/")
     valid = _review_relation_file(
@@ -2307,8 +2434,12 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         assert invalid.status_code == 422 and isinstance(invalid.json()["detail"], str)
         invalid = await client.post(f"{root}/import")
         assert invalid.status_code == 422 and isinstance(invalid.json()["detail"], str)
+        avatars.assert_not_awaited()
         initial = (await client.get(root)).json()
         assert initial["total"] == 1 and initial["items"][0]["project_name_zh"] is None
+        assert not any(key.startswith("member_avatar_") for key in initial["items"][0])
+        assert initial["items"][0]["manager_avatar_fallback_text"] == "李"
+        avatars.reset_mock()
         assert initial["can_import"]
         response = await client.get(f"{root}/template")
         sheet = load_workbook(BytesIO(response.content)).active
@@ -2323,6 +2454,14 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
             assert response.status_code == 200, response.text
             assert response.json() == {"imported_count": 2}
         assert writes and all("performance_cycles" in sql and "FOR UPDATE" in sql for sql in writes)
+        avatars.assert_not_awaited()
+        first_page = (await client.get(root, params={"page_size": 1})).json()
+        assert first_page["total"] == 3
+        avatars.assert_awaited_once()
+        assert avatars.await_args.kwargs == {"employee_nos": {"001", "002"}, "portal_user_ids": set()}
+        for role, number in (("member", "001"), ("manager", "002")):
+            for key, value in avatars.return_value[number].items():
+                assert first_page["items"][0][f"{role}_{key}"] == value
         filtered = (await client.get(root, params={"member": "001", "manager": "002", "page_size": 1})).json()
         assert filtered["total"] == 2 and len(filtered["items"]) == 1
         assert filtered["items"][0]["member_name"] == "快照成员" and filtered["items"][0]["manager_name"] == "快照上级"
@@ -2333,6 +2472,7 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         assert (await client.get(root, params=params)).json()["total"] == 1
         assert (await client.get(root, params={**params, "manager": "003"})).json()["total"] == 0
         assert (await client.get(root, params={"page": 2, "page_size": 1})).json()["items"][0]["project_name_en"] == "=literal"
+        avatars.reset_mock()
         response = await client.get(f"{root}/export", params={"member": "001", "page_size": 1})
         assert "直属项目上级评估关系.xlsx" in unquote(response.headers["content-disposition"])
         sheet = load_workbook(BytesIO(response.content)).active
@@ -2347,6 +2487,15 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         empty = await client.get(f"{other_cycle}/export")
         assert load_workbook(BytesIO(empty.content)).active["A1"].value is None
         assert (await client.get(other_cycle)).json()["options"] == {"projects": [], "members": [], "managers": []}
+        avatars.assert_not_awaited()
+        viewer_no = "001"
+        hidden = (await client.get(root)).json()
+        assert hidden["total"] == 1 and hidden["items"][0]["member_employee_no"] == "004"
+        assert {option["value"] for option in hidden["options"]["members"]} == {"004"}
+        hidden_file = await client.get(f"{root}/export", params={"member": "001"})
+        assert load_workbook(BytesIO(hidden_file.content)).active["A1"].value is None
+        assert (await submit(valid)).status_code == 403
+        viewer_no = "IMPORTER"
 
         def relate(project, member, manager):
             return [project, None, None, None, member, None, None, None, None, manager]
@@ -2395,3 +2544,323 @@ async def test_review_relations_http_roundtrip_atomicity_and_legacy_contract():
         assert conn.execute(select(func.count()).select_from(details)).scalar_one() == 0
         assert conn.execute(select(func.count()).select_from(audits)).scalar_one() == 3
     engine.dispose()
+
+
+def test_people_notification_uses_beijing_slots_and_respects_enablement():
+    from app.performance.notification_people import _late_feedback_slot, digest_window
+
+    morning = datetime(2026, 1, 9, 3, tzinfo=timezone.utc)
+    evening = datetime(2026, 1, 9, 11, tzinfo=timezone.utc)
+    enabled = evening - timedelta(hours=4)
+    assert digest_window(evening - timedelta(seconds=1), enabled) is None
+    assert digest_window(evening, enabled) == (enabled, evening)
+    assert digest_window(evening + timedelta(minutes=30), enabled) is None
+    assert digest_window(evening, evening) is None
+    assert _late_feedback_slot(morning - timedelta(seconds=1)) == morning
+    assert _late_feedback_slot(morning) == morning + timedelta(days=1)
+
+
+@pytest.mark.asyncio
+async def test_member_digest_uses_formal_business_actor_without_replaying_legacy_switches(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.performance import notification_people as notices
+
+    now = datetime(2026, 12, 14, 11, tzinfo=timezone.utc)
+    project = SimpleNamespace(id=10, cycle_ref="C10", name="年度项目", administrator_employee_nos=["Admin", "Denied"])
+    effective_actor = {"business_actor_type": "EMPLOYEE", "business_actor_ref": "E1"}
+    direct = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="E1", employee_no="M1",
+        event_type="PROJECT_REVIEWEE_ADDED", after_state={"project_id": 10, "display_name": "正常成员"})
+    switched = SimpleNamespace(actor_type="PORTAL_USER", actor_ref="17", employee_no="M2",
+        event_type="PROJECT_REVIEWEE_REMOVED", after_state={"project_id": 10, "display_name": "切换成员",
+            "identity_switch": {**effective_actor, "formal_notifications": True}})
+    legacy = SimpleNamespace(**{**vars(switched), "employee_no": "M3", "after_state": {"project_id": 10,
+        "display_name": "历史成员", "identity_switch": effective_actor}})
+    malformed = SimpleNamespace(**{**vars(switched), "after_state": {"project_id": 10,
+        "display_name": "非布尔标记", "identity_switch": {**effective_actor, "formal_notifications": "true"}}})
+    actor = SimpleNamespace(employee_no="E1", display_name="业务操作人", portal_user_id=None)
+    operator = SimpleNamespace(employee_no="E17", display_name="原操作者", portal_user_id=17)
+    db = SimpleNamespace(execute=AsyncMock(side_effect=[
+        SimpleNamespace(all=lambda: [(event, project) for event in (direct, switched, legacy, malformed)]),
+        SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [actor, operator])),
+    ]), scalar=AsyncMock(return_value=1))
+    monkeypatch.setattr(notices, "_can_manage", AsyncMock(return_value=True))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=SimpleNamespace(id=2)))
+    monkeypatch.setattr(notices, "confirmed_project_administrator", AsyncMock(side_effect=[True, False]))
+
+    assert await notices.collect_daily_member_changes(db, now, enabled_since=now - timedelta(hours=8)) == 1
+    db.scalar.assert_awaited_once()
+    queued = db.scalar.await_args.args[0].compile(dialect=dialect()).params
+    assert queued["recipient"] == "Admin"
+    assert "发生 2 次人员变动" in queued["payload"]["body"]
+    assert "业务操作人新增了正常成员" in queued["payload"]["body"]
+    assert "业务操作人删除了切换成员" in queued["payload"]["body"]
+    assert all(name not in queued["payload"]["body"] for name in ("历史成员", "原操作者", "非布尔标记"))
+    assert [ref for _, _, ref in queued["payload"]["card_mentions"]] == ["E1", "M1", "E1", "M2"]
+    assert queued["due_at"] == now and queued["expires_at"] == now + timedelta(hours=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switched", [False, True])
+async def test_late_360_source_enqueues_identically_for_first_late_submission(monkeypatch, switched):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.performance import notification_people as notices, projects_router
+
+    now = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
+    deadline = now - timedelta(hours=2)
+    task = SimpleNamespace(id=51, task_kind="evaluation", handler_ref="other", submitted_at=deadline)
+    node = SimpleNamespace(node_type="evaluation", config={"template": {"executor_role_code": notices.ROLE_REVIEWER_360}})
+    project = SimpleNamespace(id=10, status="STARTED")
+    db = SimpleNamespace(scalar=AsyncMock(return_value=1))
+    monkeypatch.setattr(projects_router, "_task_window", lambda *_args: (None, deadline))
+    token = current_switch.set(SwitchCall("s", 17, "E1", "r", "review") if switched else None)
+    try:
+        await notices.enqueue_late_feedback(db, task, node, project, first_submission=True, actor_ref="E1")
+        task.submitted_at = deadline + timedelta(seconds=1)
+        await notices.enqueue_late_feedback(db, task, node, project, first_submission=False, actor_ref="E1")
+        db.scalar.assert_not_awaited()
+        await notices.enqueue_late_feedback(db, task, node, project, first_submission=True, actor_ref="E1")
+    finally:
+        current_switch.reset(token)
+    db.scalar.assert_awaited_once()
+    queued = db.scalar.await_args.args[0].compile(dialect=dialect()).params
+    assert queued["kind"] == "late_360_feedback_source" and queued["recipient"] == "E1"
+    assert queued["due_at"] == now and queued["expires_at"] == now + timedelta(hours=2)
+    assert queued["payload"]["guard"] == {"project_id": 10, "source_task": 51, "submitted_at": task.submitted_at.isoformat()}
+
+
+@pytest.mark.asyncio
+async def test_late_360_prior_submission_matches_only_the_employee_business_actor(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.performance import notification_people as notices, projects_router
+
+    now = datetime(2026, 12, 14, 3, tzinfo=timezone.utc)
+    submitted_at = now - timedelta(hours=1)
+    project = SimpleNamespace(id=10, cycle_ref="C10")
+    task = {"project_id": 10, "cycle_ref": "C10", "member_snapshot_id": 7, "target_employee_no": "M1", "task_kind": "evaluation"}
+    source = SimpleNamespace(**task, id=51, node_snapshot_id=20, status="completed")
+    target = SimpleNamespace(**task, id=52, node_snapshot_id=21, revoked_at=None, submitted_at=now - timedelta(hours=2))
+    source_node = SimpleNamespace(id=20, node_id="360", project_id=10, node_type="evaluation",
+        config={"template": {"executor_role_code": notices.ROLE_REVIEWER_360}})
+    target_node = SimpleNamespace(id=21, project_id=10)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=1))
+    monkeypatch.setattr(projects_router, "_task_handler_allowed", AsyncMock(return_value=True))
+    monkeypatch.setattr(projects_router, "_task_window", lambda *_args: (None, now))
+    monkeypatch.setattr(projects_router, "_self_summary_template", AsyncMock(return_value={}))
+    monkeypatch.setattr(projects_router, "_viewable_node_reference", lambda *_args: {"node_id": "360"})
+    async def reference(*args, viewer_ref):
+        if viewer_ref == "R1":
+            return {"reviewers": [{"task_id": 51, "reviewer": {"employee_no": "E1", "display_name": "来源"}}]}
+        if viewer_ref == "R2":
+            return {"visibility": "anonymous", "reviewers": [{"reviewer": {"display_name": "匿名评估人"}}]}
+        return {"visibility": "hidden", "reviewers": []}
+
+    visibility = AsyncMock(side_effect=reference)
+    monkeypatch.setattr(projects_router, "_reviewer_360_reference", visibility)
+    for recipient, expected in [("R3", None), ("R2", (None, None)), ("R1", ("E1", "来源"))]:
+        assert await notices._late_feedback_disclosure(db, source, target, target_node, source_node, project, recipient, now, submitted_at) == expected
+    compiled = db.scalar.await_args.args[0].compile(dialect=dialect())
+    sql = str(compiled)
+    assert "NOT ((performance_audit_events.after_state ? %(after_state_1)s))" in sql, sql
+    assert "performance_audit_events.actor_type = %(actor_type_1)s AND performance_audit_events.actor_ref = %(actor_ref_1)s" in sql
+    assert "OR (performance_audit_events.after_state @> %(after_state_2)s::JSONB)" in sql
+    assert compiled.params["after_state_1"] == "identity_switch"
+    assert compiled.params["actor_type_1"] == "EMPLOYEE" and compiled.params["actor_ref_1"] == "R1"
+    assert compiled.params["after_state_2"] == {"identity_switch": {
+        "formal_notifications": True, "business_actor_type": "EMPLOYEE", "business_actor_ref": "R1"}}
+    assert compiled.params["event_at_1"] == submitted_at
+    db.scalar.return_value = None
+    visibility.reset_mock()
+    assert await notices._late_feedback_disclosure(db, source, target, target_node, source_node, project, "R1", now, submitted_at) is None
+    visibility.assert_not_awaited()
+
+
+def test_failed_snapshot_notice_uses_local_product_name():
+    from app.performance.notification_people import snapshot_reply
+
+    assert snapshot_reply("年度", ["department"], False) == ("人员信息更新失败", "年度 周期内指定人员的部门更新失败，可前往创梦绩效重试。")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('offset,delivered,expected', [(-1, False, False), (0, False, False), (1, False, False),
+                                                      (-1, True, True), (1, True, True), (1440, True, True)])
+async def test_360_invite_only_after_last_day_delivery(monkeypatch, offset, delivered, expected):
+    from unittest.mock import AsyncMock
+    from app.performance import lifecycle_notifications, notification_people as notices
+
+    due = datetime(2026, 1, 9, 10, tzinfo=timezone.utc)
+    cycle = SimpleNamespace(id=2, name='年度', start_at=due, end_at=due)
+    project = SimpleNamespace(id=10, cycle_ref='C10')
+    node = SimpleNamespace(id=20, node_id='feedback')
+    task = SimpleNamespace(target_employee_no='E1')
+    evaluation = SimpleNamespace(id=6, submitted_at=None, handler_ref='R1', member_snapshot_id=8)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=41 if delivered else None))
+    monkeypatch.setattr(notices, '_cycle', AsyncMock(return_value=cycle))
+    monkeypatch.setattr(notices, '_snapshot_person', AsyncMock(return_value=SimpleNamespace(display_name='邀请人')))
+    monkeypatch.setattr(notices, '_latest_member', AsyncMock(return_value=SimpleNamespace(display_name='员工', snapshot_id=8)))
+    send = AsyncMock()
+    monkeypatch.setattr(lifecycle_notifications, 'enqueue', send)
+    await notices.invite_notice(db, project, task, node, SimpleNamespace(actor_ref='I1'), evaluation, due, due + timedelta(minutes=offset))
+    assert send.await_count == int(expected)
+    if expected:
+        args = send.await_args.args
+        assert args[1:5] == ('late_360_invite', '6', 'R1', '360° 评估邀请')
+        assert '邀请人 邀请你对 员工 进行 360° 评估。\n截止时间：2026-01-09 18:00' in args[5]
+        assert args[6] == '/performance/review?cycle_id=2&project_id=10&node=feedback'
+
+
+@pytest.mark.asyncio
+async def test_last_day_360_invite_requires_real_todo_for_same_project_and_stage():
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects.postgresql import dialect
+
+    from app.performance.notification_people import _last_day_todo_sent
+
+    now = datetime(2026, 1, 9, 3, tzinfo=timezone.utc)
+    actor = "R1"
+    project = SimpleNamespace(id=10, cycle_ref="C10")
+    node = SimpleNamespace(id=20)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=41))
+    assert not await _last_day_todo_sent(db, project, node, actor, now + timedelta(days=1), now)
+    db.scalar.assert_not_awaited()
+    assert await _last_day_todo_sent(db, project, node, actor, now + timedelta(hours=6), now)
+    compiled = db.scalar.await_args.args[0].compile(dialect=dialect())
+    assert "@> jsonb_build_array(performance_node_tasks.id)" in str(compiled)
+    assert compiled.params["claimed_at_1"] == datetime(2026, 1, 8, 16, tzinfo=timezone.utc)
+    assert compiled.params["claimed_at_2"] == datetime(2026, 1, 9, 16, tzinfo=timezone.utc)
+    assert compiled.params["claimed_at_3"] == now
+    assert {"project_id_1": 10, "node_snapshot_id_1": 20, "cycle_ref_1": "C10",
+            "recipient_1": actor, "kind_1": "todo", "status_1": "sent", "outcome_1": "DELIVERED"}.items() <= compiled.params.items()
+    db.scalar.return_value = None
+    assert not await _last_day_todo_sent(db, project, node, actor, now + timedelta(hours=6), now)
+
+
+@pytest.mark.asyncio
+async def test_late_360_messages_merge_visible_sources_and_choose_first_task_list(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.performance import lifecycle_notifications, notification_people as notices
+
+    now = datetime(2026, 1, 9, 3, tzinfo=timezone.utc)
+    submitted = (now - timedelta(hours=1)).isoformat()
+    project = SimpleNamespace(id=10, cycle_ref="C10", status="STARTED")
+    cycle = SimpleNamespace(id=2, name="年度", start_at=now - timedelta(days=10), end_at=now)
+    member = SimpleNamespace(id=1, snapshot_id=7, display_name="评估对象")
+    source_tasks = {i: SimpleNamespace(id=i, project_id=10, cycle_ref="C10", node_snapshot_id=20,
+        member_snapshot_id=7, target_employee_no="E1", task_kind="evaluation", revoked_at=None,
+        submitted_at=now - timedelta(hours=1)) for i in (51, 52, 53)}
+    source_rows = [SimpleNamespace(due_at=now, recipient="评估人", payload={"guard": {
+        "source_task": i, "submitted_at": submitted}}) for i in source_tasks]
+    early = SimpleNamespace(id=30, node_id="early", node_order=1)
+    later = SimpleNamespace(id=31, node_id="later", node_order=2)
+    db = SimpleNamespace(scalar=AsyncMock(return_value=project), get=AsyncMock(
+        side_effect=lambda _model, key: source_tasks.get(key, SimpleNamespace(id=20))),
+        scalars=AsyncMock(side_effect=[SimpleNamespace(all=lambda: [10]), SimpleNamespace(all=lambda: source_rows)]))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
+    monkeypatch.setattr(notices, "_latest_member", AsyncMock(return_value=member))
+    monkeypatch.setattr(notices, "_late_feedback_targets", AsyncMock(side_effect=[
+        {"R1": (101, later, ("S1", "来源甲"))}, {"R1": (102, early, (None, None))}, {}]))
+    enqueue = AsyncMock(return_value=True)
+    monkeypatch.setattr(lifecycle_notifications, "enqueue", enqueue)
+    assert await notices.collect_late_feedback_notices(db, now) == 1
+    args, kwargs = enqueue.await_args
+    assert args[1] == "late_360_feedback" and args[3] == "R1"
+    assert "评估对象收到来自来源甲的新评价" in args[5] and "评估对象收到 1 条新评价" in args[5]
+    assert "评估人" not in args[5]
+    assert [(args[5][start:end], ref) for start, end, ref in args[5].mentions] == [
+        ("评估对象", "E1"), ("来源甲", "S1"), ("评估对象", "E1")]
+    assert args[6] == "/performance/review?cycle_id=2&project_id=10&node=early"
+    assert kwargs["guard"]["pairs"] == [[51, 101, submitted], [52, 102, submitted]]
+    assert [row.outcome for row in source_rows] == ["MERGED", "MERGED", "NOT_AUTHORIZED"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_authorized", [True, False])
+async def test_dispatch_late_360_rebuilds_body_mentions_and_destination(monkeypatch, still_authorized):
+    from unittest.mock import AsyncMock
+    from app.integrations.feishu import notification_service, receiver_resolver
+    from app.performance import lifecycle_notifications as queue, notification_people as notices, projects_router as shared
+
+    now = datetime.now(timezone.utc)
+    stamp = (now - timedelta(hours=1)).isoformat()
+    project = SimpleNamespace(id=10, cycle_ref="C10", status="STARTED")
+    cycle = SimpleNamespace(id=2, name="年度", start_at=now, end_at=now)
+    source_node = SimpleNamespace(id=20, project_id=10, node_id="360", node_type="evaluation",
+        config={"template": {"executor_role_code": notices.ROLE_REVIEWER_360}})
+    target_node = SimpleNamespace(id=31, project_id=10, node_id="later", node_order=2)
+    task = dict(project_id=10, cycle_ref="C10", member_snapshot_id=7, target_employee_no="M1",
+        task_kind="evaluation", status="completed", submitted_at=now - timedelta(hours=2), revoked_at=None)
+    target = SimpleNamespace(**task, id=102, node_snapshot_id=31)
+    sources = {i: SimpleNamespace(**task, id=i, node_snapshot_id=20) for i in (51, 52)}
+    row = SimpleNamespace(kind="late_360_feedback", recipient="R1", status="dispatching", event_key="late",
+        expires_at=now + timedelta(hours=1), payload={"title": "360", "body": "原实名甲、原实名乙",
+            "card_mentions": [[0, 4, "S1"], [5, 9, "S2"]], "path": "/performance/review?node=early",
+            "guard": {"type": "people:late_360", "project_id": 10, "pairs": [[51, 101, stamp], [52, 101, stamp]]}})
+    objects = {notices.PerformanceProject: {10: project}, notices.PerformanceNodeTask: sources,
+        notices.PerformanceProjectNodeSnapshot: {20: source_node}}
+    log = SimpleNamespace(result_snapshot=[{"message_id": "simulated"}])
+    db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, key, **_: objects.get(model, {}).get(key)
+        if model in objects else None if model is queue.PerformanceNotificationSetting else log),
+        scalar=AsyncMock(side_effect=[row, 1, 1] if still_authorized else [row]), flush=AsyncMock(),
+        execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [(target, target_node)])))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
+    monkeypatch.setattr(notices, "_latest_member", AsyncMock(return_value=SimpleNamespace(snapshot_id=7, display_name="对象")))
+    monkeypatch.setattr(shared, "_task_handler_allowed", AsyncMock(return_value=still_authorized))
+    monkeypatch.setattr(shared, "_task_window", lambda *_: (None, now + timedelta(days=1)))
+    monkeypatch.setattr(shared, "_self_summary_template", AsyncMock(return_value={}))
+    monkeypatch.setattr(shared, "_viewable_node_reference", lambda *_: {"node_id": "360"})
+    visibility = AsyncMock(side_effect=[{"visibility": "hidden", "reviewers": []},
+        {"visibility": "anonymous", "reviewers": [{"reviewer": {"display_name": "匿名评估人"}}]}])
+    monkeypatch.setattr(shared, "_reviewer_360_reference", visibility)
+    monkeypatch.setattr(queue, "performance_notice_url", lambda path: "https://example.invalid" + path)
+    monkeypatch.setattr(receiver_resolver, "performance_notification_config", AsyncMock(return_value=object()))
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value="normal"))
+    send = AsyncMock(return_value=SimpleNamespace(log_id=1, errors=[]))
+    monkeypatch.setattr(notification_service, "send_notification", send)
+
+    count, _ = await queue.dispatch_notifications(db, [1], 7)
+    if not still_authorized:
+        assert count == 0 and row.status == "skipped"
+        visibility.assert_not_awaited()
+        send.assert_not_awaited()
+        return
+    assert count == 1 and row.status == "sent"
+    send.assert_awaited_once()
+    body = send.await_args.args[1]["body"]
+    assert "对象收到 1 条新评价" in body and "原实名" not in body
+    assert [(body[a:b], ref) for a, b, ref in send.await_args.kwargs["card_mentions"]] == [("对象", "M1")]
+    assert row.payload["guard"]["pairs"] == [[52, 102, stamp]]
+    assert row.payload["path"] == "/performance/review?cycle_id=2&project_id=10&node=later"
+
+
+@pytest.mark.asyncio
+async def test_hrbp_notification_revalidates_scope_and_landing_permission(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.performance import notification_people as notices
+
+    db = SimpleNamespace(scalar=AsyncMock(), get=AsyncMock(return_value=SimpleNamespace(id=2)))
+    guard = {"type": "people:hrbp", "cycle_ref": "C2", "cycle_id": 2, "active": True,
+        "scope": ["研发"], "invisible_people": [], "requires_team": True}
+    team = AsyncMock(return_value=True)
+    monkeypatch.setattr(notices, "_has_hrbp_team", team)
+    db.scalar.return_value = SimpleNamespace(scope=["研发"], invisible_people=["E1"])
+    assert not await notices.guard_allows(db, "R1", guard)
+    team.assert_not_awaited()
+    db.scalar.return_value.invisible_people = []
+    assert await notices.guard_allows(db, "R1", guard)
+    team.return_value = False
+    assert not await notices.guard_allows(db, "R1", guard)
+    db.scalar.return_value = None
+    assert not await notices.guard_allows(db, "R1", guard)
+    assert await notices.guard_allows(db, "R1", {**guard, "active": False, "requires_team": False})

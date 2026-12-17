@@ -21,6 +21,20 @@ export function performanceProjectStatusKey(project: PerformanceCycleProjectShel
   return 'configurable'
 }
 
+export function ambiguousAdministratorNames(people: Iterable<{ value: string; label: string }>) {
+  const first = new Map<string, string>()
+  const ambiguous = new Set<string>()
+  for (const { value, label } of people) {
+    if (first.has(label) && first.get(label) !== value) ambiguous.add(label)
+    else first.set(label, value)
+  }
+  return ambiguous
+}
+
+export function unresolvedProjectAdministrators(project?: PerformanceCycleProjectShell | null) {
+  return project?.unresolved_administrators ?? (project?.administrator_employee_nos == null ? project?.administrators ?? [] : [])
+}
+
 export function filterPerformanceProjects(
   projects: PerformanceCycleProjectShell[],
   filters: { keyword?: string; statuses?: string[]; managers?: string[] },
@@ -31,7 +45,7 @@ export function filterPerformanceProjects(
   return projects.filter(project => {
     if (keyword && !project.name.toLowerCase().includes(keyword)) return false
     if (statuses.size > 0 && !statuses.has(performanceProjectStatusKey(project))) return false
-    if (managers.length > 0 && !managers.some(name => (project.administrators || []).includes(name))) return false
+    if (managers.length > 0 && !managers.some(no => project.administrator_employee_nos?.includes(no))) return false
     return true
   })
 }

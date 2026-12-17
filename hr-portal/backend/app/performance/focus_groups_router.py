@@ -29,6 +29,7 @@ from app.performance.authorization_service import (
 )
 from app.performance.focus_group_members_router import resolve_focus_group_append_candidates
 from app.performance.models import (
+    PerformanceAuthorizationSnapshot,
     PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle,
     PerformanceFocusGroup,
@@ -39,6 +40,7 @@ from app.performance.models import (
 from app.performance.project_service import PerformanceProjectService, ProjectValidationError
 from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows
 from app.performance.result_view_scope import normalize_focus_group_view_permission
+from app.performance.self_exclusion import excluded_employee_nos
 
 router = APIRouter(prefix="/performance/cycles", tags=["performance-focus-groups"])
 
@@ -183,6 +185,15 @@ class FocusGroupOut(BaseModel):
         return value
 
 
+class FolloweePerson(BaseModel):
+    value: str
+    label: str
+
+
+class FocusGroupDetailOut(FocusGroupOut):
+    followee_people: list[FolloweePerson] = Field(default_factory=list)
+
+
 class ResolveScopePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -199,7 +210,7 @@ class ResolveScopeItemOut(BaseModel):
     selected_count: int = 0
 
 
-class ResolveScopeGroupPeopleOut(BaseModel):
+class ResolveScopeGroupPeopleOut(PersonAvatarFields):
     """单组解析后的人员行（对齐人员列表全屏弹窗 `_change_people_items` 行结构）。"""
     employee_no: str
     display_name: str
@@ -289,7 +300,10 @@ def _resolve_business_id(task_uuid: UUID) -> int:
 
 
 def _resolve_owner(context: PerformanceAccessContext) -> dict[str, str]:
-    return {"subject_type": context.subject_type, "subject_id": str(context.subject_id)}
+    owner = {"subject_type": context.subject_type, "subject_id": str(context.subject_id)}
+    if context.switch_session_id:
+        owner.update(session=context.switch_session_id, operator=str(context.operator_user_id))
+    return owner
 
 
 def _normalize_resolve_rules(scopes: list[list[dict[str, object]]]) -> list[dict[str, Any]]:
@@ -301,7 +315,7 @@ def _normalize_resolve_rules(scopes: list[list[dict[str, object]]]) -> list[dict
         for item in scope_group:
             key = str(item.get("key") or "")
             if key == "sequenceLevel":
-                raise HTTPException(status_code=422, detail="暂不支持人员范围维度：sequenceLevel（序列职级映射未确认）")
+                raise HTTPException(status_code=422, detail="暂不支持人员范围维度：sequenceLevel（序列与岗级的映射未确认）")
             field = RESOLVE_SCOPE_FIELD_MAP.get(key)
             if field is None:
                 raise HTTPException(status_code=422, detail=f"暂不支持人员范围维度：{key or '未知'}")
@@ -352,6 +366,7 @@ async def create_or_poll_resolve_scope(
     db: AsyncSession = Depends(get_session),
 ) -> ResolveScopeOut:
     cycle = await _require_cycle(db, cycle_id)
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     rules = _normalize_resolve_rules(payload.scopes)
     owner = _resolve_owner(context)
     payload_snapshot = {
@@ -417,25 +432,44 @@ async def create_or_poll_resolve_scope(
     selected = list(task_payload.get("selected") or [])
     group_selected = task_payload.get("group_selected") or []
     group_peoples = task_payload.get("group_peoples") or []
+    allowed = set(selected) - excluded
     if payload.member_group_id is not None:
-        allowed = await resolve_focus_group_append_candidates(db, context, cycle, payload.member_group_id, set(selected))
-        selected = [employee_no for employee_no in selected if employee_no in allowed]
-        group_selected = [[employee_no for employee_no in group if employee_no in allowed] for group in group_selected]
-        group_peoples = [[person for person in group if person["employee_no"] in allowed] for group in group_peoples]
-    return ResolveScopeOut(
+        allowed = await resolve_focus_group_append_candidates(db, context, cycle, payload.member_group_id, allowed)
+    selected = [employee_no for employee_no in selected if employee_no in allowed]
+    group_selected = [[employee_no for employee_no in group if employee_no in allowed] for group in group_selected]
+    group_peoples = [[person for person in group if person["employee_no"] in allowed] for group in group_peoples]
+    result = ResolveScopeOut(
         task_id=task_id,
         status=2,
         scopes=[ResolveScopeItemOut(selected=selected, selected_count=len(selected))],
         group_counts=[len(group) for group in group_selected],
         group_peoples=group_peoples,
     )
+    await hydrate_avatar_rows(db, (person for group in result.group_peoples for person in group))
+    return result
+
+
+def _hidden_rule(scope, excluded):
+    return any(item.get("key") == "employee" and any(str(value).strip() in excluded for value in item.get("value") or [])
+               for conditions in scope or [] for item in conditions)
+
+
+def _visible_group(group, excluded, schema=FocusGroupOut):
+    result = schema.model_validate(group)
+    result.employee_nos = [no for no in result.employee_nos if no not in excluded]
+    if _hidden_rule(result.scope, excluded):
+        result.scope = None
+    return result
 
 
 async def _resolved_employee_nos(
     db: AsyncSession,
     cycle: PerformanceCycle,
     payload: FocusGroupPayload,
+    excluded,
 ) -> list[str]:
+    if _hidden_rule(payload.scope, excluded) or any(no.strip() in excluded for no in payload.employee_nos):
+        raise HTTPException(403, "包含无权维护的成员")
     if payload.scope_setting_mode != 0:
         return payload.employee_nos
     if payload.scope is None:
@@ -497,20 +531,33 @@ def _job_sequence_tree(people: list[PerformanceAuthorizationSnapshotPerson]) -> 
     return serialize(roots)
 
 
+class _FocusGroupOptionsService(PerformanceProjectService):
+    """Build all options from the same visible snapshot."""
+
+    async def _cycle_snapshot_people(self, cycle):
+        if getattr(self, "_snapshot_cycle", None) is not cycle:
+            snapshot, people = await super()._cycle_snapshot_people(cycle)
+            self._snapshot_rows = snapshot, [p for p in people if p.employee_no not in self.excluded]
+            self._snapshot_cycle = cycle
+        return self._snapshot_rows
+
+
 @router.get("/{cycle_id}/focus-groups/options", response_model=FocusGroupOptionsOut)
 async def focus_group_options(
     cycle_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ) -> FocusGroupOptionsOut:
-    """筛选/维护选项（组织树、序列树、人员、职级等）。
+    """筛选/维护选项（组织树、序列树、人员、岗级等）。
 
     与成员列表（/members）同鉴权：能访问人员组管理即可加载，不要求周期管理权限。
     组织/序列数据对成员列表访问者本就可见（成员行已返回部门路径），此处不扩大信息面。
     """
     cycle = await _require_cycle(db, cycle_id)
-    options = await PerformanceProjectService(db).evaluator_options(cycle)
-    people = await _cycle_people(db, cycle)
+    service = _FocusGroupOptionsService(db)
+    service.excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    options = await service.evaluator_options(cycle)
+    _, people = await service._cycle_snapshot_people(cycle)
     template_ids = [value for value in (cycle.template_ids or []) if isinstance(value, int)]
     communication_enabled = False
     if template_ids:
@@ -543,7 +590,7 @@ async def focus_group_options(
             {"key": "superior", "label": "上级", "operators": ["eq", "neq"], "option_source": "people"},
             {"key": "directLeader", "label": "直属上级", "operators": ["eq", "neq"], "option_source": "people"},
             {"key": "category", "label": "序列", "operators": ["eq", "neq"], "option_source": "job_families"},
-            {"key": "level", "label": "职级", "operators": ["eq", "neq"], "option_source": "position_levels"},
+            {"key": "level", "label": "岗级", "operators": ["eq", "neq"], "option_source": "position_levels"},
             {"key": "joinDate", "label": "入职时间", "operators": ["lt", "ge", "gt", "le"], "option_source": "hire_date_range"},
             {"key": "employeeType", "label": "人员类型", "operators": ["eq", "neq"], "option_source": "employee_types"},
             {"key": "dimissionTime", "label": "离职时间", "operators": ["lt", "ge", "gt", "le"], "option_source": "departure_date_range"},
@@ -571,10 +618,13 @@ async def query_focus_group_people(
     db: AsyncSession = Depends(get_session),
 ) -> list[FocusGroupPersonOption]:
     cycle = await _require_cycle(db, cycle_id)
+    excluded = await excluded_employee_nos(db, _, cycle.cycle_ref)
     people = await _cycle_people(db, cycle)
     keyword = payload.keyword.strip().casefold()
     result = []
     for person in people:
+        if person.employee_no in excluded:
+            continue
         if payload.exclude_dismissed and person.employment_status == "离职":
             continue
         searchable = " ".join(
@@ -685,40 +735,68 @@ async def list_focus_groups(
         .offset((current - 1) * size)
         .limit(size)
     )
+    excluded = await excluded_employee_nos(db, _, cycle.cycle_ref)
     items = (await db.execute(statement)).scalars().all()
     payloads = []
     if tab == "project":
         names_by_id = await _project_names(db, [value for group in items for value in (group.activity_ids or [])])
         for group in items:
-            payload = FocusGroupOut.model_validate(group).model_dump()
+            payload = _visible_group(group, excluded).model_dump()
             payload["activity_names"] = [names_by_id.get(value, value) for value in (group.activity_ids or [])]
             payloads.append(payload)
     else:
         for group in items:
-            payload = FocusGroupOut.model_validate(group).model_dump()
+            payload = _visible_group(group, excluded).model_dump()
             payload["activity_names"] = []
             payloads.append(payload)
     return FocusGroupPage(total=total, items=payloads)
 
 
-@router.get("/{cycle_id}/focus-groups/{group_id}", response_model=FocusGroupOut)
+async def _followee_people(db, context, cycle, group) -> list[FolloweePerson]:
+    ids = group.followee_user_ids
+    if not ids:
+        return []
+    if context.management_role:
+        try:
+            _, people, scopes = await PerformanceObjectAuthorizationService(db).resolve_managed_focus_group_scopes(
+                context, cycle=cycle, groups=[group],
+            )
+        except PerformanceObjectAuthorizationDenied:
+            return []
+        scope = scopes.get(group.id)
+        if scope is None:
+            return []
+        names = {no: people[no].display_name for no in ids if no in scope.employee_nos and no in people}
+    else:
+        person = PerformanceAuthorizationSnapshotPerson
+        rows = await db.execute(
+            select(person.employee_no, person.display_name)
+            .join(PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshot.id == person.snapshot_id)
+            .where(PerformanceAuthorizationSnapshot.cycle_ref == cycle.cycle_ref, person.employee_no.in_(ids))
+        )
+        names = dict(rows.all())
+    return [FolloweePerson(value=no, label=names[no]) for no in ids if names.get(no)]
+
+
+@router.get("/{cycle_id}/focus-groups/{group_id}", response_model=FocusGroupDetailOut)
 async def get_focus_group(
     cycle_id: int,
     group_id: int,
-    _: PerformanceAccessContext = Depends(require_performance_permission(FOCUS_GROUP_PERMISSION)),
+    context: PerformanceAccessContext = Depends(require_performance_permission(FOCUS_GROUP_PERMISSION)),
     db: AsyncSession = Depends(get_session),
-) -> FocusGroupOut:
+) -> FocusGroupDetailOut:
     cycle = await _require_cycle(db, cycle_id)
     group = await db.get(PerformanceFocusGroup, group_id)
     if group is None or group.cycle_ref != cycle.cycle_ref:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="人员组不存在")
-    payload = FocusGroupOut.model_validate(group).model_dump()
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    detail = _visible_group(group, excluded, FocusGroupDetailOut)
     if group.tab == "project":
         names_by_id = await _project_names(db, group.activity_ids or [])
-        payload["activity_names"] = [names_by_id.get(value, value) for value in (group.activity_ids or [])]
-    else:
-        payload["activity_names"] = []
-    return FocusGroupOut.model_validate(payload)
+        detail.activity_names = [names_by_id.get(value, value) for value in (group.activity_ids or [])]
+    elif group.tab == "semester":
+        detail.followee_people = await _followee_people(db, context, cycle, group)
+    return detail
 
 
 @router.post("/{cycle_id}/focus-groups", response_model=FocusGroupOut, status_code=status.HTTP_201_CREATED)
@@ -729,7 +807,8 @@ async def create_focus_group(
     db: AsyncSession = Depends(get_session),
 ) -> FocusGroupOut:
     cycle = await _require_cycle(db, cycle_id)
-    employee_nos = await _resolved_employee_nos(db, cycle, payload)
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    employee_nos = await _resolved_employee_nos(db, cycle, payload, excluded)
     if payload.tab == "project" and _is_project_occupied(db, cycle.cycle_ref, payload.tab, payload.project_ref):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该评估项目已关联其他人员组")
     duplicate = await db.scalar(
@@ -781,7 +860,7 @@ async def create_focus_group(
     ))
     await db.commit()
     await db.refresh(group)
-    return FocusGroupOut.model_validate(group)
+    return _visible_group(group, excluded)
 
 
 @router.patch("/{cycle_id}/focus-groups/{group_id}", response_model=FocusGroupOut)
@@ -795,7 +874,7 @@ async def update_focus_group(
     if context.management_role is not None:
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     cycle = await _require_cycle(db, cycle_id)
-    group = await db.get(PerformanceFocusGroup, group_id)
+    group = await db.get(PerformanceFocusGroup, group_id, with_for_update=True, populate_existing=True)
     if group is None or group.cycle_ref != cycle.cycle_ref:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="人员组不存在")
     if "scope_setting_mode" not in payload.model_fields_set:
@@ -804,7 +883,11 @@ async def update_focus_group(
         "scope_mode" in payload.model_fields_set and payload.scope_mode != group.scope_mode
     ):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="人员组创建后不可修改人员范围设置方式")
-    employee_nos = await _resolved_employee_nos(db, cycle, payload)
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if _hidden_rule(group.scope, excluded):
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    employee_nos = await _resolved_employee_nos(db, cycle, payload, excluded)
+    employee_nos = [no for no in group.employee_nos or [] if no in excluded] + [no for no in employee_nos if no not in excluded]
     duplicate = await db.scalar(
         select(PerformanceFocusGroup).where(
             PerformanceFocusGroup.cycle_ref == cycle.cycle_ref,
@@ -849,7 +932,7 @@ async def update_focus_group(
     ))
     await db.commit()
     await db.refresh(group)
-    return FocusGroupOut.model_validate(group)
+    return _visible_group(group, excluded)
 
 
 @router.delete("/{cycle_id}/focus-groups/{group_id}", response_model=None, status_code=status.HTTP_204_NO_CONTENT)
@@ -860,9 +943,12 @@ async def delete_focus_group(
     db: AsyncSession = Depends(get_session),
 ) -> None:
     cycle = await _require_cycle(db, cycle_id)
-    group = await db.get(PerformanceFocusGroup, group_id)
+    group = await db.get(PerformanceFocusGroup, group_id, with_for_update=True, populate_existing=True)
     if group is None or group.cycle_ref != cycle.cycle_ref:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="人员组不存在")
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if not excluded.isdisjoint(group.employee_nos or []):
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     await db.delete(group)
     PerformanceAuditService(db).append_event(AuditEventInput(
         event_type="PERFORMANCE_FOCUS_GROUP_DELETED",

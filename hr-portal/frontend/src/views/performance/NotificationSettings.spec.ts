@@ -435,13 +435,13 @@ describe('NotificationSettings', () => {
     wrapper.unmount()
   })
 
-  it('hides the edit action without Portal update permission', async () => {
+  it('keeps performance-authorized actions independent of Portal update permission', async () => {
     useUserStore().menus[0].can_update = false
     const wrapper = mount(NotificationSettings, { global: { stubs } })
     await flushPromises()
-    expect(wrapper.find('button[aria-label="编辑待办任务通知"]').exists()).toBe(false)
-    expect(wrapper.find('button[aria-label="编辑绩效进度日报通知"]').exists()).toBe(false)
-    expect(wrapper.find('button[aria-label="编辑环节启动通知"]').exists()).toBe(false)
+    expect(wrapper.get('button[aria-label="编辑待办任务通知"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button[aria-label="编辑绩效进度日报通知"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button[aria-label="编辑环节启动通知"]').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -451,6 +451,11 @@ describe('NotificationSettings', () => {
     await flushPromises()
 
     expect(wrapper.find('.notification-settings-card').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="编辑待办任务通知"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="编辑绩效进度日报通知"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="编辑环节启动通知"]').exists()).toBe(false)
     expect(wrapper.get('[role="alert"]').text()).toContain('无权限')
+    expect(api.update).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

@@ -290,7 +290,12 @@ describe('PerformanceAssessmentContentLayers', () => {
     await add('填写项')
     const fills = wrapper.findAll('.repeatable-fill-item-list input[placeholder="请输入"]')
     await fills.at(-1)!.setValue('新增自定义填写题')
-    expect(wrapper.findAll('.question-type-option input[value="tag"]').length).toBeGreaterThan(0)
+    const questionTypes = wrapper.findAll('.question-type-option')
+    expect(questionTypes).toHaveLength(label === '评分评级' ? 1 : 2)
+    for (const questionType of questionTypes) {
+      expect(questionType.findAll('label').map(choice => choice.text())).toEqual(['文本型填写题', '标签型填写题'])
+      expect(questionType.get('input:checked').attributes('value')).toBe('text')
+    }
     await add('提示项')
     expect(wrapper.get('.performance-prompt-form').classes()).toContain('performance-prompt-form--inline')
     await wrapper.get('.performance-prompt-form input[aria-label="标题"]').setValue('共同提示')
@@ -316,6 +321,19 @@ describe('PerformanceAssessmentContentLayers', () => {
     await reopened.get('.drawer-footer .button--primary').trigger('click')
     expect((reopened.emitted('confirm')![0][0] as any[])[0].items.map((item: any) => item.id)).toEqual(saved.items.map((item: any) => item.id))
     reopened.unmount()
+  })
+
+  it('preserves saved single-choice questions when reopening and confirming custom content', async () => {
+    const item = { id: 'single', kind: 'fill' as const, questionType: 'single' as const, label: '旧版填写题', hint: '', options: [{ id: 'yes', label: '是' }, { id: 'no', label: '否' }] }
+    const content = { id: 'legacy', type: 'custom' as const, name: '旧版自定义内容', description: '', items: [item] }
+    const wrapper = mount(PerformanceAssessmentContentLayers, { props: { open: true, initialContents: [content] }, global: { stubs: { Teleport: true } } })
+    ;(wrapper.vm as any).openEditor(content)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAll<HTMLInputElement>('.single-options__input').map(input => input.element.value)).toEqual(['是', '否'])
+    await wrapper.get('.modal-footer .button--primary').trigger('click')
+    await wrapper.get('.drawer-footer .button--primary').trigger('click')
+    expect(wrapper.emitted('confirm')?.[0]?.[0]).toEqual([expect.objectContaining({ items: [expect.objectContaining(item)] })])
+    wrapper.unmount()
   })
 
   it('keeps unavailable contents disabled with the shared reason popover and blocks forged changes', async () => {

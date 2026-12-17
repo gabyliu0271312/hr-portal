@@ -41,6 +41,6 @@ describe('project statistics mock provider', () => {
   })
 
   it('rejects mock data for the real-only level dimension', async () => {
-    await expect(mockProjectReportProvider({ cycleId: 1, dimension: 'level' })).rejects.toThrow('级别统计必须使用真实 API')
+    await expect(mockProjectReportProvider({ cycleId: 1, dimension: 'level' })).rejects.toThrow('岗级统计必须使用真实 API')
   })
 })

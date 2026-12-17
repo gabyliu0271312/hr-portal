@@ -7,7 +7,7 @@ import PerformanceColumnVisibilityDrawer from './PerformanceColumnVisibilityDraw
 import { reminderCellValue, type ReminderListResult } from './performanceReminder'
 import type { ProjectManagementReminderPerson } from '@/api/performance'
 
-vi.mock('@/api/client', () => ({ getToken: () => null, api: { get: vi.fn().mockRejectedValue(new Error('Unexpected network request')), post: vi.fn().mockRejectedValue(new Error('Unexpected network request')) } }))
+vi.mock('@/api/client', () => ({ randomId: () => crypto.randomUUID(), getToken: () => null, api: { get: vi.fn().mockRejectedValue(new Error('Unexpected network request')), post: vi.fn().mockRejectedValue(new Error('Unexpected network request')) } }))
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.innerHTML = ''; document.body.style.overflow = '' })
 
@@ -164,7 +164,7 @@ describe('PerformanceReminderPanel', () => {
     expect(drawer.props('columns').map((column: { key: string }) => column.key)).toEqual(['display_name', 'completion', 'hrbp', 'hire_date', 'project_name'])
     await wrapper.get('.performance-table-summary__columns').trigger('click')
     await flushPromises()
-    expect(document.querySelector('.column-drawer__available')?.textContent).not.toMatch(/所属部门|部门全路径|上期职级|人员类型|直属上级|序列/)
+    expect(document.querySelector('.column-drawer__available')?.textContent).not.toMatch(/所属部门|部门全路径|上期岗级|人员类型|直属上级|序列/)
   })
 
   it('preserves opening selection and confirmation after a failed POST', async () => {
@@ -560,9 +560,23 @@ describe('PerformanceTaskOverlay', () => {
 
 
 describe('cycle reminder selection', () => {
+  it('does not render the reminder action when the server denies it', async () => {
+    const { projectManagementApi } = await import('@/api/performance')
+    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockResolvedValue({
+      items: result().items as ProjectManagementReminderPerson[], total: 1, can_remind: false,
+      selectable_count: 1, page: 1, page_size: 50,
+    })
+    const wrapper = mount(PerformanceReminderPanel, { props: { context, mode: 'cycle-remind' } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('tbody tr').text()).toContain(result().items[0].display_name)
+      expect(wrapper.find('.selection-bar .performance-button--primary').exists()).toBe(false)
+    } finally { wrapper.unmount(); people.mockRestore() }
+  })
+
   it('reuses the member filter and keeps the applied query for paging, export and batch confirmation', async () => {
     const { projectManagementApi } = await import('@/api/performance')
-    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockResolvedValue({ items: result().items as ProjectManagementReminderPerson[], total: 1, selectable_count: 1, page: 1, page_size: 50 })
+    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockResolvedValue({ items: result().items as ProjectManagementReminderPerson[], total: 1, can_remind: true, selectable_count: 1, page: 1, page_size: 50 })
     const sending = vi.spyOn(projectManagementApi, 'submitCycleReminder').mockResolvedValue({ code: 0, success: true, msg: '操作成功', data: { job_id: 1 } })
     const filterOptionsProvider = vi.fn().mockResolvedValue({ fields: [{ key: 'department', label: '所属部门', kind: 'organization', operators: [{ value: 'in', label: '包含' }], options: [{ value: '产品中心', label: '产品中心' }] }] })
     const filterPresetProvider = { list: vi.fn().mockResolvedValue({ items: [] }), save: vi.fn(), remove: vi.fn() }
@@ -614,7 +628,7 @@ describe('cycle reminder selection', () => {
     const other = { ...first, task_id: 22, employee_no: 'E0010', department: '运营中心' }
     const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockImplementation(async (_cycle, _node, _keyword, page = 1, pageSize = 50, _department, _kind, _filters, _silent, employeeNo) => {
       const items = [first, other].filter(row => !employeeNo || row.employee_no === employeeNo)
-      return { items, total: items.length, selectable_count: items.length, page, page_size: pageSize }
+      return { items, total: items.length, can_remind: true, selectable_count: items.length, page, page_size: pageSize }
     })
     const sending = vi.spyOn(projectManagementApi, 'submitCycleReminder').mockRejectedValue(new Error('未确认受理'))
     const wrapper = mount(PerformanceReminderPanel, {
@@ -745,7 +759,7 @@ describe('cycle reminder selection', () => {
 
   it('hides delegation buttons for self-review, 360 and calibration reminder nodes even when the provider allows them', async () => {
     const api = await import('@/api/performance')
-    const people = vi.spyOn(api.projectManagementApi, 'reminderPeople').mockResolvedValue({ items: [result().items[0] as ProjectManagementReminderPerson], total: 1, selectable_count: 1, page: 1, page_size: 50 })
+    const people = vi.spyOn(api.projectManagementApi, 'reminderPeople').mockResolvedValue({ items: [result().items[0] as ProjectManagementReminderPerson], total: 1, can_remind: true, selectable_count: 1, page: 1, page_size: 50 })
     const wrapper = mount(PerformanceReminderPanel, {
       props: { context: { ...context, nodeId: 'review-360', nodeType: 'evaluation', reviewType: '360_review', title: '360°反馈', sectionTitle: '未完成的被评估人' }, mode: 'cycle-remind', selectAllAvailable: true },
     })
@@ -754,6 +768,67 @@ describe('cycle reminder selection', () => {
     expect(wrapper.find('.selection-bar .performance-button--primary').text()).toBe('催办')
     expect(wrapper.findAll('.selection-bar button').filter(button => /授权他人处理|转交他人处理/.test(button.text()))).toHaveLength(0)
     wrapper.unmount(); people.mockRestore()
+  })
+
+  it('shows the existing read-only 360 evaluation popover only for rows with details', async () => {
+    const { projectManagementApi } = await import('@/api/performance')
+    const row = { ...result().items[0], task_id: 11, project_id: 3, project_name: '项目甲', selectable: true, can_authorize: false }
+    const ratio = {
+      completion: '1/3', evaluated: [{ name: '已评估人', dimission: false }],
+      pending: [{ name: '未评估人甲', dimission: false }, { name: '未评估人乙', dimission: true }],
+      dimission_count: 1, invite_stage: 'in_progress' as const,
+    }
+    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockResolvedValue({
+      items: [{ ...row, completion: '1/3', evaluate_ratio: ratio }, { ...row, task_id: 12, completion: '2/3' }],
+      total: 2, can_remind: true, selectable_count: 2, page: 1, page_size: 50,
+    })
+    const wrapper = mount(PerformanceReminderPanel, {
+      attachTo: document.body, props: { context: { ...context, nodeId: 'review-360' }, mode: 'cycle-remind' },
+    })
+    await flushPromises()
+    const cells = wrapper.findAll('tbody .completion-text')
+    expect(cells.map(cell => cell.text())).toEqual(['1/3', '2/3'])
+    expect(cells[1].find('.evaluate-ratio-anchor').exists()).toBe(false)
+    await cells[0].get('.evaluate-ratio-anchor').trigger('mouseenter')
+    await flushPromises()
+    const popover = document.body.querySelector('.evaluate-ratio-popover')!
+    expect(popover.textContent).toContain('邀请和评估情况')
+    expect(Array.from(popover.querySelectorAll('.evaluate-ratio-group-label'), node => node.textContent)).toEqual(['已评估：1', '未评估：2'])
+    expect(Array.from(popover.querySelectorAll('.member-name'), node => node.textContent?.trim())).toEqual(['已评估人', '未评估人甲', '未评估人乙（已离职）'])
+    expect(popover.querySelector('button')).toBeNull()
+    expect(wrapper.get('.selection-bar .performance-button--primary').text()).toBe('催办')
+    expect(people).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(document.body.querySelector('.evaluate-ratio-popover')).toBeNull()
+  })
+
+  it.each([
+    { ...context, nodeId: 'manager-review' },
+    { ...context, nodeId: 'review-360', resultKind: 'team' as const },
+  ])('keeps completion read-only text outside the project management 360 reminder entry: $nodeId $resultKind', async reminderContext => {
+    const data = result()
+    data.columns.push({ key: 'completion', label: '360° 评估率' })
+    data.items[0] = { ...data.items[0], completion: '0/0', evaluate_ratio: { completion: '0/0', evaluated: [], pending: [], dimission_count: 0, invite_stage: 'not_started' } }
+    const wrapper = mount(PerformanceReminderPanel, { props: { context: reminderContext, mode: 'cycle-remind', provider: async () => data } })
+    await flushPromises()
+    expect(wrapper.get('tbody .completion-text').text()).toBe('0/0')
+    expect(wrapper.find('.evaluate-ratio-anchor').exists()).toBe(false)
+  })
+
+  it('uses each related person’s own avatar on cycle reminder rows, including image fallback', async () => {
+    const data = result()
+    const supervisor = { display_name: '直属上级', avatar_url: '/manager.png', avatar_fallback_text: '甲' }
+    data.items[0] = { ...data.items[0], avatar_url: '/employee.png', direct_supervisor: supervisor.display_name, direct_supervisor_person: supervisor,
+      reminder_targets: [supervisor], hrbp_people: [{ display_name: '人力伙伴', avatar_url: '/hrbp.png', avatar_fallback_text: '乙' }] }
+    data.columns.push(...['reminder_target', 'direct_supervisor', 'hrbp'].map(key => ({ key, label: key })))
+    const wrapper = mount(PerformanceReminderPanel, { props: { context: { ...context, nodeId: 'work-summary' }, mode: 'cycle-remind', provider: async () => data } })
+    await flushPromises()
+    const cells = wrapper.get('tbody tr').findAll('td').filter(cell => cell.find('img').exists())
+    expect(cells.map(cell => cell.get('img').attributes('src'))).toEqual(['/employee.png', '/manager.png', '/manager.png', '/hrbp.png'])
+    await cells[2].get('img').trigger('error')
+    expect(cells[2].get('.ui-person-avatar').text()).toBe('甲')
+    expect(cells[3].get('img').attributes('src')).toBe('/hrbp.png')
   })
 
   it('shows the people that fit and opens only the remaining people in both columns', async () => {
@@ -800,7 +875,7 @@ describe('cycle reminder selection', () => {
     const people = vi.spyOn(api.projectManagementApi, 'reminderPeople').mockResolvedValue({ items: [
       { ...result().items[0], can_authorize: true, task_map: taskMap } as ProjectManagementReminderPerson,
       { ...result().items[0], task_id: 12, can_authorize: true, task_map: taskMap } as ProjectManagementReminderPerson,
-    ], total: 2, selectable_count: 2, page: 1, page_size: 50 })
+    ], total: 2, can_remind: true, selectable_count: 2, page: 1, page_size: 50 })
     const wrapper = mount(PerformanceReminderPanel, {
       props: { context: { ...context, nodeId: 'manager-review', nodeType: 'evaluation', reviewType: 'leader_review', title: '上级评估', sectionTitle: '未完成的被评估人' }, mode: 'cycle-remind', selectAllAvailable: true },
       global: {
@@ -865,7 +940,7 @@ describe('cycle reminder selection', () => {
     expect(wrapper.find('.selection-bar-spacer').exists()).toBe(false)
     expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
     expect(wrapper.find('.performance-reminder-notice').exists()).toBe(false)
-    expect(success).toHaveBeenCalledWith('催办成功')
+    expect(success).toHaveBeenCalledWith('催办已受理')
     const refreshed = result()
     finishRefresh({ ...refreshed, items: [{ ...refreshed.items[0], display_name: '刷新后的成员' }] })
     await flushPromises()
@@ -877,7 +952,7 @@ describe('cycle reminder selection', () => {
   it('preserves the last list when a background refresh after acceptance fails', async () => {
     const { projectManagementApi } = await import('@/api/performance')
     const provider = vi.spyOn(projectManagementApi, 'reminderPeople')
-      .mockResolvedValueOnce({ items: result().items as ProjectManagementReminderPerson[], total: 1, page: 1, page_size: 50, selectable_count: 1 })
+      .mockResolvedValueOnce({ items: result().items as ProjectManagementReminderPerson[], total: 1, page: 1, page_size: 50, can_remind: true, selectable_count: 1 })
       .mockRejectedValueOnce(new Error('temporary read failure'))
     vi.spyOn(projectManagementApi, 'submitCycleReminder').mockResolvedValue({ code: 0, success: true, msg: '操作成功', data: { job_id: 1 } })
     const wrapper = mount(PerformanceReminderPanel, { props: { context, mode: 'cycle-remind' } })
@@ -1255,6 +1330,42 @@ describe('shared task delegation dialog', () => {
     wrapper.unmount(); candidates.mockRestore(); authorizing.mockRestore()
   })
 
+  it('restores a closed calibration form after a partial timeout and retries only the original unknown item', async () => {
+    const { default: Dialog } = await import('./PerformanceTaskDelegationDialog.vue')
+    const { default: Select } = await import('./PerformanceSearchSelect.vue')
+    const { projectManagementApi } = await import('@/api/performance')
+    const tasks = [11, 12].map(task_id => ({ project_id: 3, task_id, employee_no: `E${task_id}`, source_authorization_id: task_id + 10 }))
+    const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue(tasks.map(task => ({ ...task, candidates: [{ employee_no: 'R', display_name: '接收人' }] })))
+    let timeout!: (error: Error) => void
+    const writing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValueOnce({ id: 51, task_id: 11 }).mockImplementationOnce(() => new Promise((_resolve, reject) => { timeout = reject })).mockResolvedValueOnce({ id: 52, task_id: 12 })
+    const wrapper = mount(Dialog, { props: { modelValue: true, calibration: true, action: 'AUTHORIZE', tasks }, global: { stubs: { teleport: true } } })
+    try {
+      await wrapper.setProps({ 'onUpdate:modelValue': (modelValue: boolean) => { void wrapper.setProps({ modelValue }) } })
+      await flushPromises()
+      wrapper.getComponent(Select).vm.$emit('update:modelValue', 'R')
+      await wrapper.get('input[value="ALL"]').setValue(true)
+      await wrapper.get('.performance-dialog__footer .performance-button--primary').trigger('click'); await flushPromises()
+      expect(wrapper.props('modelValue')).toBe(false)
+      expect(writing).toHaveBeenCalledTimes(2)
+      const [success, unknown] = writing.mock.calls
+      expect(unknown[5]?.idempotency_key).toEqual(expect.any(String))
+      expect(unknown[5]?.idempotency_key).not.toBe(success[5]?.idempotency_key)
+      timeout(new Error('timeout')); await flushPromises()
+      expect(wrapper.emitted('completed')).toBeUndefined()
+      expect(wrapper.props('modelValue')).toBe(true)
+      expect(wrapper.text()).toContain('其余结果未确认')
+      expect(wrapper.get('.retry-details').text()).toContain('E12')
+      expect(wrapper.get('.retry-details').text()).not.toContain('E11')
+      await wrapper.setProps({ modelValue: false }); await wrapper.setProps({ modelValue: true })
+      expect(writing).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.performance-dialog__footer .performance-button--primary').attributes('disabled')).toBeDefined()
+      await wrapper.findAll('button').find(button => button.text() === '重试未确认项')!.trigger('click'); await flushPromises()
+      expect(writing.mock.calls.slice(2)).toEqual([[...unknown.slice(0, 6), { ...unknown[6], 'X-Request-Attempt': 'retry' }]])
+      expect(wrapper.props('modelValue')).toBe(false)
+      expect(wrapper.emitted('completed')).toEqual([[2, '', 51, 0]])
+    } finally { wrapper.unmount(); candidates.mockRestore(); writing.mockRestore() }
+  })
+
   it('keeps an uncertain operation separate from the next confirmed batch', async () => {
     const { useTaskDelegationRequests } = await import('./useTaskDelegationRequests')
     const { projectManagementApi } = await import('@/api/performance')
@@ -1282,6 +1393,27 @@ describe('shared task delegation dialog', () => {
       await calibration.submit([request(14), request(15)])
       expect(authorizing.mock.calls.slice(-2).every(call => call[5]?.batch_key === undefined)).toBe(true)
     } finally { authorizing.mockRestore() }
+  })
+
+  it('does not confirm mismatched calibration receipts or replay an overlapping selection as a new operation', async () => {
+    const { useTaskDelegationRequests } = await import('./useTaskDelegationRequests')
+    const { projectManagementApi } = await import('@/api/performance')
+    const completed = vi.fn(), failed = vi.fn()
+    const runner = useTaskDelegationRequests(completed, failed, false)
+    const request = (task_id: number) => ({ project_id: 3, task_id, action: 'AUTHORIZE' as const, recipient: 'R', options: { notify_original: true } })
+    const writing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValueOnce({ id: 51, task_id: 11 }).mockResolvedValueOnce({ id: 51, task_id: 11 }).mockResolvedValueOnce({ id: 53, task_id: 13 }).mockResolvedValueOnce({ id: 52, task_id: 12 })
+    try {
+      await runner.submit([request(11), request(11), request(12)])
+      expect(completed).not.toHaveBeenCalled()
+      expect(failed).toHaveBeenCalledOnce()
+      await runner.submit([request(12), request(13)])
+      expect(writing.mock.calls.map(call => call[1])).toEqual([11, 12])
+      await runner.submit([request(13)])
+      await runner.retry()
+      const firstUnknown = writing.mock.calls[1]
+      expect(writing.mock.calls[3]).toEqual([...firstUnknown.slice(0, 6), { ...firstUnknown[6], 'X-Request-Attempt': 'retry' }])
+      expect(completed.mock.calls.map(call => call[0])).toEqual([1, 2])
+    } finally { writing.mockRestore() }
   })
 
   it('uses a new key when the recipient or options change while preserving the original unknown retry', async () => {

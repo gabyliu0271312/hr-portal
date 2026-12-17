@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -11,6 +12,7 @@ from sqlalchemy.ext.compiler import compiles, deregister
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.auth import performance_employee
 from app.core.db import Base, get_session
 from app.performance import auth_context, role_configuration_router as roles, projects_router as projects
 from app.performance.auth_context import PerformanceAccessContext, PerformanceRoleGrant, get_performance_access_context, load_active_authorization
@@ -52,13 +54,18 @@ def api(monkeypatch):
     compiles(BigInteger, 'sqlite')(lambda *_args, **_kwargs: 'INTEGER')
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
     import json
-    from app.performance.models import PerformanceCycle, PerformanceSubjectVisibilitySetting
+    from app.performance.models import PerformanceCycle, PerformanceLifecycleNotification, PerformanceSubjectVisibilitySetting
     connection = engine.raw_connection()
     connection.create_function('jsonb_typeof', 1, lambda value: 'array' if isinstance(json.loads(value), list) else 'object')
     connection.close()
-    tables = [PerformanceAuthRule.__table__] + [model.__table__ for model in (User, Role, Menu, RoleMenu, UserRole, PerformanceCycle, PerformanceSubjectVisibilitySetting, PerformanceRole, PerformancePermission, PerformanceRolePermission, PerformanceRoleAssignment, PerformanceSystemAccount, PerformanceIdentityLink, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceProject, PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherSetting)]
+    tables = [PerformanceAuthRule.__table__] + [model.__table__ for model in (User, Role, Menu, RoleMenu, UserRole, PerformanceCycle, PerformanceLifecycleNotification, PerformanceSubjectVisibilitySetting, PerformanceRole, PerformancePermission, PerformanceRolePermission, PerformanceRoleAssignment, PerformanceSystemAccount, PerformanceIdentityLink, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceProject, PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherSetting)]
     Base.metadata.create_all(engine, tables=tables)
+    roster = Table('authorization_roster', MetaData(), Column('id', BigInteger, primary_key=True),
+                   *[Column(name, String) for name in ('employee_no', 'full_name', 'employment_status', 'corporate_email', 'mobile_phone')])
+    roster.create(engine)
+    monkeypatch.setattr(performance_employee, 'employee_roster_table', lambda: roster)
     session = Session(engine, expire_on_commit=False)
+    session.execute(roster.insert(), [{'id': 8, 'employee_no': 'E8', 'full_name': '员工', 'employment_status': '在职', 'corporate_email': 'emp8@example.test'}])
     now = datetime.now(UTC)
     session.add_all([
         User(id=8, login_name='test8', display_name='员工', password_hash='unused', is_active=True),
@@ -95,12 +102,26 @@ def api(monkeypatch):
 
 
 PATH = '/api/v1/performance/permission-settings/roles/user-authorizations'
+EMPLOYEE_QUERY = {'subject_type': 'EMPLOYEE'}
+
+
+def employee_payload(role_ids, user_id=8, employee_no='E8'):
+    return {'user_id': user_id, 'subject_type': 'EMPLOYEE', 'employee_no': employee_no, 'role_ids': role_ids}
+
+
+def seed_legacy_authorization(session, *role_ids):
+    for role_id in role_ids:
+        session.add(PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=8, role_id=role_id))
+        session.add(PerformanceAuditEvent(event_type='PERFORMANCE_ROLE_ASSIGNED', actor_type='SYSTEM_ACCOUNT', actor_ref='1',
+            subject_type='PERFORMANCE_ROLE_ASSIGNMENT', subject_ref=f'8:{role_id}',
+            after_state={'user_id': 8, 'role_id': role_id, 'updated_by': '权限管理员'}))
+    session.commit()
 
 
 def replace_roles(client, role_ids):
     current = client.get(PATH).json()['items'][0]
     return client.put(f"{PATH}/{current['user_id']}", json={
-        'user_id': current['user_id'], 'role_ids': role_ids, 'expected_revision': current['revision'],
+        **employee_payload(role_ids, current['user_id'], current['employee_no']), 'expected_revision': current['revision'],
     })
 
 
@@ -121,13 +142,23 @@ def role_authorizations_path(role_id):
     return f'{PATH.rsplit("/", 1)[0]}/{role_id}/authorizations'
 
 
-def test_role_local_authorizations_filter_and_page_users_and_rules_together(api):
-    client, _, session, _ = api
+@pytest.fixture
+def avatar_read(monkeypatch):
+    read = AsyncMock(return_value={
+        'E8': {'avatar_url': 'https://images.test/employee', 'avatar_fallback_text': '员'},
+        8: {'avatar_url': 'https://images.test/portal'},
+    })
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', read)
+    return read
+
+
+def test_role_local_authorizations_filter_and_page_users_and_rules_together(api, avatar_read):
+    client, db, session, _ = api
     older = datetime(2026, 1, 1, tzinfo=UTC)
     tied = datetime(2026, 1, 2, tzinfo=UTC)
     newer = datetime(2026, 1, 3, tzinfo=UTC)
     excluded = datetime(2026, 1, 4, tzinfo=UTC)
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11, 12, 13]}).status_code == 201
+    seed_legacy_authorization(session, 11, 12, 13)
     session.get(PerformanceIdentityLink, 1).is_active = False
     session.add(User(id=9, login_name='test9', display_name='未绑定员工', password_hash='unused', is_active=False))
     direct = session.scalar(select(PerformanceRoleAssignment).where(PerformanceRoleAssignment.role_id == 11))
@@ -171,6 +202,9 @@ def test_role_local_authorizations_filter_and_page_users_and_rules_together(api)
             (item['kind'], item['rule']['id'] if item['kind'] == 'rule' else item['authorization']['user_id'])
             for item in result['items']
         ] == expected
+        portal_ids = {ref for kind, ref in expected if kind == 'user'}
+        assert avatar_read.await_args_list == ([call(db, employee_nos=set(), portal_user_ids=portal_ids)] if portal_ids else [])
+        avatar_read.reset_mock()
     result = client.get(path).json()
     assert (result['page'], result['page_size']) == (1, 10)
     assert result['items'][0]['rule']['updated_by'] == '规则创建人'
@@ -189,8 +223,8 @@ def test_role_local_authorizations_filter_and_page_users_and_rules_together(api)
 
 def test_role_local_authorizations_delete_isolates_inactive_role_assignment(api):
     client, _, session, _ = api
-    granted = client.post(PATH, json={'user_id': 8, 'role_ids': [11, 12]})
-    assert granted.status_code == 201, granted.text
+    seed_legacy_authorization(session, 11, 12)
+    revision = client.get(PATH).json()['items'][0]['revision']
     session.get(PerformanceRole, 11).is_active = False
     session.get(PerformanceIdentityLink, 1).is_active = False
     session.add_all([
@@ -213,7 +247,7 @@ def test_role_local_authorizations_delete_isolates_inactive_role_assignment(api)
     assert client.get(role_authorizations_path(12)).json()['items'][0]['authorization']['role_ids'] == [12]
     session.get(PerformanceIdentityLink, 1).is_active = True
     session.commit()
-    stale = client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12], 'expected_revision': granted.json()['revision']})
+    stale = client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12], 'expected_revision': revision})
     assert (stale.status_code, stale.json()['detail']) == (409, '授权已变更，请刷新列表后重新编辑')
     assignments = {
         (row.subject_type, row.role_id, row.scope_type, row.scope_ref): row
@@ -232,7 +266,7 @@ def test_role_local_authorizations_delete_isolates_inactive_role_assignment(api)
     assert event.after_state == {'updated_by': '权限管理员', 'is_active': False, 'user_id': 8, 'role_id': 11}
 
 
-def test_role_local_authorizations_require_exact_permission_and_supported_role(direct_role_api):
+def test_role_local_authorizations_require_exact_permission_and_supported_role(direct_role_api, avatar_read):
     client, _, session, app = direct_role_api
     session.add(PerformanceRole(id=20, code='performance.other', name='其他系统角色', is_system=True, role_type='MANAGEMENT'))
     session.commit()
@@ -243,12 +277,13 @@ def test_role_local_authorizations_require_exact_permission_and_supported_role(d
     path = role_authorizations_path(11)
     assert client.get(path, params={'page': 0}).status_code == 422
     assert client.get(path, params={'page_size': 101}).status_code == 422
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).status_code == 201
+    seed_legacy_authorization(session, 11)
     app.dependency_overrides[get_performance_access_context] = lambda: PerformanceAccessContext(
         'PORTAL_USER', 8, '员工', None, ('performance.app', 'performance.admin'), (), ('performance.configuration.manage',),
     )
     assert client.get(path).status_code == 403
     assert client.delete(path + '/users/8').status_code == 403
+    avatar_read.assert_not_awaited()
     assert session.scalar(select(PerformanceRoleAssignment)).is_active is True
     assert session.scalar(select(PerformanceAuditEvent)).event_type == 'PERFORMANCE_ROLE_ASSIGNED'
 
@@ -274,9 +309,14 @@ async def test_role_api_permissions_survive_seed_and_fresh_sql_reads(api, monkey
     role_path = f'/api/v1/performance/permission-settings/roles/{role_id}'
     keys = list(performance_seed.TASK_AUTHORIZATION_FUNCTION_KEYS)
 
-    for saved_keys in (keys, [keys[1]], []):
+    original = session.get(PerformanceRole, role_id)
+    name = original.name
+    description = original.description if original.is_system else '已保存的配置'
+    backend = [key for key in original.function_permission_keys if key in performance_seed.BACKEND_FUNCTION_PERMISSION_KEYS]
+    saves = [[*backend, *keys], [*backend, keys[1]], backend]
+    for saved_keys in saves:
         response = client.patch(role_path, json={
-            'description': '已保存的配置', 'function_permission_keys': saved_keys,
+            'name': name, 'description': description, 'function_permission_keys': saved_keys,
         })
         assert response.status_code == 200, response.text
         assert response.json()['function_permission_keys'] == saved_keys
@@ -287,7 +327,7 @@ async def test_role_api_permissions_survive_seed_and_fresh_sql_reads(api, monkey
             session.expunge_all()
             stored = session.get(PerformanceRole, role_id)
             assert stored.function_permission_keys == saved_keys
-            assert stored.description == '已保存的配置'
+            assert stored.name == name and stored.description == description
             reopened = client.get(role_path)
             assert reopened.status_code == 200, reopened.text
             assert reopened.json()['function_permission_keys'] == saved_keys
@@ -297,14 +337,14 @@ async def test_role_api_permissions_survive_seed_and_fresh_sql_reads(api, monkey
         PerformanceAuditEvent.event_type == 'PERFORMANCE_ROLE_UPDATED',
         PerformanceAuditEvent.subject_ref == str(role_id),
     ).order_by(PerformanceAuditEvent.id)).all()
-    assert [event.after_state['function_permission_keys'] for event in events] == [keys, [keys[1]], []]
+    assert [event.after_state['function_permission_keys'] for event in events] == saves
     app.dependency_overrides[get_performance_access_context] = lambda: PerformanceAccessContext(
         'PORTAL_USER', 8, '无权限用户', None, (), (), (),
     )
-    denied = client.patch(role_path, json={'function_permission_keys': keys})
+    denied = client.patch(role_path, json={'function_permission_keys': saves[0]})
     assert denied.status_code == 403
     session.expunge_all()
-    assert session.get(PerformanceRole, role_id).function_permission_keys == []
+    assert session.get(PerformanceRole, role_id).function_permission_keys == backend
 
 
 @pytest.mark.asyncio
@@ -314,26 +354,41 @@ async def test_real_sql_api_assignment_reopen_replace_revoke_and_next_request_pe
     options = client.get(PATH + '/options').json()
     assert options['users'] == []
     assert {role['id']: role['assignable'] for role in options['roles']} == {11: True, 12: True, 13: True, 16: False}
-    response = client.post(PATH, json={'user_id': 8, 'role_ids': [11, 11]})
+    response = client.post(PATH, json=employee_payload([11, 11]))
     assert response.status_code == 201, response.text
+    assert response.json()['subject_type'] == 'EMPLOYEE'
     assert response.json()['role_ids'] == [11]
     assert response.json()['updated_by'] == '权限管理员'
     reopened = client.get(PATH).json()
     assert reopened['total'] == 1 and reopened['items'][0]['role_ids'] == [11]
     assert client.get(PATH, params={'keyword': 'E8'}).json()['total'] == 1
     assert client.get(PATH, params={'keyword': '不存在'}).json()['total'] == 0
-    grants, permissions = await load_active_authorization(db, 'PORTAL_USER', 8)
-    context = PerformanceAccessContext('PORTAL_USER', 8, '员工', None, ('performance.app',), grants, permissions)
+    assert await load_active_authorization(db, 'PORTAL_USER', 8) == ((), ())
+    assert await load_active_authorization(db, 'EMPLOYEE', 8, subject_employee_no='WRONG') == ((), ())
+    grants, permissions = await load_active_authorization(db, 'EMPLOYEE', 8, subject_employee_no='E8')
+    context = PerformanceAccessContext('EMPLOYEE', -8, '员工', None, ('performance.app',), grants, permissions,
+        effective_employee_no='E8', feishu_employee_session=True, employee_grant_subject_id=8)
     project = SimpleNamespace(id=1, project_ref='P1', cycle_ref='C1', settings={'data_managers': []})
-    assert await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY) is None
+    with pytest.raises(HTTPException) as missing_snapshot:
+        await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY)
+    assert missing_snapshot.value.status_code == 403
+    session.add_all([
+        PerformanceAuthorizationSnapshot(id=1, cycle_ref='C1', status='LOCKED'),
+        PerformanceAuthorizationSnapshotPerson(id=1, snapshot_id=1, employee_no='E8', display_name='员工'),
+        PerformanceProjectMemberSnapshot(id=1, project_id=1, cycle_ref='C1', snapshot_version=1, source_snapshot_id=1),
+        PerformanceProjectMember(id=1, snapshot_id=1, employee_no='E8', display_name='员工'),
+        PerformanceProjectMember(id=2, snapshot_id=1, employee_no='E2', display_name='他人'),
+    ])
+    session.commit()
+    assert await projects._task_management_scope(context, project, db, projects.TASK_EVALUATION_AUTHORIZATION_KEY) == {'E2'}
     with pytest.raises(HTTPException) as denied:
         await projects._task_management_scope(context, project, db, projects.TASK_CALIBRATION_AUTHORIZATION_KEY)
     assert denied.value.status_code == 403
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).status_code == 409
+    assert client.post(PATH, json=employee_payload([11])).status_code == 409
     result = replace_roles(client, [12])
     assert result.status_code == 200, result.text
     assert result.json()['role_ids'] == [12]
-    assert client.delete(PATH + '/8').status_code == 204
+    assert client.delete(PATH + '/8', params=EMPLOYEE_QUERY).status_code == 204
     assert client.get(PATH).json()['total'] == 0
     assert await load_active_authorization(db, 'PORTAL_USER', 8) == ((), ())
     with pytest.raises(HTTPException):
@@ -341,30 +396,125 @@ async def test_real_sql_api_assignment_reopen_replace_revoke_and_next_request_pe
     stored = session.scalars(select(PerformanceRoleAssignment)).all()
     assert len(stored) == 2 and all(not row.is_active for row in stored)
     assert len(session.scalars(select(PerformanceAuditEvent)).all()) == 4
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).status_code == 201
+    assert client.post(PATH, json=employee_payload([11])).status_code == 201
     assert len(session.scalars(select(PerformanceRoleAssignment)).all()) == 2
 
 
-def test_search_candidates_only_with_keyword_and_trusted_identity(api):
+def test_role_local_authorizations_only_use_current_roster_fallback_for_bound_subject(api, monkeypatch):
     client, _, session, _ = api
-    for user_id in (9, 10, 11, 12):
-        session.add(User(id=user_id, login_name=f'candidate{user_id}', display_name='员工', password_hash='unused', is_active=user_id != 11))
-    for user_id in (9, 10, 11):
-        session.add(PerformanceIdentityLink(portal_user_id=user_id, employee_no=f'E{user_id}', is_active=user_id != 10))
+    monkeypatch.setattr('app.people_avatar.employee_roster_table', performance_employee.employee_roster_table)
+    monkeypatch.setattr('app.people_avatar.settings.FEISHU_APP_ID', '')
+    seed_legacy_authorization(session, 11)
+    session.get(PerformanceIdentityLink, 1).is_active = False
+    session.commit()
+    assert client.post(PATH, json=employee_payload([11])).status_code == 201
+
+    rows = [item['authorization'] for item in client.get(role_authorizations_path(11)).json()['items']]
+    assert {(row['subject_type'], row['display_name'], row.get('avatar_fallback_text')) for row in rows} == {
+        ('EMPLOYEE', '员工', '员'), ('PORTAL_USER', '员工', None),
+    }
+    assert all(not row.get('avatar_url') for row in rows)
+
+
+def test_matching_employee_and_portal_ids_are_listed_and_revoked_independently(api, avatar_read):
+    client, db, session, _ = api
+    seed_legacy_authorization(session, 11)
+    response = client.post(PATH, json=employee_payload([11, 12]))
+    assert response.status_code == 201, response.text
+    avatar_read.assert_not_awaited()
+    data = client.get(PATH).json()
+    assert data['total'] == 2
+    assert [(row['subject_type'], row['user_id'], row['avatar_url']) for row in data['items']] == [
+        ('EMPLOYEE', 8, 'https://images.test/employee'), ('PORTAL_USER', 8, 'https://images.test/portal'),
+    ]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E8'}, portal_user_ids={8})
+    avatar_read.reset_mock()
+    assert client.get(PATH, params={'page_size': 1, 'page': 2}).json()['items'] == [data['items'][1]]
+    avatar_read.assert_awaited_once_with(db, employee_nos=set(), portal_user_ids={8})
+    avatar_read.reset_mock()
+    exported = client.get(PATH + '/export').json()
+    assert exported['total'] == 2
+    assert {(row['subject_type'], row['user_id']) for row in exported['items']} == {('EMPLOYEE', 8), ('PORTAL_USER', 8)}
+    assert all('avatar_url' not in row and 'avatar_fallback_text' not in row for row in exported['items'])
+    avatar_read.assert_not_awaited()
+    role_path = role_authorizations_path(11)
+    authorizations = [item['authorization'] for item in client.get(role_path).json()['items']]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E8'}, portal_user_ids={8})
+    assert {(row['subject_type'], row['display_name'], row['avatar_url'], row.get('avatar_fallback_text')) for row in authorizations} == {
+        ('EMPLOYEE', '员工', 'https://images.test/employee', '员'), ('PORTAL_USER', '员工', 'https://images.test/portal', None),
+    }
+    legacy = next(row for row in client.get(PATH).json()['items'] if row['subject_type'] == 'PORTAL_USER')
+    assert client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [11, 12], 'expected_revision': legacy['revision']}).status_code == 409
+    assert client.delete(role_path + '/users/8', params=EMPLOYEE_QUERY).status_code == 204
+    assert [row['authorization']['subject_type'] for row in client.get(role_path).json()['items']] == ['PORTAL_USER']
+    roster = performance_employee.employee_roster_table()
+    session.execute(roster.update().where(roster.c.id == 8).values(employee_no='NEW8'))
+    session.commit()
+    assert client.post(PATH, json=employee_payload([11], 8, 'NEW8')).status_code == 409
+    assert client.delete(PATH + '/8', params=EMPLOYEE_QUERY).status_code == 204
+    assert client.get(PATH).json()['items'][0]['subject_type'] == 'PORTAL_USER'
+    assert [grant.subject_type for grant in session.scalars(select(PerformanceRoleAssignment)) if grant.is_active] == ['PORTAL_USER']
+
+
+def test_search_candidates_only_with_keyword_and_trusted_identity(api, avatar_read):
+    client, db, session, _ = api
+    avatar_read.return_value['E9'] = {'avatar_url': 'https://images.test/nine'}
+    roster = performance_employee.employee_roster_table()
+    for employee_id, status, email in ((9, '在职', 'nine@example.test'), (10, '离职', 'ten@example.test'),
+                                        (11, '在职', 'duplicate@example.test'), (12, '在职', 'duplicate@example.test')):
+        session.execute(roster.insert().values(id=employee_id, employee_no=f'E{employee_id}', full_name='员工', employment_status=status, corporate_email=email))
+    session.add(User(id=13, login_name='portal-only', display_name='员工', password_hash='unused', is_active=True))
     session.commit()
     options_path = PATH + '/options'
     assert client.get(options_path, params={'keyword': ' '}).json()['users'] == []
     assert client.get(options_path, params={'keyword': '%'}).json()['users'] == []
+    avatar_read.assert_not_awaited()
     users = client.get(options_path, params={'keyword': '员工'}).json()['users']
-    assert [(user['value'], user['employee_no']) for user in users] == [('8', 'E8'), ('9', 'E9')]
+    assert [(user['value'], user['employee_no'], user['avatar_url']) for user in users] == [
+        ('8', 'E8', 'https://images.test/employee'), ('9', 'E9', 'https://images.test/nine'),
+    ]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E8', 'E9'}, portal_user_ids=set())
+    avatar_read.reset_mock()
     assert client.get(options_path, params={'keyword': ' e9 '}).json()['users'] == [users[1]]
+    avatar_read.assert_awaited_once_with(db, employee_nos={'E9'}, portal_user_ids=set())
+    assert client.post(PATH, json=employee_payload([11], 9, 'E9')).status_code == 201
+    assert session.get(User, 9) is None
+    assert client.post(PATH, json=employee_payload([11], 10, 'E10')).status_code == 409
+    assert client.post(PATH, json=employee_payload([11], 11, 'E11')).status_code == 409
+
+
+def test_employee_avatar_uses_shared_cache_for_picker_and_edit(api, monkeypatch):
+    from app import people_avatar
+
+    client, _, session, _ = api
+    roster = performance_employee.employee_roster_table()
+    monkeypatch.setattr(people_avatar, '_roster', lambda: roster)
+    monkeypatch.setattr(people_avatar.settings, 'FEISHU_APP_ID', 'test-avatar-app')
+    email = 'nine@example.test'
+    url = 'https://example.test/employee9.png'
+    session.execute(roster.insert().values(id=9, employee_no='E9', full_name='员工九', employment_status='在职', corporate_email=email))
+    people_avatar._CACHE.create(session.bind)
+    session.execute(people_avatar._CACHE.insert().values(
+        app_id='test-avatar-app', subject_kind='employee', subject_ref='E9',
+        binding_key=people_avatar._Subject(status='在职', contacts=(('email', email),)).binding_key,
+        open_id='ou_test_9', avatar_url=url, next_refresh_at=datetime.now(UTC),
+    ))
+    session.commit()
+    candidate = client.get(PATH + '/options', params={'keyword': 'E9'}).json()['users'][0]
+    assert (candidate['avatar_url'], candidate['avatar_fallback_text']) == (url, '员')
+    assert 'avatar_url' not in client.get(PATH + '/options', params={'keyword': 'E8'}).json()['users'][0]
+    assert client.post(PATH, json=employee_payload([11], 9, 'E9')).status_code == 201
+    assert session.get(User, 9) is None
+    item = client.get(PATH).json()['items'][0]
+    role_item = client.get(role_authorizations_path(11)).json()['items'][0]['authorization']
+    assert item['avatar_url'] == role_item['avatar_url'] == url
 
 
 def test_employee_number_exact_match_precedes_paginated_substrings(api):
     client, _, session, _ = api
+    roster = performance_employee.employee_roster_table()
     for user_id in range(20, 73):
-        session.add(User(id=user_id, login_name=f'candidate{user_id}', display_name=f'A{user_id}', password_hash='unused', is_active=True))
-        session.add(PerformanceIdentityLink(portal_user_id=user_id, employee_no=f'E8{user_id}', is_active=True))
+        session.execute(roster.insert().values(id=user_id, employee_no=f'E8{user_id}', full_name=f'A{user_id}', employment_status='在职', corporate_email=f'candidate{user_id}@example.test'))
     session.commit()
     path = PATH + '/options'
     first = client.get(path, params={'keyword': 'e8'}).json()
@@ -375,7 +525,7 @@ def test_employee_number_exact_match_precedes_paginated_substrings(api):
     assert len({person['value'] for person in first['users'] + next_page['users']}) == 54
 
 
-def test_conflicting_employee_link_is_not_suggested_or_authorized(api, monkeypatch):
+def test_portal_identity_conflict_does_not_block_verified_employee_grant(api, monkeypatch):
     client, _, session, _ = api
     roster = Table('authorization_test_roster', MetaData(), Column('corporate_email', String), Column('employee_no', String))
     roster.create(session.bind)
@@ -383,24 +533,17 @@ def test_conflicting_employee_link_is_not_suggested_or_authorized(api, monkeypat
     session.get(User, 8).email = 'test@example.test'
     session.execute(roster.insert().values(corporate_email='TEST@example.test', employee_no='E9'))
     session.commit()
-    assert client.get(PATH + '/options', params={'keyword': 'E8'}).json()['users'] == []
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 409
-    assert not session.scalars(select(PerformanceAuditEvent)).all()
-    session.execute(roster.update().values(employee_no='E8'))
-    session.commit()
     assert client.get(PATH + '/options', params={'keyword': 'E8'}).json()['users'][0]['value'] == '8'
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 201
-    session.execute(roster.update().values(employee_no='E9'))
-    session.commit()
-    assert replace_roles(client, [11]).status_code == 409
-    assert client.get(PATH).json()['items'][0]['role_ids'] == [13]
+    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 422
+    assert client.post(PATH, json=employee_payload([13])).status_code == 201
+    assert client.get(PATH).json()['items'][0]['subject_type'] == 'EMPLOYEE'
 
 
 def test_stale_edit_cannot_overwrite_another_grant(api, monkeypatch):
     client, db, session, _ = api
-    first = client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).json()
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 201
-    rejected = client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12], 'expected_revision': first['revision']})
+    first = client.post(PATH, json=employee_payload([11])).json()
+    assert client.post(PATH, json=employee_payload([13])).status_code == 201
+    rejected = client.put(PATH + '/8', json={**employee_payload([12]), 'expected_revision': first['revision']})
     assert rejected.status_code == 409
     assert client.put(PATH + '/8', json={'user_id': 8, 'role_ids': [12]}).status_code == 422
     assert client.get(PATH).json()['items'][0]['role_ids'] == [11, 13]
@@ -413,7 +556,7 @@ def test_stale_edit_cannot_overwrite_another_grant(api, monkeypatch):
         return await original_execute(statement)
 
     monkeypatch.setattr(db, 'execute', capture)
-    assert client.delete(PATH + '/8').status_code == 204
+    assert client.delete(PATH + '/8', params=EMPLOYEE_QUERY).status_code == 204
     assert any('FOR UPDATE OF performance_role_assignments' in sql for sql in statements)
 
 
@@ -421,7 +564,7 @@ def test_stale_edit_cannot_overwrite_another_grant(api, monkeypatch):
 def test_save_response_is_captured_before_releasing_locks(api, monkeypatch, edit):
     client, db, session, _ = api
     if edit:
-        first = client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).json()
+        first = client.post(PATH, json=employee_payload([11])).json()
     original_commit = db.commit
 
     async def commit_then_revoke():
@@ -431,7 +574,7 @@ def test_save_response_is_captured_before_releasing_locks(api, monkeypatch, edit
         await original_commit()
 
     monkeypatch.setattr(db, 'commit', commit_then_revoke)
-    payload = {'user_id': 8, 'role_ids': [12]}
+    payload = employee_payload([12])
     response = client.put(PATH + '/8', json={**payload, 'expected_revision': first['revision']}) if edit else client.post(PATH, json=payload)
     assert response.status_code == (200 if edit else 201), response.text
     assert response.json()['role_ids'] == [12]
@@ -439,7 +582,7 @@ def test_save_response_is_captured_before_releasing_locks(api, monkeypatch, edit
 
 
 @pytest.mark.asyncio
-async def test_config_permission_can_grant_admin_and_revoke_only_portal_global_assignments(direct_role_api):
+async def test_config_permission_can_grant_admin_without_changing_other_assignments(direct_role_api):
     client, db, session, app = direct_role_api
     app.dependency_overrides[get_performance_access_context] = lambda: PerformanceAccessContext(
         'PORTAL_USER', 9, '角色配置操作人', None, ('performance.admin',), (), (roles.ROLE_CONFIGURATION_PERMISSION,),
@@ -452,21 +595,21 @@ async def test_config_permission_can_grant_admin_and_revoke_only_portal_global_a
         PerformanceRoleAssignment(subject_type='PORTAL_USER', subject_id=8, role_id=17, scope_type='GLOBAL', scope_ref='GLOBAL', is_active=True),
     ])
     session.commit()
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [13]}).status_code == 201
+    assert client.post(PATH, json=employee_payload([13])).status_code == 201
     session.expunge_all()
     assert client.get(PATH, params={'keyword': '绩效管理员'}).json()['items'][0]['role_ids'] == [13]
     assert client.get(PATH + '/export').json()['items'][0]['role_ids'] == [13]
-    granted, permissions = await load_active_authorization(db, 'PORTAL_USER', 8)
+    granted, permissions = await load_active_authorization(db, 'EMPLOYEE', 8, subject_employee_no='E8')
     assert any(role.code == 'performance.admin' and role.scope_type == 'GLOBAL' for role in granted)
     assert 'performance.configuration.manage' in permissions
     assert replace_roles(client, [12]).json()['role_ids'] == [12]
-    assert not any(role.code == 'performance.admin' and role.scope_type == 'GLOBAL' for role in (await load_active_authorization(db, 'PORTAL_USER', 8))[0])
+    assert not any(role.code == 'performance.admin' and role.scope_type == 'GLOBAL' for role in (await load_active_authorization(db, 'EMPLOYEE', 8, subject_employee_no='E8'))[0])
     assert replace_roles(client, [12, 13]).json()['role_ids'] == [12, 13]
-    assert client.delete(PATH + '/8').status_code == 204
+    assert client.delete(PATH + '/8', params=EMPLOYEE_QUERY).status_code == 204
     session.expunge_all()
     assert client.get(PATH).json()['total'] == 0
     assert client.get(PATH + '/export').json()['total'] == 0
-    assert not any(role.code == 'performance.admin' and role.scope_type == 'GLOBAL' for role in (await load_active_authorization(db, 'PORTAL_USER', 8))[0])
+    assert not any(role.code == 'performance.admin' and role.scope_type == 'GLOBAL' for role in (await load_active_authorization(db, 'EMPLOYEE', 8, subject_employee_no='E8'))[0])
     remaining = {(row.subject_type, row.scope_type, row.role_id) for row in session.scalars(select(PerformanceRoleAssignment)).all() if row.is_active}
     assert remaining == {('SYSTEM_ACCOUNT', 'GLOBAL', 13), ('PORTAL_USER', 'PROJECT', 13), ('PORTAL_USER', 'GLOBAL', 17)}
     audit = session.scalars(select(PerformanceAuditEvent).order_by(PerformanceAuditEvent.id)).all()
@@ -478,15 +621,17 @@ async def test_config_permission_can_grant_admin_and_revoke_only_portal_global_a
 @pytest.mark.parametrize('role_id', [14, 15, 16, 17, 18, 19, 999])
 def test_reject_system_inactive_assessment_unknown_roles_without_partial_write(direct_role_api, role_id):
     client, db, session, app = direct_role_api
-    response = client.post(PATH, json={'user_id': 8, 'role_ids': [11, role_id]})
+    response = client.post(PATH, json=employee_payload([11, role_id]))
     assert response.status_code == 409
     assert not session.scalars(select(PerformanceRoleAssignment)).all()
     assert not session.scalars(select(PerformanceAuditEvent)).all()
 
 
-def test_api_denies_missing_permission_invalid_identity_and_forged_scope(api):
+def test_api_denies_missing_permission_invalid_identity_and_forged_scope(api, avatar_read):
     client, db, session, app = api
-    assert client.post(PATH, json={'user_id': 999, 'role_ids': [11]}).status_code == 409
+    assert client.post(PATH, json=employee_payload([11], 999)).status_code == 409
+    assert client.post(PATH, json=employee_payload([11], 8, 'wrong')).status_code == 409
+    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).status_code == 422
     assert client.post(PATH, json={'user_id': 8, 'role_ids': [11], 'scope_type': 'GLOBAL'}).status_code == 422
     assert client.post(PATH, json={'user_ids': [8], 'role_ids': [13]}).status_code == 422
     assert client.put(PATH + '/8', json={'user_id': 9, 'role_ids': [11], 'expected_revision': '0' * 64}).status_code == 422
@@ -494,12 +639,13 @@ def test_api_denies_missing_permission_invalid_identity_and_forged_scope(api):
     app.dependency_overrides[get_performance_access_context] = lambda: ordinary
     for method, suffix, payload in [('GET', '', None), ('GET', '/options?keyword=E8', None), ('GET', '/export', None), ('POST', '', {'user_id': 8, 'role_ids': [13]}), ('PUT', '/8', {'user_id': 8, 'role_ids': [13]}), ('DELETE', '/8', None)]:
         assert client.request(method, PATH + suffix, json=payload).status_code == 403
+    avatar_read.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_feature_removal_role_disable_and_assignment_revoke_deny_stale_context(api):
     client, db, session, app = api
-    client.post(PATH, json={'user_id': 8, 'role_ids': [11]})
+    seed_legacy_authorization(session, 11)
     grants, permissions = await load_active_authorization(db, 'PORTAL_USER', 8)
     context = PerformanceAccessContext('PORTAL_USER', 8, '员工', None, ('performance.app',), grants, permissions)
     project = SimpleNamespace(id=1, project_ref='P1', cycle_ref='C1', settings={'data_managers': []})
@@ -527,8 +673,11 @@ async def test_progress_scope_does_not_authorize_tasks_and_owner_rule_is_preserv
     context = PerformanceAccessContext('PORTAL_USER', 8, '员工', None, (), (), ())
     task = SimpleNamespace(id=1, handler_ref='OWNER', target_employee_no='E1')
     node = SimpleNamespace(node_type='evaluation')
-    assert not await projects._authorize_task_delegation(task, node, SimpleNamespace(), context, 'OTHER', None, {1: []}, None)
-    assert await projects._authorize_task_delegation(task, node, SimpleNamespace(), context, 'OWNER', None, {1: []}, None)
+    project = SimpleNamespace(cycle_ref='C1')
+    from dataclasses import replace
+    for actor, allowed in [('OTHER', False), ('OWNER', True), ('E1', False)]:
+        account = replace(context, effective_employee_no=actor)
+        assert await projects._authorize_task_delegation(task, node, project, account, actor, None, {1: []}, None) is allowed
 
 
 def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immediately(api):
@@ -548,10 +697,11 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     ])
     session.commit()
     async def employee_context():
-        grants, permissions = await load_active_authorization(db, 'PORTAL_USER', 8)
-        return PerformanceAccessContext('PORTAL_USER', 8, '授权管理员', None, ('performance.app',), grants, permissions)
+        grants, permissions = await load_active_authorization(db, 'EMPLOYEE', 8, subject_employee_no='E8')
+        return PerformanceAccessContext('EMPLOYEE', -8, '授权管理员', None, ('performance.app',), grants, permissions,
+            effective_employee_no='E8', feishu_employee_session=True, employee_grant_subject_id=8)
     admin_context = app.dependency_overrides[get_performance_access_context]
-    assert client.post(PATH, json={'user_id': 8, 'role_ids': [11]}).status_code == 201
+    assert client.post(PATH, json=employee_payload([11])).status_code == 201
     app.dependency_overrides[get_performance_access_context] = employee_context
     payload = {'action': 'AUTHORIZE', 'recipient_employee_no': 'RECIPIENT', 'reason': '隔离授权验证'}
     evaluation = '/api/v1/performance/projects/1/tasks/1'
@@ -574,7 +724,7 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     created_calibration = client.post(calibration + '/delegations', json=payload)
     assert created_calibration.status_code == 200, created_calibration.text
     app.dependency_overrides[get_performance_access_context] = admin_context
-    assert client.delete(PATH + '/8').status_code == 204
+    assert client.delete(PATH + '/8', params=EMPLOYEE_QUERY).status_code == 204
     app.dependency_overrides[get_performance_access_context] = employee_context
     assert client.get(calibration + '/delegation-candidates').status_code == 403
     assert client.post(calibration + '/delegations', json=payload).status_code == 403
@@ -589,14 +739,17 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     PerformanceCycle.__table__.create(session.get_bind(), checkfirst=True)
     session.add(PerformanceCycle(id=1, cycle_ref='C1', name='周期', period_year=2026, period_type='YEAR', start_at=now, end_at=now + timedelta(days=365), lock_rule='IMMEDIATE', created_by_type='PORTAL_USER', created_by_ref='8'))
     target_project = session.get(PerformanceProject, 1)
-    target_project.administrators = ['授权管理员']
+    target_project.administrator_employee_nos = ['E8']
     target_project.settings = {'data_managers': ['PROJECT_ADMIN']}
     session.add(PerformanceRole(id=16, code='performance.project_admin', name='项目管理员', role_type='MANAGEMENT', is_active=True, function_permission_keys=['performance.frontend.progress', 'performance.frontend.data-view']))
     session.commit()
     session.delete(session.get(PerformanceIdentityLink, 1))
+    session.add(User(id=99, login_name='operator99', display_name='操作者', password_hash='unused', is_active=True))
+    session.add(PerformanceAuthorizationSnapshotPerson(id=3, snapshot_id=1, portal_user_id=99, employee_no='E99', display_name='操作者'))
     session.commit()
     async def switched_employee_context():
-        return replace(await employee_context(), subject_type='EMPLOYEE', subject_id=0, effective_employee_no='E8', operator_user_id=99)
+        return replace(await employee_context(), subject_type='EMPLOYEE', subject_id=0, effective_employee_no='E8', operator_user_id=99,
+            switch_session_id='switch-99', feishu_employee_session=False, employee_grant_subject_id=None)
     app.dependency_overrides[get_performance_access_context] = switched_employee_context
     records = client.get('/api/v1/performance/project-management/authorization-records?cycle_id=1')
     assert records.status_code == 200, records.text
@@ -619,7 +772,7 @@ def test_actual_task_delegation_endpoints_consume_assigned_keys_and_revoke_immed
     session.commit()
     assert client.delete(calibration + f'/delegations/{authorization.id}').status_code == 403
     assert session.get(PerformanceNodeTaskAuthorization, authorization.id).status == 'ACTIVE'
-    target_project.administrators = []
+    target_project.administrator_employee_nos = []
     session.commit()
     assert client.get('/api/v1/performance/project-management/authorization-records?cycle_id=1').status_code == 403
     assert client.get('/api/v1/performance/project-management/calibration-authorization?cycle_id=1').status_code == 403
@@ -715,7 +868,7 @@ def member_actions_api(api):
         PerformanceAuthorizationSnapshot(id=1, cycle_ref='C1', status='LOCKED'),
         PerformanceAuthorizationSnapshotPerson(id=1, snapshot_id=1, employee_no='E8', display_name='管理员'),
         PerformanceAuthorizationSnapshotPerson(id=2, snapshot_id=1, employee_no='OWNER', display_name='原处理人'),
-        PerformanceProject(id=1, project_ref='P1', cycle_ref='C1', name='项目', status='STARTED', administrators=['管理员'], settings={'data_managers': ['PROJECT_ADMIN', 'HRBP']}),
+        PerformanceProject(id=1, project_ref='P1', cycle_ref='C1', name='项目', status='STARTED', administrator_employee_nos=['E8'], administrators=['管理员'], settings={'data_managers': ['PROJECT_ADMIN', 'HRBP']}),
         PerformanceProjectMemberSnapshot(id=1, project_id=1, cycle_ref='C1', snapshot_version=1, source_snapshot_id=1),
         PerformanceProjectMemberSnapshot(id=2, project_id=1, cycle_ref='C1', snapshot_version=2, source_snapshot_id=1),
         PerformanceProjectMember(id=1, snapshot_id=1, employee_no='TARGET', display_name='历史人员', organization_ref='集团/旧部门'),
@@ -831,12 +984,12 @@ def test_member_detail_empty_tabs_remove_capability_and_live_role_revocation(mem
         role.is_active = True
         project = session.get(PerformanceProject, 1)
         project.settings = {'data_managers': ['PROJECT_ADMIN']}
-        project.administrators = ['管理员']
+        project.administrator_employee_nos = ['E8']
         if change == 'function':
             role.function_permission_keys = ['performance.frontend.data-view', 'performance.frontend.progress']
         if change == 'role': role.is_active = False
         if change == 'selection': project.settings = {'data_managers': []}
-        if change == 'administrator': project.administrators = []
+        if change == 'administrator': project.administrator_employee_nos = []
         session.commit()
         result = client.get(detail_path)
         if change == 'function':

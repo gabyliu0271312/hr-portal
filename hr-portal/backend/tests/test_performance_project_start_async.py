@@ -11,6 +11,18 @@ from app.scheduler.engine import SchedulerEngine
 from app.scheduler.models import ScheduledJob, JobRun
 
 
+def test_generic_scheduler_summary_omits_performance_payload_and_messages():
+    from app.scheduler.router import _job_summary
+
+    job = ScheduledJob(id=1, kind="performance_focus_scope", business_id=9, enabled=True, cron="manual",
+                       payload={"group_peoples": [[{"employee_no": "private-employee"}]]}, last_message="private-detail")
+    summary = _job_summary(job)
+    assert summary.payload == {} and summary.last_message is None
+    assert job.payload and job.last_message and summary.business_id == 9
+    job.kind = "table_sync"
+    assert _job_summary(job).payload == job.payload
+
+
 def project(status="DRAFT"):
     return PerformanceProject(id=31, project_ref="p31", cycle_ref="c1", name="项目", status=status,
                               administrators=[], evaluated_count=2,
@@ -212,8 +224,13 @@ async def test_start_route_returns_accepted_even_if_immediate_dispatch_is_unavai
     monkeypatch.setattr(router, "_can_manage_project", lambda *_args: True)
     monkeypatch.setattr(PerformanceProjectService, "request_start", AsyncMock(return_value=(target, 9)))
     monkeypatch.setattr("app.scheduler.engine.get_engine", Mock(side_effect=RuntimeError("not running")))
-    value = await router.start_project(31, SimpleNamespace(subject_type="PORTAL_USER", subject_id=1), None)
-    assert value.status == "STARTING"
+    context = router.PerformanceAccessContext("PORTAL_USER", 1, "管理员", None, (), (), (), effective_employee_no="admin")
+    db = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(cycle_ref=target.cycle_ref)))
+    people = [SimpleNamespace(employee_no=no) for no in ("admin", "other")]
+    monkeypatch.setattr(PerformanceProjectService, "preview_people", AsyncMock(return_value=(people, people, [])))
+    value = await router.start_project(31, context, db)
+    assert value.status == "STARTING" and value.evaluated_count == 1
+    assert target.evaluated_count == 2
 
 
 @pytest.mark.asyncio

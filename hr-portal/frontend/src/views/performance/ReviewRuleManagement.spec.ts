@@ -31,6 +31,7 @@ function mountView() {
           template: '<div v-if="visible" class="filter-popover"><slot /><slot name="footer" /></div>',
         },
         PerformanceFilterField: {
+          name: 'PerformanceFilterField',
           props: ['field', 'modelValue'],
           emits: ['update:modelValue'],
           template: '<button class="filter-field" :data-key="field.key" @click="$emit(\'update:modelValue\', field.key === \'creator\' ? [\'E1\'] : [\'评分\'])">{{ field.label }}</button>',
@@ -72,6 +73,26 @@ describe('ReviewRuleManagement', () => {
     expect(wrapper.getComponent({ name: 'ReviewRuleTable' }).props('rules')).toMatchObject([
       { creator: '创建人甲', avatar_url: 'https://example.test/creator.png', avatar_fallback_text: '花' },
     ])
+    wrapper.unmount()
+  })
+
+  it('keeps distinct same-name creators and filters by the selected employee number', async () => {
+    const { performanceTemplateApi } = await import('@/api/performance')
+    const person = { employee_no: 'E1', display_name: '同名', department: '', avatar_url: 'first' }
+    vi.mocked(performanceTemplateApi.peopleOptions).mockResolvedValueOnce([
+      person, { ...person, employee_no: '007', avatar_url: 'second' }, person,
+    ])
+    const wrapper = mountView()
+    await wrapper.get('.filter-button').trigger('click')
+    const field = wrapper.findAllComponents({ name: 'PerformanceFilterField' }).find(component => component.props('field').key === 'creator')!
+    const options = await field.props('field').loadOptions('同名')
+    expect(options).toMatchObject([
+      { value: 'E1', label: '同名', subLabel: 'E1', avatar_url: 'first' },
+      { value: '007', label: '同名', subLabel: '007', avatar_url: 'second' },
+    ])
+    field.vm.$emit('update:modelValue', [options[1].value])
+    await wrapper.get('.filter-actions .confirm').trigger('click')
+    expect(list).toHaveBeenLastCalledWith({ creator: '007' })
     wrapper.unmount()
   })
 

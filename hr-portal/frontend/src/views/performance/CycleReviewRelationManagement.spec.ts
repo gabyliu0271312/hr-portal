@@ -113,6 +113,24 @@ describe('周期评估关系管理', () => {
     expect(filenames).toEqual(['直属项目上级评估关系.xlsx'])
   })
 
+  it('keeps member and manager avatars separate, without deriving initials from snapshot names', async () => {
+    const row = listData.items[0]
+    vi.mocked(performanceReviewRelationsApi.list).mockResolvedValueOnce({ ...listData, items: [{
+      ...row, member_avatar_url: '/member.png', member_avatar_fallback_text: '王',
+      manager_avatar_url: '/manager.png', manager_avatar_fallback_text: '李',
+    }, { ...row, id: '2' }] })
+    await mountView()
+    const [member, manager, unmatchedMember, unmatchedManager] = wrapper!.findAll('.cycle-relation-grid .ui-person-avatar')
+    expect(member.get('img').attributes('src')).toBe('/member.png')
+    expect(manager.get('img').attributes('src')).toBe('/manager.png')
+    await member.get('img').trigger('error')
+    await manager.get('img').trigger('error')
+    expect(member.text()).toBe('王')
+    expect(manager.text()).toBe('李')
+    expect(unmatchedMember.find('svg').exists()).toBe(true)
+    expect(unmatchedManager.find('svg').exists()).toBe(true)
+  })
+
   it('opens records as a query view and supports direct access and back', async () => {
     const router = await mountView()
     await click('查看导入记录')

@@ -344,6 +344,7 @@ export interface PerformanceReminderDisplayPerson extends PersonAvatarFields {
 
 export interface ProjectManagementReminderPerson extends PerformanceWorkbenchTaskPerson {
   reminder_targets?: PerformanceReminderDisplayPerson[]
+  direct_supervisor_person?: PerformanceReminderDisplayPerson | null
   hrbp_people?: PerformanceReminderDisplayPerson[]
   project_id: number
   can_authorize: boolean
@@ -355,6 +356,7 @@ export interface ProjectManagementReminderPerson extends PerformanceWorkbenchTas
 export interface ReminderPeoplePage {
   items: ProjectManagementReminderPerson[]
   total: number
+  can_remind: boolean
   selectable_count: number
   page: number
   page_size: number
@@ -636,6 +638,11 @@ export const performanceReviewApi = {
       return data
     })
   },
+  async taskDraftCheck(taskId: number | string, kind: string | undefined, employeeNo?: string): Promise<PerformanceTaskDraftCheck> {
+    const path = kind === 'work_summary' ? 'self-summary' : 'template-task'
+    const { data } = await api.get<PerformanceTaskDraftCheck>(`/performance/tasks/${encodeURIComponent(String(taskId))}/${path}`, { params: { view: 'draft-check', ...(employeeNo ? { employee_no: employeeNo } : {}) } })
+    return data
+  },
   async selfSummary(taskId: number | string, employeeNo?: string): Promise<SelfSummaryTask> {
     const { data } = await api.get<SelfSummaryTask>(`/performance/tasks/${encodeURIComponent(String(taskId))}/self-summary`, { params: employeeNo ? { employee_no: employeeNo } : undefined })
     return data
@@ -652,6 +659,7 @@ export const performanceReviewApi = {
     const params = {
       ...(employeeNo ? { employee_no: employeeNo } : {}),
       ...(options?.view ? { view: options.view } : {}),
+      ...(options?.view === 'edit' ? { defer_references: true } : {}),
       ...(options?.tab ? { tab: options.tab } : {}),
     }
     const { data } = await api.get<PerformanceTemplateTask>(`/performance/tasks/${encodeURIComponent(String(taskId))}/template-task`, { params: Object.keys(params).length ? params : undefined })
@@ -906,8 +914,11 @@ export const performanceRoleApi = {
     await api.delete(`/performance/permission-settings/roles/${id}`)
   },
 }
-export interface PerformanceUserAuthorization {
+export type PerformanceAuthorizationSubject = 'EMPLOYEE' | 'PORTAL_USER'
+
+export interface PerformanceUserAuthorization extends PersonAvatarFields {
   user_id: number
+  subject_type?: PerformanceAuthorizationSubject
   display_name: string
   login_name: string
   employee_no: string
@@ -919,7 +930,7 @@ export interface PerformanceUserAuthorization {
 }
 
 export interface PerformanceUserAuthorizationOptions {
-  users: Array<{ value: string; label: string; display_name: string; employee_no: string }>
+  users: Array<PersonAvatarFields & { value: string; label: string; display_name: string; employee_no: string }>
   roles: Array<{ id: number; name: string; function_permission_keys: string[]; assignable: boolean }>
   next_offset: number | null
 }
@@ -938,15 +949,15 @@ export const performanceUserAuthorizationApi = {
     const { data } = await api.get(userAuthorizationPath + '/options', { params: { keyword: keyword || undefined, offset: offset || undefined } })
     return data
   },
-  async save(userId: number, roleIds: number[], expectedRevision?: string): Promise<PerformanceUserAuthorization> {
-    const payload = { user_id: userId, role_ids: roleIds }
+  async save(userId: number, roleIds: number[], expectedRevision: string | undefined, subjectType: PerformanceAuthorizationSubject, employeeNo?: string): Promise<PerformanceUserAuthorization> {
+    const payload = { user_id: userId, role_ids: roleIds, subject_type: subjectType, employee_no: subjectType === 'EMPLOYEE' ? employeeNo : undefined }
     const { data } = expectedRevision === undefined
       ? await api.post(userAuthorizationPath, payload)
       : await api.put(`${userAuthorizationPath}/${userId}`, { ...payload, expected_revision: expectedRevision })
     return data
   },
-  async revoke(userId: number): Promise<void> {
-    await api.delete(`${userAuthorizationPath}/${userId}`)
+  async revoke(userId: number, subjectType?: PerformanceAuthorizationSubject): Promise<void> {
+    await api.delete(`${userAuthorizationPath}/${userId}`, { params: { subject_type: subjectType } })
   },
 }
 
@@ -980,8 +991,8 @@ export const performanceRoleAuthorizationApi = {
     const { data } = await api.get(roleAuthorizationsPath(roleId), { params: { page, page_size: pageSize } })
     return data
   },
-  async revokeUser(roleId: number, userId: number): Promise<void> {
-    await api.delete(`${roleAuthorizationsPath(roleId)}/users/${userId}`)
+  async revokeUser(roleId: number, userId: number, subjectType?: PerformanceAuthorizationSubject): Promise<void> {
+    await api.delete(`${roleAuthorizationsPath(roleId)}/users/${userId}`, { params: { subject_type: subjectType } })
   },
 }
 
@@ -1563,7 +1574,7 @@ export interface PerformanceResultOpeningResponse {
   accepted_employee_nos: string[]
   skipped_employee_nos: string[]
   skipped_reasons: Record<string, string>
-  notification_status: 'pending_integration'
+  notification_status: 'queued' | 'not_requested' | 'preview_only' | 'pending_integration'
 }
 
 export interface PerformanceResultViewOverview {
@@ -1638,8 +1649,8 @@ export const resultViewApi = {
     const { data } = await api.get<PerformanceResultViewOverview>(`/performance/result-views/${kind}/overview`, { params: { cycle_id: cycleId, ...memberFilterParams(filters) } })
     return data
   },
-  async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string): Promise<ProjectMemberPage> {
-    return readPerformanceOnce(`/performance/result-views/${kind}/members`, { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}) })
+  async members(kind: 'team' | 'focus', cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, notice?: string): Promise<ProjectMemberPage> {
+    return readPerformanceOnce(`/performance/result-views/${kind}/members`, { cycle_id: cycleId, keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(notice ? { notice } : {}) })
   },
   async matrix(kind: 'team' | 'focus', cycleId: number, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
     const { data } = await api.get<ProjectMatrix>(`/performance/result-views/${kind}/matrix`, { params: { cycle_id: cycleId, ...memberFilterParams(filters), ...(indicatorKey ? { indicator_key: indicatorKey } : {}) } })
@@ -1734,8 +1745,8 @@ export const projectManagementApi = {
     }
     return result
   },
-  async authorizeTask(projectId: number, taskId: number, action: 'AUTHORIZE' | 'TRANSFER', recipientEmployeeNo: string, reason: string, options?: { source_rule_id?: string; source_authorization_id?: number; scope_mode?: 'PARTIAL' | 'ALL'; scope_kind?: string; selected_employee_nos?: string[]; department_paths?: string[]; distribution_mode?: string; allow_reauthorize?: boolean; notify_original: boolean; no_origin_reviewer_authorize?: boolean; idempotency_key?: string; batch_key?: string }): Promise<{ id?: number; batch_id?: string; task_id: number; status?: string; notification_status?: 'preview_only' | string; idempotent?: boolean; skipped?: boolean }> {
-    const { data } = await api.post(`/performance/projects/${projectId}/tasks/${taskId}/delegations`, { action, recipient_employee_no: recipientEmployeeNo, reason, ...options })
+  async authorizeTask(projectId: number, taskId: number, action: 'AUTHORIZE' | 'TRANSFER', recipientEmployeeNo: string, reason: string, options?: { source_rule_id?: string; source_authorization_id?: number; scope_mode?: 'PARTIAL' | 'ALL'; scope_kind?: string; selected_employee_nos?: string[]; department_paths?: string[]; distribution_mode?: string; allow_reauthorize?: boolean; notify_original: boolean; no_origin_reviewer_authorize?: boolean; idempotency_key?: string; batch_key?: string }, traceHeaders?: Record<string, string>): Promise<{ id?: number; batch_id?: string; task_id: number; status?: string; notification_status?: 'preview_only' | string; idempotent?: boolean; skipped?: boolean }> {
+    const { data } = await api.post(`/performance/projects/${projectId}/tasks/${taskId}/delegations`, { action, recipient_employee_no: recipientEmployeeNo, reason, ...options }, { headers: traceHeaders })
     return data
   },
   async revokeTaskAuthorization(projectId: number, taskId: number, authorizationId: number): Promise<void> {
@@ -1783,8 +1794,14 @@ export const projectManagementApi = {
   async deleteCycleMemberFilterPreset(cycleId: number, id: number): Promise<void> {
     await api.delete(`/performance/project-management/cycles/${cycleId}/members/filter-presets/${id}`)
   },
-  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole): Promise<ProjectMemberPage> {
-    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}) } })
+  async cycleMembers(cycleId: number, keyword?: string, page = 1, pageSize = 50, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, managementRole?: PerformanceManagementRole, notice?: string): Promise<ProjectMemberPage> {
+    const { data } = await api.get<ProjectMemberPage>(`/performance/project-management/cycles/${cycleId}/members`, { params: { keyword, page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder, ...memberFilterParams(filters), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(managementRole ? { management_role: managementRole } : {}), ...(notice ? { notice } : {}) } })
+    return data
+  },
+  async communicationNoticeTasks(notice: string, cycleId: number, keyword: string, page: number, pageSize: number) {
+    const { data } = await api.get<{ total: number; items: { task_id: number; project_id: number; display_name: string; project_name: string; node_id: string; node_name: string; status: 'pending'; due_at: string | null }[] }>(`/performance/notifications/${encodeURIComponent(notice)}/communication-tasks`, {
+      params: { cycle_id: cycleId, keyword, page, page_size: pageSize }, suppressErrorToast: true,
+    })
     return data
   },
   async cycleMemberWorkbook(cycleId: number, query: ProjectMemberWorkbookQuery, managementRole?: PerformanceManagementRole, signal?: AbortSignal) {
@@ -1816,9 +1833,13 @@ export const projectManagementApi = {
   async memberDetail(projectId: number | string, employeeNo: string, rootReviewId?: number, activeTab?: string): Promise<PerformanceManagementDetail> {
     const params = {
       ...(rootReviewId ? { root_review_id: rootReviewId } : {}),
-      ...(activeTab !== undefined ? { view: 'drawer' as const, ...(activeTab ? { tab: activeTab } : {}) } : {}),
+      ...(activeTab !== undefined ? { view: 'drawer' as const, include_actions: false, ...(activeTab ? { tab: activeTab } : {}) } : {}),
     }
     const { data } = await api.get<PerformanceManagementDetail>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(employeeNo)}/detail`, { params })
+    return data
+  },
+  async memberActions(projectId: number, employeeNo: string, rootReviewId: number) {
+    const { data } = await api.get<NonNullable<PerformanceManagementDetail['member_actions']>>(`/performance/projects/${projectId}/members/${encodeURIComponent(employeeNo)}/actions`, { params: { root_review_id: rootReviewId } })
     return data
   },
   async calibrationCompletionPreview(projectId: number, nodeId: string, phaseId?: string | null): Promise<PerformanceCalibrationCompletion> {
@@ -1834,7 +1855,7 @@ export const projectManagementApi = {
     return data
   },
   async memberRemindBatch(projectId: number, employeeNo: string, context: { source_task_id?: number; node_id?: string; target_kind?: 'reviewer_360'; task_ids: number[]; skip_recently_reminded: boolean }): Promise<PerformanceReminderResult> {
-    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${projectId}/members/${encodeURIComponent(employeeNo)}/remind-batch`, context)
+    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${projectId}/members/${encodeURIComponent(employeeNo)}/remind-batch`, context, { suppressErrorToast: true })
     return data
   },
   async memberReminderPreview(projectId: number | string, employeeNo: string, context: { node_id: string; task_id: number; source_task_id?: number }): Promise<PerformanceReminderPreview> {
@@ -1842,7 +1863,7 @@ export const projectManagementApi = {
     return data
   },
   async memberRemind(projectId: number | string, employeeNo: string, context: { node_id: string; task_id: number; source_task_id?: number; skip_recently_reminded?: boolean }): Promise<PerformanceReminderResult> {
-    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(employeeNo)}/remind`, context)
+    const { data } = await api.post<PerformanceReminderResult>(`/performance/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(employeeNo)}/remind`, context, { suppressErrorToast: true })
     return data
   },
   async managementMatrix(cycleId: number, scope?: PerformanceManagementScope, filters?: PerformanceMemberFilters, indicatorKey?: string): Promise<ProjectMatrix> {
@@ -1955,9 +1976,11 @@ export type PerformanceTemplateField = {
 export type PerformanceTemplateElement = { kind: 'field'; id: string } | { kind: 'prompt'; id: string; prompt: PerformancePromptValue } | { kind: 'reviewer_360'; id: string; data: PerformanceReview360InviteList }
 export type PerformanceTemplateSection = { id: string; name: string; hide_name?: boolean; description?: string; allow_multiple?: boolean; fields: PerformanceTemplateField[]; elements?: PerformanceTemplateElement[] }
 export type PerformanceOkrStatus = 'unset' | 'normal' | 'risk' | 'extended' | (string & {})
+export type PerformanceOkrTextPart = { text: string; open_id?: string | null }
 export type PerformanceOkrKeyResult = {
   id: string
   content: string
+  content_parts?: PerformanceOkrTextPart[] | null
   weight?: number | null
   percent?: number | null
   status?: PerformanceOkrStatus | null
@@ -1965,11 +1988,13 @@ export type PerformanceOkrKeyResult = {
 export type PerformanceOkrObjective = {
   id: string
   content: string
+  content_parts?: PerformanceOkrTextPart[] | null
   weight?: number | null
   percent?: number | null
   status?: PerformanceOkrStatus | null
   key_results: PerformanceOkrKeyResult[]
 }
+export type PerformanceOkrPeriod = { period_id: string; period_label: string }
 export type PerformanceOkrView = {
   source: string
   okr_id: string
@@ -1981,7 +2006,9 @@ export type EmployeeOkrResponse = {
   enabled: boolean
   source?: string | null
   employee_no: string
+  okr_error?: string | null
   okr?: PerformanceOkrView | null
+  okr_periods?: PerformanceOkrPeriod[]
   okrs?: PerformanceOkrView[]
 }
 export type PerformanceReconsiderationAdjustment = {
@@ -2064,7 +2091,9 @@ export type PerformanceReferenceTab = {
   expected_count?: number
   evaluate_ratio?: PerformanceEvaluateRatio | null
   /** kind='okr' 时下发的被评估人 OKR（无数据/未启用数据源为 null） */
+  okr_error?: string | null
   okr?: PerformanceOkrView | null
+  okr_periods?: PerformanceOkrPeriod[]
   okrs?: PerformanceOkrView[]
 }
 export type PerformanceResultContent = { task_id?: number; display_key?: string; form_schema: SelfSummarySection[]; answers: Record<string, unknown>; reviewer?: PersonAvatarFields & { employee_no?: string; display_name: string } }
@@ -2078,7 +2107,9 @@ export type PerformanceResultRegion = {
   reference_kind?: 'node' | 'okr' | 'reviewer_360' | 'more_reference'
   more_reference_units?: PerformanceMoreReferenceUnits
   status?: string
+  okr_error?: string | null
   okr?: PerformanceOkrView | null
+  okr_periods?: PerformanceOkrPeriod[]
   okrs?: PerformanceOkrView[]
 }
 export type SelfSummaryOption = PerformanceTemplateOption
@@ -2101,6 +2132,7 @@ export type PerformanceCalibrationAdjuster = {
   finished_time: string | null
 }
 
+export type PerformanceTaskDraftCheck = Pick<PerformanceTemplateTask, 'task_id' | 'task_kind' | 'version' | 'has_draft' | 'editable' | 'submit_allowed' | 'final_result_locked'>
 export type PerformanceTemplateTask = {
   calibration_adjusters?: PerformanceCalibrationAdjuster[]
   reviewer_360?: PerformanceReview360InviteList
@@ -2126,7 +2158,7 @@ export type PerformanceTemplateTask = {
   node_name: string
   content_page_name?: string
   phase_id?: string | null
-  calibration_result?: { node_id: string; node_name: string; content_page_name: string; submitted: boolean; status?: PerformanceReferenceTab['status']; can_remind: boolean }
+  calibration_result?: { task_id?: number | null; node_id: string; node_name: string; content_page_name: string; submitted: boolean; status?: PerformanceReferenceTab['status']; can_remind: boolean }
   result_history?: PerformanceReferenceTab['result_history']
   deadline_at?: string | null
   editable: boolean
@@ -2175,6 +2207,7 @@ export type PerformanceStageView = {
 export type PerformanceManagementDetail = Omit<PerformanceTemplateTask, 'task_id'> & {
   task_id: string | number | null
   member_actions?: { can_remove: boolean; task_map: ProjectMemberTaskOption[] }
+  member_actions_deferred?: boolean
   stage_views?: PerformanceStageView[]
   cycle?: { name: string; start_at?: string | null; end_at?: string | null }
 }
@@ -2265,9 +2298,9 @@ export const performanceWorkbenchApi = {
     const { data } = await api.get<PerformanceWorkbenchTaskGroup[]>('/performance/workbench/tasks', { params: { project_id: projectId, state } })
     return data
   },
-  async taskPeople<TPage extends number | undefined = undefined>(projectId: number, nodeId: string, state: 'pending' | 'completed' | 'all', keyword?: string, phaseId?: string | null, page?: TPage, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, memberSearch?: boolean): Promise<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]> {
+  async taskPeople<TPage extends number | undefined = undefined>(projectId: number, nodeId: string, state: 'pending' | 'completed' | 'all', keyword?: string, phaseId?: string | null, page?: TPage, pageSize?: number, sortBy?: string, sortOrder?: 'asc' | 'desc', filters?: PerformanceMemberFilters, employeeNo?: string, memberSearch?: boolean, notice?: string): Promise<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]> {
     const path = `/performance/workbench/tasks/${encodeURIComponent(nodeId)}/people`
-    const params = { ...memberFilterParams(filters), project_id: projectId, state, ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(memberSearch ? { member_search: true } : {}), ...(phaseId ? { phase_id: phaseId } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) }
+    const params = { ...memberFilterParams(filters), ...(notice ? { notice } : {}), project_id: projectId, state, ...(keyword ? { keyword } : {}), ...(employeeNo ? { employee_no: employeeNo } : {}), ...(memberSearch ? { member_search: true } : {}), ...(phaseId ? { phase_id: phaseId } : {}), ...(page === undefined ? {} : { page, page_size: pageSize, sort_by: sortBy, sort_order: sortOrder }) }
     return mergeInFlight(requestKey(path, params), async () => {
       const { data } = await api.get<TPage extends number ? PerformanceWorkbenchTaskPeoplePage : PerformanceWorkbenchTaskPerson[]>(path, { params })
       return data
@@ -2836,6 +2869,9 @@ export interface PerformanceCycleProjectShell {
   name: string
   description: string | null
   administrators: string[]
+  administrator_avatars?: Record<string, PersonAvatarFields>
+  administrator_employee_nos?: string[]
+  unresolved_administrators?: string[]
   data_managers?: Array<'PROJECT_ADMIN' | 'HRBP'>
   scope_limited?: boolean
   scope_employee_nos?: string[]
@@ -3014,7 +3050,9 @@ export interface PerformanceProjectFlowSettings {
 export interface PerformanceProjectPayload {
   name: string
   description: string | null
-  administrators: string[]
+  administrators?: string[]
+  administrator_employee_nos?: string[]
+  unresolved_administrators?: string[]
   data_managers?: Array<'PROJECT_ADMIN' | 'HRBP'>
   scope_limited?: boolean
   scope_employee_nos?: string[]
@@ -3027,7 +3065,7 @@ export interface PerformanceProjectPayload {
 }
 
 export type PerformanceProjectCopyPayload = Partial<Pick<PerformanceProjectPayload,
-  'name' | 'description' | 'administrators' | 'data_managers' | 'scope_limited' | 'scope_rules'
+  'name' | 'description' | 'administrators' | 'administrator_employee_nos' | 'unresolved_administrators' | 'data_managers' | 'scope_limited' | 'scope_rules'
 >> & {
   target_cycle_id?: number
 }
@@ -3590,7 +3628,22 @@ export const performanceProjectApi = {
   },
 }
 
+export type OkrProfileConfig = {
+  appId: string
+  openId: string
+  nonceStr: string
+  timestamp: number
+  signature: string
+  url: string
+  jsApiList: ['user_profile']
+  locale: 'zh-CN'
+}
+
 export const performanceOkrApi = {
+  async profile(taskId: number | string, pageUrl: string, reauthorize = false): Promise<{ config: OkrProfileConfig } | { authorize_url: string }> {
+    const { data } = await api.post(`/performance/okr/tasks/${encodeURIComponent(String(taskId))}/profile`, { page_url: pageUrl, reauthorize }, { suppressErrorToast: true })
+    return data
+  },
   async taskOkr(taskId: number | string): Promise<EmployeeOkrResponse> {
     const { data } = await api.get<EmployeeOkrResponse>(`/performance/okr/tasks/${encodeURIComponent(String(taskId))}/okr`, { params: { include_periods: true } })
     return data
@@ -3607,6 +3660,7 @@ export interface PerformanceFocusGroup {
   en_name: string
   description: Record<string, string>
   followee_user_ids: string[]
+  followee_people?: Array<{ value: string; label: string }>
   view_permission: number
   scope_setting_mode: number
   scope: Array<Array<Record<string, unknown>>> | null

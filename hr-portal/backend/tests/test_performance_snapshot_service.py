@@ -538,18 +538,20 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
     cycle = SimpleNamespace(id=1, cycle_ref="C1")
     team, focus = scopes.TEAM_RESULT_KIND, scopes.FOCUS_RESULT_KIND
     member = lambda ref: SimpleNamespace(target_ref=ref, target_type=DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE)
-    trusted = AsyncMock(return_value=SimpleNamespace(actor_type="EMPLOYEE", actor_ref="M1"))
+    context = scopes.PerformanceAccessContext("EMPLOYEE", 1, "经理", None, (), (), (), effective_employee_no="M1")
+    trusted = AsyncMock(wraps=scopes.resolve_trusted_performance_actor)
     assignments = AsyncMock(return_value={
-        DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER: [member("E1")],
-        DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [member("E2")],
+        DYNAMIC_IDENTITY_TYPE_DIRECT_MANAGER: [member("E1"), member("M1")],
+        DYNAMIC_IDENTITY_TYPE_CALIBRATOR: [member("E2"), member("M1")],
     })
     monkeypatch.setattr(scopes, "resolve_trusted_performance_actor", trusted)
     monkeypatch.setattr(scopes.PerformanceAuthorizationSnapshotService, "resolve_scopes_batch", assignments)
     projects = [SimpleNamespace(id=i, project_ref=f"P{i}") for i in (1, 2)]
-    groups = [SimpleNamespace(view_permission=1, tab="activity", project_ref="P1", activity_ids=[], employee_nos=["E2", "E3", "E4"])]
+    groups = [SimpleNamespace(view_permission=1, tab="activity", project_ref="P1", activity_ids=[], employee_nos=["E2", "E3", "E4", "M1"])]
     permission = SimpleNamespace(hrbp_employee_no="M1", scope=["A"], invisible_people=["E4"])
     values = {PerformanceHrbpPermission: [], scopes.PerformanceFocusGroup: groups, scopes.PerformanceProject: projects,
               scopes.PerformanceProjectMemberSnapshot: [
+                  (1, SimpleNamespace(employee_no="M1", organization_ref="A")),
                   (1, SimpleNamespace(employee_no="E1", organization_ref="B")),
                   (1, SimpleNamespace(employee_no="E2", organization_ref="B")),
                   (1, SimpleNamespace(employee_no="E3", organization_ref="A/子部门", hrbp_employee_no="M1")),
@@ -565,7 +567,7 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
 
     db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, pk: cycle if model is scopes.PerformanceCycle else None),
                          scalar=AsyncMock(return_value=object()), execute=execute)
-    result = await scopes.resolve_result_view_scopes(db, object(), cycle_id=1, kinds=(team, focus))
+    result = await scopes.resolve_result_view_scopes(db, context, cycle_id=1, kinds=(team, focus))
     assert result[team].scopes == {1: {"E1"}}
     assert result[focus].scopes == {1: {"E2"}}
     assert reads == list(values)
@@ -575,12 +577,16 @@ async def test_result_view_scopes_share_reads_without_widening_team_or_focus(mon
     assignments.assert_awaited_once()
 
     values[PerformanceHrbpPermission] = [permission]
-    result = await scopes.resolve_result_view_scopes(db, object(), cycle_id=1, kinds=(team, focus))
+    result = await scopes.resolve_result_view_scopes(db, context, cycle_id=1, kinds=(team, focus))
     assert result[team].scopes == {1: {"E1"}}
     assert result[focus].scopes == {1: {"E2", "E3"}}
     values[PerformanceHrbpPermission] = []
-    result = await scopes.resolve_result_view_scope(db, object(), cycle_id=1, kind=focus)
+    result = await scopes.resolve_result_view_scope(db, context, cycle_id=1, kind=focus)
     assert result.scopes == {1: {"E2"}}
+
+    values[scopes.PerformanceProjectMemberSnapshot] = [(1, SimpleNamespace(employee_no="M1", organization_ref="A"))]
+    result = await scopes.resolve_result_view_scope(db, context, cycle_id=1, kind=team)
+    assert result.scopes == {1: set()} and not result.employee_nos
 
 
 @pytest.mark.asyncio
@@ -611,7 +617,7 @@ async def test_focus_private_follower_uses_authorized_project_admin_read_per_sta
         DYNAMIC_IDENTITY_TYPE_HRBP: [grant(no) for no in ("FROZEN_A", "EXCLUDED_B", "INDEPENDENT_A", "PUBLIC_FROZEN")],
     }))
     projects = [SimpleNamespace(id=i, cycle_ref="C1", project_ref=f"P{i}", status=scopes.PROJECT_STATUS_STARTED,
-                               settings={"data_managers": ["PROJECT_ADMIN"]}, administrators=[admin])
+                               settings={"data_managers": ["PROJECT_ADMIN"]}, administrator_employee_nos=["H1" if i != 2 else "H2"], administrators=[admin])
                 for i, admin in enumerate(("Follower", "Different Admin", "Follower"), start=1)]
 
     def group(mode, project, people, follower="H1"):
@@ -740,7 +746,7 @@ async def test_live_status_isolated_postgres_migration_upgrade_downgrade():
                     $$ LANGUAGE plpgsql;
                 """))
                 await connection.execute(text("CREATE TRIGGER trg_performance_snapshot_people_locked_guard BEFORE INSERT OR UPDATE OR DELETE ON performance_authorization_snapshot_people FOR EACH ROW EXECUTE FUNCTION performance_guard_snapshot_person_mutation()"))
-                await connection.execute(text("INSERT INTO performance_authorization_snapshots VALUES (7, 'LOCKED')"))
+                await connection.execute(text("INSERT INTO performance_authorization_snapshots VALUES (7, 'DRAFT')"))
                 def apply(sync, method):
                     with Operations.context(MigrationContext.configure(sync)):
                         getattr(migration, method)()
@@ -748,6 +754,7 @@ async def test_live_status_isolated_postgres_migration_upgrade_downgrade():
                 assert (await connection.execute(text("SELECT live_employment_status FROM performance_authorization_snapshot_people"))).all() == []
                 await connection.run_sync(lambda sync: apply(sync, "downgrade"))
                 await connection.execute(text("INSERT INTO performance_authorization_snapshot_people (id,snapshot_id,employment_status) VALUES (1,7,'在职'),(2,7,'离职'),(3,7,NULL)"))
+                await connection.execute(text("UPDATE performance_authorization_snapshots SET status='LOCKED' WHERE id=7"))
                 await connection.run_sync(lambda sync: apply(sync, "upgrade"))
                 assert (await connection.execute(text("SELECT employment_status,live_employment_status FROM performance_authorization_snapshot_people ORDER BY id"))).all() == [("在职", "在职"), ("离职", "离职"), (None, None)]
                 await connection.execute(text("UPDATE performance_authorization_snapshot_people SET live_employment_status='离职' WHERE id=1"))

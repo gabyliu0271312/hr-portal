@@ -15,6 +15,7 @@ SYSTEM_ACCOUNT_TYPE_SUPER_ADMIN = "PERFORMANCE_SUPER_ADMIN"
 SYSTEM_ACCOUNT_TYPE_ADMIN = "PERFORMANCE_ADMIN"
 SUBJECT_TYPE_PORTAL_USER = "PORTAL_USER"
 SUBJECT_TYPE_SYSTEM_ACCOUNT = "SYSTEM_ACCOUNT"
+SUBJECT_TYPE_EMPLOYEE = "EMPLOYEE"
 SCOPE_TYPE_GLOBAL = "GLOBAL"
 SCOPE_TYPE_ORG = "ORG"
 SCOPE_TYPE_PROJECT = "PROJECT"
@@ -420,8 +421,12 @@ class PerformanceRoleAssignment(Base):
     __tablename__ = "performance_role_assignments"
     __table_args__ = (
         CheckConstraint(
-            "subject_type IN ('PORTAL_USER', 'SYSTEM_ACCOUNT')",
+            "subject_type IN ('PORTAL_USER', 'SYSTEM_ACCOUNT', 'EMPLOYEE')",
             name="ck_performance_role_assignment_subject_type",
+        ),
+        CheckConstraint(
+            "subject_type <> 'EMPLOYEE' OR (subject_employee_no IS NOT NULL AND subject_employee_no <> '' AND scope_type = 'GLOBAL' AND scope_ref = 'GLOBAL')",
+            name="ck_performance_role_assignment_employee",
         ),
         CheckConstraint(
             "scope_type IN ('GLOBAL', 'ORG', 'PROJECT')",
@@ -440,6 +445,7 @@ class PerformanceRoleAssignment(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     subject_type: Mapped[str] = mapped_column(String(32), nullable=False)
     subject_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    subject_employee_no: Mapped[str | None] = mapped_column(String(128))
     role_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("performance_roles.id", ondelete="CASCADE"), nullable=False
     )
@@ -827,6 +833,8 @@ class PerformanceProject(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=PROJECT_STATUS_DRAFT)
+    administrator_employee_nos: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'"))
+    unresolved_administrators: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'"))
     administrators: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     settings: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     evaluated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -1182,6 +1190,28 @@ class PerformanceNodeTask(Base):
     answer_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+class PerformanceLifecycleNotification(Base):
+    __tablename__ = "performance_lifecycle_notifications"
+    __table_args__ = (
+        UniqueConstraint("event_key", name="uq_perf_notice_event"),
+        Index("ix_perf_notice_due", "status", "due_at"),
+        CheckConstraint("status IN ('pending','dispatching','sent','skipped','unknown')", name="ck_perf_notice_status"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(48), nullable=False)
+    event_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    claim_run_id: Mapped[int | None] = mapped_column(BigInteger)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notification_log_id: Mapped[int | None] = mapped_column(Integer)
+    outcome: Mapped[str | None] = mapped_column(String(64))
+
 
 class PerformanceComparisonNotification(Base):
     __tablename__ = "performance_comparison_notifications"

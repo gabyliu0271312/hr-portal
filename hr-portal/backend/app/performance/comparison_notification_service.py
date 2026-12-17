@@ -84,7 +84,7 @@ async def _recipients(db, task, node, project, comparison, actor_ref):
         if not visible or not visible["matches"]:
             continue
         for handler in sorted(await routes._task_handlers(db, recipient_task)):
-            if handler != actor_ref and handler not in recipients and await routes._task_edit_allowed(db, recipient_task, handler):
+            if handler not in {actor_ref, task.target_employee_no} and handler not in recipients and await routes._task_edit_allowed(db, recipient_task, handler):
                 recipients[handler] = recipient_task.id
     return recipients
 
@@ -121,8 +121,6 @@ async def enqueue_notifications(db, task, node, project, actor, comparison):
     if not comparison.get("send_notification") or not relevant["matches"]:
         await db.flush()
         return 0
-    from app.identity_switch.service import current_switch
-    switched = current_switch.get() is not None
     actor_ref = str(actor.actor_ref)
     recipients = await _recipients(db, task, node, project, relevant, actor_ref)
     for recipient_ref, recipient_task_id in recipients.items():
@@ -133,8 +131,7 @@ async def enqueue_notifications(db, task, node, project, actor, comparison):
             event_key=f"comparison:{scope}:{sequence}:{_digest(recipient_ref)}",
             event_sequence=sequence,
             payload={"kind": "notification", "scope": scope, "rating_signature": signature, "actor_ref": actor_ref},
-            status="skipped" if switched else "pending", attempts=0, next_retry_at=now,
-            last_error="IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED" if switched else None,
+            status="pending", attempts=0, next_retry_at=now,
         ))
     await db.flush()
     return len(recipients)
@@ -205,7 +202,7 @@ async def _still_authorized(db, row, cycle, project, tasks):
             or source.target_employee_no != recipient.target_employee_no
             or source.revoked_at is not None or recipient.revoked_at is not None
             or source.status != "completed" or source.submitted_at is None
-            or row.recipient_ref == row.payload.get("actor_ref")):
+            or row.recipient_ref in {source.target_employee_no, row.payload.get("actor_ref")}):
         return False
     rules = [rule for rule in comparisons.active_rules(project, cycle) if rule["id"] == row.rule_id and rule.get("send_notification")]
     if not rules or row.payload.get("scope") != _scope(source, row.rule_id):
@@ -264,10 +261,10 @@ def _delivery_outcome(result, log):
 
 
 async def dispatch_notifications(db, claimed_ids, run_id):
-    from app.core.config import settings
+    from app.performance.lifecycle_notifications import performance_notice_url, review_menu_path
     from app.integrations.feishu.models import FeishuNotificationLog
     from app.integrations.feishu.notification_service import send_notification
-    from app.integrations.feishu.receiver_resolver import performance_notification_config, performance_task_url
+    from app.integrations.feishu.receiver_resolver import performance_notification_config
     from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 
     processed = 0
@@ -288,10 +285,11 @@ async def dispatch_notifications(db, claimed_ids, run_id):
             row.status, row.last_error = "skipped", "COMPARISON_NO_LONGER_AUTHORIZED"
             continue
         now = datetime.now(UTC)
-        url = performance_task_url(row.recipient_task_id, row.project_id)
+        recipient_node = await db.get(PerformanceProjectNodeSnapshot, tasks[row.recipient_task_id].node_snapshot_id)
+        url = performance_notice_url(review_menu_path(cycle.id, project.id, recipient_node.node_id))
         config = await performance_notification_config(db, row.recipient_ref,
             message=MessageConfig(title_template="绩效评估差异提醒", content_template="相关环节的正式评估结果存在差异，请进入绩效任务查看授权内容。"),
-            card_button=CardButtonConfig(enabled=bool(settings.PUBLIC_BASE_URL), text="查看评估", url=url),
+            card_button=CardButtonConfig(enabled=bool(url), text="查看评估", url=url or ""),
         )
         if config is None:
             _retry(row, "TASK_HANDLER_IDENTITY_NOT_FOUND", now)

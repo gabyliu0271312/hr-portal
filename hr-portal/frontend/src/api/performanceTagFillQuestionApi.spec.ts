@@ -40,6 +40,17 @@ describe('performanceTagFillQuestionApi', () => {
     expect(api.get).toHaveBeenCalledTimes(6)
   })
 
+  it('keeps notification-filtered project reports separate from the ordinary task list', async () => {
+    api.get.mockResolvedValue({ data: { items: [], total: 0 } })
+    await Promise.all([
+      performanceWorkbenchApi.taskPeople(29, 'project-lead', 'all', undefined, undefined, 1, 50),
+      performanceWorkbenchApi.taskPeople(29, 'project-lead', 'all', undefined, undefined, 1, 50, undefined, undefined, undefined, undefined, undefined, 'a'.repeat(64)),
+    ])
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(api.get.mock.calls[0][1].params).not.toHaveProperty('notice')
+    expect(api.get.mock.calls[1][1].params.notice).toBe('a'.repeat(64))
+  })
+
   it('merges overview and navigation separately and evicts failed requests for retry', async () => {
     let reject!: (error: Error) => void
     api.get.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail }))

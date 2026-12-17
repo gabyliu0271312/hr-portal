@@ -11,8 +11,8 @@
     <PerformanceChangeHistory v-if="showTitle && reference.result_history?.length" :key="reference.key" :history="reference.result_history" :sections="reference.form_schema" :employee-no="reference.employee_no" :node-name="reference.node_name" />
     <PerformanceComparisonNotice v-if="hasContent || reference.status === 'completed' || reference.final_result_locked" :comparison="reference.comparison" :task-id="reference.task_id" readonly />
     <p v-if="reference.kind === 'okr' && okrLoading" role="status">正在加载 OKR…</p>
-    <p v-if="reference.kind === 'okr' && okrError" role="alert">OKR 加载失败 <button type="button" @click="loadOkr">重试</button></p>
-    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading && !okrError)" :okr="okr" :okrs="okrs" />
+    <p v-if="reference.kind === 'okr' && okrError && (okr || okrs.length)" role="alert">OKR 加载失败 <UiButton variant="link" @click="loadOkr">重试</UiButton></p>
+    <PerformanceOkrPanel v-if="reference.kind === 'okr' && (okr || okrs.length || !okrLoading)" :okr="okr" :okrs="okrs" :period-options="periodOptions" :error="okrError || accessError" @retry="retryOkr" :task-id="active !== false ? reference.task_id ?? undefined : undefined" />
     <PerformanceTemplateRenderer
       v-else-if="hasContent"
       mode="readonly"
@@ -57,7 +57,7 @@ import PerformanceTemplateRenderer from './PerformanceTemplateRenderer.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
 import UiButton from '../ui/UiButton.vue'
 
-const props = defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean; readonly?: boolean }>()
+const props = withDefaults(defineProps<{ reference: PerformanceReferenceTab; showTitle?: boolean; readonly?: boolean; active?: boolean }>(), { active: true })
 const hasContent = computed(() => props.reference.form_schema.length > 0 && (
   props.reference.kind === 'reviewer_360'
     ? props.reference.content_loaded !== false
@@ -69,40 +69,44 @@ const moreReferenceUnits = computed(() => props.reference.more_reference_units ?
   transaction: { viewable: false },
   import: { viewable: false },
 } : undefined))
-const emit = defineEmits<{ remind: [reference: PerformanceReferenceTab]; fill: [reference: PerformanceReferenceTab] }>()
+const emit = defineEmits<{ retryOkr: []; remind: [reference: PerformanceReferenceTab]; fill: [reference: PerformanceReferenceTab] }>()
 const canFill = computed(() => !props.readonly && props.reference.can_fill === true && Boolean(props.reference.task_id && props.reference.task_kind) && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
 const canRemind = computed(() => !props.readonly && !canFill.value && props.reference.can_remind && props.reference.status !== 'not_started' && props.reference.status !== 'completed' && !props.reference.final_result_locked)
 const okr = ref(props.reference.okr || null)
 const okrs = ref(props.reference.okrs || [])
+const periodOptions = ref(props.reference.okr_periods)
 const okrLoading = ref(false)
 const okrError = ref('')
 let requestId = 0
 const okrRequests = new Map<string, Promise<EmployeeOkrResponse>>()
-const okrCache = new Map<string, EmployeeOkrResponse>()
+const accessError = ref(props.reference.okr_error)
+
+function retryOkr() {
+  if (props.reference.content_loaded === true || !props.reference.task_id) emit('retryOkr')
+  else void loadOkr()
+}
 
 async function loadOkr() {
   const reference = props.reference
-  if (reference.kind !== 'okr' || !reference.task_id || reference.content_loaded === true) return
+  if (!props.active || reference.kind !== 'okr' || !reference.task_id || reference.content_loaded === true) return
   const current = ++requestId
   const key = `${employeeSwitchEpoch.value}:${reference.task_id}:${reference.employee_no}:${reference.key}`
   okrLoading.value = true
   okrError.value = ''
   try {
-    let result = okrCache.get(key)
-    if (!result) {
-      let pending = okrRequests.get(key)
-      if (!pending) {
-        pending = performanceOkrApi.taskOkr(reference.task_id)
-        okrRequests.set(key, pending)
-        const request = pending
-        void request.finally(() => { if (okrRequests.get(key) === request) okrRequests.delete(key) }).catch(() => {})
-      }
-      result = await pending
+    let pending = okrRequests.get(key)
+    if (!pending) {
+      pending = performanceOkrApi.taskOkr(reference.task_id)
+      okrRequests.set(key, pending)
+      const request = pending
+      void request.finally(() => { if (okrRequests.get(key) === request) okrRequests.delete(key) }).catch(() => {})
     }
+    const result = await pending
     if (current === requestId) {
-      okrCache.set(key, result)
+      accessError.value = result.okr_error
       okr.value = result.okr || null
       okrs.value = result.okrs || []
+      periodOptions.value = result.okr_periods
     }
   } catch (error) {
     if (current === requestId) okrError.value = error instanceof Error ? error.message : 'OKR加载失败'
@@ -110,19 +114,22 @@ async function loadOkr() {
     if (current === requestId) okrLoading.value = false
   }
 }
-watch(() => [props.reference, employeeSwitchEpoch.value], () => {
+watch([() => props.reference, employeeSwitchEpoch, () => props.active], ([reference, epoch], [previous, oldEpoch]) => {
   ++requestId
-  okr.value = props.reference.okr || null
-  okrs.value = props.reference.okrs || []
+  const inline = props.active && !(previous === reference && epoch !== oldEpoch) ? reference : undefined
+  okr.value = inline?.okr || null
+  okrs.value = inline?.okrs || []
+  periodOptions.value = inline?.okr_periods
+  accessError.value = inline?.okr_error
   okrLoading.value = false
   okrError.value = ''
   void loadOkr()
 }, { immediate: true })
-onBeforeUnmount(() => { ++requestId; okrRequests.clear(); okrCache.clear() })
+onBeforeUnmount(() => { ++requestId; okrRequests.clear() })
 </script>
 
 <style scoped>
 .reference-content-title{flex:none;margin:0 0 var(--spacing-5);color:var(--color-text-primary);font:var(--font-weight-semibold) var(--font-size-lg)/var(--performance-header-title-line-height) var(--font-sans)}
 .performance-reference-content--360 .reference-content-title{margin-bottom:var(--spacing-4)}
-.performance-reference-content{width:100%;min-height:100%;box-sizing:border-box}.performance-reference-content--history{display:flex;flex:1 0 auto;flex-direction:column;min-height:0}.performance-reference-empty{display:flex;min-height:360px;flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary)}.performance-reference-empty p{margin:8px 0 20px;color:var(--color-text-tertiary);font-size:16px;line-height:24px}
+.performance-reference-content{width:100%;min-height:100%;box-sizing:border-box}.performance-reference-content--history{display:flex;flex:1 0 auto;flex-direction:column;min-height:0}.performance-reference-empty{display:flex;min-height:var(--performance-evaluation-placeholder-min-height);flex-direction:column;align-items:center;justify-content:center;color:var(--color-text-tertiary)}.performance-reference-empty p{margin:var(--spacing-2) 0 var(--spacing-5);color:var(--color-text-tertiary);font-size:var(--font-size-lg);line-height:var(--performance-header-title-line-height)}
 </style>

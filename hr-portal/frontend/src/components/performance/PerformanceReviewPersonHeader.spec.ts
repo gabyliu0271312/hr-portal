@@ -13,7 +13,7 @@ describe('PerformanceReviewPersonHeader visibility data', () => {
           department: '不应回退展示',
           profile_fields: [
             { key: 'department', label: '部门', value: '研发中心' },
-            { key: 'position_level', label: '职级', value: 'P6' },
+            { key: 'position_level', label: '岗级', value: 'P6' },
           ],
         },
       },
@@ -30,7 +30,7 @@ describe('PerformanceReviewPersonHeader visibility data', () => {
         { key: 'department', label: '部门', value: '研发中心' },
         { key: 'direct_supervisor', label: '直属上级', value: '经理一' },
         { key: 'hire_date', label: '入职日期', value: '2017-11-01' },
-        { key: 'position_level', label: '职级', value: 'P6' },
+        { key: 'position_level', label: '岗级', value: 'P6' },
         { key: 'direct_supervisor', label: '直属上级', value: '' },
         { key: 'hire_date', label: '入职日期', value: '' },
       ],
@@ -50,7 +50,7 @@ describe('PerformanceReviewPersonHeader visibility data', () => {
   })
 
   it('places actions only in the name row and keeps the profile line as its full-width sibling', () => {
-    const wrapper = mount(PerformanceReviewPersonHeader, { props: { person: { employee_no: 'E1', display_name: '长姓名'.repeat(20), profile_fields: [{ key: 'department', label: '部门', value: '长部门'.repeat(20) }, { key: 'position_level', label: '职级', value: 'J3' }] } } })
+    const wrapper = mount(PerformanceReviewPersonHeader, { props: { person: { employee_no: 'E1', display_name: '长姓名'.repeat(20), profile_fields: [{ key: 'department', label: '部门', value: '长部门'.repeat(20) }, { key: 'position_level', label: '岗级', value: 'J3' }] } } })
     const row = wrapper.get('.performance-review-person-header__primary-row')
     const info = wrapper.get('.performance-review-person-header__info')
     expect(row.get('strong').text()).toBe('长姓名'.repeat(20))

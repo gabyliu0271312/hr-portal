@@ -75,7 +75,7 @@ function addRow() {
               @update:model-value="replaceRow(rowIndex, { ...row, values: Array.isArray($event) ? $event : [] })"
             />
             <PerformancePositionLevelSelect
-              v-else-if="kind === 'position_level'" :model-value="row.values" :options="options.position_level" aria-label="职级" placeholder="请选择" :disabled="disabled"
+              v-else-if="kind === 'position_level'" :model-value="row.values" :options="options.position_level" aria-label="岗级" placeholder="请选择" :disabled="disabled"
               :aria-invalid="valueErrorId ? true : undefined"
               @update:model-value="replaceRow(rowIndex, { ...row, values: Array.isArray($event) ? $event : [] })"
             />

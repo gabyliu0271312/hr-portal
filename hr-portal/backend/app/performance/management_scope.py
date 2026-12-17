@@ -1,12 +1,12 @@
 """Request-selected frontend management identity and project scope."""
 from fastapi import HTTPException
+from app.performance.project_administrators import confirmed_project_administrator
 from sqlalchemy import select
 
 from app.performance.auth_context import PerformanceIdentityMappingNotFound, resolve_trusted_performance_actor
 from app.performance.hrbp_scope_service import member_in_hrbp_scope
 from app.performance.subject_visibility_service import read_subject_reference, subject_read_batch
 from app.performance.models import (
-    PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
     PerformanceCycle, PerformanceProject, PerformanceProjectMember, PerformanceRole,
     PROJECT_STATUS_STARTED,
 )
@@ -59,13 +59,7 @@ async def named_project_scope(context, project, db, function_key, *, candidates=
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     actor = await named_management_actor(context, project, db)
     if role_key == "project_admin":
-        async def load_people():
-            return list((await db.execute(select(PerformanceAuthorizationSnapshotPerson).join(
-                PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshot.id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
-            ).where(PerformanceAuthorizationSnapshot.cycle_ref == project.cycle_ref))).scalars().all())
-        people = await read_subject_reference(db, ("management_people", project.cycle_ref), load_people)
-        own = next((person for person in people if person.employee_no == actor.actor_ref), None)
-        if own is None or own.display_name not in (project.administrators or []) or sum(person.display_name == own.display_name for person in people) != 1:
+        if not await confirmed_project_administrator(db, project, actor.actor_ref, cycle_identity_verified=not context.effective_employee_no):
             raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
         return None
     permissions = await read_subject_reference(

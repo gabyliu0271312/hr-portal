@@ -58,7 +58,7 @@ def test_subject_visibility_get_returns_captured_defaults_and_pagination():
     assert [item["role_key"] for item in payload["items"]] == list(DEFAULT_SUBJECT_VISIBILITY_RULES)
     assert payload["items"][0]["visible_fields"] == ["department", "position_level", "job_sequence"]
     assert payload["items"][8]["visible_fields"][-1] == "employee_type"
-    assert [field["label"] for field in payload["field_options"]] == ["部门", "职级", "序列", "直属上级", "HRBP", "入职日期", "人员类型"]
+    assert [field["label"] for field in payload["field_options"]] == ["部门", "岗级", "序列", "直属上级", "HRBP", "入职日期", "人员类型"]
 
 
 def test_subject_visibility_endpoints_require_configuration_permission():
@@ -146,6 +146,22 @@ async def test_role_resolution_prefers_subject_and_direct_manager_without_databa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind,number,expected", [("EMPLOYEE", "01", "activity_manager"), ("EMPLOYEE", "02", "other"), ("PORTAL_USER", "01", "other")])
+async def test_project_admin_visibility_requires_trusted_employee_not_name_or_numeric_portal_id(monkeypatch, kind, number, expected):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from app.performance import subject_visibility_service as visibility
+    from app.performance.auth_context import TrustedPerformanceActor
+
+    project = SimpleNamespace(cycle_ref="C1", administrator_employee_nos=["01"], administrators=["同名"], unresolved_administrators=["同名"])
+    monkeypatch.setattr(visibility, "resolve_trusted_performance_actor", AsyncMock(return_value=TrustedPerformanceActor(kind, number)))
+    for role in (None, "project_admin"):
+        ctx = replace(context(), display_name="同名", management_role=role)
+        result = await resolve_subject_visibility_role(object(), ctx, number, None, SimpleNamespace(config={}), project)
+        assert result == expected
+
+
+@pytest.mark.asyncio
 async def test_hrbp_profile_visibility_requires_cycle_scope_not_roster_or_template():
     member = SimpleNamespace(employee_no="E001", organization_ref="A/Team", hrbp_employee_no="H001")
     node = SimpleNamespace(node_type="result_reconsideration", config={"template": {"executor_types": ["HRBP"]}})
@@ -229,6 +245,36 @@ def test_column_schema_is_stable_and_filters_unknown_keys():
     assert "rating:360" not in schema["allowed_column_keys"]
     assert "stage:evaluation-main" in schema["allowed_column_keys"]
     assert normalize_column_keys(["unknown", "department", "name", "department"], schema) == ["name", "department"]
+
+
+@pytest.mark.parametrize("scene", ["management", "evaluation"])
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_grade_is_fourth_only_in_authorized_default_member_columns(scene, count):
+    ratings = [{"key": f"rating:{i}"} for i in range(count)]
+    fields = ["direct_supervisor", "job_sequence", "department"]
+    hidden = column_schema(ratings, fields, scene=scene)
+    assert "position_level" not in hidden["allowed_column_keys"]
+    assert "position_level" not in hidden["default_column_keys"]
+    schema = column_schema(ratings, [*fields, "position_level"], scene=scene)
+    expected = hidden["default_column_keys"].copy()
+    expected.insert(3, "position_level")
+    assert schema["default_column_keys"] == expected
+    assert next(c["label"] for c in schema["columns"] if c["key"] == "position_level") == "岗级"
+    for custom in (["name", "department"], ["name", "position_level", "department"]):
+        assert normalize_column_keys(custom, schema) == custom
+
+
+@pytest.mark.asyncio
+async def test_grade_order_after_merging_projects_with_different_visible_fields(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.performance import projects_router
+
+    schemas = [column_schema([], ["direct_supervisor", "department"]), column_schema([], ["position_level"])]
+    monkeypatch.setattr(projects_router, "_project_member_column_schema", AsyncMock(side_effect=schemas))
+    merged = await projects_router._management_member_schema(None, None, authorized=[(1, None), (2, None)])
+    assert merged["default_column_keys"] == ["name", "completion", "direct_supervisor", "position_level", "department"]
+    assert column_schema([], ["position_level"])["default_column_keys"] == ["name", "completion", "position_level"]
+    assert column_schema([], ["job_sequence", "direct_supervisor", "position_level"])["default_column_keys"][3] == "position_level"
 
 
 def test_column_schema_accepts_pydantic_like_rating_objects():

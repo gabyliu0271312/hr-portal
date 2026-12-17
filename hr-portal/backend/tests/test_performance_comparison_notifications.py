@@ -97,15 +97,37 @@ async def test_other_formal_evaluator_match_does_not_notify_on_unrelated_submit(
 
 
 @pytest.mark.asyncio
-async def test_identity_switch_intent_is_terminal_skipped_without_background_send(submission):
-    from app.identity_switch.service import current_switch
-    token = current_switch.set(SimpleNamespace(session_id="switch"))
+async def test_switched_comparison_enqueues_formally_without_sending(submission, monkeypatch):
+    from app.identity_switch import notifications as switch_notifications
+    from app.identity_switch.service import SwitchCall, current_switch
+    from app.integrations.feishu import notification_service
+
+    send, intercept = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(notification_service, "send_notification", send)
+    monkeypatch.setattr(switch_notifications, "intercept_notification", intercept)
+    token = current_switch.set(SwitchCall("switch", 7, submission.actor.actor_ref, "request", "http"))
     try:
         assert await enqueue(submission) == 1
+        assert await enqueue(submission) == 0
     finally:
         current_switch.reset(token)
-    assert notifications(submission)[0].status == "skipped"
-    assert notifications(submission)[0].last_error == "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED"
+    row, = notifications(submission)
+    assert (row.status, row.last_error, row.attempts) == ("pending", None, 0)
+    assert (row.recipient_ref, row.recipient_task_id, row.payload["actor_ref"]) == ("reviewer", 20, "submitter")
+    send.assert_not_awaited()
+    intercept.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_old_switched_comparison_is_not_replayed(submission):
+    assert await enqueue(submission) == 1
+    previous, = notifications(submission)
+    previous.status, previous.last_error = "skipped", "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED"
+    assert await enqueue(submission) == 0
+    assert await enqueue(submission, rating_signature="new-difference") == 1
+    assert [(row.event_sequence, row.status, row.last_error) for row in notifications(submission)] == [
+        (1, "skipped", "IDENTITY_SWITCH_NOTIFICATION_INTERCEPTED"), (2, "pending", None),
+    ]
 
 
 @pytest.mark.asyncio
@@ -127,7 +149,7 @@ async def test_receiver_projection_not_submitter_projection_drives_effective_eva
     monkeypatch.setattr(service.comparisons, "ordinary_evaluation", lambda node: True)
     monkeypatch.setattr(service, "_recipient_comparison", lambda comparison, task, node: comparison)
     monkeypatch.setattr(service, "_recipient_projection", AsyncMock(side_effect=[None, {"matches": [1]}]))
-    monkeypatch.setattr(routes, "_task_handlers", AsyncMock(return_value={"submitter", "readonly", "transferred", "duplicate"}))
+    monkeypatch.setattr(routes, "_task_handlers", AsyncMock(return_value={"submitter", "subject", "readonly", "transferred", "duplicate"}))
     monkeypatch.setattr(routes, "_task_edit_allowed", AsyncMock(side_effect=lambda db, task, handler: handler != "readonly"))
     result = await service._recipients(db, source, first, SimpleNamespace(id=1), comparison, "submitter")
     assert result == {"duplicate": 21, "transferred": 21}
@@ -179,8 +201,9 @@ async def test_claim_durable_dispatching_has_owner_and_unknown_is_never_requeued
     assert pending.status == "dispatching" and pending.attempts == 1
     assert pending.payload["claim_run_id"] == 123 and pending.next_retry_at > now
     assert stale.status == "unknown" and stale.attempts == 1
-    sql = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
-    assert "FOR UPDATE" not in sql
+    statement = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+    assert "FOR UPDATE" not in str(statement)
+    assert statement.params["status_1"] == ["pending", "retrying", "dispatching"]
 
 
 @pytest.mark.asyncio
@@ -252,6 +275,8 @@ def delivery(monkeypatch):
     user = SimpleNamespace(id=55, feishu_user_id="open-id")
 
     async def get(model, identity, **kwargs):
+        if model is service.PerformanceProjectNodeSnapshot and identity == 12:
+            return SimpleNamespace(node_id="peer")
         if model is PerformanceComparisonNotification:
             return row
         if model is PerformanceNotificationSetting:
@@ -262,7 +287,7 @@ def delivery(monkeypatch):
             return user
 
     db = SimpleNamespace(get=AsyncMock(side_effect=get), scalar=AsyncMock(return_value=user), flush=AsyncMock())
-    monkeypatch.setattr(service, "_locked_context", AsyncMock(return_value=(row, None, project, {})))
+    monkeypatch.setattr(service, "_locked_context", AsyncMock(return_value=(row, SimpleNamespace(id=4), project, {20: SimpleNamespace(node_snapshot_id=12)})))
     monkeypatch.setattr(service, "_still_authorized", AsyncMock(return_value=True))
     monkeypatch.setattr(transport, "send_notification", AsyncMock(return_value=response()))
     return SimpleNamespace(db=db, row=row, log=log, transport=transport.send_notification)
@@ -292,7 +317,7 @@ async def test_dispatch_uses_employee_target_and_independent_task_link(delivery,
     url = urlsplit(config.card_button.url)
     assert config.recipient_employee_no == 'recipient' and config.receivers == []
     assert url.path == '/performance/feishu/entry'
-    assert parse_qs(url.query)['redirect'] == ['/performance/review/template-task?task_id=20&project_id=1']
+    assert parse_qs(url.query)['redirect'] == ['/performance/review?cycle_id=4&project_id=1&node=peer']
     assert delivery.row.status == 'sent'
 
 
@@ -440,7 +465,7 @@ async def test_internal_comparison_job_uses_short_kind_and_existing_scheduler():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", [None, "rule_deleted", "transferred", "revoked", "rating_changed", "old_sequence", "hidden"])
+@pytest.mark.parametrize("invalid", [None, "rule_deleted", "transferred", "revoked", "rating_changed", "old_sequence", "hidden", "self"])
 async def test_send_time_revalidates_active_rule_transfer_sequence_ratings_and_visibility(monkeypatch, invalid):
     from app.performance import projects_router as routes
     source = SimpleNamespace(id=10, node_snapshot_id=3, project_id=1, cycle_ref="c", member_snapshot_id=2,
@@ -451,6 +476,8 @@ async def test_send_time_revalidates_active_rule_transfer_sequence_ratings_and_v
     project = SimpleNamespace(id=1, status="STARTED", cycle_ref="c")
     row = SimpleNamespace(task_id=10, recipient_task_id=20, cycle_ref="c", rule_id="rule", recipient_ref="reviewer", event_sequence=3,
                           payload={"scope": service._scope(source, "rule"), "rating_signature": "rating", "actor_ref": "submitter"})
+    if invalid == "self":
+        row.recipient_ref = source.target_employee_no
     db = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(event_sequence=2 if invalid == "old_sequence" else 3)),
                          execute=AsyncMock(return_value=rows_result([first, second])))
     rule = {"id": "rule", "first_node_id": "first", "second_node_id": "second", "send_notification": True}

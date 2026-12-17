@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
 import { api } from '@/api/client'
-import { clearEmployeeSwitch, employeeSwitchEpoch, employeeSwitchRequests, employeeSwitchSession, setEmployeeSwitch } from './identitySwitch'
+import { clearEmployeeSwitch, employeeSwitchEpoch, employeeSwitchRequests, employeeSwitchSession, employeeSwitchTransitioning, setEmployeeSwitch } from './identitySwitch'
+
+const replace = vi.hoisted(() => vi.fn())
+vi.mock('@/router', () => ({ default: { replace } }))
 
 describe('employee identity session isolation', () => {
   beforeEach(() => { clearEmployeeSwitch(); localStorage.clear() })
@@ -54,6 +57,19 @@ describe('employee identity session isolation', () => {
       expect(config.headers.has('Cache-Control')).toBe(false)
       return { config, data: {}, status: 200, statusText: 'OK', headers: new AxiosHeaders() }
     } })
+  })
+
+  it('keeps the old page unmounted until a revoked session leaves its route', async () => {
+    let finish!: () => void
+    replace.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    setEmployeeSwitch({ session_id: 's', session_token: 'test', expires_at: '2099-01-01', effective_identity: { employee_no: 'B', display_name: 'B' }, mode: 'TARGET_POLICY' })
+    clearEmployeeSwitch('身份切换已撤销')
+    expect(employeeSwitchSession.value).toBeNull()
+    expect(employeeSwitchTransitioning.value).toBe(true)
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/performance/workbench'))
+    expect(employeeSwitchTransitioning.value).toBe(true)
+    finish()
+    await vi.waitFor(() => expect(employeeSwitchTransitioning.value).toBe(false))
   })
 
   it('keeps a replacement session after the previous 410 using the real interceptors', async () => {

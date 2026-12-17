@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 enableAutoUnmount(afterEach)
 import { defineComponent, reactive } from 'vue'
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios'
+import { ElMessage } from 'element-plus'
 import { api } from '@/api/client'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { performanceApi, performanceFilterPresetApi, performanceFocusGroupApi, performanceNavigationApi, projectManagementApi, fetchPerformanceColumnPreference, savePerformanceColumnPreference, type PerformanceFocusGroupOverview, type PerformanceMemberFilters, type PerformanceNavigationContext, type ProjectManagementOverview, type ProjectMember, type ProjectMemberPage } from '@/api/performance'
@@ -24,7 +25,7 @@ vi.mock('@/api/performanceFieldSettings', async () => ({ getPerformanceFilterCon
 
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
-  return { ...actual, fetchPerformanceColumnPreference: vi.fn().mockResolvedValue({ column_keys: null }), savePerformanceColumnPreference: vi.fn().mockImplementation(async (_scope, column_keys) => ({ column_keys })), projectManagementApi: { ...actual.projectManagementApi, warmMemberFilterCandidates: vi.fn(), overview: vi.fn(), timeline: vi.fn(), managementMatrix: vi.fn(), members: vi.fn(), exportMembers: vi.fn(), matrix: vi.fn(), memberDetail: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn(), cycleMemberFilterOptions: vi.fn().mockResolvedValue({ fields: [] }), cycleMemberFilterPresets: vi.fn().mockResolvedValue({ items: [] }) } }
+  return { ...actual, fetchPerformanceColumnPreference: vi.fn().mockResolvedValue({ column_keys: null }), savePerformanceColumnPreference: vi.fn().mockImplementation(async (_scope, column_keys) => ({ column_keys })), projectManagementApi: { ...actual.projectManagementApi, filterOptions: vi.fn().mockResolvedValue({ fields: [] }), warmMemberFilterCandidates: vi.fn(), overview: vi.fn(), timeline: vi.fn(), managementMatrix: vi.fn(), members: vi.fn(), exportMembers: vi.fn(), matrix: vi.fn(), memberDetail: vi.fn(), memberReminderTasks: vi.fn().mockResolvedValue({ items: [], total: 0, can_remind: false }), memberRemindBatch: vi.fn(), cycleMembers: vi.fn(), cycleExportMembers: vi.fn(), cycleMemberFilterOptions: vi.fn().mockResolvedValue({ fields: [] }), cycleMemberFilterPresets: vi.fn().mockResolvedValue({ items: [] }) } }
 })
 
 import ProjectManagement from './ProjectManagement.vue'
@@ -77,6 +78,13 @@ const ElTableColumnStub = defineComponent({
   template: '<td><slot name="header" /><template v-for="row in tableRows"><slot :row="row" /></template></td>',
 })
 
+function blockUnexpectedRequests() {
+  const previous = api.defaults.adapter
+  const requests: string[] = []
+  api.defaults.adapter = async config => { requests.push(`${config.method} ${config.url}`); throw new Error('Unexpected request') }
+  onTestFinished(() => { api.defaults.adapter = previous; expect(requests).toEqual([]) })
+}
+
 function mountView() {
   return mount(ProjectManagement, {
     attachTo: document.body,
@@ -84,6 +92,7 @@ function mountView() {
       plugins: [pinia],
       stubs: {
         'el-icon': { template: '<span><slot /></span>' },
+        ElSkeleton: true,
         ElTable: ElTableStub,
         ElTableColumn: ElTableColumnStub,
       },
@@ -190,6 +199,7 @@ describe('ProjectManagement', () => {
   })
 
   it('keeps member 360 reminders separate from the result-opening overlay and scopes detail reminders', async () => {
+    blockUnexpectedRequests()
     Object.assign(routeQuery, { rootReviewId: '5', member_project_id: '3', employee_no: 'E001' })
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     const wrapper = mount(ProjectManagement, { global: { plugins: [pinia], stubs: { PerformanceReviewCategorySidebar: true, PerformanceReviewEvaluationDrawer: { props: ['modelValue', 'taskId', 'detailLoader', 'employeeNo', 'nodeName', 'person', 'activeTab', 'readonly', 'member', 'projectId'], template: '<div />' }, ProjectMemberListPanel: true, CompletionRatePanel: true } } })
@@ -208,6 +218,42 @@ describe('ProjectManagement', () => {
     await flushPromises()
     expect(dialog.props('context')).toMatchObject({ nodeId: 'feedback', targetTaskId: undefined, targetKind: 'reviewer_360' })
     wrapper.unmount()
+  })
+
+  it('closes the 360 hover on remind and shows a green message after confirming in project management', async () => {
+    blockUnexpectedRequests()
+    onTestFinished(() => ElMessage.closeAll('success'))
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', tab: 'members' })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const member: ProjectMember = {
+      id: 1, project_id: 3, employee_no: 'E1', display_name: '被评估人', can_remind: true, completion: '0/1',
+      evaluate_ratio: { completion: '0/1', evaluated: [], pending: [{ name: '评估人', dimission: false }], dimission_count: 0, invite_stage: 'in_progress' },
+      avatar_url: null, rating: null, rating_tone: null, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null,
+    }
+    vi.mocked(mockedApi.cycleMembers).mockResolvedValue({ items: [member], total: 1, page: 1, page_size: 50 })
+    vi.mocked(mockedApi.memberReminderTasks).mockResolvedValueOnce({ can_remind: true, total: 1, items: [{ task_id: 71, project_id: 3, employee_no: 'E1', display_name: '被评估人', node_id: 'feedback', node_name: '360°反馈', task_kind: 'evaluation', status: 'pending', due_at: null, selectable: true, can_authorize: false }] })
+    let finishSend!: (result: Awaited<ReturnType<typeof mockedApi.memberRemindBatch>>) => void
+    const send = vi.mocked(mockedApi.memberRemindBatch).mockClear().mockImplementationOnce(() => new Promise(resolve => { finishSend = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.evaluate-ratio-anchor').trigger('mouseenter')
+    document.querySelector<HTMLButtonElement>('.evaluate-ratio-popover [aria-label="催办 1 名未评估人"]')!.click()
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(document.querySelector('.evaluate-ratio-popover')).toBeNull()
+    const confirm = document.querySelector('[role="alertdialog"]')!
+    expect(confirm.textContent).toContain('确定催办吗？')
+    expect(send).not.toHaveBeenCalled()
+    confirm.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--danger')!.click()
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith(3, 'E1', expect.objectContaining({ target_kind: 'reviewer_360', task_ids: [71] }))
+    expect(wrapper.getComponent({ name: 'PerformanceMemberReminderDialog' }).props('modelValue')).toBe(false)
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.querySelector('.el-message--success')).toBeNull()
+    finishSend({ accepted_task_ids: [71], skipped_task_ids: [], delivery_status: 'success' })
+    await flushPromises()
+    expect(document.querySelector('.el-message--success')?.textContent?.trim()).toBe('催办成功')
   })
 
   it.each([false, true])('keeps member selection delegation buttons visible with capability=%s', async allowed => {
@@ -389,7 +435,7 @@ describe('ProjectManagement', () => {
     routeQuery.node_key = 'manager-review'
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     const tasks = Array.from({ length: 151 }, (_, index) => ({ task_id: index + 1, project_id: 3, project_name: '测试项目', can_authorize: false, employee_no: `E${index}`, display_name: `测试成员${index}`, status: 'pending', selectable: index !== 0, due_at: null, job_family: null, job_category: null, job_sequence: null, position_level: null, hire_date: null, department: null, employee_type: null, employment_status: null }))
-    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockImplementation(async (_cycle, _node, _keyword, page = 1, pageSize = 50) => ({ items: tasks.slice((page - 1) * pageSize, page * pageSize), total: tasks.length, selectable_count: 150, page, page_size: pageSize }))
+    const people = vi.spyOn(projectManagementApi, 'reminderPeople').mockImplementation(async (_cycle, _node, _keyword, page = 1, pageSize = 50) => ({ items: tasks.slice((page - 1) * pageSize, page * pageSize), total: tasks.length, can_remind: true, selectable_count: 150, page, page_size: pageSize }))
     const wrapper = mount(Reminder, { attachTo: document.body })
     try {
       await flushPromises()
@@ -743,7 +789,7 @@ describe('ProjectManagement', () => {
       expect(warm).toHaveBeenLastCalledWith(1, { management_role: 'project_admin' })
       const first = provider()('position_level')
       const second = provider()('department')
-      const field = { key: 'position_level', kind: 'select' as const, label: '职级', options: [{ value: 'P5', label: 'P5' }], operators: [] }
+      const field = { key: 'position_level', kind: 'select' as const, label: '岗级', options: [{ value: 'P5', label: 'P5' }], operators: [] }
       resolveCandidates({ fields: [field] })
       expect(await first).toEqual({ fields: [field] })
       expect(await second).toEqual({ fields: [] })
@@ -1055,12 +1101,12 @@ describe('ProjectManagement', () => {
     expect(wrapper.text()).toContain('周期概览')
   })
 
-  it('switches cycle via the top filter and reloads projects', async () => {
-    vi.mocked(mockedApi.overview).mockResolvedValueOnce(overviewOf())
-    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf({
-      active_cycle: { cycle_id: 2, cycle_name: '2026下半年', cycle_start_at: '2026-07-01', cycle_end_at: '2026-12-31' },
+  it('clears the selected project and reloads projects when switching cycle via the top filter', async () => {
+    Object.assign(routeQuery, { cycle_id: '1', management_role: 'project_admin', project_id: '3' })
+    vi.mocked(mockedApi.overview).mockImplementation(async cycleId => cycleId === 2 ? overviewOf({
+      active_cycle: overviewOf().cycles[1],
       projects: [{ project_id: 5, project_name: '运营中心项目', project_ref: 'project:c', status: 'STARTED' }],
-    }))
+    }) : overviewOf())
     const wrapper = mountView()
     await flushPromises()
 
@@ -1068,6 +1114,7 @@ describe('ProjectManagement', () => {
     expect(sidebar.props('cycles')).toEqual(overviewOf().cycles)
     expect(sidebar.props('activeCycleId')).toBe(1)
     expect(sidebar.props('showNodeStatus')).toBe(false)
+    expect(route.query.project_id).toBe('3')
     const trigger = wrapper.get('.cycle-picker')
     await trigger.trigger('click')
     await vi.waitFor(() => expect(trigger.attributes('aria-expanded')).toBe('true'))
@@ -1076,8 +1123,9 @@ describe('ProjectManagement', () => {
     options[1].click()
     await flushPromises()
 
+    expect(route.query).toMatchObject({ cycle_id: '2', management_role: 'project_admin' })
+    expect(route.query).not.toHaveProperty('project_id')
     expect(mockedApi.overview).toHaveBeenLastCalledWith(2, { management_role: 'project_admin' }, true)
-    expect(replace).toHaveBeenCalled()
     const labels = wrapper.findAll('.review-node').map(item => item.text())
     expect(labels).toEqual(['周期概览', '运营中心项目'])
   })
@@ -1407,8 +1455,10 @@ describe('ProjectManagement', () => {
     await wrapper.get('.rate-link').trigger('click')
     expect(push).toHaveBeenCalledWith(expect.objectContaining({
       name: 'PerformanceProjectReminder',
-      query: expect.objectContaining({ node_key: 'manager-review', department: '公司/研发', completion_rate: '60.00', completed: '3', total: '5', view: 'by-org' }),
+      query: expect.objectContaining({ node_key: 'manager-review', department: '公司/研发', view: 'by-org' }),
     }))
+    const query = push.mock.calls.at(-1)?.[0].query
+    for (const key of ['reminder_description', 'completion_rate', 'completed', 'total']) expect(query).not.toHaveProperty(key)
     wrapper.unmount()
     dept.mockRestore()
   })
@@ -1583,7 +1633,7 @@ describe('ProjectManagement', () => {
     await wrapper.findAll('.line-tab')[1].trigger('click')
     await flushPromises()
     const panel = wrapper.getComponent({ name: 'ProjectMemberListPanel' })
-    expect(panel.findAll('.ui-table__sort-label').map(item => item.text())).toEqual(expect.arrayContaining(['年度绩效', '价值贡献']))
+    expect(panel.findAll('.ui-table__sort-label').slice(0, 5).map(item => item.text())).toEqual(['姓名', '年度绩效', '价值贡献', '岗级', '360° 评估率'])
     expect(panel.findAll('.performance-rating-tag').map(item => item.text())).toEqual(['3星+', 'A'])
     panel.getComponent({ name: 'PerformanceManagementTable' }).vm.$emit('row-click', member)
     await flushPromises()
@@ -1664,6 +1714,20 @@ describe('ProjectManagement', () => {
     wrapper.unmount()
   })
 
+  it('uses the scoped cycle API for an HRBP notice even with a project selected', async () => {
+    const notice = 'a'.repeat(64)
+    Object.assign(routeQuery, { cycle_id: '1', tab: 'members', management_role: 'hrbp', project_id: '3', notice })
+    vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
+    const wrapper = mountView()
+    await flushPromises()
+    expect(mockedApi.cycleMembers).toHaveBeenCalledWith(1, undefined, 1, 50, undefined, undefined, undefined, undefined, 'hrbp', notice)
+    const panel = wrapper.getComponent(ProjectMemberListPanel)
+    expect(panel.findComponent({ name: 'PerformanceMemberExportMenu' }).exists()).toBe(false)
+    await panel.findAll('button').find(button => button.text() === '清除通知筛选')!.trigger('click')
+    expect(replace).toHaveBeenLastCalledWith({ query: { cycle_id: '1', tab: 'members', management_role: 'hrbp', project_id: '3' } })
+    wrapper.unmount()
+  })
+
   it('keeps member headers when the member list is empty', async () => {
     vi.mocked(mockedApi.overview).mockResolvedValue(overviewOf())
     vi.mocked(mockedApi.cycleMembers).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50 })
@@ -1672,7 +1736,7 @@ describe('ProjectManagement', () => {
     await wrapper.findAll('.line-tab')[1].trigger('click')
     await flushPromises()
 
-    expect(wrapper.findAll('.ui-table__sort-label').map(item => item.text())).toEqual(['姓名', '绩效评级', '360° 评估率', '直属上级', '序列', '职级', '入职日期', '所属部门'])
+    expect(wrapper.findAll('.ui-table__sort-label').map(item => item.text())).toEqual(['姓名', '绩效评级', '360° 评估率', '岗级', '直属上级', '序列', '入职日期', '所属部门'])
     expect(wrapper.text()).toContain('暂无成员')
     expect(wrapper.findAll('.member-name')).toHaveLength(0)
   })
@@ -2468,7 +2532,7 @@ it('excludes the calibration recipient and preserves parent authorization when s
   const { default: Dialog } = await import('@/components/performance/PerformanceTaskDelegationDialog.vue')
   const { default: Select } = await import('@/components/performance/PerformanceSearchSelect.vue')
   const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue([11, 12, 13].map(task_id => ({ project_id: 3, task_id, candidates: [{ employee_no: 'R', display_name: '接收人' }] })))
-  const submit = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValue({ task_id: 11, id: 50, notification_status: 'preview_only' })
+  const submit = vi.spyOn(projectManagementApi, 'authorizeTask').mockImplementation(async (_project, task_id) => ({ task_id, id: 50, notification_status: 'preview_only' }))
   const wrapper = mount(Dialog, { attachTo: document.body, props: { modelValue: true, action: 'AUTHORIZE', calibration: true, hasDistributionRules: false, tasks: [{ task_id: 11, project_id: 3, employee_no: 'E1', source_rule_id: 'a', source_authorization_id: 21 }, { task_id: 12, project_id: 3, employee_no: 'E2', source_rule_id: 'a', source_authorization_id: 22 }, { task_id: 13, project_id: 3, employee_no: 'R', source_authorization_id: 23 }] } })
   await flushPromises()
   wrapper.getComponent(Select).vm.$emit('update:modelValue', 'R')
@@ -2480,8 +2544,10 @@ it('excludes the calibration recipient and preserves parent authorization when s
   ;([...document.querySelectorAll<HTMLButtonElement>('.delegation-dialog button')].find(button => button.textContent?.trim() === '确定')!).click()
   await flushPromises()
   expect(submit).toHaveBeenCalledTimes(2)
-  expect(submit).toHaveBeenCalledWith(3, 11, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_rule_id: 'a', source_authorization_id: 21, scope_mode: 'ALL', allow_reauthorize: false }))
-  expect(submit).toHaveBeenCalledWith(3, 12, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_authorization_id: 22 }))
+  const trace = submit.mock.calls[0][6]
+  expect(trace?.['X-Operation-ID']).toMatch(/^[0-9a-f-]{36}$/)
+  expect(submit).toHaveBeenCalledWith(3, 11, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_rule_id: 'a', source_authorization_id: 21, scope_mode: 'ALL', allow_reauthorize: false }), expect.objectContaining({ 'X-Operation-Index': '1', 'X-Operation-Size': '2', 'X-Request-Attempt': 'first' }))
+  expect(submit).toHaveBeenCalledWith(3, 12, 'AUTHORIZE', 'R', '', expect.objectContaining({ source_authorization_id: 22 }), { ...trace, 'X-Operation-Index': '2' })
   expect(wrapper.emitted('completed')?.[0][0]).toBe(2)
   wrapper.unmount(); candidates.mockRestore(); submit.mockRestore()
 })
@@ -2512,9 +2578,9 @@ it.each([false, true, null, undefined])('renders real authorization subtrees and
   expect(document.querySelector('.performance-confirm-dialog__title')?.textContent).toContain('确定撤销授权吗?')
   expect(document.querySelectorAll('.performance-confirm-dialog__details li')).toHaveLength(typeof notifyOriginal === 'boolean' ? 2 : 1)
   expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).toContain('子任务将会回收')
-  if (notifyOriginal === true) expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).toContain('由于授权时选择了通知原校准人，故本次撤销也会通知原校准人。')
-  else if (notifyOriginal === false) expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).toContain('本次撤销也不会通知原校准人')
-  else expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).not.toContain('通知原校准人')
+  if (notifyOriginal === true) expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).toContain('仅在校准阶段开始后，由他人代为撤销时，才会通知这项任务的直接父校准人。')
+  else if (notifyOriginal === false) expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).toContain('本次撤销不会通知这项任务的直接父校准人')
+  else expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).not.toContain('直接父校准人')
   document.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--danger')!.click()
   await flushPromises()
   expect(revoking).toHaveBeenCalledTimes(1)
@@ -2552,7 +2618,7 @@ it('nests department and people pickers beneath their scope options using the sh
   wrapper.unmount(); candidates.mockRestore()
 })
 
-it('opens the shared delegation dialog from calibration authorization with real task references', async () => {
+it.each(['complete', 'identity-switch', 'project-switch'])('submits calibration authorization with real task references: %s', async (scenario) => {
   const { default: Calibration } = await import('./ProjectCalibrationAuthorization.vue')
   const { default: Dialog } = await import('@/components/performance/PerformanceTaskDelegationDialog.vue')
   pinia = createPinia(); setActivePinia(pinia)
@@ -2561,6 +2627,9 @@ it('opens the shared delegation dialog from calibration authorization with real 
   const loaded = vi.spyOn(projectManagementApi, 'calibrationAuthorization').mockResolvedValue({ cycle_id: 1, cycle_name: '2026上半年', items: [{ id: 'cal:1', project_id: 3, task_ids: [11, 12], authorizations: [], calibrator: '校准人', status: '待校准', scope: '全部下级', authorized_count: 2, unauthorized_count: 2, allow_authorize: true, can_authorize: true, can_revoke: false, distribution_rule: null, authorized_by: null, authorized_at: null }] })
   let resolveCandidates!: (groups: Awaited<ReturnType<typeof projectManagementApi.delegationCandidatesBatch>>) => void
   const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockImplementation(() => new Promise(resolve => { resolveCandidates = resolve }))
+  let finishWrite!: (result: Awaited<ReturnType<typeof projectManagementApi.authorizeTask>>) => void
+  const writing = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValue({ task_id: 12, id: 52 }).mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve }))
+  let finishRefresh!: (result: Awaited<ReturnType<typeof projectManagementApi.calibrationAuthorization>>) => void
   const wrapper = mount(Calibration, { attachTo: document.body, global: { plugins: [pinia] } })
   try {
     await flushPromises()
@@ -2586,9 +2655,39 @@ it('opens the shared delegation dialog from calibration authorization with real 
     expect(input.value).toBe('张')
     expect(Array.from(list()!.querySelectorAll('[role="option"]'), option => option.textContent?.trim())).toEqual(['张三'])
     expect(confirm.disabled).toBe(true)
-    wrapper.getComponent(Dialog).vm.$emit('completed', 2, 'preview_only')
+    ;(list()!.querySelector('[role="option"]') as HTMLElement).click()
+    document.querySelector<HTMLInputElement>('input[value="ALL"]')!.click()
     await flushPromises()
-    expect(wrapper.text()).toContain('已授权 2 个任务')
-    expect(wrapper.text()).not.toContain('测试模式')
-  } finally { wrapper.unmount(); loaded.mockRestore(); candidates.mockRestore(); delete routeQuery.cycle_id }
+    expect(confirm.disabled).toBe(false)
+    loaded.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+    confirm.click(); confirm.click(); await flushPromises()
+    const dialog = wrapper.getComponent(Dialog)
+    expect(dialog.props('modelValue')).toBe(false)
+    expect(dialog.emitted('completed')).toBeUndefined()
+    expect(writing).toHaveBeenCalledTimes(1)
+    expect(loaded).toHaveBeenCalledTimes(1)
+    expect(action.attributes('disabled')).toBeDefined()
+    const first = writing.mock.calls[0][6]
+    expect(first).toMatchObject({ 'X-Operation-ID': expect.any(String), 'X-Operation-Index': '1', 'X-Operation-Size': '2', 'X-Request-Attempt': 'first' })
+    if (scenario !== 'complete') {
+      if (scenario === 'identity-switch') clearEmployeeSwitch()
+      else route.query.project_id = '4'
+      await flushPromises()
+      expect(wrapper.getComponent(Dialog).vm).not.toBe(dialog.vm)
+      finishWrite({ task_id: 11, id: 51 }); await flushPromises()
+      expect(writing).toHaveBeenCalledTimes(1)
+      expect(dialog.emitted('completed')).toBeUndefined()
+      return
+    }
+    finishWrite({ task_id: 11, id: 51 }); await flushPromises()
+    expect(writing).toHaveBeenCalledTimes(2)
+    expect(writing.mock.calls[1][6]).toEqual({ ...first, 'X-Operation-Index': '2' })
+    expect(loaded).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('tbody').text()).toContain('校准人')
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.find('.notice').exists()).toBe(false)
+    finishRefresh({ cycle_id: 1, cycle_name: '周期', items: [] }); await flushPromises()
+    expect(wrapper.text()).toContain('暂无校准授权记录')
+    expect(wrapper.find('.notice').exists()).toBe(false)
+  } finally { wrapper.unmount(); loaded.mockRestore(); candidates.mockRestore(); writing.mockRestore(); delete routeQuery.cycle_id; delete routeQuery.project_id }
 })

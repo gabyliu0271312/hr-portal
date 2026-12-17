@@ -27,10 +27,11 @@ const knownPeople = computed(() => {
   return people
 })
 const unresolvedValues = computed(() => [...new Set(props.modelValue)].filter(value => !knownPeople.value.has(value)))
-const selectedPeopleOptions = computed(() => props.field.resolve_selected ? props.modelValue.map(value => knownPeople.value.get(value) ?? {
-  value,
-  label: unavailablePeople.value.has(value) ? unavailableLabel : resolutionFailed.value ? '姓名获取失败' : '正在获取姓名…',
-}) : peopleOptions.value)
+const personOption = (option: PerformanceMemberFilterOption) => ({ ...option, showAvatar: hasPersonLabel(option) })
+const selectedPeopleOptions = computed(() => props.field.resolve_selected ? props.modelValue.map(value => {
+  const person = knownPeople.value.get(value)
+  return person ? personOption(person) : { value, label: unavailablePeople.value.has(value) ? unavailableLabel : resolutionFailed.value ? '姓名获取失败' : '正在获取姓名…' }
+}) : peopleOptions.value.map(personOption))
 const personSearchOptions = ref<PerformanceMemberFilterOption[]>([])
 const loading = ref(false)
 const pending = ref(false)
@@ -150,7 +151,7 @@ const allSelected = computed(() => options.value.length > 0 && options.value.eve
         <p v-else class="member-filter-value__empty">暂无内容</p>
       </template>
     </PerformanceOrganizationSelect>
-    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personSearchOptions" :selected-options="selectedPeopleOptions" multiple options-source="remote" :loading="loading" :empty-text="error || '没有找到相关成员'" :aria-label="field.label" placeholder="搜索成员" @search="search" @close="resetSearch" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
+    <PerformanceSearchSelect v-else-if="field.kind === 'person'" :model-value="modelValue" :options="personSearchOptions.map(personOption)" :selected-options="selectedPeopleOptions" multiple options-source="remote" :loading="loading" :empty-text="error || '没有找到相关成员'" :aria-label="field.label" placeholder="搜索成员" @search="search" @close="resetSearch" @update:model-value="emit('update:modelValue', Array.isArray($event) ? $event : [])">
       <template v-if="quietLoading" #loading>
         <div class="member-filter-value__pending" aria-busy="true"><PerformanceLoadingIndicator v-if="showSpinner" label="正在搜索人员" /></div>
       </template>

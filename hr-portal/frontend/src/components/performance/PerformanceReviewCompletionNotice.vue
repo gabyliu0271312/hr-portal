@@ -20,7 +20,7 @@
             编辑
           </UiButton>
         </span>
-        <PerformanceDraftChoice v-if="draftTask" :visible="draftOpen" :anchor="editAnchor" :task="draftTask" :employee-no="employeeNo" @close="draftOpen = false" @choose="choose" />
+        <PerformanceDraftChoice v-if="draftTask" :visible="draftOpen" :anchor="editAnchor" :task="draftTask" :employee-no="employeeNo" @close="draftOpen = false; draftTask = null" @choose="choose" />
         <span v-if="draftError" role="alert">{{ draftError }}</span>
       </div>
     </div>
@@ -30,32 +30,51 @@
 export type PerformanceCompletionMessage = string | { before: string; displayName: string; after: string }
 </script>
 <script setup lang="ts">
-import { ref } from 'vue'
-import { performanceReviewApi, type PerformanceTemplateTask } from '@/api/performance'
+import { onBeforeUnmount, ref, watch } from 'vue'
+import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { performanceReviewApi, type PerformanceTaskDraftCheck, type PerformanceTemplateTask } from '@/api/performance'
 import UiButton from '../ui/UiButton.vue'
 import PerformanceDraftChoice from './PerformanceDraftChoice.vue'
 import PerformanceMemberIdentity from './PerformanceMemberIdentity.vue'
 import PerformancePromptNotice from './PerformancePromptNotice.vue'
-const props = withDefaults(defineProps<{ editable: boolean; message: PerformanceCompletionMessage; variant?: 'default' | 'evaluation-drawer'; compactAction?: boolean; taskId?: number | string; taskKind?: string; employeeNo?: string }>(), { variant: 'default' })
-const emit = defineEmits<{ edit: [choice?: 'use' | 'discard'] }>()
+const props = withDefaults(defineProps<{ editable: boolean; message: PerformanceCompletionMessage; variant?: 'default' | 'evaluation-drawer'; compactAction?: boolean; taskId?: number | string; taskKind?: string; employeeNo?: string; returnEditDetail?: boolean }>(), { variant: 'default' })
+const emit = defineEmits<{ edit: [choice?: 'use' | 'discard', task?: PerformanceTemplateTask] }>()
 const editAnchor = ref<HTMLElement | null>(null)
-const draftTask = ref<PerformanceTemplateTask | null>(null)
+const draftTask = ref<PerformanceTaskDraftCheck | PerformanceTemplateTask | null>(null)
 const draftOpen = ref(false)
 const checking = ref(false)
 const draftError = ref('')
-function choose(choice: 'use' | 'discard') { draftOpen.value = false; emit('edit', choice) }
+let generation = 0
+watch(() => [props.taskId, props.taskKind, props.employeeNo, props.editable, employeeSwitchEpoch.value], () => {
+  generation++
+  checking.value = draftOpen.value = false
+  draftTask.value = null
+  draftError.value = ''
+}, { flush: 'sync' })
+onBeforeUnmount(() => { generation++ })
+function choose(choice: 'use' | 'discard' | undefined, task?: PerformanceTemplateTask) {
+  draftOpen.value = false
+  draftTask.value = null
+  if (props.returnEditDetail) emit('edit', choice, task)
+  else if (choice) emit('edit', choice)
+  else emit('edit')
+}
 async function edit() {
   if (checking.value || !props.editable) return
   if (!props.taskId) return emit('edit')
+  const request = ++generation
   checking.value = true
   draftError.value = ''
   try {
-    const loaded = props.taskKind === 'work_summary' ? await performanceReviewApi.selfSummary(props.taskId, props.employeeNo) : await performanceReviewApi.templateTask(props.taskId, props.employeeNo)
-    if (!loaded.editable || !loaded.submit_allowed) { draftError.value = '该任务当前不可编辑'; return }
+    const loaded = !props.returnEditDetail ? await performanceReviewApi.taskDraftCheck(props.taskId, props.taskKind, props.employeeNo)
+      : props.taskKind === 'work_summary' ? await performanceReviewApi.selfSummary(props.taskId, props.employeeNo)
+      : await performanceReviewApi.templateTask(props.taskId, props.employeeNo, { view: 'edit' })
+    if (request !== generation) return
+    if (loaded.final_result_locked || !loaded.editable || !loaded.submit_allowed) { draftError.value = '该任务当前不可编辑'; return }
     if (loaded.has_draft) { draftTask.value = loaded; draftOpen.value = true }
-    else emit('edit')
-  } catch { draftError.value = '草稿检查失败，请重试' }
-  finally { checking.value = false }
+    else choose(undefined, 'form_schema' in loaded ? loaded as PerformanceTemplateTask : undefined)
+  } catch { if (request === generation) draftError.value = '草稿检查失败，请重试' }
+  finally { if (request === generation) checking.value = false }
 }
 </script>
 <style scoped>

@@ -2,7 +2,7 @@
   <component :is="referencePage ? UiSurface : UiDrawerShell" v-bind="shellProps" @update:model-value="open = $event" @close="emit('close')" @closed="emit('closed')">
     <template v-if="!referencePage" #header>
       <div class="performance-review-evaluation-drawer__person">
-        <PerformanceReviewPersonHeader :person="displayPerson" @translate="notifyTranslationUnavailable" @translate-menu="notifyTranslationUnavailable" @copy-link="emit('copy-link')"><template #actions-end><PerformanceMemberMoreMenu v-if="managementMember" :member="managementMember" @authorize="onMoreAuthorize" @transfer="onMoreTransfer" @delete="deleteOpen = true" /></template></PerformanceReviewPersonHeader>
+        <PerformanceReviewPersonHeader :person="displayPerson" @translate="notifyTranslationUnavailable" @translate-menu="notifyTranslationUnavailable" @copy-link="emit('copy-link')"><template #actions-end><PerformanceMemberMoreMenu v-if="managementMember" :member="managementMember" :deferred="task?.member_actions_deferred" :status-text="actionsStatus" @request="loadActions" @authorize="onMoreAuthorize" @transfer="onMoreTransfer" @delete="deleteOpen = true" /></template></PerformanceReviewPersonHeader>
         <PerformancePromptNotice v-if="showResultNotices && task?.opened_at" type="info" multiline class="performance-review-evaluation-drawer__opening">
           <template v-if="task.opening_method === 'manual' && task.opened_by">本次绩效结果已由 <PerformanceMemberIdentity notice :display-name="task.opened_by" /> 在 {{ formatDate(task.opened_at) }} 开通。</template>
           <template v-else>本次绩效结果已于 {{ formatDate(task.opened_at) }} 开通</template>
@@ -30,7 +30,7 @@
             <template v-else>
             <PerformanceReviewCompletionNotice v-if="lockedEmptyFinal && !stageDeadlinePassed" :editable="false" variant="evaluation-drawer" :message="FINAL_RESULT_LOCKED_MESSAGE" />
             <PerformanceReviewCompletionNotice v-for="(message, index) in managementCompletionMessages" :key="index" :task-id="currentManagementTab ? task?.task_id ?? undefined : managementTab.task_id ?? undefined" :task-kind="managementTab.task_kind" :employee-no="displayPerson.employee_no" :editable="managementTabEditable && index === managementCompletionMessages.length - 1" variant="evaluation-drawer" compact-action :message="message" @edit="edit" />
-            <PerformanceReferenceContent v-if="!lockedEmptyFinal && (!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed')" :reference="managementTab" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
+            <PerformanceReferenceContent v-if="!lockedEmptyFinal && (!stageView || managementTab.kind === 'okr' || managementTab.kind === 'reviewer_360' || managementTab.form_schema.length || managementTab.status === 'completed')" :reference="managementTab" :readonly="referencePage" @retry-okr="load" @fill="fillReference" @remind="forwardReminder" />
             <div v-else class="performance-stage-empty">
               <img v-if="managementStageNotStarted" src="/performance-not-started.svg" alt="" width="120" height="121">
               <img v-else src="/performance-no-submit.svg" alt="" width="120" height="120">
@@ -63,7 +63,7 @@
                 <p>{{ unsubmittedCalibrationResult.status === 'not_started' ? '未开始' : '暂未提交' }}</p>
                 <div v-if="!referencePage && unsubmittedCalibrationResult.status !== 'not_started'" class="performance-stage-empty__actions">
                   <UiButton v-if="taskEditable" variant="primary" @click="fillCalibrationResult">填写评估</UiButton>
-                  <PerformanceReminderButton v-else-if="!calibrationDeadlinePassed && unsubmittedCalibrationResult.can_remind" @click="remindCalibrationResult" />
+                  <PerformanceReminderButton v-else-if="!calibrationDeadlinePassed && calibrationReminderTarget" @click="remindCalibrationResult" />
                 </div>
               </div>
             </template>
@@ -81,7 +81,7 @@
           <div class="performance-review-evaluation-drawer__card">
             <div class="performance-review-evaluation-drawer__card-title"><span>{{ activeReference.node_name }}</span><PerformanceChangeHistory v-if="activeReference.result_history?.length" :key="activeReference.key" :history="activeReference.result_history" :sections="activeReference.form_schema" :employee-no="displayPerson.employee_no" :node-name="activeReference.node_name" /></div>
             <PerformanceLockedEvaluationContent v-if="activeReference.final_result_locked" :sections="activeReference.form_schema" :answers="activeReference.answers" :comparison="activeReference.comparison" :task-id="activeReference.task_id" :submissions="activeReference.answer_submissions" :anonymous="task?.stage_views?.some(view => view.node_id === activeReference?.node_id && view.anonymous)" />
-            <PerformanceReferenceContent v-else :reference="activeReference" :readonly="referencePage" @fill="fillReference" @remind="forwardReminder" />
+            <PerformanceReferenceContent v-else :reference="activeReference" :readonly="referencePage" @retry-okr="load" @fill="fillReference" @remind="forwardReminder" />
           </div>
         </section>
         <section v-else class="performance-review-evaluation-drawer__tab-content performance-review-evaluation-drawer__tab-placeholder">该页签内容将在后续迭代中开发</section>
@@ -95,7 +95,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { ElMessage } from 'element-plus'
-import { FINAL_RESULT_LOCKED_MESSAGE, performanceReviewApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
+import { FINAL_RESULT_LOCKED_MESSAGE, performanceReviewApi, projectManagementApi, type PerformanceManagementDetail, type PerformanceReferenceTab, type PerformanceReviewMemberContext, type SelfSummaryPerson } from '@/api/performance'
 import UiDrawerShell from '../ui/UiDrawerShell.vue'
 import UiSurface from '../ui/UiSurface.vue'
 import PerformanceLineTabs, { type PerformanceLineTab } from './PerformanceLineTabs.vue'
@@ -153,9 +153,31 @@ const task = ref<PerformanceManagementDetail | null>(null)
 const loading = ref(false)
 const error = ref('')
 const readDenied = computed(() => props.referencePage && error.value === '该绩效详情不可查看')
-const managementMember = computed(() => props.memberManagement && props.member && !loading.value && !error.value && task.value?.member_actions
-  ? { ...props.member, ...task.value.member_actions }
-  : null)
+const deferredActions = ref<PerformanceManagementDetail['member_actions']>()
+const actionsStatus = ref('')
+let actionsSequence = 0
+const managementMember = computed(() => {
+  if (!props.memberManagement || !props.member || loading.value || error.value || !task.value) return null
+  const actions = task.value.member_actions_deferred ? deferredActions.value : task.value.member_actions
+  if (!actions && !task.value.member_actions_deferred) return null
+  return { ...props.member, root_review_id: task.value.root_review_id ?? props.member.root_review_id, can_remove: actions?.can_remove === true, task_map: actions?.task_map ?? [] }
+})
+async function loadActions() {
+  const member = managementMember.value
+  const root = task.value?.root_review_id
+  if (!task.value?.member_actions_deferred || !member || !root) return
+  const sequence = ++actionsSequence
+  deferredActions.value = undefined
+  actionsStatus.value = '正在加载操作…'
+  try {
+    const actions = await projectManagementApi.memberActions(member.project_id, member.employee_no, root)
+    if (sequence !== actionsSequence) return
+    deferredActions.value = actions
+    actionsStatus.value = actions.can_remove || actions.task_map.some(option => option.can_authorize) ? '' : '暂无可用操作'
+  } catch {
+    if (sequence === actionsSequence) actionsStatus.value = '操作加载失败，请重新打开'
+  }
+}
 const activeTab = ref(props.activeTab || 'evaluation')
 const deleteOpen = ref(false)
 const selectedTab = computed({ get: () => activeReference.value?.key || activeTab.value, set: value => { activeTab.value = value; emit('update:activeTab', value) } })
@@ -218,6 +240,10 @@ const displayPerson = computed<DrawerPerson>(() => {
 const unsubmittedCalibrationResult = computed(() => {
   const result = task.value?.calibration_result
   return result && !result.submitted ? result : null
+})
+const calibrationReminderTarget = computed(() => {
+  const result = unsubmittedCalibrationResult.value
+  return result?.can_remind && result.task_id && result.task_id !== Number(task.value?.task_id) ? result.task_id : null
 })
 const calibrationDeadline = computed(() => task.value?.task_kind === 'calibration' ? Date.parse(task.value.deadline_at || '') : NaN)
 const unsubmittedStageDeadline = computed(() => {
@@ -296,7 +322,7 @@ function formatDate(value?: string | null) {
 function mergeTabs(previous: PerformanceReferenceTab[] | undefined, next: PerformanceReferenceTab[] | undefined) {
   return next?.map(tab => {
     const cached = previous?.find(item => item.key === tab.key)
-    return tab.content_loaded === false && cached && cached.content_loaded !== false ? cached : tab
+    return tab.kind !== 'okr' && tab.content_loaded === false && cached && cached.content_loaded !== false ? cached : tab
   })
 }
 async function load() {
@@ -305,7 +331,7 @@ async function load() {
   const requestedTab = activeTab.value
   const selected = managementTab.value || activeReference.value
   const sequence = ++loadSequence
-  if (task.value && (selected ? selected.content_loaded !== false : requestedTab === 'evaluation')) {
+  if (task.value && (selected ? selected.kind !== 'okr' && selected.content_loaded !== false : requestedTab === 'evaluation')) {
     loading.value = false
     error.value = ''
     return
@@ -326,13 +352,12 @@ async function load() {
       void request.finally(() => { if (pendingDetails.get(key) === request) pendingDetails.delete(key) }).catch(() => {})
     }
     const loaded = await pending
-    if (context !== contextSequence || !props.modelValue) return
+    if (context !== contextSequence || !props.modelValue || sequence !== loadSequence) return
     task.value = {
       ...loaded,
       management_tabs: mergeTabs(task.value?.management_tabs, loaded.management_tabs),
       reference_tabs: mergeTabs(task.value?.reference_tabs, loaded.reference_tabs),
     }
-    if (sequence !== loadSequence) return
     if (loaded.management_tabs) {
       const selected = loaded.management_tabs.find(tab => tab.key === activeTab.value || tab.node_id === activeTab.value)
       selectedTab.value = selected?.key || loaded.default_active_tab || loaded.management_tabs[0]?.key || 'evaluation'
@@ -380,13 +405,14 @@ function fillCalibrationResult() {
 function remindCalibrationResult() {
   clock.value = Date.now()
   const result = unsubmittedCalibrationResult.value
-  if (!result?.can_remind || taskEditable.value || calibrationDeadlinePassed.value) return
-  forwardReminder({ key: 'evaluation', node_id: result.node_id, node_name: result.node_name, employee_no: displayPerson.value.employee_no, status: 'pending', form_schema: [], answers: {}, can_remind: true })
+  const target = calibrationReminderTarget.value
+  if (!result || !target || taskEditable.value || calibrationDeadlinePassed.value) return
+  forwardReminder({ key: 'evaluation', node_id: result.node_id, task_id: target, node_name: result.node_name, employee_no: displayPerson.value.employee_no, status: 'pending', form_schema: [], answers: {}, can_remind: true })
 }
 function fillStage() {
   const stage = stageView.value
   if (!stage || !task.value || managementTabLocked.value || stage.final_result_locked || !stage.can_fill || stage.task_id == null) return
-  emit('edit', { task_id: stage.task_id, employee_no: displayPerson.value.employee_no, node_id: stage.node_id })
+  emit('edit', { task_id: stage.task_id, employee_no: displayPerson.value.employee_no, node_id: stage.node_id, task_kind: stage.task_kind || stage.node_type })
 }
 function fillReference(reference: PerformanceReferenceTab) {
   if (!reference.can_fill || !reference.task_id || !reference.task_kind || reference.final_result_locked || ['completed', 'not_started'].includes(reference.status)) return
@@ -416,6 +442,9 @@ function confirmDelete() {
 watch(() => [props.modelValue, props.taskId, props.employeeNo, props.projectId, props.detailLoader, employeeSwitchEpoch.value], () => {
   ++contextSequence
   ++loadSequence
+  ++actionsSequence
+  deferredActions.value = undefined
+  actionsStatus.value = ''
   pendingDetails.clear()
   task.value = null
   deleteOpen.value = false
@@ -428,7 +457,7 @@ watch(() => [props.modelValue, props.taskId, props.employeeNo, props.projectId, 
 }, { immediate: true })
 watch(activeTab, () => { if (props.modelValue) void load() })
 watch(() => props.activeTab, value => { activeTab.value = value || 'evaluation' })
-onBeforeUnmount(() => { ++contextSequence; ++loadSequence; pendingDetails.clear() })
+onBeforeUnmount(() => { ++contextSequence; ++loadSequence; ++actionsSequence; pendingDetails.clear() })
 </script>
 
 <style scoped>

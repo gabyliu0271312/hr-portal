@@ -256,7 +256,7 @@ async def test_automatic_opening_skips_project_reads_only_when_disabled(monkeypa
     config["automatic_enabled"] = True
     assert await routes._sync_automatic_openings(db, project) == 1
     state.assert_awaited_once_with(project, db)
-    opened.assert_awaited_once_with(db, project, "E1", actor_type="SYSTEM", actor_ref="automatic", tasks=[], final=final, member=member)
+    opened.assert_awaited_once_with(db, project, "E1", actor_type="SYSTEM", actor_ref="automatic", tasks=[], final=final, member=member, view=view)
 
 
 @pytest.mark.asyncio
@@ -282,9 +282,9 @@ async def test_none_authorization_completion_is_persisted_without_completing_par
         grant = models.PerformanceNodeTaskAuthorization(id=4, project_id=1, cycle_ref="c", task_id=3, authorization_type="AUTHORIZE", grantor_employee_no="owner", recipient_employee_no="delegate", status="ACTIVE", read_only=False, authorization_settings={"distribution_mode": "NONE", "allow_reauthorize": True})
         session.add_all([project, node, task, grant]); session.commit()
         db = AsyncDb(session)
-        actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref="delegate")
+        delegate, owner, child_context = [routes.PerformanceAccessContext("EMPLOYEE", index, employee, None, (), (), (), effective_employee_no=employee)
+                                          for index, employee in enumerate(("delegate", "owner", "child"), 1)]
         schema = [{"id": "s", "fields": [{"id": "grade", "type": "rating", "label": "评级", "options": [{"id": "A", "code": "A", "label": "A"}]}]}]
-        monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(side_effect=lambda *_args, **_kwargs: actor))
         monkeypatch.setattr(routes, "_self_summary_task", AsyncMock(return_value=(task, node)))
         monkeypatch.setattr(routes, "_self_summary_template", AsyncMock(return_value={}))
         monkeypatch.setattr(routes, "build_self_summary_schema", lambda _template: schema)
@@ -292,47 +292,43 @@ async def test_none_authorization_completion_is_persisted_without_completing_par
         monkeypatch.setattr(routes, "_effective_member_result", AsyncMock(return_value={"answers": {"grade": "A"}, "shared_state": {"revision": 1}}))
         monkeypatch.setattr(routes, "_sync_automatic_openings", AsyncMock())
         payload = SimpleNamespace(node_id="cal", phase_id="p")
-        preview = await completion.preview_completion(db, 1, payload, None)
+        preview = await completion.preview_completion(db, 1, payload, delegate)
         assert preview["can_complete"] and not preview["has_original_tasks"]
-        result = await completion.confirm_completion(db, 1, SimpleNamespace(**vars(payload), scope_version=preview["scope_version"]), None)
+        result = await completion.confirm_completion(db, 1, SimpleNamespace(**vars(payload), scope_version=preview["scope_version"]), delegate)
         assert result["completed"]
         session.expire_all()
         assert session.get(models.PerformanceNodeTaskAuthorization, 4).authorization_settings["calibration_completed_by"] == "delegate"
         assert session.get(models.PerformanceNodeTask, 3).calibration_completed_at is None
         routes._sync_automatic_openings.assert_not_awaited()
         assert not routes._previous_finished("e", node, [task])
-        actor.actor_ref = "owner"
-        parent = await completion.preview_completion(db, 1, payload, None)
+        parent = await completion.preview_completion(db, 1, payload, owner)
         assert not parent["completed"] and not parent["can_complete"]
         assert parent["blocked_reason"] == "CALIBRATION_DISTRIBUTION_VIOLATED"
         with pytest.raises(HTTPException) as error:
-            await completion.confirm_completion(db, 1, SimpleNamespace(**vars(payload), scope_version=parent["scope_version"]), None)
+            await completion.confirm_completion(db, 1, SimpleNamespace(**vars(payload), scope_version=parent["scope_version"]), owner)
         assert error.value.detail == "CALIBRATION_DISTRIBUTION_VIOLATED"
-        actor.actor_ref = "delegate"
         grant.authorization_settings = {"distribution_mode": "NONE", "allow_reauthorize": True}
         session.commit()
-        old = await completion.preview_completion(db, 1, payload, None)
+        old = await completion.preview_completion(db, 1, payload, delegate)
         grant.authorization_settings = {**grant.authorization_settings, "distribution_mode": "INHERIT"}
         session.commit()
         with pytest.raises(HTTPException) as changed:
-            await completion.confirm_completion(db, 1, SimpleNamespace(**vars(payload), scope_version=old["scope_version"]), None)
+            await completion.confirm_completion(db, 1, SimpleNamespace(**vars(payload), scope_version=old["scope_version"]), delegate)
         assert changed.value.detail == "CALIBRATION_SCOPE_CHANGED"
         assert "calibration_completed_at" not in grant.authorization_settings and task.calibration_completed_at is None
-        inherited = await completion.preview_completion(db, 1, payload, None)
+        inherited = await completion.preview_completion(db, 1, payload, delegate)
         assert not inherited["can_complete"]
         grant.authorization_settings = {"distribution_mode": "NONE", "allow_reauthorize": True}
         child = models.PerformanceNodeTaskAuthorization(id=5, project_id=1, cycle_ref="c", task_id=3, authorization_type="AUTHORIZE", grantor_employee_no="delegate", recipient_employee_no="child", status="ACTIVE", read_only=False, authorization_settings={"distribution_mode": "INHERIT", "parent_authorization_id": 4})
         session.add(child); session.commit()
-        actor.actor_ref = "child"
-        assert not (await completion.preview_completion(db, 1, payload, None))["can_complete"]
+        assert not (await completion.preview_completion(db, 1, payload, child_context))["can_complete"]
         child.recipient_employee_no = "delegate"
         session.commit()
-        actor.actor_ref = "delegate"
-        assert not (await completion.preview_completion(db, 1, payload, None))["can_complete"]
+        assert not (await completion.preview_completion(db, 1, payload, delegate))["can_complete"]
         child.status = "REVOKED"; grant.read_only = True
         session.commit()
         with pytest.raises(HTTPException) as readonly:
-            await completion.preview_completion(db, 1, payload, None)
+            await completion.preview_completion(db, 1, payload, delegate)
         assert readonly.value.status_code == 404
     finally:
         session.close(); engine.dispose(); deregister(JSONB); deregister(BigInteger)

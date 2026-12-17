@@ -9,6 +9,10 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from app.core.request_trace import RequestTraceMiddleware, configure_http_logging, trace_error
 from sqlalchemy import text
 
 from app.identity_switch.router import router as identity_switch_router
@@ -84,6 +88,7 @@ from app.mapping.router import router as mapping_router
 from app.mapping.cost_center_router import router as cost_center_mapping_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
+configure_http_logging()
 logger = logging.getLogger("hr-portal")
 
 
@@ -192,6 +197,8 @@ async def lifespan(app: FastAPI):
         await scheduler_engine.shutdown()
     except Exception:
         pass
+    from app.integrations.feishu.feishu_client import close_feishu_reads
+    await close_feishu_reads()
     await engine.dispose()
 
 
@@ -207,6 +214,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
 
 
@@ -236,6 +244,19 @@ async def root() -> dict:
 
 # ===== 路由挂载 =====
 app.add_middleware(IdentitySwitchMiddleware)
+app.add_middleware(RequestTraceMiddleware, prefix=settings.API_PREFIX)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def traced_http_error(request, exc):
+    trace_error(exc.detail)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(500)
+async def unhandled_error(request, exc):
+    return PlainTextResponse("Internal Server Error", status_code=500, headers={"X-Request-ID": request.state.request_id})
+
 app.include_router(identity_switch_router, prefix=settings.API_PREFIX)
 app.include_router(auth_router, prefix=settings.API_PREFIX)
 app.include_router(performance_auth_router, prefix=settings.API_PREFIX)

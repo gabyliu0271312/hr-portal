@@ -12,7 +12,7 @@
       @select-node="selectNode"
     >
       <template v-if="reviewNavigationError" #cycle-actions>
-        <p role="alert">{{ reviewNavigationError }} <button type="button" @click="loadReviewNavigation(projectContext.activeCycleId)">重试</button></p>
+        <p role="alert">{{ reviewNavigationError }} <UiButton variant="link" @click="loadReviewNavigation(projectContext.activeCycleId)">重试</UiButton></p>
       </template>
     </PerformanceReviewCategorySidebar>
     <PerformanceResultScopeView v-if="resultScopeKind && projectContext.activeCycleId" v-show="!entryLoading" :kind="resultScopeKind" :cycle-id="projectContext.activeCycleId" :cycle-name="projectContext.navigation?.active_cycle?.cycle_name" />
@@ -35,6 +35,8 @@
       :template-name="overview?.template_name || ''"
       ref="reviewContent"
       :node="selectedNode"
+      :notice-key="typeof route.query.notice === 'string' && route.query.node === selectedNode?.node_id ? route.query.notice : undefined"
+      @clear-notice-filter="router.replace({ query: { ...route.query, notice: undefined } })"
       :manager-return="managerReturn"
       :stable-loading="teamNodeSelected"
       :feedback-sources="selectedNode && isReviewer360Node(selectedNode) ? reviewer360Sources : undefined"
@@ -54,14 +56,14 @@
       </template>
       <div v-if="selectedNode?.node_type === 'result_view'" class="review-results" aria-label="我的绩效结果">
         <div v-if="resultLoading" role="status">正在加载绩效结果…</div>
-        <div v-else-if="resultError" role="alert">{{ resultError }} <button type="button" @click="loadMyResults">重新加载</button></div>
+        <div v-else-if="resultError" role="alert">{{ resultError }} <UiButton variant="link" @click="loadMyResults">重新加载</UiButton></div>
         <template v-else>
           <PerformanceResultReconsideration v-if="activeProjectId" :key="`${activeProjectId}-${selectedNodeId}`" ref="reconsiderationPanel" :project-id="activeProjectId" :status="reconsideration" :expired="reconsiderationExpired" :loading="reconsiderationLoading" :load-error="reconsiderationError" @retry="loadReconsideration()" @updated="reconsideration = $event" @busy="reconsiderationBusy = $event" />
           <div v-if="!hasResultContent">暂无可查看的绩效结果</div>
           <section v-for="region in visibleResultRegions" :key="region.key" class="result-region" :data-region-id="region.key" :aria-label="region.title">
             <h3 v-if="region.kind === 'reference' && region.reference_kind !== 'reviewer_360'">{{ region.title }}</h3>
             <PerformanceResultReviewer360Block v-if="region.reference_kind === 'reviewer_360'" :title="region.title" :contents="region.contents" :visibility="region.visibility" :detail-mode="region.detail_mode" />
-            <PerformanceOkrPanel v-else-if="region.reference_kind === 'okr'" :okr="region.okr || null" :okrs="region.okrs || []" />
+            <PerformanceOkrPanel v-else-if="region.reference_kind === 'okr'" :okr="region.okr || null" :okrs="region.okrs || []" :period-options="region.okr_periods" :error="region.okr_error" @retry="loadMyResults" />
             <PerformanceMoreReference v-else-if="region.reference_kind === 'more_reference'" runtime heading-tag="h4" :units="region.more_reference_units" />
             <template v-else>
               <PerformanceTemplateRenderer v-for="content in region.contents" :key="content.task_id" mode="readonly" :sections="content.form_schema" :answers="content.answers" />
@@ -109,6 +111,7 @@ import {
   type PerformanceReviewOverview,
   type PerformanceResultRegion,
 } from '@/api/performance'
+import UiButton from '@/components/ui/UiButton.vue'
 import PerformanceLoadingIndicator from '@/components/performance/PerformanceLoadingIndicator.vue'
 import PerformanceSearchSelect from '@/components/performance/PerformanceSearchSelect.vue'
 import PerformanceMemberReminderDialog from '@/components/performance/PerformanceMemberReminderDialog.vue'
@@ -320,7 +323,7 @@ const calibrationSelected = computed(() => selectedNode.value?.node_type === 'ca
 const sidebarNodeId = computed(() => resultScopeKind.value ? selectedNodeId.value : calibrationSelected.value ? '__calibration__'
   : isReviewer360Node(selectedNode.value || {}) ? '__reviewer-360__' : selectedStageKey.value || `${activeProjectId.value}:${selectedNodeId.value}`)
 const entryLoading = computed(() => loading.value && !projectContext.navigationReady && !(calibrationSelected.value && projectContext.activeCycleId))
-watch([activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
+watch([employeeSwitchEpoch, activeProjectId, () => selectedNode.value?.node_id, () => selectedNode.value?.node_type], () => { void loadMyResults() })
 const drawerMember = ref<{ node: PerformanceReviewNode; member: PerformanceReviewMemberContext; task_id: number; active_tab: string; memberListEntry?: boolean } | null>(null)
 const drawerOpen = ref(false)
 const drawerDetailLoader = computed(() => {
@@ -573,7 +576,7 @@ async function selectNode(node: ReviewNavigationNode) {
   }
   if (activeProjectId.value) projectContext.setSelectedReviewNode(activeProjectId.value, node.node_id)
   drawerMember.value = null
-  const { task_id: _taskId, entry: _entry, tab: _tab, calibration_open: _calibrationOpen, calibration_scope: _calibrationScope, calibration_tab: _calibrationTab, ...query } = clearDrawerQuery()
+  const { notice: _notice, task_id: _taskId, entry: _entry, tab: _tab, calibration_open: _calibrationOpen, calibration_scope: _calibrationScope, calibration_tab: _calibrationTab, ...query } = clearDrawerQuery()
   await router.replace({ query: { ...query, project_id: String(activeProjectId.value || ''), node: node.node_id } })
 }
 async function openNode(node: PerformanceReviewNode) {
@@ -684,6 +687,7 @@ onMounted(async () => {
     selectedNodeId.value = resultScopeNodes.value.find(node => node.node_id === route.query.node)?.node_id || ''
     if (!selectedNodeId.value) { error.value = '当前评估环节不存在或无权查看'; loading.value = false; return }
     await router.replace({ query: { cycle_id: String(projectContext.activeCycleId), node: selectedNodeId.value, tab: route.query.tab,
+      ...(selectedNodeId.value === TEAM_RESULT_NODE_ID && route.query.notice ? { notice: route.query.notice } : {}),
       ...(route.query.member_project_id ? { member_project_id: route.query.member_project_id, employee_no: route.query.employee_no, rootReviewId: route.query.rootReviewId, activeTab: route.query.activeTab } : {}),
     } })
   }
@@ -723,12 +727,12 @@ onMounted(async () => {
 .review-pane-loading { flex: 1; min-block-size: var(--performance-tab-loading-content-height); }
 .review-results{min-width:0;width:100%;color:var(--color-text-primary)}
 .result-region{min-width:0}.result-region + .result-region{margin-top:var(--spacing-4)}
-.result-region > h3{margin:0 0 16px;font-size:16px;line-height:24px;font-weight:600}
+.result-region > h3{margin:0 0 var(--spacing-4);font-size:var(--font-size-lg);line-height:var(--performance-header-title-line-height);font-weight:var(--performance-header-title-weight)}
 .result-region > .performance-template-renderer + .performance-template-renderer{margin-top:var(--spacing-4)}
 .result-region > p{color:var(--color-text-secondary)}
-.result-reconsideration-action{margin-top:24px;padding-top:16px;border-top:1px solid var(--color-border)}
-.result-reconsideration-action p{margin:0 0 12px;line-height:22px;color:var(--color-text-secondary)}
-.result-reconsideration-action span{color:var(--color-text-secondary);font-size:14px}
+.result-reconsideration-action{margin-top:var(--spacing-6);padding-top:var(--spacing-4);border-top:var(--ui-control-border-width) solid var(--color-border)}
+.result-reconsideration-action p{margin:0 0 var(--spacing-3);line-height:var(--page-title-desc-line-height);color:var(--color-text-secondary)}
+.result-reconsideration-action span{color:var(--color-text-secondary);font-size:var(--font-size-md)}
 .review-page { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--performance-page-surface); }
-@media (max-width: 720px) { .review-page { display: block; } }
+@media (max-width: 45em) { .review-page { display: block; } }
 </style>

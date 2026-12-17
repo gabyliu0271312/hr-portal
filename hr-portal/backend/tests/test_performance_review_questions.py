@@ -1,15 +1,22 @@
+from dataclasses import replace
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import create_engine, select
 
+from app.identity_switch.service import SwitchCall, current_switch
 from app.performance.auth_context import PerformanceAccessContext
-from app.performance.models import PerformanceReviewQuestion, PerformanceReviewRule
+from app.performance.models import PerformanceAuditEvent, PerformanceReviewQuestion, PerformanceReviewRule
 from app.performance.review_router import (
     ReviewQuestionCreateRequest,
     ReviewRuleWriteRequest,
     _config_summary,
     _active_rule,
+    _employee_creator_filter,
+    _hydrate_rule_creators,
+    _rule_option,
     _score_bounds,
     _sub_question_option,
     create_review_question,
@@ -31,6 +38,7 @@ class _Db:
         self.question = None
         self.commits = 0
         self.get_calls = []
+        self.events = []
 
     async def get(self, model, value, **kwargs):
         self.get_calls.append((model, value, kwargs))
@@ -44,13 +52,18 @@ class _Db:
         return _Result(9001 if self.used else None)
 
     def add(self, value):
-        self.question = value
+        if isinstance(value, PerformanceAuditEvent):
+            self.events.append(value)
+        else:
+            self.question = value
+
+    async def flush(self):
+        self.question.id = 501
 
     async def commit(self):
         self.commits += 1
 
     async def refresh(self, value):
-        value.id = 501
         value.created_at = datetime.now(UTC)
         value.updated_at = value.created_at
 
@@ -205,6 +218,10 @@ async def test_question_description_update_validates_rule_and_commits_atomically
     )
     assert db.commits == 1
     assert result.rule.config["levels"][0]["description"] == "结果未达标"
+    assert [(e.event_type, e.subject_ref, e.after_state) for e in db.events] == [
+        ("REVIEW_QUESTION_CREATED", str(result.id), {}),
+        ("REVIEW_RULE_UPDATED", str(rule.id), {"changed_fields": ["config.levels.description"], "source_question_id": result.id}),
+    ]
 
     with pytest.raises(HTTPException) as exc:
         await create_review_question(
@@ -213,6 +230,7 @@ async def test_question_description_update_validates_rule_and_commits_atomically
         )
     assert exc.value.status_code == 422
     assert db.commits == 1
+    assert len(db.events) == 2
     assert rule.config["levels"][0]["description"] == "结果未达标"
 
 
@@ -220,15 +238,42 @@ async def test_question_description_update_validates_rule_and_commits_atomically
 async def test_question_edit_updates_description_in_the_same_commit():
     rule = _rule(config={"levels": [{"id": "a", "code": "1星", "name": "不合格", "description": "旧说明"}]})
     question = _question(is_sub_question=False)
+    question.created_by_type, question.created_by_ref = "PORTAL_USER", "77"
     db = _Db(rule=rule, parent=question)
-    result = await update_review_question(
-        question.id,
-        ReviewQuestionCreateRequest(name="更新评级", type="regular", rule_id=rule.id, level_descriptions={"a": "新说明"}),
-        _context(), db,
-    )
+    payload = ReviewQuestionCreateRequest(name="更新评级", remark="不应进入审计的评语", type="regular", rule_id=rule.id, level_descriptions={"a": "新说明"})
+    result = await update_review_question(question.id, payload, _context(), db)
     assert db.commits == 1
     assert result.rule.config["levels"][0]["description"] == "新说明"
     assert question.name == "更新评级"
+    assert (question.created_by_type, question.created_by_ref) == ("PORTAL_USER", "77")
+    assert [(e.event_type, e.subject_type, e.subject_ref, e.after_state) for e in db.events] == [
+        ("REVIEW_QUESTION_UPDATED", "REVIEW_QUESTION", "201", {"changed_fields": ["name", "remark"]}),
+        ("REVIEW_RULE_UPDATED", "REVIEW_RULE", "101", {"changed_fields": ["config.levels.description"], "source_question_id": 201}),
+    ]
+    assert all((e.actor_type, e.actor_ref, e.before_state) == ("SYSTEM_ACCOUNT", "1", {}) for e in db.events)
+    await update_review_question(question.id, payload, _context(), db)
+    assert len(db.events) == 2
+    await update_review_question(question.id, payload.model_copy(update={"level_descriptions": {"a": "仅变更规则说明"}}), _context(), db)
+    assert [e.event_type for e in db.events[2:]] == ["REVIEW_RULE_UPDATED"]
+
+
+@pytest.mark.asyncio
+async def test_shared_rule_audit_failure_prevents_question_commit(monkeypatch):
+    rule = _rule(config={"levels": [{"id": "a"}]})
+    db = _Db(rule=rule)
+    add = db.add
+
+    def reject_rule_event(value):
+        if isinstance(value, PerformanceAuditEvent) and value.subject_type == "REVIEW_RULE":
+            raise RuntimeError("audit unavailable")
+        add(value)
+
+    monkeypatch.setattr(db, "add", reject_rule_event)
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        await create_review_question(ReviewQuestionCreateRequest(
+            name="新题目", type="regular", rule_id=rule.id, level_descriptions={"a": "新说明"},
+        ), _context(), db)
+    assert db.commits == 0
 
 
 @pytest.mark.asyncio
@@ -314,8 +359,115 @@ async def test_create_review_rule_persists_configuration_and_remark():
     assert db.question.config["method"] == "在固定分值选项内选择评分"
     assert db.question.remark == "规则说明"
     assert result.name == "新建规则"
+    assert [(e.event_type, e.subject_type, e.subject_ref, e.after_state) for e in db.events] == [
+        ("REVIEW_RULE_CREATED", "REVIEW_RULE", str(result.id), {}),
+    ]
     assert result.is_used is False
     assert result.deletable is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind,subject_id,employee_no,expected', [
+    ('EMPLOYEE', -17, '007', ('EMPLOYEE', '007')),
+    ('EMPLOYEE', -37, '-17', ('EMPLOYEE', '-17')),
+    ('PORTAL_USER', 17, '007', ('EMPLOYEE', '007')),
+    ('PORTAL_USER', 17, None, ('PORTAL_USER', '17')),
+    ('SYSTEM_ACCOUNT', 17, None, ('SYSTEM_ACCOUNT', '17')),
+])
+async def test_rule_creator_uses_authenticated_identity(kind, subject_id, employee_no, expected):
+    context = replace(_context(), subject_type=kind, subject_id=subject_id,
+                      effective_employee_no=employee_no, feishu_employee_session=bool(employee_no))
+    db = _Db(rule=_rule())
+    result = await create_review_rule(_write_payload(db.rule), context, db)
+    assert (db.question.created_by_type, db.question.created_by_ref) == expected
+    assert (db.events[0].actor_type, db.events[0].actor_ref) == expected
+    assert result.creator == expected[1]
+    if employee_no == '-17':
+        assert db.events[0].after_state['creator_employee_no'] == employee_no
+
+
+@pytest.mark.asyncio
+async def test_switched_rule_creator_is_business_employee_not_operator():
+    db = _Db(rule=_rule())
+    context = replace(_context(), subject_type='EMPLOYEE', subject_id=0, effective_employee_no='E8',
+                      operator_user_id=7, switch_session_id='s')
+    token = current_switch.set(SwitchCall('s', 7, 'E8', 'r', '/performance/review-rules'))
+    try:
+        await create_review_rule(_write_payload(db.rule), context, db)
+    finally:
+        current_switch.reset(token)
+    assert (db.question.created_by_type, db.question.created_by_ref) == ('EMPLOYEE', 'E8')
+    event = db.events[0]
+    assert (event.actor_type, event.actor_ref) == ('PORTAL_USER', '7')
+    assert event.after_state['identity_switch']['business_actor_ref'] == 'E8'
+
+
+def test_employee_creator_filter_never_matches_colliding_accounts_or_legacy_session_ids():
+    with create_engine('sqlite://').begin() as con:
+        con.exec_driver_sql('CREATE TABLE performance_review_rules (id INTEGER, created_by_type TEXT, created_by_ref TEXT)')
+        con.exec_driver_sql('INSERT INTO performance_review_rules VALUES (?, ?, ?)', [
+            (1, 'EMPLOYEE', '7'), (2, 'EMPLOYEE', '007'), (3, 'PORTAL_USER', '7'), (4, 'SYSTEM_ACCOUNT', '7'),
+            (5, 'EMPLOYEE', '-7'), (6, 'EMPLOYEE', '0'), (7, 'EMPLOYEE', '-7'),
+        ])
+        con.exec_driver_sql('CREATE TABLE performance_audit_events (id INTEGER, event_type TEXT, subject_type TEXT, subject_ref TEXT, after_state JSON)')
+        con.exec_driver_sql('INSERT INTO performance_audit_events VALUES (?, ?, ?, ?, ?)', [
+            (1, 'REVIEW_RULE_CREATED', 'REVIEW_RULE', '5', '{}'),
+            (2, 'REVIEW_RULE_CREATED', 'REVIEW_RULE', '7', '{"creator_employee_no":"-7"}'),
+        ])
+        for ref, ids in [('7', [1]), ('007', [2]), ('-7', [7]), ('0', [])]:
+            assert list(con.scalars(select(PerformanceReviewRule.id).where(_employee_creator_filter(ref)))) == ids
+
+
+@pytest.mark.asyncio
+async def test_rule_creator_read_uses_typed_avatar_keys_and_skips_unresolved_history(monkeypatch):
+    async def load(db, *, employee_nos, portal_user_ids):
+        assert employee_nos == {'17'} and portal_user_ids == {17}
+        return {'17': {'avatar_url': 'employee'}, 17: {'avatar_url': 'portal'}}
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', load)
+    rules = [_rule() for _ in range(5)]
+    for rule, identity in zip(rules, [('EMPLOYEE', '17'), ('PORTAL_USER', '17'), ('SYSTEM_ACCOUNT', '17'),
+                                      ('EMPLOYEE', '-17'), ('EMPLOYEE', '0')]):
+        rule.created_by_type, rule.created_by_ref = identity
+    for index, rule in enumerate(rules, 1):
+        rule.id = index
+    items = [_rule_option(rule, is_used=False) for rule in rules]
+    db = AsyncMock()
+    db.execute.return_value = Mock(scalars=lambda: [])
+    await _hydrate_rule_creators(db, items, rules)
+    assert [item.creator_avatar_url for item in items] == ['employee', 'portal', None, None, None]
+
+
+@pytest.mark.asyncio
+async def test_rule_creator_http_reopen_and_permission_denial(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.core.db import get_session
+    from app.performance.auth_context import get_performance_access_context
+    from app.performance.review_router import router
+
+    db = _Db(rule=_rule())
+    context = replace(_context(), subject_type='EMPLOYEE', subject_id=-71, effective_employee_no='007', feishu_employee_session=True)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_performance_access_context] = lambda: context
+    app.dependency_overrides[get_session] = lambda: db
+    avatars = AsyncMock(return_value={'007': {'avatar_url': 'local-avatar'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatars)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+        payload = {'name': '规则', 'review_type': '评级'}
+        created = await client.post('/performance/review-rules', json=payload)
+        assert created.status_code == 201 and created.json()['creator'] == '007'
+        db.rule = db.question
+        path = f'/performance/review-rules/{db.rule.id}'
+        reopened = await client.get(path)
+        assert reopened.status_code == 200
+        assert (reopened.json()['creator'], reopened.json()['creator_avatar_url']) == ('007', 'local-avatar')
+        context = replace(context, permission_codes=())
+        assert (await client.get(path)).status_code == 403
+        assert (await client.get('/performance/review-rules?creator=007')).status_code == 403
+        assert (await client.post('/performance/review-rules', json=payload)).status_code == 403
+        assert db.commits == 1
+        avatars.assert_awaited_once_with(db, employee_nos={'007'}, portal_user_ids=set())
 
 
 def _write_payload(rule: PerformanceReviewRule, *, name=None, review_type=None, config=None, remark=None):
@@ -330,6 +482,7 @@ def _write_payload(rule: PerformanceReviewRule, *, name=None, review_type=None, 
 @pytest.mark.asyncio
 async def test_unused_rule_allows_type_change_and_soft_delete():
     rule = _rule(config={"levels": []})
+    rule.created_by_type, rule.created_by_ref, rule.remark = "PORTAL_USER", "77", "规则评语"
     db = _Db(rule=rule)
 
     result = await update_review_rule(
@@ -345,6 +498,12 @@ async def test_unused_rule_allows_type_change_and_soft_delete():
     response = await delete_review_rule(rule.id, _context(), db)
     assert response.status_code == 204
     assert rule.status == "inactive"
+    assert (rule.created_by_type, rule.created_by_ref) == ("PORTAL_USER", "77")
+    assert [(e.event_type, e.subject_ref, e.after_state) for e in db.events] == [
+        ("REVIEW_RULE_UPDATED", "101", {"changed_fields": ["config", "review_type"]}),
+        ("REVIEW_RULE_DELETED", "101", {"changed_fields": ["status"]}),
+    ]
+    assert all((e.actor_type, e.actor_ref, e.before_state) == ("SYSTEM_ACCOUNT", "1", {}) for e in db.events)
 
 
 @pytest.mark.asyncio
@@ -536,6 +695,7 @@ class _DeleteDb:
         self.deleted = None
         self.commits = 0
         self.get_calls = []
+        self.events = []
 
     async def get(self, model, value, **kwargs):
         self.get_calls.append((model, value, kwargs))
@@ -552,6 +712,9 @@ class _DeleteDb:
         if "parent_question_id IN" in sql:
             return _DeleteResult([self.question.id] if self.children and self.question else [])
         return _DeleteResult([(self.question, _rule())] if self.question else [])
+
+    def add(self, value):
+        self.events.append(value)
 
     async def delete(self, question):
         self.deleted = question
@@ -598,6 +761,7 @@ async def test_delete_unused_question_persists_and_list_does_not_return_it():
     assert response.status_code == 204
     assert db.deleted is question
     assert db.commits == 1
+    assert [(e.event_type, e.subject_ref, e.after_state) for e in db.events] == [("REVIEW_QUESTION_DELETED", "201", {})]
     assert db.get_calls[0][2] == {"with_for_update": True}
     assert (await list_review_questions(review_type=None, _=_context(), db=db)).items == []
 

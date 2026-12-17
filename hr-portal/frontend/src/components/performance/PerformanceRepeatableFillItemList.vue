@@ -113,15 +113,13 @@ const dragAnnouncement = ref('')
 const hoveredItemId = ref<string | null>(null)
 function leaveItem(itemId: string) { if (hoveredItemId.value === itemId) hoveredItemId.value = null }
 const controlsVisible = computed(() => props.items.length >= 2)
-const questionTypeOptions = [{ value: 'text', label: '文本型填写题' }, { value: 'tag', label: '标签型填写题' }, { value: 'single', label: '单选组' }]
+const questionTypeOptions = [{ value: 'text', label: '文本型填写题' }, { value: 'tag', label: '标签型填写题' }]
 function itemTitle(item: FillItem) { return item.kind === 'prompt' ? '提示' : item.kind === 'rating' ? '评估项' : '填写项' }
 function startPointerDrag(event: PointerEvent) { sortableListRef.value?.startPointerDrag(event) }
 function setQuestionType(id: string, questionType: string) {
-  const type = questionType === 'tag' ? 'tag' : questionType === 'single' ? 'single' : 'text'
+  if (questionType !== 'text' && questionType !== 'tag') return
   emit('update:items', props.items.map(item => item.id === id ? {
-    ...item, questionType: type, tagOptionId: '', defaultAll: false,
-    /* 单选组默认给两个空选项，保证配置面板一打开就能填 */
-    options: type === 'single' ? [{ id: `${item.id}-option-1`, label: '' }, { id: `${item.id}-option-2`, label: '' }] : undefined,
+    ...item, questionType, tagOptionId: '', defaultAll: false, options: undefined,
   } : item))
 }
 function updateItemOptions(item: FillItem, options: Array<{ id: string; label: string }>) {
@@ -147,11 +145,11 @@ function selectRating(item: FillItem, value: string) { const option = props.rati
 .has-horizontal-handle{position:relative}
 .has-horizontal-handle:focus-within .performance-horizontal-drag-handle{opacity:1;pointer-events:auto}
 .has-horizontal-handle .performance-horizontal-drag-handle{position:absolute;top:0;left:0}
-.has-horizontal-handle .config-box__heading{padding-top:24px}
+.has-horizontal-handle .config-box__heading{padding-top:var(--spacing-6)}
 .repeatable-fill-item-list { display: flex; flex-direction: column; }
 .config-box { border: var(--ui-control-border-width) solid var(--performance-content-option-card-border); border-radius: var(--radius-md); }
 .saved-item { overflow: hidden; }
-.config-box__heading { display: flex; align-items: center; min-height: 42px; padding: var(--spacing-25) var(--spacing-3) var(--spacing-25) var(--spacing-5); box-sizing: border-box; background: var(--performance-evaluation-rule-surface); color: var(--color-text-tertiary); }
+.config-box__heading { display: flex; align-items: center; min-height: var(--performance-assessment-editor-row-height); padding: var(--spacing-25) var(--spacing-3) var(--spacing-25) var(--spacing-5); box-sizing: border-box; background: var(--performance-evaluation-rule-surface); color: var(--color-text-tertiary); }
 .item-card__title { flex: 1; font-size: var(--font-size-xs); font-weight: var(--font-weight-normal); line-height: var(--line-height-base); }
 .item-card__actions { display: flex; align-items: center; }
 .item-card__actions button { display: grid; place-items: center; width: var(--spacing-6); height: var(--spacing-6); padding: var(--spacing-1); border: 0; background: transparent; color: var(--color-text-tertiary); cursor: pointer; }
@@ -168,11 +166,11 @@ function selectRating(item: FillItem, value: string) { const option = props.rati
 .single-options__remove { display: inline-flex; align-items: center; justify-content: center; width: var(--performance-control-height); height: var(--performance-control-height); padding: 0; border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); background: var(--color-bg-card); color: var(--color-text-tertiary); cursor: pointer; }
 .single-options__remove:disabled { color: var(--color-border); cursor: not-allowed; }
 .single-options__add { display: inline-flex; align-items: center; gap: var(--spacing-1); align-self: flex-start; height: var(--performance-control-height); padding: 0 var(--spacing-3); border: var(--ui-control-border-width) solid var(--performance-field-border); border-radius: var(--radius-md); background: var(--color-bg-card); font-family: inherit; font-size: var(--font-size-md); color: var(--color-text-primary); cursor: pointer; }
-.fill-item-fields .inside-select, .saved-item > .inside-select { margin: 18px 20px; }
-.fill-item-fields .default-all { margin: 16px 0 0; }
-.drag-instruction, .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.fill-item-fields .inside-select, .saved-item > .inside-select { margin: var(--performance-input-field-gap) var(--spacing-5); }
+.fill-item-fields .default-all { margin: var(--spacing-4) 0 0; }
+.drag-instruction, .sr-only { position: absolute; width: var(--ui-visually-hidden-size); height: var(--ui-visually-hidden-size); padding: 0; margin: calc(-1 * var(--ui-visually-hidden-size)); overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .add-area { margin-top: var(--spacing-2); }
-.add-button { display: flex; align-items: center; justify-content: center; gap: var(--spacing-1); width: 100%; height: 46px; border: 0; background: var(--ui-page-background); color: var(--color-primary-active); font: inherit; cursor: pointer; }
+.add-button { display: flex; align-items: center; justify-content: center; gap: var(--spacing-1); width: 100%; height: var(--performance-assessment-editor-add-height); border: 0; background: var(--ui-page-background); color: var(--color-primary-active); font: inherit; cursor: pointer; }
 .add-button:hover, .add-button:focus-visible { background: var(--color-surface-disabled); outline: 0; }
 .add-button svg { width: var(--performance-inline-choice-icon-size); }
 </style>

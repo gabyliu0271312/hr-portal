@@ -42,6 +42,34 @@ describe('scoped member/content assembly', () => {
     expect(wrapper.findComponent(PerformanceDistributionTips).exists()).toBe(false)
     wrapper.unmount()
   })
+  it('correlates only same-scope retries and logs no request or response data', async () => {
+    const { api, distributionTrace } = await import('@/api/client')
+    const { AxiosError, CanceledError } = await import('axios')
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const trace = distributionTrace()
+    const path = '/performance/workbench/tasks/private-node/distribution-tips'
+    const load = (mode: string) => api.get(path, { params: { scope_key: 'private-scope' }, adapter: async config => {
+      if (mode === 'timeout') throw new AxiosError('private-message', 'ECONNABORTED', config)
+      if (mode === 'cancel') throw Object.assign(new CanceledError('private-message'), { config })
+      return { status: 200, statusText: 'OK', data: 'private-response', headers: { 'x-request-id': config.headers.get('X-Request-ID') }, config }
+    } })
+    try {
+      await expect(trace(() => load('timeout'), () => false)).rejects.toThrow()
+      const response = await trace(() => load('ok'), () => false, true)
+      await expect(trace(() => load('cancel'), () => false)).rejects.toThrow()
+      await trace(() => load('ok'), () => true)
+      const events = log.mock.calls.filter(([tag]) => tag === 'request_trace').map(([, event]) => event as Record<string, any>)
+      expect(events.map(e => e.result)).toEqual(['timeout', 'success', 'cancel', 'stale'])
+      expect(events.map(e => e.attempt)).toEqual(['first', 'retry', 'first', 'first'])
+      expect(events[1].operation_id).toBe(events[0].operation_id)
+      expect(events[2].operation_id).not.toBe(events[1].operation_id)
+      expect(new Set(events.map(e => e.request_id)).size).toBe(4)
+      expect(response.config.headers.get('X-Operation-ID')).toBe(events[0].operation_id)
+      expect(response.config.headers.get('X-Request-Attempt')).toBe('retry')
+      expect(events[1]).toMatchObject({ request_id: response.headers['x-request-id'], status: 200 })
+      expect(JSON.stringify(events)).not.toContain('private-')
+    } finally { log.mockRestore() }
+  })
   it('labels absent analysis integration without rendering a success placeholder', () => {
     const wrapper = mount(CalibrationScopeContent, { props: { scope: task('A'), cycleId: 3, tab: 'matrix' }, ...options })
     expect(wrapper.text()).toContain('矩阵分析尚未接入当前校准任务')

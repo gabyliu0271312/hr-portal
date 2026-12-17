@@ -11,6 +11,7 @@ from sqlalchemy.ext.compiler import compiles, deregister
 from sqlalchemy.orm import Session
 
 from app.performance import calibration_workspace_service as workspace, calibration_completion_service as completion, projects_router as routes, models
+from app.performance.projects_router import _effective_member_result as real_member_result
 from tests.test_performance_user_authorization import AsyncDb
 
 
@@ -48,6 +49,8 @@ def data(monkeypatch):
     session.add_all([models.PerformanceAuthorizationSnapshotPerson(id=index, snapshot_id=1, employee_no=employee, display_name=f"姓名{employee}") for index, employee in enumerate(("E1", "E2", "H", "SECRET"), 1)])
     session.commit()
     db = AsyncDb(session)
+    from app.performance import self_exclusion
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(side_effect=lambda *_: {actor.actor_ref}))
     monkeypatch.setattr(routes, "resolve_trusted_performance_actor", AsyncMock(side_effect=lambda *_args, **_kwargs: actor))
     monkeypatch.setattr(routes, "_self_summary_task", AsyncMock(side_effect=lambda identity, *_args, **_kwargs: (session.get(models.PerformanceNodeTask, identity), nodes[0])))
     monkeypatch.setattr(routes, "_get_cycle", AsyncMock(return_value=SimpleNamespace(cycle_ref="c")))
@@ -65,6 +68,83 @@ def formal_results(data):
     data.session.add(models.PerformanceProjectNodeSnapshot(id=91, project_id=1, node_id="final", node_type="evaluation", name="终评", node_order=1, config={"template": {"include_final_result": True}}))
     data.session.commit()
     return {member.employee_no: member for member in data.session.scalars(select(models.PerformanceProjectMember).where(models.PerformanceProjectMember.snapshot_id == 100))}
+
+
+def test_self_calibration_excludes_pairs_per_phase_and_incremental_source():
+    from app.performance.calibration_service import calibration_skipped_for_self, extend_calibration_member, resolve_calibration
+
+    def rule(identity, *handlers):
+        return {"rule_id": identity, "scope": "PROJECT_ALL", "subject_groups": [{"conditions": [
+            {"field": "employee", "operator": "INCLUDE", "values": list(handlers)}]}]}
+
+    phases = [{"phase_id": "one", "rules": [rule("a", "A")]}]
+    flow = {"node_settings": {"cal": {"calibration": {"phases": phases}}}}
+    people = {employee: SimpleNamespace() for employee in ("A", "C", "D")}
+    node = SimpleNamespace(node_id="cal", node_type="calibration", config={})
+    first = resolve_calibration({"node_id": "cal"}, flow, people, ["A"], require_complete=True)
+    node.config = {"calibration": first}
+    assert first["phases"][0]["assignments"] == []
+    assert calibration_skipped_for_self(node, "A") and not calibration_skipped_for_self(node, "D")
+    assert routes._previous_finished("A", node, []) and not routes._previous_finished("D", node, [])
+    phases.append({"phase_id": "two", "rules": [rule("b", "A", "C"), rule("c", "C")]})
+    frozen = resolve_calibration({"node_id": "cal"}, flow, people, ["D"], require_complete=True)
+    node.config = {"calibration": frozen}
+    added, delta = extend_calibration_member(node, flow, people, ["D"], "A")
+    assert delta[0]["assignments"] == []
+    assert [(row["handler_ref"], row["employee_no"], row["source_rule_ids"]) for row in delta[1]["assignments"]] == [("C", "A", ["b", "c"])]
+    assert not calibration_skipped_for_self(SimpleNamespace(config={"calibration": added}), "A")
+    assert all(item["handler_ref"] != item["employee_no"] for phase in added["phases"] for source in phase["rule_sources"] for item in source["assignments"])
+    phases[0]["rules"] = []
+    with pytest.raises(ValueError, match="校准规则"):
+        resolve_calibration({"node_id": "cal"}, flow, people, ["A"], require_complete=True)
+
+
+@pytest.mark.asyncio
+async def test_started_calibration_preview_omits_hidden_unassigned_and_internal_markers(data, monkeypatch):
+    from app.performance.project_service import PerformanceProjectService
+    service = PerformanceProjectService(data.db)
+    project = data.projects[0]
+    monkeypatch.setattr(service, "serialize", lambda *_: {})
+    monkeypatch.setattr(service, "_validate_payload", lambda *_: (None, None, None, {}))
+    monkeypatch.setattr(service, "project_audience", AsyncMock(return_value=([], [SimpleNamespace(employee_no=no) for no in ("E1", "E2", "SECRET")], [])))
+    frozen = deepcopy(data.nodes[0].config)
+    source = frozen["calibration"]["phases"][0]["rule_sources"][0]
+    source.update(self_excluded=["SECRET"], assignments=[{"employee_no": "E1"}, {"employee_no": "E2"}])
+    data.nodes[0].config = frozen
+    data.session.commit()
+    result = (await service.calibration_preview(project, {}, excluded={"SECRET", "E1"}))["cal"]
+    assert result["assigned_count"] == result["evaluated_count"] == 1
+    assert result["unassigned_count"] == 0 and "self_excluded" not in str(result)
+    assert "E1" not in str(result) and "SECRET" not in str(result)
+    assert source["self_excluded"] == ["SECRET"] and len(source["assignments"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_switched_calibration_cannot_complete_operator_task_or_read_scope_names(data, monkeypatch):
+    from app.performance import self_exclusion
+    snapshot = deepcopy(data.nodes[0].config)
+    rule = snapshot["calibration"]["phases"][0]["rule_sources"][0]["rule"]
+    rule.update(scope="RULE", scope_groups=[{"conditions": [{"field": "employee", "operator": "INCLUDE", "values": ["E1", "E2"]}]}])
+    data.nodes[0].config = snapshot
+    data.session.commit()
+    original = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+    switched = object()
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(side_effect=lambda db, context, cycle: {"H", "E1"} if context is switched else {"H"}))
+    result = await workspace.list_scopes(data.db, 1, switched)
+    assert result["pending_member_count"] == 2 and len(result["tasks"]) == 4
+    row = result["tasks"][0]
+    assert row["member_count"] == 1 and "E1" not in str(row)
+    assert rule["scope_groups"][0]["conditions"][0]["values"] == ["E1", "E2"]
+    with pytest.raises(HTTPException) as denied:
+        await workspace.resolve_scope(data.db, 1, "cal", original[1]["scope_key"], switched)
+    assert denied.value.status_code == 404
+    payload = routes.CalibrationCompletionPayload(node_id="cal", phase_id="p1", scope_key=row["scope_key"])
+    preview = await completion.preview_completion(data.db, 1, payload, switched)
+    assert preview["total_count"] == 1
+    await completion.confirm_completion(data.db, 1, routes.CalibrationCompletionConfirmPayload(**payload.model_dump(), scope_version=preview["scope_version"]), switched)
+    assert data.tasks[0].calibration_completed_at is None and data.tasks[1].calibration_completed_at is not None
+    direct = await completion.preview_completion(data.db, 1, payload, None)
+    assert direct["total_count"] == 2 and direct["completed_count"] == 1 and not direct["completed"]
 
 
 @pytest.mark.asyncio
@@ -89,6 +169,103 @@ async def test_multiple_projects_phases_and_rules_have_distinct_scopes(data, mon
     routes._self_summary_task.assert_not_awaited()
     data.actor.actor_ref = "OUTSIDER"
     assert (await workspace.list_scopes(data.db, 1, None))["tasks"] == []
+
+
+@pytest.mark.asyncio
+async def test_list_scopes_reads_only_referenced_snapshot_names_in_first_seen_order(data, monkeypatch):
+    person = models.PerformanceAuthorizationSnapshotPerson
+    data.session.add(models.PerformanceAuthorizationSnapshot(id=2, cycle_ref="other", status="LOCKED"))
+    for identity, source in ((101, 2), (102, 1)):
+        data.session.add(models.PerformanceProjectMemberSnapshot(id=identity, project_id=1, cycle_ref="c", snapshot_version=identity, source_snapshot_id=source))
+    for employee in ("H", "B_ONLY", "E2", "SECRET"):
+        data.session.add(person(snapshot_id=2, employee_no=employee, display_name=f"B-{employee}"))
+    for task in (data.tasks[1], data.tasks[3]):
+        task.member_snapshot_id = 101
+    data.session.add(models.PerformanceNodeTask(project_id=1, cycle_ref="c", member_snapshot_id=102, node_snapshot_id=10, target_employee_no="E1", handler_ref="H", phase_id="p1", task_kind="calibration", status="pending"))
+    config = deepcopy(data.nodes[0].config)
+    for phase in config["calibration"]["phases"]:
+        phase["rule_sources"][0]["rule"]["scope_groups"] = [{"conditions": [{"field": "person", "values": ["B_ONLY", "MISSING"]}]}]
+    data.nodes[0].config = config
+    config = deepcopy(data.nodes[1].config)
+    config["calibration"]["phases"][0]["rule_sources"][0]["rule"]["subject_groups"][0]["conditions"][0]["values"].append("SECRET")
+    data.nodes[1].config = config
+    data.session.commit()
+
+    name_reads = []
+    execute = data.db.execute
+    async def capture(statement):
+        rows = await execute(statement)
+        if person.__tablename__ in str(statement):
+            frozen = rows.freeze()
+            name_reads.append(frozen().all())
+            return frozen()
+        return rows
+    monkeypatch.setattr(data.db, "execute", capture)
+    context = SimpleNamespace(management_role="manager")
+    monkeypatch.setattr(routes, "_project_data_scope", AsyncMock(side_effect=lambda _, project, *args: {"E1", "E2"} if project.id == 1 else set()))
+    rows = (await workspace.list_scopes(data.db, 1, context))["tasks"]
+    assert [(row["phase_id"], row["source_rule_id"]) for row in rows] == [("p1", "a"), ("p1", "b"), ("p2", "a"), ("p2", "b")]
+    assert [[(p["employee_no"], p["display_name"]) for p in row["people_options"]] for row in rows] == [
+        [("E1", "姓名E1"), ("E2", "姓名E2"), ("H", "姓名H"), ("B_ONLY", "B-B_ONLY")],
+        [("E1", "姓名E1"), ("H", "姓名H")],
+        [("E1", "姓名E1"), ("E2", "B-E2"), ("H", "B-H"), ("B_ONLY", "B-B_ONLY")],
+        [("E1", "姓名E1"), ("H", "姓名H")],
+    ]
+    assert len(name_reads) == 1
+    assert len(name_reads[0]) == 6
+    assert sorted(row[:3] for row in name_reads[0]) == sorted([(1, e, f"姓名{e}") for e in ("E1", "E2", "H")] + [(2, e, f"B-{e}") for e in ("E2", "H", "B_ONLY")])
+    routes._project_data_scope.side_effect = HTTPException(403)
+    assert await workspace.list_scopes(data.db, 1, context) == {"tasks": [], "pending_member_count": 0}
+    assert len(name_reads) == 1
+    await workspace.list_scopes(data.db, 1, None)
+    assert len(name_reads) == 2
+    assert {(row.snapshot_id, row.employee_no) for row in name_reads[1]} == {
+        (row.snapshot_id, row.employee_no) for row in name_reads[0]
+    } | {(1, "SECRET")}
+
+
+@pytest.mark.asyncio
+async def test_home_scope_avatars_only_for_visible_frozen_employee_conditions(data, monkeypatch):
+    for project, node in zip(data.projects, data.nodes):
+        config = deepcopy(node.config)
+        for phase in config['calibration']['phases']:
+            values = ['E1', 'E2', 'MISSING'] if project.id == 1 and phase['phase_id'] == 'p1' else ['SECRET']
+            source = phase['rule_sources'][0]
+            source['rule'] = {**source['rule'], 'scope': 'RULE', 'scope_groups': [{'conditions': [
+                {'field': 'employee', 'operator': 'INCLUDE', 'values': values},
+            ]}]}
+        node.config = config
+    data.tasks[2].calibration_completed_at = datetime.now(UTC)
+    people = models.PerformanceAuthorizationSnapshotPerson
+    for person in data.session.scalars(select(people).where(people.employee_no.in_(['E1', 'E2']))):
+        person.display_name = '同名'
+    data.session.commit()
+    frozen = deepcopy(data.nodes[0].config)
+    avatars = AsyncMock(return_value={'E1': {'avatar_url': '/avatar/1'}, 'E2': {'avatar_fallback_text': '乙'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatars)
+    scope = AsyncMock(side_effect=lambda _, project, *args: {'E1', 'E2'} if project.id == 1 else set())
+    monkeypatch.setattr(routes, '_project_data_scope', scope)
+    context = SimpleNamespace(management_role='manager')
+    async def home():
+        return (await routes.review_calibration_tasks(1, context, data.db))['tasks']
+
+    rows = await home()
+    avatars.assert_awaited_once_with(data.db, employee_nos={'E1', 'E2'}, portal_user_ids=set())
+    assert {row['project_id'] for row in rows} == {1}
+    assert rows[2]['history_ambiguous']
+    assert rows[0]['people_options'] == [
+        {'employee_no': 'E1', 'display_name': '同名', 'avatar_url': '/avatar/1'},
+        {'employee_no': 'E2', 'display_name': '同名', 'avatar_fallback_text': '乙'},
+        {'employee_no': 'H', 'display_name': '姓名H'},
+    ]
+    assert all('avatar_url' not in p and 'avatar_fallback_text' not in p for row in rows[1:] for p in row['people_options'])
+    avatars.return_value = {'E1': {'avatar_url': '/avatar/new'}}
+    assert (await home())[0]['people_options'][0]['avatar_url'] == '/avatar/new'
+    assert data.nodes[0].config == frozen
+    avatars.reset_mock()
+    scope.side_effect = HTTPException(403)
+    assert await home() == []
+    avatars.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -139,6 +316,556 @@ def grant(data, identity, task_id, recipient, parent=None, source="a", mode="NON
     record = models.PerformanceNodeTaskAuthorization(id=identity, project_id=1, cycle_ref="c", task_id=task_id, authorization_type="AUTHORIZE", grantor_employee_no="H", recipient_employee_no=recipient, status="ACTIVE", read_only=readonly, authorization_settings={"source_rule_id": source, "distribution_mode": mode, **({"parent_authorization_id": parent} if parent else {})})
     data.session.add(record)
     return record
+
+
+@pytest.fixture
+def management_calibration_reminders(data, monkeypatch):
+    from uuid import uuid4
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.performance import batch_reminders as batch
+    from app.performance.auth_context import PerformanceAccessContext
+    from app.scheduler.models import ScheduledJob
+
+    db, project, task = data.db, data.projects[0], data.tasks[0]
+    grant(data, 81, task.id, "SECRET")
+    grant(data, 82, task.id, "E2")
+    grant(data, 83, task.id, "E1", readonly=True)
+    data.tasks[2].revoked_at = datetime.now(UTC)
+    data.session.commit()
+    ScheduledJob.__table__.create(data.session.get_bind())
+    db.info = data.session.info
+    manager = PerformanceAccessContext(subject_type="PORTAL_USER", subject_id=8, display_name="项目管理员",
+        account_type=None, portal_entry_permissions=(), role_grants=(), permission_codes=())
+    monkeypatch.setattr(routes, "_managed_completion_projects", AsyncMock(return_value=[(project, None)]))
+    monkeypatch.setattr(batch, "load_owner", AsyncMock(return_value=manager))
+    monkeypatch.setattr(routes, "load_subject_visibility_rules", AsyncMock(return_value={"other": []}))
+    monkeypatch.setattr(routes, "resolve_subject_visibility_role", AsyncMock(return_value="other"))
+    monkeypatch.setattr(routes, "hydrate_task_people_rows", AsyncMock())
+    monkeypatch.setattr(routes, "hydrate_avatar_bindings", AsyncMock())
+    monkeypatch.setattr("app.integrations.feishu.notification_service._global_delivery_mode", AsyncMock(return_value="normal"))
+    monkeypatch.setattr(routes, "deliverable_performance_employees", AsyncMock(return_value={"H", "E1", "E2", "SECRET"}))
+    send = AsyncMock(return_value=(True, None, None))
+    monkeypatch.setattr(routes, "_send_performance_task_reminder", send)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: manager
+    app.dependency_overrides[routes.get_session] = lambda: db
+
+    async def finish(person, rule):
+        data.actor.actor_ref = person
+        rows = (await workspace.list_scopes(db, 1, None))["tasks"]
+        row = next(r for r in rows if r["project_id"] == project.id and r["phase_id"] == "p1" and r["source_rule_id"] == rule)
+        payload = routes.CalibrationCompletionPayload(node_id="cal", phase_id="p1", scope_key=row["scope_key"])
+        preview = await completion.preview_completion(db, project.id, payload, None)
+        await completion.confirm_completion(db, project.id, routes.CalibrationCompletionConfirmPayload(
+            **payload.model_dump(), scope_version=preview["scope_version"]), None)
+        data.session.expire_all()
+        data.actor.actor_ref = "MANAGER"
+
+    async def listed(employee="E1"):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/performance/project-management/reminder-people", params={
+                "cycle_id": 1, "node_key": "calibration", **({"employee_no": employee} if employee else {})})
+        assert response.status_code == 200
+        return response.json()
+
+    async def queue(ids, employee="E1"):
+        request = batch.ReminderRequest(cycle_id=1, node_key="calibration", skip_recently_reminded=False,
+            request_id=uuid4(), selection={"is_select_all": False, "selected_task_ids": ids,
+                "deselected_task_ids": [], "employee_no": employee})
+        return await db.get(ScheduledJob, await batch.accept_request(request, manager, db))
+
+    data.actor.actor_ref = "MANAGER"
+    return SimpleNamespace(db=db, task=task, send=send, finish=finish, listed=listed, queue=queue)
+
+
+@pytest.mark.asyncio
+async def test_management_calibration_reminder_people_after_grade_submission(management_calibration_reminders):
+    scene = management_calibration_reminders
+    scene.task.status, scene.task.submitted_at = "completed", datetime.now(UTC)
+    await scene.db.commit()
+
+    async def assert_targets(*people):
+        page = await scene.listed()
+        assert page["total"] == page["selectable_count"] == len(page["items"]) == int(bool(people))
+        if people:
+            row, = page["items"]
+            assert row["task_id"] == row["aggregate_task_id"] == scene.task.id and row["selectable"]
+            expected_names = {f"姓名{person}" for person in people}
+            assert set(row["reminder_target"].split("、")) == expected_names
+            assert {p["display_name"] for p in row["reminder_targets"]} == expected_names
+
+    await assert_targets("H", "SECRET", "E2")
+    await scene.finish("H", "a")
+    await assert_targets("H", "SECRET", "E2")
+    await scene.finish("H", "b")
+    await assert_targets("SECRET", "E2")
+    await scene.finish("SECRET", "a")
+    await assert_targets("E2")
+    await scene.finish("E2", "a")
+    await assert_targets()
+    scene.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_management_calibration_sync_remind_only_unfinished_handler(management_calibration_reminders):
+    scene = management_calibration_reminders
+    await scene.finish("H", "a")
+    await scene.finish("H", "b")
+    await scene.finish("SECRET", "a")
+    scene.task.status, scene.task.submitted_at = "completed", datetime.now(UTC)
+    await scene.db.commit()
+    payload = routes.CycleReminderTasksPayload(cycle_id=1, node_key="calibration", task_ids=[scene.task.id], skip_recently_reminded=False)
+    result = await routes.project_management_remind(payload, SimpleNamespace(management_role="project_admin"), scene.db)
+    assert result["accepted_task_ids"] == [scene.task.id]
+    assert [call.args[0].handler_ref for call in scene.send.await_args_list] == ["E2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_last", [False, True], ids=["send-remaining", "skip-all-completed"])
+async def test_management_calibration_reminder_rechecks_each_handler_at_dispatch(management_calibration_reminders, finish_last):
+    from app.performance import batch_reminders as batch
+
+    scene = management_calibration_reminders
+    row, = (await scene.listed())["items"]
+    selected_id = row["task_id"]
+    job = await scene.queue([selected_id])
+    assert await batch.prepare_next(job, scene.db, run_id=1)
+    await scene.db.commit()
+    await scene.finish("H", "a")
+    await scene.finish("H", "b")
+    await scene.finish("SECRET", "a")
+    if finish_last:
+        await scene.finish("E2", "a")
+    remaining = [] if finish_last else ["E2"]
+    scene.send.assert_not_awaited()
+    processed, _ = await batch.dispatch(job, scene.db)
+    assert [call.args[0].handler_ref for call in scene.send.await_args_list] == remaining
+    assert processed == len(remaining)
+    assert job.payload["outcomes"] == [{"task_id": selected_id, "status": "skipped" if finish_last else "success"}]
+
+
+@pytest.mark.asyncio
+async def test_management_calibration_reminder_regroups_diverging_claims(data, management_calibration_reminders):
+    from app.performance import batch_reminders as batch
+
+    scene = management_calibration_reminders
+    first, second = data.tasks[:2]
+    grant(data, 84, second.id, "SECRET")
+    grant(data, 85, second.id, "E2")
+    data.tasks[3].revoked_at = datetime.now(UTC)
+    await scene.db.commit()
+    selected = [row["task_id"] for row in (await scene.listed(None))["items"]]
+    assert set(selected) == {first.id, second.id}
+    job = await scene.queue(selected, None)
+    assert await batch.prepare_next(job, scene.db, run_id=1)
+    assert {claim["task_id"] for claim in job.payload["dispatch"]} == set(selected)
+    await scene.db.commit()
+
+    await scene.finish("H", "a")
+    assert (await batch.dispatch(job, scene.db))[0] == 1
+    outcome, = job.payload["outcomes"]
+    assert outcome["status"] == "success"
+    assert await batch.prepare_next(job, scene.db, run_id=2)
+    assert job.payload["dispatch"] == [{"task_id": (set(selected) - {outcome['task_id']}).pop()}]
+    await scene.db.commit()
+    assert (await batch.dispatch(job, scene.db))[0] == 1
+    assert not await batch.prepare_next(job, scene.db, run_id=3)
+    assert job.payload["state"] == "completed"
+    assert sorted((row["task_id"], row["status"]) for row in job.payload["outcomes"]) == [(first.id, "success"), (second.id, "success")]
+    assert sorted((call.args[0].id, call.args[0].handler_ref) for call in scene.send.await_args_list) == [
+        (first.id, "E2"), (first.id, "H"), (first.id, "SECRET"), (second.id, "E2"), (second.id, "SECRET")]
+
+
+@pytest.fixture
+def delegation_notices(data, monkeypatch):
+    from app.performance import notification_delegation as notices
+
+    cycle = SimpleNamespace(id=1, cycle_ref="c", name="年度周期",
+        start_at=datetime(2026, 11, 1, 16, tzinfo=UTC), end_at=datetime(2027, 1, 1, 16, tzinfo=UTC))
+    data.session.add(models.PerformanceAuthorizationSnapshotPerson(snapshot_id=1, employee_no="PARENT", display_name="姓名PARENT"))
+    monkeypatch.setattr(notices, "_cycle", AsyncMock(return_value=cycle))
+    send = AsyncMock()
+    monkeypatch.setattr(notices, "enqueue", send)
+
+    async def get(model, identity, **kwargs):
+        return data.session.get(model, identity, **kwargs)
+
+    monkeypatch.setattr(data.db, "get", get)
+    return notices, send
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested,notify,self_grant", [(False, True, False), (True, True, False), (True, False, False), (True, True, True)])
+async def test_calibration_assisted_grant_uses_direct_parent_scope(data, delegation_notices, nested, notify, self_grant):
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    root = grant(data, 81, task.id, "PARENT") if nested else None
+    parent = "PARENT" if root else "H"
+    record = grant(data, 82, task.id, "SECRET", parent=root.id if root else None)
+    record.grantor_employee_no = parent if self_grant else "ADMIN"
+    record.authorization_settings = {**record.authorization_settings, "notify_original": notify}
+    data.session.commit()
+    now = datetime.now(UTC)
+    queued = await notices.enqueue_delegation_created(data.db, project, node, task, record, "操作人", now=now)
+    cards = {call.args[1]: call for call in send.await_args_list}
+    assert cards["cal_authorized"].args[3] == "SECRET"
+    assert ("Ta" if self_grant else "姓名" + parent) in cards["cal_authorized"].args[5]
+    assert bool(queued) == (notify and not self_grant)
+    if not queued:
+        assert set(cards) == {"cal_authorized"}
+        return
+    card = cards["cal_parent_granted"]
+    key = workspace.scope_key(project, node, task.phase_id, "H", "a", [root] if root else [])
+    assert card.args[3:6] == (parent, "校准任务授权提醒", "操作人 将你校准任务中的部分人员授权给 姓名SECRET 校准。")
+    assert f"calibration_scope={key}" in card.args[6] and card.kwargs["due_at"] == now
+    assert await notices.guard_allows(data.db, parent, card.kwargs["guard"])
+    assert not await notices.guard_allows(data.db, "SECRET", card.kwargs["guard"])
+
+
+@pytest.mark.asyncio
+async def test_calibration_assisted_delayed_parent_card_updates_one_queue_row(data, delegation_notices, monkeypatch):
+    from datetime import timedelta
+    from app.performance.lifecycle_notifications import enqueue
+
+    notices, _ = delegation_notices
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    now = datetime.now(UTC)
+    start = now + timedelta(days=1)
+    end = start + timedelta(days=2)
+    monkeypatch.setattr(routes, "_task_window", lambda *_: (start, end))
+    table = models.PerformanceLifecycleNotification
+    table.__table__.create(data.session.get_bind())
+    project, node = data.projects[0], data.nodes[0]
+    grants = []
+    for task, no in zip(data.tasks[:2], ("E2", "SECRET")):
+        record = grant(data, 81 + len(grants), task.id, no)
+        record.grantor_employee_no = "ADMIN"
+        record.authorization_settings = {**record.authorization_settings, "notify_original": True}
+        grants.append(record)
+        data.session.commit()
+        assert await notices.enqueue_delegation_created(data.db, project, node, task, record, "操作人", now=now)
+        data.session.commit()
+    card = data.session.scalars(select(table).where(table.kind == "cal_parent_granted")).one()
+    assert card.recipient == "H" and card.due_at.replace(tzinfo=UTC) == start
+    assert card.payload["body"].count("姓名E2") == card.payload["body"].count("姓名SECRET") == 1
+    assert not await notices.guard_allows(data.db, "H", card.payload["guard"])
+    grants[0].status = "REVOKED"
+    data.session.commit()
+    payload, due, expiry = await notices.refresh_calibration_grant(data.db, "H", card.payload, start)
+    assert due == start and expiry == start + timedelta(days=7)
+    assert payload["guard"]["items"] == [[data.tasks[1].id, grants[1].id]]
+    assert "姓名E2" not in payload["body"] and "姓名SECRET" in payload["body"]
+    assert await notices.refresh_calibration_grant(data.db, "H", card.payload, expiry) is None
+    grants[1].status = "REVOKED"
+    data.session.commit()
+    assert await notices.refresh_calibration_grant(data.db, "H", card.payload, start) is None
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_delay_calibration_and_recount_revoked_rows(data, delegation_notices, monkeypatch):
+    notices, send = delegation_notices
+    project, node, task, other = data.projects[0], data.nodes[0], *data.tasks[:2]
+    now = datetime(2026, 12, 11, 2, tzinfo=UTC)
+    start = now.replace(hour=3)
+    monkeypatch.setattr(routes, "_task_window", lambda *_args: (start, start.replace(hour=4)))
+    first = grant(data, 81, task.id, "SECRET")
+    second = grant(data, 82, other.id, "SECRET")
+    data.session.commit()
+    await notices.enqueue_delegation_created(data.db, project, node, task, first, now=now)
+    args, kwargs = send.await_args
+    assert args[1] == "cal_authorized" and args[3] == "SECRET"
+    assert "待校准人数： 2 人" in args[5]
+    assert args[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    assert kwargs["due_at"] == start
+    assert kwargs["guard"]["items"] == [[task.id, first.id], [other.id, second.id]]
+    before = await notices.capture_delegation_revoke(data.db, project, node, task)
+    first.status = "REVOKED"
+    await notices.enqueue_delegation_revoked(data.db, data.actor, [(project, node, task, first, before)], now)
+    assert send.await_count == 1
+    refreshed, starts_at, _expires = await notices.refresh_calibration_grant(
+        data.db, "SECRET", {"body": args[5], "guard": kwargs["guard"]}, start,
+    )
+    assert starts_at == start and "待校准人数： 1 人" in refreshed["body"]
+    assert refreshed["guard"]["items"] == [[other.id, second.id]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested,notify,self_revoke,window", [
+    (False, True, False, "started"), (True, True, False, "started"), (True, False, False, "started"),
+    (True, None, False, "started"), (True, True, True, "started"), (True, True, False, "future"),
+    (True, True, False, "expired"),
+])
+async def test_calibration_assisted_revoke_only_notifies_direct_parent_and_lost_people(
+        data, delegation_notices, monkeypatch, nested, notify, self_revoke, window):
+    from datetime import timedelta
+
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    now = datetime.now(UTC)
+    start = now + timedelta(days={"started": -1, "future": 1, "expired": -10}[window])
+    monkeypatch.setattr(routes, "_task_window", lambda *_: (start, start + timedelta(days=2)))
+    root = grant(data, 81, task.id, "PARENT") if nested else None
+    record = grant(data, 82, task.id, "SECRET", parent=root.id if root else None)
+    record.authorization_settings = {**record.authorization_settings, "notify_original": notify}
+    child = grant(data, 83, task.id, "E2", parent=record.id)
+    parent = "PARENT" if nested else "H"
+    actor = SimpleNamespace(actor_type="EMPLOYEE", actor_ref=parent if self_revoke else "ADMIN")
+    data.session.commit()
+    previous = await notices.capture_delegation_revoke(data.db, project, node, task)
+    event_at = now - timedelta(days=9) if window == "expired" else now
+    record.status, record.revoked_by_employee_no, record.revoked_at, child.status = "REVOKED", actor.actor_ref, event_at, "REPLACED"
+    status = await notices.enqueue_delegation_revoked(data.db, actor, [(project, node, task, record, previous)], event_at, "撤销人")
+    parent_sent = notify is True and not self_revoke and window == "started"
+    assert status == ("queued" if parent_sent else "not_requested")
+    expected = {"SECRET", "E2"} if window == "started" else set()
+    cards = {call.args[3]: call for call in send.await_args_list}
+    assert set(cards) == (expected | {parent} if parent_sent else expected)
+    assert len(cards) == send.await_count
+    for who, card in cards.items():
+        assert card.args[4] == "校准任务授权已撤销" and card.args[6] is None
+        assert await notices.guard_allows(data.db, who, card.kwargs["guard"])
+        assert card.args[5] == ("撤销人 协助你撤销了授权给 姓名SECRET 的校准任务。" if who == parent else "撤销人 撤销了授权给你的校准任务。")
+    if parent_sent:
+        guard = cards[parent].kwargs["guard"]
+        assert not await notices.guard_allows(data.db, "SECRET", guard)
+        if nested:
+            assert not await notices.guard_allows(data.db, "H", guard)
+            root.status = "REVOKED"
+            data.session.commit()
+            assert not await notices.guard_allows(data.db, parent, guard)
+    assert not await notices.guard_allows(data.db, "SECRET", {"type": "delegation:granted", "items": [[task.id, record.id]], "calibration": True})
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_revoke_only_effectively_lost_calibration_descendants(data, delegation_notices):
+    notices, send = delegation_notices
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    root = grant(data, 81, task.id, "E1")
+    child = grant(data, 82, task.id, "SECRET", parent=root.id)
+    grant(data, 83, task.id, "SECRET", source="b")
+    grandchild = grant(data, 84, task.id, "E2", parent=child.id)
+    data.session.commit()
+    previous = await notices.capture_delegation_revoke(data.db, project, node, task)
+    assert previous == {"H", "E1", "SECRET", "E2"}
+    root.status, child.status, grandchild.status = "REVOKED", "REPLACED", "REPLACED"
+    await notices.enqueue_delegation_revoked(data.db, data.actor, [(project, node, task, root, previous)], datetime.now(UTC))
+    assert {call.args[3] for call in send.await_args_list} == {"E2"}
+    for call in send.await_args_list:
+        assert call.args[6] is None
+        assert await notices.guard_allows(data.db, call.args[3], call.kwargs["guard"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["AUTHORIZE", "TRANSFER"])
+@pytest.mark.parametrize("notify", [False, True])
+async def test_delegation_notices_match_each_side_of_the_operation(data, delegation_notices, action, notify):
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    node.node_type, task.task_kind, node.name = "evaluation", "evaluation", "上级评估"
+    record = grant(data, 81, task.id, "SECRET")
+    record.authorization_type = action
+    record.authorization_settings = {"notify_original": notify, "notice_owner": "H", "notice_originals": ["H"] if notify else []}
+    data.session.commit()
+    queued = await notices.enqueue_delegation_created(data.db, project, node, task, record, actor_name="管理员")
+    assert bool(queued) == notify
+    cards = {call.args[3]: call for call in send.await_args_list}
+    assert len(cards) == send.await_count and set(cards) == ({"H", "SECRET"} if notify else {"SECRET"})
+    transfer = action == "TRANSFER"
+    for person, card in cards.items():
+        assert ("转交任务" if transfer else "授权任务") + "：**上级评估**\n被评估人：E1" in card.args[5]
+        assert "评估周期：年度周期\n周期范围：2026-11-02 - 2027-01-02" in card.args[5]
+        assert await notices.guard_allows(data.db, person, card.kwargs["guard"])
+        assert not await notices.guard_allows(data.db, "E2", card.kwargs["guard"])
+    recipient = cards["SECRET"].args
+    assert recipient[1] == ("task_transferred" if transfer else "task_authorized")
+    assert recipient[4] == ("绩效任务转交通知" if transfer else "绩效评估授权通知")
+    assert ("管理员 已将姓名H的以下评估任务转交给你。" if transfer else "管理员 已将以下各被评估人的任务授权给你。") in recipient[5]
+    assert recipient[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    if notify:
+        card = cards["H"]
+        assert card.args[1] == ("task_transfer_previous" if transfer else "task_auth_original")
+        assert card.args[4] == ("绩效任务转交通知" if transfer else "绩效任务授权通知")
+        assert "管理员" in card.args[5] and "姓名SECRET" in card.args[5]
+        assert ("你已无需完成评估。" if transfer else "你在截止时间之前仍然有任务的操作权限。") in card.args[5]
+        assert card.args[6] == ("/performance/workbench?cycle_id=1" if transfer else recipient[6])
+        assert card.kwargs["guard"]["type"] == "delegation:original"
+        record.status = "REVOKED"
+        data.session.commit()
+        assert not await notices.guard_allows(data.db, "H", card.kwargs["guard"])
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_batch_does_not_mix_previous_handlers_or_reviewees(data, delegation_notices):
+    notices, send = delegation_notices
+    send.return_value = True
+    project, node = data.projects[0], data.nodes[0]
+    first, second = data.tasks[:2]
+    node.node_type, node.name = "evaluation", "上级评估"
+    first.task_kind = second.task_kind = "evaluation"
+    later = models.PerformanceProjectNodeSnapshot(id=91, project_id=project.id, node_id="next", node_type="evaluation", name="终评", node_order=3, config={})
+    data.session.add(later)
+    second.handler_ref, second.node_snapshot_id = "OTHER", later.id
+    for employee in ("OTHER", "SHARED", "ADMIN"):
+        data.session.add(models.PerformanceAuthorizationSnapshotPerson(snapshot_id=1, employee_no=employee, display_name=f"姓名{employee}"))
+    for index, task in enumerate((first, second)):
+        record = grant(data, 81 + index, task.id, "SECRET")
+        record.grantor_employee_no = "ADMIN"
+        record.authorization_type = "TRANSFER"
+        record.authorization_settings = {"batch_id": "one", "notify_original": True, "notice_owner": task.handler_ref, "notice_originals": [task.handler_ref, "SHARED"]}
+        data.session.commit()
+        assert await notices.enqueue_delegation_created(data.db, project, node if index == 0 else later, task, record)
+    cards = {(card.args[1], card.args[2], card.args[3]): card for card in send.await_args_list}
+    assert len(cards) == 4 and all(card.kwargs["replace"] for card in cards.values())
+    by_person = {card.args[3]: card for card in cards.values()}
+    assert set(by_person) == {"H", "OTHER", "SHARED", "SECRET"}
+    for person, reviewees in (("H", ["E1"]), ("OTHER", ["E2"]), ("SHARED", ["E1", "E2"])):
+        card = by_person[person]
+        assert card.args[1] == "task_transfer_previous"
+        assert [employee for employee in ("E1", "E2") if employee in card.args[5]] == reviewees
+        assert len(card.kwargs["guard"]["items"]) == len(reviewees)
+        assert await notices.guard_allows(data.db, person, card.kwargs["guard"])
+        assert not await notices.guard_allows(data.db, "SECRET", card.kwargs["guard"])
+    recipient_card = by_person["SECRET"]
+    body = recipient_card.args[5]
+    assert body.index("姓名H") < body.index("被评估人：E1") < body.index("姓名OTHER") < body.index("被评估人：E2")
+    assert recipient_card.args[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    assert "转交任务：**终评**\n被评估人：E2" in by_person["SHARED"].args[5]
+    assert await notices.guard_allows(data.db, "SECRET", recipient_card.kwargs["guard"])
+    grant(data, 100, first.id, "SHARED")
+    data.session.commit()
+    assert not await notices.guard_allows(data.db, "SHARED", by_person["SHARED"].kwargs["guard"])
+    assert await notices.guard_allows(data.db, "OTHER", by_person["OTHER"].kwargs["guard"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior_status", ["pending", "dispatching", "sent"])
+async def test_delegation_batch_queue_preserves_claimed_cards(data, delegation_notices, monkeypatch, prior_status):
+    from app.performance.lifecycle_notifications import enqueue
+
+    notices, _ = delegation_notices
+    monkeypatch.setattr(notices, "enqueue", enqueue)
+    table = models.PerformanceLifecycleNotification
+    table.__table__.create(data.session.get_bind())
+    project, node = data.projects[0], data.nodes[0]
+    node.node_type = "evaluation"
+    for index, task in enumerate(data.tasks[:2]):
+        task.task_kind = "evaluation"
+        record = grant(data, 81 + index, task.id, "SECRET")
+        record.authorization_settings = {"batch_id": "one", "notify_original": True, "notice_owner": "H", "notice_originals": ["H"]}
+        data.session.commit()
+        assert await notices.enqueue_delegation_created(data.db, project, node, task, record)
+        data.session.commit()
+        if not index:
+            for card in data.session.scalars(select(table)):
+                card.status = prior_status
+            data.session.commit()
+    data.session.expire_all()
+    for receiver in ("H", "SECRET"):
+        cards = data.session.scalars(select(table).where(table.recipient == receiver).order_by(table.id)).all()
+        items = [card.payload["guard"]["items"] for card in cards]
+        expected = [[1, 81], [2, 82]]
+        assert items == ([expected] if prior_status == "pending" else [[expected[0]], [expected[1]]])
+        assert "E2" in cards[-1].payload["body"] and ("E1" in cards[-1].payload["body"]) == (prior_status == "pending")
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_transfer_uses_stage_and_revoke_restores_origin(data, delegation_notices):
+    notices, send = delegation_notices
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    node.node_type, task.task_kind, node.name = "evaluation", "evaluation", "上级评估"
+    transfer = grant(data, 81, task.id, "SECRET")
+    transfer.authorization_type = "TRANSFER"
+    data.session.commit()
+    await notices.enqueue_delegation_created(data.db, project, node, task, transfer)
+    args, kwargs = send.await_args
+    assert args[1:5] == ("task_transferred", "81", "SECRET", "绩效任务转交通知")
+    assert "转交任务：**上级评估**\n被评估人：E1" in args[5]
+    assert "2026-11-02 - 2027-01-02" in args[5]
+    assert args[6] == "/performance/review?cycle_id=1&project_id=1&node=cal"
+    assert await notices.guard_allows(data.db, "SECRET", kwargs["guard"])
+    previous = await notices.capture_delegation_revoke(data.db, project, node, task)
+    transfer.status = "REVOKED"
+    await notices.enqueue_delegation_revoked(data.db, data.actor, [(project, node, task, transfer, previous)], datetime.now(UTC))
+    assert not await notices.guard_allows(data.db, "SECRET", kwargs["guard"])
+    recipients = {call.args[3]: call for call in send.await_args_list[1:]}
+    assert recipients["SECRET"].args[6] is None
+    assert recipients["H"].args[6] == "/performance/workbench?cycle_id=1"
+
+
+@pytest.mark.asyncio
+async def test_delegation_notices_lost_distribution_only_on_formal_new_violation(data, delegation_notices, monkeypatch):
+    notices, send = delegation_notices
+    project, node, task = data.projects[0], data.nodes[0], data.tasks[0]
+    rule_group = workspace.scope_groups(project, node, data.tasks[:2], [], "H")[0]
+    metadata = [{"key": "rating:grade", "answer_key": "grade", "options": [{"id": "A", "code": "A"}, {"id": "B", "code": "B"}]}]
+    monkeypatch.setattr(routes, "_task_rating_metadata", lambda *_args: metadata)
+
+    def tips(_project, _node, _groups, ratings, _metadata):
+        return {"rules": [{"conditions": [{"violated": ratings[completion.member_key(task)]["rating:grade"]["label"] == "B", "control_mode": "SOFT"}]}]}
+
+    monkeypatch.setattr(notices, "distribution_tips", tips)
+    assert await notices._new_distribution_violation(data.db, project, node, task, rule_group, {"grade": "A"}, {"grade": "B"}, {})
+    assert not await notices._new_distribution_violation(data.db, project, node, task, rule_group, {"grade": "B"}, {"grade": "B", "memo": "变更"}, {})
+    assert not await notices._new_distribution_violation(data.db, project, node, task, {**rule_group, "mode": "NONE"}, {"grade": "A"}, {"grade": "B"}, {})
+    finished = grant(data, 85, task.id, "SECRET", mode="INHERIT")
+    finished.authorization_settings = {**finished.authorization_settings, "calibration_completed_at": "2026-12-01T09:00:00+08:00"}
+    grant(data, 86, task.id, "E2")
+    data.session.commit()
+    await notices.enqueue_calibration_result_change(data.db, project, node, task, data.actor, {"grade": "A"}, {"grade": "B"}, 2)
+    args, kwargs = send.await_args
+    assert args[3:5] == ("SECRET", "绩效结果变更提醒")
+    assert "不再满足强制/建议分布" in args[5] and "rootReviewId=" in args[6]
+    assert await notices.guard_allows(data.db, "SECRET", kwargs["guard"])
+    assert not await notices.guard_allows(data.db, "E2", kwargs["guard"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegate_first", [True, False])
+async def test_workbench_calibration_follows_each_actors_open_scopes(data, monkeypatch, delegate_first):
+    grant(data, 81, 1, "SECRET")
+    grant(data, 82, 2, "E2", readonly=True)
+    data.session.commit()
+    future = datetime(2099, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(routes, "_task_window", lambda t, *_: (future if t.phase_id == "p2" else None, None))
+
+    async def counts(actor):
+        data.actor.actor_ref = actor
+        result = []
+        for state in ("pending", "completed"):
+            items = await routes.workbench_tasks(1, state, None, data.db)
+            result.append([(i["task_id"], i["pending_count"], i["completed_count"]) for i in items])
+        return result
+
+    async def finish(actor, rule):
+        data.actor.actor_ref = actor
+        rows = (await workspace.list_scopes(data.db, 1, None))["tasks"]
+        row = next(r for r in rows if r["project_id"] == 1 and r["phase_id"] == "p1" and r["source_rule_id"] == rule)
+        payload = routes.CalibrationCompletionPayload(node_id=row["node_id"], phase_id=row["phase_id"], scope_key=row["scope_key"])
+        preview = await completion.preview_completion(data.db, 1, payload, None)
+        await completion.confirm_completion(data.db, 1, routes.CalibrationCompletionConfirmPayload(
+            **payload.model_dump(), scope_version=preview["scope_version"]), None)
+        data.session.expire_all()
+
+    assert await counts("E2") == [[], []]
+    assert await counts("SECRET") == [[(1, 1, 0)], []]
+    if delegate_first:
+        await finish("SECRET", "a")
+        assert await counts("SECRET") == [[], [(1, 0, 1)]]
+    assert await counts("H") == [[(1, 2, 0)], []]
+    await finish("H", "a")
+    assert await counts("H") == [[(1, 1, 1)], []]
+    await finish("H", "b")
+    assert await counts("H") == [[], [(1, 0, 2)]]
+    if not delegate_first:
+        assert await counts("SECRET") == [[(1, 1, 0)], []]
+        await finish("SECRET", "a")
+    assert await counts("SECRET") == [[], [(1, 0, 1)]]
+    assert data.tasks[0].status == "pending" and data.tasks[0].submitted_at is None
 
 
 @pytest.mark.asyncio
@@ -233,7 +960,7 @@ async def test_delegations_independent_parent_child_and_revocation(data):
 
 
 @pytest.mark.asyncio
-async def test_readonly_scope_can_read_distribution_but_cannot_complete(data):
+async def test_readonly_scope_can_read_distribution_but_cannot_complete(data, formal_results):
     grant(data, 11, 1, "R", readonly=True); data.session.commit()
     data.actor.actor_ref = "R"
     item = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]
@@ -246,7 +973,13 @@ async def test_readonly_scope_can_read_distribution_but_cannot_complete(data):
 
 
 @pytest.mark.asyncio
-async def test_unified_distribution_tips_and_completion_ignore_saved_scope_rules(data):
+async def test_unified_distribution_tips_and_completion_ignore_saved_scope_rules(data, formal_results, monkeypatch):
+    from sqlalchemy import event
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    monkeypatch.setattr(routes, '_effective_member_result', real_member_result)
+    for member in formal_results.values():
+        member.shared_result_state = {'revision': 1, 'answers': {'grade': 'A'}}
     hard = {"control_mode": "HARD", "grade_codes": ["A"], "operator": "LTE", "value": 2, "unit": "PEOPLE"}
     soft = {**hard, "control_mode": "SOFT", "operator": "EQ", "value": 1}
     unified = {"assessment_item_id": "grade", "conditions": [hard, soft, *({**soft, "grade_codes": [grade]} for grade in ("B", "C"))]}
@@ -256,10 +989,35 @@ async def test_unified_distribution_tips_and_completion_ignore_saved_scope_rules
         "phases": [{"phase_id": "p1", "rules": [{"rule_id": "a", "distribution_rules": [saved_scope_rule]}]}],
     }}}}}
     data.session.commit()
-    key = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]["scope_key"]
-    tips = await routes.workbench_task_distribution_tips("cal", 1, None, data.db, phase_id="p1", scope_key=key)
-    preview = await completion.preview_completion(data.db, 1, routes.CalibrationCompletionPayload(node_id="cal", phase_id="p1", scope_key=key), None)
-    assert tips == preview["distribution_tips"] and tips["total_people"] == 2
+    scopes = (await workspace.list_scopes(data.db, 1, None))["tasks"][:2]
+    app = FastAPI()
+    app.include_router(routes.router, prefix='/api/v1')
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    reads, old_counts, new_counts = [], [], []
+    def count(_conn, _cursor, statement, *_args):
+        if statement.lstrip().upper().startswith('SELECT'):
+            reads.append(statement)
+    engine = data.session.get_bind()
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+            for scope in scopes:
+                key = scope['scope_key']
+                reads.clear()
+                preview = await completion.preview_completion(data.db, 1, routes.CalibrationCompletionPayload(node_id='cal', phase_id='p1', scope_key=key), None)
+                old_counts.append(len(reads))
+                reads.clear()
+                response = await client.get('/api/v1/performance/workbench/tasks/cal/distribution-tips', params={'project_id': 1, 'phase_id': 'p1', 'scope_key': key})
+                assert response.status_code == 200 and response.json() == preview['distribution_tips']
+                new_counts.append(len(reads))
+                if scope is scopes[0]:
+                    tips = response.json()
+        print(f'distribution SELECT (two / one): per-member={old_counts}, endpoint={new_counts}')
+        assert old_counts[0] > old_counts[1] and new_counts[0] == new_counts[1] < old_counts[0]
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)
+    assert tips["total_people"] == 2
     assert len(tips["rules"]) == 1
     conditions = tips["rules"][0]["conditions"]
     assert [condition["control_mode"] for condition in conditions] == ["HARD", "SOFT", "SOFT", "SOFT"]
@@ -423,10 +1181,17 @@ async def test_confirm_transaction_rolls_back_all_rules_and_audit_on_commit_fail
 
 
 @pytest.mark.asyncio
-async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, formal_results):
+async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, formal_results, caplog):
+    import json
+    from uuid import UUID, uuid4
+    from app.core.request_trace import RequestTraceMiddleware
+    from app.main import traced_http_error
+    from starlette.exceptions import HTTPException as StarletteHTTPException
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
-    app = FastAPI()
+    app = FastAPI(exception_handlers={StarletteHTTPException: traced_http_error})
+    app.add_middleware(RequestTraceMiddleware, prefix="/api/v1")
+    caplog.set_level("INFO", logger="uvicorn.error.request_trace")
     app.include_router(routes.router, prefix="/api/v1")
     app.dependency_overrides[routes.get_session] = lambda: data.db
     app.dependency_overrides[routes.get_performance_access_context] = lambda: None
@@ -441,7 +1206,16 @@ async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, form
         stale = await client.post(path + "/confirm", json={**payload, "scope_version": "stale"})
         assert stale.status_code == 409 and stale.json()["detail"] == "CALIBRATION_SCOPE_CHANGED"
         confirm_payload = {"scope_key": task["scope_key"]}
-        confirmed = await client.post(path + "/confirm", json=confirm_payload)
+        rid, operation = str(uuid4()), str(uuid4())
+        confirmed = await client.post(path + "/confirm?keyword=PRIVATE_QUERY", json=confirm_payload, headers={
+            "X-Request-ID": rid, "X-Operation-ID": operation, "X-Request-Attempt": "retry", "Authorization": "Bearer PRIVATE_TOKEN"})
+        assert confirmed.headers['x-request-id'] == rid
+        events = [json.loads(r.message) for r in caplog.records if r.name == 'uvicorn.error.request_trace']
+        log = next(e for e in events if e['request_id'] == rid)
+        assert (log['action'], log['status'], log['stage'], log['written_count'], log['operation_id'], log['attempt']) == ('completion_confirm', 200, 'complete', 2, operation, 'retry')
+        assert next(e for e in events if e['request_id'] == stale.headers['x-request-id'])['code'] == 'CALIBRATION_SCOPE_CHANGED'
+        assert 'lock' in log['stage_ms'] and 'commit' in log['stage_ms']
+        assert not any(secret in json.dumps(events) for secret in [task['scope_key'], 'PRIVATE_QUERY', 'PRIVATE_TOKEN'])
         assert confirmed.status_code == 200 and confirmed.json()["completed"]
         assert confirmed.json()["completed_count"] == 2
         repeated = await client.post(path + "/confirm", json=confirm_payload)
@@ -460,8 +1234,111 @@ async def test_http_contract_preview_confirm_reopen_and_invalid_scope(data, form
         assert [item["status"] for item in reopened.json()["tasks"]][:2] == ["completed", "pending"]
         denied = await client.post(path + "/preview", json={**payload, "scope_key": "bad"})
         assert denied.status_code == 404 and denied.json()["detail"] == "TASK_NOT_FOUND"
-        invalid = await client.post(path + "/preview", json={**payload, "scope_key": ""})
-        assert invalid.status_code == 422
+        invalid = await client.post(path + "/preview", json={**payload, "scope_key": ""}, headers={
+            "X-Request-ID": "PRIVATE_ID", "X-Operation-ID": operation, "X-Request-Attempt": "PRIVATE_ACTION"})
+        assert invalid.status_code == 422 and UUID(invalid.headers['x-request-id']).version == 4
+        invalid_event = json.loads([r.message for r in caplog.records if r.name == 'uvicorn.error.request_trace'][-1])
+        assert invalid_event['request_id'] == invalid.headers['x-request-id'] and 'operation_id' not in invalid_event
+        assert 'PRIVATE' not in json.dumps(invalid_event)
+
+
+@pytest.mark.asyncio
+async def test_unhandled_http_failure_replaces_duplicate_ids_and_never_echoes_detail(caplog):
+    from uuid import UUID, uuid4
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.main import unhandled_error
+    from app.core.request_trace import RequestTraceMiddleware
+    app = FastAPI(exception_handlers={500: unhandled_error})
+    app.add_middleware(RequestTraceMiddleware, prefix='/api/v1')
+    @app.get('/broken')
+    async def broken():
+        raise RuntimeError('private-database-detail')
+    caplog.set_level('INFO', logger='uvicorn.error.request_trace')
+    ids = [str(uuid4()), str(uuid4())]
+    async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url='http://test') as client:
+        response = await client.get('/broken', headers=[('X-Request-ID', value) for value in ids])
+    assert response.status_code == 500 and response.text == 'Internal Server Error'
+    request_id = response.headers['x-request-id']
+    assert UUID(request_id).version == 4 and request_id not in ids and request_id in caplog.text
+    assert 'private-database-detail' not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_public_pull_access_log_preserves_only_trusted_peer_and_route_template(caplog):
+    import json
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.core.request_trace import RequestTraceMiddleware
+
+    app = FastAPI()
+    app.add_middleware(RequestTraceMiddleware, prefix='/api/v1')
+
+    @app.get('/api/v1/push-targets/{pt_id}/data')
+    async def pull(pt_id: str):
+        return []
+
+    caplog.set_level('INFO', logger='uvicorn.error.request_trace')
+    async with AsyncClient(transport=ASGITransport(app=app, client=('192.0.2.4', 1234)), base_url='http://test') as client:
+        response = await client.get('/api/v1/push-targets/private-id/data?key=private-key', headers={'X-Forwarded-For': '198.51.100.8'})
+    event = next(json.loads(r.message) for r in caplog.records if r.name == 'uvicorn.error.request_trace')
+    assert (event['request_id'], event['route'], event['client_ip']) == (response.headers['x-request-id'], '/push-targets/{pt_id}/data', '192.0.2.4')
+    assert 'private-' not in json.dumps(event) and '198.51.100.8' not in json.dumps(event)
+
+
+def test_unhandled_asgi_keeps_stack_locations_without_exception_values(caplog):
+    import logging
+    from app.main import app
+    assert app is not None
+    def fail():
+        raise ValueError('private-sql-parameter')
+    try:
+        fail()
+    except ValueError:
+        logging.getLogger('uvicorn.error').error('Exception in ASGI application\n', exc_info=True)
+    assert 'ValueError' in caplog.text and 'in fail' in caplog.text
+    assert 'private-sql-parameter' not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_distribution_and_delegation_diagnostics_use_server_action_without_identity(data, formal_results, caplog, monkeypatch):
+    import json
+    from uuid import uuid4
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.core.request_trace import RequestTraceMiddleware
+
+    app = FastAPI()
+    app.add_middleware(RequestTraceMiddleware, prefix="/api/v1")
+    app.include_router(routes.router, prefix="/api/v1")
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: None
+    caplog.set_level("INFO", logger="uvicorn.error.request_trace")
+    scope = (await workspace.list_scopes(data.db, 1, None))["tasks"][0]
+    denied = AsyncMock(side_effect=HTTPException(403, "never-log-this-detail"))
+    monkeypatch.setattr(routes, "_lock_task_context", denied)
+    operation = str(uuid4())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for attempt in ("first", "retry"):
+            response = await client.get("/api/v1/performance/workbench/tasks/cal/distribution-tips",
+                params={"project_id": 1, "scope_key": scope['scope_key']},
+                headers={"X-Operation-ID": operation, "X-Request-Attempt": attempt, "X-Action": "never-log-this-header"})
+            assert response.status_code == 200
+        rejected = await client.post("/api/v1/performance/projects/1/tasks/1/delegations", headers={
+            'X-Operation-ID': operation, 'X-Request-Attempt': 'retry', 'X-Operation-Size': '100000', 'X-Operation-Index': '2'}, json={
+            "action": "AUTHORIZE", "recipient_employee_no": "never-log-this-employee", "reason": "never-log-this-reason"})
+        assert rejected.status_code == 403
+    events = [json.loads(r.message) for r in caplog.records if r.name == 'uvicorn.error.request_trace']
+    assert [e['action'] for e in events] == ['distribution_read', 'distribution_read', 'authorization_create']
+    assert len({e['request_id'] for e in events}) == 3
+    assert [(e['operation_id'], e['attempt']) for e in events[:2]] == [(operation, 'first'), (operation, 'retry')]
+    assert all(e['stage'] == 'complete' and e['task_count'] > 0 for e in events[:2])
+    assert all({'scope', 'results', 'distribution'} <= e['stage_ms'].keys() for e in events[:2])
+    assert 'client_ip' not in events[0] and 'client_ip' not in events[2]
+    assert events[0]['route'] == '/performance/workbench/tasks/{node_id}/distribution-tips'
+    assert (events[2]['client_reported_index'], events[2]['client_reported_size']) == (2, 100000)
+    assert (events[2]['request_id'], events[2]['status'], events[2]['result']) == (rejected.headers['x-request-id'], 403, 'error')
+    assert 'never-log-this' not in json.dumps(events) and scope['scope_key'] not in json.dumps(events)
 
 
 @pytest.mark.asyncio

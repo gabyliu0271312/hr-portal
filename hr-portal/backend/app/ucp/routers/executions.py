@@ -6,17 +6,20 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import and_, desc, exists, select
+from sqlalchemy import and_, desc, exists, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import current_user, require_op
+from app.core.deps import current_user, require_op, user_has_op
 from app.core.db import get_session
 from app.users.models import User
 from app.ucp.models import (
     UcpExecutionLog,
     UcpLoopItemExecution,
+    UcpPipelineConfig,
     UcpPipelineExecution,
     UcpPipelineStepExecution,
+    UcpPipelineTemplate,
+    UcpEventTrigger,
     UcpEvent,
 )
 from app.ucp.pipeline_engine import (
@@ -49,6 +52,79 @@ def _hide_cost_allocation_orphan():
         ~exists(canonical_event),
     )
 
+
+def _latest_run_order():
+    run = UcpPipelineExecution
+    return func.coalesce(run.started_at, run.created_at).desc(), run.id.desc()
+
+
+@router.get("/pipeline-overview")
+async def route_pipeline_overview(
+    db: AsyncSession = Depends(get_session),
+    user: User = Depends(require_op("ucp.pipelines", "V")),
+):
+    config, template = UcpPipelineConfig, UcpPipelineTemplate
+    sources = select(
+        config.id, config.pipeline_code, config.pipeline_name, config.updated_at, config.trigger_type, config.status,
+    ).union_all(select(
+        -template.id, template.template_code, template.name, template.updated_at, literal(""), literal(1),
+    )).subquery()
+    code = sources.c.pipeline_code
+    stmt = select(sources).where(code != COST_ALLOCATION_PIPELINE_CODE)
+    show_runs = await user_has_op(user, db, "ucp.executions", "V")
+    if show_runs:
+        run = UcpPipelineExecution
+        latest_id = select(run.id).where(run.pipeline_code == code).order_by(
+            *_latest_run_order()
+        ).limit(1).correlate(sources).scalar_subquery()
+        stmt = stmt.outerjoin(run, run.id == latest_id).add_columns(
+            run.pipeline_run_id, run.trigger_type.label("run_type"), run.started_at, run.status.label("run_status"),
+        )
+    rows = (await db.execute(stmt.order_by(sources.c.updated_at.desc(), sources.c.id))).mappings().all()
+    plans = {}
+    show_plans = await user_has_op(user, db, "ucp.events", "V")
+    if show_plans and rows:
+        trigger = UcpEventTrigger
+        plan_stmt = select(
+            trigger.pipeline_code, trigger.trigger_code, trigger.trigger_type, trigger.is_active,
+            trigger.schedule_config["cron"].as_string().label("cron"),
+        ).where(trigger.pipeline_code.in_({r.pipeline_code for r in rows})).order_by(trigger.id.desc())
+        for plan in (await db.execute(plan_stmt)).mappings():
+            plans.setdefault(plan.pipeline_code, []).append(dict(plan))
+    items = []
+    for row in rows:
+        latest = None
+        if show_runs and row.pipeline_run_id:
+            latest = {"pipeline_run_id": row.pipeline_run_id, "trigger_type": row.run_type,
+                      "started_at": row.started_at, "status": row.run_status}
+        items.append({
+            "id": row.id, "pipeline_code": row.pipeline_code, "pipeline_name": row.pipeline_name,
+            "updated_at": row.updated_at, "trigger_type": row.trigger_type, "status": row.status,
+            "plans": plans.get(row.pipeline_code, []), "run": latest,
+        })
+    return {"items": items, "show_plans": show_plans, "show_runs": show_runs}
+
+
+@router.get("/execution-summaries")
+async def route_execution_summaries(
+    db: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_op("ucp.executions", "V")),
+):
+    run = UcpPipelineExecution
+    ranked = select(
+        run.pipeline_code, run.pipeline_run_id, run.trigger_type, run.started_at, run.status,
+        func.row_number().over(
+            partition_by=run.pipeline_code,
+            order_by=_latest_run_order(),
+        ).label("position"),
+    ).where(~_hide_cost_allocation_orphan()).subquery()
+    c = ranked.c
+    stmt = select(c.pipeline_code, c.pipeline_run_id, c.trigger_type, c.started_at, c.status).where(
+        c.position == 1
+    ).order_by(c.pipeline_code)
+    return {"items": [dict(row) for row in (await db.execute(stmt)).mappings()]}
+
+
 @router.get("/executions")
 async def route_list_executions(
     pipeline_code: str | None = Query(None),
@@ -65,12 +141,17 @@ async def route_list_executions(
     if status:
         filters.append(UcpPipelineExecution.status == status)
     if trigger_type:
-        filters.append(UcpPipelineExecution.trigger_type == trigger_type)
+        aliases = {
+            "SCHEDULED": ("SCHEDULED", "SCHEDULE", "CRON"),
+            "MANUAL": ("MANUAL",),
+            "EVENT": ("EVENT", "WEBHOOK", "PLATFORM_EVENT"),
+        }
+        key = {"CRON": "SCHEDULED", "SCHEDULE": "SCHEDULED"}.get(trigger_type.upper(), trigger_type.upper())
+        filters.append(func.upper(UcpPipelineExecution.trigger_type).in_(aliases.get(key, (key,))))
 
-    stmt = select(UcpPipelineExecution).where(*filters).order_by(desc(UcpPipelineExecution.created_at))
-    count_stmt = select(UcpPipelineExecution).where(*filters)
-    total = (await db.execute(count_stmt)).scalars().all()
-    total_count = len(total)
+    stmt = select(UcpPipelineExecution).where(*filters).order_by(desc(UcpPipelineExecution.created_at), desc(UcpPipelineExecution.id))
+    count_stmt = select(func.count()).select_from(UcpPipelineExecution).where(*filters)
+    total_count = (await db.execute(count_stmt)).scalar_one()
 
     stmt = stmt.offset(offset).limit(limit)
     items = (await db.execute(stmt)).scalars().all()

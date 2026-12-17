@@ -193,7 +193,8 @@ class _FocusDb:
         if "FROM performance_hrbp_permissions" in text:
             return self.permission
         if "FROM performance_project_member_snapshots" in text:
-            return SimpleNamespace(id=statement.compile().params["project_id_1"])
+            project_id = statement.compile().params["project_id_1"]
+            return project_id if "max(" in text else SimpleNamespace(id=project_id)
         raise AssertionError(text)
 
     async def execute(self, statement):
@@ -266,6 +267,7 @@ def focus_auth(monkeypatch):
     db = _FocusDb()
     context = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ())
     actor = AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor"))
+    monkeypatch.setattr("app.performance.auth_context.resolve_trusted_performance_actor", AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor")))
     monkeypatch.setattr("app.performance.authorization_service.resolve_trusted_performance_actor", actor)
     monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", AsyncMock(return_value=set()))
     service = PerformanceObjectAuthorizationService(db)
@@ -291,11 +293,11 @@ class _NamedFocusDb(_FocusDb):
             SimpleNamespace(id=3, cycle_ref="C", project_ref="P3", status="STARTED", name="HR项目",
                             administrators=[], settings={"data_managers": ["HRBP"]}),
             SimpleNamespace(id=4, cycle_ref="C", project_ref="P4", status="STARTED", name="管理项目",
-                            administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
+                            administrator_employee_nos=["actor"], administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
             SimpleNamespace(id=5, cycle_ref="C", project_ref="P5", status="STARTED", name="他人项目",
                             administrators=["其他人"], settings={"data_managers": ["PROJECT_ADMIN"]}),
             SimpleNamespace(id=6, cycle_ref="OTHER", project_ref="P6", status="STARTED", name="其他周期",
-                            administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
+                            administrator_employee_nos=["actor"], administrators=["管理员"], settings={"data_managers": ["PROJECT_ADMIN"]}),
         ]
         self.members = {3: {"A"}, 4: {"B", "MISSING"}, 5: {"C"}, 6: {"A"}}
         self.group.roles_of_managing_scope = ["leader", "hrbp", "activity_manager"]
@@ -367,6 +369,7 @@ def named_focus_client(monkeypatch):
     db = _NamedFocusDb()
     context = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
     actor = AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor"))
+    monkeypatch.setattr("app.performance.auth_context.resolve_trusted_performance_actor", AsyncMock(return_value=TrustedPerformanceActor("EMPLOYEE", "actor")))
     monkeypatch.setattr("app.performance.management_scope.resolve_trusted_performance_actor", actor)
     monkeypatch.setattr("app.performance.hrbp_scope_service.global_hrbp_invisible_people", AsyncMock(return_value=set()))
     app = FastAPI()
@@ -402,12 +405,12 @@ async def test_named_focus_overview_switches_roles_and_respects_project_bindings
         hrbp_project = await client.get(url, params={"management_role": "hrbp", "project_id": 3})
         assert [(g["id"], g["count"]) for g in hrbp_project.json()["groups"]] == [(10, 0), (9, 1), (8, 1)]
         assert all(g["scope_setting_mode"] == 1 for g in hrbp_project.json()["groups"])
-        db.projects[2].administrators = ["管理员"]
+        db.projects[2].administrator_employee_nos = ["actor"]
         admin_project = await client.get(url, params={"management_role": "project_admin", "project_id": 4})
         assert [(g["id"], g["count"], g["activity_names"]) for g in admin_project.json()["groups"]] == [
             (9, 1, ["管理项目"]), (8, 1, []),
         ]
-        db.projects[2].administrators = ["其他人"]
+        db.projects[2].administrator_employee_nos = []
         db.members[4] = {"MISSING"}
         no_candidates = await client.get(url, params={"management_role": "project_admin", "project_id": 4})
         assert no_candidates.status_code == 200 and no_candidates.json() == {"can_show": False, "groups": []}
@@ -498,20 +501,18 @@ async def test_focus_direct_scope_and_disabled_directory(focus_auth):
 
 
 @pytest.mark.asyncio
-async def test_focus_admin_with_cycles_manage_gets_full_scope_without_employee_identity(focus_auth):
+async def test_focus_admin_with_cycles_manage_excludes_own_employee(focus_auth):
     db, _, actor, facade = focus_auth
-    # 系统管理员：PORTAL_USER + performance.cycles.manage，无员工身份（resolve 不要求 employee）
     admin_context = PerformanceAccessContext(
         "PORTAL_USER", 9, "管理员", None, ("performance.app", "performance.admin"),
         (), ("performance.cycles.manage",),
     )
     _, people = await facade.resolve_focus_group_member_scope(admin_context, cycle_ref="C", group=db.group)
-    assert {person.employee_no for person in people} == {"actor", "A", "B"}
+    assert {person.employee_no for person in people} == {"A", "B"}
     actor.assert_not_awaited()
-    # 项目版同样全量放行
     db.group.tab = "project"
     _, people = await facade.resolve_focus_group_member_scope(admin_context, cycle_ref="C", group=db.group)
-    assert {person.employee_no for person in people} == {"actor", "A", "B"}
+    assert {person.employee_no for person in people} == {"A", "B"}
     # 无 cycles.manage 的 PORTAL_USER 仍走原员工门禁（不进入管理员分支）
     db.group.tab = "semester"
     actor.return_value = TrustedPerformanceActor("EMPLOYEE", "actor")
@@ -567,13 +568,16 @@ async def test_focus_hrbp_grant_uses_cycle_only_and_honors_person_and_global_exc
 
 
 @pytest.mark.asyncio
-async def test_focus_admin_display_name_dynamic_assignment_and_project_binding(focus_auth):
+async def test_focus_admin_employee_number_dynamic_assignment_and_project_binding(focus_auth):
     db, context, _, facade = focus_auth
     db.group.roles_of_managing_scope = ["activity_manager"]
-    db.projects = [SimpleNamespace(id=3, project_ref="P3", administrators=["管理员"]), SimpleNamespace(id=4, project_ref="P4", administrators=[])]
+    db.projects = [SimpleNamespace(id=3, project_ref="P3", administrator_employee_nos=["actor"], administrators=["管理员"]), SimpleNamespace(id=4, project_ref="P4", administrators=[])]
     _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
     assert {person.employee_no for person in people} == {"A", "B"}
     db.people.append(db.person("duplicate", "管理员"))
+    _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
+    assert {person.employee_no for person in people} == {"A", "B"}
+    db.projects[0].administrator_employee_nos = []
     _, people = await facade.resolve_focus_group_member_scope(context, cycle_ref="C", group=db.group)
     assert {person.employee_no for person in people} == {"B"}
     db.group.tab, db.group.activity_ids = "project", ["3"]
@@ -895,6 +899,8 @@ async def test_project_focus_scope_preview_and_submit_share_eligible_members(foc
         "group_peoples": [[{"employee_no": "A", "display_name": "甲"}, {"employee_no": "B", "display_name": "乙"}],
                           [{"employee_no": "A", "display_name": "甲"}]],
     })
+    avatars = AsyncMock(return_value={'B': {'avatar_url': '/avatar/b', 'avatar_fallback_text': '花'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatars)
     monkeypatch.setattr(focus_groups_router, "_find_resolve_job", AsyncMock(return_value=job))
     monkeypatch.setattr(focus_groups_router, "_find_resolve_run", AsyncMock(return_value=SimpleNamespace(status="success", started_at=datetime.now(UTC))))
     app = FastAPI()
@@ -913,8 +919,12 @@ async def test_project_focus_scope_preview_and_submit_share_eligible_members(foc
         assert data["scopes"][0]["selected_count"] == 1
         assert data["group_counts"] == [1, 0]
         assert [[person["employee_no"] for person in group] for group in data["group_peoples"]] == [["B"], []]
+        assert data['group_peoples'][0][0]['avatar_url'] == '/avatar/b'
+        assert data['group_peoples'][0][0]['avatar_fallback_text'] == '花'
+        assert all('avatar_url' not in row and 'avatar_fallback_text' not in row for group in job.payload['group_peoples'] for row in group)
         res = await client.post(scope_url, params={"task_id": task_id}, json={**body, "member_group_id": 9})
         assert res.status_code == 409
+        avatars.assert_awaited_once_with(db, employee_nos={'B'}, portal_user_ids=set())
         assert job.payload["selected"] == ["A", "B"]
         response = await client.post(f"{base}/8/members", json={"employee_nos": data["scopes"][0]["selected"]})
         assert response.status_code == 200 and response.json()["employee_nos"] == ["B"]
@@ -1071,10 +1081,10 @@ async def test_focus_change_log_diff_add_remove_and_added_by(focus_auth, monkeyp
     assert log["items"][0]["condition"] == "丙"
     assert log["items"][0]["user_ids"] == ["C"]
 
-    # 分页（stub DB 不截断行，仅验证 total；分页截断由真实 DB 测试覆盖）
+    # 仅可见事件参与计数和分页。
     db.events = [_audit_event(6, "C", "9", [], ["A", "B"], datetime(2026, 8, 6, 12, 0, tzinfo=UTC))]
     log = await get_focus_group_change_log(1, 8, 2, 1, context, db)
-    assert log["total"] == 1 and len(log["items"]) == 1
+    assert log == {"total": 1, "items": []}
 
     # 变更人员数展开：按 user_ids 回传快照画像（一级部门 department / 序列 job_sequence 复用上级评估逻辑）
     admin = PerformanceAccessContext("PORTAL_USER", 9, "管理员", None, ("performance.app",), (), ("performance.cycles.manage",))
@@ -1104,6 +1114,18 @@ async def test_focus_change_log_diff_add_remove_and_added_by(focus_auth, monkeyp
     db.permission.invisible_people = ["B"]
     empty = await get_focus_group_change_people(1, 8, 6, "A,B", context, db, person_keyword="b")
     assert empty == {"total": 0, "items": []}
+    visible = await get_focus_group_change_log(1, 8, 1, 10, context, db)
+    assert visible["total"] == 1 and visible["items"][0]["user_ids"] == ["A"]
+    assert visible["items"][0]["count"] == 1
+    mixed = db.events[0]
+    db.events = [_audit_event(7, "C", "9", ["A", "B"], ["A"], datetime.now(UTC))]
+    assert await get_focus_group_change_log(1, 8, 1, 10, context, db) == {"total": 0, "items": []}
+    db.events.append(mixed)
+    first = await get_focus_group_change_log(1, 8, 1, 1, context, db)
+    assert first == visible
+    assert await get_focus_group_change_log(1, 8, 2, 1, context, db) == {"total": 1, "items": []}
+    unrestricted = await get_focus_group_change_log(1, 8, 1, 10, admin, db)
+    assert unrestricted['total'] == 2 and unrestricted['items'][0]['user_ids'] == ['B']
     with pytest.raises(HTTPException) as missing:
         await get_focus_group_change_people(1, 8, 999, "A,B", admin, db)
     assert missing.value.status_code == 404

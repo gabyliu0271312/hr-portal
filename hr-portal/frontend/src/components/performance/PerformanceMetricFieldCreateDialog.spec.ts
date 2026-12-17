@@ -5,6 +5,9 @@ import PerformanceDialogShell from './PerformanceDialogShell.vue'
 import PerformanceLocalizedInput from './PerformanceLocalizedInput.vue'
 import PerformanceRadioGroup from './PerformanceRadioGroup.vue'
 import UiButton from '../ui/UiButton.vue'
+import { readFileSync } from 'node:fs'
+
+const tokens = readFileSync('src/styles/tokens.css', 'utf8')
 
 function render(props = {}) {
   return mount(PerformanceMetricFieldCreateDialog, { props: { modelValue: true, ...props }, global: { stubs: { Teleport: true } } })
@@ -13,7 +16,9 @@ function render(props = {}) {
 describe('PM-T017-T04 metric field create dialog', () => {
   it('reuses shared controls with the captured order and only three allowed types', () => {
     const wrapper = render()
-    expect(wrapper.findComponent(PerformanceDialogShell).props('width')).toBe('600px')
+    expect(wrapper.getComponent(PerformanceDialogShell).props('width')).toBe('var(--ui-dialog-width)')
+    expect(tokens).toContain('--ui-dialog-width: var(--performance-dialog-wide-width);')
+    expect(tokens).toContain('--performance-dialog-wide-width: 600px;')
     expect(wrapper.findComponent(PerformanceLocalizedInput).exists()).toBe(true)
     expect(wrapper.findComponent(PerformanceRadioGroup).exists()).toBe(true)
     expect(wrapper.get('h2').text()).toBe('新建字段')

@@ -27,6 +27,7 @@ from app.performance.cycle_stage_service import (
     CycleStageOptions, auto_group_stages, check_stage_update, cycle_stage_project_states,
     stage_error, stage_node_options, validate_stages,
 )
+from app.performance.project_administrators import admin_fields
 from app.performance.models import (
     AUTHORIZATION_SNAPSHOT_STATUS_LOCKED,
     CYCLE_LEAVER_MODE_CREATE_TASK,
@@ -58,7 +59,7 @@ class CycleValidationError(ValueError):
     pass
 
 
-# 「更新人员信息」支持的维度（对齐 REA 提炼报告：序列/职级/直属上级/部门）
+# 「更新人员信息」支持的维度
 PERSON_INFO_UPDATE_DIMENSIONS = ("job_family", "position_level", "direct_supervisor", "department")
 
 # 变更记录展示用字段标签
@@ -78,7 +79,7 @@ PERSON_INFO_FIELD_LABELS = {
     "job_family": "职类（序列）",
     "job_category": "子职类",
     "standard_position": "岗位",
-    "position_level": "职位层级（职级）",
+    "position_level": "岗级",
     "hire_date": "入职日期",
 }
 
@@ -189,7 +190,7 @@ class PerformanceCycleService:
         node_times = (flow_settings.get("node_times") or {}) if isinstance(flow_settings, dict) else {}
         expired_nodes = _expired_flow_nodes(node_times, node_names, now)
         base = {
-            "id": project.id, "project_ref": project.project_ref, "name": project.name, "description": project.description, "administrators": project.administrators or [], "status": project.status, "evaluated_count": project.evaluated_count, "configuration_completed": bool(settings.get("configuration_completed", False)), "template_id": template_id, "start_at": settings.get("start_at"), "end_at": settings.get("end_at"), "evaluator_rules": settings.get("evaluator_rules", {"groups": []}), "flow_settings": flow_settings, "node_meta": node_names,
+            "id": project.id, "project_ref": project.project_ref, "name": project.name, "description": project.description, **admin_fields(project), "status": project.status, "evaluated_count": project.evaluated_count, "configuration_completed": bool(settings.get("configuration_completed", False)), "template_id": template_id, "start_at": settings.get("start_at"), "end_at": settings.get("end_at"), "evaluator_rules": settings.get("evaluator_rules", {"groups": []}), "flow_settings": flow_settings, "node_meta": node_names,
         }
         if project.status == "DRAFT" and not base["configuration_completed"]:
             base["start_blocked_reason"] = "项目未配置完成，无法启动"
@@ -430,6 +431,8 @@ class PerformanceCycleService:
         self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_CREATED", cycle_ref=cycle.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), after_state=self.serialize(cycle)))
         await self.db.commit()
         await self.db.refresh(cycle)
+        from app.performance.okr_provider import warm_cycle_periods
+        await warm_cycle_periods(cycle)
         return cycle
 
     async def update_cycle(self, cycle: PerformanceCycle, payload: dict[str, Any], *, actor_type: str, actor_id: int) -> PerformanceCycle:
@@ -480,9 +483,11 @@ class PerformanceCycleService:
         self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_UPDATED", cycle_ref=cycle.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), before_state=before, after_state=self.serialize(cycle)))
         await self.db.commit()
         await self.db.refresh(cycle)
+        from app.performance.okr_provider import warm_cycle_periods
+        await warm_cycle_periods(cycle)
         return cycle
 
-    async def refresh_people(self, cycle: PerformanceCycle, *, actor_type: str, actor_id: int, reason: str) -> PerformanceCycle:
+    async def refresh_people(self, cycle: PerformanceCycle, *, actor_type: str, actor_id: int, reason: str, on_change=None) -> PerformanceCycle:
         if datetime.now(UTC) >= cycle.start_at.astimezone(UTC):
             raise CycleValidationError("绩效环节已开始，不能更新锁定人员和部门信息")
         if not reason.strip():
@@ -492,6 +497,8 @@ class PerformanceCycleService:
         await self._prune_excluded_leavers(cycle)
         after = await self._snapshot_people_state(cycle)
         self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_PEOPLE_UPDATED", cycle_ref=cycle.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), before_state={"people": before}, after_state={"reason": reason.strip(), "people": after, "changes": self._diff_people_state(before, after)}))
+        if on_change is not None:
+            await on_change()
         await self.db.commit()
         return cycle
 
@@ -613,6 +620,8 @@ class PerformanceCycleService:
         if changes:
             self.audit.append_event(AuditEventInput(event_type="PERFORMANCE_CYCLE_PROJECT_MANAGERS_UPDATED", cycle_ref=locked.cycle_ref, actor_type=actor_type, actor_ref=_actor_ref(actor_id), after_state={"reason": reason.strip(), "changes": changes}))
             await self.db.commit()
+            from app.performance.okr_provider import queue_okr_people
+            queue_okr_people(no for row in changes for no in (row['target_employee_no'], row['after']))
         return await self.people_for_cycle(locked)
 
     @staticmethod
@@ -698,6 +707,7 @@ class PerformanceCycleService:
         *,
         actor_type: str,
         actor_id: int,
+        on_change=None,
     ) -> list[dict[str, Any]]:
         """从最新花名册把选中维度同步进本周期人员快照，返回变更明细。"""
         unknown = sorted({field for field in update_fields if field not in PERSON_INFO_UPDATE_DIMENSIONS})
@@ -796,6 +806,8 @@ class PerformanceCycleService:
             ))
             await self.db.flush()
             await self.db.execute(guard_sql, {"guard": ""})
+            if on_change is not None:
+                await on_change()
             await self.db.commit()
         except Exception:
             await self.db.rollback()

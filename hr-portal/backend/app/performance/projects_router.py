@@ -12,9 +12,10 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Path, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from app.performance.project_administrators import confirmed_project_administrator
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -22,6 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.core.db import get_session
+from app.core.request_trace import trace_stage
+from app.performance.okr_profile import okr_http_scope
+from app.performance.okr_provider import cycle_okr_content, queue_okr_people
 from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
@@ -29,16 +33,18 @@ from app.performance.calibration_service import calibration_task_scope, calibrat
 from app.performance.cycle_service import PerformanceCycleService, normalize_cycle_datetime
 from app.performance.models import PerformanceReportNote, PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle, PerformanceCycleProjectManager, PerformanceHrbpPermission, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceOtherPermissionSetting, PerformanceOtherSetting, PerformanceProject, PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceResultOpening, PerformanceResultReconsideration, PerformanceRole, PerformanceRoleAssignment, PerformanceTemplate, PerformanceTemplateWorkflow, AUTHORIZATION_SNAPSHOT_STATUS_LOCKED, PROJECT_STATUS_STARTED
 from app.integrations.feishu.models import FeishuNotificationLog
-from app.integrations.feishu.notification_service import send_notification
+from app.integrations.feishu.notification_service import send_formal_performance_notification as send_notification
 from app.integrations.feishu.receiver_resolver import deliverable_performance_employees, performance_notification_config
-from app.integrations.feishu.schemas import MessageConfig
+from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
 from app.users.models import User
 from app.performance.self_summary_service import build_self_summary_schema, hydrate_self_summary_template, iter_self_summary_field_instances, project_reference_content, project_result_view_contents, result_view_content_sources, project_self_summary_answers, resolve_self_summary_content, sanitize_self_summary_answers, self_summary_field_requires_value, self_summary_instance_unknown, self_summary_value_empty
+from app.performance.self_exclusion import excluded_employee_nos, require_other_employee, task_visible, visible_project_settings, visible_task_rows
 from app.performance.subject_visibility_service import load_subject_visibility_rules, mask_profile_values, resolve_subject_visibility_role, subject_profile_items, subject_read_batch
 from app.data.employee_roster_contract import ORGANIZATION_FIELDS, format_job_sequence, organization_leaf, organization_path
 from app.performance.executor_config import normalize_executor_config
 from app.performance.project_service import PerformanceProjectService, ProjectValidationError, _parse_time, _resolve_node_handlers
 from app.performance.navigation_service import cycle_payload, project_payload, resolve_frontend_access, review_node_category
+from app.performance.calibration_workspace_service import management_progress as calibration_management_progress, workbench_completion
 from app.performance.task_authorization_service import effective_handlers, task_handler_condition
 from app.performance.member_identity_service import (
     PersonAvatarFields, creator_avatar_key, hydrate_avatar_bindings, hydrate_avatar_rows, hydrate_member_identities,
@@ -48,7 +54,8 @@ from app.performance import shared_result_service as shared_results
 from app.performance import comparison_service
 from app.performance.batch_reminders import ReminderRequest
 from app.performance.comparison_schema import ComparisonPreviewPayload
-from app.performance.models import PROJECT_STATUS_DRAFT
+from app.performance.models import PROJECT_STATUS_DRAFT, SCOPE_TYPE_GLOBAL
+from app.performance.seed import PERFORMANCE_ADMIN_ROLE_CODE
 from app.performance.reviewer_360_import import (
     MAX_UPLOAD_BYTES as DEFAULT_INVITE_MAX_UPLOAD_BYTES,
     DefaultInviteImportError,
@@ -195,7 +202,7 @@ class ResultOpeningBatchResponse(BaseModel):
     accepted_employee_nos: list[str]
     skipped_employee_nos: list[str]
     skipped_reasons: dict[str, str]
-    notification_status: Literal["pending_integration"] = "pending_integration"
+    notification_status: Literal["queued", "not_requested", "preview_only"] = "not_requested"
     manual_opening_enabled: bool = True
 
 
@@ -267,7 +274,8 @@ async def _self_summary_task(task_id: int, actor: PerformanceAccessContext, db: 
         trusted = await resolve_trusted_performance_actor(db, actor, cycle_ref=None if row[0].task_kind == "result_reconsideration" else row[0].cycle_ref, require_employee_identity=True)
     except PerformanceIdentityMappingNotFound:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND") from None
-    if not await _task_handler_allowed(db, row[0], trusted.actor_ref):
+    excluded = await excluded_employee_nos(db, actor, row[0].cycle_ref)
+    if not task_visible(row[0], row[1], trusted.actor_ref, excluded) or not await _task_handler_allowed(db, row[0], trusted.actor_ref):
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     allowed_kinds = {"evaluation", "calibration", "result_communication", "result_reconsideration", "reviewer_360_invite", "reviewer_360_confirm"} if task_kind == "evaluation" else {task_kind}
     if row[0].task_kind == "result_reconsideration":
@@ -287,7 +295,7 @@ async def _self_summary_task(task_id: int, actor: PerformanceAccessContext, db: 
         target_rows = (await db.execute(target_query)).all()
         row = None
         for candidate in target_rows:
-            if await _task_handler_allowed(db, candidate[0], trusted.actor_ref):
+            if task_visible(candidate[0], candidate[1], trusted.actor_ref, excluded) and await _task_handler_allowed(db, candidate[0], trusted.actor_ref):
                 row = candidate
                 break
         if not row:
@@ -552,18 +560,17 @@ async def _reference_tabs(
         has_okr_reference = True
         order.append("reference-okr")
 
-    result = await _node_reference_tabs(task, node, project, actor_ref, db, template, references, context=context, **({"view": view, "tab": tab} if view == "drawer" else {})) if references else []
+    result = await _node_reference_tabs(task, node, project, actor_ref, db, template, references, context=context, view=view, tab=tab) if references else []
     if has_okr_reference:
         from app.performance.okr_policy import task_okr_access_allowed
         has_okr_reference = await task_okr_access_allowed(db, task, node, project)
     if has_okr_reference:
         okr_loaded = view == "drawer" and tab == "reference-okr"
-        okrs = []
+        okr_content = {"okr": None}
         if okr_loaded:
-            from app.performance.okr_provider import fetch_employee_okrs
-            from app.integrations.feishu.feishu_client import authorized_okr_read
-            with authorized_okr_read(task.target_employee_no, context):
-                okrs = await fetch_employee_okrs(db, task.target_employee_no)
+            from app.performance.okr_router import task_profile_available
+            okr_content = await cycle_okr_content(db, task.target_employee_no, task.cycle_ref, context,
+                                                  include_mentions=task_profile_available(context))
         result.append({
             "key": "reference-okr",
             "kind": "okr",
@@ -576,8 +583,8 @@ async def _reference_tabs(
             "form_schema": [],
             "answers": {},
             "can_remind": False,
-            "okr": okrs[0] if okrs else None,
-            **({"content_loaded": okr_loaded, "okrs": okrs} if view == "drawer" else {}),
+            **okr_content,
+            **({"content_loaded": okr_loaded} if view == "drawer" else {}),
         })
     if more_reference is not None:
         has_source = _can_read_performance_reference(task, node, project, history_actor, context, more_reference[1]) or (
@@ -835,7 +842,17 @@ async def _node_reference_tabs(
         relation = _viewable_node_reference(template, reference_node_id) or {}
         content_loaded = view != "drawer" or tab == f"reference-{reference_node.node_id}"
         reference_template = (reference_node.config or {}).get("template") or {}
-        if _is_reviewer_360_reference(reference_template):
+        reviewer_reference = _is_reviewer_360_reference(reference_template)
+        if view == "edit" and tab != f"reference-{reference_node.node_id}":
+            result.append({
+                "key": f"reference-{reference_node.node_id}", "node_id": reference_node.node_id,
+                "node_name": (relation.get("reference_settings") or {}).get("page_name") or reference_node.name,
+                "kind": "reviewer_360" if reviewer_reference else "node", "content_loaded": False,
+                "task_id": source.id if source and not reviewer_reference else None,
+                "employee_no": task.target_employee_no, "status": status, "form_schema": [], "answers": {}, "can_remind": False,
+            })
+            continue
+        if reviewer_reference:
             deadline = _task_window(source, reference_node, project)[1] if source else _parse_time((_node_timing(project, reference_node) or {}).get("end_at"))
             feedback = await _reviewer_360_reference(project, task.member_snapshot_id, task.target_employee_no, reference_node, source_task, relation, db, content_loaded=content_loaded, viewer_ref=actor_ref)
             result.append({
@@ -1114,6 +1131,10 @@ async def _calibration_answer_submissions(task, sources, db):
     return [{"display_name": names[actor_ref], "submitted_at": submitted_at} for actor_ref, submitted_at in dict.fromkeys(actors) if actor_ref in names]
 
 
+def _has_formal_result(result):
+    return bool(result["source_tasks"] or (result.get("shared_state") or {}).get("submitted_at"))
+
+
 async def _shared_answer_submissions(task, result, db):
     state = result.get("shared_state")
     if not state or not state.get("source_actor_ref"):
@@ -1209,7 +1230,7 @@ async def _task_visible_content(task: PerformanceNodeTask, node: PerformanceProj
     return schema, answers
 
 
-async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProjectNodeSnapshot, context: PerformanceAccessContext, db: AsyncSession, *, view=None, tab=None):
+async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProjectNodeSnapshot, context: PerformanceAccessContext, db: AsyncSession, *, view=None, tab=None, defer_references=False):
     project = await db.get(PerformanceProject, task.project_id)
     available_at, due_at = _task_window(task, node, project)
     reviewer_task = task.task_kind in {"reviewer_360_invite", "reviewer_360_confirm"}
@@ -1231,6 +1252,24 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
         from app.performance.reviewer_360_task_service import previous_ready
         if not await previous_ready(db, task, node):
             editable, submit_allowed = False, False
+    if view == "draft-check":
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=None if task.task_kind == "result_reconsideration" else task.cycle_ref, require_employee_identity=True)
+        actor_ref = str(actor.actor_ref)
+        if not await _task_edit_allowed(db, task, actor_ref):
+            editable, submit_allowed = False, False
+        has_draft = False
+        if editable and submit_allowed:
+            if shared_results.participates(task, node):
+                has_draft = (shared_results.private_draft(task, actor_ref) or {}).get("answers") is not None
+            else:
+                has_draft = task.draft_answers is not None
+            if not has_draft and ((task.comparison_state or {}).get("actor_drafts") or {}).get(actor_ref):
+                _, answers = await _task_visible_content(task, node, db, filling=True)
+                _, comparison = await comparison_service.evaluate_task(db, task, node, project, answers, include_history=True)
+                draft = comparison_service.actor_draft_projection(task, actor_ref, comparison)
+                has_draft = bool(draft["draft_comparison_reasons"]) or draft["draft_diff_reason"] is not None
+        return {"task_id": task.id, "task_kind": task.task_kind, "version": task.answer_version, "has_draft": has_draft,
+                "editable": editable, "submit_allowed": submit_allowed, "final_result_locked": final_result_locked}
     if reviewer_task:
         schema = build_self_summary_schema(await _self_summary_template(task, node, db), include_prompts=True, filling=editable and submit_allowed and (task.submitted_at is None or view == "edit"))
         answers = project_self_summary_answers(schema, task.answers or {})
@@ -1287,7 +1326,12 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     management_detail = None
     if manager_evaluation and task.submitted_at is not None:
         answer_submissions = await _calibration_answer_submissions(task, [task], db)
-    if (manager_evaluation or task.task_kind in {"result_communication", "result_reconsideration"} and view == "drawer") and member is not None:
+    deferred_edit = view == "edit" and (defer_references or bool(tab))
+    needs_management_detail = (
+        manager_evaluation and (not deferred_edit or final_result_locked)
+        or view == "drawer" and task.task_kind in {"result_communication", "result_reconsideration"}
+    )
+    if member is not None and needs_management_detail:
         # 评估人（handler）视角：复用被评估人管理详情（management_tabs/stage_views），
         # 成员已由 _self_summary_task 的 handler 授权保证可见，跳过管理范围检查；
         # 可见性沿用本环节 resolve_subject_visibility_role 的结果（leader 等）。
@@ -1335,18 +1379,18 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     calibration_result = None
     if calibration_final is not None:
         submitted = bool(effective["source_tasks"] or task.submitted_at or (effective.get("shared_state") or {}).get("submitted_at"))
-        can_remind = False
+        reminder_task_id = None
         if view == "drawer" and not submitted and project is not None:
-            from app.performance.member_reminders import can_remind_member
-            can_remind = await can_remind_member(project, task.target_employee_no, context, db,
-                source_task_id=task.id, node_id=calibration_final.node_id)
+            from app.performance.member_reminders import calibration_result_reminder_task_id
+            reminder_task_id = await calibration_result_reminder_task_id(project, task, calibration_final, context, db)
         calibration_result = {
             "node_id": calibration_final.node_id,
             "node_name": calibration_final.name,
             "content_page_name": _task_content_page_name(calibration_final),
             "submitted": submitted,
-            **({"status": "completed" if submitted else _reference_status(None, calibration_final, project)} if view == "drawer" else {}),
-            "can_remind": can_remind,
+            **({"status": "completed" if submitted else _reference_status(None, calibration_final, project),
+                "task_id": reminder_task_id} if view == "drawer" else {}),
+            "can_remind": reminder_task_id is not None,
         }
     if locked_tab is not None:
         comparison = locked_tab.get("comparison")
@@ -1369,7 +1413,7 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     reference_tabs = [] if management_detail is not None and view == "drawer" else await _reference_tabs(
         task, node, project, actor_ref, db, context=context,
         **({"history_actor": actor} if member is not None else {}),
-        **({"view": view, "tab": tab} if view == "drawer" else {}),
+        **({"view": view, "tab": tab} if view == "drawer" or deferred_edit else {}),
     )
     if current_role_code == ROLE_LINE_MANAGER and task.task_kind == "evaluation" and project is not None:
         visible_feedback = [item for item in [*reference_tabs, *(management_detail or {}).get("management_tabs", [])]
@@ -1455,13 +1499,13 @@ async def _template_task_detail(task: PerformanceNodeTask, node: PerformanceProj
     return payload
 
 
-@router.get("/tasks/{task_id}/self-summary")
-async def get_self_summary(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None)):
+@router.get("/tasks/{task_id}/self-summary", dependencies=[Depends(okr_http_scope)])
+async def get_self_summary(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["draft-check"] | None = None):
     task_args = (task_id, context, db)
     if employee_no:
         task_args = (*task_args, "work_summary", employee_no)
     task, node = await _self_summary_task(*task_args)
-    return await _template_task_detail(task, node, context, db)
+    return await _template_task_detail(task, node, context, db, **({"view": view} if view else {}))
 
 
 def _set_review_server_timing(response, **durations):
@@ -1469,15 +1513,17 @@ def _set_review_server_timing(response, **durations):
         response.headers["Server-Timing"] = ", ".join(f"{name};dur={elapsed * 1000:.1f}" for name, elapsed in durations.items())
 
 
-@router.get("/tasks/{task_id}/template-task")
-async def get_template_task(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["drawer", "edit"] | None = None, tab: str | None = Query(default=None, max_length=128), response: Response = None):
+@router.get("/tasks/{task_id}/template-task", dependencies=[Depends(okr_http_scope)])
+async def get_template_task(task_id: int, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), employee_no: str | None = Query(default=None), view: Literal["drawer", "edit", "draft-check"] | None = None, tab: str | None = Query(default=None, max_length=128), response: Response = None, defer_references: bool = False):
     started = perf_counter()
     task_args = (task_id, context, db, "evaluation")
     if employee_no:
         task_args = (*task_args, employee_no)
     task, node = await _self_summary_task(*task_args)
     authorized = perf_counter()
-    detail = await _template_task_detail(task, node, context, db, **({"view": view, "tab": tab if isinstance(tab, str) else None} if view in {"drawer", "edit"} else {}))
+    detail = await _template_task_detail(task, node, context, db,
+        **({"view": view, "tab": tab if isinstance(tab, str) else None} if view else {}),
+        **({"defer_references": True} if view == "edit" and defer_references else {}))
     if view == "drawer" and isinstance(task, PerformanceNodeTask) and task.task_kind == "calibration":
         from app.performance.calibration_workspace_service import visible_adjusters
 
@@ -1497,6 +1543,7 @@ async def _lock_task_context(db, task, node, *, validate: bool = True):
         await db.refresh(task)
         await reconsideration_for_task(db, task, lock=True)
     await db.refresh(task, with_for_update=True)
+    trace_stage("authorize")
     if validate and (getattr(task, "revoked_at", None) is not None or task.task_kind == "calibration" and not calibration_task_scope(task, node)):
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     return project
@@ -1596,7 +1643,7 @@ async def _enqueue_task_comparison(db, task, node, project, actor, comparison):
                 await comparison_notification_service.enqueue_notifications(db, task, node, project, actor, group)
 
 
-async def _save_shared_task(task, node, payload, submit, actor, project, schema, db):
+async def _save_shared_task(task, node, payload, submit, actor, project, schema, db, *, context=None):
     member, state = await _shared_write_context(db, task, node)
     revision = state["revision"]
     draft = shared_results.private_draft(task, actor.actor_ref)
@@ -1613,7 +1660,13 @@ async def _save_shared_task(task, node, payload, submit, actor, project, schema,
     incoming = {**base, **payload.answers}
     sanitized = sanitize_self_summary_answers(schema, incoming)
     answers = shared_results.merge_writable(schema, state["answers"], sanitized)
+    before_result, before_final = None, None
+    first_submission = task.submitted_at is None if project is not None else False
     if submit:
+        if project is not None and context is not None:
+            from app.performance.notification_results import capture_final_result, capture_result
+            before_result = await capture_result(db, project, task, context)
+            before_final = await capture_final_result(db, project, task, node, actor=actor)
         for section, field, index, value in iter_self_summary_field_instances(schema, answers):
             if self_summary_instance_unknown(section, answers, index):
                 continue
@@ -1663,6 +1716,17 @@ async def _save_shared_task(task, node, payload, submit, actor, project, schema,
     if submit:
         await _enqueue_task_comparison(db, task, node, project, actor, comparison)
     if submit and project is not None:
+        if context is not None:
+            from app.performance.notification_results import enqueue_final_result_change, enqueue_result_change
+            await enqueue_result_change(db, project, task, context, before_result)
+            await enqueue_final_result_change(db, project, task, node, actor, before_final)
+            if task.task_kind == "calibration":
+                from app.performance.notification_delegation import enqueue_calibration_result_change
+                await enqueue_calibration_result_change(db, project, node, task, actor,
+                    before["answers"], state["answers"], state["revision"])
+            elif first_submission and _result_reference_kind(node) == "reviewer_360":
+                from app.performance.notification_people import enqueue_late_feedback
+                await enqueue_late_feedback(db, task, node, project, first_submission=True, actor_ref=actor.actor_ref)
         await _sync_automatic_openings(db, project)
     await db.commit()
     current_draft = shared_results.private_draft(task, actor.actor_ref)
@@ -1676,6 +1740,11 @@ async def _save_shared_task(task, node, payload, submit, actor, project, schema,
             "draft_base_result_version": (current_draft or {}).get("base_result_version"),
             "submitted_at": task.submitted_at, "editable": True, "submit_allowed": True,
             "answer_submissions": await _shared_answer_submissions(task, {"shared_state": state}, db)}
+
+
+def _changed_answer_field_ids(writable_ids, before, after):
+    missing = object()
+    return sorted(key for key in writable_ids if before.get(key, missing) != after.get(key, missing))
 
 
 async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, submit: bool, context: PerformanceAccessContext, db: AsyncSession, task_kind: str = "work_summary", target_employee_no: str | None = None):
@@ -1715,7 +1784,7 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
     else:
         schema = build_self_summary_schema(template)
     if isinstance(task, PerformanceNodeTask) and shared_results.participates(task, node):
-        return await _save_shared_task(task, node, payload, submit, actor, project, schema, db)
+        return await _save_shared_task(task, node, payload, submit, actor, project, schema, db, context=context)
     current_draft = getattr(task, "draft_answers", None)
     calibration = getattr(task, "task_kind", None) == "calibration"
     trusted_answers = await _calibration_answers(task, node, schema, db) if calibration else task.answers or {}
@@ -1739,6 +1808,14 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
     comparison, projected_comparison, before_comparison = (None, None, None)
     if submit and isinstance(task, PerformanceNodeTask):
         comparison, projected_comparison, before_comparison = await _prepare_task_comparison(db, task, node, project, answers, payload)
+    before_result, before_final = None, None
+    notify_submission = submit and project is not None and isinstance(task, PerformanceNodeTask)
+    first_submission = notify_submission and task.submitted_at is None
+    if notify_submission:
+        from app.performance.notification_results import capture_final_result, capture_result
+        if not reconsideration:
+            before_result = await capture_result(db, project, task, context)
+        before_final = await capture_final_result(db, project, task, node, actor=actor)
     before_answers = dict((task.answers if submit else current_draft) or {})
     if submit:
         task.answers = answers if reconsideration else {**{key: value for key, value in trusted_answers.items() if key not in writable_ids}, **answers}
@@ -1750,13 +1827,21 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
     if getattr(task, "task_kind", None) == "calibration":
         PerformanceAuditService(db).append_event(AuditEventInput(event_type="CALIBRATION_ADJUSTED" if submit else "CALIBRATION_DRAFT_SAVED", cycle_ref=task.cycle_ref, employee_no=task.target_employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref, subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id), before_state={"answers": before_answers}, after_state={"answers": task.answers if submit else task.draft_answers, "project_id": task.project_id, "node_id": node.node_id, "phase_id": task.phase_id}))
     if isinstance(task, PerformanceNodeTask) and task.task_kind != "calibration":
+        key_work_change = {}
+        if (notify_submission and not first_submission and task.task_kind == node.node_type == "work_summary"
+                and project.status == PROJECT_STATUS_STARTED and (node.config or {}).get("template")):
+            from app.performance.member_export_data import key_work_changed
+            if key_work_changed(schema, before_answers, task.answers):
+                key_work_change = {"key_work_changed": True}
         PerformanceAuditService(db).append_event(AuditEventInput(
             event_type="PERFORMANCE_TASK_SUBMITTED" if submit else "PERFORMANCE_TASK_DRAFT_SAVED",
             cycle_ref=task.cycle_ref, employee_no=task.target_employee_no,
             actor_type=actor.actor_type, actor_ref=actor.actor_ref,
             subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id),
             before_state={"version": task.answer_version, **({"comparison": before_comparison} if comparison is not None else {})},
-            after_state={"project_id": task.project_id, "node_id": node.node_id, "version": task.answer_version + 1, **({"comparison": task.comparison_state} if comparison is not None else {})},
+            after_state={"project_id": task.project_id, "node_id": node.node_id, "version": task.answer_version + 1, **key_work_change,
+                         **({"changed_field_ids": _changed_answer_field_ids(writable_ids, before_answers, task.answers)} if submit and not reconsideration else {}),
+                         **({"comparison": task.comparison_state} if comparison is not None else {})},
         ))
     task.answer_version += 1
     if submit:
@@ -1767,6 +1852,7 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
         if reconsideration:
             from app.performance.reconsideration_result_service import effective_result, result_adjustments, submitted_answers
             from fastapi.encoders import jsonable_encoder
+            previous_closed = appeal.closed_at is not None
             previous_answers = submitted_answers(appeal.result_snapshot, before_answers)
             previous_result = deepcopy(getattr(appeal, "effective_result", None) or appeal.result_snapshot.get("source_result"))
             appeal.effective_result = effective_result(appeal.result_snapshot, task.answers)
@@ -1785,6 +1871,17 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
                     "adjustments": jsonable_encoder(result_adjustments(schema, previous_answers, task.answers))},
             ))
         elif project is not None:
+            if notify_submission:
+                from app.performance.notification_results import enqueue_final_result_change, enqueue_result_change
+                await enqueue_result_change(db, project, task, context, before_result)
+                await enqueue_final_result_change(db, project, task, node, actor, before_final)
+                if calibration:
+                    from app.performance.notification_delegation import enqueue_calibration_result_change
+                    await enqueue_calibration_result_change(db, project, node, task, actor,
+                        trusted_answers, task.answers, task.answer_version)
+                elif first_submission and _result_reference_kind(node) == "reviewer_360":
+                    from app.performance.notification_people import enqueue_late_feedback
+                    await enqueue_late_feedback(db, task, node, project, first_submission=True, actor_ref=actor.actor_ref)
             await _sync_automatic_openings(db, project)
     if submit:
         await _enqueue_task_comparison(db, task, node, project, actor, comparison)
@@ -1797,6 +1894,11 @@ async def _save_self_summary(task_id: int, payload: SelfSummaryAnswersPayload, s
         shared.submitted_at = task.submitted_at
         shared.completed_at = task.completed_at
         shared.status = task.status
+    if submit and reconsideration and project is not None:
+        from app.performance.notification_results import enqueue_final_result_change, enqueue_reconsideration_decision
+        await enqueue_final_result_change(db, project, task, node, actor, before_final)
+        await enqueue_reconsideration_decision(db, project, task, appeal, shared_tasks, actor, context,
+            previous_closed=previous_closed, previous_answers=previous_answers)
     await db.commit()
     editable, submit_allowed = _self_summary_state(task, available_at, due_at, overdue_allowed)
     if not submit:
@@ -1900,7 +2002,17 @@ class CalibrationTaskConfirmPayload(BaseModel):
 @router.get("/review/calibration-tasks")
 async def review_calibration_tasks(cycle_id: int = Query(..., ge=1), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
     from app.performance.calibration_workspace_service import list_scopes
-    return await list_scopes(db, cycle_id, context)
+    result = await list_scopes(db, cycle_id, context)
+    members = []
+    for task in result["tasks"]:
+        rule = task["rule"]
+        if task["history_ambiguous"] or not rule or rule.get("scope") == "PROJECT_ALL":
+            continue
+        employee_nos = {value for group in rule.get("scope_groups") or [] for condition in group.get("conditions") or []
+                        if condition.get("field") == "employee" for value in condition.get("values") or []}
+        members.extend(person for person in task["people_options"] if person["employee_no"] in employee_nos)
+    await hydrate_avatar_rows(db, members)
+    return result
 
 
 @router.post("/projects/{project_id}/calibration-completion/preview")
@@ -1981,6 +2093,7 @@ class ProjectPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    administrator_employee_nos: list[str] = Field(default_factory=list, max_length=50)
     administrators: list[str] = Field(default_factory=list, max_length=50)
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] | None = Field(default=None, min_length=1)
     scope_limited: bool | None = None
@@ -2003,6 +2116,8 @@ class ProjectPatchPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    administrator_employee_nos: list[str] = Field(default_factory=list, max_length=50)
+    unresolved_administrators: list[str] = Field(default_factory=list, max_length=50)
     administrators: list[str] | None = Field(default=None, max_length=50)
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] | None = Field(default=None, min_length=1)
     scope_limited: bool | None = None
@@ -2024,6 +2139,8 @@ class ProjectCopyPayload(BaseModel):
     target_cycle_id: int | None = Field(default=None, ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=500)
+    administrator_employee_nos: list[str] = Field(default_factory=list, max_length=50)
+    unresolved_administrators: list[str] = Field(default_factory=list, max_length=50)
     administrators: list[str] | None = Field(default=None, max_length=50)
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] | None = Field(default=None, min_length=1)
     scope_limited: bool | None = None
@@ -2042,6 +2159,8 @@ class ProjectResponse(BaseModel):
     name: str
     description: str | None
     administrators: list[str]
+    administrator_employee_nos: list[str]
+    unresolved_administrators: list[str]
     data_managers: list[Literal["PROJECT_ADMIN", "HRBP"]] = Field(default_factory=lambda: ["HRBP"])
     scope_limited: bool = False
     scope_employee_nos: list[str] = Field(default_factory=list)
@@ -2760,11 +2879,12 @@ def _previous_finished(employee_no: str, previous: PerformanceProjectNodeSnapsho
         return True
     related = [task for task in tasks if task.target_employee_no == employee_no and task.node_snapshot_id == previous.id and getattr(task, "revoked_at", None) is None]
     if previous.node_type == "calibration":
-        return bool(related) and all(_calibration_completed(task, previous) for task in related)
+        from app.performance.calibration_service import calibration_skipped_for_self
+        return all(_calibration_completed(task, previous) for task in related) if related else calibration_skipped_for_self(previous, employee_no)
     return not related or any(task.status == "completed" and task.submitted_at is not None for task in related)
 
 
-async def _open_result(db: AsyncSession, project: PerformanceProject, employee_no: str, *, actor_type: str, actor_ref: str, tasks: list[PerformanceNodeTask], final: PerformanceProjectNodeSnapshot, member: PerformanceProjectMember):
+async def _open_result(db: AsyncSession, project: PerformanceProject, employee_no: str, *, actor_type: str, actor_ref: str, tasks: list[PerformanceNodeTask], final: PerformanceProjectNodeSnapshot, member: PerformanceProjectMember, view=None):
     version = {str(task.id): task.answer_version for task in tasks if task.target_employee_no == employee_no and task.node_snapshot_id == final.id}
     statement = pg_insert(PerformanceResultOpening).values(
         project_id=project.id, cycle_ref=project.cycle_ref, employee_no=employee_no,
@@ -2778,6 +2898,8 @@ async def _open_result(db: AsyncSession, project: PerformanceProject, employee_n
             actor_type=actor_type, actor_ref=actor_ref, subject_type="PERFORMANCE_RESULT_OPENING",
             subject_ref=str(opened_id), after_state={"project_id": project.id, "result_version": version, "published_position_level": getattr(member, "position_level", None)},
         ))
+        from app.performance.notification_results import enqueue_opening
+        await enqueue_opening(db, project, employee_no, opened_id, view=view)
     return opened_id is not None
 
 
@@ -2806,7 +2928,7 @@ async def _sync_automatic_openings(db: AsyncSession, project: PerformanceProject
         member_tasks = grouped.get(member.employee_no, [])
         if not _previous_finished(member.employee_no, previous, member_tasks) or not _member_result_ready(member.employee_no, final, member_tasks, schema):
             continue
-        opened += int(await _open_result(db, project, member.employee_no, actor_type="SYSTEM", actor_ref="automatic", tasks=member_tasks, final=final, member=member))
+        opened += int(await _open_result(db, project, member.employee_no, actor_type="SYSTEM", actor_ref="automatic", tasks=member_tasks, final=final, member=member, view=view))
     return opened
 
 
@@ -2831,11 +2953,15 @@ def _result_opening_scope(context: PerformanceAccessContext, grants: list[tuple[
 
 async def _opening_role_grants(db: AsyncSession, context: PerformanceAccessContext) -> list[tuple[PerformanceRole, PerformanceRoleAssignment]]:
     now = datetime.now(UTC)
+    assignment = PerformanceRoleAssignment
+    subject = and_(assignment.subject_type == context.subject_type, assignment.subject_id == context.subject_id) if context.subject_type != "EMPLOYEE" else False
+    if context.feishu_employee_session and context.employee_grant_subject_id is not None and context.effective_employee_no:
+        subject = or_(subject, and_(assignment.subject_type == "EMPLOYEE", assignment.subject_id == context.employee_grant_subject_id,
+                                   assignment.subject_employee_no == context.effective_employee_no))
     grants = list((await db.execute(select(PerformanceRole, PerformanceRoleAssignment).join(
         PerformanceRoleAssignment, PerformanceRoleAssignment.role_id == PerformanceRole.id,
     ).where(
-        PerformanceRoleAssignment.subject_type == context.subject_type,
-        PerformanceRoleAssignment.subject_id == context.subject_id,
+        subject,
         PerformanceRoleAssignment.is_active.is_(True),
         PerformanceRole.is_active.is_(True),
         PerformanceRole.role_type == "MANAGEMENT",
@@ -2906,13 +3032,8 @@ async def _opening_access_grants(db: AsyncSession, context: PerformanceAccessCon
             continue
         selected = (project.settings or {}).get("data_managers", ["HRBP"])
         role = result_open_roles.get("performance.project_admin")
-        if "PROJECT_ADMIN" in selected and role and _person_in_project_administrators(project, context.display_name) and actor.actor_type == "EMPLOYEE":
-            identity_matches = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson.employee_no)
-                .join(PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshot.id == PerformanceAuthorizationSnapshotPerson.snapshot_id)
-                .where(PerformanceAuthorizationSnapshot.cycle_ref == project.cycle_ref,
-                       PerformanceAuthorizationSnapshotPerson.display_name == context.display_name))).scalars())
-            if identity_matches == [actor.actor_ref]:
-                grants.append((role, SimpleNamespace(scope_type="PROJECT", scope_ref=project.project_ref, project_ref=project.project_ref)))
+        if "PROJECT_ADMIN" in selected and role and actor.actor_type == "EMPLOYEE" and await confirmed_project_administrator(db, project, actor.actor_ref, cycle_identity_verified=not context.effective_employee_no):
+            grants.append((role, SimpleNamespace(scope_type="PROJECT", scope_ref=project.project_ref, project_ref=project.project_ref)))
         role = result_open_roles.get("performance.hrbp")
         if "HRBP" in selected and role and actor.actor_type == "EMPLOYEE":
             permissions = await _person_hrbp_permissions(db, actor.actor_ref, project.cycle_ref)
@@ -2922,6 +3043,14 @@ async def _opening_access_grants(db: AsyncSession, context: PerformanceAccessCon
                     grants.append((role, SimpleNamespace(scope_type="ORG", scope_ref=scope, project_ref=project.project_ref,
                         invisible_people=set(permission.invisible_people or []) | global_invisible)))
     return grants
+
+
+async def _visible_opening_members(db, cycle_id, context):
+    rows = await _opening_project_members(db, cycle_id)
+    if not rows:
+        return []
+    excluded = await excluded_employee_nos(db, context, rows[0][0].cycle_ref)
+    return [(project, member) for project, member in rows if member.employee_no not in excluded]
 
 
 async def _opening_project_members(db: AsyncSession, cycle_id: int) -> list[tuple[PerformanceProject, PerformanceProjectMember]]:
@@ -3104,7 +3233,7 @@ async def result_opening_people(
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
-    rows = await _opening_project_members(db, cycle_id)
+    rows = await _visible_opening_members(db, cycle_id, context)
     if context.management_role:
         from app.performance.management_scope import management_projects
         permitted = await management_projects(cycle_id, context, db, ("performance.frontend.result-open",))
@@ -3154,7 +3283,7 @@ async def open_cycle_results(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    rows = await _opening_project_members(db, cycle_id)
+    rows = await _visible_opening_members(db, cycle_id, context)
     if context.management_role:
         from app.performance.management_scope import management_projects
         permitted = await management_projects(cycle_id, context, db, ("performance.frontend.result-open",))
@@ -3203,15 +3332,14 @@ async def open_cycle_results(
         if reason:
             skipped[employee_no] = reason
             continue
-        final = states[project.id][1]
-        tasks = states[project.id][4]
-        if await _open_result(db, project, employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref, tasks=tasks, final=final, member=member):
+        view, final, _, _, tasks, _ = states[project.id]
+        if await _open_result(db, project, employee_no, actor_type=actor.actor_type, actor_ref=actor.actor_ref, tasks=tasks, final=final, member=member, view=view):
             accepted.append(employee_no)
         else:
             skipped[employee_no] = "ALREADY_OPENED"
     await db.commit()
-    return ResultOpeningBatchResponse(accepted_employee_nos=accepted, skipped_employee_nos=[employee_no for employee_no in selected if employee_no in skipped],
-                                      skipped_reasons=skipped, manual_opening_enabled=manual_opening_enabled)
+    notification_status = "queued" if accepted else "not_requested"
+    return ResultOpeningBatchResponse(accepted_employee_nos=accepted, skipped_employee_nos=[employee_no for employee_no in selected if employee_no in skipped], skipped_reasons=skipped, notification_status=notification_status, manual_opening_enabled=manual_opening_enabled)
 
 
 def _result_reference_kind(source):
@@ -3261,7 +3389,7 @@ async def _normalize_result_region_kinds(result, project, db):
     return normalized
 
 
-async def _employee_result_regions(project, view, final_tasks, contents, employee_no, context, db):
+async def _employee_result_regions(project, view, final_tasks, contents, employee_no, context, db, *, include_external_references=True):
     template = (view.config or {}).get("template") or {}
     title = _task_content_page_name(view)
     regions = [{"key": "result", "kind": "result", "title": title, "contents": contents}]
@@ -3281,11 +3409,11 @@ async def _employee_result_regions(project, view, final_tasks, contents, employe
             continue
         regions.append(region)
         if relation.get("reference_kind") == "more" and relation.get("reference_value") == "okr":
-            from app.performance.okr_provider import fetch_employee_okrs
-            from app.integrations.feishu.feishu_client import authorized_okr_read
-            with authorized_okr_read(employee_no, context):
-                okrs = await fetch_employee_okrs(db, employee_no)
-            region.update(reference_kind="okr", title=page_name or relation.get("name") or "OKR", okr=okrs[0] if okrs else None, okrs=okrs, status="completed" if okrs else "not_started")
+            if not include_external_references:
+                continue
+            okr_content = await cycle_okr_content(db, employee_no, project.cycle_ref, context)
+            region.update(reference_kind="okr", title=page_name or relation.get("name") or "OKR",
+                          status="completed" if okr_content["okr"] else "not_started", **okr_content)
             continue
         if relation.get("reference_kind") != "node":
             continue
@@ -3367,7 +3495,7 @@ async def _employee_result_regions(project, view, final_tasks, contents, employe
     return [by_key[key] for key in order if key in by_key]
 
 
-@router.get("/workbench/projects/{project_id}/results")
+@router.get("/workbench/projects/{project_id}/results", dependencies=[Depends(okr_http_scope)])
 async def read_my_project_results(
     project_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
@@ -3437,7 +3565,7 @@ async def read_my_project_results(
     return result
 
 
-async def _published_employee_result(project, employee_no, context, db, *, lock=False):
+async def _published_employee_result(project, employee_no, context, db, *, lock=False, include_external_references=True):
     opening_statement = select(PerformanceResultOpening).where(
         PerformanceResultOpening.project_id == project.id,
         PerformanceResultOpening.employee_no == employee_no,
@@ -3503,7 +3631,8 @@ async def _published_employee_result(project, employee_no, context, db, *, lock=
                 option = _matrix_rating_value(content["answers"].get(field["id"]), field.get("options") or [])
                 if option is not None:
                     results.append({"task_id": content["task_id"], "field_id": field["id"], "option_id": str(option["id"]), "label": str(option.get("label") or "")})
-    regions = await _employee_result_regions(project, view, final_tasks, contents, employee_no, context, db)
+    result_region_options = {} if include_external_references else {"include_external_references": False}
+    regions = await _employee_result_regions(project, view, final_tasks, contents, employee_no, context, db, **result_region_options)
     result = {"project_id": project.id, "employee_no": employee_no, "results": results, "contents": contents, "content_page_name": _task_content_page_name(view), "regions": regions}
     return result, opening, snapshot_id, (final.config or {}).get("template") or {}
 
@@ -3593,7 +3722,7 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None, 
         ))
         return {"page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
                 "records": [], "ongoing_records": [_ongoing_performance_reference_record(cycle, task)] if cycle is not None else []}
-    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, opening_id=opening_id)
+    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, context, opening_id=opening_id)
     if include_ongoing:
         summary["ongoing_records"] = await _ongoing_performance_references(task, actor, context, reference[1], db)
     return summary
@@ -3643,10 +3772,13 @@ async def _ongoing_performance_references(source, actor, context, units, db):
             continue
         if cycle.cycle_ref not in actors:
             try:
-                actors[cycle.cycle_ref] = await resolve_trusted_performance_actor(
+                excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+                actors[cycle.cycle_ref] = None if task.target_employee_no in excluded else await resolve_trusted_performance_actor(
                     db, context, cycle_ref=cycle.cycle_ref, require_employee_identity=True,
                 )
-            except PerformanceIdentityMappingNotFound:
+            except (PerformanceIdentityMappingNotFound, HTTPException) as exc:
+                if isinstance(exc, HTTPException) and exc.status_code != 403:
+                    raise
                 actors[cycle.cycle_ref] = None
         if not _can_read_performance_reference(task, node, project, actors[cycle.cycle_ref], context, units):
             continue
@@ -3665,14 +3797,14 @@ def _ongoing_performance_reference_record(cycle, task):
             "status_label": "进行中", "read_task_id": str(task.id)}
 
 
-async def _performance_reference_summary(reference, cycle_ref, employee_no, db, *, opening_id=None):
+async def _performance_reference_summary(reference, cycle_ref, employee_no, db, context, *, opening_id=None):
     return {
         "page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
-        "records": await _performance_reference_records(cycle_ref, employee_no, db, opening_id=opening_id),
+        "records": await _performance_reference_records(cycle_ref, employee_no, db, context, opening_id=opening_id),
     }
 
 
-async def _performance_reference_records(cycle_ref, employee_no, db, *, opening_id=None):
+async def _performance_reference_records(cycle_ref, employee_no, db, context, *, opening_id=None):
     current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == cycle_ref).scalar_subquery()
     statement = select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
         PerformanceProject, PerformanceProject.id == PerformanceResultOpening.project_id,
@@ -3688,8 +3820,17 @@ async def _performance_reference_records(cycle_ref, employee_no, db, *, opening_
     candidates = (await db.execute(statement.order_by(
         PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(), PerformanceResultOpening.id.desc(),
     ))).all()
-    records = []
+    records, allowed = [], {}
     for opening, project, cycle in candidates:
+        if project.cycle_ref not in allowed:
+            try:
+                allowed[project.cycle_ref] = employee_no not in await excluded_employee_nos(db, context, project.cycle_ref)
+            except HTTPException as exc:
+                if exc.status_code != 403:
+                    raise
+                allowed[project.cycle_ref] = False
+        if not allowed[project.cycle_ref]:
+            continue
         try:
             state, _, snapshot_id = await _published_result_binding(project, employee_no, opening, db)
         except HTTPException as exc:
@@ -4064,7 +4205,7 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
     if readonly:
         fields = set(rules["leader"])
     elif not _is_cycle_manager(context):
-        fields = set(rules["hrbp" if scope is not None else "activity_manager"])
+        fields = set(rules["hrbp" if await _limited_project_role(context, project, db, scope) else "activity_manager"])
     else:
         if members is None:
             statement = select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == _latest_member_snapshot_statement(project.id))
@@ -4101,7 +4242,7 @@ async def _project_member_column_schema(project, scope, context, db, *, nodes=No
 
 
 async def _management_member_schema(context, db, *, project=None, scope=None, cycle_id=None, authorized=None, readonly=False):
-    from app.performance.member_columns_service import SCHEMA_KEYS
+    from app.performance.member_columns_service import SCHEMA_KEYS, member_default_keys
     if project is not None:
         return await _project_member_column_schema(project, scope, context, db, readonly=readonly)
     if authorized is None:
@@ -4137,6 +4278,7 @@ async def _management_member_schema(context, db, *, project=None, scope=None, cy
                     target = next(field for field in merged[key] if field["key"] == identity)
                     option_ids = {option["value"] for option in target["options"]}
                     target["options"] = target["options"] + [option for option in value["options"] if option["value"] not in option_ids]
+    merged["default_column_keys"] = member_default_keys(merged["default_column_keys"])
     return merged
 
 
@@ -4510,12 +4652,17 @@ async def _cycle_member_scope(cycle_id, context, db, *, export=False, frontend_a
     return authorized
 
 
-async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None, employee_no=None, export_function=None):
+async def _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, *, export=False, page=None, page_size=50, schema_out=None, filters=None, employee_no=None, export_function=None, notice=None):
     from app.performance.member_filters_service import parse_member_filters
 
     parsed_filters = parse_member_filters(filters)
     scope_options = {"export_function": export_function} if export_function else {}
     authorized = await _cycle_member_scope(cycle_id, context, db, export=export, **scope_options)
+    if notice is not None:
+        from app.performance.lifecycle_notifications import limit_notice_members, notice_member_scope
+        if context.management_role != "hrbp":
+            raise HTTPException(404, "PERFORMANCE_NOTICE_NOT_FOUND")
+        authorized = limit_notice_members(authorized, await notice_member_scope(db, context, cycle_id, notice, "hrbp"))
     merged_schema = await _management_member_schema(context, db, authorized=authorized)
     if schema_out is not None:
         schema_out.update(merged_schema)
@@ -4631,7 +4778,7 @@ async def _result_view_scope(kind, cycle_id, context, db):
     scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=kind)
     if scope.cycle is None:
         raise HTTPException(status_code=404, detail="CYCLE_NOT_FOUND")
-    if not scope.employee_nos:
+    if not scope.scopes:
         raise HTTPException(status_code=403, detail="RESULT_VIEW_FORBIDDEN")
     return scope
 
@@ -4661,8 +4808,13 @@ async def result_view_overview(
         member_count = len({employee for matched in scopes.values() for employee in (matched or set())})
     completion_nodes = []
     if kind == TEAM_RESULT_KIND:
+        from app.performance.batch_reminders import can_submit_reminder
+
         completion_nodes = await _project_completion_nodes(projects, db, scopes=scopes)
         completion_nodes = [item for item in completion_nodes if item["key"] in _TEAM_COMPLETION_NODE_KEYS and item.get("configured") is not False]
+        if not can_submit_reminder(context):
+            for item in completion_nodes:
+                item["can_remind"] = False
     return {
         "kind": kind,
         "cycle": cycle_payload(scope.cycle),
@@ -4672,10 +4824,15 @@ async def result_view_overview(
     }
 
 
-async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, schema_out=None, filters=None, employee_no=None):
+async def _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, schema_out=None, filters=None, employee_no=None, notice=None):
     _enable_member_read_reuse(db)
     scope = await _result_view_scope(kind, cycle_id, context, db)
     authorized = [(project, scope.scopes[project.id]) for project in scope.projects]
+    if notice is not None:
+        from app.performance.lifecycle_notifications import limit_notice_members, notice_member_scope
+        if kind != "team":
+            raise HTTPException(404, "PERFORMANCE_NOTICE_NOT_FOUND")
+        authorized = limit_notice_members(authorized, await notice_member_scope(db, context, cycle_id, notice, "manager"))
     schema = await _management_member_schema(context, db, authorized=authorized, readonly=True)
     if schema_out is not None:
         schema_out.update(schema)
@@ -4704,11 +4861,14 @@ async def result_view_members(
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
     employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    notice: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
 ):
     schema = {}
     options = {"filters": filters} if filters is not None else {}
     if employee_no is not None:
         options["employee_no"] = employee_no
+    if notice is not None:
+        options["notice"] = notice
     _scope, items, columns, total = await _result_view_member_rows(kind, cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema, **options)
     if filters is None and sort_by not in {None, "name"}:
         items = items[(page - 1) * page_size:page * page_size]
@@ -4934,7 +5094,7 @@ async def project_management_matrix_members(
     return await _report_member_page(projects, scopes, selected, keyword, page, page_size, sort_by, sort_order, context, db)
 
 
-@router.get("/result-views/{kind}/projects/{project_id}/members/{employee_no}/detail")
+@router.get("/result-views/{kind}/projects/{project_id}/members/{employee_no}/detail", dependencies=[Depends(okr_http_scope)])
 async def result_view_member_detail(
     kind: Literal["team", "focus"],
     project_id: int,
@@ -4948,7 +5108,7 @@ async def result_view_member_detail(
 ):
     from app.performance.result_view_scope import resolve_result_view_scope
 
-    scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=kind)
+    scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=kind, project_id=project_id, employee_no=employee_no)
     if project_id not in scope.scopes or employee_no not in scope.scopes[project_id]:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_NOT_FOUND")
     project = next(project for project in scope.projects if project.id == project_id)
@@ -4978,29 +5138,9 @@ async def search_cycle_member_people(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ) -> list[CycleMemberSearchItem]:
-    """成员列表「搜索成员」人员模糊搜索（对齐飞书 review/snapshot/emp/query）。
-
-    搜索池 = 周期授权快照全部人员；按 账号/姓名/部门 子串匹配（忽略大小写），
-    返回 value=账号（用于按人过滤）、label=中文名（需求：下拉与已选均不显示工号）。
-    鉴权与成员列表同源。
-    """
-    people, _columns, _total = await _cycle_member_rows(cycle_id, None, None, None, context, db)
-    keyword = payload.keyword.strip().casefold()
-    result: list[CycleMemberSearchItem] = []
-    for person in people:
-        department = person.department_path or person.department
-        searchable = " ".join(value for value in (person.employee_no, person.display_name, department) if value).casefold()
-        if keyword and keyword not in searchable:
-            continue
-        result.append(CycleMemberSearchItem(
-            value=person.employee_no,
-            label=person.display_name,
-            sub_label=department,
-            department=department,
-            display_name=person.display_name,
-        ))
-        if len(result) == 50:
-            break
+    from app.performance.member_service import search_visible_members
+    authorized = await _cycle_member_scope(cycle_id, context, db)
+    result = await search_visible_members(db, context, authorized, payload.keyword.strip())
     await hydrate_avatar_rows(db, result, id_field="value")
     return result
 
@@ -5017,9 +5157,12 @@ async def cycle_project_members(
     db: AsyncSession = Depends(get_session),
     filters: str | None = None,
     employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    notice: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
 ):
     schema = {}
     exact = {"employee_no": employee_no} if employee_no is not None else {}
+    if notice is not None:
+        exact["notice"] = notice
     items, columns, total = await _cycle_member_rows(cycle_id, keyword, sort_by, sort_order, context, db, page=page, page_size=page_size, schema_out=schema, filters=filters, **exact)
     if filters is None and sort_by not in {None, "name"}:
         items = items[(page - 1) * page_size:page * page_size]
@@ -5268,7 +5411,7 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
             permitted = await management_projects(cycle_id, content, db, ("performance.frontend.data-view",))
         else:
             access = await resolve_frontend_access(db, context)
-            managed = [(project, access.management_scopes.get(project.id)) for project, cycle in access.manage_projects
+            managed = [(project, await _project_data_scope(context, project, db, "performance.frontend.data-view")) for project, cycle in access.manage_projects
                        if cycle.id == cycle_id and "performance.frontend.data-view" in access.management_features.get(project.id, set())]
             permitted = managed
             content = context
@@ -5578,7 +5721,7 @@ async def export_management_member_workbook(
 async def _member_visibility_role(context, project, member, scope, actor_ref, db):
     if _is_cycle_manager(context):
         return await resolve_subject_visibility_role(db, context, actor_ref, member, SimpleNamespace(node_type="", config={}), project)
-    return "hrbp" if scope is not None else "activity_manager"
+    return "hrbp" if await _limited_project_role(context, project, db, scope) else "activity_manager"
 
 
 async def _report_rating_modified_times(project, nodes, members, tasks, effective_results, metadata, db):
@@ -5887,12 +6030,17 @@ async def _reconsideration_detail(project, member, node, tasks, context, actor, 
         PerformanceAuditEvent.event_type == "PERFORMANCE_RECONSIDERATION_CLOSED",
     ).order_by(PerformanceAuditEvent.event_at, PerformanceAuditEvent.id))).scalars().all())
     history = []
+    avatar_bindings = []
     last_actor_ref = getattr(appeal, "closed_by_ref", None)
     for event in events:
         state = event.after_state or {}
         before = event.before_state or {}
-        switched = state.get("identity_switch") or {}
-        actual_ref = str(switched.get("business_actor_ref") or event.actor_ref)
+        actor_type, actor_ref = event.actor_type, event.actor_ref
+        if "identity_switch" in state:
+            switch = state["identity_switch"]
+            actor_type, actor_ref = (switch.get("business_actor_type"), switch.get("business_actor_ref")) if isinstance(switch, dict) else (None, None)
+        actual_ref = str(actor_ref or event.actor_ref)
+        snapshot_person = people.get(actor_ref) if actor_type == "EMPLOYEE" and isinstance(actor_ref, str) else None
         last_actor_ref = actual_ref
         before_values = before.get("answers")
         after_values = state.get("answers")
@@ -5900,9 +6048,14 @@ async def _reconsideration_detail(project, member, node, tasks, context, actor, 
             before_values = next(iter((before.get("result") or {}).get("contents") or []), {}).get("answers") or baseline
         if after_values is None:
             after_values = next(iter((state.get("result") or {}).get("contents") or []), {}).get("answers") or baseline
-        history.append({"submitted_at": state.get("submitted_at") or event.event_at.isoformat(),
-            "display_name": getattr(people.get(actual_ref), "display_name", None) or state.get("display_name") or actual_ref,
-            "adjustments": result_adjustments(schema, before_values, after_values)})
+        name = getattr(snapshot_person, "display_name", None)
+        row = {"submitted_at": state.get("submitted_at") or event.event_at.isoformat(),
+               "display_name": name or state.get("display_name") or actual_ref,
+               "adjustments": result_adjustments(schema, before_values, after_values)}
+        history.append(row)
+        if name and name.strip():
+            avatar_bindings.append((row, actor_ref, ""))
+    await hydrate_avatar_bindings(db, avatar_bindings)
     history.sort(key=lambda item: _parse_time(item["submitted_at"]))
     submitted_at = history[-1]["submitted_at"] if history else latest.submitted_at.isoformat() if latest.submitted_at else None
     submitted_by = history[-1]["display_name"] if history else getattr(people.get(str(last_actor_ref)), "display_name", None) or last_actor_ref
@@ -6041,6 +6194,7 @@ async def _project_member_detail(
     view: str | None = None,
     tab: str | None = None,
     read_context: dict | None = None,
+    include_actions: bool = True,
     reference_source_only: bool = False,
     published_reference_actor: TrustedPerformanceActor | None = None,
     task_drawer_source: PerformanceNodeTask | None = None,
@@ -6122,17 +6276,8 @@ async def _project_member_detail(
     actor = published_reference_actor or await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
     active_by_task = None
     started = getattr(project, "status", None) == PROJECT_STATUS_STARTED
-    if read_context is not None and started:
-        task_ids = [task.id for task in tasks]
-        active_by_task = {}
-        grants = (await db.execute(select(PerformanceNodeTaskAuthorization).where(
-            PerformanceNodeTaskAuthorization.task_id.in_(task_ids),
-            PerformanceNodeTaskAuthorization.project_id == project.id,
-            PerformanceNodeTaskAuthorization.cycle_ref == project.cycle_ref,
-            PerformanceNodeTaskAuthorization.status == "ACTIVE",
-        ))).scalars().all() if task_ids else []
-        for grant in grants:
-            active_by_task.setdefault(grant.task_id, []).append(grant)
+    if read_context is not None and started and include_actions:
+        active_by_task = await _member_action_grants(project, tasks, db)
     if read_context is not None:
         read_context.update(member=member, nodes=all_nodes, tasks=tasks, actor=actor, active_by_task=active_by_task)
     from app.performance.member_reminders import preload_member_reminders
@@ -6320,18 +6465,11 @@ async def _project_member_detail(
             "form_schema": schema, "answers": answers, "can_remind": False, "content_loaded": content_loaded,
             **feedback,
         })
-    okr_relation = None if task_drawer_source is not None or published_reference else next((content for template in template_metadata.values() for content in template.get("content") or [] if content.get("content_slot") == "reference" and content.get("reference_kind") == "more" and content.get("reference_value") == "okr"), None)
+    okr_relation = None if task_drawer_source is not None or published_reference else next((content for template in template_metadata.values() for content in template.get("content") or [] if _reference_is_viewable(content) and content.get("reference_kind") == "more" and content.get("reference_value") == "okr"), None)
     if okr_relation is not None:
         okr_loaded = view != "drawer" or active_tab == "management-okr"
-        okr = None
-        okrs = []
-        if okr_loaded:
-            from app.performance.okr_provider import fetch_employee_okrs
-            from app.integrations.feishu.feishu_client import authorized_okr_read
-            with authorized_okr_read(employee_no, context):
-                okrs = await fetch_employee_okrs(db, employee_no)
-            okr = okrs[0] if okrs else None
-        tabs.append({"key": "management-okr", "kind": "okr", "node_id": "", "node_name": (okr_relation.get("reference_settings") or {}).get("page_name") or okr_relation.get("name") or "OKR", "task_id": None, "task_kind": None, "employee_no": employee_no, "status": "completed" if okr is not None else "not_started", "deadline_at": None, "submitted_at": None, "submitted_by": None, "form_schema": [], "answers": {}, "can_remind": False, "content_loaded": okr_loaded, "okr": okr, "okrs": okrs})
+        okr_content = await cycle_okr_content(db, employee_no, project.cycle_ref, context) if okr_loaded else {"okr": None, "okrs": []}
+        tabs.append({"key": "management-okr", "kind": "okr", "node_id": "", "node_name": (okr_relation.get("reference_settings") or {}).get("page_name") or okr_relation.get("name") or "OKR", "task_id": None, "task_kind": None, "employee_no": employee_no, "status": "completed" if okr_content["okr"] is not None else "not_started", "deadline_at": None, "submitted_at": None, "submitted_by": None, "form_schema": [], "answers": {}, "can_remind": False, "content_loaded": okr_loaded, **okr_content})
     if not tabs:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
     selected_tab = next(tab for tab in tabs if tab["node_id"] == selected_node.node_id)
@@ -6451,7 +6589,7 @@ async def _project_member_detail(
     return payload
 
 
-@router.get("/projects/{project_id}/members/{employee_no}/detail")
+@router.get("/projects/{project_id}/members/{employee_no}/detail", dependencies=[Depends(okr_http_scope)])
 async def project_member_detail(
     project_id: int,
     employee_no: str,
@@ -6460,6 +6598,7 @@ async def project_member_detail(
     root_review_id: int | None = Query(default=None, ge=1),
     view: Literal["drawer"] | None = None,
     tab: str | None = Query(default=None, max_length=128),
+    include_actions: bool = True,
 ):
     _enable_member_read_reuse(db)
     project = await _get_project(db, project_id)
@@ -6467,6 +6606,7 @@ async def project_member_detail(
     try:
         detail = await _project_member_detail(
             project, employee_no, context, db, root_review_id, read_context=read_context,
+            **({"include_actions": False} if not include_actions else {}),
             **({"view": view, "tab": tab if isinstance(tab, str) else None, "keep_configured_360": True} if view == "drawer" else {}),
         )
     except HTTPException as exc:
@@ -6514,16 +6654,59 @@ async def project_member_detail(
         for item in detail["management_tabs"]:
             item.pop("management_reference_source", None)
         return detail
+    if not include_actions:
+        detail.pop("member_actions")
+        detail["member_actions_deferred"] = True
+    else:
+        detail["member_actions"] = await _project_member_actions(project, member, context, db, read_context)
+    return detail
+
+
+@router.get("/projects/{project_id}/members/{employee_no}/actions")
+async def project_member_actions(project_id: int, employee_no: str, root_review_id: Annotated[int, Query(ge=1)],
+                                 context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+    _enable_member_read_reuse(db)
+    project = await _get_project(db, project_id)
+    scope = await _project_data_scope(context, project, db, "performance.frontend.data-view")
+    if scope is not None and employee_no not in scope:
+        raise HTTPException(404, "PROJECT_MEMBER_NOT_FOUND")
+    member = await db.scalar(select(PerformanceProjectMember).where(
+        PerformanceProjectMember.snapshot_id == _latest_member_snapshot_statement(project.id),
+        PerformanceProjectMember.employee_no == employee_no, PerformanceProjectMember.id == root_review_id,
+    ))
+    if member is None:
+        raise HTTPException(404, "PROJECT_MEMBER_NOT_FOUND")
+    if project.status != PROJECT_STATUS_STARTED:
+        return {"can_remove": False, "task_map": []}
+    return await _project_member_actions(project, member, context, db, {})
+
+
+async def _member_action_grants(project, tasks, db):
+    grants = (await db.execute(select(PerformanceNodeTaskAuthorization).where(
+        PerformanceNodeTaskAuthorization.task_id.in_([task.id for task in tasks]),
+        PerformanceNodeTaskAuthorization.project_id == project.id,
+        PerformanceNodeTaskAuthorization.cycle_ref == project.cycle_ref,
+        PerformanceNodeTaskAuthorization.status == "ACTIVE",
+    ))).scalars().all() if tasks else []
+    by_task = {}
+    for grant in grants:
+        by_task.setdefault(grant.task_id, []).append(grant)
+    return by_task
+
+
+async def _project_member_actions(project, member, context, db, read_context):
+    employee_no = member.employee_no
+    actions = {"can_remove": False, "task_map": []}
     try:
         remove_scope = await _project_data_scope(context, project, db, "performance.frontend.manage-evaluatees")
     except HTTPException as exc:
         if exc.status_code != 403:
             raise
     else:
-        detail["member_actions"]["can_remove"] = remove_scope is None or employee_no in remove_scope
+        actions["can_remove"] = remove_scope is None or employee_no in remove_scope
     delegation_scope = await _task_management_scope_or_empty(context, project, db, TASK_EVALUATION_AUTHORIZATION_KEY)
     if delegation_scope is not None and employee_no not in delegation_scope:
-        return detail
+        return actions
     stages = await _delegatable_stages(db, project, read_context["nodes"]) if read_context else await _delegatable_stages(db, project)
     if stages:
         tasks = read_context["tasks"] if read_context else list((await db.execute(select(PerformanceNodeTask).where(
@@ -6531,9 +6714,10 @@ async def project_member_detail(
             PerformanceNodeTask.target_employee_no == employee_no, PerformanceNodeTask.revoked_at.is_(None),
         ).order_by(PerformanceNodeTask.id))).scalars().all())
         actor = read_context["actor"] if read_context else await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
-        options = await _member_task_options(member, tasks, stages, read_context.get("active_by_task"), delegation_scope, project, context, str(actor.actor_ref), db, management_only=True)
-        detail["member_actions"]["task_map"] = [option.model_dump() for option in options if option.can_authorize]
-    return detail
+        active = read_context["active_by_task"] if read_context else await _member_action_grants(project, tasks, db)
+        options = await _member_task_options(member, tasks, stages, active, delegation_scope, project, context, str(actor.actor_ref), db, management_only=True)
+        actions["task_map"] = [option.model_dump() for option in options if option.can_authorize]
+    return actions
 
 
 class MemberRemindPayload(BaseModel):
@@ -6680,9 +6864,38 @@ async def _project_data_scope(context: PerformanceAccessContext, project: Perfor
         value = cache[key]
         return None if value is None else set(value)
     scope = await _resolve_project_data_scope(context, project, db, function_key)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    if scope is None:
+        async def all_members():
+            snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
+            if snapshot_id is None:
+                return set()
+            return set((await db.execute(select(PerformanceProjectMember.employee_no).where(
+                PerformanceProjectMember.snapshot_id == snapshot_id,
+                PerformanceProjectMember.employee_no.not_in(excluded),
+            ))).scalars().all())
+        from app.performance.subject_visibility_service import read_subject_reference
+        scope = await read_subject_reference(db, ("management_members", project.id, excluded), all_members)
+    scope = scope.difference(excluded)
     if isinstance(cache, dict):
-        cache[key] = None if scope is None else frozenset(scope)
+        cache[key] = frozenset(scope)
     return scope
+
+
+async def _limited_project_role(context, project, db, scope):
+    if context.management_role:
+        return context.management_role == "hrbp"
+    if scope is None or _is_cycle_manager(context):
+        return False
+    if not any(grant.code.startswith("custom.") for grant in context.role_grants):
+        if "PROJECT_ADMIN" not in (project.settings or {}).get("data_managers", []):
+            return True
+    from app.performance.subject_visibility_service import read_subject_reference
+    return await read_subject_reference(db, ("limited_role", context, project.id), lambda: _limited_data_view(context, project, db))
+
+
+async def _limited_data_view(context, project, db):
+    return await _resolve_project_data_scope(context, project, db, "performance.frontend.data-view") is not None
 
 
 async def _resolve_project_data_scope(context: PerformanceAccessContext, project: PerformanceProject, db: AsyncSession, function_key: str) -> set[str] | None:
@@ -6714,16 +6927,10 @@ async def _resolve_project_data_scope(context: PerformanceAccessContext, project
         PerformanceRole.is_active.is_(True),
     ))).scalars().all())
     enabled = {role.code for role in roles if function_key in (role.function_permission_keys or [])}
-    if "PROJECT_ADMIN" in selected and "performance.project_admin" in enabled and _person_in_project_administrators(project, context.display_name):
-        if getattr(context, "effective_employee_no", None):
-            from app.performance.models import PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
-            matches = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson.employee_no)
-                .join(PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshot.id == PerformanceAuthorizationSnapshotPerson.snapshot_id)
-                .where(PerformanceAuthorizationSnapshot.cycle_ref == project.cycle_ref,
-                       PerformanceAuthorizationSnapshotPerson.display_name == context.display_name))).scalars())
-            if matches != [context.effective_employee_no]:
-                raise HTTPException(status_code=403, detail="PROJECT_ADMIN_IDENTITY_AMBIGUOUS")
-        return None
+    if "PROJECT_ADMIN" in selected and "performance.project_admin" in enabled:
+        actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
+        if actor.actor_type == "EMPLOYEE" and await confirmed_project_administrator(db, project, actor.actor_ref, cycle_identity_verified=not context.effective_employee_no):
+            return None
     if "HRBP" in selected and "performance.hrbp" in enabled:
         actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref)
         if actor.actor_type == "EMPLOYEE":
@@ -6802,6 +7009,32 @@ async def _assert_cycle_project_view(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前项目管理范围不匹配")
 
 
+def _can_configure_own_audience(context, project):
+    return (
+        (project is None or project.status == PROJECT_STATUS_DRAFT)
+        and not context.switch_session_id and not context.operator_user_id
+        and not context.management_role
+        and any(grant.code == PERFORMANCE_ADMIN_ROLE_CODE and grant.scope_type == grant.scope_ref == SCOPE_TYPE_GLOBAL
+                for grant in context.role_grants)
+    )
+
+
+async def _visible_project_response(project, context, db, task_people=None, *, settings_view=False):
+    data = PerformanceProjectService.serialize(project)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    allow_self = settings_view and _can_configure_own_audience(context, project)
+    if task_people is None and data["evaluated_count"] and project.status in {"DRAFT", "STARTING"}:
+        cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+        _, task_people, _ = await PerformanceProjectService(db).preview_people(cycle, project.settings or {}, project_id=project.id)
+    if task_people is not None:
+        data["evaluated_count"] = len(task_people) if allow_self else sum(person.employee_no not in excluded for person in task_people)
+    elif data["evaluated_count"]:
+        numbers = await db.scalar(select(PerformanceProjectMemberSnapshot.source_filter["task_generation_employee_nos"]).where(
+            PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id)))
+        data["evaluated_count"] = len(set(numbers or ()) - excluded)
+    return ProjectResponse(**visible_project_settings(data, excluded, allow_self_in_audience=allow_self))
+
+
 @router.get("/cycles/{cycle_id}/projects", response_model=ProjectPage)
 async def list_projects(
     cycle_id: int,
@@ -6818,7 +7051,7 @@ async def list_projects(
         cycle.cycle_ref, keyword, project_refs=refs, page=page, page_size=page_size
     )
     return ProjectPage(
-        items=[ProjectResponse(**PerformanceProjectService.serialize(project)) for project in projects],
+        items=[await _visible_project_response(project, context, db) for project in projects],
         total=total,
         page=page,
         page_size=page_size,
@@ -6886,24 +7119,31 @@ async def evaluator_options(
 
 async def _evaluator_preview_context(db, cycle_id, payload, context):
     cycle = await _get_cycle(db, cycle_id)
+    project = None
     if payload.project_id is None:
         if not _is_cycle_manager(context):
             raise HTTPException(status_code=403, detail="仅周期管理员可预览新项目被评估人")
-        return cycle, None
-    project = await _get_project(db, payload.project_id)
-    if project.cycle_ref != cycle.cycle_ref or not _can_manage_project(context, project):
-        raise HTTPException(status_code=403, detail="无权预览当前项目被评估人")
-    return cycle, project
+    else:
+        project = await _get_project(db, payload.project_id)
+        if project.cycle_ref != cycle.cycle_ref or not _can_manage_project(context, project):
+            raise HTTPException(status_code=403, detail="无权预览当前项目被评估人")
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if _can_configure_own_audience(context, project):
+        if project is not None:
+            payload.scope_rules = (project.settings or {}).get("scope_rules") or {"groups": []}
+        excluded = frozenset()
+    return cycle, project, excluded
 
 
 async def _evaluator_conflict_people(db, cycle_id, payload, context):
-    cycle, project = await _evaluator_preview_context(db, cycle_id, payload, context)
+    cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     if project is not None and project.status != "DRAFT":
         raise HTTPException(status_code=409, detail={"code": "PROJECT_AUDIENCE_LOCKED", "message": "项目已启动，被评估人范围只能通过前台项目管理调整"})
     try:
-        return await PerformanceProjectService(db).evaluator_conflicts(
+        people, reports = await PerformanceProjectService(db).evaluator_conflicts(
             cycle, {"evaluator_rules": payload.evaluator_rules, "scope_rules": payload.scope_rules}, project_id=payload.project_id,
         )
+        return [p for p in people if p.employee_no not in excluded], reports
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -6961,32 +7201,33 @@ async def evaluator_preview(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    cycle, project = await _evaluator_preview_context(db, cycle_id, payload, context)
+    cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     try:
-        rules = PerformanceProjectService._validate_rules(payload.evaluator_rules)
-        scope_rules = PerformanceProjectService._validate_scope_rules(payload.scope_rules)
         service = PerformanceProjectService(db)
-        settings = {"evaluator_rules": rules, "scope_rules": scope_rules}
-        actual_project = project if payload.project_id is not None and project.status != "DRAFT" else None
+        actual_project = project if project is not None and project.status != PROJECT_STATUS_DRAFT else None
         if actual_project is not None:
             matched, task_people, report_only = await service.project_audience(actual_project)
             rules = (actual_project.settings or {}).get("evaluator_rules") or {"groups": []}
         else:
+            rules = service._validate_rules(payload.evaluator_rules)
+            settings = {"evaluator_rules": rules, "scope_rules": service._validate_scope_rules(payload.scope_rules)}
             matched, task_people, report_only = await service.preview_people(cycle, settings, project_id=payload.project_id)
+        def visible_count(people):
+            return sum(person.employee_no not in excluded for person in people)
         group_counts = []
         for index in range(len(rules.get("groups") or [])):
             if actual_project is not None:
                 group_matched, _group_tasks, _group_report_only = await service.project_audience(actual_project, group_index=index)
             else:
                 group_matched, _group_tasks, _group_report_only = await service.preview_people(cycle, settings, group_index=index, project_id=payload.project_id)
-            group_counts.append(len(group_matched))
+            group_counts.append(visible_count(group_matched))
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return EvaluatorPreviewResponse(
-        matched_count=len(matched),
-        task_generation_count=len(task_people),
-        report_count=len(matched),
-        report_only_count=len(report_only),
+        matched_count=visible_count(matched),
+        task_generation_count=visible_count(task_people),
+        report_count=visible_count(matched),
+        report_only_count=visible_count(report_only),
         group_counts=group_counts,
     )
 
@@ -7021,14 +7262,14 @@ async def evaluator_preview_people(
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
-    cycle, project = await _evaluator_preview_context(db, cycle_id, payload, context)
+    cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     try:
-        rules = PerformanceProjectService._validate_rules(payload.evaluator_rules)
-        scope_rules = PerformanceProjectService._validate_scope_rules(payload.scope_rules)
         service = PerformanceProjectService(db)
-        if payload.project_id is not None and project.status != "DRAFT":
+        if project is not None and project.status != PROJECT_STATUS_DRAFT:
             matched, task_people, report_only = await service.project_audience(project, group_index=payload.group_index)
         else:
+            rules = service._validate_rules(payload.evaluator_rules)
+            scope_rules = service._validate_scope_rules(payload.scope_rules)
             matched, task_people, report_only = await service.preview_people(
                 cycle,
                 {"evaluator_rules": rules, "scope_rules": scope_rules},
@@ -7038,6 +7279,7 @@ async def evaluator_preview_people(
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     selected = matched if payload.list_kind == "matched" else task_people if payload.list_kind == "task" else report_only
+    selected = [p for p in selected if p.employee_no not in excluded]
     if employee_no is not None:
         selected = [person for person in selected if person.employee_no == employee_no]
     if keyword and keyword.strip():
@@ -7061,12 +7303,13 @@ async def create_project(
     if not _is_cycle_manager(context):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅周期管理员可创建项目")
     cycle = await _get_cycle(db, cycle_id)
-    data = payload.model_dump()
+    data = payload.model_dump(exclude_unset=True)
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if data != visible_project_settings(data, excluded, allow_self_in_audience=_can_configure_own_audience(context, None)):
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     try:
-        if data.get("evaluator_rules") is not None:
-            data["evaluator_rules"] = PerformanceProjectService._validate_rules(data.get("evaluator_rules"))
         service = PerformanceProjectService(db)
-        settings = {"evaluator_rules": data.get("evaluator_rules") or {"groups": []}, "scope_rules": data.get("scope_rules") or {"groups": []}}
+        _, _, _, settings = service._validate_payload(data)
         _matched, task_people, _report_only = await service.preview_people(cycle, settings)
         data["evaluated_count"] = len(task_people)
         project = await service.create_project(
@@ -7074,7 +7317,8 @@ async def create_project(
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    return ProjectResponse(**PerformanceProjectService.serialize(project))
+    queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
+    return await _visible_project_response(project, context, db, task_people, settings_view=True)
 
 
 @router.get("/projects/{project_id}", response_model=ProjectResponse)
@@ -7086,7 +7330,7 @@ async def get_project(
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权查看当前项目")
-    return ProjectResponse(**PerformanceProjectService.serialize(project))
+    return await _visible_project_response(project, context, db, settings_view=True)
 
 @router.patch("/projects/{project_id}", response_model=ProjectResponse)
 async def update_project(
@@ -7100,8 +7344,23 @@ async def update_project(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
     cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     data = payload.model_dump(exclude_unset=True)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    stored = PerformanceProjectService.serialize(project)
+    allow_self = _can_configure_own_audience(context, project)
+    projected = visible_project_settings(stored, excluded, allow_self_in_audience=allow_self)
+    safe_input = visible_project_settings(data, excluded, allow_self_in_audience=allow_self)
+    for key in ("scope_employee_nos", "scope_rules", "evaluator_rules", "flow_settings"):
+        if key not in data:
+            continue
+        if data[key] != safe_input[key]:
+            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        if stored[key] != projected[key]:
+            if data[key] != projected[key]:
+                raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+            data[key] = stored[key]
     try:
         PerformanceProjectService.validate_audience_change(project, data)
+        task_people = []
         if data.get("evaluator_rules") is not None:
             data["evaluator_rules"] = PerformanceProjectService._validate_rules(data.get("evaluator_rules"))
         if project.status == "DRAFT" and (data.get("evaluator_rules") is not None or data.get("scope_rules") is not None):
@@ -7109,7 +7368,8 @@ async def update_project(
             _matched, task_people, _report_only = await PerformanceProjectService(db).preview_people(cycle, preview_settings, project_id=project.id)
             data["evaluated_count"] = len(task_people)
         project = await PerformanceProjectService(db).update_project(
-            project, data, actor_type=context.subject_type, actor_id=context.subject_id
+            project, data, actor_type=context.subject_type, actor_id=context.subject_id,
+            actor_name=context.display_name,
         )
     except CalibrationConflict as exc:
         await db.rollback()
@@ -7117,7 +7377,8 @@ async def update_project(
     except ProjectValidationError as exc:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    return ProjectResponse(**PerformanceProjectService.serialize(project))
+    queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
+    return await _visible_project_response(project, context, db, settings_view=True)
 
 
 @router.get("/projects/{project_id}/review-360/default-invite-template", response_class=Response)
@@ -7184,7 +7445,7 @@ async def calibration_rule_preview(project_id: int, payload: CalibrationRulePrev
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        result = await PerformanceProjectService(db).calibration_rule_preview(project, payload.project.model_dump(exclude_unset=True), payload.rule)
+        result = await PerformanceProjectService(db).calibration_rule_preview(project, payload.project.model_dump(exclude_unset=True), payload.rule, excluded=await excluded_employee_nos(db, context, project.cycle_ref))
         await hydrate_avatar_rows(db, result.get("people", ()))
         return result
     except ProjectValidationError as exc:
@@ -7197,7 +7458,7 @@ async def calibration_preview(project_id: int, payload: ProjectPayload, context:
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        return await PerformanceProjectService(db).calibration_preview(project, payload.model_dump(exclude_unset=True))
+        return await PerformanceProjectService(db).calibration_preview(project, payload.model_dump(exclude_unset=True), excluded=await excluded_employee_nos(db, context, project.cycle_ref))
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -7208,7 +7469,7 @@ async def calibration_details(project_id: int, payload: ProjectPayload, context:
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
     try:
-        result = await PerformanceProjectService(db).calibration_details(project, payload.model_dump(exclude_unset=True))
+        result = await PerformanceProjectService(db).calibration_details(project, payload.model_dump(exclude_unset=True), excluded=await excluded_employee_nos(db, context, project.cycle_ref))
         people_lists = {id(node["people"]): node["people"] for node in result.values() if "people" in node}
         await hydrate_avatar_rows(db, (person for rows in people_lists.values() for person in rows))
         return result
@@ -7244,13 +7505,14 @@ async def start_project(
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
+    await excluded_employee_nos(db, context, project.cycle_ref)
     try:
         project, job_id = await PerformanceProjectService(db).request_start(
             project, actor_type=context.subject_type, actor_id=context.subject_id
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    response = ProjectResponse(**PerformanceProjectService.serialize(project))
+    response = await _visible_project_response(project, context, db)
     if job_id is not None:
         from app.scheduler.engine import get_engine
         import logging
@@ -7357,12 +7619,19 @@ def _completion_node_status(starts: list[datetime], deadlines: list[datetime], c
     return "active"
 
 
-def _completion_task_counts(node, tasks):
+async def _calibration_progress_grants(db, snapshot_ids):
+    grants = (await db.execute(select(PerformanceNodeTaskAuthorization).join(
+        PerformanceNodeTask, PerformanceNodeTask.id == PerformanceNodeTaskAuthorization.task_id,
+    ).where(PerformanceNodeTask.member_snapshot_id.in_(snapshot_ids), PerformanceNodeTask.task_kind == "calibration",
+        PerformanceNodeTask.revoked_at.is_(None), PerformanceNodeTaskAuthorization.status == "ACTIVE"))).scalars().all()
+    by_task = {}
+    for grant in grants:
+        by_task.setdefault(grant.task_id, []).append(grant)
+    return by_task
+
+
+def _completion_task_counts(tasks):
     tasks = [task for task in tasks if getattr(task, "revoked_at", None) is None]
-    if node.node_type == "calibration":
-        from app.performance.calibration_workspace_service import rule_completed
-        groups = _calibration_rule_task_groups(node, tasks, None)
-        return sum(all(rule_completed(task, rule_id) for task in group) for (_phase, _handler, rule_id), group in groups.items()), len(groups)
     return sum(_task_completed(task) for task in tasks), len(tasks)
 
 
@@ -7402,6 +7671,7 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
             PerformanceResultReconsideration.member_snapshot_id.in_(list(snapshot_ids.values())),
             PerformanceResultReconsideration.withdrawn_at.is_(None),
         ))).scalars().all()) if any(node.node_type in {"result_view", "result_reconsideration"} for node in nodes) else []
+        calibration_grants = await _calibration_progress_grants(db, list(snapshot_ids.values())) if any(node.node_type == "calibration" for node in nodes) else {}
         completion_data = {project_id: (snapshot_id, [], [], [], set(), []) for project_id, snapshot_id in snapshot_ids.items()}
         project_by_snapshot = {snapshot_id: project_id for project_id, snapshot_id in snapshot_ids.items()}
         for member in members:
@@ -7438,6 +7708,7 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
                 PerformanceNodeTask.member_snapshot_id == snapshot_id,
                 PerformanceNodeTask.revoked_at.is_(None),
             ))).scalars().all())
+            calibration_grants = await _calibration_progress_grants(db, [snapshot_id]) if any(node.node_type == "calibration" for node in nodes) else {}
             opened_people = set((await db.execute(select(PerformanceResultOpening.employee_no).where(
                 PerformanceResultOpening.project_id == project.id,
             ))).scalars().all())
@@ -7488,8 +7759,11 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
                     _, appeal_deadline, _ = submission_window(project, reconsideration_node, result_view_node=node)
                     if appeal_deadline is not None:
                         state["reconsideration_deadlines"].append(appeal_deadline)
+            elif node.node_type == "calibration":
+                completed, total, pending = calibration_management_progress(project, node, node_tasks, calibration_grants)
+                state["available_pending"] += sum(task.id in pending and _task_is_available(task, node, project, current) for task in node_tasks)
             else:
-                completed, total = _completion_task_counts(node, node_tasks)
+                completed, total = _completion_task_counts(node_tasks)
                 state["available_pending"] += sum(
                     1 for task in node_tasks
                     if not _task_completed(task) and task.status == "pending" and _task_is_available(task, node, project, current)
@@ -7536,13 +7810,6 @@ async def _project_completion_nodes(projects: list[PerformanceProject], db: Asyn
             "reconsideration_deadline_at": min(state["reconsideration_deadlines"]) if state["reconsideration_deadlines"] else None,
         })
     return result
-
-
-def _person_in_project_administrators(project: PerformanceProject, display_name: str | None) -> bool:
-    """Match the actor against project administrators (stored by display name today)."""
-    if not display_name:
-        return False
-    return display_name in (project.administrators or [])
 
 
 def _organization_in_scope(organization: str | None, scopes: list[str]) -> bool:
@@ -7743,7 +8010,10 @@ async def _completion_reconsideration_valid(db, task, *, lock=False):
     return appeal.withdrawn_at is None and appeal.closed_at is None
 
 
-async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None, employee_no: str | None = None) -> list[dict]:
+async def _completion_reminder_rows(cycle_id: int, node_key: str, context: PerformanceAccessContext, db: AsyncSession, keyword: str | None = None, department: str | None = None, result_kind: str | None = None, *, display_task_ids: set[int] | None = None, permitted_projects=None, candidate_task_ids: set[int] | None = None, expected_snapshot_ids=None, avatar_bindings=None, employee_no: str | None = None, snapshot_cache=None) -> list[dict]:
+    from app.performance.member_reminders import reminder_snapshot_inputs
+    from app.performance.reviewer_360_policy_service import reviewer_360_is_anonymous
+
     if node_key not in {key for key, _title in _COMPLETION_NODE_DEFINITIONS} or node_key == "view-result":
         raise HTTPException(status_code=422, detail="REMINDER_NODE_NOT_SUPPORTED")
     if permitted_projects is not None:
@@ -7751,7 +8021,7 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
     elif result_kind == "team" and not context.management_role:
         from app.performance.result_view_scope import TEAM_RESULT_KIND, resolve_result_view_scope
         result_scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=TEAM_RESULT_KIND)
-        if not result_scope.employee_nos:
+        if not result_scope.scopes:
             raise HTTPException(status_code=403, detail="RESULT_VIEW_FORBIDDEN")
         projects = [(project, result_scope.scopes[project.id]) for project in result_scope.projects]
     else:
@@ -7765,7 +8035,7 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
         snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
         if snapshot_id is None or (expected_snapshot_ids is not None and expected_snapshot_ids.get(project.id) != snapshot_id):
             continue
-        members = list((await db.execute(select(PerformanceProjectMember).where(PerformanceProjectMember.snapshot_id == snapshot_id))).scalars().all())
+        members, people_by_no = await reminder_snapshot_inputs(db, snapshot_id, snapshot_cache)
         if scope is not None:
             members = [member for member in members if member.employee_no in scope]
         if employee_no is not None:
@@ -7773,19 +8043,34 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
         if department_filter is not None:
             members = [member for member in members if department_filter(member)]
         member_by_employee = {member.employee_no: member for member in members}
-        snapshot = await db.get(PerformanceProjectMemberSnapshot, snapshot_id)
-        people = list((await db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
-            PerformanceAuthorizationSnapshotPerson.snapshot_id == snapshot.source_snapshot_id,
-        ))).scalars().all())
-        people_by_no = {person.employee_no: person for person in people}
-        handler_names = {person.employee_no: person.display_name for person in people}
+        handler_names = {} if display_task_ids == set() else {no: person.display_name for no, person in people_by_no.items()}
+
+        def reminder_person(no, *, keep_label=False):
+            if not (name := handler_names.get(no)):
+                return {"display_name": no} if no and keep_label else None
+            person = {"display_name": name}
+            if avatar_bindings is not None:
+                avatar_bindings.append((person, no, ""))
+            return person
+
         display_employees = set(member_by_employee)
         if display_task_ids is not None:
             display_employees = set((await db.execute(select(PerformanceNodeTask.target_employee_no).where(
                 PerformanceNodeTask.id.in_(display_task_ids), PerformanceNodeTask.project_id == project.id,
                 PerformanceNodeTask.member_snapshot_id == snapshot_id,
             ))).scalars().all()) if display_task_ids else set()
-        progress = await _communication_progress(db, project, display_employees) if display_employees else {}
+        progress_detail = {}
+        reviewer_avatar_bindings = {}
+        if display_task_ids and display_employees and node_key == "review-360" and result_kind is None:
+            detail_scope = await _task_management_scope_or_empty(context, project, db, "performance.frontend.data-view")
+            detail_employees = display_employees if detail_scope is None else display_employees & detail_scope
+            if detail_employees:
+                progress_detail = await _communication_progress_detail(
+                    db, project, detail_employees, viewer_ref=str(actor.actor_ref), omit_anonymous=True, member_snapshot_id=snapshot_id,
+                    avatar_bindings_by_employee=reviewer_avatar_bindings if avatar_bindings is not None else None,
+                )
+        progress_employees = display_employees - progress_detail.keys()
+        progress = await _communication_progress(db, project, progress_employees) if progress_employees else {}
         previous_levels = await _previous_published_position_levels(db, project, display_employees) if display_employees else {}
         _ratings, final_values, _scales = await _project_final_ratings(project, display_employees, db, member_snapshot_id=snapshot_id) if display_employees else ({}, {}, {})
         stages = await _delegatable_stages(db, project) if display_employees else []
@@ -7822,12 +8107,13 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
             PerformanceNodeTask, PerformanceNodeTask.id == PerformanceNodeTaskAuthorization.task_id,
         ).where(PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.member_snapshot_id == snapshot_id,
             PerformanceNodeTaskAuthorization.status == "ACTIVE").order_by(
-                PerformanceNodeTaskAuthorization.created_at, PerformanceNodeTaskAuthorization.id))).scalars().all():
+                PerformanceNodeTaskAuthorization.created_at, PerformanceNodeTaskAuthorization.id).execution_options(populate_existing=node_key == "calibration"))).scalars().all():
             handler_authorizations.setdefault(record.task_id, []).append(record)
         from app.integrations.feishu.notification_service import _global_delivery_mode
         delivery_mode = await _global_delivery_mode(db)
         delivery_handlers = await deliverable_performance_employees(db, list(people_by_no)) if delivery_mode == "normal" else set()
-        nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
+        nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id)
+            .order_by(PerformanceProjectNodeSnapshot.node_order).execution_options(populate_existing=node_key == "calibration"))).scalars().all())
         for node in nodes:
             template = await _completion_node_template(db, project, node)
             if _completion_node_key(node, template) != node_key:
@@ -7836,21 +8122,23 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                 PerformanceNodeTask.project_id == project.id,
                 PerformanceNodeTask.member_snapshot_id == snapshot_id,
                 PerformanceNodeTask.node_snapshot_id == node.id,
-                PerformanceNodeTask.status == "pending",
+                *([] if node_key == "calibration" else [PerformanceNodeTask.status == "pending"]),
                 PerformanceNodeTask.revoked_at.is_(None),
                 *([PerformanceNodeTask.id.in_(candidate_task_ids)] if candidate_task_ids is not None else []),
-            ).order_by(PerformanceNodeTask.id))).scalars().all())
+            ).order_by(PerformanceNodeTask.id).execution_options(populate_existing=node_key == "calibration"))).scalars().all())
+            if node_key == "calibration":
+                _, _, pending_handlers = calibration_management_progress(project, node, tasks, handler_authorizations)
             for task in tasks:
-                if (task.target_employee_no not in member_by_employee or _task_completed(task)
-                    or task.status != "pending" or getattr(task, "revoked_at", None) is not None
+                if (task.target_employee_no not in member_by_employee or getattr(task, "revoked_at", None) is not None
+                    or (node_key != "calibration" and (_task_completed(task) or task.status != "pending"))
                     or not _task_is_available(task, node, project)
                     or (node.node_type == "result_reconsideration" and not await _completion_reconsideration_valid(db, task))
-                    or (node.node_type == "calibration" and not calibration_task_scope(task, node))):
+                    or (node_key == "calibration" and task.id not in pending_handlers)):
                     continue
                 member = member_by_employee[task.target_employee_no]
                 if search and search not in f"{member.display_name} {member.employee_no}".lower():
                     continue
-                handlers = effective_handlers(task.handler_ref, handler_authorizations.get(task.id, []))
+                handlers = pending_handlers[task.id] if node_key == "calibration" else effective_handlers(task.handler_ref, handler_authorizations.get(task.id, []))
                 active_handlers = {handler for handler in handlers if handler in people_by_no and getattr(people_by_no[handler], "employment_status", None) not in {"离职", "已离职"}}
                 eligible_handlers = active_handlers & delivery_handlers if delivery_mode == "normal" else active_handlers
                 if display_task_ids is not None and task.id not in display_task_ids:
@@ -7859,22 +8147,34 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                 visibility_role = await resolve_subject_visibility_role(db, context, str(actor.actor_ref), member, node, project)
                 visible_fields = visibility_rules[visibility_role]
                 task_options = await _member_task_options(member, delegation_by_employee.get(member.employee_no, []), stages, active_by_task, progress_scope, project, context, str(actor.actor_ref), db, {snapshot_id: people_by_no})
+                anonymous_360 = node_key == "review-360" and reviewer_360_is_anonymous(project, member.employee_no, node, str(actor.actor_ref))
+                if anonymous_360:
+                    targets = [{"display_name": "360°评估人"}]
+                else:
+                    targets = [person for handler in sorted(handlers)
+                               if (person := reminder_person(handler, keep_label=node_key != "manager-review"))]
+                supervisor = reminder_person(member.direct_supervisor_employee_no) if "direct_supervisor" in visible_fields else None
+                hrbp = reminder_person(member.hrbp_employee_no, keep_label=node_key != "manager-review") if "hrbp" in visible_fields else None
+                ratio = progress_detail.get(member.employee_no)
                 values = {
                     "task_id": task.id,
                     "aggregate_task_id": task.id,
                     "employee_no": member.employee_no,
                     "display_name": member.display_name,
-                    "status": _review_task_status(task, *[value.isoformat() if value else None for value in _task_window(task, node, project)]),
+                    "status": _review_task_status(None if node_key == "calibration" else task, *[value.isoformat() if value else None for value in _task_window(task, node, project)]),
                     "project_id": project.id,
                     "project_name": project.name,
                     "rating": final_values[task.target_employee_no][3]["label"] if task.target_employee_no in final_values else None,
                     "organization_path": getattr(member, "organization_ref", None) if "department" in visible_fields else None,
                     "previous_position_level": previous_levels.get(task.target_employee_no) if "position_level" in visible_fields else None,
                     "job_category": member.job_category if "job_sequence" in visible_fields else None,
-                    "reminder_target": "、".join(handler_names.get(handler, handler) for handler in sorted(handlers)),
-                    "completion": progress.get(task.target_employee_no, "0/0"),
-                    "direct_supervisor": handler_names.get(member.direct_supervisor_employee_no),
-                    "hrbp": handler_names.get(str(member.hrbp_employee_no), str(member.hrbp_employee_no) if member.hrbp_employee_no else None),
+                    "reminder_target": "、".join(person["display_name"] for person in targets),
+                    "reminder_targets": targets,
+                    "completion": ratio["completion"] if ratio is not None else progress.get(task.target_employee_no, "0/0"),
+                    "direct_supervisor": supervisor["display_name"] if supervisor else None,
+                    "direct_supervisor_person": supervisor,
+                    "hrbp": hrbp["display_name"] if hrbp else None,
+                    "hrbp_people": [hrbp] if hrbp else [],
                     "job_sequence": format_job_sequence(member.job_family, member.job_category),
                     "position_level": member.position_level,
                     "hire_date": member.hire_date.isoformat() if member.hire_date else None,
@@ -7889,22 +8189,13 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     "selectable": bool(eligible_handlers),
                     "unavailable_reason": None if eligible_handlers else "处理人不在当前快照或已离职" if not active_handlers else "处理人未关联可用的飞书账号",
                 }
-                if node_key == "manager-review":
-                    hrbp_name = handler_names.get(str(member.hrbp_employee_no)) if "hrbp" in visible_fields else None
-                    values["hrbp"] = hrbp_name
-                    values["hrbp_people"] = [{"display_name": hrbp_name}] if hrbp_name else []
-                    values["reminder_targets"] = [
-                        {"display_name": handler_names[handler]}
-                        for handler in sorted(handlers) if handler_names.get(handler)
-                    ]
+                if ratio is not None and not anonymous_360:
+                    values["evaluate_ratio"] = ratio
+                    if avatar_bindings is not None:
+                        avatar_bindings.extend(reviewer_avatar_bindings.pop(member.employee_no, ()))
                 rows.append(mask_profile_values(values, visible_fields))
                 if avatar_bindings is not None:
                     avatar_bindings.append((rows[-1], member.employee_no, ""))
-                    if node_key == "manager-review":
-                        avatar_bindings.extend((person, str(member.hrbp_employee_no), "") for person in values["hrbp_people"])
-                        avatar_bindings.extend((person, handler, "") for person, handler in zip(
-                            values["reminder_targets"], (handler for handler in sorted(handlers) if handler_names.get(handler)),
-                        ))
     return rows
 
 
@@ -7933,17 +8224,26 @@ async def _task_management_scope_or_empty(context, project, db, function_key):
 
 async def _task_authorization_view_scope(context, project, db, function_key):
     scope = set()
+    allowed = False
     for key in ("performance.frontend.progress", "performance.frontend.data-view", function_key):
-        permitted = await _task_management_scope_or_empty(context, project, db, key)
+        try:
+            permitted = await _task_management_scope(context, project, db, key)
+        except HTTPException as exc:
+            if exc.status_code != 403 or exc.detail != "PROJECT_DATA_FORBIDDEN":
+                raise
+            continue
+        allowed = True
         if permitted is None:
             return None
         scope.update(permitted)
-    if not scope:
+    if not allowed:
         raise HTTPException(status_code=403, detail="PROJECT_DATA_FORBIDDEN")
     return scope
 
 
 async def _authorize_task_delegation(task: PerformanceNodeTask, node: PerformanceProjectNodeSnapshot, project: PerformanceProject, context: PerformanceAccessContext, actor_ref: str, db: AsyncSession, active_by_task: dict[int, list[PerformanceNodeTaskAuthorization]] | None = None, progress_scope: set[str] | None | object = _SCOPE_NOT_PROVIDED) -> bool:
+    if task.target_employee_no in await excluded_employee_nos(db, context, project.cycle_ref):
+        return False
     if context.management_role:
         try:
             named_scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
@@ -7981,8 +8281,11 @@ async def _authorize_task_delegation(task: PerformanceNodeTask, node: Performanc
 
 async def _task_recipient_scope(context, project, node, db):
     try:
-        scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
-        return scope if node.node_type == "calibration" else None
+        key = _task_authorization_key(node)
+        if node.node_type == "calibration":
+            return await _resolve_project_data_scope(context, project, db, key)
+        await _task_management_scope(context, project, db, key)
+        return None
     except HTTPException as exc:
         if exc.status_code != 403 or exc.detail != "PROJECT_DATA_FORBIDDEN":
             raise
@@ -8002,8 +8305,7 @@ async def _delegation_candidates_for_task(task, node, project, context, actor_re
         scopes[key] = await _task_recipient_scope(context, project, node, db)
     scope = scopes[key]
     return [{"employee_no": person.employee_no, "display_name": person.display_name, "department_path": "/".join(str(getattr(person, key)) for key in ("company_org", "department", "department_2", "department_3", "department_4", "department_5") if getattr(person, key, None)), "direct_supervisor_employee_no": person.direct_supervisor_employee_no} for person in people
-            if person.employee_no != task.handler_ref and person.employment_status not in {"离职", "已离职"}
-            and (node.node_type == "calibration" or person.employee_no != task.target_employee_no)
+            if person.employee_no not in {task.handler_ref, task.target_employee_no} and person.employment_status not in {"离职", "已离职"}
             and (scope is None or person.employee_no in scope)
             and (not restrict_subordinates or person.direct_supervisor_employee_no == task.handler_ref)]
 
@@ -8172,6 +8474,9 @@ async def create_task_delegation(
     if not row:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     task, node, project, materialize = row
+    await require_other_employee(db, context, project.cycle_ref, task.target_employee_no, "TASK_NOT_FOUND")
+    if node.node_type == "calibration":
+        trace_stage("lock", action="authorization_create", task_count=1)
     if not materialize:
         project = await _lock_task_context(db, task, node, validate=False)
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
@@ -8275,7 +8580,12 @@ async def create_task_delegation(
         task.id = None
         db.add(task)
         await db.flush()
+    from app.performance.notification_delegation import assignment_notice_settings, enqueue_delegation_created
+
     active = await _task_delegations(db, task.id)
+    notice_settings = {} if node.node_type == "calibration" else assignment_notice_settings(
+        task, active, payload.action, recipient.employee_no, payload.notify_original,
+    )
     if payload.action == "TRANSFER":
         if any(item.authorization_type == "TRANSFER" and item.recipient_employee_no == recipient.employee_no for item in active):
             raise HTTPException(status_code=409, detail="TASK_ALREADY_TRANSFERRED")
@@ -8285,6 +8595,7 @@ async def create_task_delegation(
         raise HTTPException(status_code=409, detail="TASK_ALREADY_AUTHORIZED")
     parent = source_parent or (next((item for item in active if item.recipient_employee_no == actor.actor_ref and (item.authorization_settings or {}).get("allow_reauthorize")), None) if actor.actor_ref != str(task.handler_ref) else None)
     authorization_settings = payload.model_dump(exclude={"action", "recipient_employee_no", "reason", "source_authorization_id", "batch_key"})
+    authorization_settings.update(notice_settings)
     if batch_id:
         authorization_settings.update(batch_id=batch_id, batch_key=payload.batch_key)
     if payload.idempotency_key:
@@ -8310,20 +8621,15 @@ async def create_task_delegation(
                      "stage_names": [node.name], "reviewee_names": [task.target_employee_no], "reason": record.reason,
                      **({"batch_id": batch_id} if batch_id else {})},
     ))
+    trace_stage("notify")
     notification_status = "not_requested"
-    if payload.notify_original and str(task.handler_ref or "").strip():
-        config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(
-            title_template="绩效任务转交通知" if payload.action == "TRANSFER" else "绩效任务授权通知",
-            content_template="项目“{{project_name}}”中的“{{node_name}}”已转交给{{recipient_name}}处理。" if payload.action == "TRANSFER" else "项目“{{project_name}}”中的“{{node_name}}”已授权给{{recipient_name}}处理。",
-        ))
-        if config:
-            notice_result = await send_notification(config, {"project_name": project.name, "node_name": node.name, "recipient_name": recipient.display_name}, db,
-                biz_type="performance_task_authorization", biz_id=str(record.id))
-            notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
-        else:
-            notification_status = "recipient_unmapped"
+    queued_original = await enqueue_delegation_created(db, project, node, task, record, context.display_name)
+    if notice_settings.get("notice_originals") or (node.node_type == "calibration" and payload.notify_original and queued_original is not None):
+        notification_status = "queued" if queued_original else "not_queued"
     record.authorization_settings = {**record.authorization_settings, "notification_status": notification_status}
+    trace_stage("commit")
     await db.commit()
+    trace_stage("complete", written_count=1)
     return {"id": record.id, "task_id": task.id, "authorization_type": record.authorization_type, "status": record.status, "read_only": record.read_only, "notification_status": notification_status, "idempotent": False, **({"batch_id": batch_id} if batch_id else {})}
 
 
@@ -8351,6 +8657,7 @@ async def list_task_delegations(
 
 
 async def _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor, *, management=False):
+    await require_other_employee(db, context, project.cycle_ref, task.target_employee_no, "TASK_NOT_FOUND")
     if management or context.management_role or record.grantor_employee_no != actor.actor_ref:
         scope = await _task_management_scope(context, project, db, _task_authorization_key(node))
         if scope is not None and task.target_employee_no not in scope:
@@ -8397,6 +8704,8 @@ async def revoke_task_delegation(
     if not row:
         raise HTTPException(status_code=404, detail="TASK_AUTHORIZATION_NOT_FOUND")
     task, node, project, record = row
+    if getattr(node, "node_type", None) == "calibration":
+        trace_stage("lock", action="authorization_revoke", task_count=1)
     project = await _lock_task_context(db, task, node)
     await db.refresh(record, with_for_update=True)
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref, require_employee_identity=True)
@@ -8405,18 +8714,18 @@ async def revoke_task_delegation(
     await _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor)
     if (record.authorization_settings or {}).get("batch_id"):
         raise HTTPException(status_code=409, detail="TASK_AUTHORIZATION_BATCH_REVOKE_REQUIRED")
-    await _apply_task_delegation_revoke(db, project, task, record, actor, datetime.now(UTC))
-    if getattr(node, "node_type", None) == "calibration" and (record.authorization_settings or {}).get("notify_original") is True:
-        notification_status = "recipient_unmapped"
-        if str(task.handler_ref or "").strip():
-            config = await performance_notification_config(db, task.handler_ref, message=MessageConfig(title_template="绩效校准任务授权撤销通知", content_template="项目“{{project_name}}”中的“{{node_name}}”授权已撤销，被授权人的校准任务和由该任务授权产生的子任务已回收。"))
-            if config:
-                notice_result = await send_notification(config, {"project_name": project.name, "node_name": node.name}, db,
-                    biz_type="performance_task_authorization_revoke", biz_id=str(record.id))
-                notification_status = "preview_only" if "NOTIFICATION_PREVIEW_ONLY" in notice_result.errors else notice_result.status
-        record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": notification_status}
+    from app.performance.notification_delegation import capture_delegation_revoke, enqueue_delegation_revoked
+    previous_handlers = await capture_delegation_revoke(db, project, node, task)
+    revoked_at = datetime.now(UTC)
+    await _apply_task_delegation_revoke(db, project, task, record, actor, revoked_at)
+    parent_notice = await enqueue_delegation_revoked(db, actor, [(project, node, task, record, previous_handlers)], revoked_at, context.display_name)
+    if getattr(node, "node_type", None) == "calibration":
+        record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": parent_notice}
+    trace_stage("commit")
     await db.commit()
-    return {"id": record.id, "status": record.status, "answer_version": task.answer_version}
+    trace_stage("complete", written_count=1)
+    return {"id": record.id, "status": record.status, "answer_version": task.answer_version,
+            **({"notification_status": parent_notice} if getattr(node, "node_type", None) == "calibration" else {})}
 
 
 @router.delete("/project-management/authorization-records/{batch_id}")
@@ -8449,14 +8758,21 @@ async def revoke_project_authorization_batch(
             continue
         project = await _lock_task_context(db, task, node)
         await _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor, management=True)
-        active.append((record, task, project))
+        active.append((project, node, task, record))
     if not active:
         for record, task, node, project in rows:
             await _check_task_delegation_revoke_scope(context, db, project, node, task, record, actor, management=True)
         raise HTTPException(status_code=409, detail="TASK_AUTHORIZATION_NOT_ACTIVE")
+    from app.performance.notification_delegation import capture_delegation_revoke, enqueue_delegation_revoked
+    previous_handlers = {}
+    for project, node, task, _record in active:
+        if task.id not in previous_handlers:
+            previous_handlers[task.id] = await capture_delegation_revoke(db, project, node, task)
     revoked_at = datetime.now(UTC)
-    for record, task, project in active:
+    for project, _node, task, record in active:
         await _apply_task_delegation_revoke(db, project, task, record, actor, revoked_at)
+    await enqueue_delegation_revoked(db, actor, [(project, node, task, record, previous_handlers[task.id])
+        for project, node, task, record in active], revoked_at, context.display_name)
     await db.commit()
     return {"id": str(batch_id), "status": "REVOKED"}
 
@@ -8469,6 +8785,20 @@ async def _filter_reminder_projects(cycle_id, projects, context, db, filters):
         by_project.setdefault(item.project_id, set()).add(item.employee_no)
     return [(project, by_project[project.id] if scope is None else scope & by_project[project.id])
             for project, scope in projects if project.id in by_project]
+
+
+@router.get("/notifications/{notice}/communication-tasks")
+async def communication_notice_task_people(
+    notice: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+    cycle_id: int = Query(..., ge=1),
+    keyword: str | None = Query(default=None, max_length=128),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.lifecycle_notifications import communication_notice_tasks
+    return await communication_notice_tasks(db, context, cycle_id, notice, keyword, page, page_size)
 
 
 @router.get("/project-management/reminder-people")
@@ -8493,15 +8823,19 @@ async def project_management_reminder_people(
         if parse_member_filters(filters)["conditions"]:
             projects = await _managed_completion_projects(cycle_id, context, db)
             scope["permitted_projects"] = await _filter_reminder_projects(cycle_id, projects, context, db, filters)
+    scope["snapshot_cache"] = {}
     rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=set(), **scope)
     start = (page - 1) * page_size
     selected = {row["task_id"] for row in rows[start:start + page_size]}
     avatar_bindings = []
-    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, avatar_bindings=avatar_bindings, **scope) if selected else []
+    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, candidate_task_ids=selected, avatar_bindings=avatar_bindings, **scope) if selected else []
     items = [row for row in display_rows if row["task_id"] in selected]
     await hydrate_task_people_rows(db, items, context=context)
     await hydrate_avatar_bindings(db, avatar_bindings)
-    return {"items": items, "total": len(rows), "selectable_count": sum(row["selectable"] for row in rows), "page": page, "page_size": page_size}
+    from app.performance.batch_reminders import can_submit_reminder
+
+    return {"items": items, "total": len(rows), "can_remind": can_submit_reminder(context),
+            "selectable_count": sum(row["selectable"] for row in rows), "page": page, "page_size": page_size}
 
 
 @router.post("/project-management/reminder-requests", status_code=202)
@@ -8510,16 +8844,17 @@ async def project_management_reminder_request(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    from app.performance.batch_reminders import accept_request
+    from app.performance.batch_reminders import accept_request, can_submit_reminder
     job_id = await accept_request(payload, context, db)
-    try:
-        from app.scheduler.engine import get_engine
-        engine = get_engine()
-        await engine.reload_job(job_id)
-        engine.trigger_job_soon(job_id)
-    except Exception:
-        # Persisted enabled cron remains the recovery path when acceleration is unavailable.
-        pass
+    if can_submit_reminder(context):
+        try:
+            from app.scheduler.engine import get_engine
+            engine = get_engine()
+            await engine.reload_job(job_id)
+            engine.trigger_job_soon(job_id)
+        except Exception:
+            # Persisted enabled cron remains the recovery path when acceleration is unavailable.
+            pass
     return {"code": 0, "success": True, "msg": "操作成功", "data": {"job_id": job_id}}
 
 
@@ -8538,12 +8873,35 @@ async def project_management_reminder_request_status(
         or owner.get("operator_user_id") != context.operator_user_id):
         raise HTTPException(404, "REMINDER_REQUEST_NOT_FOUND")
     outcomes = (job.payload or {}).get("outcomes", [])
+    if outcomes:
+        from app.performance.batch_reminders import reminder_projects
+        request = job.payload["request"]
+        scoped = replace(context, management_role=owner.get("management_role"),
+                         management_cycle_id=owner.get("management_cycle_id"), management_project_id=owner.get("management_project_id"))
+        projects = await reminder_projects(request["cycle_id"], request.get("result_kind"), scoped, db)
+        fixed = {item["project_id"]: item for item in job.payload["projects"]}
+        limits = []
+        for project, scope in projects:
+            snapshot = fixed.get(project.id)
+            if not snapshot:
+                continue
+            allowed = [PerformanceNodeTask.project_id == project.id,
+                       PerformanceNodeTask.member_snapshot_id == snapshot["snapshot_id"],
+                       PerformanceNodeTask.member_snapshot_id == _latest_member_snapshot_statement(project.id),
+                       PerformanceNodeTask.target_employee_no.not_in(await excluded_employee_nos(db, scoped, project.cycle_ref))]
+            for members in (scope, snapshot["employee_nos"]):
+                if members is not None:
+                    allowed.append(PerformanceNodeTask.target_employee_no.in_(members))
+            limits.append(and_(*allowed))
+        visible = set((await db.scalars(select(PerformanceNodeTask.id).where(or_(*limits),
+            PerformanceNodeTask.id.in_([item["task_id"] for item in outcomes])))).all()) if limits else set()
+        outcomes = [item for item in outcomes if item["task_id"] in visible]
     return {"job_id": job.id, "state": job.payload.get("state"),
         "counts": {state: sum(row["status"] == state for row in outcomes) for state in ("success", "failed", "skipped", "preview_only", "unknown")}}
 
 
 
-async def _performance_task_reminder_message(task, project, node, actor, db):
+async def _performance_task_reminder_message(task, project, node, actor, db, *, reminder_employee_no=None):
     member = await db.scalar(select(PerformanceProjectMember).where(
         PerformanceProjectMember.snapshot_id == task.member_snapshot_id,
         PerformanceProjectMember.employee_no == getattr(task, "target_employee_no", ""),
@@ -8556,51 +8914,73 @@ async def _performance_task_reminder_message(task, project, node, actor, db):
         available_at=getattr(task, "available_at", None), due_at=getattr(task, "due_at", None),
     ), SimpleNamespace(node_id=getattr(node, "node_id", ""), config=getattr(node, "config", {})),
         SimpleNamespace(settings=getattr(project, "settings", {})))[1]
+    from app.performance.lifecycle_notifications import NoticePeople, bold_card_name, local_date, local_time
+
     values = {
-        "title": "绩效任务提醒",
-        "description": f"请尽快前往绩效系统为@{assessee_name}完成{node.name}。",
+        "title": f"{node.name}任务提醒",
+        "description": "请尽快前往绩效系统完成该任务。",
         "stage_label": node.name, "stage_type": node.name,
         "deadline_at": deadline.isoformat() if deadline else None,
-        "cycle_name": getattr(cycle, "name", "") or "",
+        "cycle_id": getattr(cycle, "id", None), "cycle_name": getattr(cycle, "name", "") or "",
         "cycle_start_at": cycle.start_at.isoformat() if getattr(cycle, "start_at", None) else None,
         "cycle_end_at": cycle.end_at.isoformat() if getattr(cycle, "end_at", None) else None,
         "reminder_name": actor.display_name if getattr(actor, "display_name", None) else getattr(actor, "effective_employee_no", None) or getattr(actor, "subject_id", ""), "assessee_name": assessee_name,
     }
-    values["content"] = "\n".join([
-        values["description"], values["stage_type"],
-        f"截止时间：{values['deadline_at'] or '--'}", f"{values['cycle_name']}绩效考核",
-        f"周期范围：{values['cycle_start_at'] or '--'} - {values['cycle_end_at'] or '--'}",
-        f"提醒人：@{values['reminder_name']}",
-    ])
+    people = NoticePeople()
+    reminder = people.name(reminder_employee_no, str(values["reminder_name"]))
+    values["content"] = people.render("\n".join([
+        values["description"], f"• {bold_card_name(node.name)}",
+        f"截止时间：{local_time(deadline)}", f"评估周期：{values['cycle_name']}",
+        f"周期范围：{local_date(getattr(cycle, 'start_at', None))} - {local_date(getattr(cycle, 'end_at', None))}",
+        "", f"提醒人：{reminder}",
+    ]))
     return values
 
 
-async def _send_performance_task_reminder(task: PerformanceNodeTask, project: PerformanceProject, node: PerformanceProjectNodeSnapshot, actor: PerformanceAccessContext, db: AsyncSession) -> tuple[bool, str | None]:
+async def _send_performance_task_reminder(task: PerformanceNodeTask, project: PerformanceProject, node: PerformanceProjectNodeSnapshot, actor: PerformanceAccessContext, db: AsyncSession) -> tuple[bool, str | None, int | None]:
     snapshot_people = select(PerformanceAuthorizationSnapshotPerson.employee_no).join(
         PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.source_snapshot_id == PerformanceAuthorizationSnapshotPerson.snapshot_id,
     ).where(PerformanceAuthorizationSnapshotPerson.employee_no == str(task.handler_ref),
             PerformanceProjectMemberSnapshot.project_id == project.id, PerformanceProjectMemberSnapshot.id == task.member_snapshot_id)
+    from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, performance_notice_url, review_menu_path
+
     config = await performance_notification_config(db, task.handler_ref, snapshot_people=snapshot_people,
         message=MessageConfig(title_template="{{title}}", content_template="{{content}}"))
     if config is None:
         from app.integrations.feishu.notification_service import _global_delivery_mode
-        if await _global_delivery_mode(db) == "normal":
-            return False, "TASK_HANDLER_IDENTITY_NOT_FOUND"
-        from app.integrations.feishu.models import FeishuNotificationLog
-        message = await _performance_task_reminder_message(task, project, node, actor, db)
-        db.add(FeishuNotificationLog(
-            biz_type="performance_task_reminder", biz_id=str(task.id), is_test=True,
-            message_format="markdown", title=message["title"],
-            rendered_content=message["content"],
+        failed = await _global_delivery_mode(db) == "normal"
+        error = "TASK_HANDLER_IDENTITY_NOT_FOUND" if failed else "NOTIFICATION_PREVIEW_ONLY"
+        message = {} if failed else await _performance_task_reminder_message(task, project, node, actor, db)
+        log = FeishuNotificationLog(
+            biz_type="performance_task_reminder", biz_id=str(task.id), is_test=not failed,
+            message_format="markdown", title=message.get("title"), rendered_content=message.get("content"),
             receiver_snapshot=[{"employee_no": str(task.handler_ref), "identity_status": "unmapped"}],
-            result_snapshot=[{"employee_no": str(task.handler_ref), "status": "preview_only"}],
-            status="skipped", success_count=0, failed_count=0,
-            error_message="NOTIFICATION_PREVIEW_ONLY",
+            result_snapshot=[{"employee_no": str(task.handler_ref), "status": "resolve_error" if failed else "preview_only",
+                              "delivery_state": "failed" if failed else "preview_only"}],
+            status="failed" if failed else "skipped", success_count=0, failed_count=int(failed), error_message=error,
             triggered_by=int(actor.subject_id) if actor.subject_type != "EMPLOYEE" and str(actor.subject_id).isdigit() else None,
-        ))
+        )
+        db.add(log)
         await db.flush()
-        return False, "NOTIFICATION_PREVIEW_ONLY"
-    message = await _performance_task_reminder_message(task, project, node, actor, db)
+        return False, error, log.id
+    from sqlalchemy.exc import SQLAlchemyError
+    from app.integrations.feishu.receiver_resolver import PerformanceEmployeeNotification
+    from app.performance.auth_context import PerformanceIdentityMappingConflict, resolve_performance_employee_no
+
+    reminder_employee_no = None
+    if isinstance(config, PerformanceEmployeeNotification) and getattr(actor, "display_name", None):
+        reminder_employee_no = getattr(actor, "effective_employee_no", None)
+        if not reminder_employee_no and actor.subject_type == "PORTAL_USER" and not getattr(actor, "switch_session_id", None):
+            try:
+                async with db.begin_nested():
+                    reminder_employee_no = await resolve_performance_employee_no(db, actor)
+            except (PerformanceIdentityMappingConflict, SQLAlchemyError):
+                reminder_employee_no = None
+    message = await _performance_task_reminder_message(task, project, node, actor, db,
+        reminder_employee_no=reminder_employee_no)
+    url = performance_notice_url(review_menu_path(message["cycle_id"], project.id, getattr(node, "node_id", None)))
+    config.card_button = CardButtonConfig(enabled=bool(url), text=PERFORMANCE_CARD_BUTTON, url=url or "")
+    mentions = message["content"].mentions
     result = await send_notification(
         config,
         {**message, "employee_no": task.target_employee_no, "project_id": project.id, "task_id": task.id, "project_name": project.name, "node_name": node.name},
@@ -8608,10 +8988,12 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
         biz_type="performance_task_reminder",
         biz_id=str(task.id),
         triggered_by=int(actor.subject_id) if actor.subject_type != "EMPLOYEE" and str(actor.subject_id).isdigit() else None,
+        **({"card_mentions": mentions} if mentions else {}),
     )
     if "NOTIFICATION_PREVIEW_ONLY" in getattr(result, "errors", []):
-        return False, "NOTIFICATION_PREVIEW_ONLY"
-    return result.status == "success" and result.success_count > 0, None if result.status == "success" and result.success_count > 0 else result.status
+        return False, "NOTIFICATION_PREVIEW_ONLY", result.log_id
+    ok = result.status == "success" and result.success_count > 0
+    return ok, None if ok else result.status, result.log_id
 
 
 @router.post("/project-management/remind")
@@ -8623,7 +9005,7 @@ async def project_management_remind(
     if payload.result_kind == "team" and not context.management_role:
         from app.performance.result_view_scope import TEAM_RESULT_KIND, resolve_result_view_scope
         result_scope = await resolve_result_view_scope(db, context, cycle_id=payload.cycle_id, kind=TEAM_RESULT_KIND)
-        if not result_scope.employee_nos:
+        if not result_scope.scopes:
             raise HTTPException(status_code=403, detail="RESULT_VIEW_FORBIDDEN")
         projects = [(project, result_scope.scopes[project.id]) for project in result_scope.projects]
     else:
@@ -8632,22 +9014,16 @@ async def project_management_remind(
     scopes = {project.id: scope for project, scope in projects}
     snapshot_ids = {project.id: await db.scalar(select(_latest_member_snapshot_statement(project.id))) for project, _scope in projects}
     actor = await resolve_trusted_performance_actor(db, context)
-    eligible_rows = await _completion_reminder_rows(payload.cycle_id, payload.node_key, context, db, department=payload.department, result_kind=payload.result_kind)
+    calibration = payload.node_key == "calibration"
+    eligible_rows = await _completion_reminder_rows(payload.cycle_id, payload.node_key, context, db, department=payload.department, result_kind=payload.result_kind,
+        **({"display_task_ids": set(), "candidate_task_ids": set(payload.task_ids)} if calibration else {}))
     eligible_ids = {row["task_id"] for row in eligible_rows if row["selectable"]}
+    calibration_handlers = {row["task_id"]: row["eligible_handlers"] for row in eligible_rows} if calibration else {}
     task_ids = list(dict.fromkeys(payload.task_ids))
+    from app.performance.batch_reminders import copy_reminder_log, recent_reminder_ids
     recently_reminded_ids: set[int] = set()
     if payload.skip_recently_reminded and task_ids:
-        cutoff = datetime.now(UTC) - timedelta(hours=6)
-        recently_reminded_rows = (await db.execute(
-            select(FeishuNotificationLog.biz_id)
-            .where(
-                FeishuNotificationLog.biz_type == "performance_task_reminder",
-                FeishuNotificationLog.biz_id.in_([str(task_id) for task_id in task_ids]),
-                FeishuNotificationLog.is_test.is_(False),
-                FeishuNotificationLog.status == "success",
-                FeishuNotificationLog.created_at >= cutoff,
-            )
-        )).scalars().all()
+        recently_reminded_rows = (await db.execute(recent_reminder_ids(task_ids))).scalars().all()
         recently_reminded_ids = {int(biz_id) for biz_id in recently_reminded_rows if biz_id and biz_id.isdigit()}
     rows = (await db.execute(
         select(PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProject)
@@ -8674,7 +9050,7 @@ async def project_management_remind(
             or (scope is not None and task.target_employee_no not in scope)
             or (node.node_type == "calibration" and not calibration_task_scope(task, node))
             or _completion_node_key(node) != payload.node_key
-            or _task_completed(task) or task.status != "pending" or not _task_is_available(task, node, project)
+            or (not calibration and (_task_completed(task) or task.status != "pending")) or not _task_is_available(task, node, project)
             or (payload.skip_recently_reminded and task_id in recently_reminded_ids)):
             skipped.append(task_id)
             continue
@@ -8682,11 +9058,16 @@ async def project_management_remind(
         if node.node_type == "result_reconsideration" and not await _completion_reconsideration_valid(db, task, lock=True):
             skipped.append(task_id)
             continue
-        for handler_ref in sorted(await _task_handlers(db, task)):
+        for handler_ref in sorted(calibration_handlers[task_id] if calibration else await _task_handlers(db, task)):
             delivery_key = (project.id, node.id, handler_ref, getattr(task, "phase_id", ""))
             if delivery_key not in deliveries:
-                notification_task = SimpleNamespace(id=task.id, handler_ref=handler_ref, member_snapshot_id=task.member_snapshot_id, target_employee_no=task.target_employee_no)
+                notification_task = SimpleNamespace(id=task.id, handler_ref=handler_ref, member_snapshot_id=task.member_snapshot_id,
+                    target_employee_no=task.target_employee_no, task_kind=getattr(task, "task_kind", node.node_type),
+                    phase_id=getattr(task, "phase_id", ""), available_at=getattr(task, "available_at", None),
+                    due_at=getattr(task, "due_at", None))
                 deliveries[delivery_key] = await _send_performance_task_reminder(notification_task, project, node, context, db)
+            else:
+                await copy_reminder_log(db, deliveries[delivery_key][2], [task_id])
             outcomes.append(deliveries[delivery_key])
         ok = bool(outcomes) and all(item[0] for item in outcomes)
         error = next((item[1] for item in outcomes if not item[0]), None)
@@ -8745,7 +9126,7 @@ async def _named_management_overview(cycle_id, project_id, context, db, *, inclu
         return {"cycles": cycles, "active_cycle": active_cycle, "categories": categories, "active_role": role,
             "projects": next(item["projects"] for item in categories if item["key"] == role),
             "completion_nodes": [],
-            "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if scope is not None),
+            "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if role == "hrbp"),
             "category": dict(_PROJECT_MANAGEMENT_CATEGORY)}
     scopes, active_projects = {}, []
     for project, _scope in permitted:
@@ -8763,7 +9144,7 @@ async def _named_management_overview(cycle_id, project_id, context, db, *, inclu
         scopes = {project_id: matches.get(project_id, set()) if scope is None else scope & matches.get(project_id, set())
                   for project_id, scope in scopes.items()}
     completion_nodes = await _project_completion_nodes(active_projects, db, scopes=scopes) if active_projects else []
-    opening_rows = await _opening_project_members(db, active_cycle["cycle_id"])
+    opening_rows = await _visible_opening_members(db, active_cycle["cycle_id"], context)
     opening_rows = await _filter_member_pairs(matches, opening_rows)
     allowed_ids = {project.id for project, _scope in permitted}
     opening_rows = [(project, member) for project, member in opening_rows if project.id in allowed_ids]
@@ -8790,7 +9171,7 @@ async def _named_management_overview(cycle_id, project_id, context, db, *, inclu
     return {"cycles": cycles, "active_cycle": active_cycle, "categories": categories, "active_role": role,
         "projects": next(item["projects"] for item in categories if item["key"] == role),
         "completion_nodes": completion_nodes,
-        "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if scope is not None),
+        "hrbp_scope": sorted(project.project_ref for project, scope in by_role[role] if role == "hrbp"),
         "category": dict(_PROJECT_MANAGEMENT_CATEGORY)}
 
 
@@ -8818,9 +9199,11 @@ async def project_management_overview(
     active_ref = next(cycle.cycle_ref for cycle in access.cycles if cycle.id == active_cycle["cycle_id"])
     if active_ref not in access.manageable_cycle_refs:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CYCLE_NOT_FOUND")
-    scopes = {project.id: access.management_scopes[project.id] for project, _cycle in managed if "performance.frontend.progress" in access.management_features.get(project.id, set())}
+    visible_scopes = {project.id: await _project_data_scope(context, project, db, "performance.frontend.progress")
+                      for project, _cycle in managed if "performance.frontend.progress" in access.management_features.get(project.id, set())}
+    scopes = visible_scopes
     overview_cycle = next(cycle for cycle in access.cycles if cycle.id == active_cycle["cycle_id"])
-    matches = await _overview_filter_matches(active_cycle["cycle_id"], (overview_cycle, [project for project, _cycle in managed], {project.id: access.management_scopes.get(project.id) for project, _cycle in managed}), context, db, filters)
+    matches = await _overview_filter_matches(active_cycle["cycle_id"], (overview_cycle, [project for project, _cycle in managed if project.id in visible_scopes], visible_scopes), context, db, filters)
     if matches is not None:
         scopes = {project_id: matches.get(project_id, set()) if scope is None else scope & matches.get(project_id, set()) for project_id, scope in scopes.items()}
     projects = [{
@@ -8836,7 +9219,7 @@ async def project_management_overview(
             "category": dict(_PROJECT_MANAGEMENT_CATEGORY)}
     active_projects = [project for project, _cycle in managed if project.id in scopes]
     completion_nodes = await _project_completion_nodes(active_projects, db, scopes=scopes) if active_projects else []
-    opening_rows = await _opening_project_members(db, active_cycle["cycle_id"])
+    opening_rows = await _visible_opening_members(db, active_cycle["cycle_id"], context)
     opening_rows = await _filter_member_pairs(matches, opening_rows)
     opening_projects = list({project.id: project for project, _member in opening_rows}.values())
     opening_grants = await _opening_access_grants(db, context, opening_projects)
@@ -8916,6 +9299,7 @@ async def _department_completion_rows(projects, db, *, allowed_keys=None):
         nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id).order_by(PerformanceProjectNodeSnapshot.node_order))).scalars().all())
         tasks = list((await db.execute(select(PerformanceNodeTask).where(PerformanceNodeTask.project_id == project.id, PerformanceNodeTask.member_snapshot_id == snapshot_id))).scalars().all())
         opened = set((await db.execute(select(PerformanceResultOpening.employee_no).where(PerformanceResultOpening.project_id == project.id))).scalars().all())
+        calibration_grants = await _calibration_progress_grants(db, [snapshot_id]) if (allowed_keys is None or "calibration" in allowed_keys) and any(node.node_type == "calibration" for node in nodes) else {}
         paths_by_employee = {}
         for path, employee_nos in departments.items():
             for employee_no in employee_nos:
@@ -8933,8 +9317,10 @@ async def _department_completion_rows(projects, db, *, allowed_keys=None):
                 target = totals.setdefault(path, {}).setdefault(key, [0, 0])
                 if node.node_type == "result_view":
                     completed, total = len(opened & employee_nos), len(employee_nos)
+                elif node.node_type == "calibration":
+                    completed, total, _ = calibration_management_progress(project, node, tasks_by_department_node.get((path, node.id), []), calibration_grants)
                 else:
-                    completed, total = _completion_task_counts(node, tasks_by_department_node.get((path, node.id), []))
+                    completed, total = _completion_task_counts(tasks_by_department_node.get((path, node.id), []))
                 target[0] += completed
                 target[1] += total
     children_by_parent = {}
@@ -8971,8 +9357,7 @@ async def _task_authorization_projects(cycle_id, context, db, function_key):
             if exc.status_code == 403:
                 continue
             raise
-        if scope is None or scope:
-            result.append((project, scope))
+        result.append((project, scope))
     if not result:
         raise HTTPException(status_code=403, detail="TASK_AUTHORIZATION_FORBIDDEN")
     return result
@@ -9345,6 +9730,7 @@ async def project_management_calibration_authorization(
     db: AsyncSession = Depends(get_session),
 ):
     from app.performance.calibration_workspace_service import rule_completed
+    trace_stage("scope")
     projects = await _task_authorization_projects(cycle_id, context, db, TASK_CALIBRATION_AUTHORIZATION_KEY)
     projects = await _first_started_calibration_project(projects, db)
     items = []
@@ -9359,7 +9745,9 @@ async def project_management_calibration_authorization(
         for workflow in workflows:
             options = distribution_assessment_options(list(workflow.nodes or []), list(workflow.content_library or []))
             assessment_names_by_template[str(workflow.template_id)] = {option["id"]: option["label"] for option in options}
+    from app.performance.calibration_service import visible_calibration_rule
     for project, scope in projects:
+        excluded = await excluded_employee_nos(db, context, project.cycle_ref)
         operation_scope = await _task_management_scope_or_empty(context, project, db, TASK_CALIBRATION_AUTHORIZATION_KEY)
         flow = ((project.settings or {}).get("flow_settings") or {}) if project else {}
         assessment_names = assessment_names_by_template.get(str((project.settings or {}).get("template_id") or ""), {})
@@ -9437,7 +9825,7 @@ async def project_management_calibration_authorization(
                         avatar_bindings.append((task_people[task.id], person.employee_no, ""))
                     if "direct_supervisor" in visible and supervisor in people_by_no:
                         avatar_bindings.append((task_people[task.id], supervisor, "direct_supervisor_"))
-                rules = [rule for rule in _calibration_source_rules(phase, group) if rule_id is None or rule["rule_id"] == rule_id]
+                rules = [visible_calibration_rule(rule, excluded) for rule in _calibration_source_rules(phase, group) if rule_id is None or rule["rule_id"] == rule_id]
                 if rule_id is not None:
                     assignments = [{**assignment, "allow_authorize": bool(rules[0].get("allow_authorize"))} for assignment in assignments]
                     records_by_id = {record.id: record for record in active_records}
@@ -9493,7 +9881,7 @@ async def project_management_calibration_authorization(
                     notify_original = notifications[0] if all(type(value) is bool and value == notifications[0] for value in notifications) else None
                     can_continue = bool(settings.get("allow_reauthorize"))
                     child_authorized = {record.task_id for record in active_records if (record.authorization_settings or {}).get("parent_authorization_id") in source_ids.values()}
-                    child_rules = [rule for rule in _calibration_source_rules(phase, child_tasks) if rule_id is None or rule["rule_id"] == rule_id]
+                    child_rules = [visible_calibration_rule(rule, excluded) for rule in _calibration_source_rules(phase, child_tasks) if rule_id is None or rule["rule_id"] == rule_id]
                     child_distribution = distribution_summary(flow, node, phase_id, assessment_names, source_rule_ids=[rule["rule_id"] for rule in child_rules])
                     inherit_distribution = settings.get("distribution_mode", "INHERIT") == "INHERIT"
                     if not inherit_distribution:
@@ -9538,6 +9926,7 @@ async def project_management_calibration_authorization(
         item["people_groups"] = _calibration_people_groups(item["task_people"])
     cycle = await _get_cycle(db, cycle_id)
     await hydrate_avatar_bindings(db, avatar_bindings)
+    trace_stage("complete", task_count=len(items))
     return {
         "cycle_id": cycle_id,
         "cycle_name": cycle.name if cycle else None,
@@ -9575,7 +9964,7 @@ async def _report_project_scope(cycle_id, context, db, result_kind=None, project
     elif result_kind is not None:
         from app.performance.result_view_scope import resolve_result_view_scope
         result_scope = await resolve_result_view_scope(db, context, cycle_id=cycle_id, kind=result_kind)
-        if not result_scope.employee_nos:
+        if not result_scope.scopes:
             raise HTTPException(403, "RESULT_VIEW_FORBIDDEN")
         scopes, visible = result_scope.scopes, result_scope.projects
     else:
@@ -9793,7 +10182,7 @@ async def _report_statistics_data(
 
     keys = [rating["key"] for rating in ratings]
     row_label = {
-        "level": "岗位职级", "tenure": "司龄", "department": "部门",
+        "level": "岗级", "tenure": "司龄", "department": "部门",
         "team": "直属上级", "sequence": "序列（BU/职位族/职位）",
     }[dimension]
     row_sort = _statistics_sort_key(dimension)
@@ -10032,13 +10421,16 @@ async def project_management_comparison(
     return report
 
 
-async def _report_member_page(projects, scopes, employee_nos, keyword, page, page_size, sort_by, sort_order, context, db, *, readonly=False):
+async def _report_member_page(projects, scopes, employee_nos, keyword, page, page_size, sort_by, sort_order, context, db, *, readonly=False, member_list=False):
     _enable_member_read_reuse(db)
     authorized = [(project, scopes[project.id]) for project in projects]
     schema = await _management_member_schema(context, db, authorized=authorized, readonly=readonly)
     if not readonly:
         from app.performance.member_columns_service import report_drilldown_column_schema
         schema = report_drilldown_column_schema(schema)
+    elif not member_list:
+        defaults = set(schema["default_column_keys"])
+        schema["default_column_keys"] = [key for key in schema["allowed_column_keys"] if key in defaults]
     _sort_member_rows([], sort_by, sort_order, [], schema)
     projection = {"filter_keys": {"name"}} if sort_by in {None, "name"} else {}
     items = []
@@ -10187,7 +10579,7 @@ async def project_management_self_final_comparison(
 
 
 def _statistics_paths(member: PerformanceProjectMember, dimension: str) -> list[tuple[str, ...]]:
-    """返回成员的组织或序列路径，或单级职级。团队和司龄在报表聚合时分组。"""
+    """返回成员的组织或序列路径，或单级岗级。团队和司龄在报表聚合时分组。"""
     if dimension == "department":
         parts = [str(getattr(member, key, None) or "").strip() for key in ("company_org", "department", "department_2", "department_3", "department_4", "department_5")]
         path = tuple(part for part in parts if part)
@@ -10430,6 +10822,7 @@ async def _build_review_overview(project, cycle, projects, access, snapshots, ta
         tasks_by_node.setdefault(task.node_snapshot_id, []).append(task)
 
     categories = {key: {"key": key, "label": label, "nodes": []} for key, label in _REVIEW_CATEGORY_LABELS.items()}
+    invitees = []
     now = datetime.now(UTC)
     for node in snapshots:
         raw_node = (node.config or {}).get("template") or {}
@@ -10487,12 +10880,14 @@ async def _build_review_overview(project, cycle, projects, access, snapshots, ta
                 if selected_task_kind in {"reviewer_360_invite", "reviewer_360_confirm"}:
                     from app.performance import reviewer_360_task_service as reviewer_tasks
                     node_payload["reviewer_360"] = node_payload["form_schema"][0]["elements"][0]["data"]
+                    invitees.extend(node_payload["reviewer_360"]["items"])
                     node_payload["answer_submissions"] = await reviewer_tasks.submissions(db, selected_task, node)
                 _, node_payload["comparison"] = await comparison_service.evaluate_task(db, selected_task, node, project, selected_task.answers or {}, include_history=True)
         if node_tasks and (stage := _entry_cycle_stage(stages, project, node, raw_node)):
             node_payload["cycle_stage"] = stage
         categories[category]["nodes"].append(node_payload)
 
+    await hydrate_avatar_rows(db, invitees)
     return {
         "projects": projects,
         "active_project": {
@@ -10627,18 +11022,20 @@ async def workbench_summary(
     rows = _frontend_cycle_rows(access, cycle_id, access.workbench_projects)
     projects = await _workbench_project_payloads(rows, access, db)
     nodes, _tasks, workflows, _templates = await _frontend_project_data(rows, db)
+    actors = {project.id: access.actor_refs_by_cycle.get(project.cycle_ref, access.actor_ref) for project, _ in rows}
     handler_conditions = [and_(PerformanceNodeTask.project_id == project.id,
-        PerformanceNodeTask.cycle_ref == project.cycle_ref, task_handler_condition(actor_ref))
-        for project, _cycle in rows
-        if (actor_ref := access.actor_refs_by_cycle.get(project.cycle_ref, access.actor_ref))]
+        PerformanceNodeTask.cycle_ref == project.cycle_ref, task_handler_condition(actors[project.id]))
+        for project, _cycle in rows if actors[project.id]]
     task_rows = (await db.execute(_workbench_task_statement(or_(*handler_conditions)).order_by(
         PerformanceProjectNodeSnapshot.node_order, PerformanceNodeTask.id,
     ))).all() if handler_conditions else []
+    task_rows = await visible_task_rows(db, context, task_rows, actors, node_first=True)
     tasks_by_project = {}
     for node, task in task_rows:
         tasks_by_project.setdefault(node.project_id, []).append((node, task))
     snapshots = {}
     now = datetime.now(UTC)
+    calibration_done = await workbench_completion(db, task_rows, {p.id: p for p, _ in rows}, actors, context, now)
     stages = _cycle_stage_index(rows[0][1]) if rows else {}
     for project, _cycle in rows:
         workflow = workflows.get(int((project.settings or {}).get("template_id") or 0))
@@ -10647,9 +11044,9 @@ async def workbench_summary(
         project_map = {project.id: project}
         snapshots[str(project.id)] = {
             "timeline": _timeline_payload(project, [node for node in nodes.get(project.id, []) if node.node_type != "result_reconsideration"], names, now),
-            "pending": _workbench_task_groups(project_tasks, "pending", project_map, names, now, stages=stages,
+            "pending": _workbench_task_groups(project_tasks, "pending", project_map, names, now, calibration_done, stages=stages,
                 review_task_ids=access.task_ids_by_project.get(project.id, set())),
-            "completed": _workbench_task_groups(project_tasks, "completed", project_map, names, now),
+            "completed": _workbench_task_groups(project_tasks, "completed", project_map, names, now, calibration_done),
         }
     for project in projects:
         project_id = project["project_id"]
@@ -10669,6 +11066,7 @@ async def workbench_tasks(project_id: int | None = None, state: str = Query(defa
     if project_id is not None:
         stmt = stmt.where(PerformanceNodeTask.project_id == project_id)
     rows = (await db.execute(stmt.order_by(PerformanceProjectNodeSnapshot.node_order, PerformanceNodeTask.id))).all()
+    rows = await visible_task_rows(db, context, rows, handler, node_first=True)
     project = await db.get(PerformanceProject, project_id) if project_id is not None else None
     template_names = await _template_node_names(db, project) if project else {}
     projects = {project_id: project} if project_id is not None else {}
@@ -10677,21 +11075,29 @@ async def workbench_tasks(project_id: int | None = None, state: str = Query(defa
         projects.update({item.id: item for item in (await db.execute(select(PerformanceProject).where(
             PerformanceProject.id.in_(missing_ids),
         ))).scalars().all()})
-    return _workbench_task_groups(rows, state, projects, template_names, datetime.now(UTC))
+    now = datetime.now(UTC)
+    calibration_done = await workbench_completion(db, rows, projects, dict.fromkeys(projects, handler), context, now)
+    return _workbench_task_groups(rows, state, projects, template_names, now, calibration_done)
 
 
-def _workbench_task_groups(rows, state, projects, template_names, now, *, stages=None, review_task_ids=()):
+def _workbench_task_groups(rows, state, projects, template_names, now, calibration_done, *, stages=None, review_task_ids=()):
     grouped: dict[int, tuple[PerformanceProjectNodeSnapshot, list[PerformanceNodeTask]]] = {}
     for node, task in rows:
         current_project = projects.get(node.project_id)
-        if state == "pending" and not _task_is_available(task, node, current_project, now):
+        if node.node_type == "calibration":
+            if task.id not in calibration_done:
+                continue
+        elif state == "pending" and not _task_is_available(task, node, current_project, now):
             continue
         if node.id not in grouped:
             grouped[node.id] = (node, [])
         grouped[node.id][1].append(task)
     result = []
     for node, tasks in sorted(grouped.values(), key=lambda item: item[0].node_order):
-        pending_tasks = [task for task in tasks if not _task_completed(task)]
+        if node.node_type == "calibration":
+            pending_tasks = [task for task in tasks if not calibration_done[task.id]]
+        else:
+            pending_tasks = [task for task in tasks if not _task_completed(task)]
         if state == "pending":
             visible_tasks = pending_tasks
         elif pending_tasks:
@@ -10802,13 +11208,22 @@ def _evaluate_ratio_payload(people, person_by_no, *, avatar_bindings=None):
     }
 
 
-async def _communication_progress_detail(db, project, employee_nos, *, viewer_ref=None, rows=None, avatar_bindings_by_employee=None):
+async def _communication_progress_detail(db, project, employee_nos, *, viewer_ref=None, rows=None, avatar_bindings_by_employee=None, omit_anonymous=False, member_snapshot_id=None):
     """360° 评估率弹窗数据：评估人名单（含完成状态与离职）、完成比例、评估阶段。
 
     与 _communication_progress 同源查询，但补充每位评估人的 display_name / 离职状态，
     供成员列表「360° 评估率」hover 弹窗三态渲染（空态 / 双分组 / 离职说明）。
     """
+    config = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {} if getattr(project, "settings", None) else {}
+    anonymous_employees = set()
+    if config.get("enable"):
+        anonymous_employees = set(employee_nos) if config.get("anonymous_object") != "reviewee" else {viewer_ref}
+    if omit_anonymous:
+        employee_nos = set(employee_nos) - anonymous_employees
+        if not employee_nos:
+            return {}
     if rows is None:
+        snapshot_id = member_snapshot_id if member_snapshot_id is not None else _latest_member_snapshot_statement(project.id)
         rows = (await db.execute(
             select(PerformanceNodeTask, PerformanceProjectNodeSnapshot)
             .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
@@ -10819,7 +11234,7 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
                 PerformanceProjectNodeSnapshot.node_type == "evaluation",
                 PerformanceNodeTask.task_kind == "evaluation",
                 PerformanceNodeTask.revoked_at.is_(None),
-                PerformanceNodeTask.member_snapshot_id == _latest_member_snapshot_statement(project.id),
+                PerformanceNodeTask.member_snapshot_id == snapshot_id,
                 PerformanceNodeTask.status.in_(["pending", "completed"]),
                 PerformanceNodeTask.target_employee_no.in_(employee_nos),
             )
@@ -10836,9 +11251,12 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
             handler_nos.add(handler_ref)
     # 解析评估人姓名与离职状态（source_snapshot_id → snapshot person）
     # 项目成员挂在最新成员快照下（project_id 在 PerformanceProjectMemberSnapshot 上）
-    member_snapshots = set((await db.execute(
-        select(PerformanceProjectMemberSnapshot.id).where(PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id))
-    )).scalars().all()) if reviewers else set()
+    if member_snapshot_id is not None:
+        member_snapshots = {member_snapshot_id}
+    else:
+        member_snapshots = set((await db.execute(
+            select(PerformanceProjectMemberSnapshot.id).where(PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id))
+        )).scalars().all()) if reviewers else set()
     people_rows = []
     if member_snapshots and handler_nos:
         people_rows = (await db.execute(
@@ -10849,11 +11267,9 @@ async def _communication_progress_detail(db, project, employee_nos, *, viewer_re
     person_by_no: dict[str, dict] = {}
     for _, employee_no, display_name, live_status, emp_status in people_rows:
         person_by_no.setdefault(employee_no, {"name": display_name, "dimission": bool((live_status or emp_status) == "离职")})
-    config = ((project.settings or {}).get("anonymous_360_snapshot") or {}).get("config") or {} if getattr(project, "settings", None) else {}
-    anonymous_all = config.get("enable") and config.get("anonymous_object") == "all"
     payload = {}
     for employee, people in reviewers.items():
-        anonymous = anonymous_all or config.get("enable") and config.get("anonymous_object") == "reviewee" and employee == viewer_ref
+        anonymous = employee in anonymous_employees
         bindings = avatar_bindings_by_employee.setdefault(employee, []) if not anonymous and avatar_bindings_by_employee is not None else None
         ratio = _evaluate_ratio_payload(people, person_by_no, avatar_bindings=bindings)
         if anonymous:
@@ -11042,6 +11458,7 @@ async def _communication_review_filter_items(cycle_id, context, db, project_id, 
     handler = str((await resolve_trusted_performance_actor(db, context)).actor_ref)
     scope = _review_task_scope_conditions(project_id, node_id, phase_id)
     rows = await _workbench_task_member_rows(db, (*scope, PerformanceProjectNodeSnapshot.node_type == "result_communication"), handler)
+    rows = await visible_task_rows(db, context, rows, handler)
     if not rows:
         raise HTTPException(403, "REVIEW_ANALYSIS_FORBIDDEN")
     return await _communication_filter_data(project, rows, context, handler, db, fields_only=fields_only, include_hrbp=include_hrbp)
@@ -11078,6 +11495,7 @@ async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node
     if project_id is not None:
         statement = statement.where(PerformanceProject.id == project_id)
     projects = list((await db.execute(statement)).scalars().all())
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     scopes, visible = {}, []
     for project in projects:
         snapshot_id = await db.scalar(select(_latest_member_snapshot_statement(project.id)))
@@ -11091,7 +11509,7 @@ async def _review_analysis_scope(cycle_id, context, db, *, project_id=None, node
                    PerformanceNodeTask.member_snapshot_id == snapshot_id,
                    PerformanceNodeTask.cycle_ref == cycle.cycle_ref,
                    PerformanceNodeTask.revoked_at.is_(None)))).all() if snapshot_id is not None else []
-        employees = {employee_no for employee_no, node in rows if _is_review_analysis_node(node)}
+        employees = {employee_no for employee_no, node in rows if employee_no not in excluded and _is_review_analysis_node(node)}
         if employees:
             scopes[project.id] = employees
             visible.append(project)
@@ -11203,7 +11621,10 @@ async def calibration_analysis(
         return await _report_candidate_page(projects, scopes, employees, page_size, db)
     if employee_no is not None and analysis_kind != "members":
         keyword = None
-    result = (await _report_member_page(projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db, readonly=True)).model_dump()
+    result = (await _report_member_page(
+        projects, scopes, employees, keyword, page, page_size, sort_by, sort_order, context, db,
+        readonly=True, member_list=analysis_kind == "members",
+    )).model_dump()
     for item in result["items"]:
         item.update(task_contexts[(item["project_id"], item["employee_no"])])
     return result
@@ -11383,7 +11804,7 @@ async def _workbench_member_column_schema(rows, project, context, handler, db, r
 
 
 @router.get("/workbench/tasks/{node_id}/people")
-async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None, member_search: bool = False):
+async def workbench_task_people(node_id: str, project_id: int, state: str = Query(default="pending", pattern="^(pending|completed|all)$"), context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session), keyword: str | None = Query(default=None, max_length=100), phase_id: str | None = Query(default=None, max_length=96), page: int | None = Query(default=None, ge=1), page_size: int = Query(default=50, ge=1, le=100), sort_by: str = Query(default="task_id", max_length=256), sort_order: str = Query(default="asc", pattern="^(asc|desc)$"), scope_key: str | None = Query(default=None, max_length=128), filters: str | None = None, employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None, member_search: bool = False, notice: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None):
     paged = isinstance(page, int)
     page_size = page_size if isinstance(page_size, int) else 50
     sort_by = sort_by if isinstance(sort_by, str) else "task_id"
@@ -11395,7 +11816,16 @@ async def workbench_task_people(node_id: str, project_id: int, state: str = Quer
         from app.performance.calibration_workspace_service import resolve_scope
         _project, _node, _actor, business_scope, _records = await resolve_scope(db, project_id, node_id, scope_key, context, phase_id=phase_id if isinstance(phase_id, str) else None)
         scope += (PerformanceNodeTask.id.in_([task.id for task in business_scope["tasks"]]),)
+    if notice is not None:
+        from app.performance.lifecycle_notifications import notice_member_scope
+        cycle_id = await db.scalar(select(PerformanceCycle.id).join(PerformanceProject,
+            PerformanceProject.cycle_ref == PerformanceCycle.cycle_ref).where(PerformanceProject.id == project_id))
+        if cycle_id is None:
+            raise HTTPException(404, "PERFORMANCE_NOTICE_NOT_FOUND")
+        allowed = await notice_member_scope(db, context, cycle_id, notice, "project_manager", node=node_id)
+        scope += (PerformanceNodeTask.target_employee_no.in_(allowed.get(project_id, set())),)
     schema_rows = await _workbench_task_member_rows(db, scope, handler)
+    schema_rows = await visible_task_rows(db, context, schema_rows, handler)
     project = await db.get(PerformanceProject, project_id)
     if state == "all":
         schema_rows = await _latest_review_member_rows(schema_rows, project, db)
@@ -11601,12 +12031,15 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
     if isinstance(scope_key, str):
         from app.performance.calibration_completion_service import scoped_completion
         *_, response = await scoped_completion(db, project_id, node_id, phase_id if isinstance(phase_id, str) else None, scope_key, context, writable=False)
-        return response["distribution_tips"]
+        tips = response["distribution_tips"]
+        trace_stage("complete", member_count=tips["total_people"], rule_count=len(tips["rules"]))
+        return tips
     """运行期绩效结果强制/建议分布提示（校准节点顶部）。
 
     与 /workbench/tasks/{node_id}/people 同权限、同数据源、同评级解析（021 一条计算链）：
     对校准范围内每个任务解析当前评级，按配置的分布规则计算各条件的目标人数/当前人数/差额。
     """
+    trace_stage("scope")
     actor = await resolve_trusted_performance_actor(db, context)
     handler = str(actor.actor_ref)
     scope = (
@@ -11622,11 +12055,14 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
         .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
         .where(*scope)
     )
-    statement = statement.where(task_handler_condition(handler))
+    project = await db.get(PerformanceProject, project_id)
+    if project is None:
+        return {"enabled": False, "total_people": 0, "rated_people": 0, "rules": [], "lines": []}
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    statement = statement.where(task_handler_condition(handler), PerformanceNodeTask.target_employee_no.not_in(excluded))
     rows = (await db.execute(statement.order_by(PerformanceNodeTask.id))).all()
     rows = [row for row in rows if getattr(row[0], "revoked_at", None) is None and (row[1].node_type != "calibration" or calibration_task_scope(row[0], row[1]))]
-    project = await db.get(PerformanceProject, project_id)
-    if project is None or not rows:
+    if not rows:
         return {"enabled": False, "total_people": 0, "rated_people": 0, "rules": [], "lines": []}
     node = rows[0][1]
     flow = ((project.settings or {}).get("flow_settings") or {})
@@ -11635,6 +12071,7 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
         configured = configured.get("calibration") or configured
         if configured.get("force_distribution_enabled") is False:
             return {"enabled": False, "total_people": len(rows), "rated_people": 0, "rules": [], "lines": []}
+    trace_stage("results", task_count=len(rows))
     schema = build_self_summary_schema(await _self_summary_template(rows[0][0], node, db))
     metadata = _task_rating_metadata(schema)
     result_context = None
@@ -11682,7 +12119,10 @@ async def workbench_task_distribution_tips(node_id: str, project_id: int, contex
         workflow = await db.get(PerformanceTemplateWorkflow, int(template_id))
         options = distribution_assessment_options(list(workflow.nodes or []) if workflow else [], list(workflow.content_library or []) if workflow else [])
         assessment_names = {option["id"]: option["label"] for option in options}
-    return distribution_tips(project, node, groups, ratings_by_member, metadata, assessment_names)
+    trace_stage("distribution", task_count=len(rows))
+    tips = distribution_tips(project, node, groups, ratings_by_member, metadata, assessment_names)
+    trace_stage("complete", member_count=tips["total_people"], rule_count=len(tips["rules"]))
+    return tips
 
 
 @router.post("/projects/{project_id}/reminder-tasks/remind")
@@ -11692,12 +12132,28 @@ async def remind_project_tasks(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    actor = await resolve_trusted_performance_actor(db, context)
     project = await db.get(PerformanceProject, project_id)
     if project is None or project.status != PROJECT_STATUS_STARTED:
         raise HTTPException(status_code=404, detail="PROJECT_NOT_FOUND")
-
     is_admin_preview = _is_admin_preview(context)
+    if context.management_role and not is_admin_preview:
+        if context.management_project_id not in (None, project_id):
+            raise HTTPException(status_code=403, detail="PROJECT_REMINDER_FORBIDDEN")
+        cycle_id = await db.scalar(select(PerformanceCycle.id).where(PerformanceCycle.cycle_ref == project.cycle_ref))
+        node = await db.scalar(select(PerformanceProjectNodeSnapshot).where(
+            PerformanceProjectNodeSnapshot.project_id == project_id,
+            PerformanceProjectNodeSnapshot.node_id == payload.node_id,
+        ))
+        if cycle_id is None or node is None or context.management_cycle_id not in (None, cycle_id):
+            raise HTTPException(status_code=404, detail="PROJECT_NOT_FOUND")
+        node_key = _completion_node_key(node)
+        if node_key is None:
+            raise HTTPException(status_code=409, detail="PROJECT_REMINDER_NODE_UNSUPPORTED")
+        return await project_management_remind(CycleReminderTasksPayload(cycle_id=cycle_id,
+            node_key=node_key, task_ids=payload.task_ids, skip_recently_reminded=True),
+            replace(context, management_project_id=project_id, management_cycle_id=cycle_id), db)
+
+    actor = await resolve_trusted_performance_actor(db, context)
     if not is_admin_preview:
         allowed = await db.scalar(select(PerformanceNodeTask.id).where(
             PerformanceNodeTask.project_id == project_id,
@@ -11712,26 +12168,49 @@ async def remind_project_tasks(
         .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
         .where(
             PerformanceNodeTask.project_id == project_id,
+            PerformanceNodeTask.cycle_ref == project.cycle_ref,
+            PerformanceNodeTask.member_snapshot_id == _latest_member_snapshot_statement(project_id),
             PerformanceNodeTask.id.in_(task_ids),
             PerformanceNodeTask.revoked_at.is_(None),
+            PerformanceProjectNodeSnapshot.project_id == project_id,
             PerformanceProjectNodeSnapshot.node_id == payload.node_id,
+            PerformanceProjectNodeSnapshot.node_type == PerformanceNodeTask.task_kind,
+            select(PerformanceProjectMember.id).where(
+                PerformanceProjectMember.snapshot_id == PerformanceNodeTask.member_snapshot_id,
+                PerformanceProjectMember.employee_no == PerformanceNodeTask.target_employee_no,
+            ).exists(),
         )
     )
     if not is_admin_preview:
         statement = statement.where(PerformanceNodeTask.handler_ref == actor.actor_ref)
+    statement = statement.where(PerformanceNodeTask.target_employee_no.not_in(await excluded_employee_nos(db, context, project.cycle_ref)))
     rows = (await db.execute(statement)).all()
     tasks_by_id = {task.id: (task, node) for task, node in rows}
     accepted_task_ids: list[int] = []
     skipped_task_ids: list[int] = []
+    failed_task_ids: list[int] = []
+    preview_task_ids: list[int] = []
+    recently_reminded = set()
+    if not is_admin_preview:
+        from app.performance.batch_reminders import recent_reminder_ids
+        recently_reminded = set((await db.scalars(recent_reminder_ids(task_ids))).all())
     for task_id in task_ids:
         item = tasks_by_id.get(task_id)
-        if item is None:
+        if item is None or str(task_id) in recently_reminded:
             skipped_task_ids.append(task_id)
             continue
         task, node = item
         if task.status != "pending" or not _task_is_available(task, node, project):
             skipped_task_ids.append(task_id)
             continue
+        if not is_admin_preview:
+            if not await _task_edit_allowed(db, task, actor.actor_ref):
+                skipped_task_ids.append(task_id)
+                continue
+            ok, error, _log_id = await _send_performance_task_reminder(task, project, node, context, db)
+            if not ok:
+                (preview_task_ids if error == "NOTIFICATION_PREVIEW_ONLY" else failed_task_ids).append(task_id)
+                continue
         accepted_task_ids.append(task_id)
         PerformanceAuditService(db).append_event(AuditEventInput(
             event_type="PERFORMANCE_TASK_REMINDER_REQUESTED",
@@ -11741,15 +12220,15 @@ async def remind_project_tasks(
             actor_ref=actor.actor_ref,
             subject_type="PERFORMANCE_NODE_TASK",
             subject_ref=str(task.id),
-            after_state={"action": "remind", "node_id": payload.node_id, "delivery_status": "recorded"},
+            after_state={"action": "remind", "node_id": payload.node_id, "delivery_status": "recorded" if is_admin_preview else "sent"},
         ))
-        if getattr(context, "switch_session_id", None):
-            from app.identity_switch.notifications import record_notification
-            await record_notification(db, [{"key": f"remind:{task.id}", "title": "绩效任务催办",
-                "content": f"请及时完成项目“{project.name}”的绩效任务。", "receiver_count": 1,
-                "errors": [], "missing_variables": []}], [f"employee:{task.handler_ref}"])
     await db.commit()
-    return {"accepted_task_ids": accepted_task_ids, "skipped_task_ids": skipped_task_ids, "delivery_status": "recorded"}
+    response = {"accepted_task_ids": accepted_task_ids, "skipped_task_ids": skipped_task_ids}
+    if is_admin_preview:
+        return {**response, "delivery_status": "recorded"}
+    delivery = "success" if accepted_task_ids and not (skipped_task_ids or failed_task_ids or preview_task_ids) else (
+        "partial_success" if accepted_task_ids else "preview_only" if preview_task_ids and not failed_task_ids else "failed")
+    return {**response, "failed_task_ids": failed_task_ids, "preview_task_ids": preview_task_ids, "delivery_status": delivery}
 
 
 @router.post("/projects/{project_id}/copy", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -11771,6 +12250,9 @@ async def copy_project(
         cycle = await _get_cycle(db, target_cycle_id)
         await _assert_cycle_project_view(db, cycle, context)
         target_cycle_ref = cycle.cycle_ref
+    await excluded_employee_nos(db, context, project.cycle_ref)
+    if target_cycle_ref != project.cycle_ref:
+        await excluded_employee_nos(db, context, target_cycle_ref)
     try:
         copied = await PerformanceProjectService(db).copy_project(
             project, data, target_cycle_ref=target_cycle_ref,
@@ -11779,7 +12261,7 @@ async def copy_project(
     except ProjectValidationError as exc:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    return ProjectResponse(**PerformanceProjectService.serialize(copied))
+    return await _visible_project_response(copied, context, db)
 
 
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -11842,12 +12324,15 @@ async def _project_started(db: AsyncSession, project_id: int) -> PerformanceProj
 
 
 async def _reviewee_management_scope(context, project, people, db):
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    permitted = {person.employee_no for person in people} - excluded
     if not context.management_role:
-        return None
+        return permitted
     from app.performance.management_scope import MANAGEMENT_FEATURES, named_project_scope
     for key in MANAGEMENT_FEATURES:
         try:
-            return await named_project_scope(context, project, db, key, candidates=people)
+            scope = await named_project_scope(context, project, db, key, candidates=people)
+            return permitted if scope is None else scope & permitted
         except HTTPException as exc:
             if exc.status_code != 403:
                 raise
@@ -11926,6 +12411,7 @@ async def check_project_reviewee_conflict(
     cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
     if cycle is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周期不存在")
+    await require_other_employee(db, context, project.cycle_ref, payload.employee_no)
     if context.management_role:
         _snapshot, people = await PerformanceProjectService(db)._cycle_snapshot_people(cycle)
         scope = await _reviewee_management_scope(context, project, people, db)
@@ -11985,6 +12471,7 @@ async def add_project_reviewee(
                               visible_add_okr_notice=payload.visible_add_okr_notice)
     await queue_avatar_refresh(db, [person.employee_no])
     await db.commit()
+    queue_okr_people([person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)])
     result = RevieweeSearchOption(
         value=person.employee_no, label=person.display_name,
         sub_label=" · ".join(value for value in (person.employee_no, person.organization_ref or person.department) if value),

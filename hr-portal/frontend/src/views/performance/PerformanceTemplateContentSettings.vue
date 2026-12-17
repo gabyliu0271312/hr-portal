@@ -302,6 +302,7 @@ import { resolveRatingOptions } from '@/components/performance/performanceRating
 const props = defineProps<{ templateId?: number | null }>()
 
 const selectedStage = ref<string | null>(null)
+let initialStageDraft: string | null = null
 const activeTab = ref('fill')
 const loading = ref(false)
 const stages = ref<Array<{ id: string; nodeType: string; icon: string; title: string; executor: string; executorRoleCode: string | null }>>([])
@@ -871,6 +872,7 @@ function handleContentAction(key: string) {
 }
 function handleTabChange(tab: string) {
   syncSelectedStageContents()
+  initialStageDraft = null
   activeTab.value = tab
   loadSelectedStageContents()
 }
@@ -910,6 +912,10 @@ function setConfiguredContents(contents: PerformanceTemplateContent[], preserveR
     const allowView = reference ? supportsResultViewSettings(content, item) : (activeTab.value === 'fill' || isCalibration.value) && supportsStageItemView(selectedStageData.value?.nodeType, content, item)
     return [`${content.id}:${item.id}`, preserveReferenceSettings && reference && itemSettings.value[`${content.id}:${item.id}`] || (reference ? { ...normalizeItemSettings(item.settings, true), mode: 'view' as const, required: false } : normalizeItemSettings(item.settings, allowView))]
   })))
+  if (initialStageDraft !== null) initialStageDraft = stageDraftSnapshot()
+}
+function stageDraftSnapshot() {
+  return JSON.stringify([configuredContents.value, resultReferenceContents.value, rootSettings.value, itemSettings.value])
 }
 // 内容库为唯一权威（对齐飞书共享 templateItem）：库内只保留内容定义，
 // 节点侧只保存引用（content_bindings）与本环节的显示设置，切换环节时按库重新投影。
@@ -936,6 +942,7 @@ function mergePromptDefinition(libraryPrompt?: PerformancePromptValue, localProm
 }
 function projectContentDefinition<T extends PerformanceTemplateContent>(target: T, definition?: PerformanceTemplateContent): T {
   if (!definition) return target
+  if (structureLocked.value) definition = contentDefinition(definition)
   const localItems = new Map((target.items || []).map(item => [item.id, item]))
   const definitionItems = definition.items || []
   const definitionIds = new Set(definitionItems.map(item => item.id))
@@ -999,12 +1006,16 @@ function serializeConfiguredContents(slot = activeTab.value): PerformanceTemplat
     id,
     content_id: content.content_id || id,
     content_slot: slot as PerformanceTemplateContent['content_slot'],
-    settings: content.type !== 'prompt' && activeStageContentRule.value.rootSettingsEnabled ? rootSettingFor(id) : content.settings,
+    settings: content.type !== 'prompt' && activeStageContentRule.value.rootSettingsEnabled
+      ? writeSettingsLocked.value ? { ...content.settings, ...referenceDisplaySettings(rootSettingFor(id)) } : rootSettingFor(id)
+      : content.settings,
     items: content.items.map(({ settings, ...item }) => ({
       ...item,
       settings: item.kind !== 'prompt' && activeStageContentRule.value.itemSettingsEnabled && (selectedStageData.value?.nodeType !== 'evaluation' || supportsEvaluationItemSettings(content, item))
         && (!isResultView.value || supportsResultViewSettings(content, item))
-        ? normalizeItemSettings(itemSettings.value[`${id}:${item.id}`] || settings, slot === 'fill' && supportsStageItemView(selectedStageData.value?.nodeType, content, item))
+        ? writeSettingsLocked.value
+          ? { ...settings, ...referenceDisplaySettings(itemSettings.value[`${id}:${item.id}`]) }
+          : normalizeItemSettings(itemSettings.value[`${id}:${item.id}`] || settings, slot === 'fill' && supportsStageItemView(selectedStageData.value?.nodeType, content, item))
         : settings,
     })),
   })))
@@ -1019,6 +1030,7 @@ function syncSelectedStageContents() {
   // 校准/复议处理的供调整内容由 settings/运行时投影承载（无需同步 node.content）；
   // 参考内容页签与其他环节一致，需把 reference 关系同步回节点。
   if (!selectedStage.value || ((isCalibration.value || isResultReconsiderationFill.value) && !isReferenceTab.value)) return
+  if (initialStageDraft !== null && initialStageDraft === stageDraftSnapshot()) return
   const node = workflowNodes.value.find((item) => item.node_id === selectedStage.value)
   if (!node) return
   if (isReferenceTab.value || isResultView.value) {
@@ -1043,6 +1055,7 @@ function loadSelectedStageContents() {
 function selectStage(id: string) {
   clearContentSelection()
   syncSelectedStageContents()
+  initialStageDraft = null
   selectedStage.value = id
   const node = workflowNodes.value.find((item) => item.node_id === id)
   activeTab.value = getStageContentTabs(node?.node_type, getEvaluationExecutorKind(node?.executor_role_code))[0]?.key || 'fill'
@@ -1197,12 +1210,11 @@ function refreshRatingSnapshots() {
 function applyWorkflowNodes(nodes: PerformanceWorkflowNode[], library: PerformanceTemplateContent[] = []) {
   resultViewSourceDefinitions.value = Object.fromEntries(nodes.filter(node => node.node_id).map(node => [node.node_id!, cloneContent(node.content || [])]))
   const merged = new Map<string, PerformanceTemplateContent>()
-  // 节点上已保存的定义优先（保存时按库投影，二者应一致），内容库补足未被任何环节引用的条目
-  nodes.flatMap((node) => node.content || []).forEach((content) => {
-    const contentId = contentIdentity(content)
-    if (!merged.has(contentId)) merged.set(contentId, normalizeRatingContent({ ...cloneContent(content), content_id: contentId }))
-  })
-  library.forEach((content) => {
+  const nodeContents = nodes.flatMap(node => node.content || [])
+  const definitions = structureLocked.value
+    ? [...library, ...nodeContents.filter(content => content.type !== 'reference' && content.content_slot !== 'reference')]
+    : [...nodeContents, ...library]
+  definitions.forEach(content => {
     const contentId = contentIdentity(content)
     if (!merged.has(contentId)) merged.set(contentId, normalizeRatingContent({ ...cloneContent(content), content_id: contentId }))
   })
@@ -1295,9 +1307,9 @@ async function save() {
   if (!props.templateId) return
   const response = await performanceTemplateApi.updateWorkflow(props.templateId, await prepareSave())
   deletedContentIds.clear()
+  updateEditableScope(response)
   applyWorkflowNodes(response.nodes || [], response.content_library || [])
   loadSelectedStageContents()
-  updateEditableScope(response)
 }
 function updateEditableScope(data: { usage_summary?: { cycle_count?: number; project_count?: number }; editable_scope?: { workflow?: boolean; data_write_settings?: boolean; reference_and_prompt_content?: boolean } }) {
   const used = (data.usage_summary?.cycle_count || 0) > 0 || (data.usage_summary?.project_count || 0) > 0
@@ -1311,7 +1323,16 @@ onMounted(async () => {
   void loadRatingOptions()
   void loadTagOptions()
   loading.value = true
-  try { const data = await performanceTemplateApi.getWorkflow(props.templateId); updateEditableScope(data); applyWorkflowNodes(data.nodes || [], data.content_library || []) } finally { loading.value = false }
+  try {
+    const data = await performanceTemplateApi.getWorkflow(props.templateId)
+    updateEditableScope(data)
+    applyWorkflowNodes(data.nodes || [], data.content_library || [])
+    const firstStage = stages.value[0]
+    if (firstStage) {
+      selectStage(firstStage.id)
+      initialStageDraft = stageDraftSnapshot()
+    }
+  } finally { loading.value = false }
 })
 </script>
 

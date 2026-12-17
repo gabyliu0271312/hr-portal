@@ -6,8 +6,8 @@ PROFILE_COLUMNS = (
     ("job_family", "职族", 140, "job_sequence"),
     ("job_category", "职类", 140, "job_sequence"),
     ("job_sequence", "序列", 160, "job_sequence"),
-    ("position_level", "职级", 120, "position_level"),
-    ("previous_position_level", "上期职级", 120, "position_level"),
+    ("position_level", "岗级", 120, "position_level"),
+    ("previous_position_level", "上期岗级", 120, "position_level"),
     ("hire_date", "入职日期", 140, "hire_date"),
     ("department", "部门", 180, "department"),
     ("department_path", "部门全路径", 240, "department"),
@@ -24,6 +24,13 @@ SCHEMA_KEYS = ("columns", "allowed_column_keys", "default_column_keys", "locked_
 
 def _value(item, key, default=None):
     return item.get(key, default) if isinstance(item, dict) else getattr(item, key, default)
+
+
+def member_default_keys(keys):
+    if "position_level" in keys:
+        keys.remove("position_level")
+        keys.insert(3, "position_level")
+    return keys
 
 
 def column_schema(rating_columns, allowed_profile_fields, nodes=(), scene="management", *, available_profile_fields=None):
@@ -63,10 +70,11 @@ def column_schema(rating_columns, allowed_profile_fields, nodes=(), scene="manag
         template = config.get("template") or {}
         label = _value(node, "name") or _value(node, "label") or template.get("name") or template.get("node_name") or str(node_id)
         append(f"stage:{node_id}", f"{label}状态", 160)
+    defaults = [item["key"] for item in columns if item["visible_by_default"]]
     return {
         "columns": columns,
         "allowed_column_keys": [item["key"] for item in columns],
-        "default_column_keys": [item["key"] for item in columns if item["visible_by_default"]],
+        "default_column_keys": member_default_keys(defaults),
         "locked_column_keys": [item["key"] for item in columns if item["locked"]],
         "sort_keys": [item["key"] for item in columns if item["sortable"]],
     }

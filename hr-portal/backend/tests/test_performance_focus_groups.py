@@ -15,10 +15,11 @@ def _permission_context(*permissions: str):
 
     async def active_context() -> PerformanceAccessContext:
         return PerformanceAccessContext(
-            subject_type="SYSTEM_ACCOUNT",
+            subject_type="PORTAL_USER",
             subject_id=1,
             display_name="测试管理员",
-            account_type="PERFORMANCE_ADMIN",
+            account_type=None,
+            effective_employee_no="TEST_ADMIN",
             portal_entry_permissions=(),
             role_grants=(),
             permission_codes=list(permissions),
@@ -77,7 +78,7 @@ class _StubDb:
         self.deleted = []
         self.audit_events = []
 
-    async def get(self, model, ident):
+    async def get(self, model, ident, **kwargs):
         from app.performance.models import PerformanceCycle
         if model is PerformanceCycle:
             return self.cycle if ident == self.cycle.id else None
@@ -209,6 +210,30 @@ def _make_app(session, permissions, *, context_override=None):
     app.dependency_overrides[focus_groups_router.get_session] = lambda: session
     app.dependency_overrides[get_performance_access_context] = context_override or _permission_context(*permissions)
     return httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+async def test_focus_group_switched_editor_preserves_hidden_members(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from app.performance import self_exclusion
+
+    group = _StubGroup(7, "cycle:1", "semester", "研发", ["A", "B", "C"], "manual")
+    db = _StubDb(_StubCycle(1), [group])
+    actor = replace(await _permission_context("performance.cycles.manage")(), effective_employee_no="B",
+                    switch_session_id="s", operator_user_id=10)
+    monkeypatch.setattr(self_exclusion, "resolve_performance_viewers", AsyncMock(return_value=("A", "B")))
+    base = "/api/v1/performance/cycles/1/focus-groups"
+    async with _make_app(db, (), context_override=lambda: actor) as client:
+        assert (await client.get(base)).json()["items"][0]["employee_nos"] == ["C"]
+        assert (await client.get(f"{base}/7")).json()["employee_nos"] == ["C"]
+        payload = {"name": "研发", "scope_setting_mode": 1, "employee_nos": ["D"]}
+        saved = await client.patch(f"{base}/7", json=payload)
+        assert saved.status_code == 200 and saved.json()["employee_nos"] == ["D"]
+        assert group.employee_nos == ["A", "B", "D"]
+        for no in ("A", "B"):
+            assert (await client.patch(f"{base}/7", json={**payload, "employee_nos": [no]})).status_code == 403
+        assert (await client.delete(f"{base}/7")).status_code == 403
+        assert group.employee_nos == ["A", "B", "D"]
 
 
 async def test_focus_groups_list_create_update_delete():
@@ -413,11 +438,69 @@ async def test_focus_group_detail_scoped_and_authorized():
         assert response.status_code == 200, response.text
         assert response.json()["name"] == "详情组"
         assert response.json()["tag_color"] == "purple-option"
+        assert response.json()["followee_people"] == []
         assert (await client.get(f"{base}/2")).status_code == 404
         assert (await client.get(f"{base}/999")).status_code == 404
         assert (await client.get("/api/v1/performance/cycles/999/focus-groups/1")).status_code == 404
     async with _make_app(db, ()) as client:
         assert (await client.get(f"{base}/1")).status_code == 403
+
+
+async def test_detail_followees_use_only_selected_snapshot_rows(monkeypatch):
+    from sqlalchemy import create_engine
+    from app.performance.models import PerformanceAuthorizationSnapshot as Snapshot, PerformanceAuthorizationSnapshotPerson as Person
+
+    group = _StubGroup(1, "cycle:1", "semester", "组", [], "manual")
+    group.followee_user_ids = ["B", "X", "A"]
+    db = _StubDb(_StubCycle(1), [group])
+    queries = []
+    with create_engine("sqlite://").begin() as conn:
+        Snapshot.__table__.create(conn)
+        Person.__table__.create(conn)
+        conn.execute(Snapshot.__table__.insert(), [{"id": n, "cycle_ref": f"cycle:{n}"} for n in (1, 2)])
+        conn.execute(Person.__table__.insert(), [
+            {"id": n, "snapshot_id": snapshot, "employee_no": no, "display_name": label}
+            for n, (snapshot, no, label) in enumerate([
+                (1, "A", "甲"), (1, "B", "乙"), (1, "C", "非关注人"), (2, "A", "其他周期"), (2, "X", "跨周期"),
+            ], 1)
+        ])
+
+        async def execute(statement):
+            queries.append(statement)
+            return conn.execute(statement)
+
+        monkeypatch.setattr(db, "execute", execute)
+        async with _make_app(db, ("performance.cycles.manage",)) as client:
+            response = await client.get("/api/v1/performance/cycles/1/focus-groups/1")
+        assert response.status_code == 200, response.text
+        assert response.json()["followee_people"] == [{"value": "B", "label": "乙"}, {"value": "A", "label": "甲"}]
+        assert response.json()["followee_user_ids"] == ["B", "X", "A"]
+        assert len(queries) == 1
+        assert group.followee_user_ids in queries[0].compile().params.values()
+
+
+async def test_detail_followees_respect_selected_management_scope(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from app.performance.authorization_service import ManagedFocusGroupScope, PerformanceObjectAuthorizationService
+
+    group = _StubGroup(1, "cycle:1", "semester", "组", [], "manual")
+    group.followee_user_ids = ["A", "B", "missing"]
+    db = _StubDb(_StubCycle(1), [group])
+    context = replace(await _permission_context("performance.cycles.manage")(), management_role="hrbp")
+    people = {no: SimpleNamespace(display_name=no + "姓名") for no in ["A", "B", "C"]}
+    scopes = {1: ManagedFocusGroupScope({"A", "C"}, [])}
+
+    async def resolve(self, actor_context, *, cycle, groups):
+        assert actor_context is context and cycle is db.cycle and groups == [group]
+        return None, people, scopes
+
+    monkeypatch.setattr(PerformanceObjectAuthorizationService, "resolve_managed_focus_group_scopes", resolve)
+    async with _make_app(db, (), context_override=lambda: context) as client:
+        url = "/api/v1/performance/cycles/1/focus-groups/1"
+        assert (await client.get(url)).json()["followee_people"] == [{"value": "A", "label": "A姓名"}]
+        scopes.clear()
+        assert (await client.get(url)).json()["followee_people"] == []
 
 
 async def test_focus_group_project_tab_resolves_string_activity_ids():
@@ -435,7 +518,7 @@ async def test_focus_group_project_tab_resolves_string_activity_ids():
         created = await client.post(base, json={
             "name": "项目版组", "tab": "project", "scope_setting_mode": 1,
             "employee_nos": [], "scope_mode": "manual",
-            "activity_ids": ["20", "21", "not-a-number"],
+            "activity_ids": ["20", "21", "not-a-number"], "followee_user_ids": ["E1"],
         })
         assert created.status_code == 201, created.text
         group_id = created.json()["id"]
@@ -448,6 +531,8 @@ async def test_focus_group_project_tab_resolves_string_activity_ids():
         detailed = await client.get(f"{base}/{group_id}")
         assert detailed.status_code == 200, detailed.text
         assert detailed.json()["activity_names"] == ["Q1 研发评估", "Q1 销售评估", "not-a-number"]
+        assert detailed.json()["followee_people"] == []
+        assert "followee_people" not in item
 
 
 async def test_focus_group_overview_rejects_unnamed_context_even_for_background_admin():
@@ -570,7 +655,7 @@ def test_focus_group_scope_rules_reject_incomplete_and_unconfirmed_dimension():
 
     with pytest.raises(HTTPException, match="规则不完整"):
         _normalize_resolve_rules([])
-    with pytest.raises(HTTPException, match="序列职级映射未确认"):
+    with pytest.raises(HTTPException, match="序列与岗级的映射未确认"):
         _normalize_resolve_rules([[{"key": "sequenceLevel", "condition": "eq", "value": ["P6"]}]])
     assert _normalize_resolve_rules([[{
         "key": "department", "condition": "eq", "value": ["研发部"],
@@ -606,6 +691,10 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
     from types import SimpleNamespace
     from app.performance import focus_groups_router
 
+    from unittest.mock import AsyncMock
+
+    avatar_read = AsyncMock(return_value={'E1': {'avatar_url': '/avatar/1'}, 'E2': {'avatar_fallback_text': '花'}})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', avatar_read)
     task_id = "v2_8129261e-309f-4239-b829-87e97dc0df7c"
     job = SimpleNamespace(
         id=8,
@@ -615,8 +704,10 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
             "cycle_ref": "cycle:1",
             "user_group_id": "",
             "scopes": [[{"key": "department", "condition": "eq", "value": ["研发部"]}]],
-            "owner": {"subject_type": "SYSTEM_ACCOUNT", "subject_id": "1"},
+            "owner": {"subject_type": "PORTAL_USER", "subject_id": "1"},
             "selected": ["E1", "E2"],
+            "group_selected": [["E1", "E2"], ["E1"]],
+            "group_peoples": [[{"employee_no": no, "display_name": "同名"} for no in group] for group in (("E1", "E2"), ("E1",))],
         },
     )
     run = SimpleNamespace(status="success", started_at=datetime.now(UTC), message=None)
@@ -639,6 +730,13 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
         )
         assert response.status_code == 200, response.text
         assert response.json()["scopes"][0]["selected"] == ["E1", "E2"]
+        rows, overlap = response.json()['group_peoples']
+        assert [(row['employee_no'], row.get('avatar_url'), row.get('avatar_fallback_text')) for row in rows] == [
+            ('E1', '/avatar/1', None), ('E2', None, '花'),
+        ]
+        assert overlap == [rows[0]]
+        avatar_read.assert_awaited_once_with(db, employee_nos={'E1', 'E2'}, portal_user_ids=set())
+        avatar_read.reset_mock()
         job.payload["owner"] = {"subject_type": "SYSTEM_ACCOUNT", "subject_id": "2"}
         forbidden = await client.post(
             f"/api/v1/performance/cycles/1/focus-groups/resolve-scope",
@@ -646,6 +744,7 @@ async def test_resolve_scope_poll_isolated_and_returns_feishu_scopes(monkeypatch
             json=body,
         )
         assert forbidden.status_code == 403
+        avatar_read.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -661,18 +760,16 @@ async def test_focus_group_options_queries_communication_through_project(monkeyp
         employee_no="E1", display_name="测试人员", organization_ref="技术部",
         department="技术部", job_family="研发", job_category="后端",
     )
-    options = {
-        "organization_tree": [{"value": "技术部", "label": "技术部", "level": 1, "children": []}],
-        "employee_types": [], "employment_statuses": [], "job_families": [],
-        "position_levels": [], "hire_date_range": {"min": None, "max": None},
-        "departure_date_range": {"min": None, "max": None},
-    }
-
-    async def evaluator_options(self, selected_cycle):
-        return options
+    cycle.leaver_enabled = False
+    leaver = SimpleNamespace(
+        employee_no="E2", display_name="离职员工", organization_ref="旧部门", department="旧部门",
+        job_family="历史序列", job_category=None, employment_status="离职",
+    )
+    snapshot_reads = []
 
     async def snapshot_people(self, selected_cycle):
-        return None, [person]
+        snapshot_reads.append(selected_cycle)
+        return None, [person, leaver]
 
     queries = []
 
@@ -680,15 +777,16 @@ async def test_focus_group_options_queries_communication_through_project(monkeyp
         queries.append(statement)
         return snapshot_count
 
-    monkeypatch.setattr(PerformanceProjectService, "evaluator_options", evaluator_options)
     monkeypatch.setattr(PerformanceProjectService, "_cycle_snapshot_people", snapshot_people)
     db.scalar = scalar
     context = await _permission_context("performance.cycles.manage")()
     result = await focus_group_options(7, context, db)
 
-    assert result.people[0].value == "E1"
-    assert result.organization_tree == options["organization_tree"]
-    assert result.job_sequence_tree[0]["value"] == "研发"
+    assert snapshot_reads == [cycle]
+    assert {item.value for item in result.people} == {"E1", "E2"}
+    assert [node["label"] for node in result.organization_tree] == ["技术部"]
+    assert result.job_families == [{"value": "研发", "label": "研发"}]
+    assert {node["value"] for node in result.job_sequence_tree} == {"研发", "历史序列"}
     assert result.communication_enabled is bool(snapshot_count)
     sql = str(queries[0])
     assert "JOIN performance_projects ON performance_projects.id = performance_project_node_snapshots.project_id" in sql

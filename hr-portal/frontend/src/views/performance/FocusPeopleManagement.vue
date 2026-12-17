@@ -58,6 +58,8 @@ async function loadCountPeople() {
     items: result.people.map(person => ({
       employee_no: person.value,
       display_name: person.display_name || person.value,
+      avatar_url: person.avatar_url,
+      avatar_fallback_text: person.avatar_fallback_text,
       direct_supervisor_name: person.direct_supervisor_name,
       organization_ref: person.organization_ref,
       department: person.department,
@@ -283,6 +285,7 @@ onMounted(async () => {
       </PerformanceContentSurface>
       <FocusGroupPeopleDialog
         :model-value="countOpen"
+        show-member-avatar
         :title="countTitle"
         :subtitle="countSubtitle"
         :rows="countRows"
@@ -305,14 +308,14 @@ onMounted(async () => {
 
 <style scoped>
 .focus-people-count {
-  padding: 2px 4px;
+  padding: calc(var(--spacing-1) / 2) var(--spacing-1);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--performance-button-link-disabled-color);
   font: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--font-size-md);
+  line-height: var(--ui-table-line-height);
   cursor: pointer;
 }
 .focus-people-count:not(:disabled) {
@@ -320,7 +323,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 .focus-people-count:hover:not(:disabled) {
-  background: #eff0f1;
+  background: var(--perf-n-200);
 }
 .focus-people-count:disabled {
   cursor: not-allowed;
@@ -332,27 +335,27 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  padding: 16px 20px 0;
+  padding: var(--spacing-4) var(--spacing-5) 0;
   box-sizing: border-box;
   overflow: auto;
-  background: #f5f6f7;
+  background: var(--ui-page-background);
 }
 .focus-people-surface {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 0 20px 20px;
+  padding: 0 var(--spacing-5) var(--spacing-5);
   box-shadow: none;
-  --performance-line-tabs-surface: #fff;
+  --performance-line-tabs-surface: var(--color-bg-card);
 }
 .focus-people-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--page-gap-toolbar-items);
-  min-height: 48px;
-  margin-bottom: 8px;
+  min-height: var(--performance-workbench-tab-height);
+  margin-bottom: var(--spacing-2);
 }
 .focus-people-toolbar > *,
 .focus-people-tools > * {
@@ -364,52 +367,51 @@ onMounted(async () => {
   gap: var(--page-gap-toolbar-items);
 }
 .filter-button {
-  width: 80px;
-  height: 32px;
-  border: 1px solid #d0d3d6;
-  border-radius: 6px;
-  background: #fff;
-  color: #1f2329;
-  font: 400 14px/22px var(--font-sans);
+  width: var(--performance-button-min-width);
+  height: var(--performance-button-height);
+  border: var(--ui-control-border-width) solid var(--performance-control-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+  font: 400 var(--font-size-md)/var(--performance-button-line-height) var(--font-sans);
   cursor: pointer;
 }
 .filter-button:hover {
-  background: #f5f6f7;
+  background: var(--ui-page-background);
 }
 .focus-people-table {
-  --ui-table-header-background: #ffffff;
-  --ui-table-header-height: 47px;
-  /* 表格区域高度 = 视口剩余（head 56 + page padding 16 + tabs 区 48 + toolbar 48+8 + 表头 47 = 223，空态从表头底起） */
-  --ui-table-empty-height: calc(100vh - 223px);
+  --ui-table-header-background: var(--color-bg-card);
+  --ui-table-header-height: var(--performance-people-group-height);
+  --ui-table-empty-height: calc(100vh - var(--ui-dialog-fullscreen-header-height) - var(--spacing-4) - 2 * var(--performance-workbench-tab-height) - var(--spacing-2) - var(--ui-table-header-height));
 }
 .focus-people-table :deep(.ui-table__cell--head) {
-  color: #646a73;
+  color: var(--color-text-tertiary);
   font-weight: 500;
 }
 .row-action {
-  padding: 2px 4px;
+  padding: calc(var(--spacing-1) / 2) var(--spacing-1);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: #3370ff;
+  color: var(--color-primary);
   font: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--font-size-md);
+  line-height: var(--ui-table-line-height);
   cursor: pointer;
 }
 .row-action:hover {
-  background: #eff0f1;
+  background: var(--perf-n-200);
 }
 .focus-people-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 20px 0;
+  gap: var(--spacing-2);
+  padding: var(--spacing-5) 0;
 }
 .focus-people-empty__text {
-  color: #646a73;
-  font-size: 14px;
-  line-height: 22px;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-md);
+  line-height: var(--ui-table-line-height);
 }
 </style>

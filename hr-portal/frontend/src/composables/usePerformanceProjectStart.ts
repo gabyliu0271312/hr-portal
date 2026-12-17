@@ -72,8 +72,11 @@ export function usePerformanceProjectStart(selected: Ref<PerformanceCycle | null
     try {
       const current = await performanceProjectApi.get(project.id)
       if (version !== previewVersion || !open.value || selected.value?.id !== cycleId || disposed) return
-      updateProject(cycleId, current)
-      if (current.status !== 'DRAFT') { open.value = false; return }
+      if (current.status !== 'DRAFT') {
+        updateProject(cycleId, current)
+        open.value = false
+        return
+      }
       if (!current.template_id) { previewError.value = '项目尚未配置绩效模板'; return }
       const workflow = await performanceProjectApi.getTemplateWorkflow(cycleId, current.template_id)
       if (version !== previewVersion || !open.value || selected.value?.id !== cycleId || disposed) return

@@ -73,7 +73,7 @@ export const reportGroups = [
   { key: 'results', label: '结果总览', sections: [{ key: 'overview', label: '绩效总览' }] },
   { key: 'details', label: '统计详情', sections: [
     { key: 'department', label: '部门统计' }, { key: 'team', label: '团队统计' },
-    { key: 'sequence', label: '序列统计' }, { key: 'level', label: '级别统计' },
+    { key: 'sequence', label: '序列统计' }, { key: 'level', label: '岗级统计' },
     { key: 'tenure', label: '司龄统计' },
   ] },
   { key: 'comparison', label: '差异分析', sections: [
@@ -87,7 +87,7 @@ export const reportSectionInfo: Record<string, string> = {
   department: '逐层查看下级部门绩效结果的分布情况',
   team: '逐层查看下级团队绩效结果的分布情况',
   sequence: '查看不同序列的人员在绩效分布上的差异，\n观察是否某个序列的高（或低）绩效人员明显偏多',
-  level: '查看不同级别的人员在绩效分布上的差异，\n观察是否某个级别的高（或低）绩效人员明显偏多',
+  level: '查看不同岗级的人员在绩效分布上的差异，\n观察是否某个岗级的高（或低）绩效人员明显偏多',
   tenure: '查看（截止至评估周期结束时）不同司龄人员在绩效分布上的差异，重点关注司龄 1 年内或 3 年以上的高（或低）绩效人员',
   'self-final': '查看「重点关注区域」内绩效自评和终评差异较大的情况',
   dimension: '查看「重点关注区域」内不同评估项差异较大的情况',
@@ -137,7 +137,7 @@ export function mockProjectReportComparison(): ProjectReportComparisonData {
 }
 
 export const mockProjectReportProvider: ProjectReportProvider = async ({ dimension = 'department' }) => {
-  if (dimension === 'level') throw new Error('级别统计必须使用真实 API')
+  if (dimension === 'level') throw new Error('岗级统计必须使用真实 API')
   if (dimension === 'tenure') throw new Error('司龄统计必须使用真实 API')
   const ratings = [
     { label: '1星', color: PERFORMANCE_LEVEL_COLORS[0].value },

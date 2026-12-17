@@ -3,6 +3,11 @@ export function getPerformanceToken() {
   return sessionStorage.getItem(performanceTokenKey)
 }
 
+export const PORTAL_TOKEN_KEY = 'hr_portal.token'
+export function hasTabSession() {
+  return sessionStorage.getItem(PORTAL_TOKEN_KEY) !== null || Boolean(getPerformanceToken())
+}
+
 export const performanceEntry = '/performance/feishu/entry'
 export const performanceHome = '/performance/workbench'
 const stateKey = 'performance.feishu.state'

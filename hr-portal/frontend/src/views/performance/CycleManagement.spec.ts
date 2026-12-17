@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   projectGet: vi.fn(),
   projectStart: vi.fn(),
   projectWorkflow: vi.fn(),
+  projectCreate: vi.fn(),
   projectCopy: vi.fn(),
   listEvaluatorOptions: vi.fn(),
   templateList: vi.fn(),
@@ -70,6 +71,7 @@ vi.mock('@/api/performance', () => ({
     get: mocks.projectGet,
     start: mocks.projectStart,
     getTemplateWorkflow: mocks.projectWorkflow,
+    create: mocks.projectCreate,
     copy: mocks.projectCopy,
     remove: mocks.projectRemove,
     listEvaluatorOptions: mocks.listEvaluatorOptions,
@@ -132,7 +134,6 @@ async function mountView(path = '/performance/settings/cycles', attachTo?: HTMLE
   await router.isReady()
   const pinia = createPinia()
   setActivePinia(pinia)
-  useUserStore().menus = [{ code: 'performance.admin', can_create: true, can_update: true, can_delete: true } as any]
   const wrapper = mount({ template: '<router-view />' }, {
     attachTo,
     global: {
@@ -676,9 +677,10 @@ describe('CycleManagement', () => {
   })
 
   it('项目管理员逐人渲染共享身份组件并保留搜索过滤', async () => {
-    mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [{ ...project, administrators: ['管理员甲', '管理员乙'] }] }], total: 1, page: 1, page_size: 20 })
+    mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [{ ...project, administrators: ['管理员甲', '管理员乙'], administrator_employee_nos: ['E1', 'E2'], unresolved_administrators: ['旧姓名'] }] }], total: 1, page: 1, page_size: 20 })
     const wrapper = await mountView()
     expect(wrapper.findAll('.project-administrators .member-name').map(item => item.text())).toEqual(['管理员甲', '管理员乙'])
+    expect(wrapper.get('.project-administrators').text()).toContain('旧姓名（待确认，未授权）')
     const search = wrapper.get('.project-tools input')
     await search.setValue('不存在的项目')
     await flushPromises()
@@ -895,7 +897,7 @@ describe('CycleManagement', () => {
     wrapper.unmount()
   })
 
-  it.each([['department', '部门'], ['position_level', '职级']])('shows the required %s selector error at the field', async (kind, label) => {
+  it.each([['department', '部门'], ['position_level', '岗级']])('shows the required %s selector error at the field', async (kind, label) => {
     const options = { job_family: [], department: [], position_level: [] }
     const cards = [{ id: 'dimension', names: { 'zh-CN': '名称' }, rows: [{ names: { 'zh-CN': '映射' }, values: [] }] }]
     mocks.aggregateDimensions.mockResolvedValue({ settings: [{ kind, enabled: true, languages: ['zh-CN'], cards, revision: 1 }], options })
@@ -1037,7 +1039,7 @@ describe('CycleManagement', () => {
     const target = { ...cycle, id: 2, cycle_ref: 'cycle:2', name: '目标周期' }
     mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [project] }, target], total: 2, page: 1, page_size: 100 })
     const evaluator_rules = { groups: [{ conditions: [{ field: 'employee', operator: 'include', values: ['E1'] }] }] }
-    mocks.projectGet.mockResolvedValue({ ...project, data_managers: ['HRBP'], scope_limited: false, evaluator_rules })
+    mocks.projectGet.mockResolvedValue({ ...project, administrators: ['员工'], administrator_employee_nos: ['E001'], unresolved_administrators: ['员工'], data_managers: ['HRBP'], scope_limited: false, evaluator_rules })
     mocks.projectCopy.mockRejectedValueOnce({ response: { data: { detail: '目标周期不允许此模板' } } }).mockResolvedValueOnce({ ...project, id: 22 })
     const wrapper = await mountView()
     wrapper.getComponent({ name: 'PerformanceProjectSettings' }).vm.$emit('copy', project)
@@ -1064,7 +1066,9 @@ describe('CycleManagement', () => {
     const submit = document.body.querySelector<HTMLButtonElement>('.project-dialog-footer .performance-button--primary')!
     submit.click()
     await flushPromises()
-    expect(mocks.projectCopy).toHaveBeenCalledWith(11, expect.objectContaining({ target_cycle_id: 2, name: '修改后的副本', description: '111' }))
+    expect(mocks.projectCopy).toHaveBeenCalledWith(11, expect.objectContaining({ target_cycle_id: 2, name: '修改后的副本', description: '111', administrator_employee_nos: ['E001'] }))
+    expect(mocks.projectCopy.mock.calls[0][1]).not.toHaveProperty('administrators')
+    expect(mocks.projectCopy.mock.calls[0][1]).not.toHaveProperty('unresolved_administrators')
     expect(document.body.querySelector('.project-dialog-error')?.textContent).toContain('目标周期不允许此模板')
     expect(name.value).toBe('修改后的副本')
     submit.click()
@@ -1095,6 +1099,26 @@ describe('CycleManagement', () => {
     await flushPromises()
     expect(document.body.querySelector('#project-name')).toBeNull()
     expect(mocks.projectCopy).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('creates a project with a snapshot employee number and no display-name grant', async () => {
+    mocks.projectCreate.mockResolvedValue(project)
+    const wrapper = await mountView()
+    await wrapper.get('.project-create').trigger('click')
+    await flushPromises()
+    await new DOMWrapper(document.body.querySelector<HTMLInputElement>('#project-name')!).setValue('新项目')
+    const picker = new DOMWrapper(document.body.querySelector<HTMLInputElement>('input[aria-label="项目管理员"]')!)
+    await picker.trigger('click')
+    await flushPromises()
+    await picker.setValue('E001')
+    document.body.querySelector<HTMLButtonElement>('[role="option"][data-option-value="E001"]')!.click()
+    await flushPromises()
+    document.body.querySelector<HTMLButtonElement>('.project-dialog-footer .performance-button--primary')!.click()
+    await flushPromises()
+    expect(mocks.projectCreate).toHaveBeenCalledWith(1, expect.objectContaining({ administrator_employee_nos: ['E001'] }))
+    expect(mocks.projectCreate.mock.calls[0][1]).not.toHaveProperty('administrators')
+    expect(mocks.projectCreate.mock.calls[0][1]).not.toHaveProperty('unresolved_administrators')
     wrapper.unmount()
   })
 
@@ -1155,6 +1179,24 @@ describe('CycleManagement', () => {
 
     expect(mocks.projectRemove).toHaveBeenCalledWith(11)
     expect(mocks.get).toHaveBeenCalled()
+  })
+
+  it('项目操作只认绩效授权，不依赖 Portal 菜单，也不接受 Portal 补授', async () => {
+    mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [project] }], total: 1, page: 1, page_size: 20 })
+    const admin = await mountView()
+    expect(admin.find('[aria-label="新建项目"]').exists()).toBe(true)
+    expect(admin.find('[aria-label="编辑dee"]').exists()).toBe(true)
+    expect(admin.find('[aria-label="启动dee"]').exists()).toBe(true)
+    expect(admin.find('[aria-label="更多项目操作"]').exists()).toBe(true)
+    admin.unmount()
+
+    mocks.getAccessContext.mockResolvedValue({ permission_codes: [], role_grants: [{ scope_type: 'PROJECT', scope_ref: project.project_ref }] })
+    const denied = await mountView()
+    useUserStore().menus = [{ code: 'performance.admin', can_create: true, can_update: true, can_delete: true } as any]
+    await denied.vm.$nextTick()
+    expect(denied.find('[aria-label="新建项目"]').exists()).toBe(false)
+    expect(denied.find('.project-actions').exists()).toBe(false)
+    denied.unmount()
   })
 
   it('项目管理员悬浮菜单不显示复制，未授权项目隐藏操作入口', async () => {

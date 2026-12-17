@@ -1,13 +1,15 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import OtherSettings from './OtherSettings.vue'
 import PerformanceReviewer360TagsDialog from '@/components/performance/PerformanceReviewer360TagsDialog.vue'
 import cardSource from '@/components/performance/PerformanceAuthorizationTransferCard.vue?raw'
 import routerSource from '@/router/index.ts?raw'
+
+enableAutoUnmount(afterEach)
 
 const message = vi.hoisted(() => ({ info: vi.fn(), success: vi.fn(), error: vi.fn() }))
 const api = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }))
@@ -37,7 +39,7 @@ function mountPage(canUpdate = true, accessible = true) {
     can_export: false, scope_dimension: 'all',
   }] : []
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/performance/settings/cycles', name: 'PerformanceCycles', component: { template: '<div />' } }] })
-  return mount(OtherSettings, { global: { plugins: [pinia, router], stubs: { Teleport: true } } })
+  return mount(OtherSettings, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { Teleport: true } } })
 }
 
 describe('Reviewer360TagsDialog', () => {
@@ -263,7 +265,7 @@ describe('OtherSettings', () => {
     expect(dialog.get('h2').text()).toBe('授权提示')
     expect(dialog.findAll('.performance-counted-textarea')).toHaveLength(2)
     expect(dialog.findAll('.performance-counted-textarea__language').map(tag => tag.text())).toEqual(['中文', '英文'])
-    expect(dialog.get('button[aria-label="关闭"]').classes()).toContain('performance-button')
+    expect(dialog.get<HTMLButtonElement>('button[aria-label="关闭"]').element.disabled).toBe(false)
     await dialog.get('#authorization-prompt-zh').setValue('新授权说明\n第二行')
     await wrapper.get('#authorization-prompt-en').setValue('New authorization notice')
     expect(api.update).not.toHaveBeenCalled()
@@ -281,6 +283,7 @@ describe('OtherSettings', () => {
     expect(reopened.get<HTMLTextAreaElement>('#authorization-prompt-zh').element.value).toBe('新授权说明\n第二行')
     expect(reopened.get<HTMLTextAreaElement>('#authorization-prompt-en').element.value).toBe('New authorization notice')
     await reopened.get('button[aria-label="关闭"]').trigger('click')
+    expect(reopened.find('[role="dialog"]').exists()).toBe(false)
   })
 
   it.each(['取消', '关闭', 'Esc'])('discards prompt drafts on %s without saving', async action => {
@@ -341,18 +344,22 @@ describe('OtherSettings', () => {
     await wrapper.get('button[aria-label="关闭"]').trigger('click')
   })
 
-  it('hides editing actions and disables configuration without update permission', async () => {
-    const wrapper = mountPage(false)
+  it.each([true, false])('绩效配置授权通过时不依赖 Portal 菜单或修改权限（菜单存在：%s）', async accessible => {
+    const wrapper = mountPage(false, accessible)
     await flushPromises()
-    expect(wrapper.findAll('.other-settings-icon-action')).toHaveLength(0)
+    expect(wrapper.get<HTMLButtonElement>('.other-settings-icon-action').element.disabled).toBe(false)
     expect(wrapper.find('.authorization-transfer-card__example-action').exists()).toBe(true)
-    expect(wrapper.findAll<HTMLInputElement>('input').every(input => input.element.disabled)).toBe(true)
-    await wrapper.get('.performance-checkbox__label').trigger('click')
-    expect(api.update).not.toHaveBeenCalled()
+    await wrapper.get('input[type="checkbox"]').setValue(false)
+    expect(api.update).toHaveBeenCalled()
   })
 
-  it('hides all actions without the admin entry permission', () => {
-    expect(mountPage(false, false).findAll('button')).toHaveLength(0)
+  it('绩效配置接口拒绝时 Portal 修改权限不能放行', async () => {
+    api.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: '无权管理绩效配置' } } })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('无权管理绩效配置')
+    expect(wrapper.find('.other-settings-icon-action').exists()).toBe(false)
+    expect(api.update).not.toHaveBeenCalled()
   })
 
   it('persists each checkbox in both directions using only its own field', async () => {

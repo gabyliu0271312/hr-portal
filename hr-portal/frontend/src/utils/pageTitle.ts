@@ -20,7 +20,7 @@ export function resolvePageTitle(to: RouteLocationNormalized): string {
   if (to.path.startsWith('/performance/settings')) {
     return (to.meta.label as string | undefined) || PERFORMANCE_APP_TITLE
   }
-  if (to.path.startsWith('/performance/')) return PERFORMANCE_APP_TITLE
+  if (to.path.startsWith('/performance/') || to.name === 'PerformanceFeishuCallback') return PERFORMANCE_APP_TITLE
   if (to.path.startsWith('/people/settings')) {
     return (to.meta.label as string | undefined) || PEOPLE_ADMIN_TITLE
   }

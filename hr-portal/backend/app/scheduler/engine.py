@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import Context
 from copy import deepcopy
 from datetime import datetime, UTC
 
@@ -28,6 +29,11 @@ from app.scheduler.schedule_parser import ScheduleParseError, parse_schedule
 logger = logging.getLogger("scheduler.engine")
 
 
+class _RequestIsolatedScheduler(AsyncIOScheduler):
+    def wakeup(self):
+        Context().run(super().wakeup)
+
+
 class SchedulerEngine:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self._scheduler: AsyncIOScheduler | None = None
@@ -39,7 +45,7 @@ class SchedulerEngine:
     async def start(self) -> None:
         if self._scheduler is not None:
             return
-        self._scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
+        self._scheduler = _RequestIsolatedScheduler(timezone="Asia/Shanghai")
         self._scheduler.start()
         await self._ensure_internal_jobs()
         await self.reload_all_jobs()
@@ -66,13 +72,17 @@ class SchedulerEngine:
                 ("cost_center_notification_queue", {"batch_size": 20}),
                 ("performance_result_opening", {}),
                 ("performance_reconsideration", {}),
+                ("performance_lifecycle_notices", {"batch_size": 50}),
                 ("performance_comparison", {"batch_size": 20}),
                 ("performance_cycle_lifecycle", {}),
                 ("performance_start_recovery", {}),
                 ("performance_employment_sync", {}),
                 ("people_avatar_refresh", {}),
+                ("performance_okr_metadata", {}),
                 ("performance_feishu_directory", {}),
             ):
+                if kind == "performance_okr_metadata" and settings.PERFORMANCE_OKR_PROVIDER.strip().lower() != "feishu":
+                    continue
                 if kind == "performance_feishu_directory" and not settings.PERFORMANCE_FEISHU_ENABLED:
                     continue
                 cron = {
@@ -310,6 +320,27 @@ class SchedulerEngine:
                     await db.refresh(job)
                     await db.refresh(run)
                     db.info[CLAIM_INFO_KEY] = {"job_id": job.id, "run_id": run_id, "ids": claimed_ids}
+                if job.kind == "performance_lifecycle_notices":
+                    from app.performance.lifecycle_notifications import CLAIM_INFO_KEY, claim_notifications
+                    from app.performance.notification_schedule import collect_due_notifications
+                    from app.performance.notification_people import collect_daily_member_changes, collect_key_work_notices, collect_late_feedback_notices, collect_leaver_notices
+                    from app.performance.notification_results import collect_calibration_notices
+
+                    if not job.enabled or job.business_id != 0:
+                        await db.rollback()
+                        return None
+                    now, run_id = datetime.now(UTC), run.id
+                    await collect_due_notifications(db, now, enabled_since=job.created_at)
+                    await collect_daily_member_changes(db, now, enabled_since=job.created_at)
+                    await collect_key_work_notices(db, now, enabled_since=job.created_at)
+                    await collect_leaver_notices(db, now, enabled_since=job.created_at)
+                    await collect_calibration_notices(db, now)
+                    await collect_late_feedback_notices(db, now)
+                    claimed_ids = await claim_notifications(db, run_id, now, batch_size=int((job.payload or {}).get("batch_size", 50)))
+                    await db.commit()
+                    await db.refresh(job)
+                    await db.refresh(run)
+                    db.info[CLAIM_INFO_KEY] = {"job_id": job.id, "run_id": run_id, "ids": claimed_ids}
                 rows, message = await handler(job, db, triggered_by)
                 run.finished_at = datetime.now(UTC)
                 run.status = "success"
@@ -331,7 +362,7 @@ class SchedulerEngine:
                 # 重新建一个 session 写失败历史（前一个事务已 rollback）
                 async with self._session_factory() as db2:
                     job2 = await db2.get(ScheduledJob, job_id)
-                    run2 = await db2.get(JobRun, started_run_id) if job2 and job2.kind == "performance_comparison" else None
+                    run2 = await db2.get(JobRun, started_run_id) if job2 and job2.kind in {"performance_comparison", "performance_lifecycle_notices"} else None
                     if run2 is None:
                         run2 = JobRun(
                             job_id=job_id,
@@ -384,7 +415,7 @@ class SchedulerEngine:
 
         Scheduler 自身不直接发飞书消息；通过事件让自动化引擎决定动作。
         """
-        if kind in {"people_avatar_refresh", "performance_feishu_directory"}:
+        if kind in {"people_avatar_refresh", "performance_feishu_directory", "performance_okr_metadata"}:
             return
         try:
             from app.automation.events import AutomationEvent, publish_event

@@ -14,6 +14,7 @@ const push = vi.fn()
 const replace = vi.fn()
 const route = { path: '/performance/workbench', name: 'PerformanceWorkbench', meta: { hideAside: false } }
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push, replace }) }))
+vi.mock('@/router', () => ({ default: { replace } }))
 vi.mock('@/api/identitySwitch', () => ({ identitySwitchApi: { capability: vi.fn().mockResolvedValue({ can_switch: false }), end: vi.fn() } }))
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
@@ -61,14 +62,43 @@ describe('PerformanceLayout cycle navigation', () => {
   it('独立员工显示绩效身份，不调用 Portal 专用身份接口或助手', async () => {
     const user = useUserStore()
     user.standalone = true
-    user.performanceContext = { subject_type: 'EMPLOYEE', subject_id: 2, display_name: '员工', account_type: null, portal_entry_permissions: ['performance.app'], permission_codes: [] }
+    user.performanceContext = { subject_type: 'EMPLOYEE', subject_id: -91, display_name: '员工', account_type: null, portal_entry_permissions: ['performance.app'], permission_codes: [], avatar_url: 'https://example.test/me.png', avatar_fallback_text: '刘' }
     vi.mocked(identitySwitchApi.capability).mockClear()
     const wrapper = mountLayout()
     await flushPromises()
     expect(wrapper.get('.user-name').text()).toBe('员工')
+    const image = wrapper.get('.ui-person-avatar img')
+    expect(image.attributes('src')).toBe('https://example.test/me.png')
+    await image.trigger('error')
+    expect(wrapper.get('.ui-person-avatar').text()).toBe('刘')
+    user.performanceContext = { ...user.performanceContext, subject_id: -92, avatar_url: null, avatar_fallback_text: null }
+    await flushPromises()
+    expect(wrapper.find('.ui-person-avatar svg').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('消息测试记录')
     expect(wrapper.findComponent({ name: 'GlobalAiAssistant' }).exists()).toBe(false)
     expect(identitySwitchApi.capability).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('飞书关联操作者按后端授权显示切换用户：%s', async allowed => {
+    const user = useUserStore()
+    user.standalone = true
+    const operator = { subject_type: 'PORTAL_USER' as const, subject_id: 7, display_name: '实际员工', account_type: null, portal_entry_permissions: ['performance.app'], role_grants: [], permission_codes: [] }
+    user.performanceContext = operator
+    const { performanceApi } = await import('@/api/performance')
+    vi.mocked(performanceApi.getAccessContext).mockResolvedValueOnce(operator)
+    vi.mocked(identitySwitchApi.capability).mockResolvedValueOnce({ can_switch: allowed, can_manage_control: false, others_enabled: true, generation: 1, test_delivery_enabled: false })
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.text().includes('切换用户')).toBe(allowed)
+    if (allowed) {
+      setEmployeeSwitch(switchedSession('目标员工'))
+      await flushPromises()
+      expect(wrapper.get('.user-name').text()).toBe('目标员工')
+      expect(wrapper.get('.identity-switch-banner').text()).toContain('实际操作者：实际员工')
+      clearEmployeeSwitch()
+      await flushPromises()
+      expect(wrapper.get('.user-name').text()).toBe('实际员工')
+    }
   })
 
   it('shows tabs only from the selected cycle navigation context', async () => {
@@ -180,8 +210,12 @@ describe('PerformanceLayout identity recovery', () => {
     setEmployeeSwitch(switchedSession('expired'))
     const wrapper = mountLayout()
     await flushPromises()
+    replace.mockClear()
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
+    await vi.dynamicImportSettled()
+    expect(replace).toHaveBeenCalledWith('/performance/workbench')
+    expect(employeeSwitchTransitioning.value).toBe(false)
     expect(employeeSwitchSession.value).toBeNull()
     expect(employeeSwitchNotice.value).toContain('已到期')
     expect(wrapper.findAll('button').some(button => button.text() === '切换用户')).toBe(true)

@@ -29,7 +29,7 @@ describe('PerformanceDetailFieldDialog', () => {
     const wrapper = mountDialog()
 
     expect(document.body.querySelector('.field-preview__name')?.textContent).toBe('赵六七')
-    expect(document.body.querySelector('.field-preview__fields')?.textContent).toBe('部门职级序列直属上级2021-01-01入职日期')
+    expect(document.body.querySelector('.field-preview__fields')?.textContent).toBe('部门岗级序列直属上级2021-01-01入职日期')
     const boxes = checkboxes()
     expect(boxes).toHaveLength(detailFieldOptions.length)
     expect(boxes.map(box => box.checked)).toEqual([true, true, true, true, false, true, false, false])
@@ -42,7 +42,7 @@ describe('PerformanceDetailFieldDialog', () => {
     checkboxes()[6].click()
     await wrapper.vm.$nextTick()
 
-    expect(document.body.querySelector('.field-preview__fields')?.textContent).toBe('部门职级序列直属上级2021-01-01入职日期职务')
+    expect(document.body.querySelector('.field-preview__fields')?.textContent).toBe('部门岗级序列直属上级2021-01-01入职日期职务')
 
     confirmButton().click()
     expect(wrapper.emitted('save')).toEqual([[['department', 'level', 'category', 'directLeader', 'joinDate', 'jobTitle']]])

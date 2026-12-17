@@ -342,7 +342,11 @@ def _settings_client(db, allowed=True):
 def settings_options(monkeypatch):
     async def options(_db):
         return [OtherPermissionPersonOut(employee_no=ref, display_name=name, department="研发") for ref, name in [("E1", "员工一"), ("E2", "员工二"), ("M1", "经理")]], []
+    from unittest.mock import AsyncMock
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr('app.people_avatar.load_avatar_fields', read)
     monkeypatch.setattr(settings_router, "_load_options", options)
+    return read
 
 
 def test_settings_api_reopen_clear_legacy_patch_and_permission_zero_independence(settings_options):
@@ -384,12 +388,42 @@ def test_manager_reminder_types_save_reopen_and_explicit_clear(settings_options)
     assert client.patch(path, json={"manager_reminder_node_types": ["unknown"]}).status_code == 422
 
 
-def test_settings_api_permission_gate_rejects_get_and_patch():
+def test_saved_scope_avatars_only_for_resolved_rule_people(settings_options, monkeypatch):
+    from unittest.mock import AsyncMock
+    db = _MemorySettingsDb()
+    client = _settings_client(db)
+    path = '/performance/permission-settings/other'
+    roster = build_snapshot_people([RosterAuthorizationInput('LEFT', '员工一', department='原部门')])
+    monkeypatch.setattr(settings_router, 'load_hrbp_roster_people', AsyncMock(return_value=roster))
+    settings_options.return_value = {'E1': {'avatar_url': '/avatar/e1'}, 'LEFT': {'avatar_fallback_text': '离'}}
+    rules = _rules(_condition(values=['E1', 'UNKNOWN']), _condition('directLeader', 'exclude', ['LEFT', 'E1']), _condition('department', 'include', ['M1']))
+    response = client.patch(path, json={'hrbp_invisible_rules': rules})
+    assert response.status_code == 200, response.text
+    settings_options.assert_awaited_once_with(db, employee_nos={'E1', 'LEFT'}, portal_user_ids=set())
+    assert db.setting.hrbp_invisible_rules == db.audit[-1].after_state['hrbp_invisible_rules'] == rules
+    settings_options.reset_mock()
+    settings_options.return_value['E1'] = {'avatar_url': '/avatar/current'}
+    reopened = client.get(path).json()
+    options = {p['employee_no']: p for p in reopened['people_options']}
+    assert options['E1']['display_name'] == options['LEFT']['display_name'] == '员工一'
+    assert options['E1']['avatar_url'] == '/avatar/current'
+    assert options['LEFT']['avatar_fallback_text'] == '离' and 'avatar_url' not in options['LEFT']
+    assert options['UNKNOWN']['display_name'] == 'UNKNOWN'
+    assert all('avatar_url' not in options[key] and 'avatar_fallback_text' not in options[key] for key in ('M1', 'UNKNOWN', 'E2'))
+    settings_options.assert_awaited_once_with(db, employee_nos={'E1', 'LEFT'}, portal_user_ids=set())
+    settings_options.reset_mock()
+    assert client.patch(path, json={'hrbp_invisible_rules': _rules(_condition('department', 'include', ['M1']))}).status_code == 200
+    assert client.get(path).status_code == 200
+    settings_options.assert_not_awaited()
+
+
+def test_settings_api_permission_gate_rejects_get_and_patch(settings_options):
     db = _MemorySettingsDb()
     client = _settings_client(db, allowed=False)
     assert client.get("/performance/permission-settings/other").status_code == 403
     assert client.patch("/performance/permission-settings/other", json={"hrbp_invisible_rules": []}).status_code == 403
     assert db.commits == 0
+    settings_options.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -431,8 +465,13 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     person = SimpleNamespace(employee_no="HR1", display_name="HR", portal_user_id=1)
     cycle = SimpleNamespace(id=1, cycle_ref="C1", name="周期", start_at=date(2026, 1, 1), end_at=date(2026, 12, 31))
     node = SimpleNamespace(id=10, project_id=1, node_id="summary", node_type="work_summary", config={})
-    task = SimpleNamespace(id=20, project_id=1, cycle_ref="C1", node_snapshot_id=10, handler_ref="HR1", status="pending", revoked_at=None)
+    task = SimpleNamespace(id=20, project_id=1, cycle_ref="C1", node_snapshot_id=10, handler_ref="HR1", status="pending",
+                           revoked_at=None, task_kind="work_summary", target_employee_no="HR1")
+    manager_node = SimpleNamespace(id=11, project_id=1, node_id="manager", node_type="evaluation",
+                                   config={"template": {"executor_role_code": "assessment.line_manager"}})
+    self_review = SimpleNamespace(**{**vars(task), "id": 21, "task_kind": "evaluation", "node_snapshot_id": 11})
     roles = [SimpleNamespace(code=code, is_active=True, is_system=True, role_type=kind, function_permission_keys=["performance.frontend.data-view"]) for code, kind in [
+        ("assessment.line_manager", "ASSESSMENT"),
         ("performance.hrbp", "MANAGEMENT"), ("performance.project_admin", "MANAGEMENT"), ("assessment.reviewee", "ASSESSMENT"),
     ]]
     permissions = [SimpleNamespace(cycle_ref="C1", hrbp_employee_no="HR1", scope=["公司/研发"], invisible_people=[])]
@@ -440,7 +479,7 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     values = {
         PerformanceAuthorizationSnapshotPerson: [(person, SimpleNamespace(cycle_ref="C1"))],
         PerformanceCycle: [cycle], PerformanceProject: [project], PerformanceProjectMember: member_rows,
-        PerformanceProjectNodeSnapshot: [node], PerformanceNodeTask: [task], PerformanceRole: roles,
+        PerformanceProjectNodeSnapshot: [node, manager_node], PerformanceNodeTask: [task, self_review], PerformanceRole: roles,
         PerformanceHrbpPermission: permissions,
     }
 
@@ -467,11 +506,12 @@ async def test_navigation_global_rules_remove_hrbp_management_but_keep_own_task_
     assert access.manage_projects == []
     assert access.own_task_project_ids == {1}
     assert access.task_ids_by_project == {1: {20}}
+    assert access.visible_node_ids_by_project == {1: {10}}
     assert [item.id for item, _cycle in access.review_projects] == [1]
     setting.hrbp_invisible_rules = []
     assert (await navigation.resolve_frontend_access(Db(), context)).management_scopes == {1: {"E1"}}
     setting.hrbp_invisible_rules = _rules(_condition(values=["E1"]))
-    project.administrators = ["HR"]
+    project.administrator_employee_nos = ["HR1"]
     assert (await navigation.resolve_frontend_access(Db(), context)).management_scopes == {1: None}
 
 

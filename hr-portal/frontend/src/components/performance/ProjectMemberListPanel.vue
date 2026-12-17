@@ -44,6 +44,7 @@ const props = withDefaults(defineProps<{
   reviewContext?: { nodeId: string; state: 'pending' | 'completed' | 'all'; phaseId?: string | null }
   showExport?: boolean
   workbookExport?: boolean
+  noticeKey?: string
   readonly?: boolean
   columnSchema?: Partial<PerformanceMemberColumnSchema>
   preferenceScope?: PerformanceColumnPreferenceScope
@@ -68,6 +69,7 @@ const emit = defineEmits<{
   filter: []
   'update:filters': [filters: PerformanceMemberFilters]
   'columns-change': [keys: string[]]
+  'clear-notice-filter': []
   'select-member': [member: MemberRow]
   'authorize-selected': [members: MemberRow[]]
   'transfer-selected': [members: MemberRow[]]
@@ -141,7 +143,7 @@ const projectColumns: MemberColumnOption[] = [
   { key: 'completion', label: '360° 评估率' },
   { key: 'direct_supervisor', label: '直属上级' },
   { key: 'job_sequence', label: '序列' },
-  { key: 'position_level', label: '职级' },
+  { key: 'position_level', label: '岗级' },
   { key: 'hire_date', label: '入职日期' },
   { key: 'department', label: '所属部门' },
 ]
@@ -153,7 +155,7 @@ const reviewColumns: MemberColumnOption[] = [
   { key: 'completion', label: '360° 评估率' },
   { key: 'direct_supervisor', label: '直属上级' },
   { key: 'job_sequence', label: '序列' },
-  { key: 'position_level', label: '职级' },
+  { key: 'position_level', label: '岗级' },
   { key: 'hire_date', label: '入职日期' },
   { key: 'department', label: '所属部门' },
 ]
@@ -194,7 +196,17 @@ const availableColumns = computed<MemberColumnOption[]>(() => {
 })
 const columnDrawerOpen = ref(false)
 const selectedColumnKeys = ref<string[]>([])
-const defaultColumnKeys = computed(() => schema.value?.default_column_keys || availableColumns.value.filter(column => column.visible_by_default !== false).map(column => column.key))
+const defaultColumnKeys = computed(() => {
+  const defaults = schema.value?.default_column_keys ?? availableColumns.value.filter(column => column.visible_by_default !== false).map(column => column.key)
+  if (drilldown.value) return defaults
+  const keys = normalizeColumnKeys(defaults)
+  const grade = keys.indexOf('position_level')
+  if (grade !== -1 && grade !== 3) {
+    keys.splice(grade, 1)
+    keys.splice(3, 0, 'position_level')
+  }
+  return keys
+})
 let usesDefaultColumns = true
 function normalizeColumnKeys(keys: string[]) {
   const allowed = new Set(availableColumns.value.map(column => column.key))
@@ -255,7 +267,7 @@ const displayRows = computed(() => props.reviewContext && !remoteReviewPaging.va
   ? sortedMembers.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value)
   : members.value)
 
-const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.managementRole, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
+const memberScopeKey = computed(() => JSON.stringify([preferenceScopeKey.value, props.projectId, props.cycleId, props.managementRole, props.noticeKey, props.reviewContext?.nodeId, props.reviewContext?.state, props.reviewContext?.phaseId]))
 const memberSearchKey = computed(() => JSON.stringify([memberScopeKey.value, effectiveFilters.value]))
 const loadedMemberScope = ref('')
 const awaitingTable = computed(() => (props.stableLoading && loadedMemberScope.value !== memberScopeKey.value) || (preferenceLoading.value && Boolean(props.stableLoading || preferenceError.value)))
@@ -274,11 +286,15 @@ function memberCriteria() {
 function taskPeople<TPage extends number | undefined>(query: Omit<MemberQuery, 'page' | 'pageSize'> & { page: TPage; pageSize?: number }) {
   const context = props.reviewContext!
   const args = [Number(props.projectId), context.nodeId, context.state, query.keyword, context.phaseId, query.page, query.pageSize, query.sortBy, query.sortOrder] as const
+  if (props.noticeKey) return performanceWorkbenchApi.taskPeople(...args, query.filters, query.employeeNo, undefined, props.noticeKey)
   if (query.employeeNo) return performanceWorkbenchApi.taskPeople(...args, query.filters, query.employeeNo)
   return query.filters ? performanceWorkbenchApi.taskPeople(...args, query.filters) : performanceWorkbenchApi.taskPeople(...args)
 }
 
 function managementMembers(query: MemberQuery) {
+  if (props.cycleId && props.noticeKey) {
+    return projectManagementApi.cycleMembers(props.cycleId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, query.filters, query.employeeNo, props.managementRole, props.noticeKey)
+  }
   if (hasProject.value || !props.cycleId) {
     const args = [props.projectId, query.keyword, query.page, query.pageSize, query.sortBy, query.sortOrder, undefined, undefined, undefined, query.filters] as const
     if (props.managementRole) return projectManagementApi.members(...args, query.employeeNo, props.managementRole)
@@ -299,7 +315,7 @@ async function findMemberCandidates(keyword: string): Promise<MemberSearchPerson
     const result = await taskPeople(query)
     return Array.isArray(result) ? result : result.items
   }
-  if (props.cycleId && !hasProject.value && !filters) {
+  if (props.cycleId && !hasProject.value && !filters && !props.noticeKey) {
     const people = props.managementRole ? await projectManagementApi.searchCyclePeople(props.cycleId, keyword, props.managementRole) : await projectManagementApi.searchCyclePeople(props.cycleId, keyword)
     return people.map(person => ({ ...person, employee_no: person.value, display_name: person.display_name || person.label, department: person.sub_label || person.department }))
   }
@@ -403,7 +419,12 @@ const loadMembers = async (reason?: 'filter') => {
     loadedMemberScope.value = scope
   } catch (cause: any) {
     if (sequence === requestSequence) {
-      if (drilldown.value) { members.value = []; total.value = 0 }
+      members.value = []
+      total.value = 0
+      loadedMemberScope.value = ''
+      selectedKeys.value = []
+      selectedRows.value = {}
+      managerInviteTaskId.value = null
       error.value = cause?.response?.status === 403 ? '你没有当前成员范围的访问权限' : `${drilldown.value ? '人员' : '成员'}列表加载失败，请稍后重试`
     }
   } finally {
@@ -478,12 +499,13 @@ function loadWorkbook(kind: import('@/api/performance').ProjectMemberWorkbookKin
   }, props.managementRole, signal)
 }
 
-async function exportProviderRows() {
+async function exportProviderRows(scope: string) {
   const provider = props.provider!
   const query = { ...memberCriteria(), pageSize: 100 }
   const rows: MemberRow[] = []
   for (let page = 1; ; page++) {
     const result = await provider({ ...query, page })
+    if (!panel.value || scope !== memberScopeKey.value) throw new Error('MEMBER_SCOPE_CHANGED')
     rows.push(...result.items)
     if (rows.length >= result.total) return rows
     if (!result.items.length) throw new Error('INCOMPLETE_MEMBER_EXPORT')
@@ -504,14 +526,16 @@ async function exportManagementRows(query: Omit<MemberQuery, 'page' | 'pageSize'
 }
 
 async function exportRows() {
+  const scope = memberScopeKey.value
   let rows: MemberRow[]
-  if (props.provider) rows = await exportProviderRows()
+  if (props.provider) rows = await exportProviderRows(scope)
   else if (props.reviewContext) {
     const { keyword, filters, employeeNo } = memberCriteria()
     const result = await taskPeople({ keyword, filters, employeeNo, page: undefined })
     const items = Array.isArray(result) ? result : (result as { items?: PerformanceWorkbenchTaskPerson[] }).items || []
     rows = sortPerformanceRows(items as MemberRow[], sortBy.value, sortOrder.value, memberSortValue)
   } else rows = (await exportManagementRows(memberCriteria())).items
+  if (!panel.value || scope !== memberScopeKey.value) throw new Error('MEMBER_SCOPE_CHANGED')
   return [
     visibleColumns.value.map(column => column.label),
     ...rows.map(member => visibleColumns.value.map(column => String(cellValue(member, column.key)))),
@@ -599,6 +623,8 @@ watch([() => props.projectId, () => props.cycleId, () => props.reviewContext?.no
 watch(memberScopeKey, () => {
   managerInviteTaskId.value = null
   loadedMemberScope.value = ''
+  keyword.value = ''
+  exportNotice.value = ''
   page.value = 1
   employeeNo.value = null
   memberFilters.value = { logic: 'and', conditions: [] }
@@ -652,9 +678,15 @@ onBeforeUnmount(() => { ++requestSequence; ++preferenceRequest; ++saveRequest })
       <template v-if="supportsMemberFilters && filterPreparation" #filters>
         <PerformanceWorkspaceFilter :cycle-id="cycleId" :context-key="memberScopeKey" :model-value="effectiveFilters" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @update:model-value="applyMemberFilters" />
       </template>
-      <template v-if="showExport" #actions>
+      <template v-if="noticeKey || showExport" #actions>
+        <template v-if="noticeKey">
+          <span>仅显示通知涉及人员</span>
+          <UiButton variant="text" @click="emit('clear-notice-filter')">清除通知筛选</UiButton>
+        </template>
+        <template v-else>
         <PerformanceMemberExportMenu v-if="workbookExport" :key="memberScopeKey" :cycle-id="cycleId" :load-workbook="loadWorkbook" :disabled="!cycleId || loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" />
         <PerformanceExportButton v-else :load-rows="exportRows" :filename="`成员列表_${props.cycleId || props.projectId}`" :disabled="loading || preferenceLoading || Boolean(error) || !total || !showMemberTable" @success="exportNotice = '导出成功'" @error="exportNotice = '导出失败，请稍后重试'" />
+        </template>
       </template>
     </PerformanceListToolbar>
     <PerformanceMemberFilter v-if="supportsMemberFilters && !filterPreparation" :visible="filterOpen" :anchor="filterAnchor" :cycle-id="cycleId!" :model-value="effectiveFilters" :context-key="memberScopeKey" :options-provider="filterOptionsProvider" :preset-provider="filterPresetProvider" @close="filterOpen = false" @apply="applyMemberFilters" />

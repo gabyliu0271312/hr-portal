@@ -11,6 +11,7 @@ NotificationContext：业务模块在触发通知时传入的上下文，用于�
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -182,7 +183,7 @@ class CompletionRecord(BaseModel):
     biz_type: str | None = None
     biz_id: str | None = None
     status: str = "completed"
-    completed_at: str
+    completed_at: datetime
 
     model_config = {"from_attributes": True}
 

@@ -573,7 +573,7 @@ describe('ProjectPerformanceMatrix', () => {
       expect(surface.props()).toMatchObject({ radius: 'all', minWidth: '0', shadow: true })
       expect(surface.findComponent(PerformanceListToolbar).props('searchFill')).toBe(true)
       expect(dialog.getComponent(UiFullScreenModal).props('contentScroll')).toBe('inner')
-      expect(dialog.get('.matrix-people-subtitle').text()).toContain('职级：J6')
+      expect(dialog.get('.matrix-people-subtitle').text()).toContain('岗级：J6')
       const table = dialog.getComponent(PerformanceManagementTable)
       const uiTable = dialog.getComponent(UiTable)
       expect(table.props('scrollMode')).toBe('page')
@@ -677,9 +677,10 @@ describe('ProjectPerformanceMatrix', () => {
     await wrapper.get('button[aria-label="查看J61星1人"]').trigger('click')
     const stub = wrapper.findComponent({ name: 'MatrixPeopleDialog' })
     expect(stub.exists()).toBe(true)
-    stub.vm.$emit('select-member', { employee_no: 'E001', project_id: 7, root_review_id: 1, can_view_detail: true })
+    const binding = { scope_key: 'rule', node_id: 'calibration', phase_id: 'phase-2', task_id: 41 }
+    stub.vm.$emit('select-member', { employee_no: 'E001', project_id: 7, root_review_id: 1, can_view_detail: true, ...binding })
     await wrapper.vm.$nextTick()
-    expect(wrapper.emitted('open-member')).toEqual([[{ project_id: 7, employee_no: 'E001', root_review_id: 1, can_view_detail: true }]])
+    expect(wrapper.emitted('open-member')).toEqual([[{ project_id: 7, employee_no: 'E001', root_review_id: 1, can_view_detail: true, ...binding }]])
     wrapper.unmount()
   })
 

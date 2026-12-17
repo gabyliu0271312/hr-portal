@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.performance.auth_context import PerformanceAccessContext, resolve_trusted_performance_actor
 from app.performance.hrbp_scope_service import load_cycle_hrbp_scopes, matching_hrbp_employee_nos
 from app.performance.management_scope import named_project_scope
+from app.performance.self_exclusion import excluded_employee_nos
 from app.performance.models import (
     DYNAMIC_ASSIGNMENT_TARGET_TYPE_EMPLOYEE,
     DYNAMIC_IDENTITY_TYPE_APPEAL_HANDLER,
@@ -87,8 +88,12 @@ async def resolve_result_view_scope(
     *,
     cycle_id: int,
     kind: str,
+    project_id: int | None = None,
+    employee_no: str | None = None,
 ) -> ResultViewScope:
-    return (await resolve_result_view_scopes(db, context, cycle_id=cycle_id, kinds=(kind,)))[kind]
+    return (await resolve_result_view_scopes(
+        db, context, cycle_id=cycle_id, kinds=(kind,), project_id=project_id, employee_no=employee_no,
+    ))[kind]
 
 
 async def resolve_result_view_scopes(
@@ -97,6 +102,8 @@ async def resolve_result_view_scopes(
     *,
     cycle_id: int,
     kinds: tuple[str, ...],
+    project_id: int | None = None,
+    employee_no: str | None = None,
 ) -> dict[str, ResultViewScope]:
     if not set(kinds) <= RESULT_VIEW_KINDS:
         raise ValueError("未知绩效结果视图")
@@ -120,6 +127,7 @@ async def resolve_result_view_scopes(
     scopes_by_identity = await PerformanceAuthorizationSnapshotService(db).resolve_scopes_batch(
         cycle.cycle_ref, actor_type=actor.actor_type, actor_ref=actor_ref,
         identity_types=_RESULT_READ_IDENTITIES if FOCUS_RESULT_KIND in kinds else team_identities,
+        target_employee_no=employee_no,
     )
     readable = {
         kind: {
@@ -137,19 +145,25 @@ async def resolve_result_view_scopes(
             PerformanceFocusGroup.cycle_ref == cycle.cycle_ref,
             PerformanceFocusGroup.view_permission.in_([0, 1, 2]),
         ))).scalars().all(), actor_ref)
-        readable[FOCUS_RESULT_KIND].intersection_update(
-            employee_no for group in groups for employee_no in (group.employee_nos or [])
-        )
+        if employee_no is not None:
+            groups = [group for group in groups if employee_no in (group.employee_nos or [])]
+            group_members = {employee_no} if groups else set()
+        else:
+            group_members = {member for group in groups for member in (group.employee_nos or [])}
+        readable[FOCUS_RESULT_KIND].intersection_update(group_members)
     employee_nos = set().union(*readable.values())
     if hrbp_scopes:
-        employee_nos.update(employee_no for group in groups for employee_no in (group.employee_nos or []))
+        employee_nos.update(group_members)
     if not employee_nos:
         return result
 
-    projects = list((await db.execute(select(PerformanceProject).where(
+    project_query = select(PerformanceProject).where(
         PerformanceProject.cycle_ref == cycle.cycle_ref,
         PerformanceProject.status == PROJECT_STATUS_STARTED,
-    ).order_by(PerformanceProject.id))).scalars().all())
+    )
+    if project_id is not None:
+        project_query = project_query.where(PerformanceProject.id == project_id)
+    projects = list((await db.execute(project_query.order_by(PerformanceProject.id))).scalars().all())
     if not projects:
         return result
     latest = select(
@@ -167,6 +181,7 @@ async def resolve_result_view_scopes(
     for project_id, member in rows:
         project_members.setdefault(project_id, []).append(member)
 
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     private_groups = [group for group in groups if normalize_focus_group_view_permission(group.view_permission) == 0] if hrbp_scopes else []
     public_groups = [group for group in groups if normalize_focus_group_view_permission(group.view_permission) == 1] if private_groups else []
     with subject_read_batch(db):
@@ -194,5 +209,5 @@ async def resolve_result_view_scopes(
                                    and matching_hrbp_employee_nos(member, hrbp_scopes))
                 if allowed:
                     result[kind].projects.append(project)
-                    result[kind].scopes[project.id] = allowed
+                    result[kind].scopes[project.id] = allowed - excluded
     return result

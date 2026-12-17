@@ -1,9 +1,11 @@
 import { nextTick } from 'vue'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import AssessmentMethodSettings from './AssessmentMethodSettings.vue'
 import { performanceAssessmentMethodSettingsApi } from '@/api/performance'
 import { performanceMetricAssessmentEnabled } from '@/utils/performanceAdminNavigation'
+
+enableAutoUnmount(afterEach)
 
 describe('AssessmentMethodSettings', () => {
   beforeEach(() => {
@@ -117,7 +119,7 @@ describe('AssessmentMethodSettings', () => {
     expect(dialog.querySelector('h2')?.textContent).toBe('设置项目角色')
     expect(dialog.textContent).toContain('在后台模板配置、前台筛选中选择「项目角色」时，角色顺序将与当前的顺序保持一致。')
     expect(dialog.querySelector('[data-icon="AddOutlined"]')).not.toBeNull()
-    expect(dialog.querySelector('.project-role-dialog__add')?.getAttribute('aria-label')).toBe('添加角色')
+    expect(dialog.querySelector('.project-role-dialog__add')?.getAttribute('aria-label')).toBe('添加项目角色')
     expect(dialog.querySelector('.project-role-dialog__add')?.textContent).toContain('添加角色')
     expect(dialog.querySelector('[data-icon="LanguageOutlined"]')).not.toBeNull()
     expect(dialog.querySelector('.project-role-dialog__confirm')?.textContent).toBe('确定')

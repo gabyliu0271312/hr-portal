@@ -24,7 +24,7 @@
           @clear="reload"
           @filter="handleFilter"
         >
-          <template #actions>
+          <template v-if="!executorMode" #actions>
             <PerformanceExportButton :load-rows="exportPreviewRows" :filename="context.title" :disabled="loading || Boolean(error) || !total || !capabilities.canExport" @success="notice = '导出成功'" @error="notice = '导出失败，请稍后重试'" />
           </template>
         </PerformanceListToolbar>
@@ -44,7 +44,7 @@
         :loading="loading"
         loading-text="正在加载成员…"
         :empty-text="error || emptyText"
-        table-aria-label="未完成的被评估人"
+        :table-aria-label="executorMode ? context.sectionTitle : '未完成的被评估人'"
         pagination-aria-label="未完成人员分页"
         :page="page"
         :page-size="pageSize"
@@ -55,8 +55,8 @@
         :sort-key="sortKey"
         :sort-order="sortOrder"
         sticky-header-top="var(--performance-table-sticky-top, 0px)"
-        :selectable="mode !== 'preview'"
-        :show-selection-bar="mode !== 'preview'"
+        :selectable="mode !== 'preview' && !executorMode"
+        :show-selection-bar="mode !== 'preview' && !executorMode"
         :selection-bar-animated="false"
         :selection-bar-target="selectionBarTarget"
         :is-row-selectable="row => !loading && !actionLoading && !openingDisabled && row.selectable !== false"
@@ -70,10 +70,14 @@
           <PerformanceMemberIdentity v-if="column.key === 'display_name'" table-cell v-bind="personAvatarProps(row)" :display-name="row.display_name" size="sm" :identity-status="row.identity_status" />
           <PerformanceCompactPeople v-else-if="rangeMode && reminderPeople(row, column.key)" :people="reminderPeople(row, column.key) || []" variant="tags" />
           <span v-else-if="column.key === 'reminder_target'" class="reminder-target"><PerformanceMemberIdentity v-bind="personAvatarProps(row.reminder_targets?.length === 1 ? row.reminder_targets[0] : undefined)" :display-name="String(reminderCellValue(row, column.key))" size="sm" /></span>
-          <PerformanceMemberIdentity v-else-if="(column.key === 'direct_supervisor' || column.key === 'hrbp') && row[column.key]" v-bind="personAvatarProps(column.key === 'hrbp' && row.hrbp_people?.length === 1 ? row.hrbp_people[0] : undefined)" :display-name="row[column.key]" size="sm" />
+          <PerformanceMemberIdentity v-else-if="(column.key === 'direct_supervisor' || column.key === 'hrbp') && row[column.key]" v-bind="personAvatarProps(column.key === 'direct_supervisor' ? row.direct_supervisor_person : row.hrbp_people?.length === 1 ? row.hrbp_people[0] : undefined)" :display-name="row[column.key]" size="sm" />
           <PerformanceRatingTag v-else-if="mode === 'open-result' && column.key.startsWith('rating:') && row.ratings?.[column.key]?.label" :label="row.ratings[column.key].label" :color="row.ratings[column.key].color || undefined" :foreground="row.ratings[column.key].foreground || undefined" />
           <PerformanceTaskStatus v-else-if="column.key === 'status'" :status="row.status" :due-at="row.due_at" />
-          <span v-else-if="column.key === 'completion'" class="cell-text completion-text">{{ reminderCellValue(row, column.key) }}</span>
+          <UiButton v-else-if="executorMode && column.key === 'open_task'" variant="text" :disabled="loading || Boolean(error)" @click="emit('open-task', row)">前往沟通</UiButton>
+          <span v-else-if="column.key === 'completion'" class="cell-text completion-text">
+            <PerformanceEvaluateRatioPopover v-if="showEvaluateRatio && row.evaluate_ratio" :completion="row.evaluate_ratio.completion" :ratio="row.evaluate_ratio" />
+            <template v-else>{{ reminderCellValue(row, column.key) }}</template>
+          </span>
           <span v-else class="cell-text">{{ reminderCellValue(row, column.key) }}</span>
         </template>
         <template #empty="{ loading: tableLoading }">
@@ -84,8 +88,8 @@
         </template>
         <template #selection-actions>
           <UiButton v-if="mode === 'open-result'" variant="primary" :disabled="!selectedKeys.length || actionLoading || loading || openingDisabled" @click="handleAction('open-result')">开通结果</UiButton>
-          <UiButton v-else-if="rangeMode" variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')">催办</UiButton>
-          <PerformanceReminderButton v-else variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')" />
+          <UiButton v-else-if="rangeMode && capabilities.canRemind" variant="primary" :disabled="!selectedCount || actionLoading || loading" @click="handleAction('remind')">催办</UiButton>
+          <PerformanceReminderButton v-else-if="!rangeMode" variant="primary" :disabled="!selectedCount || !capabilities.canRemind || actionLoading || loading" @click="handleAction('remind')" />
           <UiButton v-if="capabilities.canAuthorize" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('authorize')">授权他人处理</UiButton>
           <UiButton v-if="capabilities.canTransfer" variant="outline-primary" :disabled="delegationDisabled" @click="handleAction('transfer')">转交他人处理</UiButton>
         </template>
@@ -109,7 +113,7 @@
       <template #icon><InfoFilledIcon /></template>
     </PerformanceConfirmDialog>
     <PerformanceConfirmDialog
-      v-else
+      v-else-if="!executorMode"
       v-model="remindConfirmOpen"
       appearance="submit"
       message="确定催办吗？"
@@ -141,6 +145,7 @@ import InfoFilledIcon from './InfoFilledIcon.vue'
 import PerformanceCheckbox from './PerformanceCheckbox.vue'
 import PerformanceExportButton from './PerformanceExportButton.vue'
 import PerformanceReminderButton from './PerformanceReminderButton.vue'
+import PerformanceEvaluateRatioPopover from './PerformanceEvaluateRatioPopover.vue'
 import PerformanceListToolbar from './PerformanceListToolbar.vue'
 import PerformanceTableSummary from './PerformanceTableSummary.vue'
 import PerformanceLoadingIndicator from './PerformanceLoadingIndicator.vue'
@@ -154,8 +159,9 @@ import { sortPerformanceRows, type PerformanceSortOrder } from './performanceTab
 import { createReminderRequestId, defaultReminderColumns, reminderCellValue as defaultReminderCellValue, reminderColumnsForVisibility, reminderPeople, type ReminderCapabilities, type ReminderColumn, type ReminderContext, type ReminderListResult, type ReminderProvider } from './performanceReminder'
 import { REMINDER_DELEGATION_HIDDEN_NODE_KEYS } from './performanceReminderDelegation'
 
-const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; useMemberPicker?: boolean; stableLoading?: boolean }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
-const emit = defineEmits<{ filter: []; loaded: [total: number]; action: [action: 'authorize' | 'transfer']; 'opening-policy-disabled': [] }>()
+const props = withDefaults(defineProps<{ context: ReminderContext; provider?: ReminderProvider; description?: string; mode?: 'remind' | 'cycle-remind' | 'open-result' | 'preview' | 'communication-executor'; selectAllAvailable?: boolean; selectionBarTarget?: string; filterOptionsProvider?: PerformanceFilterOptionsProvider; filterPresetProvider?: PerformanceFilterPresetProvider; useMemberPicker?: boolean; stableLoading?: boolean }>(), { provider: undefined, description: '仅展示当前尚未完成上级评估的被评估人', mode: 'remind', selectAllAvailable: undefined })
+const emit = defineEmits<{ filter: []; loaded: [total: number]; action: [action: 'authorize' | 'transfer']; 'opening-policy-disabled': []; 'open-task': [row: ReminderListResult['items'][number]] }>()
+const executorMode = computed(() => props.mode === 'communication-executor')
 const emptyFilters: PerformanceMemberFilters = { logic: 'and', conditions: [] }
 const filters = ref<PerformanceMemberFilters>()
 const filterAnchor = ref<HTMLElement | null>(null)
@@ -170,12 +176,13 @@ const columnsInitialized = ref(false)
 const rows = ref<ReminderListResult['items']>([])
 const columns = ref<ReminderColumn[]>(defaultReminderColumns)
 const selectedColumnKeys = ref(defaultReminderColumns.filter(column => column.visibleByDefault !== false).map(column => column.key))
-const capabilities = ref<ReminderCapabilities>({ canRemind: true, canAuthorize: false, canTransfer: false, canExport: false })
+const capabilities = ref<ReminderCapabilities>({ canRemind: props.mode !== 'cycle-remind', canAuthorize: false, canTransfer: false, canExport: false })
 const selectedKeys = ref<string[]>([])
 const allMatching = ref(false)
 const excludedKeys = ref<string[]>([])
 const selectableCount = ref(0)
 const rangeMode = computed(() => props.mode === 'cycle-remind')
+const showEvaluateRatio = computed(() => rangeMode.value && props.context.nodeId === 'review-360' && !props.context.resultKind)
 const selectedCount = computed(() => rangeMode.value && allMatching.value ? Math.max(0, selectableCount.value - excludedKeys.value.length) : selectedKeys.value.length)
 const tableSelectedKeys = computed(() => rangeMode.value && allMatching.value
   ? rows.value.filter(row => row.selectable !== false && !excludedKeys.value.includes(String(row.task_id))).map(row => String(row.task_id))
@@ -250,18 +257,23 @@ function applyOpeningPolicy(result: ReminderListResult) {
   setOpeningDisabled(props.mode === 'open-result' && (result.manualOpeningEnabled === false
     || result.items.some(item => item.unavailable_reason === 'ORG_MANUAL_OPENING_DISABLED')))
 }
-const emptyText = computed(() => props.mode === 'open-result' ? '暂无未开通绩效结果的人员' : props.mode === 'preview' ? '暂无符合条件的员工' : '暂无未完成的被评估人')
+const emptyText = computed(() => executorMode.value ? '暂无待完成的结果沟通任务' : props.mode === 'open-result' ? '暂无未开通绩效结果的人员' : props.mode === 'preview' ? '暂无符合条件的员工' : '暂无未完成的被评估人')
 const skipRecentlyReminded = ref(true)
 let requestSequence = 0
 let disposed = false
 
 function setLoadError(cause: unknown, fallback: string) {
-  openingForbidden.value = props.mode === 'open-result' && (cause as { response?: { status?: number } })?.response?.status === 403
-  error.value = openingForbidden.value ? '无开通绩效结果权限' : fallback
+  const status = (cause as { response?: { status?: number } })?.response?.status
+  openingForbidden.value = (props.mode === 'open-result' && status === 403) || (executorMode.value && status === 404)
+  if (executorMode.value) {
+    rows.value = []
+    total.value = 0
+  }
+  error.value = openingForbidden.value ? (executorMode.value ? '通知不存在或无权查看' : '无开通绩效结果权限') : fallback
 }
 
 const visibleColumns = computed(() => selectedColumnKeys.value.map(key => columns.value.find(column => column.key === key)).filter((column): column is ReminderColumn => Boolean(column)))
-const tableColumns = computed(() => visibleColumns.value.map(column => ({ key: column.key, label: column.label, width: column.minWidth || 144, fixed: column.key === 'display_name', fitContent: column.key === 'display_name', sortable: column.key !== 'reminder_target' && column.key !== 'hrbp' })))
+const tableColumns = computed(() => visibleColumns.value.map(column => ({ key: column.key, label: column.label, width: column.minWidth || 144, fixed: column.key === 'display_name', fitContent: column.key === 'display_name', sortable: !executorMode.value && column.key !== 'reminder_target' && column.key !== 'hrbp' })))
 const sortedRows = computed(() => sortPerformanceRows(rows.value, sortKey.value, sortOrder.value, (row, key) => reminderCellValue(row, key)))
 const hiddenColumnCount = computed(() => Math.max(0, columns.value.length - selectedColumnKeys.value.length))
 const selectAllEligible = computed(() => props.selectAllAvailable ?? (props.mode === 'cycle-remind' || props.mode === 'open-result'))
@@ -302,7 +314,7 @@ function openingColumns(items: ReminderListResult['items'], ratingColumns: Array
     { key: 'department', label: '所属部门', minWidth: 224 },
     { key: 'organization_path', label: '部门全路径', visibleByDefault: false, minWidth: 240 },
     { key: 'project_name', label: '所属项目', visibleByDefault: false, minWidth: 184 },
-    { key: 'previous_position_level', label: '上期职级', visibleByDefault: false, minWidth: 124 },
+    { key: 'previous_position_level', label: '上期岗级', visibleByDefault: false, minWidth: 124 },
     { key: 'employee_type', label: '人员类型', visibleByDefault: false, minWidth: 120 },
   ]
   return [
@@ -327,7 +339,7 @@ async function defaultProvider(query: Parameters<ReminderProvider>[0], silent = 
       total: result.total,
       selectableCount: result.selectable_count,
       columns: reminderColumnsForVisibility(result.items),
-      capabilities: { canRemind: true, canAuthorize: result.items.some(item => item.can_authorize), canTransfer: query.context.nodeId !== 'calibration' && result.items.some(item => item.can_authorize), canExport: true },
+      capabilities: { canRemind: result.can_remind === true, canAuthorize: result.items.some(item => item.can_authorize), canTransfer: query.context.nodeId !== 'calibration' && result.items.some(item => item.can_authorize), canExport: true },
     }
   }
   if (props.mode === 'open-result') {
@@ -589,7 +601,7 @@ async function confirmRemind() {
     }
     if (disposed) return
     clearSelection()
-    ElMessage.success('催办成功')
+    ElMessage.success(rangeMode.value ? '催办已受理' : '催办成功')
     if (rangeMode.value && !loading.value) void load({ silent: true })
   } catch {
     if (!disposed && rangeMode.value) ElMessage.error('催办未确认受理，请稍后重试')

@@ -68,7 +68,7 @@ FILTER_CONDITION_CATALOG: tuple[tuple[str, str, bool], ...] = (
     ("directDepartment", "直属部门", False),
     ("pdtProjectKey", "参与的业务项目", False),
     ("pdtCoProjectKey", "合作的业务项目", False),
-    ("level", "职级", False),
+    ("level", "岗级", False),
     ("allCategories", "序列（筛选结果含子序列）", False),
     ("directCategory", "序列（筛选结果不含子序列）", False),
     ("jobTitle", "职务", False),
@@ -111,7 +111,7 @@ class FilterConditionsPayload(BaseModel):
 
 DETAIL_FIELD_CATALOG: tuple[tuple[str, str, str, bool], ...] = (
     ("department", "部门", "部门", True),
-    ("level", "职级", "职级", False),
+    ("level", "岗级", "岗级", False),
     ("category", "序列", "序列", False),
     ("directLeader", "直属上级", "直属上级", False),
     ("dottedLeaders", "虚线上级", "虚线上级", False),

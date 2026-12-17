@@ -29,6 +29,7 @@ const managementTableStub = {
 function stubGlobals() {
   return {
     stubs: {
+      teleport: true,
       UiFullScreenModal: fullScreenModalStub,
       PerformanceLineTabs: lineTabsStub,
       PerformanceManagementTable: managementTableStub,
@@ -128,14 +129,24 @@ describe('FocusPeopleManagement', () => {
   it('opens shared people dialog from count in either tab', async () => {
     vi.spyOn(performanceFocusGroupApi, 'list').mockResolvedValue({ total: 1, items: [group({ employee_nos: ['E001'] })] })
     vi.spyOn(performanceFocusGroupApi, 'priorityCheck').mockResolvedValue(true)
-    const membersSpy = vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 1, employee_nos: ['E001'], people: [{ value: 'E001', label: '甲', display_name: '甲' }] })
-    const wrapper = mount(FocusPeopleManagement, { global: { ...stubGlobals(), stubs: { ...stubGlobals().stubs, FocusGroupPeopleDialog: { props: ['modelValue', 'title', 'subtitle', 'rows'], template: '<div v-if="modelValue" class="people-dialog-stub">{{ title }} {{ subtitle }} {{ rows.length }}</div>' } } } })
+    const membersSpy = vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 1, employee_nos: ['E001', 'E002'], people: [
+      { value: 'E001', label: '甲', display_name: '甲', avatar_url: '/avatar/e1', avatar_fallback_text: '花', direct_supervisor_name: '直属上级' },
+      { value: 'E002', label: '甲', display_name: '甲', avatar_url: '/avatar/e2' },
+    ] })
+    const wrapper = mount(FocusPeopleManagement, { global: stubGlobals() })
     await flushPromises()
     await wrapper.find('.focus-people-count').trigger('click')
     await flushPromises()
     expect(membersSpy).toHaveBeenCalledWith(1, 1)
-    expect(wrapper.find('.people-dialog-stub').text()).toContain('人员列表')
-    expect(wrapper.find('.people-dialog-stub').text()).toContain('核心研发团队')
+    const dialog = wrapper.get('.focus-group-people-dialog')
+    expect(wrapper.getComponent({ name: 'FocusGroupPeopleDialog' }).props()).toMatchObject({ title: '人员列表', subtitle: '核心研发团队' })
+    expect(dialog.text()).toContain('直属上级')
+    const avatars = dialog.findAll('.ui-person-avatar')
+    expect(avatars.map(avatar => avatar.get('img').attributes('src'))).toEqual(['/avatar/e1', '/avatar/e2'])
+    await avatars[0].get('img').trigger('error')
+    expect(avatars[0].text()).toBe('花')
+    await avatars[1].get('img').trigger('error')
+    expect(avatars[1].find('.ui-person-avatar__icon').exists()).toBe(true)
     vi.spyOn(performanceFocusGroupApi, 'list').mockResolvedValue({ total: 1, items: [group({ id: 2, tab: 'project', employee_nos: ['E002'] })] })
     wrapper.findComponent(lineTabsStub).vm.$emit('update:modelValue', 'project')
     await flushPromises()

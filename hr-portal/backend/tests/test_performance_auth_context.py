@@ -35,6 +35,33 @@ from app.performance.models import (
 from app.performance.router import PerformanceLoginIn, login_performance_system_account
 
 
+@pytest.mark.asyncio
+async def test_self_exclusion_uses_distinct_operator_and_target(monkeypatch):
+    from dataclasses import replace
+    from app.performance.self_exclusion import excluded_employee_nos, require_other_employee
+
+    async def resolve(db, ctx, *, cycle_ref, require_employee_identity):
+        assert cycle_ref == "past" and require_employee_identity
+        if ctx.subject_id == 1:
+            assert not ctx.effective_employee_no and not ctx.role_grants and not ctx.switch_session_id
+            return auth_context.TrustedPerformanceActor("EMPLOYEE", "A")
+        return auth_context.TrustedPerformanceActor("EMPLOYEE", ctx.effective_employee_no)
+
+    monkeypatch.setattr(auth_context, "resolve_trusted_performance_actor", resolve)
+    direct = PerformanceAccessContext("EMPLOYEE", -2, "B", None, (), (), (), effective_employee_no="B")
+    switched = replace(direct, operator_user_id=1, switch_session_id="session")
+    assert await excluded_employee_nos(None, direct, "past") == {"B"}
+    assert await excluded_employee_nos(None, switched, "past") == {"A", "B"}
+    await require_other_employee(None, switched, "past", "C")
+    for target in ("A", "B"):
+        with pytest.raises(HTTPException) as denied:
+            await require_other_employee(None, switched, "past", target)
+        assert denied.value.status_code == 404
+    with pytest.raises(HTTPException) as invalid:
+        await excluded_employee_nos(None, replace(switched, operator_user_id=None), "past")
+    assert invalid.value.status_code == 403
+
+
 class _ScalarResult:
     def __init__(self, value):
         self.value = value
@@ -325,6 +352,19 @@ def _employee_context(**kwargs):
 
 
 @pytest.mark.asyncio
+async def test_switched_inactive_operator_cannot_recover_identity_from_snapshot(identity_db):
+    from app.performance.models import PerformanceAuthorizationSnapshotPerson
+    from app.users.models import User
+    db, session, _ = identity_db
+    session.get(PerformanceAuthorizationSnapshotPerson, 1).portal_user_id = 8
+    account = _employee_context(effective_employee_no="E002", operator_user_id=8, switch_session_id="switch")
+    assert await auth_context.resolve_performance_viewers(db, account, "cycle:own") == ("E001", "E002")
+    session.get(User, 8).is_active = False
+    with pytest.raises(auth_context.PerformanceIdentityMappingNotFound):
+        await auth_context.resolve_performance_viewers(db, account, "cycle:own")
+
+
+@pytest.mark.asyncio
 async def test_real_portal_email_resolves_own_cycle_and_object_actor(identity_db):
     db, _session, _roster = identity_db
     context = _employee_context()
@@ -386,6 +426,41 @@ async def test_explicit_identity_bindings_remain_valid_without_email(identity_db
     session.flush()
     actor = await resolve_trusted_performance_actor(db, _employee_context(), cycle_ref="cycle:own", require_employee_identity=True)
     assert actor.actor_ref == "E001"
+
+
+@pytest.mark.asyncio
+async def test_switched_employee_without_portal_account_uses_direct_employee_grants(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    from sqlalchemy import column, select, table
+    from app.auth import performance_employee
+    from app.identity_switch import context as switch
+
+    person = SimpleNamespace(id=91, employee_no="E001", name="目标员工")
+    session = SimpleNamespace(id="verified")
+    operator = SimpleNamespace(id=17)
+    roster = table("roster", column("employee_no"))
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(one_or_none=lambda: person)))
+    monkeypatch.setattr(switch, "validate_session", AsyncMock(return_value=(session, {"employee_no": person.employee_no})))
+    monkeypatch.setattr(performance_employee, "eligible_employee_identities", lambda: (roster, select(roster)))
+    monkeypatch.setattr(performance_employee, "trusted_portal_user", AsyncMock(return_value=None))
+    grant = PerformanceRoleGrant("custom.result_open", "PROJECT", "p1")
+    authorization = AsyncMock(return_value=((grant,), ("target.permission",)))
+    monkeypatch.setattr(auth_context, "load_active_authorization", authorization)
+    direct = await auth_context.performance_feishu_context(db, person, None)
+    request = SimpleNamespace(headers={}, url=SimpleNamespace(path="/performance/action"))
+    token = switch.current_switch.set(None)
+    try:
+        switched = await switch.switched_context(db, operator, "opaque", request)
+        assert switched == replace(direct, operator_user_id=17, switch_session_id="verified")
+        assert switch.current_switch.get().employee_no == "E001"
+        assert switched.role_grants == (grant,)
+        assert switched.subject_id == -91 and switched.employee_grant_subject_id == 91
+        assert len(authorization.await_args_list) == 2
+        for args, kwargs in authorization.await_args_list:
+            assert args == (db, "EMPLOYEE", 91) and kwargs == {"subject_employee_no": "E001"}
+    finally:
+        switch.current_switch.reset(token)
 
 
 @pytest.mark.asyncio

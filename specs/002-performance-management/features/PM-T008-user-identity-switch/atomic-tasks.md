@@ -153,6 +153,7 @@ T09 写入与消息隔离：已纳入 MVP-1，在 T08 最终验收前完成；Q0
   - 完成定义：组件/真实 API/PC/截图/构建全部适用证据完成。
 
 - [x] **PM-T008-T07 绩效右上角人员切换、身份提示与恢复本人**
+  - 2026-12-12 双入口补充（联动 T04/T05）：已有 Portal 授权与开关对唯一可信关联的绩效飞书本人同样生效。`test_switch_operator_is_shared_without_exchanging_the_employee_token` 通过本地 HTTP + SQLite 验证双入口判权、实际创建、心跳、目标权限、撤权、恢复及操作者审计；`PerformanceLayout.spec.ts` 与 `performanceFeishu.spec.ts` 覆盖独立入口显隐、本人/目标显示和凭证隔离。无迁移；本轮 PostgreSQL 集成回归因本机拒绝连接未完成，未作真实飞书或生产验收。
   - 目标/类型：形成可用的员工切换体验，真实隔离操作者与目标权限；前端/UI。
   - 追踪：FR-06～FR-10/12/14；UC02/04/07/09/11/12；AC-02/04/07/09/11/12。
   - 前置：T01 UI v1.1 显式确认、T04/T05 可用、T06 公用 DTO 已合并。
@@ -257,6 +258,11 @@ MVP-1 完成条件：T01～T09 全部满足完成定义；2026-10-28 用户已�
 - [x] **PM-T008-T06-N01 admin 受控投递设置**：默认仅记录、测试投递关闭；核验接收方，样例固定 1、每批汇总 1；不允许恢复原收件人发送，更新本任务独立蓝图/截图和组件测试。
 - [x] **PM-T008-T07-N01 每次独立汇总与单样例反馈**：仅记录时均预览不发送；受控投递时每次一条汇总，样式验证另发一条样例；分开展示生成、原收件人拦截、样例和汇总投递状态，不能把未送达显示为成功。
 - [x] **PM-T008-T09-N01 通知网关和异步禁投**：T01 冻结后可修改 integrations/feishu/notification_service.py 及其 schemas/models 中经批准的分支、明确列出的绩效事件/worker 路径，仅传递可信来源、禁投策略、测试批次及去重状态；不改正常非切换行为、不建平行通知引擎，schema 变更回 T02 新迁移。
+  - 2026-12-14 身份隔离修复（FR-15 / AC-14）：已有 APScheduler 的每次唤醒在空 `Context` 下提交回调，切换请求的即时任务不再把请求身份传给共享循环和后续周期任务。普通结果通知仍走原队列、资格校验、全局模式及回执；切换开通仍只记录预览，异步项目启动仍从已持久化的来源恢复身份。未改 API、权限、数据库、开通时间、历史待核对状态或投递策略；不回填、不补发。
+  - 本地证据：`test_performance_feishu_notifications.py -k switched_scheduler_wakeup` 修复前复现后续两轮周期任务被污染；修复后用真实 APScheduler、隔离花名册及模拟飞书回执验证同一请求只记录模拟开通，而正式队列通知写入 `sent / DELIVERED` 且仅发给正式接收方一次。通知/项目启动/催办/对比通知/调度回归 398 通过、1 失败：`test_internal_quality_queue_creation_is_atomic_upsert` 直接调用本次未修改的注册逻辑，固定预期 9 个任务，现注册 10 个。身份切换与结果开通专项 59 通过（排除 PostgreSQL 专项）。目标 `git diff --check` 通过；未运行真实 PostgreSQL、未实发、未部署。
+  - 2026-12-14 新口径（FR-15 / AC-14，覆盖上述旧版切换禁投结论）：本人和切换按同一目标员工授权；结果开通同事务入正式队列；团队催办冻结项目/快照范围，派发前复核目标权限与会话，保留双身份审计；环节启动、待办、进度、沟通、成员变更、补交 360°、对比、复议、任务授权与校准等正式通知走现有队列或正式网关，并遵循全局三态。显式测试仍隔离，历史跳过/预览不重放。环节启动时序见 CR-005-T09 的同日修正。无迁移、无前端布局改动。
+  - 原开发工作区验证：通知、调度、身份、团队催办、周期/启动、对比及复议生命周期回归 **677 通过，2 项 PostgreSQL 专项未运行**；`test_performance_projects.py -k '(result_opening or automatic_open or calibration_revoke or notify_original) and not postgres'` **43 通过**；对比运行态及复议结果 **159 通过**，项目对比相关 **98 通过**；`PerformanceReminderPanel.spec.ts`、`ProjectManagement.spec.ts` **162 通过**（Vue 测试告警）。附加对比配置套件 **28 通过、1 失败**：`test_summary_lock_is_cycle_global_even_when_project_scope_is_empty` 的数据库替身缺 `.all()`，未修改周期汇总链路。目标文件空白检查通过。覆盖三态模拟飞书、结果开通同权同队列、催办授权/撤权与双身份审计、后台不继承请求身份、历史不重放。无真实飞书、PC 实测或生产验收。
+  - 独立提交分支以 `1520d5a0` 为基线复验：通知、身份、催办、调度等后端 747 项通过、2 项 PostgreSQL 专项未运行；项目结果开通与催办专项 99 项通过。催办面板和项目管理组件串行复跑 171 项通过；`npm run check:ui-diff -- origin/main` 新增违规 0 处。未做真实飞书投递、历史补发或生产部署。
 - [ ] **PM-T008-T08-N01 消息测试验收**：计划测试文件为 `hr-portal/backend/tests/test_app_identity_switch_control.py`，当前未创建。Given 500 条原通知，When 一轮受控样式测试完成，Then 原接收方投递 0、样例 1、独立汇总 1，逐条记录完整；默认模式外发 0。覆盖同批重试/分片/多实例、接收方冲突、配置关闭/资格撤销、样例失败、汇总失败页面可查、不确定回执不盲目重发及正常通知不变。backend 命令：`python -m pytest tests/test_app_identity_switch_control.py -q`；真实外发另获批准，mock 不等于真实送达。
 
 以上均为父任务的验收子项，全部未执行；不因业务规则明确就勾选 T01 或宣称蓝图、代码及投递验证完成。

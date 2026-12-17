@@ -50,7 +50,8 @@ describe('PerformanceLineTabs', () => {
 
   it('uses the captured ink geometry tokens (3px height, top 33px, divider top 35px)', () => {
     const wrapper = mountTabs()
-    expect(performanceLineTabsSource).toMatch(/\.line-tabs-ink\s*\{[^}]*top:\s*var\(--ui-tabs-ink-top\);[^}]*height:\s*3px/s)
+    expect(performanceLineTabsSource).toMatch(/\.line-tabs-ink\s*\{[^}]*top:\s*var\(--ui-tabs-ink-top\);[^}]*height:\s*var\(--ui-tabs-ink-height\)/s)
+    expect(tokensSource).toMatch(/--ui-tabs-ink-height:\s*3px;/)
     expect(tokensSource).toMatch(/--ui-tabs-ink-top:\s*33px/)
     expect(tokensSource).toMatch(/--ui-tabs-divider-top:\s*35px/)
     expect(performanceLineTabsSource).toMatch(/cubic-bezier\(0\.34, 0\.69, 0\.1, 1\)/)
@@ -62,7 +63,8 @@ describe('PerformanceLineTabs', () => {
     expect(wrapper.find('.line-tabs-wrap > .line-tabs-divider').exists()).toBe(true)
     expect(wrapper.find('.line-tabs-holder > .line-tabs-divider').exists()).toBe(false)
     expect(performanceLineTabsSource).toMatch(/\.line-tabs-wrap\s*\{[^}]*flex:\s*1;[^}]*min-width:\s*0/s)
-    expect(performanceLineTabsSource).toMatch(/\.line-tabs-divider\s*\{[^}]*right:\s*0;[^}]*height:\s*1px/s)
+    expect(performanceLineTabsSource).toMatch(/\.line-tabs-divider\s*\{[^}]*top:\s*var\(--ui-tabs-divider-top\);[^}]*right:\s*0;[^}]*height:\s*var\(--ui-control-border-width\)/s)
+    expect(tokensSource).toMatch(/--ui-control-border-width:\s*1px;/)
     // 采集：divider 底部到白卡顶部保留 holder 的 12px margin，不额外增加 content padding
     expect(performanceLineTabsSource).toMatch(/\.line-tabs-content\s*\{[^}]*padding-top:\s*0;[^}]*background:\s*var\(--performance-line-tabs-surface\)/s)
     expect(wrapper.find('.line-tabs-content .line-tabs-pane .pane-body').exists()).toBe(true)

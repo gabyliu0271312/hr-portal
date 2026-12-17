@@ -6,6 +6,7 @@ from sqlalchemy.orm import aliased
 
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.cycle_service import PerformanceCycleService
+from app.performance.member_identity_service import hydrate_avatar_bindings
 from app.performance.models import (
     PerformanceAuditEvent,
     PerformanceAuthorizationSnapshot as Snapshot,
@@ -16,6 +17,7 @@ from app.performance.models import (
     PerformanceIdentityLink,
 )
 from app.performance.review_relations_workbook import ReviewRelationWorkbookError
+from app.performance.self_exclusion import excluded_employee_nos
 from app.users.models import User
 
 _IMPORT_EVENT = "PERFORMANCE_CYCLE_REVIEW_RELATIONS_IMPORTED"
@@ -58,8 +60,9 @@ def _item(row):
 
 
 class ReviewRelationService:
-    def __init__(self, db):
+    def __init__(self, db, actor):
         self.db = db
+        self.actor = actor
         self.cycles = PerformanceCycleService(db)
 
     async def can_import(self, cycle):
@@ -83,12 +86,16 @@ class ReviewRelationService:
         )
 
     async def relations(self, cycle, project, member, manager, *, page=None, page_size=None):
-        base = self._rows(cycle)
+        excluded = await excluded_employee_nos(self.db, self.actor, cycle.cycle_ref)
+        base = self._rows(cycle).where(Mapping.target_employee_no.not_in(excluded))
         selected = _filtered(base, project, member, manager).order_by(Mapping.target_employee_no, Detail.id)
         if page is None:
             return [_item(row) for row in (await self.db.execute(selected)).all()]
         total = await self.db.scalar(select(func.count()).select_from(selected.order_by(None).subquery()))
         items = [_item(row) for row in (await self.db.execute(selected.offset((page - 1) * page_size).limit(page_size))).all()]
+        await hydrate_avatar_bindings(self.db, (
+            (item, item[f"{role}_employee_no"], f"{role}_") for item in items for role in ("member", "manager")
+        ))
         return {"items": items, "total": total, "options": await self._options(base), "can_import": await self.can_import(cycle)}
 
     async def _options(self, base):
@@ -164,6 +171,7 @@ class ReviewRelationService:
         if not await self.can_import(locked):
             raise HTTPException(409, detail=_LOCKED_MESSAGE)
         cycle_ref = locked.cycle_ref
+        excluded = await excluded_employee_nos(self.db, actor, cycle_ref)
         snapshot_id = await self.db.scalar(select(Snapshot.id).where(Snapshot.cycle_ref == cycle_ref))
         if snapshot_id is None:
             raise ReviewRelationWorkbookError(f"第 {rows[0][0]} 行：周期人员快照不存在")
@@ -180,6 +188,8 @@ class ReviewRelationService:
             if not (zh or en):
                 raise ReviewRelationWorkbookError(f"第 {number} 行：请至少填写一种业务项目名称")
             member = self._resolve(values[4:7], people, identity, number, "项目成员")
+            if member in excluded:
+                raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
             manager = self._resolve(values[9:12], people, identity, number, "直属项目上级")
             if member == manager:
                 raise ReviewRelationWorkbookError(f"第 {number} 行：项目成员和直属项目上级不能为同一人")
@@ -219,6 +229,8 @@ class ReviewRelationService:
             after_state={"filename": filename, "imported_by": actor_name, "imported_count": imported_count, "result": "成功"},
         ))
         await self.db.commit()
+        from app.performance.okr_provider import queue_okr_people
+        queue_okr_people(set(managers) | {manager for manager, _ in managers.values()})
         return {"imported_count": imported_count}
 
     async def logs(self, cycle, page, page_size):

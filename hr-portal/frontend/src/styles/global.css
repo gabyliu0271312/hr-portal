@@ -129,6 +129,15 @@ a:hover {
   background: var(--color-text-placeholder);
 }
 
+.ui-table-scrollbar::-webkit-scrollbar {
+  height: var(--ui-table-scrollbar-size);
+}
+
+.ui-table-scrollbar::-webkit-scrollbar-thumb:horizontal {
+  background: var(--ui-table-scrollbar-thumb);
+  border-radius: var(--radius-pill);
+}
+
 .performance-rich-text-content { color: var(--color-text-primary); }
 .performance-rich-text-content .ace-line,
 .performance-rich-text-content p,

@@ -10,9 +10,13 @@ export type ReviewRelation = {
   member_name: string
   member_employee_no: string
   member_role: string | null
+  member_avatar_url?: string | null
+  member_avatar_fallback_text?: string | null
   manager_name: string
   manager_employee_no: string
   manager_role: string | null
+  manager_avatar_url?: string | null
+  manager_avatar_fallback_text?: string | null
 }
 export type ReviewRelationLog = { id: string; filename: string; imported_by: string; imported_at: string; result: string }
 type Page<T> = { items: T[]; total: number }

@@ -231,18 +231,25 @@ describe('UiTable', () => {
     expect(() => window.dispatchEvent(new Event('resize'))).not.toThrow()
   })
 
-  it('synchronizes horizontal scroll in both directions without changing vertical position', async () => {
+  it('follows body scroll without letting the header pull it back at an earlier scroll limit', async () => {
     const wrapper = mount(UiTable, { props: { columns, rows: [{ name: '组织甲' }], stickyHeaderTop: 0 } })
     const header = wrapper.get('.ui-table__header')
     const body = wrapper.get('.ui-table__body')
+    let headerScrollLeft = 0
+    Object.defineProperty(header.element, 'scrollLeft', {
+      get: () => headerScrollLeft,
+      set: (left: number) => { headerScrollLeft = Math.min(left, 100) },
+    })
     body.element.scrollTop = 80
     body.element.scrollLeft = 140
     await body.trigger('scroll')
-    expect(header.element.scrollLeft).toBe(140)
-    header.element.scrollLeft = 60
+    expect(header.element.scrollLeft).toBe(100)
     await header.trigger('scroll')
-    expect(body.element.scrollLeft).toBe(60)
+    expect(body.element.scrollLeft).toBe(140)
     expect(body.element.scrollTop).toBe(80)
+    body.element.scrollLeft = 60
+    await body.trigger('scroll')
+    expect(header.element.scrollLeft).toBe(60)
     wrapper.unmount()
   })
 

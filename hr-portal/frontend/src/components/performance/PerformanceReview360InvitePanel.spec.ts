@@ -138,6 +138,24 @@ describe('PerformanceReview360InvitePanel', () => {
     expect(api.submit).toHaveBeenLastCalledWith(10, ['D'], 101, 'roster-v2')
   })
 
+  it('renders avatars from each returned roster and from the reopened readonly form', async () => {
+    const retained = { ...reviewer('A'), display_name: '同名', avatar_url: '/avatar/a' }
+    const added = { ...reviewer('C'), display_name: '同名', can_revoke: true, avatar_fallback_text: '陈' }
+    const wrapper = render({ data: snapshot({ items: [retained] }) })
+    const avatars = () => wrapper.findAll('.reviewer-360-content__person .ui-person-avatar')
+    expect(avatars()[0].get('img').attributes('src')).toBe('/avatar/a')
+    api.submit.mockResolvedValue({ reviewer_360: snapshot({ items: [retained, added], version: 'v2' }), rejected: [] })
+    await selectCandidate(wrapper); await flushPromises()
+    expect(avatars().map(avatar => avatar.element.querySelector('img')?.getAttribute('src') || avatar.text())).toEqual(['/avatar/a', '陈'])
+    api.revoke.mockResolvedValue({ reviewer_360: snapshot({ items: [retained], version: 'v3' }) })
+    await wrapper.get('button[aria-label="移除同名"]').trigger('click'); await flushPromises()
+    expect(avatars()).toHaveLength(1)
+    expect(avatars()[0].get('img').attributes('src')).toBe('/avatar/a')
+    const reopened = render({ readonly: true, data: snapshot({ items: [{ ...retained, avatar_url: '/avatar/a-new' }], editable: false }) })
+    expect(reopened.get('.reviewer-360-content__person img').attributes('src')).toBe('/avatar/a-new')
+    expect(api.list).not.toHaveBeenCalled()
+  })
+
   it('cannot add duplicate or arbitrary values and clears stale options on new search', async () => {
     const wrapper = render()
     api.candidates.mockResolvedValue({ items: [{ employee_no: 'A', display_name: '候选A' }] })

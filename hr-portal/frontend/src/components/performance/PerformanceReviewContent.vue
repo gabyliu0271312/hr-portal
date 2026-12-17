@@ -35,7 +35,7 @@
           <template v-if="isCalibrationNode && props.projectId && node.node_id" #before-tabs>
             <PerformanceLoadingIndicator v-if="distributionLoading && stableLoading" label="正在加载分布提示" />
             <p v-else-if="distributionLoading" role="status">正在加载分布提示…</p>
-            <p v-else-if="distributionError" role="alert">{{ distributionError }} <UiButton variant="text" @click="loadDistributionTips">重试</UiButton></p>
+            <p v-else-if="distributionError" role="alert">{{ distributionError }} <UiButton variant="text" @click="loadDistributionTips(true)">重试</UiButton></p>
             <PerformanceDistributionTipsPanel v-else :tips="distributionTips" />
           </template>
           <ProjectMemberListPanel
@@ -43,6 +43,8 @@
             :project-id="props.projectId"
             :key="isCalibrationNode && node.scope_key ? `${analysisScopeKey}:${node.status}` : analysisScopeKey"
             ref="memberPanel"
+            :notice-key="props.noticeKey"
+            @clear-notice-filter="emit('clear-notice-filter')"
             :manager-return="managerReturn"
             v-model:filters="analysisFilters"
             :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
@@ -102,7 +104,9 @@
             <ProjectMemberListPanel
               v-if="displayConfig?.table === 'members' && props.projectId && node.node_id"
               :project-id="props.projectId"
-              :key="`${props.projectId}-${node.node_id}`"
+              :notice-key="props.noticeKey"
+              @clear-notice-filter="emit('clear-notice-filter')"
+              :key="`${props.projectId}-${node.node_id}-${props.noticeKey || ''}`"
               v-model:filters="analysisFilters"
               :review-context="{ nodeId: node.node_id, state: 'all', phaseId: node.phase_id }"
               :stable-loading="stableLoading"
@@ -143,6 +147,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { distributionTrace } from '@/api/client'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
 import { formatReviewDeadline } from '@/utils/datetime'
 import type { PerformanceColumnPreferenceScope, PerformanceDistributionTips, PerformanceReviewMemberContext, PerformanceReviewNode, PerformanceReview360Source } from '@/api/performance'
@@ -171,6 +176,7 @@ const props = defineProps<{
   feedbackState?: 'not_started' | 'started'
   projectId?: number | null
   cycleId?: number | null
+  noticeKey?: string
   memberPreferenceScope?: PerformanceColumnPreferenceScope
   memberProvider?: InstanceType<typeof ProjectMemberListPanel>['$props']['provider']
   managerReturn?: InstanceType<typeof ProjectMemberListPanel>['$props']['managerReturn']
@@ -198,7 +204,7 @@ const analysisCycleId = computed(() => {
   const id = Number(props.cycleId ?? props.memberPreferenceScope?.cycle_ref)
   return Number.isSafeInteger(id) && id > 0 ? id : null
 })
-const analysisScopeKey = computed(() => JSON.stringify([props.projectId, analysisCycleId.value, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, employeeSwitchEpoch.value]))
+const analysisScopeKey = computed(() => JSON.stringify([props.projectId, analysisCycleId.value, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.noticeKey, employeeSwitchEpoch.value]))
 function setAnalysisFilters(value: PerformanceMemberFilters) { analysisFilters.value = value }
 watch(() => props.node?.node_id, () => { evaluationTab.value = 'members' })
 const memberPanel = ref<InstanceType<typeof ProjectMemberListPanel> | null>(null)
@@ -238,7 +244,8 @@ const isCalibrationNode = computed(() => props.node?.node_type === 'calibration'
 const distributionTips = ref<PerformanceDistributionTips | null>(null)
 const distributionLoading = ref(false), distributionError = ref('')
 let distributionRequest = 0
-async function loadDistributionTips() {
+const traceDistribution = distributionTrace()
+async function loadDistributionTips(retry = false) {
   const request = ++distributionRequest
   const node = props.node
   const projectId = props.projectId
@@ -246,17 +253,18 @@ async function loadDistributionTips() {
   if (!node || node.node_type !== 'calibration' || !projectId) return
   distributionLoading.value = true
   try {
-    const tips = await performanceWorkbenchApi.taskDistributionTips(Number(projectId), node.node_id, node.phase_id || null, node.scope_key)
+    const tips = await traceDistribution(() => performanceWorkbenchApi.taskDistributionTips(Number(projectId), node.node_id, node.phase_id || null, node.scope_key), () => request !== distributionRequest, retry === true)
     if (request === distributionRequest) distributionTips.value = tips
   } catch (cause: any) {
     if (request === distributionRequest) distributionError.value = cause?.response?.status === 403 ? '无权查看当前任务的分布。' : '分布提示加载失败，请重试。'
   } finally { if (request === distributionRequest) distributionLoading.value = false }
 }
-watch(() => [props.node?.node_type, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.node?.scope_key && props.node?.status, props.projectId, employeeSwitchEpoch.value], loadDistributionTips, { immediate: true })
+watch(() => [props.node?.node_type, props.node?.node_id, props.node?.phase_id, props.node?.scope_key, props.node?.scope_key && props.node?.status, props.projectId, analysisCycleId.value, employeeSwitchEpoch.value], () => loadDistributionTips(), { immediate: true })
 onBeforeUnmount(() => { ++distributionRequest })
 
 const emit = defineEmits<{
   retry: []
+  'clear-notice-filter': []
   'open-node': [node: PerformanceReviewNode]
   'remind-evaluate': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; pendingCount: number }]
   'open-member': [payload: { node: PerformanceReviewNode; member: PerformanceReviewMemberContext; memberListEntry?: boolean }]

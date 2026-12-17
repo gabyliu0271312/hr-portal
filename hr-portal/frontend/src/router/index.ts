@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { useUserStore } from '@/stores/user'
-import { getPerformanceToken, getToken, PORTAL_TOKEN_KEY, setUnauthorizedHandler } from '@/api/client'
+import { getPerformanceToken, getToken, hasTabSession, PORTAL_TOKEN_KEY, setUnauthorizedHandler } from '@/api/client'
 import { performanceEntry, performanceHome, performanceReturnPath } from '@/utils/performanceFeishu'
 import { performanceApi } from '@/api/performance'
 import { canManagePerformanceSettings } from '@/utils/performanceSettingsAccess'
@@ -913,6 +913,7 @@ router.beforeEach(async (to) => {
     clearEmployeeSwitch()
     try { await identitySwitchApi.end(previous.session_id) } catch {}
   }
+  if (to.name === 'PerformanceFeishuEntry' && to.query.from !== 'portal' && !getPerformanceToken()) useUserStore().reset('performance')
   if (to.meta.public) return true
 
   const userStore = useUserStore()
@@ -936,6 +937,7 @@ router.beforeEach(async (to) => {
       return entry
     }
   }
+  if (isPerformance && to.query.open_in_browser === 'true') return entry
   const token = getToken()
 
   if (!token) {
@@ -948,6 +950,10 @@ router.beforeEach(async (to) => {
     if (!me) {
       return { name: 'Login', query: { redirect: to.fullPath } }
     }
+  }
+
+  if (isPerformance && userStore.canEnterPerformanceIndependently) {
+    return { path: performanceEntry, query: { ...entry.query, from: 'portal' } }
   }
 
   // 菜单级权限校验：requiredMenuCode 优先，menuCode 兜底
@@ -985,7 +991,7 @@ router.afterEach((to) => {
 })
 
 window.addEventListener('storage', event => {
-  if ((event.key === PORTAL_TOKEN_KEY || event.key === null) && !getPerformanceToken()) window.location.reload()
+  if ((event.key === PORTAL_TOKEN_KEY || event.key === null) && !hasTabSession()) window.location.reload()
 })
 
 setUnauthorizedHandler(standalone => {

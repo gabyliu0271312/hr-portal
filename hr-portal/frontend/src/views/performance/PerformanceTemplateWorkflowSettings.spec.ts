@@ -1,6 +1,8 @@
 import { config, flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { performanceTemplateApi, type PerformanceWorkflowNode } from '@/api/performance'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import PerformanceTemplateCreate from './PerformanceTemplateCreate.vue'
 import PerformanceTemplateWorkflowSettings from './PerformanceTemplateWorkflowSettings.vue'
 import PerformanceWorkflowStageIcon from './PerformanceWorkflowStageIcon.vue'
 import PerformanceInfoPopover from '@/components/performance/PerformanceInfoPopover.vue'
@@ -1136,13 +1138,22 @@ it('opens the usage dialog from the banner link and renders collapsible semester
     { semester_id: 2, semester_name: '2024年全年度绩效考核', activities: [{ project_id: 12, project_name: '北京项目', status: 'DRAFT' }] },
   ]
   const get = vi.spyOn(performanceTemplateApi, 'getWorkflow').mockResolvedValue({ template_id: 1, nodes, usage_summary: { cycle_count: 2, project_count: 3 }, editable_scope: { workflow: false, data_write_settings: false, reference_and_prompt_content: true }, ref_semester_activity: refSemesterActivity })
-  const wrapper = mount(PerformanceTemplateWorkflowSettings, { props: { templateId: 1 } })
+  const template = vi.spyOn(performanceTemplateApi, 'get').mockResolvedValue({
+    template_id: 1, name: '已有模板', description: '', language: 'zh-CN', english_enabled: false,
+    calculation_enabled: false, selected_rules: [], status: 'DRAFT',
+    created_at: '2026-08-01T00:00:00Z', updated_at: '2026-08-01T00:00:00Z',
+  })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: PerformanceTemplateCreate }] })
+  await router.push('/?template_id=1&step=workflow')
+  const wrapper = mount(PerformanceTemplateCreate, { global: { plugins: [router] } })
   await flushPromises()
+  expect(wrapper.getComponent(PerformanceTemplateWorkflowSettings).props('templateId')).toBe(1)
   expect(wrapper.get('.usage-banner').text()).toContain('2 个周期的项目')
   await wrapper.get('.banner-copy a').trigger('click')
   await flushPromises()
   expect(wrapper.get('.performance-dialog__header h2').text()).toBe('使用该模板的周期与项目')
-  const semesterHeads = wrapper.findAll('.template-usage__semester-head')
+  expect(wrapper.get('.performance-dialog__description').text()).toBe('共 2 个周期，3 个项目')
+  const semesterHeads = wrapper.findAll('.template-usage__period')
   expect(semesterHeads).toHaveLength(2)
   expect(semesterHeads.map(head => head.text())).toEqual(['2025年全年度绩效考核', '2024年全年度绩效考核'])
   // 默认全部展开
@@ -1160,6 +1171,7 @@ it('opens the usage dialog from the banner link and renders collapsible semester
   await wrapper.get('.performance-dialog__close').trigger('click')
   await flushPromises()
   expect(wrapper.find('.performance-dialog__header h2').exists()).toBe(false)
+  template.mockRestore()
   get.mockRestore()
   wrapper.unmount()
 })

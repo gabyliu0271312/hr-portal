@@ -344,6 +344,7 @@
   - Definition of done：本地实现/定向回归/构建完成，整卡保持未勾选；待真实API/SQL/浏览器验收完成后独立验收。
 
 - [ ] PM-T003-I07-F07 人员选择统一展示display_name（2026-11-09 用户确认）
+  - 2026-12-11 关注人详情读取：`GET focus-groups/{group_id}` 按组与周期返回 `followee_people`，具名管理入口再与可见范围取交集；不再为回显取整周期 options。缺失不可见沿用“人员信息不可用”，项目组仍无关注人。保留编辑与添加成员所需的候选查询，同次 options 调用仅加载一次周期快照。既有 `test_performance_focus_groups.py` 和 `FocusPeopleGroupCreate.spec.ts` 覆盖选定人员、不可见/未命中、空和重开；本地后端 39 通过、1 个 PostgreSQL 选跑跳过，前端 18 通过，未操作生产。
   - Goal：被评估人条件及共享人员选择器展示display_name，工号仅用于身份值与搜索，不用Token掩盖数据标签问题。
   - Required reading：Spec002基线、本功能spec/ui-interaction、F05、Spec012 UI门禁及现有PersonSelect/SearchSelect契约。
   - Allowed modifications：backend/app/performance/project_service.py、既有项目测试；frontend/components/performance/PerformancePersonSelect.vue、PerformanceSearchSelect.vue及既有PerformanceSearchSelect.spec.ts、PerformanceProjectDialog.vue、PerformanceReview360FeedbackPanel.vue；PerformanceProjectSettingsPage.vue/spec.ts；本功能既有文档。保护其他并行修改，不新增脚本/报告。
@@ -578,6 +579,8 @@ PM-T003-I01 + PM-T003-I03 -> PM-T003-I05
 - 验证：页面 Vitest 10/10 通过（3 项原回归、7 项勾选/展示/编辑链路）。npm run build 的 vue-tsc + Vite 通过（退出码 0），目标文件 git diff --check 通过。F01 原真实浏览器视觉验收保持未完成。本轮不改生产或数据库，未自动提交/推送本轮修复。
 
 ### PM-T003-I11-F02 项目管理员真实人员接入（2026-10-29）
+
+2026-12-11 更新：下述按姓名保存和去重为旧实现；当前工号写入、同名不混淆、待确认不授予和迁移 0338 规则以 [项目规格](spec.md) 的“项目管理员身份”与 [交互记录](ui-interaction.md) 为准。真实 ASGI＋隔离数据库已覆盖工号提交、拒绝、跨周期复制及重开；PC 使用合成接口验证 UI 与 PATCH，不代表已上线。发布前需在目标环境单独验证迁移、核对待确认项。
 
 - [x] PM-T003-I11-F02 项目管理员字段调用 PerformancePersonSelect
   - 用户明确：绩效管理后台 → 项目设置 → 编辑项目 → 项目管理员，完成真实人员接入并调用 `PerformancePersonSelect`。开工前已确认两项口径：`administrators` 继续保存 `display_name`（后端按显示姓名匹配的现有权限路径与历史名单不变）；可选人员取周期人员快照（`evaluator-options.people`），不新增全员查询接口。

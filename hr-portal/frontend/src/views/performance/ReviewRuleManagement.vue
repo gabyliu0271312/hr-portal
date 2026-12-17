@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { performanceReviewRuleApi, performanceTemplateApi, type PerformanceReviewRuleOption } from '@/api/performance'
+import { performanceReviewRuleApi, type PerformanceReviewRuleOption } from '@/api/performance'
 import { usePerformanceFilterDraft } from '@/composables/usePerformanceFilterDraft'
 import AddOutlinedIcon from '@/components/performance/AddOutlinedIcon.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -12,7 +12,7 @@ import PerformanceFilterActions from '@/components/performance/PerformanceFilter
 import ReviewRuleTable from '@/components/performance/ReviewRuleTable.vue'
 import type { PerformanceSearchSelectOption } from '@/components/performance/PerformanceSearchSelect.vue'
 import type { PerformanceFilterField as PerformanceFilterFieldDescriptor } from '@/components/performance/performanceFilterTypes'
-import type { ReviewRule } from '@/components/performance/reviewRuleTypes'
+import { loadReviewCreatorOptions as loadCreatorOptions, type ReviewRule } from '@/components/performance/reviewRuleTypes'
 
 const emit = defineEmits<{
   create: []
@@ -66,24 +66,6 @@ async function loadRules() {
   } finally {
     loading.value = false
   }
-}
-
-async function loadCreatorOptions(query: string): Promise<PerformanceSearchSelectOption[]> {
-  const people = await performanceTemplateApi.peopleOptions(query)
-  const options: PerformanceSearchSelectOption[] = []
-  const seen = new Set<string>()
-  for (const person of people) {
-    const name = person.display_name?.trim()
-    if (!name || seen.has(name)) continue
-    seen.add(name)
-    options.push({
-      value: person.employee_no,
-      label: name,
-      showAvatar: true, avatar_url: person.avatar_url, avatar_fallback_text: person.avatar_fallback_text,
-      searchText: `${name} ${person.employee_no}`,
-    })
-  }
-  return options
 }
 
 function toggleFilter(anchor?: HTMLElement) {
@@ -158,23 +140,23 @@ onMounted(() => { void loadRules() })
 
 <style scoped>
 .rule-create-button {
-  width: 80px;
-  height: 32px;
+  width: var(--performance-button-min-width);
+  height: var(--performance-button-height);
   flex: none;
   box-sizing: border-box;
-  padding: 4px 11px;
-  border-radius: 6px;
-  font-size: 14px;
+  padding: var(--spacing-1) var(--performance-button-padding-x);
+  border-radius: var(--performance-button-radius);
+  font-size: var(--performance-button-font-size);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--performance-button-line-height);
 }
 .rule-create-icon {
-  width: 14px;
-  height: 14px;
-  margin-right: 4px;
+  width: var(--font-size-md);
+  height: var(--font-size-md);
+  margin-right: var(--spacing-1);
 }
 .rule-create-label {
   position: relative;
-  top: 1px;
+  top: var(--ui-control-border-width);
 }
 </style>

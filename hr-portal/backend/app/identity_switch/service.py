@@ -176,10 +176,6 @@ async def find_employee(db, employee_no):
         fail("SWITCH_TARGET_NOT_FOUND", "员工不存在于当前统一人员名单", 404)
     if len(rows) != 1:
         fail("SWITCH_TARGET_AMBIGUOUS", "员工编号不唯一，不能切换", 409)
-    from app.performance.models import PerformanceProject
-    named_admin = await db.scalar(select(PerformanceProject.id).where(PerformanceProject.administrators.contains([rows[0]["display_name"]])).limit(1))
-    if named_admin is not None and await db.scalar(select(func.count()).select_from(table).where(name == rows[0]["display_name"])) != 1:
-        fail("SWITCH_TARGET_AMBIGUOUS", "项目管理员名单存在同名歧义，请先修正人员配置", 409)
     return dict(rows[0])
 
 

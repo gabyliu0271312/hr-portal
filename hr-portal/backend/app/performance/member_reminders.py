@@ -1,7 +1,7 @@
 """Employee-scoped adapter for the shared performance task reminder sender."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Literal
 
@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.integrations.feishu.models import FeishuNotificationLog
+from app.performance.batch_reminders import recent_reminder_ids
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.member_identity_service import hydrate_avatar_bindings
 from app.performance.models import (
@@ -34,6 +34,24 @@ def _request_cache(db: AsyncSession, name: str) -> dict:
         return {}
     cache = info.setdefault(name, {})
     return cache if isinstance(cache, dict) else {}
+
+
+async def reminder_snapshot_inputs(db, snapshot_id, cache):
+    if cache is None:
+        cache = {}
+    member_key = ('members', snapshot_id)
+    if member_key not in cache:
+        snapshot = await db.get(PerformanceProjectMemberSnapshot, snapshot_id)
+        members = (await db.execute(select(PerformanceProjectMember).where(
+            PerformanceProjectMember.snapshot_id == snapshot_id))).scalars().all()
+        cache[member_key] = (snapshot.source_snapshot_id, members)
+    source_id, members = cache[member_key]
+    people_key = ('people', source_id)
+    if people_key not in cache:
+        people = (await db.execute(select(PerformanceAuthorizationSnapshotPerson).where(
+            PerformanceAuthorizationSnapshotPerson.snapshot_id == source_id))).scalars().all()
+        cache[people_key] = {person.employee_no: person for person in people}
+    return members, cache[people_key]
 
 
 class MemberReminderBatchPayload(BaseModel):
@@ -101,7 +119,7 @@ async def preload_member_reminders(project, members, context, db, *, tasks=None,
         if source_snapshot_id not in authorization_cache:
             authorization_cache[source_snapshot_id] = await db.get(PerformanceAuthorizationSnapshot, source_snapshot_id)
     authorizations = {source_snapshot_id: authorization_cache[source_snapshot_id] for source_snapshot_id in source_snapshot_ids}
-    key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     _request_cache(db, "performance_member_reminder_preload")[key] = {
         "actor": actor if actor is not None else await shared.resolve_trusted_performance_actor(db, context, cycle_ref=project.cycle_ref),
         "snapshots": snapshots, "authorizations": authorizations,
@@ -285,7 +303,7 @@ async def _member_scope(project, employee_no, context, db, source_task_id=None, 
         return actor, snapshot, member, source, "source"
 
     scope_cache = _request_cache(db, "performance_member_reminder_management") if first_only else {}
-    scope_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    scope_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     management = scope_cache.get(scope_key)
     if management is None:
         managed = await shared._can_manage_project_like_overview(context, project, db)
@@ -338,11 +356,15 @@ async def _member_tasks(project, employee_no, context, db, source_task_id=None, 
     from app.performance import projects_router as shared
     from app.integrations.feishu.notification_service import _global_delivery_mode
 
+    from app.performance.self_exclusion import excluded_employee_nos
+
+    if employee_no in await excluded_employee_nos(db, context, project.cycle_ref):
+        raise HTTPException(403, "PROJECT_MEMBER_REMIND_FORBIDDEN")
     preload_cache = _request_cache(db, "performance_member_reminder_preload")
-    preload_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    preload_key = (project.id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     preloaded = preload_cache.get(preload_key) if first_only else None
     scope_cache = _request_cache(db, "performance_member_reminder_scope") if first_only else {}
-    scope_key = (project.id, employee_no, source_task_id, context.subject_type, context.subject_id, context.effective_employee_no, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
+    scope_key = (project.id, employee_no, source_task_id, context.subject_type, context.subject_id, context.effective_employee_no, context.operator_user_id, context.switch_session_id, context.management_role, context.management_cycle_id, context.management_project_id)
     scoped = scope_cache.get(scope_key)
     if scoped is None:
         scoped = await _member_scope(project, employee_no, context, db, source_task_id, preloaded=preloaded, first_only=first_only)
@@ -460,6 +482,19 @@ async def can_remind_member(project, employee_no, context, db, source_task_id=No
     return any(receivers for _task, _node, receivers, _handlers in candidates)
 
 
+async def calibration_result_reminder_task_id(project, source, final_node, context, db):
+    try:
+        *_scope, candidates = await _member_tasks(project, source.target_employee_no, context, db,
+            source_task_id=source.id, node_id=final_node.node_id)
+    except HTTPException as exc:
+        if exc.status_code in {403, 404}:
+            return None
+        raise
+    targets = {task.id for task, node, receivers, _handlers in candidates
+               if receivers and node.id == final_node.id and task.task_kind == "evaluation"}
+    return targets.pop() if len(targets) == 1 else None
+
+
 @router.get("/projects/{project_id}/members/{employee_no}/reminder-tasks")
 async def project_member_reminder_tasks(
     project_id: int,
@@ -542,13 +577,7 @@ async def project_member_remind_batch(
     task_ids = list(dict.fromkeys(payload.task_ids))
     recent = set()
     if payload.skip_recently_reminded and allowed:
-        recent = set((await db.execute(select(FeishuNotificationLog.biz_id).where(
-            FeishuNotificationLog.biz_type == "performance_task_reminder",
-            FeishuNotificationLog.biz_id.in_([str(task_id) for task_id in task_ids if task_id in allowed]),
-            FeishuNotificationLog.is_test.is_(False),
-            FeishuNotificationLog.status == "success",
-            FeishuNotificationLog.created_at >= datetime.now(UTC) - timedelta(hours=6),
-        ))).scalars().all())
+        recent = set((await db.execute(recent_reminder_ids(task_id for task_id in task_ids if task_id in allowed))).scalars().all())
     accepted, skipped, failed, preview, errors = [], [], [], [], []
     for task_id in task_ids:
         if task_id not in allowed or str(task_id) in recent:
@@ -566,7 +595,8 @@ async def project_member_remind_batch(
         outcomes = []
         for handler in receivers:
             notification_task = SimpleNamespace(id=task.id, handler_ref=handler, member_snapshot_id=task.member_snapshot_id, target_employee_no=task.target_employee_no, task_kind=task.task_kind, phase_id=getattr(task, "phase_id", ""), available_at=task.available_at, due_at=task.due_at)
-            outcomes.append(await shared._send_performance_task_reminder(notification_task, project, node, context, db))
+            delivery = await shared._send_performance_task_reminder(notification_task, project, node, context, db)
+            outcomes.append(delivery[:2])
         if all(ok for ok, _error in outcomes):
             accepted.append(task_id)
             delivery_status = "sent"

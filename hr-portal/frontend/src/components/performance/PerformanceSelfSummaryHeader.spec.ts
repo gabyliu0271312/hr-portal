@@ -13,7 +13,7 @@ describe('PerformanceSelfSummaryHeader visibility data', () => {
           direct_supervisor_name: '不应回退展示',
           profile_fields: [
             { key: 'department', label: '部门', value: '研发中心' },
-            { key: 'position_level', label: '职级', value: 'P6' },
+            { key: 'position_level', label: '岗级', value: 'P6' },
           ],
         },
       },
@@ -38,7 +38,7 @@ describe('PerformanceSelfSummaryHeader visibility data', () => {
         { key: 'department', label: '部门', value: '研发中心' },
         { key: 'direct_supervisor', label: '直属上级', value: '经理一' },
         { key: 'hire_date', label: '入职日期', value: '2017-11-01' },
-        { key: 'position_level', label: '职级', value: 'P6' },
+        { key: 'position_level', label: '岗级', value: 'P6' },
         { key: 'direct_supervisor', label: '直属上级', value: '' },
         { key: 'hire_date', label: '入职日期', value: '' },
       ],

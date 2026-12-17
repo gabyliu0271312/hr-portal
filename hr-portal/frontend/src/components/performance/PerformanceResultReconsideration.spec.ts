@@ -4,6 +4,9 @@ import { projectManagementApi, type PerformanceReconsiderationStatus } from '@/a
 import Panel from './PerformanceResultReconsideration.vue'
 import Menu from './PerformanceResultReconsiderationMenu.vue'
 import panelSource from './PerformanceResultReconsideration.vue?raw'
+import { readFileSync } from 'node:fs'
+
+const tokens = readFileSync('src/styles/tokens.css', 'utf8')
 
 const state = (overrides: Partial<PerformanceReconsiderationStatus> = {}): PerformanceReconsiderationStatus => ({ id: null, version: null, node_id: 'appeal', window_open: true, can_submit: true, can_edit: false, can_withdraw: false, deadline_at: '2099-11-11T10:00:00Z', withdrawn_at: null, prompt: '模板配置提示文案', instruction: '模板配置填写说明', handler_label: 'HRBP', reason: null, submitted_at: null, ...overrides })
 const submitted = () => state({ id: 1, version: 2, can_submit: false, can_edit: true, can_withdraw: true, reason: '<p>原理由</p>', submitted_at: '2026-11-10T08:00:00Z' })
@@ -35,7 +38,8 @@ describe('employee result reconsideration', () => {
     expect(notice.get('.reconsideration-completion__heading').text()).toBe('已完成')
     expect(notice.get('p').text()).toBe('你的复议已于 2026-11-16 11:04（GMT+8） 处理完成，最终结果如下')
     expect(notice.attributes('role')).toBe('status')
-    expect(notice.attributes('style')).toContain('background-color: rgb(228, 250, 225)')
+    expect(notice.attributes('style')).toContain('background-color: var(--performance-prompt-success-background)')
+    expect(tokens).toContain('--performance-prompt-success-background: #e4fae1;')
     expect(notice.find('svg').exists()).toBe(true)
     expect(wrapper.find('.reconsideration-banner').exists()).toBe(false)
     expect(wrapper.find('button').exists()).toBe(false)

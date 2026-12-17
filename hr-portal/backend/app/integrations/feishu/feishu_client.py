@@ -19,7 +19,6 @@ from contextvars import ContextVar
 from functools import lru_cache
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import unquote
 
 import httpx
 
@@ -101,6 +100,19 @@ class FeishuClient:
         self._app_secret = app_secret
         self._token: str | None = None
         self._token_expires_at: float = 0.0
+        self._read_client = None
+
+    async def _read_api(self, method, url, **kwargs):
+        if self._read_client is None:
+            self._read_client = httpx.AsyncClient(timeout=10.0, limits=httpx.Limits(keepalive_expiry=30))
+            _open_read_clients.add(self)
+        return await self._read_client.send(httpx.Request(method, url, **kwargs))
+
+    async def close_reads(self):
+        if self._read_client is not None:
+            await self._read_client.aclose()
+            self._read_client = None
+            _open_read_clients.discard(self)
 
     @classmethod
     def from_settings(cls) -> "FeishuClient":
@@ -160,11 +172,10 @@ class FeishuClient:
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json; charset=utf-8",
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                f"{FEISHU_OPEN_API}/contact/v3/users/batch_get_id",
-                params={"user_id_type": "open_id"}, json=payload, headers=headers,
-            )
+        resp = await self._read_api(
+            "POST", f"{FEISHU_OPEN_API}/contact/v3/users/batch_get_id",
+            params={"user_id_type": "open_id"}, json=payload, headers=headers,
+        )
         try:
             data = resp.json()
         except ValueError as exc:
@@ -174,25 +185,21 @@ class FeishuClient:
             raise FeishuClientError(f"飞书接口错误: {msg} (code={data.get('code')})", data.get("code", -1))
         return data
 
-    async def get_json(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """通用 GET，携带 tenant_access_token（供 OKR 等只读 OpenAPI 使用）。
-
-        与 _post 的差异：只读接口不投递消息，因此不受通知投递保险丝约束；
-        身份切换期间仍然禁止调用，避免串号读取他人数据。
-        """
+    async def get_json(self, path: str, params: dict[str, Any] | None = None, *, user_token: str | None = None) -> dict[str, Any]:
         from app.identity_switch.service import current_switch
         if current_switch.get() is not None:
-            scope = _current_okr_read_scope()
-            match = re.fullmatch(r"/okr/v1/users/([^/?#]+)/okrs", path)
-            if scope is None or match is None or unquote(match.group(1)) not in scope.open_ids or (params or {}).get("user_id_type") != "open_id":
-                raise FeishuClientError("身份切换期间仅允许读取已授权用户的OKR接口")
-        token = await self._ensure_token()
+            raise FeishuClientError("身份切换期间禁止读取飞书数据")
+        if path.startswith("/okr/") and path != "/okr/v1/periods":
+            if not user_token or not re.fullmatch(r"/okr/v1/users/[^/?#]+/okrs", path):
+                raise FeishuClientError("读取 OKR 必须使用查看人授权")
+            token = user_token
+        else:
+            token = await self._ensure_token()
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json; charset=utf-8",
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(f"{FEISHU_OPEN_API}{path}", params=params or {}, headers=headers)
+        resp = await self._read_api("GET", f"{FEISHU_OPEN_API}{path}", params=params or {}, headers=headers)
         try:
             data = resp.json()
         except ValueError as exc:  # 非 JSON（网关错误页等）
@@ -295,6 +302,10 @@ class FeishuClient:
         return data
 
     # ===== 用户信息 =====
+
+    async def get_user_names(self, open_ids):
+        data = await self.get_json('/contact/v3/users/batch', {'user_id_type': 'open_id', 'user_ids': open_ids})
+        return data['data']['items']
 
     async def get_user_info(self, open_id: str) -> dict:
         """根据 open_id 获取用户信息（用于验证 ID 有效性）。"""
@@ -609,9 +620,46 @@ def _card_progress_bar(percent: int) -> dict:
 
 
 
+@dataclass(frozen=True)
+class CardPerson:
+    name: str
+    open_id: str | None
+
+
+def _people_card_content(content):
+    if not isinstance(content, list):
+        return content, False
+    rendered = []
+    has_mention = False
+    for part in content:
+        if isinstance(part, CardPerson):
+            if isinstance(part.open_id, str) and re.fullmatch(r"ou_[A-Za-z0-9_-]+", part.open_id):
+                rendered.append(f"<at id={part.open_id}></at>")
+                has_mention = True
+                continue
+            part = " ".join(part.name.split()).translate(str.maketrans({char: "\\" + char for char in "\\`*_~[]<>&"}))
+        rendered.append(re.sub(r"<(?=\s*/?\s*at\b)", "&lt;", part, flags=re.IGNORECASE))
+    return "".join(rendered), has_mention
+
+
+def _people_card(title, content, button=None):
+    import json
+
+    elements = [{"tag": "markdown", "content": content or " "}]
+    if button is not None:
+        label, url = button
+        elements.extend([
+            {"tag": "hr"},
+            {"tag": "button", "text": {"tag": "plain_text", "content": label}, "type": "primary",
+             "behaviors": [{"type": "open_url", "default_url": url}]},
+        ])
+    return json.dumps({"schema": "2.0", "header": {"title": {"tag": "plain_text", "content": title or "通知"},
+        "template": "blue"}, "body": {"elements": elements}}, ensure_ascii=False)
+
+
 def build_markdown_card(
     title: str,
-    content: str,
+    content: str | list[str | CardPerson],
 ) -> str:
     """构建只包含标题和正文的飞书交互式卡片。
 
@@ -620,6 +668,9 @@ def build_markdown_card(
     """
     import json
 
+    content, has_mention = _people_card_content(content)
+    if has_mention:
+        return _people_card(title, content)
     card = {
         "config": {"wide_screen_mode": True},
         "header": {
@@ -637,7 +688,7 @@ def build_markdown_card(
 
 def build_action_card(
     title: str,
-    content: str,
+    content: str | list[str | CardPerson],
     button_text: str = "查看详情",
     button_url: str = "",
 ) -> str:
@@ -658,6 +709,9 @@ def build_action_card(
     """
     import json
 
+    content, has_mention = _people_card_content(content)
+    if has_mention:
+        return _people_card(title, content, (button_text, button_url))
     elements = [
         {
             "tag": "div",
@@ -713,6 +767,14 @@ def get_performance_feishu_client() -> FeishuClient:
     if app_id == (settings.FEISHU_APP_ID or "").strip():
         raise FeishuClientError("PERFORMANCE_FEISHU_APP_NOT_INDEPENDENT")
     return _performance_client(app_id, secret)
+
+
+_open_read_clients = set()
+
+
+async def close_feishu_reads():
+    for client in tuple(_open_read_clients):
+        await client.close_reads()
 
 
 def get_feishu_client() -> FeishuClient:

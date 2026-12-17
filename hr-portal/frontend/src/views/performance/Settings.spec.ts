@@ -54,7 +54,7 @@ describe('字段设置主页面', () => {
       '详情页顶部字段设置', '筛选设置', '部门字段搜索设置', '管理者的判定标准设置',
     ])
     expect(wrapper.findAll('.field-settings-summary')[0].findAll('.ui-tag').map(node => node.text())).toEqual([
-      '部门', '职级', '序列', '直属上级', '入职日期',
+      '部门', '岗级', '序列', '直属上级', '入职日期',
     ])
     expect(wrapper.get('.field-settings-summary__filters').text()).toContain('直属上级（默认筛选）')
     expect(wrapper.get('.field-settings-summary__filters').text()).toContain('绩效结果最近变更时间')
@@ -81,7 +81,7 @@ describe('字段设置主页面', () => {
     expect(detailApi.save).toHaveBeenCalledWith(saved)
     expect(detailApi.get).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('.field-settings-summary')[0].findAll('.ui-tag').map(node => node.text())).toEqual([
-      '部门', '职级', '序列', '直属上级', '入职日期', '职务',
+      '部门', '岗级', '序列', '直属上级', '入职日期', '职务',
     ])
     expect(dialog.props('modelValue')).toBe(false)
     wrapper.unmount()

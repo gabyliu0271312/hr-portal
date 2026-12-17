@@ -15,7 +15,7 @@ export const reviewer360ConfirmColumns = [
   { key: 'due_at', label: '截止时间' },
   { key: 'completion', label: '360°评估率' },
   { key: 'job_sequence', label: '序列' },
-  { key: 'position_level', label: '职级' },
+  { key: 'position_level', label: '岗级' },
 ]
 
 export const communicationColumns = [
@@ -25,9 +25,9 @@ export const communicationColumns = [
   { key: 'rating', label: '绩效评级' },
   { key: 'completion', label: '360°评估率' },
   { key: 'job_sequence', label: '序列' },
-  { key: 'position_level', label: '职级' },
+  { key: 'position_level', label: '岗级' },
   { key: 'hire_date', label: '入职日期' },
   { key: 'department', label: '所属部门' },
   { key: 'employee_type', label: '员工类型' },
-  { key: 'previous_position_level', label: '上期职级' },
+  { key: 'previous_position_level', label: '上期岗级' },
 ]

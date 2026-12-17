@@ -11,9 +11,9 @@ from app.auth.password import hash_password, is_strong_enough, verify_password
 from app.core.config import settings
 from app.core.db import get_session
 from app.auth import performance_feishu_oauth as oauth
-from app.auth.performance_employee import match_open_id, refresh_directory
+from app.auth.performance_employee import can_enter_independently, match_open_id, refresh_directory, trusted_portal_user
 from app.auth.router import FeishuUrlOut
-from app.core.deps import bearer_scheme
+from app.core.deps import bearer_scheme, current_user
 from app.core.jwt import (TOKEN_SUBJECT_TYPE_PORTAL_USER, create_access_token, create_performance_employee_token,
                           create_performance_system_access_token, decode_token_payload)
 from app.performance.auth_context import (
@@ -24,6 +24,7 @@ from app.performance.auth_context import (
     resolve_trusted_performance_actor,
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows
 from app.performance.models import (
     PerformanceRole,
     PerformanceRoleAssignment,
@@ -61,7 +62,7 @@ class PerformanceRoleGrantOut(BaseModel):
     scope_ref: str
 
 
-class PerformanceAccessContextOut(BaseModel):
+class PerformanceAccessContextOut(PersonAvatarFields):
     subject_type: str
     subject_id: int
     display_name: str
@@ -173,18 +174,33 @@ async def performance_feishu_url(request: Request, response: Response, db: Async
     return await oauth.start_login(db, response)
 
 
+@router.get("/feishu/portal-url", response_model=FeishuUrlOut)
+async def performance_portal_url(request: Request, response: Response, user: User = Depends(current_user),
+                                 db: AsyncSession = Depends(get_session)):
+    _reject_switch_header(request)
+    if not await can_enter_independently(db, user):
+        raise HTTPException(403, "当前账号不能独立进入绩效")
+    return await oauth.start_login(db, response, user.id)
+
+
 @router.post("/feishu/callback", response_model=PerformanceLoginOut)
 async def performance_feishu_callback(payload: PerformanceFeishuCallback, request: Request, response: Response,
                                       db: AsyncSession = Depends(get_session)):
     _reject_switch_header(request)
     verifier = request.cookies.get(oauth.COOKIE)
     await oauth.consume_challenge(db, payload.state, verifier)
-    open_id = await oauth.exchange_open_id(payload.code, verifier)
-    roster_id, binding = await match_open_id(db, open_id)
-    token = create_performance_employee_token(roster_id, binding)
+    open_id, grant = await oauth.exchange_employee(payload.code, verifier)
+    person, binding = await match_open_id(db, open_id)
+    if payload.state.startswith('p.'):
+        user = await trusted_portal_user(db, person)
+        if not user or payload.state != oauth.portal_state(verifier, user.id):
+            raise HTTPException(403, "当前飞书员工与 Portal 登录账号不一致")
+    token = create_performance_employee_token(person.id, binding)
+    claims = decode_token_payload(token)
+    await oauth.retain_okr_grant(db, claims, person.employee_no, open_id, grant)
     response.delete_cookie(oauth.COOKIE, path=oauth.COOKIE_PATH)
     response.headers["Cache-Control"] = "no-store"
-    return PerformanceLoginOut(access_token=token, expires_at=datetime.fromtimestamp(decode_token_payload(token)["exp"], UTC))
+    return PerformanceLoginOut(access_token=token, expires_at=datetime.fromtimestamp(claims["exp"], UTC))
 
 
 @router.post("/switch-to-portal", response_model=PerformanceLoginOut)
@@ -199,15 +215,24 @@ async def switch_to_portal(request: Request, response: Response,
     if expires <= datetime.now(UTC):
         raise HTTPException(401, "登录态已过期")
     token = creds.credentials if payload.get("subject_type", TOKEN_SUBJECT_TYPE_PORTAL_USER) == TOKEN_SUBJECT_TYPE_PORTAL_USER else create_access_token(context.subject_id, expires_at=expires)
+    await oauth.forget_okr_grant(db, payload, context.effective_employee_no)
     response.headers["Cache-Control"] = "no-store"
     return PerformanceLoginOut(access_token=token, expires_at=expires)
+
+
+@router.post("/feishu/logout", status_code=204)
+async def performance_feishu_logout(request: Request, context: PerformanceAccessContext = Depends(get_performance_access_context),
+                                    db: AsyncSession = Depends(get_session)):
+    _reject_switch_header(request)
+    await oauth.forget_okr_grant(db, request.state.performance_token_payload, context.effective_employee_no)
 
 
 @router.get("/context", response_model=PerformanceAccessContextOut)
 async def get_context(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
 ) -> PerformanceAccessContextOut:
-    return PerformanceAccessContextOut(
+    result = PerformanceAccessContextOut(
         subject_type=context.subject_type,
         subject_id=context.subject_id,
         display_name=context.display_name,
@@ -228,6 +253,9 @@ async def get_context(
         operator_user_id=context.operator_user_id,
         switch_session_id=context.switch_session_id,
     )
+    if context.feishu_employee_session:
+        await hydrate_avatar_rows(db, [result], id_field="effective_employee_no")
+    return result
 
 
 @router.get("/identity-links", response_model=list[PerformanceIdentityLinkOut])

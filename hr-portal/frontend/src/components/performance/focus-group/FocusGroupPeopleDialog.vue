@@ -30,6 +30,7 @@ const props = defineProps<{
   columns?: PerformanceTableColumn[]
   groups?: PerformancePeopleGroup[]
   rows: PerformanceFocusGroupChangePerson[]
+  showMemberAvatar?: boolean
   useMemberPicker?: boolean
   memberSearchKey?: string
   total?: number
@@ -228,7 +229,7 @@ function close() {
           <span class="focus-group-people-total">共 {{ resultCount }} 条</span>
         </template>
         <template #cell="{ row, column }">
-          <PerformanceMemberIdentity v-if="props.groups && (column.key === 'display_name' || column.key === 'direct_supervisor_name') && row[column.key]" v-bind="personAvatarProps(column.key === 'display_name' ? row : { avatar_url: row.direct_supervisor_avatar_url, avatar_fallback_text: row.direct_supervisor_avatar_fallback_text })" :display-name="row[column.key]" size="sm" :style="column.key === 'display_name' && grouped ? { paddingLeft: `calc(${row.__depth} * var(--performance-people-group-indent))` } : undefined" />
+          <PerformanceMemberIdentity v-if="row[column.key] && ((column.key === 'display_name' && (props.showMemberAvatar || props.groups)) || (column.key === 'direct_supervisor_name' && props.groups))" v-bind="personAvatarProps(column.key === 'display_name' ? row : { avatar_url: row.direct_supervisor_avatar_url, avatar_fallback_text: row.direct_supervisor_avatar_fallback_text })" :display-name="row[column.key]" size="sm" :style="column.key === 'display_name' && grouped ? { paddingLeft: `calc(${row.__depth} * var(--performance-people-group-indent))` } : undefined" />
           <span v-else-if="column.key === 'leaf_department'">{{ leafDepartment(row as PerformanceFocusGroupChangePerson) || '--' }}</span>
           <span v-else>{{ (row as PerformanceFocusGroupChangePerson)[column.key as keyof PerformanceFocusGroupChangePerson] || '--' }}</span>
         </template>

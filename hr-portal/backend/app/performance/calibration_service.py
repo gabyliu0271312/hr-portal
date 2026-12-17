@@ -214,6 +214,7 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
     from sqlalchemy import select
     from app.performance.models import PerformanceProjectNodeSnapshot, PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceAuthorizationSnapshotPerson, PerformanceNodeTask, PerformanceNodeTaskAuthorization
     from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
+    from app.performance.calibration_workspace_service import responsibility_completed
     from app.performance.project_service import _parse_time
     nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id, PerformanceProjectNodeSnapshot.node_type == "calibration").order_by(PerformanceProjectNodeSnapshot.id).with_for_update().execution_options(populate_existing=True))).scalars().all())
     snapshot = await db.scalar(select(PerformanceProjectMemberSnapshot).where(PerformanceProjectMemberSnapshot.project_id == project.id).order_by(PerformanceProjectMemberSnapshot.id.desc()))
@@ -304,7 +305,10 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
             if assignment is None:
                 task.revoked_at = now
                 outcome["revoked_tasks"] += 1
-                notify.add(task.handler_ref)
+                window = calibration_phase_window(old_flow, node, task.phase_id)
+                start, end = (task.available_at, task.due_at) if window is None else (_parse_time(window.get("start_at")), _parse_time(window.get("end_at")))
+                if start is not None and end is not None and start <= now < end and not responsibility_completed(task, node):
+                    notify.add(task.handler_ref)
                 PerformanceAuditService(db).append_event(AuditEventInput(event_type="CALIBRATION_TASK_REVOKED", cycle_ref=project.cycle_ref, actor_type=actor_type, actor_ref=str(actor_id), employee_no=task.target_employee_no, subject_type="PERFORMANCE_NODE_TASK", subject_ref=str(task.id), after_state={"reason": "calibration_source_removed", "project_id": project.id, "revoked_at": now.isoformat()}))
             records = list((await db.execute(select(PerformanceNodeTaskAuthorization).where(PerformanceNodeTaskAuthorization.task_id == task.id, PerformanceNodeTaskAuthorization.status == "ACTIVE").with_for_update())).scalars().all())
             by_record = {record.id: record for record in records}
@@ -334,18 +338,29 @@ async def apply_calibration_delta(db, project, old_flow, new_flow, *, actor_type
     return outcome, notify
 
 
-async def notify_revoked_calibrators(db, project, handlers):
-    from app.integrations.feishu.notification_service import send_notification
+CALIBRATION_REMOVED_TITLE = "校准任务已被删除"
+CALIBRATION_REMOVED_BODY = "{{actor_name}} 删除了你的校准任务，你无需再完成该任务，但已修改的绩效结果仍然生效。"
+
+
+async def notify_revoked_calibrators(db, project, handlers, *, actor_name, cycle_id):
+    from app.integrations.feishu.notification_service import send_formal_performance_notification as send_notification
     from app.integrations.feishu.receiver_resolver import performance_notification_config
-    from app.integrations.feishu.schemas import MessageConfig
+    from app.integrations.feishu.schemas import CardButtonConfig, MessageConfig
+    from app.performance.lifecycle_notifications import PERFORMANCE_CARD_BUTTON, performance_notice_url
+
+    url = performance_notice_url(f"/performance/workbench?cycle_id={cycle_id}") if cycle_id else None
+    if not url or not actor_name:
+        return [{"employee_no": handler, "status": "failed", "errors": ["CALIBRATION_NOTICE_CONTEXT_MISSING"]} for handler in sorted(handlers)]
     results = []
     for handler in sorted(handlers):
         try:
-            config = await performance_notification_config(db, handler, message=MessageConfig(title_template="校准任务已删除", content_template="绩效项目“{{project_name}}”中你的部分校准任务已删除，请查看最新任务。"))
+            config = await performance_notification_config(db, handler,
+                message=MessageConfig(title_template=CALIBRATION_REMOVED_TITLE, content_template=CALIBRATION_REMOVED_BODY),
+                card_button=CardButtonConfig(enabled=True, text=PERFORMANCE_CARD_BUTTON, url=url))
             if config is None:
                 results.append({"employee_no": handler, "status": "recipient_unmapped"})
                 continue
-            result = await send_notification(config, {"project_name": project.name}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
+            result = await send_notification(config, {"actor_name": actor_name}, db, biz_type="performance_calibration_revoked", biz_id=f"{project.id}:{handler}:{datetime.now(UTC).isoformat()}")
             await db.commit()
             results.append({"employee_no": handler, "status": result.status, "errors": result.errors})
         except Exception:
@@ -406,7 +421,23 @@ def _relations(employee_no, calibrator, people):
     return set()
 
 
-def match_calibration_rule(rule, people, member_nos):
+def visible_calibration_rule(rule, excluded):
+    rule = {**rule, "scope_groups": deepcopy(rule["scope_groups"])} if "scope_groups" in rule else dict(rule)
+    for group in rule.get("scope_groups") or []:
+        for condition in group.get("conditions") or []:
+            if condition.get("field") in {"employee", "person"}:
+                condition["values"] = [value for value in condition.get("values") or [] if str(value).strip() not in excluded]
+    return rule
+
+
+def calibration_skipped_for_self(node, employee_no):
+    phases = ((getattr(node, "config", None) or {}).get("calibration") or {}).get("phases") or []
+    return any(employee_no in source.get("self_excluded", ()) for phase in phases for source in phase.get("rule_sources") or []) and not any(
+        item["employee_no"] == employee_no for phase in phases for item in phase.get("assignments") or []
+    )
+
+
+def match_calibration_rule(rule, people, member_nos, *, self_matches=None):
     groups = rule.get("subject_groups") or []
     scope_groups = [] if rule.get("scope", "PROJECT_ALL") == "PROJECT_ALL" else rule.get("scope_groups") or []
     references = {value for group in groups for condition in group["conditions"] for value in condition["values"]}
@@ -427,8 +458,13 @@ def match_calibration_rule(rule, people, member_nos):
                 in_scope = False
                 for index, group in enumerate(scope_groups):
                     if all(_matches_scope(employee_no, condition, people, relations) for condition in group["conditions"]):
-                        scope_members[index].add(employee_no)
+                        if handler != employee_no:
+                            scope_members[index].add(employee_no)
                         in_scope = True
+            if in_scope and handler == employee_no:
+                if self_matches is not None:
+                    self_matches.append(employee_no)
+                continue
             if in_scope:
                 effective_handlers.add(handler)
                 selected.add(employee_no)
@@ -461,13 +497,15 @@ def resolve_calibration(node, settings, people, member_nos, *, require_complete=
                 if require_complete:
                     raise ValueError("请明确指定校准人，不能使用空白校准规则启动项目")
                 continue
-            rule_assignments = match_calibration_rule(rule, people, member_nos)["assignments"]
+            self_matches = []
+            rule_assignments = match_calibration_rule(rule, people, member_nos, self_matches=self_matches)["assignments"]
             for item in rule_assignments:
                 key = (item["handler_ref"], item["employee_no"])
                 assignment = assignments.setdefault(key, {**item, "allow_authorize": False, "source_rule_ids": []})
                 assignment["allow_authorize"] |= item["allow_authorize"]
                 assignment["source_rule_ids"].append(rule_id)
-            sources.append({"rule_id": rule_id, "rule": deepcopy(rule), "assignments": rule_assignments})
+            sources.append({"rule_id": rule_id, "rule": deepcopy(rule), "assignments": rule_assignments,
+                            **({"self_excluded": self_matches} if self_matches else {})})
         result.append({"phase_id": phase_id, "rule_sources": sources, "assignments": [assignments[key] for key in sorted(assignments)]})
     assigned = {item["employee_no"] for phase in result for item in phase["assignments"]}
     return {"role_code": CALIBRATOR_ROLE_CODE, "evaluated_count": len(member_nos), "assigned_count": len(assigned), "unassigned_count": len(set(member_nos) - assigned), "phases": result}
@@ -497,6 +535,8 @@ def extend_calibration_member(node, flow, people, old_member_nos, employee_no):
         delta = resolve_calibration({"node_id": node.node_id}, delta_flow, people, [employee_no], require_complete=True)["phases"][0]
         for source, added in zip(sources, delta["rule_sources"]):
             source["assignments"].extend(added["assignments"])
+            if added.get("self_excluded"):
+                source["self_excluded"] = sorted(set(source.get("self_excluded", ())) | set(added["self_excluded"]))
         phase["rule_sources"] = sources
         phase["assignments"] = aggregate_sources(sources)
         delta_phases.append(delta)

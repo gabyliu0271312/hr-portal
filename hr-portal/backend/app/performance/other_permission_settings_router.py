@@ -15,6 +15,7 @@ from app.performance.auth_context import (
 )
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.cycles_router import HrbpOrganizationNode, _load_hrbp_options
+from app.performance.member_identity_service import PersonAvatarFields, hydrate_avatar_rows
 from app.performance.models import PerformanceOtherPermissionSetting
 from app.performance.hrbp_scope_service import HrbpInvisibleRule, legacy_invisible_rules, load_hrbp_roster_people, setting_invisible_rules
 
@@ -37,7 +38,7 @@ DEFAULT_MANAGER_REMINDER_NODE_TYPES = [
 ]
 
 
-class OtherPermissionPersonOut(BaseModel):
+class OtherPermissionPersonOut(PersonAvatarFields):
     employee_no: str
     display_name: str
     department: str | None = None
@@ -198,11 +199,11 @@ async def _response(
 ) -> OtherPermissionSettingsOut:
     people_options, organization_tree = await _load_options(db)
     rules = setting_invisible_rules(setting)
-    selected_refs = {
+    rule_people = {
         value for rule in rules for condition in rule["conditions"]
         if condition["field"] in {"employee", "directLeader"} for value in condition["values"]
     }
-    selected_refs.update(str(ref).strip() for ref in (setting.hrbp_invisible_people or []) if str(ref).strip())
+    selected_refs = rule_people.union(str(ref).strip() for ref in (setting.hrbp_invisible_people or []) if str(ref).strip())
     for permission in setting.hrbp_permissions or []:
         selected_refs.add(str(permission.get("hrbp") or "").strip())
         selected_refs.update(permission.get("invisible_people") or [])
@@ -213,6 +214,8 @@ async def _response(
         roster_by_no = {person.employee_no: person for person in roster_people}
         for ref in sorted(missing_refs):
             person = roster_by_no.get(ref)
+            if person is None:
+                rule_people.discard(ref)
             option = OtherPermissionPersonOut(
                 employee_no=ref,
                 display_name=person.display_name if person else ref,
@@ -220,6 +223,8 @@ async def _response(
             )
             people_options.append(option)
             labels[ref] = option
+    scope_options = {ref: labels[ref].model_copy() for ref in rule_people}
+    await hydrate_avatar_rows(db, scope_options.values())
     permissions = _serialize_hrbp_permissions(list(setting.hrbp_permissions or []), labels)
     legacy_refs = [str(value).strip() for value in (setting.hrbp_invisible_people or []) if str(value).strip()]
     return OtherPermissionSettingsOut(
@@ -227,7 +232,7 @@ async def _response(
         hrbp_invisible_people=[_person(ref, labels) for ref in legacy_refs],
         hrbp_invisible_rules=rules,
         hrbp_permissions=permissions,
-        people_options=people_options,
+        people_options=[scope_options.get(person.employee_no, person) for person in people_options],
         organization_tree=organization_tree,
         manager_reminder_enabled=setting.manager_reminder_enabled,
         manager_reminder_node_types=list(setting.manager_reminder_node_types if setting.manager_reminder_node_types is not None else DEFAULT_MANAGER_REMINDER_NODE_TYPES),

@@ -136,13 +136,27 @@ describe('reviewer 360 business tasks', () => {
     expect(load).toHaveBeenCalledTimes(1)
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('readonly')
     expect(wrapper.getComponent(stubs.PerformanceReview360InvitePanel).props('readonly')).toBe(true)
-    load.mockResolvedValueOnce(snapshot).mockResolvedValueOnce(editable)
+    load.mockResolvedValueOnce(editable)
     wrapper.getComponent({ name: 'PerformanceReviewCompletionNotice' }).vm.$emit('edit')
     await flushPromises()
     expect(load).toHaveBeenLastCalledWith('8', undefined, { view: 'edit' })
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('edit')
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('sections')[0].elements[0].data.version).toBe('editable-current')
   })
+  it('restores the submitted 360 snapshot if the initial draft choice is cancelled', async () => {
+    const base = { ...loaded('reviewer_360_invite'), submitted_at: '2026-11-01T00:00:00Z', has_draft: true }
+    const read = vi.spyOn(performanceReviewApi, 'templateTask').mockImplementation(async (_id, _employee, options) => ({ ...structuredClone(base), reviewer_360: roster(options?.view === 'edit' ? 'current' : 'submitted') }))
+    const wrapper = mount(SelfSummaryTask, { attachTo: document.body, props: { taskKind: 'evaluation' }, global: { stubs } })
+    await flushPromises()
+    expect(read.mock.calls).toEqual([['8', undefined, { view: 'edit' }]])
+    wrapper.getComponent({ name: 'PerformanceDraftChoice' }).vm.$emit('close')
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(2)
+    const renderer = wrapper.getComponent(PerformanceTemplateRenderer)
+    expect(renderer.props('mode')).toBe('readonly')
+    expect(renderer.props('sections')[0].elements[0].data.version).toBe('submitted')
+  })
+
   it('retains the workspace on version conflict and reloads only the roster before retrying', async () => {
     vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValue(loaded('reviewer_360_confirm'))
     vi.spyOn(performanceReviewApi, 'submitTemplateTask').mockRejectedValueOnce({ response: { status: 409, data: { detail: 'REVIEWER_360_VERSION_CONFLICT' } } }).mockResolvedValue({ answers: {}, version: 2 })
@@ -165,11 +179,11 @@ describe('reviewer 360 business tasks', () => {
   it.each(['reviewer_360_invite', 'reviewer_360_confirm'])('reloads submitted %s in edit view with the current roster and task version', async kind => {
     const snapshot = { ...loaded(kind), submitted_at: '2026-11-01T00:00:00Z', version: 1, reviewer_360: { ...roster('old'), editable: false, can_invite: false } }
     const editable = { ...loaded(kind), submitted_at: snapshot.submitted_at, version: 7, reviewer_360: roster('current') }
-    const load = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValueOnce(snapshot).mockResolvedValueOnce(editable)
+    const load = vi.spyOn(performanceReviewApi, 'templateTask').mockImplementation(async (_id, _employee, options) => options?.view === 'edit' ? editable : snapshot)
     const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask').mockResolvedValue({ answers: {}, version: 8 })
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation', draftChoice: 'discard' }, global: { stubs } })
     await flushPromises()
-    expect(load).toHaveBeenCalledTimes(2)
+    expect(load).toHaveBeenCalledTimes(1)
     expect(load).toHaveBeenLastCalledWith('8', undefined, { view: 'edit' })
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('sections')[0].elements[0].data).toMatchObject({ version: 'current', editable: true, can_invite: true })
     await wrapper.get('.self-summary-footer .performance-button--primary').trigger('click')
@@ -198,7 +212,7 @@ describe('reviewer 360 business tasks', () => {
     await wrapper.get('.self-summary-footer .performance-button--primary').trigger('click')
     await flushPromises()
     const notice = wrapper.getComponent({ name: 'PerformanceReviewCompletionNotice' })
-    expect(notice.props('message')).toContain('以下内容由 真实提交人 在 ')
+    expect(notice.text()).toContain('以下内容由 真实提交人 在 ')
     expect(notice.props('editable')).toBe(true)
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('readonly')
     expect(wrapper.getComponent(stubs.PerformanceReview360InvitePanel).props('readonly')).toBe(true)
@@ -206,7 +220,8 @@ describe('reviewer 360 business tasks', () => {
     load.mockImplementation(async (_id, _employee, options) => options?.view === 'edit' ? current : { ...initial, ...submitted })
     await notice.get('button[aria-label="编辑已提交内容"]').trigger('click')
     await flushPromises()
-    expect(load).toHaveBeenLastCalledWith('8', undefined, { view: 'edit' })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(load).toHaveBeenLastCalledWith(8, 'E001', { view: 'edit' })
     const renderer = wrapper.getComponent(PerformanceTemplateRenderer)
     expect(renderer.props('mode')).toBe('edit')
     expect(renderer.props('sections')[0].elements[0].data.version).toBe('reopened-current')
@@ -754,7 +769,8 @@ describe('shared task entry with real controls', () => {
       await flushPromises()
       expect(useRouter().replace).toHaveBeenCalledWith({ query: { task_id: '145', employee_no: 'E001' } })
     }
-    expect(load).toHaveBeenCalledWith('145', 'E001')
+    expect(load).toHaveBeenCalledTimes(entry === 'view-edit' ? 2 : 1)
+    expect(load).toHaveBeenLastCalledWith(entry === 'view-edit' ? 145 : '145', 'E001', { view: 'edit' })
     const renderer = wrapper.getComponent(PerformanceTemplateRenderer)
     expect(renderer.props('mode')).toBe('edit')
     expect(renderer.props('editable')).toBe(true)
@@ -788,6 +804,59 @@ describe('shared task entry with real controls', () => {
     wrapper.unmount()
   })
 
+  it.each(['none', 'use', 'discard'])('uses a metadata-only check between the read drawer and a single independent writer GET: %s', async choice => {
+    const submitted = { ...structuredClone(task), task_id: 145, task_kind: 'evaluation', node_id: 'manager', submitted_at: '2026-05-01T00:00:00Z', deadline_at: '2099-01-01T00:00:00Z', answers: { work: '正式内容' } }
+    const detail = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValueOnce(submitted)
+      .mockResolvedValueOnce({ ...submitted, version: choice === 'discard' ? 2 : 1, has_draft: choice === 'use', draft_answers: { work: '私有草稿' } })
+    const check = vi.spyOn(performanceReviewApi, 'taskDraftCheck').mockResolvedValue({ task_id: 145, task_kind: 'evaluation', version: 1, editable: true, submit_allowed: true, has_draft: choice !== 'none' })
+    const discard = vi.spyOn(performanceReviewApi, 'discardTaskDraft').mockResolvedValue({ version: 2 })
+    const drawer = mount(PerformanceReviewEvaluationDrawer, { attachTo: document.body, props: { modelValue: true, taskId: 145, employeeNo: 'E001' } })
+    await flushPromises()
+    document.body.querySelector('.performance-review-completion-notice__edit').click()
+    await flushPromises()
+    expect(check.mock.calls).toEqual([[145, 'evaluation', 'E001']])
+    expect(detail.mock.calls).toEqual([[145, 'E001', { view: 'drawer' }]])
+    if (choice !== 'none') {
+      expect(drawer.emitted('edit')).toBeUndefined()
+      document.body.querySelectorAll('.draft-choice-buttons button')[choice === 'use' ? 1 : 0].click()
+      await flushPromises()
+    }
+    const [{ task_id, employee_no, draft_choice }] = drawer.emitted('edit')[0]
+    drawer.unmount()
+    vi.mocked(useRoute).mockReturnValue({ query: { task_id: String(task_id), employee_no, draft_choice } })
+    const writer = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    await flushPromises()
+    expect(detail.mock.calls.slice(1)).toEqual([['145', 'E001', { view: 'edit' }]])
+    expect(discard).toHaveBeenCalledTimes(choice === 'discard' ? 1 : 0)
+    expect(writer.getComponent(PerformanceTemplateRenderer).props('answers').work).toBe(choice === 'use' ? '私有草稿' : '正式内容')
+  })
+
+  it('loads reference bodies only while visible and never applies their task or a late response to the editor', async () => {
+    const refTab = { key: 'reference-source', kind: 'node', node_id: 'source', node_name: '引用总结', content_loaded: false, status: 'completed', form_schema: [], answers: {} }
+    const initial = { ...structuredClone(task), task_id: 145, task_kind: 'evaluation', reference_tabs: [refTab] }
+    let finish
+    const load = vi.spyOn(performanceReviewApi, 'templateTask').mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ ...initial, version: 99, reference_tabs: [{ ...refTab, content_loaded: true, form_schema: [task.form_schema[0]], answers: { text: '本次授权正文' } }] })
+    const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
+    await flushPromises()
+    const select = name => wrapper.get('[aria-label="绩效填写页签"]').findAll('button').find(button => button.text() === name).trigger('click')
+    const editor = wrapper.get('.task-content').getComponent(PerformanceTemplateRenderer)
+    editor.vm.$emit('update-answer', 'text', '未保存的输入')
+    expect(load).toHaveBeenCalledTimes(1)
+    await select('引用总结')
+    expect(load).toHaveBeenLastCalledWith('145', 'E001', { view: 'edit', tab: refTab.key })
+    await select(initial.node_name)
+    finish({ ...initial, reference_tabs: [{ ...refTab, content_loaded: true, answers: { text: '迟到的正文' } }] })
+    await flushPromises()
+    await select('引用总结')
+    await flushPromises()
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(wrapper.getComponent(PerformanceReferenceContent).text()).toContain('本次授权正文')
+    expect(editor.props('answers').text).toBe('未保存的输入')
+    expect(performanceReviewApi.saveTemplateTaskDraft).not.toHaveBeenCalled()
+  })
+
   it('holds a submitted manager draft readonly until the real draft chooser selects it', async () => {
     vi.spyOn(performanceReviewApi, 'templateTask').mockImplementation(async () => ({ ...structuredClone(task), task_kind: 'evaluation', task_id: 145, submitted_at: '2026-11-01T00:00:00Z', has_draft: true, draft_answers: { rating: 'five' }, answers: { rating: 'one' }, form_schema: [structuredClone(task.form_schema[2])] }))
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, attachTo: document.body, global: { stubs: { Teleport: true } } })
@@ -814,7 +883,8 @@ describe('shared task entry with real controls', () => {
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('readonly')
     await wrapper.get('button[aria-label="编辑已提交内容"]').trigger('click')
     await flushPromises()
-    expect(load).toHaveBeenLastCalledWith('145', 'E001', { view: 'edit' })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(load).toHaveBeenLastCalledWith(145, 'E001', { view: 'edit' })
     expect(wrapper.getComponent(PerformanceTemplateRenderer).props('mode')).toBe('edit')
     const search = wrapper.getComponent({ name: 'PerformanceSearchSelect' })
     expect(search.props('disabled')).toBe(false)
@@ -1062,7 +1132,7 @@ describe('SelfSummaryTask', () => {
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' } })
     await flushPromises()
 
-    expect(performanceReviewApi.templateTask).toHaveBeenCalledWith('task-1')
+    expect(performanceReviewApi.templateTask).toHaveBeenCalledWith('task-1', undefined, { view: 'edit' })
     expect(performanceReviewApi.selfSummary).not.toHaveBeenCalled()
     expect(wrapper.get('.summary-tabs .active').text()).toBe('上级评估')
   })
@@ -1328,7 +1398,7 @@ describe('SelfSummaryTask', () => {
     const wrapper = mount(SelfSummaryTask, { props: { embedded: true, taskId: 8, employeeNo: 'E002', projectId: 3, cycleId: 2, draftChoice: 'discard' } })
     try {
       await flushPromises()
-      expect(load).toHaveBeenCalledWith('8', 'E002')
+      expect(load).toHaveBeenCalledWith('8', 'E002', { view: 'edit' })
       expect(wrapper.get('.task-form-shell .task-reconsideration-handlers').text()).toBe('处理人HRBP 处理人甲直属上级 处理人乙')
       expect(wrapper.get('.reconsideration-reason').text()).toBe('DTO复议理由')
       expect(wrapper.get('[data-field-id="text"] .rich-input').text()).toBe('正式答案')
@@ -1415,7 +1485,7 @@ describe('SelfSummaryTask', () => {
     await flushPromises()
     resolveOld({ ...structuredClone(task), task_id: 8, task_kind: 'result_reconsideration', reconsideration_reason: '旧员工理由' })
     await flushPromises()
-    expect(load).toHaveBeenLastCalledWith('9', 'E002')
+    expect(load).toHaveBeenLastCalledWith('9', 'E002', { view: 'edit' })
     expect(wrapper.text()).toContain('新员工理由')
     expect(wrapper.text()).not.toContain('旧员工理由')
   })
@@ -2158,14 +2228,23 @@ describe('submitted answers and draft choices', () => {
   })
   const submittedTask = () => ({ ...structuredClone(task), task_id: 901, task_kind: 'work_summary', project_id: 3, node_id: 'summary', return_view: 'node', submitted_at: '2026-11-01T00:00:00Z', version: 5, has_draft: true, draft_answers: { work: '<p>草稿B</p>' }, answers: { work: '<p>提交A</p>' }, form_schema: [{ id: 's', name: '工作总结', fields: [{ id: 'work', type: 'rich_text', label: '总结', required: true }] }] })
 
-  it.each(['use', 'discard'])('requires a choice and loads the matching %s data', async choice => {
+  it.each([['use', false], ['discard', false], ['use', true], ['discard', true]])('requires a choice and loads the matching %s data, from submitted view=%s', async (choice, view) => {
     const loaded = submittedTask()
-    vi.spyOn(performanceReviewApi, 'selfSummary').mockImplementation(async () => structuredClone(loaded))
+    if (view) {
+      vi.mocked(useRoute).mockReturnValue({ query: { task_id: '901', view: '1' } })
+      vi.mocked(useRouter).mockReturnValue({ back, push, replace: vi.fn() })
+    }
+    const read = vi.spyOn(performanceReviewApi, 'selfSummary').mockImplementation(async () => structuredClone(loaded))
     const discard = vi.spyOn(performanceReviewApi, 'discardTaskDraft').mockImplementation(async () => { loaded.has_draft = false; loaded.draft_answers = {}; loaded.version++; return { version: loaded.version } })
     const wrapper = mount(SelfSummaryTask, { attachTo: document.body })
     await flushPromises()
     expect(wrapper.find('[contenteditable="true"]').exists()).toBe(false)
     expect(wrapper.get('.rich-answer').text()).toBe('提交A')
+    expect(read).toHaveBeenCalledTimes(1)
+    if (view) {
+      await wrapper.get('[aria-label="编辑已提交内容"]').trigger('click')
+      await flushPromises()
+    }
     const buttons = document.body.querySelectorAll('.performance-draft-choice button')
     expect(buttons).toHaveLength(2)
     ;buttons[choice === 'use' ? 1 : 0].click()
@@ -2173,6 +2252,25 @@ describe('submitted answers and draft choices', () => {
     expect(wrapper.get('[contenteditable="true"]').text()).toContain(choice === 'use' ? '草稿B' : '提交A')
     expect(discard).toHaveBeenCalledTimes(choice === 'use' ? 0 : 1)
     if (choice === 'discard') expect(discard).toHaveBeenCalledWith(901, 'work_summary', 5, 'E001')
+    expect(read).toHaveBeenCalledTimes(view ? 2 : 1)
+    const submit = vi.spyOn(performanceReviewApi, 'submitSelfSummary').mockResolvedValue({ version: 7 })
+    await wrapper.get('.self-summary-footer .performance-button--primary').trigger('click')
+    await flushPromises()
+    expect(submit.mock.lastCall[2]).toBe(choice === 'discard' ? 6 : 5)
+    wrapper.unmount()
+  })
+
+  it('rereads after discard when the shared result revision changed during the choice', async () => {
+    const before = { ...submittedTask(), result_version: 7, draft_base_result_version: 7 }
+    const after = { ...before, version: 6, result_version: 8, has_draft: false, answers: { work: '<p>新的正式结果</p>' } }
+    const read = vi.spyOn(performanceReviewApi, 'selfSummary').mockResolvedValueOnce(before).mockResolvedValueOnce(after)
+    vi.spyOn(performanceReviewApi, 'discardTaskDraft').mockResolvedValue({ version: 6, result_version: 8 })
+    const wrapper = mount(SelfSummaryTask, { attachTo: document.body })
+    await flushPromises()
+    document.body.querySelector('.performance-draft-choice button').click()
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[contenteditable="true"]').text()).toBe('新的正式结果')
     wrapper.unmount()
   })
 
@@ -2219,7 +2317,7 @@ describe('submitted answers and draft choices', () => {
   })
   it('opens edit choice on the view page without navigating until selected', async () => {
     const Notice = (await import('@/components/performance/PerformanceReviewCompletionNotice.vue')).default
-    vi.spyOn(performanceReviewApi, 'selfSummary').mockResolvedValue(submittedTask())
+    vi.spyOn(performanceReviewApi, 'taskDraftCheck').mockResolvedValue({ task_id: 901, task_kind: 'work_summary', version: 5, has_draft: true, editable: true, submit_allowed: true })
     const wrapper = mount(Notice, { attachTo: document.body, props: { editable: true, message: '已提交', taskId: 901, taskKind: 'work_summary' } })
     await wrapper.get('button').trigger('click')
     await flushPromises()

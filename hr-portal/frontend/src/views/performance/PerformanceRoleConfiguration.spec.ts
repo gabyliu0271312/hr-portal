@@ -180,6 +180,31 @@ describe('PerformanceRoleDetail', () => {
     }
   })
 
+  it('renders direct-grant avatars from the first page without requesting rule options', async () => {
+    const subject = { user_id: 8, employee_no: 'E8', display_name: '同名', updated_by: '同名', updated_at: customRole.updated_at }
+    roleAuthorizationApi.list.mockResolvedValue({ total: 2, items: [
+      { kind: 'user', authorization: { ...subject, subject_type: 'EMPLOYEE', avatar_url: 'https://images.test/employee', avatar_fallback_text: '员' } },
+      { kind: 'user', authorization: { ...subject, subject_type: 'PORTAL_USER', avatar_url: 'https://images.test/portal' } },
+    ] })
+    const { PerformanceManagementTable: _table, ...detailStubs } = stubs
+    const wrapper = mount(PerformanceRoleDetail, { global: { stubs: detailStubs } })
+    await flushPromises()
+    expect(roleAuthorizationApi.list.mock.calls).toEqual([[8, 1, 10]])
+    expect(authRuleApi.options).not.toHaveBeenCalled()
+    const [employee, portal] = wrapper.findAll('tbody tr').map(row => row.findAll('td'))
+    expect(portal[0].get('.member-name').text()).toBe('同名（旧 Portal 授权）')
+    const employeeImage = employee[0].get('.member-avatar img')
+    const portalImage = portal[0].get('.member-avatar img')
+    expect(employeeImage.attributes('src')).toBe('https://images.test/employee')
+    expect(portalImage.attributes('src')).toBe('https://images.test/portal')
+    expect(employee[2].find('.ui-person-avatar__icon').exists()).toBe(true)
+    await employeeImage.trigger('error')
+    await portalImage.trigger('error')
+    expect(employee[0].get('.member-avatar').text()).toBe('员')
+    expect(portal[0].find('.ui-person-avatar__icon').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('renders both authorization kinds in the user column rather than the authorization scope', async () => {
     authRuleApi.options.mockResolvedValue({ fields: [], people: [{ value: 'E8', label: '规则员工（E8）' }], organization_tree: [] })
     roleAuthorizationApi.list.mockResolvedValue({ total: 2, items: [
@@ -201,7 +226,7 @@ describe('PerformanceRoleDetail', () => {
   })
 
   it('cancels deletion without writing, preserves failures, then revokes only the current role', async () => {
-    roleAuthorizationApi.list.mockResolvedValueOnce({ items: [{ kind: 'user', authorization: { user_id: 12, display_name: '测试员工', updated_at: customRole.updated_at } }], total: 1 })
+    roleAuthorizationApi.list.mockResolvedValueOnce({ items: [{ kind: 'user', authorization: { user_id: 12, subject_type: 'EMPLOYEE', display_name: '测试员工', updated_at: customRole.updated_at } }], total: 1 })
     roleAuthorizationApi.revokeUser.mockRejectedValueOnce({ response: { data: { detail: '删除失败' } } }).mockResolvedValueOnce(undefined)
     const { UiButton: _button, ...detailStubs } = stubs
     const wrapper = mount(PerformanceRoleDetail, { global: { stubs: detailStubs }, attachTo: document.body })
@@ -220,7 +245,7 @@ describe('PerformanceRoleDetail', () => {
       expect(document.querySelector('.performance-anchored-confirm [role="alert"]')?.textContent).toBe('删除失败')
       confirmButtons()[1].click()
       await flushPromises()
-      expect(roleAuthorizationApi.revokeUser.mock.calls).toEqual([[8, 12], [8, 12]])
+      expect(roleAuthorizationApi.revokeUser.mock.calls).toEqual([[8, 12, 'EMPLOYEE'], [8, 12, 'EMPLOYEE']])
       expect(authRuleApi.remove).not.toHaveBeenCalled()
       expect(roleAuthorizationApi.list).toHaveBeenCalledTimes(2)
       expect(confirmButtons()).toHaveLength(0)

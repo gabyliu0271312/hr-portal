@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.performance.self_exclusion import excluded_employee_nos
 from app.core.db import get_session
 from app.data.employee_roster_contract import format_job_sequence, organization_leaf
 from app.performance.auth_context import (
@@ -270,6 +271,7 @@ async def list_feedback(
     project = await _get_project(db, project_id)
     snapshot = await _locked_snapshot(db, project)
     actor_ref = await _resolve_cycle_member_employee(db, context, project)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
     nodes = await _project_nodes(db, project.id)
     node = await _evaluation_node(db, project.id, node_id, nodes=nodes)
     voluntary_enabled = bool(node and _invite_settings(project, node.node_id, nodes=nodes).get("allow_voluntary_evaluation"))
@@ -285,6 +287,7 @@ async def list_feedback(
     tasks = await _reviewer_tasks(db, project.id, node.id if node else None, actor_ref)
     member_snapshot_id = await _latest_member_snapshot_id(db, project.id)
     tasks = [task for task in tasks if task.member_snapshot_id == member_snapshot_id
+             and task.target_employee_no not in excluded
              and (employee_no is None or task.target_employee_no == employee_no)]
     people_by_no = _people_by_no(await _snapshot_people(db, snapshot.id))
     labels = await _feedback_source_labels(db, project, actor_ref, node.node_id if node else None)
@@ -351,6 +354,7 @@ async def list_voluntary_candidates(
     project = await _get_project(db, project_id)
     snapshot = await _locked_snapshot(db, project)
     actor_ref = await _resolve_cycle_member_employee(db, context, project)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
     nodes = await _project_nodes(db, project.id)
     node = await _evaluation_node(db, project.id, node_id, nodes=nodes)
     await _require_voluntary_permission(db, project, node, nodes)
@@ -358,7 +362,7 @@ async def list_voluntary_candidates(
     people = [
         person for person in await _snapshot_people(db, snapshot.id)
         if person.employee_no in evaluated
-        and person.employee_no != actor_ref
+        and person.employee_no not in excluded
         and _employment_status(person) != "离职"
     ]
     if keyword:
@@ -394,6 +398,7 @@ async def start_voluntary_evaluation(
     project = await _get_project(db, project_id)
     snapshot = await _locked_snapshot(db, project)
     actor_ref = await _resolve_cycle_member_employee(db, context, project)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
     nodes = await _project_nodes(db, project.id)
     node = await _evaluation_node(db, project.id, node_id, nodes=nodes)
     await _require_voluntary_permission(db, project, node, nodes)
@@ -401,7 +406,7 @@ async def start_voluntary_evaluation(
     if member_snapshot_id is None:
         raise HTTPException(status_code=409, detail="PROJECT_MEMBER_SNAPSHOT_NOT_FOUND")
     target_no = payload.target_employee_no.strip()
-    if target_no == actor_ref:
+    if target_no in excluded:
         raise HTTPException(status_code=400, detail="CANNOT_EVALUATE_SELF")
     people_by_no = _people_by_no(await _snapshot_people(db, snapshot.id))
     target = people_by_no.get(target_no)
@@ -492,6 +497,7 @@ async def giveup_voluntary_evaluation(
         await db.refresh(project, with_for_update=True)
     await _locked_snapshot(db, project)
     actor_ref = await _resolve_cycle_member_employee(db, context, project)
+    excluded = await excluded_employee_nos(db, context, project.cycle_ref)
     nodes = await _project_nodes(db, project.id)
     node = await _evaluation_node(db, project.id, node_id, nodes=nodes)
     if node is None:
@@ -506,7 +512,7 @@ async def giveup_voluntary_evaluation(
             PerformanceNodeTask.revoked_at.is_(None),
         ).with_for_update().execution_options(populate_existing=True)
     )
-    if task is None:
+    if task is None or task.target_employee_no in excluded:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     if task.submitted_at is not None or task.status == "completed":
         raise HTTPException(status_code=409, detail="TASK_ALREADY_SUBMITTED")

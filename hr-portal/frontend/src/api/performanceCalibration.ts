@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { PersonAvatarFields } from '@/components/ui/personAvatar'
 import { readPerformanceOnce } from './performance'
 import type { PerformanceCalibrationCompletion, PerformanceDistributionTips, PerformanceProjectFlowRule, PerformanceWorkbenchTaskPeoplePage, PerformanceWorkbenchTaskPerson, ProjectMember, PerformanceReviewNode, PerformanceMemberFilters, PerformanceMemberFilterField, ProjectMemberPage, ProjectMatrix, ProjectReportComparisonQuery, ProjectReportComparisonData, ProjectStatisticsReport, ReportPeopleQuery, PeoplePageQuery } from './performance'
 
@@ -13,7 +14,7 @@ export interface PerformanceCalibrationTaskScope {
   task_number: number
   scope_label: string
   rule: PerformanceProjectFlowRule | null
-  people_options?: Array<{ employee_no: string; display_name: string }>
+  people_options?: Array<PersonAvatarFields & { employee_no: string; display_name: string }>
   status: 'pending' | 'completed' | 'overdue'
   start_at: string | null
   end_at: string | null

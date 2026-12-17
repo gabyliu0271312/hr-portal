@@ -51,25 +51,35 @@ class _InternalJobDb:
 
 
 @pytest.mark.asyncio
-async def test_internal_quality_queue_creation_is_atomic_upsert():
+@pytest.mark.parametrize('provider', ['none', 'feishu'])
+async def test_internal_quality_queue_creation_is_atomic_upsert(monkeypatch, provider):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, 'PERFORMANCE_OKR_PROVIDER', provider)
+    monkeypatch.setattr(settings, 'PERFORMANCE_FEISHU_ENABLED', False)
     db = _InternalJobDb()
     engine = SchedulerEngine(lambda: _SessionContext(db))
 
     await engine._ensure_internal_jobs()
 
     assert db.commits == 1
-    assert len(db.statements) == 9
+    count = 11 if provider == 'feishu' else 10
+    assert len(db.statements) == count
     sql = "\n".join(
         str(statement.compile(dialect=postgresql.dialect()))
         for statement in db.statements
     )
-    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == 9
+    assert sql.count("ON CONFLICT (kind, business_id) DO NOTHING") == count
     jobs = {params["kind"]: params for statement in db.statements if (params := statement.compile().params)}
+    if provider == 'feishu':
+        job = jobs.pop('performance_okr_metadata')
+        assert job['cron'] == '* * * * *' and job['business_id'] == 0
+        assert get_handler(job['kind']).__name__ == '_handler_performance_okr_metadata'
     assert list(jobs) == [
         "quality_queue",
         "cost_center_notification_queue",
         "performance_result_opening",
         "performance_reconsideration",
+        "performance_lifecycle_notices",
         "performance_comparison",
         "performance_cycle_lifecycle",
         "performance_start_recovery",
@@ -294,6 +304,207 @@ async def test_avatar_refresh_queue_only_registers_local_hints(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_avatar_old_empty_cache_is_requeued_once_per_app(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+    from sqlalchemy import create_engine
+    from app import people_avatar as avatar
+    from app.performance.models import PerformanceIdentityLink
+    from app.users.models import User
+
+    monkeypatch.setattr(avatar, '_roster', lambda: None)
+    now = datetime.now(UTC)
+    with create_engine('sqlite://').begin() as conn:
+        for table in (User.__table__, PerformanceIdentityLink.__table__, avatar._CACHE):
+            table.create(conn)
+        conn.exec_driver_sql('CREATE TABLE performance_project_members (employee_no TEXT)')
+        conn.exec_driver_sql("INSERT INTO performance_project_members VALUES ('A')")
+        conn.execute(avatar._CACHE.insert(), [dict(app_id=app, subject_kind='employee', subject_ref='A',
+            binding_key='roster:' + 'a'*64, next_refresh_at=now + timedelta(hours=22)) for app in ('first', 'other')])
+        db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute))
+        assert await avatar._due_subjects(db, 'first', now) == {('employee','A'): True}
+        binding = avatar._Subject(status='在职', contacts=(('email','a@test.invalid'),)).binding_key
+        assert len(binding) <= 72
+        conn.execute(avatar._CACHE.update().where(avatar._CACHE.c.app_id == 'first').values(binding_key=binding))
+        assert await avatar._due_subjects(db, 'first', now) == {}
+        assert await avatar._due_subjects(db, 'other', now) == {('employee','A'): True}
+
+
+@pytest.fixture
+def old_avatar_cache(monkeypatch):
+    import hashlib
+    import json
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock, Mock
+    from sqlalchemy import Column, MetaData, String, Table, create_engine
+    from app import people_avatar as avatar
+
+    roster = Table('roster', MetaData(), *(Column(k, String) for k in ('employee_no', 'corporate_email', 'active_status')))
+    monkeypatch.setattr(avatar, '_roster', lambda: roster)
+    monkeypatch.setattr(avatar.settings, 'FEISHU_APP_ID', 'app')
+    monkeypatch.setattr(avatar.settings, 'FEISHU_APP_SECRET', 'secret')
+    monkeypatch.setattr(avatar, 'get_feishu_client', Mock(return_value=SimpleNamespace(_ensure_token=AsyncMock(return_value='test'))))
+    expires = datetime.now(UTC) + timedelta(hours=3)
+    with create_engine('sqlite://').begin() as conn:
+        for table in (avatar.User.__table__, avatar.PerformanceIdentityLink.__table__, roster, avatar._CACHE):
+            table.create(conn)
+        conn.exec_driver_sql('CREATE TABLE performance_project_members (employee_no TEXT)')
+        for no in 'ABCDE':
+            email = no.lower() + '@example.test'
+            conn.execute(roster.insert().values(employee_no=no, corporate_email=email, active_status='在职'))
+            binding = 'roster:' + hashlib.sha256(json.dumps([['email', email]]).encode()).hexdigest()
+            conn.execute(avatar._CACHE.insert().values(app_id='app', subject_kind='employee', subject_ref=no,
+                binding_key=binding, open_id='ou_' + no if no != 'E' else None,
+                avatar_url='https://img.test/' + no if no != 'E' else None, next_refresh_at=expires))
+        db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), scalar=AsyncMock(return_value=True), refresh=AsyncMock())
+        yield avatar, conn, db, roster
+
+
+@pytest.mark.asyncio
+async def test_old_avatar_read_requires_independent_owner_and_fresh_matching_contacts(old_avatar_cache, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    avatar, conn, db, roster = old_avatar_cache
+    users = avatar.User.__table__
+    links = avatar.PerformanceIdentityLink.__table__
+
+    async def photo():
+        return (await avatar.load_avatar_fields(db, employee_nos=['A']))['A']['avatar_url']
+
+    assert await photo() is None
+    conn.execute(users.insert().values(id=1, login_name='sample', display_name='sample', password_hash='unused',
+                                       is_active=True, feishu_user_id='ou_A'))
+    conn.execute(links.insert().values(id=1, portal_user_id=1, employee_no='A', is_active=True))
+    assert await photo() == 'https://img.test/A'
+    monkeypatch.setattr(avatar.settings, 'FEISHU_APP_ID', 'other')
+    assert await photo() is None
+    monkeypatch.setattr(avatar.settings, 'FEISHU_APP_ID', 'app')
+    conn.execute(users.update().values(feishu_user_id='ou_new'))
+    assert await photo() is None
+    conn.execute(users.update().values(feishu_user_id='ou_A'))
+    row = roster.update().where(roster.c.employee_no == 'A')
+    conn.execute(row.values(corporate_email='changed@example.test'))
+    assert await photo() is None
+    conn.execute(row.values(corporate_email='a@example.test', active_status='离职'))
+    assert await photo() is None
+    conn.execute(row.values(active_status='在职'))
+    conn.execute(roster.insert().values(employee_no='A', active_status='在职'))
+    assert await photo() is None
+    conn.execute(roster.delete().where(roster.c.corporate_email.is_(None)))
+    conn.execute(avatar._CACHE.update().values(next_refresh_at=datetime.now(UTC) - timedelta(seconds=1)))
+    assert await photo() is None
+    avatar.get_feishu_client.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_old_avatar_bounded_upgrade_reuses_only_current_verified_identity(old_avatar_cache, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    avatar, conn, db, roster = old_avatar_cache
+    cache = avatar._CACHE
+    now = datetime.now(UTC)
+    monkeypatch.setattr(avatar, '_SCAN_LIMIT', 1)
+    monkeypatch.setattr(avatar, '_UPGRADE_LIMIT', 2)
+    due = await avatar._due_subjects(db, 'app', now)
+    assert set(due) == {('employee', no) for no in 'ABE'}
+    assert await avatar._due_subjects(db, 'other', now) == {('employee', 'A'): True}
+    before = conn.scalar(select(cache.c.next_refresh_at).where(cache.c.subject_ref == 'A'))
+    monkeypatch.setattr(avatar, '_UPGRADE_LIMIT', 4)
+    matches = {(False, 'email', no.lower() + '@example.test'): ids for no, ids in {
+        'A': {'ou_A'}, 'B': {'ou_new'}, 'C': {'ou_C', 'ou_other'}, 'D': set(), 'E': {'ou_E'}}.items()}
+    monkeypatch.setattr(avatar, '_contact_matches', AsyncMock(return_value=(matches, False, False)))
+    fetch = AsyncMock(return_value=({'ou_new': 'https://img.test/new', 'ou_E': 'https://img.test/E'}, False, False, set()))
+    monkeypatch.setattr(avatar, '_refresh_urls', fetch)
+    updated, _ = await avatar.refresh_avatar_cache(db, SimpleNamespace(enabled=True, payload={}))
+    assert updated == 3 and fetch.call_args.args[-1] == {'ou_new', 'ou_E'}
+    rows = {row.subject_ref: row for row in conn.execute(select(cache))}
+    assert rows['A'].next_refresh_at == before and all(row.binding_key.startswith('roster2:') for row in rows.values())
+    assert {no: fields['avatar_url'] for no, fields in (await avatar.load_avatar_fields(db, employee_nos=rows)).items()} == {
+        'A': 'https://img.test/A', 'B': 'https://img.test/new', 'C': None, 'D': None, 'E': 'https://img.test/E'}
+    assert await avatar._due_subjects(db, 'app', now) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['timeout', 'contact_denied', 'avatar_denied'])
+async def test_old_avatar_temporary_failure_preserves_evidence_but_denial_revokes(old_avatar_cache, monkeypatch, failure):
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    avatar, conn, db, roster = old_avatar_cache
+    cache = avatar._CACHE
+    old = conn.execute(select(cache)).all()
+    matches = {(False, 'email', no.lower() + '@example.test'): {'ou_' + no} for no in 'ABCDE'}
+    contact = AsyncMock(return_value=(matches, failure != 'avatar_denied', failure == 'contact_denied'))
+    monkeypatch.setattr(avatar, '_contact_matches', contact)
+    monkeypatch.setattr(avatar, '_refresh_urls', AsyncMock(return_value=({}, True, True, set())))
+    assert (await avatar.refresh_avatar_cache(db, SimpleNamespace(enabled=True, payload={})))[0] == 0
+    if failure == 'timeout':
+        assert conn.execute(select(cache)).all() == old
+        contact.return_value = (matches, False, False)
+        monkeypatch.setattr(avatar, '_refresh_urls', AsyncMock(return_value=({}, True, False, set())))
+        assert (await avatar.refresh_avatar_cache(db, SimpleNamespace(enabled=True, payload={})))[0] == 4
+        assert (await avatar.load_avatar_fields(db, employee_nos=['A']))['A']['avatar_url'] == 'https://img.test/A'
+    else:
+        assert not any(conn.scalars(select(cache.c.avatar_url)))
+
+
+@pytest.mark.asyncio
+async def test_avatar_refresh_reused_contacts_and_historical_identity(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+    from sqlalchemy import Column, MetaData, String, Table, create_engine, select
+    from app import people_avatar as avatar
+    from app.performance.models import PerformanceIdentityLink
+    from app.users.models import User
+
+    roster = Table('roster', MetaData(), *(Column(k, String) for k in
+        ('employee_no', 'corporate_email', 'mobile_phone', 'employment_status')))
+    monkeypatch.setattr(avatar, '_roster', lambda: roster)
+    monkeypatch.setattr(avatar.settings, 'FEISHU_APP_ID', 'test_app')
+    monkeypatch.setattr(avatar.settings, 'FEISHU_APP_SECRET', 'test_secret')
+    monkeypatch.setattr(avatar, 'get_feishu_client', lambda: SimpleNamespace(_ensure_token=AsyncMock(return_value='token')))
+    statuses = {'A': '在职', 'B': '在职', 'C': '离职', 'D': '在职', 'E': '在职', 'F': '未知', 'G': '离职'}
+    due = {('employee', no): True for no in statuses}
+    calls = []
+
+    async def contact(transport, token, method, path, params, body):
+        field = 'email' if 'emails' in body else 'mobile'
+        values = body[field + 's']
+        calls.append((field, body['include_resigned'], len(values)))
+        rows = []
+        for value in values:
+            no = value[0].upper() if field == 'email' else chr(int(value[-1]) + 65)
+            assert no != 'F'
+            ids = [] if no in ('C', 'D') else ['ou_' + no]
+            if no == 'E' or body['include_resigned'] and (no != 'A' or field == 'email'):
+                ids.append('ou_old_' + no)
+            for uid in ids:
+                rows.append({'user_id': uid, field: '+86' + value if field == 'mobile' else value})
+        return {'user_list': rows}, False
+
+    async def urls(transport, token, ids):
+        return {uid: 'https://img.test/' + uid for uid in ids}, False, False, set()
+
+    monkeypatch.setattr(avatar, '_feishu_contact_request', contact)
+    monkeypatch.setattr(avatar, '_refresh_urls', urls)
+    monkeypatch.setattr(avatar, '_due_subjects', AsyncMock(return_value=due))
+    with create_engine('sqlite://').begin() as conn:
+        for table in (User.__table__, PerformanceIdentityLink.__table__, roster, avatar._CACHE):
+            table.create(conn)
+        conn.execute(roster.insert(), [dict(employee_no=no, employment_status=status,
+            corporate_email=no+'@example.test', mobile_phone='1380000000'+str(i)) for i,(no,status) in enumerate(statuses.items())])
+        db = SimpleNamespace(execute=AsyncMock(side_effect=conn.execute), scalar=AsyncMock(return_value=True), refresh=AsyncMock())
+        await avatar.refresh_avatar_cache(db, SimpleNamespace(enabled=True, payload={}))
+        rows = {row.subject_ref: row for row in conn.execute(select(avatar._CACHE))}
+        assert {no: row.open_id for no, row in rows.items()} == {
+            'A':'ou_A', 'B':'ou_B', 'C':'ou_old_C', 'D':None, 'E':None, 'F':None, 'G':None}
+        assert rows['D'].next_refresh_at.replace(tzinfo=UTC) < datetime.now(UTC) + timedelta(hours=1)
+        assert len(calls) == 4 and all(count == 2 for _, include, count in calls if include)
+        assert (await avatar.load_avatar_fields(db, employee_nos={'A'}))['A']['avatar_url'] == 'https://img.test/ou_A'
+        conn.execute(roster.update().where(roster.c.employee_no == 'A').values(employment_status='离职'))
+        assert (await avatar.load_avatar_fields(db, employee_nos={'A'}))['A']['avatar_url'] is None
+
+
+@pytest.mark.asyncio
 async def test_avatar_feishu_batches_use_repeated_open_ids_and_bounded_missing_fallback():
     calls = []
 
@@ -354,7 +565,7 @@ async def test_scheduler_start_bootstraps_cycle_lifecycle_before_loading_jobs(mo
     db = _InternalJobDb()
     engine = SchedulerEngine(lambda: _SessionContext(db))
     scheduler = SimpleNamespace(start=Mock())
-    monkeypatch.setattr(scheduler_module, "AsyncIOScheduler", lambda **kwargs: scheduler)
+    monkeypatch.setattr(scheduler_module, "_RequestIsolatedScheduler", lambda **kwargs: scheduler)
 
     async def reload_jobs():
         lifecycle = next(statement.compile().params for statement in db.statements if statement.compile().params["kind"] == "performance_cycle_lifecycle")

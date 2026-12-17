@@ -1,5 +1,5 @@
 <template>
-  <div v-if="member && (canRemove || canAuthorize)" ref="rootRef" class="performance-member-more-menu">
+  <div v-if="member && (deferred || canRemove || canAuthorize)" ref="rootRef" class="performance-member-more-menu">
     <button
       ref="triggerRef"
       type="button"
@@ -12,7 +12,9 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="5.25" cy="12" r="1.75" fill="currentColor" /><circle cx="12" cy="12" r="1.75" fill="currentColor" /><circle cx="18.75" cy="12" r="1.75" fill="currentColor" /></svg>
     </button>
     <Teleport to="body">
-      <div v-if="expanded" ref="menuRef" class="performance-member-more-menu__menu" :style="menuStyle" role="menu" @keydown="handleMenuKeydown">
+      <div v-if="expanded" ref="menuRef" class="performance-member-more-menu__menu" :style="menuStyle" role="menu" tabindex="-1" @keydown="handleMenuKeydown">
+        <div v-if="statusText" role="status" class="performance-member-more-menu__item">{{ statusText }}</div>
+        <template v-else>
         <button ref="firstItemRef" type="button" class="performance-member-more-menu__item" role="menuitem" :disabled="!canAuthorize" @mouseenter="openPopover('authorize')" @mouseleave="scheduleClosePopover" @click="select('authorize')">
           <svg class="performance-member-more-menu__item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-icon="TeamAddOutlined"><path d="M15 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Zm2.5 4.5a2.5 2.5 0 1 0-5.001.001A2.5 2.5 0 0 0 17.5 6.5ZM12.335 12H14.5v2h-2.165C10.515 14 9 15.498 9 17.4V19h5.5v2H9c-1.1 0-2-.9-2-2v-1.6c0-2.982 2.39-5.4 5.335-5.4ZM1 20h4.135v-2H2v-.6c0-1.002.845-1.9 2-1.9h1.31a5.46 5.46 0 0 1 .985-2H4c-2.21 0-4 1.746-4 3.9V19c0 .55.45 1 1 1ZM9 9a3.001 3.001 0 0 0-6 0 3.001 3.001 0 0 0 6 0ZM6 8a1.001 1.001 0 0 1 0 2 1.001 1.001 0 0 1 0-2Zm13.5 13a1 1 0 0 1-1-1v-2h-2a1 1 0 1 1 0-2h2v-2a1 1 0 1 1 2 0v2h2a1 1 0 1 1 0 2h-2v2a1 1 0 0 1-1 1Z" fill="currentColor"/></svg>
           <span>授权他人处理</span>
@@ -29,6 +31,7 @@
           <svg class="performance-member-more-menu__item-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" data-icon="DeleteTrashOutlined"><path d="M8 4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2h5a1 1 0 1 1 0 2h-1v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6H3a1 1 0 0 1 0-2h5ZM6 6v14h12V6H6Zm4 3a1 1 0 0 1 1 1v6a1 1 0 1 1-2 0v-6a1 1 0 0 1 1-1Zm4 0a1 1 0 0 1 1 1v6a1 1 0 1 1-2 0v-6a1 1 0 0 1 1-1Z" fill="currentColor"/></svg>
           <span>删除</span>
         </button>
+        </template>
       </div>
     </Teleport>
     <PerformancePopover v-if="popoverTarget" :visible="popoverVisible" :anchor="popoverAnchor" name="performance-member-more-menu-popover" :width="popoverWidth" :gap="8" :viewport-margin="16" content-class="performance-member-more-menu__popover-content" @close="closePopover" @mouseenter="keepPopoverOpen" @mouseleave="scheduleClosePopover">
@@ -39,7 +42,7 @@
 
 <script setup lang="ts">
 import type { PersonAvatarFields } from '@/components/ui/personAvatar'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ProjectMemberTaskOption } from '@/api/performance'
 import PerformancePopover from './PerformancePopover.vue'
 
@@ -52,11 +55,12 @@ export type PerformanceMemberContext = PersonAvatarFields & {
   can_remove?: boolean
   task_map?: ProjectMemberTaskOption[]
 }
-const props = defineProps<{ member?: PerformanceMemberContext | null }>()
+const props = defineProps<{ member?: PerformanceMemberContext | null; deferred?: boolean; statusText?: string }>()
 const canRemove = computed(() => props.member?.can_remove === true)
 const canAuthorize = computed(() => props.member?.task_map?.some(option => option.can_authorize) === true)
 const canTransfer = computed(() => props.member?.task_map?.some(option => option.can_authorize && Boolean(option.handler_ref)) === true)
 const emit = defineEmits<{
+  request: []
   authorize: [payload: PerformanceMemberContext]
   transfer: [payload: PerformanceMemberContext]
   delete: [payload: PerformanceMemberContext]
@@ -110,9 +114,16 @@ function positionMenu() {
   const top = anchor.bottom + gap + height <= window.innerHeight ? anchor.bottom + gap : Math.max(gap, anchor.top - height - gap)
   menuStyle.value = { left: `${left}px`, top: `${top}px` }
 }
+function focusMenu() {
+  positionMenu()
+  const first = menuRef.value?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+  ;(first || menuRef.value)?.focus()
+}
+watch(() => props.statusText, () => { if (expanded.value) void nextTick(focusMenu) })
 function open() {
+  if (props.deferred) emit('request')
   expanded.value = true
-  void nextTick(() => { positionMenu(); menuRef.value?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus() })
+  void nextTick(focusMenu)
 }
 function close(restoreFocus = false) {
   if (!expanded.value) return

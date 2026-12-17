@@ -360,6 +360,7 @@ async def authorize_manager_roster(db, context, task, node, project):
             or node_role_code((node.config or {}).get("template") or {}) != ROLE_LINE_MANAGER):
         raise HTTPException(404, "TASK_NOT_FOUND")
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=task.cycle_ref, require_employee_identity=True)
+    await shared.require_other_employee(db, context, project.cycle_ref, task.target_employee_no, "TASK_NOT_FOUND")
     if (str(task.handler_ref) != str(actor.actor_ref) or str(task.target_employee_no) == str(actor.actor_ref)
             or node.project_id != project.id or task.cycle_ref != project.cycle_ref
             or not shared._task_is_available(task, node, project)
@@ -530,6 +531,7 @@ async def submit_invites(
         service.set_draft_delta(task, delta)
         await db.commit()
     current = await service.roster(db, task, source_node, project, editable=True, actor_ref=actor.actor_ref)
+    await hydrate_avatar_rows(db, current["items"])
     return InviteSubmitOut(
         accepted_count=len(accepted),
         already_invited=already,
@@ -568,4 +570,5 @@ async def revoke_invite(
     service.set_draft_delta(task, delta)
     await db.commit()
     current = await service.roster(db, task, node, project, editable=True, actor_ref=actor.actor_ref)
+    await hydrate_avatar_rows(db, current["items"])
     return {"reviewer_360": current, "version": current["version"]}

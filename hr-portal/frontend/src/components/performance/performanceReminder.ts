@@ -22,7 +22,7 @@ export type ReminderContext = {
   resultKind?: 'team'
 }
 
-export type ReminderPerson = Omit<PerformanceWorkbenchTaskPerson, 'task_id'> & Pick<ProjectManagementReminderPerson, 'reminder_targets' | 'hrbp_people'> & { task_id: number | string; selectable?: boolean; unavailable_reason?: string | null; project_name?: string; project_id?: number; can_authorize?: boolean; task_map?: ProjectMemberTaskOption[]; rating?: string | null; organization_path?: string | null }
+export type ReminderPerson = Omit<PerformanceWorkbenchTaskPerson, 'task_id'> & Pick<ProjectManagementReminderPerson, 'reminder_targets' | 'direct_supervisor_person' | 'hrbp_people'> & { task_id: number | string; selectable?: boolean; unavailable_reason?: string | null; project_name?: string; project_id?: number; node_id?: string; can_authorize?: boolean; task_map?: ProjectMemberTaskOption[]; rating?: string | null; organization_path?: string | null }
 
 export function createReminderRequestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -79,8 +79,8 @@ export const defaultReminderColumns: ReminderColumn[] = [
   { key: 'hrbp', label: 'HRBP', visibleByDefault: true, minWidth: 184 },
   { key: 'job_sequence', label: '序列', visibleByDefault: true, minWidth: 104 },
   { key: 'job_category', label: '子序列', visibleByDefault: false, minWidth: 104 },
-  { key: 'position_level', label: '职级', visibleByDefault: true, minWidth: 124 },
-  { key: 'previous_position_level', label: '上期职级', visibleByDefault: false, minWidth: 124 },
+  { key: 'position_level', label: '岗级', visibleByDefault: true, minWidth: 124 },
+  { key: 'previous_position_level', label: '上期岗级', visibleByDefault: false, minWidth: 124 },
   { key: 'hire_date', label: '入职日期', visibleByDefault: true, minWidth: 134 },
   { key: 'department', label: '所属部门', visibleByDefault: true, minWidth: 224 },
   { key: 'organization_path', label: '部门全路径', visibleByDefault: false, minWidth: 240 },
