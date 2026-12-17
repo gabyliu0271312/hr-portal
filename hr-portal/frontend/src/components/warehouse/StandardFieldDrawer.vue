@@ -7,6 +7,7 @@ import { fieldCategoriesApi, type FieldCategory } from '@/api/field_categories'
 import { useUserStore } from '@/stores/user'
 import { masterDataApi, type EntityDefinition } from '@/api/masterData'
 import StandardFieldDefinitionForm from './StandardFieldDefinitionForm.vue'
+import StandardFieldRelation from './StandardFieldRelation.vue'
 import StandardFieldValueDomain from './StandardFieldValueDomain.vue'
 import UiDialogShell from '@/components/ui/UiDialogShell.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -30,6 +31,8 @@ let contextId = 0
 const form = reactive<StandardFieldDefinitionPayload>({
   field_code: '', field_name: '', business_definition: '', data_type: 'string', category_ids: [], value_domain: null,
 })
+const groupOnly = computed(() => !!detail.value?.entity_id && !!entities.value.find(e => e.id === detail.value?.entity_id)?.published_at)
+const incomplete = computed(() => groupOnly.value ? (detail.value?.group_id ?? null) === form.group_id : form.data_type === 'relation' && !form.relation)
 const writable = () => mode.value !== 'view' && canWrite.value
 const categoryNames = computed(() => (detail.value?.category_ids || []).map(id => categories.value.find(category => category.id === id)?.name || `分类 #${id}`))
 const referenceCount = computed(() => detail.value?.bindings.length || 0)
@@ -47,6 +50,7 @@ function fill(field?: StandardFieldSummary) {
   form.field_code = detail.value?.field_code || ''
   form.field_name = field?.field_name || ''
   form.business_definition = field?.business_definition || ''
+  form.relation = field?.relation ? { ...field.relation } : null
   form.data_type = field?.data_type || 'string'
   form.category_ids = [...(field?.category_ids || [])]
   form.value_domain = field?.value_domain ? JSON.parse(JSON.stringify(field.value_domain)) : null
@@ -91,13 +95,16 @@ function normalizedForm(): StandardFieldDefinitionPayload {
   const valueDomain = form.value_domain ? { items: (form.value_domain.items || []).map(item => ({ code: item.code.trim(), name: item.name.trim(), enabled: item.enabled, sort_order: item.sort_order })) } : null
   return {
     ...(form.entity_id ? { entity_id: form.entity_id } : {}),
-    ...(form.group_id ? { group_id: form.group_id } : {}),
+    ...(detail.value && form.group_id !== (detail.value.group_id ?? null)
+      ? { group_id: form.group_id ?? null, expected_group_id: detail.value.group_id ?? null }
+      : form.group_id ? { group_id: form.group_id } : {}),
     field_name: form.field_name.trim(), business_definition: form.business_definition.trim(),
-    data_type: form.data_type, category_ids: [...(form.category_ids || [])], value_domain: valueDomain,
+    data_type: form.data_type, category_ids: [...(form.category_ids || [])],
+    ...(form.data_type === 'relation' ? { relation: form.relation } : { value_domain: valueDomain }),
   }
 }
 async function save() {
-  if (migrationRequired.value || saving.value || loading.value || !writable()) return
+  if (incomplete.value || migrationRequired.value || saving.value || loading.value || !writable()) return
   if (!form.field_name.trim() || !form.business_definition.trim() || (mode.value === 'create' && !form.field_code?.trim())) {
     ElMessage.warning('请填写字段编码、名称与业务定义')
     return
@@ -144,7 +151,7 @@ onBeforeUnmount(() => { ++contextId; ++requestId })
       <p v-if="!canView" role="alert">无权限查看标准字段目录。</p>
       <p v-else-if="migrationRequired" role="status">旧格式值域仅支持读取，请先完成值域格式迁移；定义暂不可保存。</p>
       <template v-if="canView && !loading">
-        <StandardFieldDefinitionForm v-if="writable() && mode !== 'view'" :model-value="form" :mode="mode" :saving="saving" :categories="categories" :groups="groups" :entities="entities" :entity-locked="!!detail?.entity_id" @update:model-value="Object.assign(form, $event)" @submit="save" />
+        <StandardFieldDefinitionForm v-if="writable() && mode !== 'view'" :model-value="form" :mode="mode" :saving="saving" :categories="categories" :groups="groups" :entities="entities" :entity-locked="!!detail?.entity_id" :group-only="groupOnly" @update:model-value="Object.assign(form, $event)" @submit="save" />
         <template v-else-if="detail">
           <section class="field-summary">
             <div><span>字段编码</span><strong>{{ detail.field_code }}</strong></div>
@@ -156,6 +163,7 @@ onBeforeUnmount(() => { ++contextId; ++requestId })
             <div><span>敏感字段分类</span><strong>{{ categoryNames.length ? categoryNames.join('、') : '未分类' }}</strong></div>
             <div><span>引用关系</span><strong>{{ referenceCount }} 个已登记引用</strong></div>
           </section>
+          <StandardFieldRelation v-if="detail.data_type === 'relation'" :model-value="detail.relation" :owner-id="detail.entity_id" :entities="entities" readonly />
           <StandardFieldValueDomain v-if="detail.data_type === 'enum'" :model-value="detail.value_domain" readonly />
         </template>
       </template>
@@ -164,19 +172,19 @@ onBeforeUnmount(() => { ++contextId; ++requestId })
       <div class="standard-field-drawer__footer">
         <PermissionButton v-if="detail && mode === 'view'" menu="warehouse.standard_fields.catalog" op="U" :disabled="saving || !detail.is_active || migrationRequired" @click="beginEdit">编辑</PermissionButton>
         <UiButton v-if="writable()" variant="secondary" @click="cancel">取消</UiButton>
-        <PermissionButton v-if="writable()" menu="warehouse.standard_fields.catalog" :op="mode === 'edit' ? 'U' : 'C'" type="primary" :disabled="saving || migrationRequired" @click="save">{{ saving ? '保存中…' : '保存字段' }}</PermissionButton>
+        <PermissionButton v-if="writable()" menu="warehouse.standard_fields.catalog" :op="mode === 'edit' ? 'U' : 'C'" type="primary" :disabled="saving || migrationRequired || incomplete" @click="save">{{ saving ? '保存中…' : '保存字段' }}</PermissionButton>
       </div>
     </template>
   </UiDialogShell>
 </template>
 
 <style scoped>
-.field-summary { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--color-border-light); border-radius: var(--radius-md); background: var(--color-bg-subtle); }
-.field-summary > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; align-items: start; }
-.field-summary span { color: var(--color-text-secondary); font-size: 12px; }
+.field-summary { display: grid; gap: var(--spacing-3); padding: var(--spacing-4); border: var(--ui-control-border-width) solid var(--color-border-light); border-radius: var(--radius-md); background: var(--color-bg-subtle); }
+.field-summary > div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: var(--spacing-2); align-items: start; }
+.field-summary span { color: var(--color-text-secondary); font-size: var(--font-size-xs); }
 .field-summary strong, .field-summary p { margin: 0; overflow-wrap: anywhere; }
 .field-summary__definition p { color: var(--color-text-regular); line-height: 1.6; }
-.standard-field-drawer { display: grid; gap: 16px; color: var(--color-text-primary); }
-.standard-field-drawer__note { margin: 0; color: var(--color-text-secondary); font-size: 13px; line-height: 1.6; }
+.standard-field-drawer { display: grid; gap: var(--spacing-4); color: var(--color-text-primary); }
+.standard-field-drawer__note { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-sm); line-height: 1.6; }
 .standard-field-drawer__footer { display: flex; align-items: center; justify-content: flex-end; gap: var(--performance-button-gap); }
 </style>

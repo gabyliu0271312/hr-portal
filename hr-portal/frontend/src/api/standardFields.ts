@@ -16,7 +16,15 @@ export interface StandardFieldBindingCandidateParams {
   dataset_id?: number
 }
 
+export interface StandardFieldRelation {
+  target_entity_id: number
+  match_field_id: number
+  display_field_id: number
+  multiple: boolean
+}
+
 export interface StandardFieldSummary {
+  relation?: StandardFieldRelation | null
   id: number
   entity_id?: number | null
   entity_name?: string | null
@@ -104,6 +112,8 @@ export interface StandardFieldListResponse {
 }
 
 export interface StandardFieldDefinitionPayload {
+  relation?: StandardFieldRelation | null
+  expected_group_id?: number | null
   entity_id?: number | null
   group_id?: number | null
   field_code?: string

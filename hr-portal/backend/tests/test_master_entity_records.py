@@ -282,6 +282,174 @@ async def test_service_requires_exact_published_fields_and_source_whitelist(valu
 
 @pytest.mark.postgres_acceptance
 @pytest.mark.asyncio
+async def test_organization_relations_and_direct_hrbp(entity_api):
+    from app.data.models import FormFieldBinding, StandardFieldBinding
+    from app.trees.router import get_org_directory
+    from app.users.models import Role, UserRole
+    from tests.test_master_entity_definitions import BASE, FIELDS, person
+    from tests.test_standard_field_direct_identity import definition
+    from app.data.models import OrgNode, TableColumn
+    from app.users.models import Menu, RoleMenu
+    from app.warehouse.asset_sink_validation import validate_rows_for_asset, WarehouseValidationError
+    from app.master_data import relations
+
+    client, engine, factory, actor = entity_api
+    org = (await person(client, 'org_unit'))['id']
+    people = (await person(client))['id']
+    user = SimpleNamespace(id=7)
+    async def create(owner, code, **changes):
+        response = await client.post(FIELDS, json=definition(field_code=code, entity_id=owner, **changes))
+        assert response.status_code == 201, response.text
+        return response.json()['id']
+    async def publish(owner, revision):
+        response = await client.post(f'{BASE}/{owner}/publish', json={'expected_revision':revision})
+        assert response.status_code == 200, response.text
+    async with engine.begin() as conn:
+        await conn.execute(Menu.__table__.insert().values(id=4, code='people.organization', label='Organization'))
+        await conn.execute(RoleMenu.__table__.insert().values(id=4, role_id=1, menu_id=4, can_view=True))
+        await conn.execute(OrgNode.__table__.insert(), [dict(id=i, code=code, name=name, parent_id=parent, level=level)
+            for i, code, name, parent, level in [(10,'RootOrg','根',None,0),(11,'A','甲',10,1),(12,'B','乙',11,2)]])
+        await conn.execute(TableColumn.__table__.insert().values(id=20, table_name='source_probe', column_code='department', column_label='Alias', source_field_id='dept'))
+    key = await create(org, 'org_unit_code', group_id=1)
+    label = await create(org, 'org_unit_name')
+    await publish(org, 0)
+    path = f'{FIELDS}/{key}'
+    proposed = await client.post(path+'/bindings', json={'target_kind':'table_column', 'target_id':20})
+    assert proposed.status_code == 201, proposed.text
+    async with factory() as db:
+        with pytest.raises(WarehouseValidationError):
+            await validate_rows_for_asset(db, 'source_probe', [{'department':'A'}])
+    confirmed = await client.post(path+f"/bindings/{proposed.json()['id']}/confirm", json={'expected_revision':0,'reason':'Verify organization'})
+    assert confirmed.status_code == 200, confirmed.text
+    payload = definition(expected_revision=0, expected_group_id=1, group_id=2, entity_id=org)
+    async with factory() as db:
+        assert await validate_rows_for_asset(db, 'source_probe', [{'department':'A'}])
+    moved = await client.put(path, json=payload)
+    assert moved.status_code == 200 and moved.json()['revision'] == 0, moved.text
+    assert (await client.put(path, json=payload)).status_code == 409
+    assert (await client.put(path, json={**payload,'expected_group_id':2,'group_id':1,'field_name':'changed'})).status_code == 409
+    async with factory() as db:
+        with pytest.raises(WarehouseValidationError):
+            await validate_rows_for_asset(db, 'source_probe', [{'department':'missing'}])
+        assert await validate_rows_for_asset(db, 'source_probe', [{'department':'B'}])
+        assert await db.scalar(text(f"select to_regclass('master_records_{org}')")) is None
+        from app.datasources.models import DataSource
+        from app.warehouse.asset_sink import WarehouseAssetSink
+        from sqlalchemy import Table, MetaData
+        from app.data.models import DATA_TABLES
+        from app.data.dynamic_loader import _make_model_from_table, unregister_source_table_model
+        await (await db.connection()).run_sync(DataSource.__table__.create)
+        await db.execute(text("UPDATE registered_tables SET asset_status='published', is_period=true, period_col='employee_no' WHERE table_name='source_probe'"))
+        await db.execute(text("UPDATE table_columns SET is_pk_part=true WHERE id=17"))
+        await db.execute(text('ALTER TABLE source_probe ADD COLUMN id bigserial PRIMARY KEY, ADD COLUMN pk_hash text UNIQUE'))
+        async def write(mode, code):
+            return await WarehouseAssetSink(db).write(target_asset='source_probe', write_mode=mode,
+                primary_key='employee_no', field_whitelist=['employee_no','department'],
+                rows=[{'employee_no':'2026-12', 'department':code}])
+        physical = await db.run_sync(lambda s: Table('source_probe', MetaData(), autoload_with=s.connection()))
+        DATA_TABLES['source_probe'] = _make_model_from_table('source_probe', physical)
+        try:
+            for mode, code in [('upsert','A'),('period_full_snapshot','B')]:
+                assert (await write(mode,code))['written_count'] == 1
+                with pytest.raises(WarehouseValidationError):
+                    await write(mode,'missing')
+                assert await db.scalar(text('SELECT department FROM source_probe')) == code
+        finally:
+            unregister_source_table_model('source_probe')
+    assigned = await client.put(FIELDS+'/1', json=definition(expected_revision=0, entity_id=people))
+    assert assigned.status_code == 200, assigned.text
+    name = await create(people, 'full_name')
+    person_link = dict(target_entity_id=people, match_field_id=1, display_field_id=name)
+    org_link = dict(target_entity_id=org, match_field_id=key, display_field_id=label)
+    invalid = await client.post(FIELDS, json=definition(field_code='invalid_link', data_type='relation', entity_id=people,
+        relation={**org_link, 'match_field_id':1}))
+    assert invalid.status_code == 422
+    dept = await create(people, 'membership', data_type='relation', relation=org_link)
+    manager = await create(people, 'supervisor', data_type='relation', relation=person_link)
+    await publish(people, 0)
+    bp = await create(org, 'org_hrbp', data_type='relation', relation={**person_link,'multiple':True})
+    await publish(org, 1)
+    async with engine.begin() as conn:
+        await conn.run_sync(FormFieldBinding.__table__.create)
+        await conn.execute(Role.__table__.insert().values(id=2, name='超级管理员', is_active=True))
+        await conn.execute(UserRole.__table__.insert().values(role_id=2,user_id=7))
+        await conn.execute(Menu.__table__.insert().values(id=5, code='people.app', label='People'))
+        await conn.execute(RoleMenu.__table__.insert().values(id=5, role_id=1, menu_id=5, can_view=True))
+        await conn.execute(FormFieldBinding.__table__.insert(),[dict(form_key='people_roster',standard_field_id=f) for f in [dept,bp]])
+        await conn.execute(TableColumn.__table__.insert().values(id=21,table_name='emp_realtime_roster',column_code='emp_key',column_label='Key',source_field_id='key'))
+        await conn.execute(StandardFieldBinding.__table__.insert().values(table_column_id=21,standard_field_id=1,
+            observed_source_field_id='key',observed_data_type='string',created_by=7,confirmed_by=7,confirmed_at=datetime.now(UTC),binding_version=1,status='confirmed'))
+    async with factory() as db:
+        for owner, ids in [(people,[1,name,dept,manager]),(org,[bp])]:
+            db.add(EntityRecordAcl(entity_id=owner,user_id=7))
+            db.add(EntitySource(entity_id=owner,source_system='test',adapter_code='internal',field_ids=list(map(str,ids)),is_active=True))
+        await db.commit()
+        contexts = {s.entity_id:await records.bind_internal_source(db,s.id) for s in (await db.scalars(select(EntitySource))).all()}
+        def row(no, boss=None):
+            return (no, {'1':no,str(name):'同名' if no != '03' else '丙',str(dept):'A',str(manager):boss})
+        batch = [row('01','03'),row('02'),row('03')]
+        for bad in [[row('04','05')],[row('04'),row('04')],[row('04','05'),row('05','missing')]]:
+            with pytest.raises(HTTPException):
+                await records.receive_batch(db,contexts[people],bad,user=user)
+        assert await db.scalar(text(f'SELECT count(*) FROM master_records_{people}')) == 0
+        ids = await records.receive_batch(db,contexts[people],batch,user=user)
+        assert await records.receive_batch(db,contexts[people],batch,user=user) == ids
+        async def assign(owner, record, field, values, previous):
+            await relations.replace(db,contexts[owner],user,record,field,values,expected_ids=previous)
+        await assign(org,11,bp,['02','03','02'],[])
+        await db.commit()
+        async def read():
+            response = await client.get(f'{BASE}/{people}/records/{ids[0]}')
+            assert response.status_code == 200, response.text
+            return response.json()['items'][0]['values']
+        values = await read()
+        assert values[str(bp)] == ['同名','丙'] and values[str(manager)] == '丙' and values[str(dept)] == '甲'
+        root, = await get_org_directory(False,user,db)
+        assert root.children[0].hrbp == '同名、丙' and not root.children[0].children[0].hrbp
+        page = [{'emp_key':'01'}, {'emp_key':'not-a-person'}]
+        await relations.add_people_relations(db,user,page,set())
+        assert page[0]['_relation_values'] == {str(bp):['同名','丙'],str(dept):'甲'}
+        assert '_relation_values' not in page[1]
+        await relations.add_people_relations(db,user,page,{'emp_key'})
+        assert '_relation_values' not in page[0]
+        db.add(EntityRecordAcl(entity_id=people,user_id=8))
+        tag = ScopeTag(name='one', dimension='org', org_scope_enabled=False,org_scope_unlimited=False,person_scope_enabled=True)
+        db.add(tag)
+        await db.flush()
+        db.add(UserScopeTag(user_id=8,tag_id=tag.id))
+        db.add(ScopePersonReference(tag_id=tag.id,entity_id=people,record_id=ids[0]))
+        await db.commit()
+        actor['id'] = 8
+        limited = await read()
+        assert str(bp) not in limited and str(dept) not in limited and limited[str(manager)] is None
+        actor['id'] = 7
+        await db.execute(text('DELETE FROM master_entity_record_acl WHERE user_id=8'))
+        await db.commit()
+        with pytest.raises(HTTPException):
+            await assign(org,11,bp,['02','missing'],ids[1:])
+        with pytest.raises(HTTPException):
+            await assign(people,ids[0],dept,['A','B'],[11])
+        assert (await read())[str(bp)] == ['同名','丙']
+        await assign(people,ids[0],dept,'B',[11])
+        await db.commit()
+        assert (await read())[str(bp)] == []
+        await assign(org,12,bp,['03'],[])
+        await db.commit()
+        assert (await read())[str(bp)] == ['丙']
+        await assign(org,12,bp,[],[ids[2]])
+        await db.commit()
+        assert (await read())[str(bp)] == []
+        actor['id'] = 8
+        assert (await client.get(f'{BASE}/{people}/records')).status_code == 403
+        with pytest.raises(HTTPException):
+            await relations.replace(db,contexts[org],SimpleNamespace(id=8),12,bp,['02'],expected_ids=[])
+        with pytest.raises(IntegrityError):
+            async with db.begin_nested():
+                await db.execute(text('DELETE FROM org_tree WHERE id=12'))
+
+
+@pytest.mark.postgres_acceptance
+@pytest.mark.asyncio
 async def test_publish_record_receive_idempotency_conflict_and_audit_atomic(entity_api):
     client, engine, factory, _ = entity_api
     response = await client.post('/api/v1/master-data/entities', json={

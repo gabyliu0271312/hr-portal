@@ -9,7 +9,7 @@ from app.core.deps import user_has_op
 from app.master_data.access import ENTITY_MENU, require_entity
 from app.master_data.models import EntityDefinition
 from app.data.column_roles import is_technical_column
-from app.data.models import FieldGroup, FormFieldBinding, StandardField, StandardFieldBinding, StandardFieldCategory
+from app.data.models import FieldGroup, FormFieldBinding, StandardField, StandardFieldBinding, StandardFieldCategory, TableColumn
 from app.field_category.models import FieldCategory
 from app.system.models import SystemLog
 from app.warehouse.schemas import (
@@ -84,7 +84,7 @@ def _summary(field, categories):
         entity_id=getattr(field, "entity_id", None), entity_name=getattr(field, "_entity_name", None),
         group_id=getattr(field, "group_id", None), group_name=getattr(field, "_group_name", None),
         business_definition=field.business_definition, data_type=field.data_type,
-        value_domain=field.value_domain, category_ids=categories,
+        value_domain=field.value_domain, category_ids=categories, relation=getattr(field, 'relation', None),
         display_order=field.display_order,
         revision=field.revision, is_active=field.is_active,
     )
@@ -138,6 +138,10 @@ async def read_standard_field(db, field_id, *, user=None):
 async def _validate_definition(db, payload, field_code=None):
     if field_code in {"employee_no", "mobile_phone", "bank_card_number"} and payload.data_type != "string":
         _error(422, "standard_identifier_type", "工号、手机号、银行卡号必须使用字符型")
+    if (payload.data_type == 'relation') != (payload.relation is not None):
+        _error(422, 'relation_definition_invalid', '关联类型和关联配置须同时提供')
+    if field_code in {'org_unit_code', 'org_unit_name'} and payload.data_type != 'string':
+        _error(422, 'org_identifier_type', '组织编码和名称必须使用字符型')
     if field_code == "work_location" and payload.data_type != "enum":
         _error(422, "work_location_type", "工作地标准字段必须使用枚举类型")
     if payload.value_domain is not None and payload.data_type != "enum":
@@ -168,6 +172,12 @@ async def _definition_entity(db, payload, user, field=None):
     code = field.field_code if field is not None else payload.field_code
     if code == "work_location" and (field is None or target is not None) and (entity is None or entity.entity_code != "person"):
         _error(422, "work_location_entity", "工作地枚举必须归属于Person定义")
+    if entity and code in {'org_unit_code', 'org_unit_name'} and entity.entity_code != 'org_unit':
+        _error(422, 'org_entity_invalid', '组织编码和名称只能归属组织实体')
+    if payload.relation:
+        from app.master_data.relations import validate_path
+        destination = await require_entity(db, payload.relation.target_entity_id, user, active=True)
+        await validate_path(db, entity, destination, payload.relation)
     return target
 
 
@@ -190,6 +200,10 @@ def _apply_definition(field, payload):
     field.display_name = payload.field_name
     field.business_definition = payload.business_definition
     field.data_type = payload.data_type
+    field.target_entity_id = payload.relation.target_entity_id if payload.relation else None
+    field.match_field_id = payload.relation.match_field_id if payload.relation else None
+    field.display_field_id = payload.relation.display_field_id if payload.relation else None
+    field.multiple = payload.relation.multiple if payload.relation else False
     if "value_domain" in payload.model_fields_set:
         field.value_domain = payload.value_domain.model_dump(mode="json") if payload.value_domain else None
 
@@ -241,6 +255,33 @@ async def update_standard_field(db, field_id, payload, user):
         if code == "work_location" and field.entity_id is None and payload.entity_id is None:
             code = None
         await _validate_definition(db, payload, code)
+        if 'expected_group_id' in payload.model_fields_set and field.group_id != payload.expected_group_id:
+            _error(409, 'standard_field_group_conflict', '字段分组已变更，请重新加载')
+        if 'group_id' in payload.model_fields_set and payload.group_id != field.group_id:
+            if code not in {'org_unit_code', 'org_unit_name'} or not field.entity_id:
+                affected = await db.scalar(select(TableColumn.id).where(TableColumn.column_code == code).limit(1))
+                if affected:
+                    sources = dict((await db.execute(select(FieldGroup.id, FieldGroup.authority_source).where(
+                        FieldGroup.id.in_([field.group_id, payload.group_id])))).all())
+                    if sources.get(field.group_id) != sources.get(payload.group_id):
+                        _error(409, 'legacy_validation_in_use', '存在未承接的存量校验，请先核对物理列绑定')
+        if field.entity_id and 'group_id' in payload.model_fields_set and payload.group_id != field.group_id:
+            entity = await require_entity(db, field.entity_id, user, 'U', active=True, lock=True)
+            if entity.published_at:
+                categories = (await _category_map(db, [field.id])).get(field.id, [])
+                if ('expected_group_id' not in payload.model_fields_set
+                        or ('entity_id' in payload.model_fields_set and payload.entity_id != field.entity_id)
+                        or payload.field_name != field.display_name or payload.business_definition != field.business_definition
+                        or payload.data_type != field.data_type or field.relation != (payload.relation.model_dump() if payload.relation else None)
+                        or ('category_ids' in payload.model_fields_set and set(categories) != set(payload.category_ids))
+                        or ('value_domain' in payload.model_fields_set and field.value_domain !=
+                            (payload.value_domain.model_dump() if payload.value_domain else None))):
+                    _error(409, 'standard_field_entity_published', '已发布字段仅允许单独调整分组')
+                field.group_id = payload.group_id
+                field.updated_at = datetime.now(UTC)
+                await db.flush()
+                _audit(db, 'regrouped', field, user)
+                return await read_standard_field(db, field.id, user=user)
         entity_id = await _definition_entity(db, payload, user, field)
         if field.value_domain is not None and not isinstance(field.value_domain.get("items"), list):
             _error(409, "standard_field_value_domain_migration_required", "旧格式值域须先完成格式迁移")

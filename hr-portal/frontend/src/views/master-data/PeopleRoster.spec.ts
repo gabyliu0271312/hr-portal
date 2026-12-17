@@ -65,6 +65,25 @@ describe('people roster page', () => {
     wrapper.unmount()
   })
 
+  it('renders current authorized relation values only by standard field ID and clears old HRBP after a transfer', async () => {
+    const field = { ...sampleFields[0], id: 77, field_code: 'hrbp', data_type: 'relation' }
+    fieldsApi.peopleFields.mockResolvedValue({ items: [field], total: 1 })
+    const row = { id: 1, hrbp: '旧物理值', _relation_values: { '77': ['甲', '乙'] } }
+    dataApi.query.mockResolvedValue({ items: [row], total: 1 })
+    const wrapper = mount(PeopleRoster, options); await flushPromises()
+    const vm = wrapper.vm as any
+    expect(vm.cellValue(row, field)).toBe('甲、乙')
+    expect(vm.cellValue({ _relation_values: { '77': '单选' } }, field)).toBe('单选')
+    for (const values of [undefined, { '78': '其他关联' }, { '77': null }, { '77': [] }, { '77': '' }]) {
+      const moved = { ...row, _relation_values: values }
+      expect(vm.cellValue(moved, field)).toBeUndefined()
+      dataApi.query.mockResolvedValue({ items: [moved], total: 1 })
+      await vm.loadRows(); await flushPromises()
+      expect(vm.displayedRows).toHaveLength(0)
+    }
+    wrapper.unmount()
+  })
+
   it('filters out inactive fields from columns', async () => {
     const wrapper = mount(PeopleRoster, options); await flushPromises()
     const vm = wrapper.vm as any

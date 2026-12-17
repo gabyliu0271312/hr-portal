@@ -1,6 +1,6 @@
 """创梦人力专有落库校验（资产写入层）。
 
-设计 B：校验按「字段所属分组的权威源」分派，不污染通用 UCP 连接器。
+组织单元按已确认的列绑定和发布实体分派。尚未承接的存量列保留原保护：
 
 - authority_source = org_tree : 该分组的字段（组织编码/名称）对组织树做一致性校验，
   失败整批拒绝；成功回填 org_level_1..4_code 投影。
@@ -18,7 +18,10 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.data.models import FieldGroup, OrgNode, StandardField, TableColumn, DATA_TABLES
+from sqlalchemy.orm import aliased
+
+from app.data.models import FieldGroup, OrgNode, StandardField, StandardFieldBinding, TableColumn, DATA_TABLES
+from app.master_data.models import EntityDefinition
 from app.data.employee_roster_contract import EMPLOYEE_ROSTER_TABLE
 
 ORG_TREE_SOURCE = "org_tree"
@@ -45,36 +48,48 @@ async def _load_group_sources(db: AsyncSession) -> dict[int, str]:
 
 async def _load_asset_field_groups(
     db: AsyncSession, target_asset: str
-) -> tuple[dict[str, str], dict[str, int]]:
-    """该资产表列 → 分组权威源 与 分组ID。
+) -> tuple[dict[str, str], dict[str, str]]:
+    from app.warehouse.service.standard_fields import _binding_type_compatible, _physical_source_identity
 
-    返回 (column_code → authority_source, column_code → group_id)，
-    只包含能解析到标准字段且该字段归属了带权威源分组的列。
-    """
+    legacy = aliased(StandardField)
     columns = (await db.execute(
-        select(TableColumn.column_code, TableColumn.table_name).where(
-            TableColumn.table_name == target_asset
-        )
+        select(TableColumn, StandardFieldBinding, StandardField, EntityDefinition, legacy)
+        .select_from(TableColumn)
+        .outerjoin(StandardFieldBinding, StandardFieldBinding.table_column_id == TableColumn.id)
+        .outerjoin(StandardField, StandardField.id == StandardFieldBinding.standard_field_id)
+        .outerjoin(EntityDefinition, EntityDefinition.id == StandardField.entity_id)
+        .outerjoin(legacy, legacy.field_code == TableColumn.column_code)
+        .where(TableColumn.table_name == target_asset).execution_options(populate_existing=True)
     )).all()
-    col_codes = [row[0] for row in columns]
-    if not col_codes:
-        return {}, {}
-
-    fields = (await db.execute(
-        select(StandardField.field_code, StandardField.group_id).where(
-            StandardField.field_code.in_(col_codes),
-            StandardField.group_id.is_not(None),
-        )
-    )).all()
-    group_sources = await _load_group_sources(db)
-    col_to_source: dict[str, str] = {}
-    col_to_group: dict[str, int] = {}
-    for field_code, group_id in fields:
-        source = group_sources.get(group_id)
-        if source:
-            col_to_source[field_code] = source
-            col_to_group[field_code] = group_id
-    return col_to_source, col_to_group
+    sources, roles = {}, {}
+    groups = await _load_group_sources(db) if any(row[4] is not None for row in columns) else {}
+    for column, binding, field, entity, same_code in columns:
+        code = column.column_code
+        old = groups.get(same_code.group_id) if same_code else None
+        if field and field.field_code in {'org_unit_code', 'org_unit_name'}:
+            identity = column.source_field_id or _physical_source_identity(target_asset, code)
+            contract = {'id': field.id, 'type': field.data_type, 'revision': field.revision}
+            if (not entity or entity.entity_code != 'org_unit' or field.entity_id != entity.id
+                    or not entity.is_active or not entity.published_at or not field.is_active
+                    or contract not in (entity.published_fields or []) or field.data_type != 'string'
+                    or binding.status != 'confirmed' or not binding.confirmed_by or not binding.confirmed_at
+                    or binding.binding_version <= 0 or binding.observed_source_field_id != identity
+                    or binding.observed_data_type != column.data_type
+                    or not _binding_type_compatible(field.data_type, column.data_type)
+                    or field.field_code in roles.values() or (same_code and same_code.id != field.id and old)):
+                raise WarehouseValidationError('组织字段绑定未确认、冲突或已失效，请核对来源和实体归属')
+            sources[code] = ORG_TREE_SOURCE
+            roles[code] = field.field_code
+        elif same_code and same_code.field_code in {'org_unit_code', 'org_unit_name'} and (binding or same_code.entity_id):
+            raise WarehouseValidationError('组织字段缺少有效确认绑定')
+        elif old:
+            sources[code] = old
+    if roles and 'org_unit_code' not in roles.values():
+        raise WarehouseValidationError('组织名称须配套确认组织编码')
+    if roles:
+        for column, *_ in columns:
+            roles.setdefault(column.column_code, 'other')
+    return sources, roles
 
 
 async def _load_org_tree(db: AsyncSession) -> tuple[dict[str, dict[str, Any]], dict[int, str]]:
@@ -88,6 +103,8 @@ async def _load_org_tree(db: AsyncSession) -> tuple[dict[str, dict[str, Any]], d
     out: dict[str, dict[str, Any]] = {}
     by_id: dict[int, str] = {}
     for node_id, code, name, parent_id, level in nodes:
+        if code in out or node_id in by_id:
+            raise WarehouseValidationError('组织编码或节点身份不唯一')
         out[code] = {"id": node_id, "name": name, "parent_id": parent_id, "level": level}
         by_id[node_id] = code
     return out, by_id
@@ -146,14 +163,14 @@ async def validate_rows_for_asset(
 ) -> list[dict]:
     """对资产写入前的一批行做创梦人力专有校验。
 
-    按该资产表列所属分组的权威源分派：
+    组织编码、名称优先复核实体身份，其余存量列保留原校验：
     - org_tree：组织编码存在 + 名称一致（强校验）+ 组织投影回填 org_level_1..4_code。
     - roster：员工编号存在 + 姓名一致（强校验）。
     校验失败抛 WarehouseValidationError（整批拒绝，不落库）。
 
     返回行（可能已回填投影列）。未命中任何带权威源分组的资产 → 原样返回（通用资产不校验）。
     """
-    col_to_source, _ = await _load_asset_field_groups(db, target_asset)
+    col_to_source, roles = await _load_asset_field_groups(db, target_asset)
     if not col_to_source:
         return rows
 
@@ -176,10 +193,15 @@ async def validate_rows_for_asset(
         if not isinstance(row, dict):
             raise WarehouseValidationError(f"第 {index} 行必须是对象")
 
-        # 组织校验（org_tree 权威）
-        # 编码列（列名含 code）做存在性 + 投影回填；名称列（列名含 name）只做一致性对照。
-        org_code_cols = [col for col in org_cols if "name" not in col]
-        org_name_cols = [col for col in org_cols if "name" in col]
+        org_name_cols = [col for col in org_cols if roles.get(col) == 'org_unit_name'
+                         or (roles.get(col) != 'org_unit_code' and 'name' in col)]
+        org_code_cols = [col for col in org_cols if col not in org_name_cols]
+        if roles:
+            key = next(col for col in org_code_cols if roles[col] == 'org_unit_code')
+            if any(row.get(col) not in (None, '') for col in org_name_cols) and not str(row.get(key) or '').strip():
+                raise WarehouseValidationError(f'第 {index} 行组织名称缺少对应编码')
+            if row.get(key) is not None and not isinstance(row[key], str):
+                raise WarehouseValidationError(f'第 {index} 行组织编码类型错误')
         for col in org_code_cols:
             value = row.get(col)
             if value is None or str(value).strip() == "":
@@ -189,7 +211,7 @@ async def validate_rows_for_asset(
             node = tree.get(code)
             if node is None:
                 raise WarehouseValidationError(
-                    f"第 {index} 行字段 {col} 的组织编码 {code} 不在组织树中（含停用）"
+                    f"第 {index} 行组织编码不在组织树中（含停用）"
                 )
             # 名称强校验：该行若带了组织名称列（该列的 <col>_name 或独立名称列），须与树一致
             for name_col in org_name_cols:
@@ -198,13 +220,15 @@ async def validate_rows_for_asset(
                 tree_name = node.get("name")
                 if tree_name is not None and str(tree_name).strip() != str(row.get(name_col)).strip():
                     raise WarehouseValidationError(
-                        f"第 {index} 行字段 {col} 组织名称不一致：行值「{row.get(name_col)}」≠ 组织树「{tree_name}」（编码 {code}）"
+                        f"第 {index} 行组织名称不一致"
                     )
             # 组织投影回填 org_level_1..4_code
             chain = _resolve_level_path(code, tree, tree_by_id)
             for level in range(1, MAX_ORG_LEVEL + 1):
                 level_code = chain[level - 1] if level <= len(chain) else None
-                row[f"{ORG_LEVEL_CODE_PREFIX}{level}_code"] = level_code
+                projection = f"{ORG_LEVEL_CODE_PREFIX}{level}_code"
+                if not roles or projection in roles:
+                    row[projection] = level_code
 
         # 人员校验（roster 权威，在职+离职都算）
         # 编码列（employee_no 等）做存在性；名称列（full_name/display_name）只做一致性对照。
@@ -217,7 +241,7 @@ async def validate_rows_for_asset(
             emp_no = str(value).strip()
             if emp_no not in roster_emps:
                 raise WarehouseValidationError(
-                    f"第 {index} 行字段 {col} 的员工编号 {emp_no} 不在人员名单中"
+                    f"第 {index} 行员工编号不在人员名单中"
                 )
             # 姓名强校验：该行若带了姓名列，须与花名册一致
             for name_col in roster_name_cols:
@@ -226,7 +250,7 @@ async def validate_rows_for_asset(
                 roster_name = roster_names.get(emp_no)
                 if roster_name is not None and roster_name.strip() != str(row.get(name_col)).strip():
                     raise WarehouseValidationError(
-                        f"第 {index} 行字段 {col} 姓名不一致：行值「{row.get(name_col)}」≠ 花名册「{roster_name}」（工号 {emp_no}）"
+                        f"第 {index} 行姓名不一致"
                     )
 
         projected_rows.append(row)

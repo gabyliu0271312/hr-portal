@@ -253,3 +253,34 @@ async def test_validate_skips_assets_without_authority_sources(monkeypatch):
     out = await validate_rows_for_asset(_fake_db(), "some_other_table", rows)
     assert out == rows
 
+
+@pytest.mark.asyncio
+async def test_confirmed_org_alias_survives_regroup_and_rejects_drift(monkeypatch):
+    from types import SimpleNamespace as NS
+    from app.warehouse import asset_sink_validation as mod
+
+    column = NS(column_code='dept_name_key', data_type='string', source_field_id='stable')
+    binding = NS(status='confirmed', confirmed_by=7, confirmed_at=True, binding_version=1,
+                 observed_source_field_id='stable', observed_data_type='string')
+    field = NS(id=20, field_code='org_unit_code', entity_id=4, data_type='string', is_active=True, revision=0, group_id=1)
+    entity = NS(id=4, entity_code='org_unit', published_at=True, is_active=True,
+                published_fields=[{'id':20, 'type':'string', 'revision':0}])
+    async def tree(db):
+        return ORG_TREE, TREE_BY_ID
+    monkeypatch.setattr(mod, '_load_org_tree', tree)
+    db = _fake_db(rows=[(column, binding, field, entity, None)])
+    for group in (1, 2, None):
+        field.group_id = group
+        assert await validate_rows_for_asset(db, 'probe', [{'dept_name_key':'A1'}]) == [{'dept_name_key':'A1'}]
+        with pytest.raises(WarehouseValidationError) as error:
+            await validate_rows_for_asset(db, 'probe', [{'dept_name_key':'secret-invalid'}])
+        assert 'secret-invalid' not in str(error.value)
+    for obj, attr, value in [(binding,'status','suggested'), (column,'source_field_id','changed'),
+                             (field,'entity_id',None), (entity,'entity_code','person'),
+                             (entity,'is_active',False), (entity,'published_at',None), (field,'revision',1)]:
+        before = getattr(obj, attr)
+        setattr(obj, attr, value)
+        with pytest.raises(WarehouseValidationError):
+            await validate_rows_for_asset(db, 'probe', [{'dept_name_key':'A1'}])
+        setattr(obj, attr, before)
+

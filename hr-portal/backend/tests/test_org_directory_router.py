@@ -40,6 +40,9 @@ class FakeSession:
         self.rows = list(rows)
         self.executed = []
 
+    async def scalar(self, statement):
+        return None
+
     async def execute(self, statement, params=None):
         self.executed.append((statement, params))
         return FakeResult(self.rows)

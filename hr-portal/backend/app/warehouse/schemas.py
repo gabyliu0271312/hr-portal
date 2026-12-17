@@ -1721,13 +1721,22 @@ class StandardFieldValueDomainIn(BaseModel):
         return value
 
 
+class StandardFieldRelation(BaseModel):
+    model_config = {'extra': 'forbid'}
+    target_entity_id: int = Field(gt=0, strict=True)
+    match_field_id: int = Field(gt=0, strict=True)
+    display_field_id: int = Field(gt=0, strict=True)
+    multiple: bool = Field(default=False, strict=True)
+
+
 class StandardFieldDefinitionIn(BaseModel):
+    relation: StandardFieldRelation | None = None
     model_config = {"extra": "forbid"}
     entity_id: int | None = Field(default=None, gt=0, strict=True)
     group_id: int | None = Field(default=None, gt=0, strict=True)
     field_name: str = Field(min_length=1, max_length=128)
     business_definition: str = Field(min_length=1, max_length=4000)
-    data_type: Literal["string", "number", "date", "datetime", "bool", "enum"]
+    data_type: Literal["string", "number", "date", "datetime", "bool", "enum", "relation"]
     value_domain: StandardFieldValueDomainIn | None = None
     category_ids: list[int] = Field(default_factory=list, max_length=100)
 
@@ -1753,9 +1762,11 @@ class StandardFieldCreateIn(StandardFieldDefinitionIn):
 
 class StandardFieldUpdateIn(StandardFieldDefinitionIn):
     expected_revision: int = Field(ge=0, strict=True)
+    expected_group_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class StandardFieldSummaryOut(BaseModel):
+    relation: StandardFieldRelation | None = None
     id: int
     entity_id: int | None = None
     entity_name: str | None = None
