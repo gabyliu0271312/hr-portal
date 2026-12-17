@@ -18,7 +18,7 @@ from app.performance.models import (
     PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson, PerformanceCycle,
     PerformanceFocusGroup, PerformanceHrbpPermission, PerformanceOtherPermissionSetting, PerformanceProject, PerformanceProjectMember,
     PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot, PerformanceRole, PerformanceNodeTask, PerformanceNodeTaskAuthorization,
-    PerformanceResultReconsideration,
+    PerformanceResultOpening, PerformanceResultReconsideration,
 )
 
 
@@ -67,7 +67,7 @@ def scope_db(monkeypatch):
     models = [PerformanceCycle, PerformanceProject, PerformanceAuthorizationSnapshot,
               PerformanceAuthorizationSnapshotPerson, PerformanceHrbpPermission, PerformanceRole,
               PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceProjectNodeSnapshot, PerformanceNodeTask,
-              PerformanceNodeTaskAuthorization, PerformanceResultReconsideration, PerformanceFocusGroup, PerformanceOtherPermissionSetting]
+              PerformanceNodeTaskAuthorization, PerformanceResultOpening, PerformanceResultReconsideration, PerformanceFocusGroup, PerformanceOtherPermissionSetting]
     tables = {model: Table(model.__tablename__, metadata, *[
         Column(column.name, JSON() if isinstance(column.type, JSONB) else column.type,
                primary_key=column.primary_key, nullable=True) for column in model.__table__.columns
@@ -103,6 +103,48 @@ def scope_db(monkeypatch):
     yield db
     session.close()
     engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_history_archive_navigation_and_named_permissions(scope_db):
+    from app.performance.assessment_roles import ROLE_REVIEWEE
+    from app.performance.history_archive import HISTORY_PROJECT_REF
+    from app.performance.navigation_service import resolve_frontend_access
+
+    db = scope_db
+    project = db.session.get(PerformanceProject, 1)
+    project.status, project.project_ref = "ARCHIVED", HISTORY_PROJECT_REF
+    db.session.get(PerformanceProject, 2).status = "ARCHIVED"
+    db.insert(PerformanceProjectMember, id=14, snapshot_id=10, employee_no="ADMIN", organization_ref="集团/A")
+    db.insert(PerformanceRole, id=3, code=ROLE_REVIEWEE, role_type="ASSESSMENT", is_system=True, is_active=True)
+    db.insert(PerformanceProjectNodeSnapshot, id=1, project_id=1, node_type="result_view")
+    db.insert(PerformanceProjectNodeSnapshot, id=2, project_id=1, node_type="evaluation")
+    db.session.commit()
+    key = "performance.frontend.data-view"
+    for role, allowed in (("project_admin", {"VISIBLE1", "OUTSIDE1", "HIDDEN", "GLOBAL_HIDDEN"}), ("hrbp", {"VISIBLE1"})):
+        assert await management_projects(1, context(role), db) == [(project, allowed)]
+        assert await management_projects(1, context(role), db, (key,)) == [(project, allowed)]
+        for operation in (*MANAGEMENT_FEATURES, "performance.frontend.export-members"):
+            if operation != key:
+                with pytest.raises(HTTPException) as denied:
+                    await named_project_scope(context(role), project, db, operation)
+                assert denied.value.status_code == 403
+        with pytest.raises(HTTPException) as denied:
+            await management_projects(1, context(role), db, (key, "performance.frontend.authorize-evaluation-tasks"))
+        assert denied.value.status_code == 403
+    access = await resolve_frontend_access(db, context(None))
+    assert access.management_features == {1: {key}}
+    assert await router._project_data_scope(context(None), project, db, key) == access.management_scopes[1]
+    assert not access.workbench_projects and not access.review_projects
+    with pytest.raises(HTTPException, match='RESULT_NOT_FOUND'):
+        await router.read_my_project_results(1, context(None), db)
+    db.insert(PerformanceResultOpening, id=1, project_id=1, cycle_ref="C1", employee_no="ADMIN", opened_at=datetime(2026, 1, 1))
+    db.session.commit()
+    access = await resolve_frontend_access(db, context(None))
+    assert access.member_project_ids == {1}
+    assert access.workbench_projects == access.review_projects == [(project, db.session.get(PerformanceCycle, 1))]
+    assert access.visible_node_ids_by_project == {1: {1}}
+    assert not access.own_task_project_ids
 
 
 @pytest.mark.asyncio

@@ -122,7 +122,9 @@ async def _uploaded_file(request):
     "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}},
 }}})
 async def import_review_relations(request: Request, cycle_service: CycleService, actor: Actor):
+    from app.performance.history_archive import require_writable_cycle
     service, cycle = cycle_service
+    require_writable_cycle(cycle)
     data, filename = await _uploaded_file(request)
     try:
         rows = await run_in_threadpool(parse_upload, data, filename)

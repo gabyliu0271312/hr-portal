@@ -181,7 +181,9 @@ async def put_aggregate_dimension(
     cycle_id: int, kind: DimensionKind, payload: DimensionUpdate,
     context: PerformanceAccessContext = Depends(manage_cycles), db: AsyncSession = Depends(get_session),
 ):
+    from app.performance.history_archive import require_writable_cycle
     cycle = await _cycle(db, cycle_id, lock=True)
+    require_writable_cycle(cycle)
     previous = _setting(cycle, kind)
     if payload.revision != previous.revision:
         raise HTTPException(409, detail={"code": "AGGREGATE_DIMENSION_VERSION_CONFLICT", "message": "配置已被修改，请关闭编辑后重新打开"})

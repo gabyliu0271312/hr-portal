@@ -16,6 +16,7 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, Path, Query, 
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from app.performance.project_administrators import confirmed_project_administrator
+from app.performance.history_archive import HISTORY_CYCLE_REF, is_history, readable_projects
 from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -268,7 +269,7 @@ async def _task_edit_allowed(db: AsyncSession, task: PerformanceNodeTask, actor_
 
 async def _self_summary_task(task_id: int, actor: PerformanceAccessContext, db: AsyncSession, task_kind: str = "work_summary", target_employee_no: str | None = None) -> tuple[PerformanceNodeTask, PerformanceProjectNodeSnapshot]:
     row = (await db.execute(select(PerformanceNodeTask, PerformanceProjectNodeSnapshot).join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id).where(PerformanceNodeTask.id == task_id))).first()
-    if not row:
+    if not row or row[0].cycle_ref == HISTORY_CYCLE_REF:
         raise HTTPException(status_code=404, detail="TASK_NOT_FOUND")
     try:
         trusted = await resolve_trusted_performance_actor(db, actor, cycle_ref=None if row[0].task_kind == "result_reconsideration" else row[0].cycle_ref, require_employee_identity=True)
@@ -3509,6 +3510,8 @@ async def read_my_project_results(
         raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND") from None
     if actor.actor_type != "EMPLOYEE":
         raise HTTPException(status_code=404, detail="RESULT_NOT_FOUND")
+    if is_history(project) and project.id not in (await resolve_frontend_access(db, context)).member_project_ids:
+        raise HTTPException(404, "RESULT_NOT_FOUND")
     appeal = await db.scalar(select(PerformanceResultReconsideration).where(
         PerformanceResultReconsideration.project_id == project_id,
         PerformanceResultReconsideration.employee_no == actor.actor_ref,
@@ -3692,7 +3695,8 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None, 
     if reference is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
     if task.task_kind == "calibration":
-        if not include_ongoing or not _calibration_performance_reference_source(task, node, project, reference[1]):
+        if (context.management_role or not _calibration_performance_reference_source(task, node, project, reference[1])
+                or not _task_is_available(task, node, project)):
             raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
     else:
         try:
@@ -3711,6 +3715,11 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None, 
     ))
     if member_id is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
+    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, context, opening_id=opening_id)
+    if not include_ongoing:
+        if task.task_kind == "calibration":
+            summary["_visibility_role"] = "adjuster"
+        return summary
     if task.task_kind == "calibration":
         cycle = await db.scalar(select(PerformanceCycle).where(
             PerformanceCycle.cycle_ref == task.cycle_ref,
@@ -3721,10 +3730,8 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None, 
                 PerformanceResultOpening.opened_at <= datetime.now(UTC),
             ).exists(),
         ))
-        return {"page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
-                "records": [], "ongoing_records": [_ongoing_performance_reference_record(cycle, task)] if cycle is not None else []}
-    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, context, opening_id=opening_id)
-    if include_ongoing:
+        summary["ongoing_records"] = [_ongoing_performance_reference_record(cycle, task)] if cycle is not None else []
+    else:
         summary["ongoing_records"] = await _ongoing_performance_references(task, actor, context, reference[1], db)
     return summary
 
@@ -3806,7 +3813,7 @@ async def _performance_reference_summary(reference, cycle_ref, employee_no, db, 
 
 
 async def _performance_reference_records(cycle_ref, employee_no, db, context, *, opening_id=None):
-    current_start = select(PerformanceCycle.start_at).where(PerformanceCycle.cycle_ref == cycle_ref).scalar_subquery()
+    current_end = select(PerformanceCycle.end_at).where(PerformanceCycle.cycle_ref == cycle_ref).scalar_subquery()
     statement = select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
         PerformanceProject, PerformanceProject.id == PerformanceResultOpening.project_id,
     ).join(PerformanceCycle, PerformanceCycle.cycle_ref == PerformanceProject.cycle_ref).where(
@@ -3814,12 +3821,12 @@ async def _performance_reference_records(cycle_ref, employee_no, db, context, *,
         PerformanceResultOpening.cycle_ref == PerformanceProject.cycle_ref,
         PerformanceResultOpening.opened_at <= datetime.now(UTC),
         PerformanceProject.status.in_([PROJECT_STATUS_STARTED, "ARCHIVED"]),
-        PerformanceCycle.start_at < current_start,
+        PerformanceCycle.end_at < current_end,
     )
     if opening_id is not None:
         statement = statement.where(PerformanceResultOpening.id == opening_id)
     candidates = (await db.execute(statement.order_by(
-        PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc(), PerformanceResultOpening.id.desc(),
+        PerformanceCycle.end_at.desc(), PerformanceCycle.id.desc(), PerformanceResultOpening.id.desc(),
     ))).all()
     records, allowed = [], {}
     for opening, project, cycle in candidates:
@@ -5006,7 +5013,7 @@ async def _management_matrix_scope(cycle_id, project_id, context, db, filters):
             candidates = [project]
         else:
             candidates = list((await db.execute(select(PerformanceProject).where(
-                PerformanceProject.cycle_ref == cycle.cycle_ref, PerformanceProject.status == PROJECT_STATUS_STARTED,
+                PerformanceProject.cycle_ref == cycle.cycle_ref, readable_projects(),
             ).order_by(PerformanceProject.id))).scalars().all())
         permitted = []
         for project in candidates:
@@ -5779,7 +5786,7 @@ def _member_projection_keys(keys):
 
 async def _project_member_rows(project, scope, keyword, sort_by, sort_order, context, db, *, page=None, page_size=50, employee_nos=None, readonly=False, report_drilldown=False, filter_keys=None):
     full_rows = filter_keys is None
-    include_actions = full_rows and not readonly
+    include_actions = full_rows and not readonly and not is_history(project)
     include_progress = full_rows or "completion" in filter_keys
     project_id = project.id
     snapshot_id = _latest_member_snapshot_statement(project_id)
@@ -6822,7 +6829,7 @@ def _is_cycle_manager(context: PerformanceAccessContext) -> bool:
 
 
 def _can_manage_project(context: PerformanceAccessContext, project: PerformanceProject) -> bool:
-    return not context.management_role and (_is_cycle_manager(context) or (
+    return not is_history(project) and not context.management_role and (_is_cycle_manager(context) or (
         "performance.projects.manage" in context.permission_codes
         and project.project_ref in _project_scope_refs(context)
     ))
@@ -6834,6 +6841,8 @@ async def _can_manage_project_like_overview(context: PerformanceAccessContext, p
     overview 通过 resolve_frontend_access 已将项目管理员 / 范围内 HRBP 计入 manage_projects；
     添加被评估人三个接口复用该口径，避免「按钮可见却搜索 403」。
     """
+    if is_history(project):
+        return False
     if context.management_role:
         from app.performance.management_scope import MANAGEMENT_FEATURES
         for key in MANAGEMENT_FEATURES:
@@ -6900,6 +6909,14 @@ async def _limited_data_view(context, project, db):
 
 
 async def _resolve_project_data_scope(context: PerformanceAccessContext, project: PerformanceProject, db: AsyncSession, function_key: str) -> set[str] | None:
+    if is_history(project):
+        if function_key != "performance.frontend.data-view":
+            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        if not context.management_role:
+            scope = (await resolve_frontend_access(db, context)).management_scopes.get(project.id)
+            if not scope:
+                raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+            return set(scope)
     if context.management_role:
         from app.performance.management_scope import named_project_scope
         return await named_project_scope(context, project, db, function_key)
@@ -9981,7 +9998,7 @@ async def _report_project_scope(cycle_id, context, db, result_kind=None, project
         raise HTTPException(404, "CYCLE_NOT_FOUND")
     projects = list((await db.execute(select(PerformanceProject).where(
         PerformanceProject.cycle_ref == cycle.cycle_ref,
-        PerformanceProject.status == PROJECT_STATUS_STARTED,
+        readable_projects(),
     ).order_by(PerformanceProject.id))).scalars().all())
     if isinstance(project_id, int):
         selected = await db.get(PerformanceProject, project_id)
@@ -10090,7 +10107,9 @@ async def put_project_management_report_note(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    cycle, project_scope, _ = await _report_note_scope(cycle_id, context, db, result_kind, project_id)
+    cycle, project_scope, projects = await _report_note_scope(cycle_id, context, db, result_kind, project_id)
+    if any(is_history(project) for project in projects):
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=cycle.cycle_ref)
     key = dict(owner_type=actor.actor_type, owner_ref=actor.actor_ref, cycle_id=cycle.id,
                entry_key=_report_note_entry_key(context, result_kind), project_scope=project_scope, section=section)
@@ -10898,6 +10917,8 @@ async def _build_review_overview(project, cycle, projects, access, snapshots, ta
             "action_url": f"/performance/review?node={node.node_id}&project_id={project.id}",
             "task_id": selected_task.id if selected_task else None,
         }
+        if is_history(project):
+            node_payload.update(status="completed", show_status=False)
         if is_template_task and selected_task is not None:
             available_at, due_at = _task_window(selected_task, node, project)
             overdue_allowed = (False if selected_task_kind in {"calibration", "result_reconsideration"}

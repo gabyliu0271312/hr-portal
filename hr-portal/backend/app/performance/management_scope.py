@@ -4,6 +4,7 @@ from app.performance.project_administrators import confirmed_project_administrat
 from sqlalchemy import select
 
 from app.performance.auth_context import PerformanceIdentityMappingNotFound, resolve_trusted_performance_actor
+from app.performance.history_archive import is_history, readable_projects
 from app.performance.hrbp_scope_service import member_in_hrbp_scope
 from app.performance.subject_visibility_service import read_subject_reference, subject_read_batch
 from app.performance.models import (
@@ -18,7 +19,7 @@ MANAGEMENT_FEATURES = (
 )
 
 
-async def validate_management_project(context, project, db):
+async def validate_management_project(context, project, db, function_key=None):
     if not context.management_role:
         return
     if context.management_role not in {"hrbp", "project_admin"}:
@@ -29,7 +30,7 @@ async def validate_management_project(context, project, db):
             raise HTTPException(404, "PROJECT_NOT_FOUND")
     if context.management_project_id is not None and project.id != context.management_project_id:
         raise HTTPException(404, "PROJECT_NOT_FOUND")
-    if project.status != PROJECT_STATUS_STARTED:
+    if project.status != PROJECT_STATUS_STARTED and not (function_key == "performance.frontend.data-view" and is_history(project)):
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
 
 
@@ -46,7 +47,7 @@ async def named_management_actor(context, project, db):
 async def named_project_scope(context, project, db, function_key, *, candidates=None):
     from app.performance import projects_router as shared
 
-    await validate_management_project(context, project, db)
+    await validate_management_project(context, project, db, function_key)
     role_key = context.management_role
     selected = (project.settings or {}).get("data_managers", ["HRBP"])
     if role_key.upper() not in selected:
@@ -93,8 +94,10 @@ async def management_projects(cycle_id, context, db, function_keys=MANAGEMENT_FE
     cycle = await db.get(PerformanceCycle, cycle_id)
     if cycle is None or context.management_cycle_id not in (None, cycle_id):
         raise HTTPException(404, "CYCLE_NOT_FOUND")
+    include_history = context.management_role and function_keys in (MANAGEMENT_FEATURES, ("performance.frontend.data-view",))
     statement = select(PerformanceProject).where(
-        PerformanceProject.cycle_ref == cycle.cycle_ref, PerformanceProject.status == PROJECT_STATUS_STARTED,
+        PerformanceProject.cycle_ref == cycle.cycle_ref,
+        readable_projects() if include_history else PerformanceProject.status == PROJECT_STATUS_STARTED,
     ).order_by(PerformanceProject.id)
     if context.management_project_id is not None:
         project = await db.get(PerformanceProject, context.management_project_id)
@@ -107,7 +110,7 @@ async def management_projects(cycle_id, context, db, function_keys=MANAGEMENT_FE
         for project in projects:
             visible = set()
             allowed = False
-            for key in function_keys:
+            for key in (("performance.frontend.data-view",) if is_history(project) else function_keys):
                 try:
                     scope = await shared._project_data_scope(context, project, db, key)
                 except HTTPException as exc:
