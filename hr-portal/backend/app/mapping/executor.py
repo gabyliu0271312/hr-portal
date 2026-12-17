@@ -8,7 +8,7 @@ from app.mapping.dto import (
     MappingDocumentV1, MappingResultV1, MappingTraceEntry, MappingStats, MappingError,
 )
 from app.mapping.policy import MappingCallerPolicyV1
-from app.mapping.errors import MappingException
+from app.mapping.errors import MappingErrorCode, MappingException
 from app.mapping.mask import mask_value
 from app.mapping.rule_registry import get_registry
 from app.mapping import rules as _rules  # noqa: F401 - 注册内置插件
@@ -59,9 +59,24 @@ class MappingExecutor:
             has_error = False
             for rule in rules:
                 try:
+                    if policy and policy.caller == 'warehouse_sink' and rule.sourceFields:
+                        if any(key not in current for key in rule.sourceFields):
+                            for target in rule.targetFields:
+                                current.pop(target, None)
+                            stats.unmatched += 1
+                            trace.append(MappingTraceEntry(rowIndex=row_idx, ruleId=rule.id, outcome='unmatched'))
+                            continue
+                        if rule.type != 'field' and all(current[key] is None for key in rule.sourceFields):
+                            current.update(dict.fromkeys(rule.targetFields))
+                            stats.matched += 1
+                            trace.append(MappingTraceEntry(rowIndex=row_idx, ruleId=rule.id, outcome='matched'))
+                            continue
                     result = self._apply_rule(
                         rule, current, row_idx, reference_snapshot, trace, sensitive_fields
                     )
+                    if (policy and policy.caller == 'warehouse_sink' and result == 'error'
+                            and any(current.get(key) is None for key in rule.targetFields)):
+                        raise MappingException(MappingErrorCode.MAPPING_TYPE_CONVERSION_FAILED, '转换失败，不能按空值写入')
                     if result == "matched":
                         stats.matched += 1
                     elif result == "unmatched":

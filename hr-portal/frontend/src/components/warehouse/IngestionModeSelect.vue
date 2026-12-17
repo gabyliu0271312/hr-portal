@@ -25,7 +25,7 @@ const requiresBusinessKey = computed(() => props.modelValue != null && props.mod
 const visibleOptions = computed(() => props.isPeriod ? options.filter(option => option.value === 'period_full_snapshot') : options.filter(option => option.value !== 'period_full_snapshot'))
 
 watch(() => props.isPeriod, (isPeriod) => {
-  if (isPeriod && props.modelValue !== 'period_full_snapshot') emit('update:modelValue', 'period_full_snapshot')
+  if (isPeriod && !props.disabled && props.modelValue !== 'period_full_snapshot') emit('update:modelValue', 'period_full_snapshot')
 }, { immediate: true })
 </script>
 

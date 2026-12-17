@@ -86,8 +86,10 @@ def _validate_component_document(config: dict, idx: int) -> Any:
 
 
 def _validate_warehouse_sink_config(config: dict, idx: int) -> None:
+    from app.datasources.policy import INGESTION_MODES
+
     write_mode = config.get("write_mode", "upsert")
-    if write_mode not in {"append", "upsert", "replace", "period_full_snapshot"}:
+    if not isinstance(write_mode, str) or write_mode not in INGESTION_MODES | {"upsert", "replace"}:
         raise PipelineTemplateError(f"node[{idx}] 的资产写入模式不受支持")
     if write_mode == "period_full_snapshot" and "primary_key" in config:
         raise PipelineTemplateError(f"node[{idx}] 的按期间全量快照业务主键由资产元数据控制，不能在流水线中配置")
@@ -236,8 +238,16 @@ async def _validate_warehouse_sink_assets(db: AsyncSession, nodes: list[dict]) -
                 raise PipelineTemplateError(f"node[{node['id']}] 的字段映射目标无效或重复")
             if any(target not in whitelist for target in targets):
                 raise PipelineTemplateError(f"node[{node['id']}] 的字段映射目标必须包含在白名单中")
-        if config.get("write_mode") == "period_full_snapshot":
+        mode = config.get("write_mode", "upsert")
+        if mode not in {"upsert", "replace"}:
             pk_columns = {column.column_code for column in columns if column.is_pk_part}
+            if bool(asset.is_period) != (mode == "period_full_snapshot"):
+                raise PipelineTemplateError(f"node[{node['id']}] 的写入模式与资产期间属性不一致")
+            if (not pk_columns and mode != "append") or not pk_columns.issubset(targets):
+                raise PipelineTemplateError(f"node[{node['id']}] 必须映射资产登记的全部业务主键")
+            if mode != "append" and "primary_key" in config:
+                raise PipelineTemplateError(f"node[{node['id']}] 的业务主键由资产元数据控制")
+        if mode == "period_full_snapshot":
             if not asset.is_period or config.get("period_field") != asset.period_col:
                 raise PipelineTemplateError(f"node[{node['id']}] 的按期间全量快照期间字段必须与资产元数据一致")
             if not pk_columns.issubset(set(whitelist)):

@@ -661,7 +661,10 @@ function nodeSummaryLines(node: PipelineNode): string[] {
   if (node.type === 'CONNECTOR') return [config.system_code || '未选择系统', config.resource_name || config.resource_code || '未选择资源']
   if (String(node.type).includes('CAPABILITY')) return [config.capability_name || config.operation_name || '未选择业务能力', config.object_code || '等待配置']
   if (node.type === 'RECORD_MERGE') return [`${Array.isArray(config.field_mapping) ? config.field_mapping.length : 0} 条合并规则`, config.primary_key || config.merge_key || '等待配置主键']
-  if (node.type === 'WAREHOUSE_ASSET_SINK') return [config.target_asset_name || config.target_asset || '未选择目标资产', config.write_mode === 'upsert' ? '追加或更新' : config.write_mode || '等待配置写入策略']
+  if (node.type === 'WAREHOUSE_ASSET_SINK') {
+    const labels: Record<string, string> = { current_snapshot: '全量同步', incremental_upsert: '增量变更', append: '流水追加', period_full_snapshot: '期间覆盖', upsert: '追加或更新（旧版）', replace: '清表重写（待确认）' }
+    return [config.target_asset_name || config.target_asset || '未选择目标资产', labels[String(config.write_mode)] || '等待配置写入策略']
+  }
   if (node.type === 'BRANCH') return [config.condition || '未设置判断条件', '配置分支路由']
   if (node.type === 'APPROVAL') return [config.approval_mode || '单人审批', config.action_summary || '等待配置审批内容']
   if (node.type === 'NOTIFY') return [config.template_code || '未选择通知模板', Array.isArray(config.receivers) && config.receivers.length ? `${config.receivers.length} 位接收人` : '未设置接收人']

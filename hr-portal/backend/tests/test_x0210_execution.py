@@ -95,9 +95,14 @@ async def test_asset_sink_receives_pipeline_batch_id(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_asset_sink_component_mapping_executes_before_original_sink_contract(monkeypatch):
+@pytest.mark.parametrize('source, expected', [
+    ({'salary_amount_text': '12000'}, {'salary_amount': 12000.0}),
+    ({'salary_amount_text': None}, {'salary_amount': None}),
+    ({}, {}),
+])
+async def test_asset_sink_component_mapping_executes_before_original_sink_contract(monkeypatch, source, expected):
     context = PipelineContext("trace-1", "run-component")
-    context.set("merged", {"data": [{"employee_number": "107581", "salary_amount_text": "12000"}]})
+    context.set("merged", {"data": [{"employee_number": "107581", **source}]})
     received = {}
 
     class Sink:
@@ -159,7 +164,7 @@ async def test_asset_sink_component_mapping_executes_before_original_sink_contra
     )
 
     assert result["success_count"] == 1
-    assert received["rows"] == [{"employee_number": "107581", "salary_amount_text": "12000", "salary_amount": 12000.0}]
+    assert received["rows"] == [{"employee_number": "107581", **source, **expected}]
     assert "legacy_employee_number" not in received["rows"][0]
     assert received["target_asset"] == "pending_hires"
     assert received["primary_key"] == "employee_number"

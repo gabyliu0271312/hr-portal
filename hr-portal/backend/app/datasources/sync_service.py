@@ -15,7 +15,8 @@ import re
 from datetime import datetime, UTC, date, timedelta
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
+from app.datasources.policy import group_by_fields, require_period_coverage, validate_batch
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -348,7 +349,13 @@ def _payload_for_entity_row(
             continue
         if not _model_has_column(model, code):
             raise RuntimeError(f"业务表 {model.__tablename__} 缺少实体列: {code}")
-        payload[code] = _coerce_db_value(merged.get(code), col.data_type)
+        if code in merged:
+            value = _coerce_db_value(merged[code], col.data_type)
+            if value is None and merged[code] is not None:
+                raise ValueError("来源字段转换失败，不能按空值写入")
+            if value is None and not model.__table__.c[code].nullable:
+                raise ValueError("非空字段不能清空")
+            payload[code] = value
     return payload
 
 
@@ -734,26 +741,12 @@ async def _dynamic_upsert(
         raise RuntimeError(f"业务表 {table_name} 缺少实体列: {missing_physical}")
     pk_columns = await _get_pk_columns(table_name, db)
 
-    # 4) 同批次去重（多行同 PK 取最后一行），保留顺序
-    deduped: list[tuple[str, dict]] = []
-    index_of: dict[str, int] = {}
-    for r in rows:
-        if not isinstance(r, dict):
-            continue
-        h = _calc_pk_hash(r, pk_columns)
-        if h in index_of:
-            deduped[index_of[h]] = (h, r)
-        else:
-            index_of[h] = len(deduped)
-            deduped.append((h, r))
-    _valid_cnt = len([r for r in rows if isinstance(r, dict)])
-    if _valid_cnt != len(deduped):
-        logger.info(
-            "[upsert] table=%s 入参=%d 按主键去重后=%d 主键列=%s",
-            table_name, _valid_cnt, len(deduped), pk_columns,
-        )
-    if not deduped:
-        return 0
+    validate_batch(rows, pk_columns, ingestion_mode, cfg["period_col"] if cfg else None, reject_duplicates=ingestion_mode == "period_full_snapshot")
+    deduped = list({_calc_pk_hash(row, pk_columns): row for row in rows}.items())
+    if ingestion_mode == "period_full_snapshot":
+        period_col = cfg["period_col"]
+        period = _coerce_db_value(rows[0][period_col], columns_by_code[period_col].data_type)
+        await require_period_coverage(db, Model, period_col, period, [h for h, _ in deduped])
 
     # 5) 手工字段：保留已维护值（同期重拉不被源端冲掉）+ 复制上月（新行只填空）+ 新行默认值
     manual = await _get_manual_columns(table_name, db)
@@ -823,7 +816,12 @@ async def _dynamic_upsert(
         # 本地维护字段不接收源端值：无论是既有行还是新行，都由本地数据决定。
         # 主键字段不允许切换为本地维护，因此这里不会影响 pk_hash 的计算。
         for code in manual_codes:
-            merged.pop(code, None)
+            merged[code] = None
+        if ingestion_mode != "append" and any(
+            code in columns_by_code and code not in manual_codes and isinstance(value, str) and not value.strip()
+            for code, value in merged.items()
+        ):
+            raise ValueError("来源空字符串不能按空值写入")
         ex = existing_map.get(h)
         if ex is not None:
             # 同期重拉：保留已维护的手工值
@@ -876,20 +874,20 @@ async def _dynamic_upsert(
         )
 
     # 分批插入：asyncpg 单条语句参数上限 32767，按每行列数算安全批大小
-    if payload:
-        cols_per_row = max(len(payload[0]), 1)
-        chunk_size = max(1, 30000 // cols_per_row)
-        for i in range(0, len(payload), chunk_size):
-            chunk = payload[i : i + chunk_size]
+    for group in group_by_fields(payload):
+        chunk_size = max(1, 30000 // len(group[0]))
+        for i in range(0, len(group), chunk_size):
+            chunk = group[i : i + chunk_size]
             stmt = pg_insert(Model).values(chunk)
             if ingestion_mode == "append":
                 stmt = stmt.on_conflict_do_nothing(index_elements=["pk_hash"])
             else:
                 update_set = {
                     code: getattr(stmt.excluded, code)
-                    for code in columns_by_code
+                    for code in columns_by_code if code in chunk[0]
                 }
-                update_set["synced_at"] = stmt.excluded.synced_at
+                if 'synced_at' in chunk[0]:
+                    update_set['synced_at'] = stmt.excluded.synced_at
                 stmt = stmt.on_conflict_do_update(
                     index_elements=["pk_hash"],
                     set_=update_set,
@@ -904,35 +902,7 @@ async def _dynamic_upsert(
             Model.__table__.update().values(expense_type=None)
         )
 
-    # 提前提取 period 列的 data_type（expire_all 后不可再访问 ORM 属性）
-    cfg_period = PERIOD_TABLES.get(table_name)
-    period_col_dtype: str = "string"
-    if cfg_period:
-        _meta = columns_by_code.get(cfg_period["period_col"])
-        if _meta:
-            period_col_dtype = _meta.data_type or "string"
-
     db.expire_all()
-
-    # 7) 仅当前快照策略删除本批次不存在的记录。
-    #    月度表只删除当月/当前期间；其他表按全表范围处理。
-    current_hashes = [h for h, _ in deduped]
-    should_remove_stale = ingestion_mode in {"current_snapshot", "period_full_snapshot"}
-    if should_remove_stale and cfg_period and deduped:
-        period_col = cfg_period["period_col"]
-        cur_ym = str(deduped[0][1].get(period_col, ""))
-        if cur_ym:
-            period_val = _coerce_db_value(cur_ym, period_col_dtype)
-            await db.execute(
-                delete(Model).where(
-                    getattr(Model, period_col) == period_val,
-                    Model.pk_hash.not_in(current_hashes),
-                )
-            )
-    elif should_remove_stale:
-        await db.execute(
-            delete(Model).where(Model.pk_hash.not_in(current_hashes))
-        )
 
     return len(payload)
 
@@ -1593,6 +1563,15 @@ async def _sync_to_table_impl(
         rows = await client.fetch()
     else:
         raise RuntimeError(f"客户端不支持数据拉取: {type(client).__name__}")
+
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("同步批次结构无效")
+    if not rows:
+        if ingestion_mode in {"current_snapshot", "period_full_snapshot"}:
+            raise ValueError("快照不允许空数据批次")
+        return 0, "未返回变更记录"
+    if policy.business_key_fields and list(policy.business_key_fields) != await _get_pk_columns(table_name, db):
+        raise ValueError("来源与资产业务主键不一致，请重新确认")
 
     # 丢弃表头未翻译的 UUID 噪音列（含将来接口新增的同类列）
     _strip_uuid_columns(rows or [])

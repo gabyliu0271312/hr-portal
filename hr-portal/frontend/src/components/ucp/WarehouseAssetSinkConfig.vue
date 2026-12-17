@@ -3,7 +3,6 @@
     <el-button type="primary" plain @click="openDialog">配置资产写入</el-button>
 
     <UiFullScreenModal v-if="dialogVisible" title="资产写入配置" :show-footer="false" @back="closeDialog">
-      <template #subtitle>配置目标资产、上游字段映射与聚合校验；字段映射支持七类规则，运行时统一按公共映射文档执行。</template>
       <template #actions>
         <UiStepFlow :steps="dialogSteps" :current-step="dialogStep" aria-label="资产写入配置步骤" />
         <el-button v-if="dialogStep > 0" @click="prevStep">上一步</el-button>
@@ -19,8 +18,9 @@
           </header>
 
           <div v-show="dialogStep === 0" class="panel-body">
-            <el-alert v-if="config.write_mode === 'replace'" title="危险：每次运行会清空目标资产全部数据后重写。" type="error" :closable="false" />
-            <el-alert v-if="config.write_mode === 'period_full_snapshot'" title="本批次会替换目标期间数据，并删除该期间未出现的业务键；历史期间保持不变。" type="warning" :closable="false" />
+            <el-alert v-if="config.write_mode === 'replace'" title="旧配置为清表重写，不等于全量同步。请核对后重新选择写入模式。" type="error" :closable="false" />
+            <el-alert v-if="config.write_mode === 'current_snapshot'" title="按完整业务主键更新或新增。未核准缺行处理前保留历史记录。" type="info" :closable="false" />
+            <el-alert v-if="config.write_mode === 'period_full_snapshot'" title="仅更新目标期间。期间有缺行且无法核实完整性时，将停止覆盖。" type="warning" :closable="false" />
 
             <div class="field-grid">
               <label class="field field--wide">
@@ -34,7 +34,8 @@
             <div class="field-grid">
               <label class="field">
                 <span class="field-label">写入模式<i class="required">*</i></span>
-                <IngestionModeSelect v-model="ingestionMode" :is-period="assetIsPeriod" :period-label="periodLabel" :key-labels="businessKeyLabels" />
+                <IngestionModeSelect v-model="ingestionMode" :is-period="assetIsPeriod" :disabled="assetIsPeriod" :period-label="periodLabel" :key-labels="businessKeyLabels" />
+                <el-alert v-if="assetIsPeriod && ingestionMode !== 'period_full_snapshot'" title="原配置与期间资产不一致，请重新选择目标资产后配置。" type="error" :closable="false" />
               </label>
               <label v-if="config.write_mode === 'period_full_snapshot'" class="field">
                 <span class="field-label">期间字段</span>
@@ -164,19 +165,19 @@ const assetIsPeriod = ref(false)
 const periodLabel = ref<string | null>(null)
 const config = computed(() => props.modelValue)
 const businessKeyLabels = computed(() => columns.value.filter(column => column.is_pk_part).map(column => column.column_label))
-const modeByWriteMode: Record<string, IngestionMode> = { upsert: 'incremental_upsert', append: 'append', period_full_snapshot: 'period_full_snapshot', replace: 'current_snapshot' }
-const writeModeByMode: Record<IngestionMode, string> = { current_snapshot: 'upsert', incremental_upsert: 'upsert', append: 'append', period_full_snapshot: 'period_full_snapshot' }
 const ingestionMode = computed<IngestionMode | null>({
-  get: () => modeByWriteMode[config.value.write_mode] || 'incremental_upsert',
+  get: () => {
+    const mode = config.value.write_mode
+    if (mode === 'upsert') return 'incremental_upsert'
+    return ['current_snapshot', 'incremental_upsert', 'append', 'period_full_snapshot'].includes(mode) ? mode : null
+  },
   set: (mode) => {
     if (!mode) return
-    config.value.write_mode = writeModeByMode[mode]
-    if (mode === 'period_full_snapshot') {
-      config.value.period_field = periodLabel.value
-      const keys = columns.value.filter(column => column.is_pk_part).map(column => column.column_code)
-      config.value.field_whitelist = [...new Set([...(config.value.field_whitelist || []), ...keys])]
-      delete config.value.primary_key
-    }
+    config.value.write_mode = mode
+    config.value.period_field = mode === 'period_full_snapshot' ? periodLabel.value : null
+    delete config.value.primary_key
+    const keys = columns.value.filter(column => column.is_pk_part).map(column => column.column_code)
+    config.value.field_whitelist = [...new Set([...(config.value.field_whitelist || []), ...keys])]
   },
 })
 
@@ -562,8 +563,8 @@ async function selectAsset(value: string): Promise<void> {
     config.value.mapping_component.ruleSet.targetAsset = value
     mappingDocument.value.ruleSet.targetAsset = value
   }
+  ingestionMode.value = asset.is_period ? 'period_full_snapshot' : 'incremental_upsert'
   await syncServerSchemaHash(value)
-  if (asset.is_period) ingestionMode.value = 'period_full_snapshot'
 }
 
 async function syncServerSchemaHash(targetAsset: string): Promise<void> {
@@ -599,7 +600,6 @@ watch(() => props.modelValue.target_asset, async (value) => {
     const asset = await getAsset(value)
     assetIsPeriod.value = asset.is_period
     periodLabel.value = asset.period_col
-    if (asset.is_period) ingestionMode.value = 'period_full_snapshot'
     await syncServerSchemaHash(value)
   }
 }, { immediate: true })

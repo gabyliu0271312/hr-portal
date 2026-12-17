@@ -1,6 +1,30 @@
 import pytest
 
-from app.datasources.policy import resolve_policy
+from app.datasources.policy import group_by_fields, resolve_policy, validate_batch
+
+
+@pytest.mark.parametrize('mode,rows', [
+    ('current_snapshot', []),
+    ('incremental_upsert', [{'month': '202611'}]),
+    ('incremental_upsert', [{'month': '202611', 'id': '  '}]),
+    ('incremental_upsert', [{'month': '202611', 'id': 'a||b'}]),
+    ('period_full_snapshot', []),
+    ('period_full_snapshot', [{'month': '202613', 'id': '01'}]),
+    ('period_full_snapshot', [{'month': '202611', 'id': '01'}] * 2),
+    ('period_full_snapshot', [{'month': month, 'id': '01'} for month in ('202611', '202612')]),
+])
+def test_reject_invalid_batch_before_writes(mode, rows):
+    with pytest.raises(ValueError):
+        validate_batch(rows, ['month', 'id'], mode, 'month')
+
+
+def test_sparse_batch_retains_distinct_field_sets():
+    rows = [{'month': '202611', 'id': '01', 'value': 0}, {'month': '202611', 'id': '1'}]
+    validate_batch(rows, ['month', 'id'], 'period_full_snapshot', 'month')
+    assert list(group_by_fields(rows)) == [[rows[0]], [rows[1]]]
+    validate_batch([], ['id'], 'incremental_upsert')
+    with pytest.raises(ValueError):
+        validate_batch(rows, ['id'], 'period_full_snapshot', 'month')
 
 
 def test_policy_modes_map_to_shared_contract():

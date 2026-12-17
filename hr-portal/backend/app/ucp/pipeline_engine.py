@@ -491,6 +491,8 @@ def _apply_mapping_rules(row: dict, mapping_rules: list[dict]) -> dict:
         if transform == "yyyy_mm_to_yyyymm":
             return str(value).replace("-", "") if value is not None else value
         if transform == "decimal_divide_100":
+            if value is None:
+                return None
             try:
                 return Decimal(str(value)) / Decimal("100")
             except (InvalidOperation, TypeError, ValueError) as exc:
@@ -1200,15 +1202,15 @@ async def _execute_warehouse_asset_sink_step(
     config = dict(step_config.get("config") or {})
     config.update({key: value for key, value in step_config.items() if key not in {"config", "label"}})
     rows = ctx.resolve_ref(config.get("input_key", "${event.records}")) or []
-    if not isinstance(rows, list):
-        raise ValueError("warehouse asset sink input must be a list")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("warehouse asset sink input must be a list of records")
     event_fields = config.get("event_fields") or []
     if event_fields:
         event = ctx.get("event") or {}
         if not isinstance(event_fields, list) or not isinstance(event, dict):
             raise RuntimeError("WAREHOUSE_ASSET_SINK event_fields configuration is invalid")
         rows = [
-            {**{field: event.get(field) for field in event_fields if isinstance(field, str)}, **row}
+            {**{field: event[field] for field in event_fields if isinstance(field, str) and field in event}, **row}
             for row in rows
             if isinstance(row, dict)
         ]
@@ -1279,8 +1281,8 @@ async def _execute_warehouse_asset_sink_step(
         write_mode=config.get("write_mode", "upsert"),
         primary_key=config.get("primary_key"),
         field_whitelist=config.get("field_whitelist") or [],
-        batch_id=step_config.get("batch_id") or pipeline_run_id,
-        period_field=step_config.get("period_field"),
+        batch_id=config.get("batch_id") or pipeline_run_id,
+        period_field=config.get("period_field"),
     )
     return {"status": "success", "data": [], "row_count": result["written_count"], "success_count": result["written_count"], "extra": result}
 
