@@ -2338,9 +2338,10 @@ async def test_draft_admin_own_audience(cycle_adjustment_sqlite, monkeypatch):
             assert reopened["evaluator_rules"] == patch["evaluator_rules"]
             assert reopened["evaluated_count"] == len(values)
             if "A" in values:
-                actor = manager
-                assert (await client.get(url)).json()["evaluator_rules"] == rules("KEEP1")
-                assert (await client.patch(url, json=patch)).status_code == 403
+                for actor in (manager, replace(admin, role_grants=(PerformanceRoleGrant("performance.admin", "GLOBAL", "P1"),))):
+                    assert (await client.get(url)).json()["evaluator_rules"] == rules("KEEP1")
+                    assert (await client.patch(url, json=patch)).status_code == 403
+                    assert (await client.post(cycle + "preview", json={"project_id": 1, **patch})).json()["matched_count"] == 1
                 with monkeypatch.context() as switched:
                     actor = replace(admin, switch_session_id="switch", operator_user_id=2)
                     switched.setattr(routes, "excluded_employee_nos", AsyncMock(return_value={"A", "KEEP1"}))
@@ -2355,10 +2356,35 @@ async def test_draft_admin_own_audience(cycle_adjustment_sqlite, monkeypatch):
         assert (await client.post(cycle + "conflicts/exclude", json=conflict)).json()["excluded_count"] == 1
         actor = admin
         assert (await client.patch(url, json={"scope_employee_nos": ["A"]})).status_code == 403
+        target.settings = {"scope_rules": rules("KEEP1"), "evaluator_rules": rules("KEEP1")}
+        data.session.flush()
+        for override in ({}, {"scope_rules": rules("A", "B")}):
+            restricted = {"project_id": 1, "evaluator_rules": rules("A", "B", "KEEP1"), **override}
+            assert (await client.post(cycle + "preview", json=restricted)).json()["matched_count"] == 1
+            people = (await client.post(cycle + "preview/people", json=restricted)).json()["items"]
+            assert [row["employee_no"] for row in people] == ["KEEP1"]
+            assert (await client.post(cycle + "conflicts", json=restricted)).json() == {"total": 0}
         target.status = "STARTED"
+        target.settings = {"evaluator_rules": {"groups": rules("A")["groups"] + rules("KEEP1", "DROP")["groups"]}}
         data.session.flush()
         assert (await client.patch(url, json={"evaluator_rules": rules("A")})).status_code == 403
+        masked = (await client.get(url)).json()["evaluator_rules"]
+        assert masked["groups"][0]["conditions"][0]["values"] == []
+        payload = {"project_id": 1, "evaluator_rules": masked}
+        summary = (await client.post(cycle + "preview", json=payload)).json()
+        assert summary["matched_count"] == 2 and summary["group_counts"] == [0, 2]
+        people = (await client.post(cycle + "preview/people", json=payload)).json()["items"]
+        assert {row["employee_no"] for row in people} == {"KEEP1", "DROP"}
         assert (await client.post(cycle + "preview/people?employee_no=A", json=payload)).json()["total"] == 0
+        actor = replace(admin, effective_employee_no="OUT")
+        created = await client.post("/performance/cycles/1/projects", json={
+            "name": "限定名单", "scope_limited": True, "scope_employee_nos": ["NEW"], "evaluator_rules": rules("OUT", "NEW"),
+        })
+        assert created.status_code == 201, created.text
+        project_id = created.json()["id"]
+        data.session.expire_all()
+        assert data.session.get(data.pm.PerformanceProject, project_id).evaluated_count == 1
+        assert created.json()["evaluated_count"] == (await client.get(f"/performance/projects/{project_id}")).json()["evaluated_count"] == 1
 
 
 def test_project_settings_hide_targets_not_calibrators():

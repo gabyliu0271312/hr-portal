@@ -7014,7 +7014,7 @@ def _can_configure_own_audience(context, project):
         (project is None or project.status == PROJECT_STATUS_DRAFT)
         and not context.switch_session_id and not context.operator_user_id
         and not context.management_role
-        and any(grant.code == PERFORMANCE_ADMIN_ROLE_CODE and grant.scope_type == SCOPE_TYPE_GLOBAL
+        and any(grant.code == PERFORMANCE_ADMIN_ROLE_CODE and grant.scope_type == grant.scope_ref == SCOPE_TYPE_GLOBAL
                 for grant in context.role_grants)
     )
 
@@ -7129,9 +7129,8 @@ async def _evaluator_preview_context(db, cycle_id, payload, context):
             raise HTTPException(status_code=403, detail="无权预览当前项目被评估人")
     excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     if _can_configure_own_audience(context, project):
-        scope = (project.settings or {}).get("scope_rules") if project else None
-        if scope and payload.scope_rules == visible_project_settings({"scope_rules": scope}, excluded)["scope_rules"]:
-            payload.scope_rules = scope
+        if project is not None:
+            payload.scope_rules = (project.settings or {}).get("scope_rules") or {"groups": []}
         excluded = frozenset()
     return cycle, project, excluded
 
@@ -7204,15 +7203,14 @@ async def evaluator_preview(
 ):
     cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     try:
-        rules = PerformanceProjectService._validate_rules(payload.evaluator_rules)
-        scope_rules = PerformanceProjectService._validate_scope_rules(payload.scope_rules)
         service = PerformanceProjectService(db)
-        settings = {"evaluator_rules": rules, "scope_rules": scope_rules}
-        actual_project = project if payload.project_id is not None and project.status != "DRAFT" else None
+        actual_project = project if project is not None and project.status != PROJECT_STATUS_DRAFT else None
         if actual_project is not None:
             matched, task_people, report_only = await service.project_audience(actual_project)
             rules = (actual_project.settings or {}).get("evaluator_rules") or {"groups": []}
         else:
+            rules = service._validate_rules(payload.evaluator_rules)
+            settings = {"evaluator_rules": rules, "scope_rules": service._validate_scope_rules(payload.scope_rules)}
             matched, task_people, report_only = await service.preview_people(cycle, settings, project_id=payload.project_id)
         def visible_count(people):
             return sum(person.employee_no not in excluded for person in people)
@@ -7266,12 +7264,12 @@ async def evaluator_preview_people(
 ):
     cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     try:
-        rules = PerformanceProjectService._validate_rules(payload.evaluator_rules)
-        scope_rules = PerformanceProjectService._validate_scope_rules(payload.scope_rules)
         service = PerformanceProjectService(db)
-        if payload.project_id is not None and project.status != "DRAFT":
+        if project is not None and project.status != PROJECT_STATUS_DRAFT:
             matched, task_people, report_only = await service.project_audience(project, group_index=payload.group_index)
         else:
+            rules = service._validate_rules(payload.evaluator_rules)
+            scope_rules = service._validate_scope_rules(payload.scope_rules)
             matched, task_people, report_only = await service.preview_people(
                 cycle,
                 {"evaluator_rules": rules, "scope_rules": scope_rules},
@@ -7310,10 +7308,8 @@ async def create_project(
     if data != visible_project_settings(data, excluded, allow_self_in_audience=_can_configure_own_audience(context, None)):
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     try:
-        if data.get("evaluator_rules") is not None:
-            data["evaluator_rules"] = PerformanceProjectService._validate_rules(data.get("evaluator_rules"))
         service = PerformanceProjectService(db)
-        settings = {"evaluator_rules": data.get("evaluator_rules") or {"groups": []}, "scope_rules": data.get("scope_rules") or {"groups": []}}
+        _, _, _, settings = service._validate_payload(data)
         _matched, task_people, _report_only = await service.preview_people(cycle, settings)
         data["evaluated_count"] = len(task_people)
         project = await service.create_project(
