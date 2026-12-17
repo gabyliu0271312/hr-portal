@@ -339,17 +339,27 @@ async def test_organization_relations_and_direct_hrbp(entity_api):
         from app.data.models import DATA_TABLES
         from app.data.dynamic_loader import _make_model_from_table, unregister_source_table_model
         await (await db.connection()).run_sync(DataSource.__table__.create)
-        await db.execute(text("UPDATE registered_tables SET asset_status='published', is_period=true, period_col='employee_no' WHERE table_name='source_probe'"))
+        from app.datasources.policy import SnapshotEvidence
+        await db.execute(text("UPDATE registered_tables SET asset_status='published', is_period=false WHERE table_name='source_probe'"))
+        db.add(DataSource(table_name='source_probe', table_label='probe', source_type='beisen_report',
+                          ingestion_mode='incremental_upsert', business_key_fields=['employee_no']))
+        await db.flush()
         await db.execute(text("UPDATE table_columns SET is_pk_part=true WHERE id=17"))
         await db.execute(text('ALTER TABLE source_probe ADD COLUMN id bigserial PRIMARY KEY, ADD COLUMN pk_hash text UNIQUE'))
         async def write(mode, code):
             return await WarehouseAssetSink(db).write(target_asset='source_probe', write_mode=mode,
                 primary_key='employee_no', field_whitelist=['employee_no','department'],
-                rows=[{'employee_no':'2026-12', 'department':code}])
+                rows=[{'employee_no':'2026-12', 'department':code}],
+                snapshot_evidence=SnapshotEvidence(1, 1, True, 'a'*64) if mode == 'period_full_snapshot' else None)
         physical = await db.run_sync(lambda s: Table('source_probe', MetaData(), autoload_with=s.connection()))
         DATA_TABLES['source_probe'] = _make_model_from_table('source_probe', physical)
         try:
             for mode, code in [('upsert','A'),('period_full_snapshot','B')]:
+                if mode == 'period_full_snapshot':
+                    await db.execute(text("UPDATE registered_tables SET is_period=true, period_col='employee_no' WHERE table_name='source_probe'"))
+                    db.expire_all()
+                    with pytest.raises(ValueError, match='期间资产'):
+                        await write('upsert', code)
                 assert (await write(mode,code))['written_count'] == 1
                 with pytest.raises(WarehouseValidationError):
                     await write(mode,'missing')

@@ -8,7 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.data.ddl import validate_column_name, require_warehouse_table
 from app.data.models import DATA_TABLES, RegisteredTable, TableColumn
 from app.datasources.models import DataSource
-from app.datasources.policy import group_by_fields, policy_for_mode, require_period_coverage, resolve_policy, validate_batch
+from app.datasources.policy import (
+    group_by_fields, policy_for_mode, require_period_coverage, require_snapshot_evidence,
+    resolve_policy, validate_batch,
+)
 from app.warehouse.asset_sink_validation import validate_rows_for_asset
 from app.warehouse.asset_sink_tree import TREE_ASSET_NAMES, _write_tree_upsert
 
@@ -23,47 +26,64 @@ class WarehouseAssetSink:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def write(self, *, target_asset: str, rows: list[dict], write_mode: str, primary_key: str | None, field_whitelist: list[str], batch_id: str | None = None, period_field: str | None = None) -> dict:
+    async def write(self, *, target_asset: str, rows: list[dict], write_mode: str, primary_key: str | None, field_whitelist: list[str], batch_id: str | None = None, period_field: str | None = None, snapshot_evidence=None, direct_transform=False) -> dict:
         target_asset = require_warehouse_table(target_asset)
         if write_mode == "replace":
             raise ValueError("旧清表重写缺少完整快照证明，请核对写入模式")
         if write_mode == "period_full_snapshot":
             return await self._write_period_full_snapshot(
                 target_asset=target_asset, rows=rows, field_whitelist=field_whitelist,
-                batch_id=batch_id, period_field=period_field,
+                batch_id=batch_id, period_field=period_field, primary_key=primary_key, snapshot_evidence=snapshot_evidence,
             )
         asset = await self.db.scalar(select(RegisteredTable).where(RegisteredTable.table_name == target_asset))
         if asset is None or asset.asset_status != "published":
             raise ValueError("目标数据资产不存在或尚未发布")
         if write_mode not in {"upsert", "incremental_upsert", "current_snapshot", "append"}:
             raise ValueError("写入模式无效")
-        if asset.is_period and write_mode != "upsert":
+        if asset.is_period:
             raise ValueError("期间资产必须使用期间覆盖")
-        if target_asset in TREE_ASSET_NAMES:
-            if write_mode == "append" or not rows:
-                raise ValueError("树资产不支持追加或空批次")
-            result = await _write_tree_upsert(
-                self.db, table_name=target_asset, rows=rows,
-                field_whitelist=field_whitelist, default_active=True,
-            )
-            return {**result, "write_mode": write_mode}
-        source = None
         if write_mode == "upsert":
             source = await self.db.scalar(select(DataSource).where(DataSource.table_name == target_asset))
-        if source and (source.ingestion_mode or source.sync_semantics or source.write_strategy or source.missing_row_strategy):
+            if source is None:
+                raise ValueError("旧写入模式缺少来源，请重新确认")
+            if not (source.ingestion_mode or source.sync_semantics):
+                if not (
+                    direct_transform and target_asset not in TREE_ASSET_NAMES and asset.warehouse_layer == 'ODS'
+                    and source.is_active and source.ingestion_mode is None and source.sync_semantics is None
+                    and source.write_strategy is None and source.missing_row_strategy is None
+                    and source.business_key_fields == [] and isinstance(primary_key, str) and primary_key in field_whitelist
+                ):
+                    raise ValueError("旧写入模式缺少来源策略或明确的节点业务主键，请重新确认")
+                return await self._write_rows(target_asset, rows, 'incremental_upsert', field_whitelist, batch_id, primary_key)
             legacy = resolve_policy(
                 ingestion_mode=source.ingestion_mode, sync_semantics=source.sync_semantics,
                 write_strategy=source.write_strategy, missing_row_strategy=source.missing_row_strategy,
-                business_key_fields=source.business_key_fields, is_period=asset.is_period,
+                business_key_fields=source.business_key_fields,
             )
-            if legacy.mode not in {"current_snapshot", "incremental_upsert"} or legacy.write_strategy != "incremental_upsert" or legacy.missing_row_strategy == "hard_delete":
+            declared = (source.sync_semantics, source.write_strategy, source.missing_row_strategy)
+            canonical = policy_for_mode(legacy.mode)
+            if legacy.mode not in {"current_snapshot", "incremental_upsert"} or declared not in {
+                (None, None, None), (canonical.sync_semantics, canonical.write_strategy, canonical.missing_row_strategy),
+            }:
                 raise ValueError("旧写入模式与来源策略冲突，请重新确认")
             write_mode = legacy.mode
             if legacy.business_key_fields:
+                declared_keys = [primary_key] if isinstance(primary_key, str) else primary_key
+                if declared_keys is not None and tuple(declared_keys) != legacy.business_key_fields:
+                    raise ValueError("旧写入模式与来源业务主键冲突，请重新确认")
                 primary_key = list(legacy.business_key_fields)
-        return await self._write_rows(target_asset, rows, write_mode, field_whitelist, batch_id, primary_key)
+        if target_asset in TREE_ASSET_NAMES:
+            if write_mode == "append" or not rows:
+                raise ValueError("树资产不支持追加或空批次")
+            require_snapshot_evidence(write_mode, rows, snapshot_evidence)
+            result = await _write_tree_upsert(
+                self.db, table_name=target_asset, rows=rows, primary_key=primary_key,
+                field_whitelist=field_whitelist, default_active=True,
+            )
+            return {**result, "write_mode": write_mode}
+        return await self._write_rows(target_asset, rows, write_mode, field_whitelist, batch_id, primary_key, snapshot_evidence=snapshot_evidence)
 
-    async def _write_period_full_snapshot(self, *, target_asset, rows, field_whitelist, batch_id, period_field):
+    async def _write_period_full_snapshot(self, *, target_asset, rows, field_whitelist, batch_id, period_field, primary_key=None, snapshot_evidence=None):
         target_asset = require_warehouse_table(target_asset)
         asset = await self.db.scalar(select(RegisteredTable).where(RegisteredTable.table_name == target_asset))
         if asset is None or asset.asset_status != "published" or not asset.is_period:
@@ -71,9 +91,9 @@ class WarehouseAssetSink:
         period_field = validate_column_name(period_field or asset.period_col)
         if period_field != asset.period_col:
             raise ValueError("按期间全量快照必须使用资产登记的期间字段")
-        return await self._write_rows(target_asset, rows, "period_full_snapshot", field_whitelist, batch_id, None, period_field)
+        return await self._write_rows(target_asset, rows, "period_full_snapshot", field_whitelist, batch_id, primary_key, period_field, snapshot_evidence=snapshot_evidence)
 
-    async def _write_rows(self, target_asset, rows, write_mode, field_whitelist, batch_id, primary_key, period_field=None):
+    async def _write_rows(self, target_asset, rows, write_mode, field_whitelist, batch_id, primary_key, period_field=None, *, snapshot_evidence=None):
         columns = list((await self.db.execute(select(TableColumn).where(TableColumn.table_name == target_asset))).scalars())
         allowed = {column.column_code for column in columns if not getattr(column, "is_computed", False)}
         whitelist = {validate_column_name(field) for field in field_whitelist}
@@ -83,11 +103,12 @@ class WarehouseAssetSink:
         declared = [primary_key] if isinstance(primary_key, str) else primary_key
         if not set(keys).issubset(whitelist) or (declared is not None and list(declared) != keys):
             raise ValueError("必须使用资产登记的全部业务主键")
-        policy = policy_for_mode("incremental_upsert" if write_mode == "upsert" else write_mode, keys)
+        policy = policy_for_mode(write_mode, keys)
         validate_batch(rows, keys, policy.mode, period_field)
         clean_rows = [{key: row[key] for key in whitelist if key in row} for row in rows]
         if any(not row or any(isinstance(value, str) and not value.strip() for value in row.values()) for row in clean_rows):
             raise ValueError("写入记录为空或包含未确认的空字符串")
+        require_snapshot_evidence(policy.mode, clean_rows, snapshot_evidence)
         clean_rows = await validate_rows_for_asset(self.db, target_asset, clean_rows)
         for row in clean_rows:
             row["pk_hash"] = _business_key_hash(row, keys)

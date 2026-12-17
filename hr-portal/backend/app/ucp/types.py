@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.datasources.policy import SnapshotEvidence
+
 
 @dataclass
 class AdapterResult:
@@ -19,3 +21,4 @@ class AdapterResult:
     error_message: str | None = None
     # 额外上下文信息（如 total、分页信息等）
     extra: dict = field(default_factory=dict)
+    snapshot_evidence: SnapshotEvidence | None = None

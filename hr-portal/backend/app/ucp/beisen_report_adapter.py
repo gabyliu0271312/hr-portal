@@ -32,10 +32,12 @@ async def beisen_report_pull_adapter(params: dict, secrets: dict, db: AsyncSessi
         "BEISEN_APP_SECRET": secrets.get("BEISEN_APP_SECRET") or secrets.get("app_secret", ""),
     }
     try:
-        rows = await BeisenReportClient(settings, secret_map).get_grid_data(
-            page_size=int(object_config.get("page_size") or 1000)
+        client = BeisenReportClient(settings, secret_map)
+        rows = await client.get_grid_data(page_size=int(object_config.get("page_size") or 1000))
+        return AdapterResult(
+            status="success", data=rows, row_count=len(rows), success_count=len(rows),
+            snapshot_evidence=getattr(client, "snapshot_evidence", None),
         )
-        return AdapterResult(status="success", data=rows, row_count=len(rows), success_count=len(rows))
     except httpx.HTTPStatusError as exc:
         response_text = exc.response.text.strip()[:500]
         if exc.response.status_code == 403 and "\u53d7\u4fe1IP" in response_text:

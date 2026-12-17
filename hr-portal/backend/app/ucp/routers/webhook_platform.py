@@ -29,6 +29,8 @@ from app.ucp.models import UcpConnectorPackage, UcpEventDefinition, UcpEventTrig
 from app.ucp.rate_limiter import RateLimitError, acquire as acquire_rate_limit
 from app.ucp.warehouse_ingest_service import (
     IngestBatchConflictError,
+    allocation_ingress_scope,
+    payload_checksum as _payload_checksum,
     get_ingest_batch_for_event,
     reserve_ingest_batch,
 )
@@ -41,11 +43,6 @@ DEFINITION_STATUSES = {"DRAFT", "PUBLISHED", "DEPRECATED"}
 
 def _resource_ingress_enabled() -> bool:
     return os.getenv("UCP_WEBHOOK_RESOURCE_INGRESS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _payload_checksum(payload: dict) -> str:
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 async def _warehouse_target_asset(db: AsyncSession, event) -> str | None:
@@ -827,6 +824,13 @@ async def receive_resource_webhook(resource_code: str, request: Request, db: Asy
             "received_rows": batch.received_rows,
             "target_asset": batch.target_asset,
         }
+        if (strategy == 'HMAC_SHA256_TIMESTAMPED' and integration_header and ingress.get('integration_id')
+                and not payload_path and event_code == 'allocation_period.locked'
+                and resource.resource_code == 'cost-allocation-locked' and system.system_code == 'COST_ALLOCATION_SYSTEM'
+                and target_asset == 'emp_monthly_allocation' and ingress.get('event_id_path') == 'request_id'):
+            metadata['warehouse_ingest']['verified_scope'] = allocation_ingress_scope(
+                resource, obj.id, obj.event_definition_id, batch.payload_checksum
+            )
         event.metadata_ = metadata
     await process_event_pipeline(db, event)
     await _record_ingress_attempt(db, resource_code=resource_code, resource_id=resource.id, outcome="ACCEPTED", event_id=event.event_id)

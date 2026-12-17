@@ -14,10 +14,10 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: IngestionMode | null] }>()
 
 const options = [
-  { value: 'current_snapshot', label: '全量同步', description: '每次输入代表当前完整状态：同一业务主键更新或新增；未出现的历史记录按资产规则处理。适用于员工花名册、组织等当前状态数据。' },
+  { value: 'current_snapshot', label: '全量同步', description: '每次输入须代表约定范围内的完整当前状态。同一业务主键更新或新增，未出现的历史记录保留。' },
   { value: 'incremental_upsert', label: '增量变更', description: '每次仅输入新增或变更记录：同一业务主键更新或新增，不清理未出现的旧记录。' },
   { value: 'append', label: '流水追加', description: '每次只新增记录，不更新或删除已有历史数据。适用于日志、审批和事件流水。' },
-  { value: 'period_full_snapshot', label: '期间覆盖', description: '仅覆盖本次期间：按完整业务主键更新或新增，并清理该期间未出现的记录；历史期间保持不变。适用于薪资、社保、考勤、月度分摊等。' },
+  { value: 'period_full_snapshot', label: '期间覆盖', description: '仅更新一个完整期间，按全部业务主键更新或新增。快照不完整或缺少当期历史记录时停止写入，其他期间不变。' },
 ] as const
 const isLockedPeriodMode = computed(() => props.isPeriod)
 const selected = computed(() => options.find(option => option.value === props.modelValue))

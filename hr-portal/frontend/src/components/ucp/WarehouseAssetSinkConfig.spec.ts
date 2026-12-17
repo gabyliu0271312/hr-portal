@@ -83,7 +83,7 @@ describe('WarehouseAssetSinkConfig', () => {
     expect(reopened.getComponent({ name: 'IngestionModeSelect' }).props('modelValue')).toBe(mode)
   })
 
-  it.each(['replace', 'unknown'])('旧模式 %s 不冒充全量或增量', async mode => {
+  it.each(['replace', 'unknown', 'upsert', undefined])('旧模式 %s 不冒充全量或增量', async mode => {
     const config = sinkConfig({ write_mode: mode })
     const wrapper = mountConfig(config)
     await flushPromises()

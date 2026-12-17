@@ -1,6 +1,8 @@
 """Persistence helpers for auditable UCP warehouse ingest batches."""
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -8,6 +10,97 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ucp.models import UcpWarehouseIngestBatch
+
+
+def payload_checksum(payload):
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def allocation_ingress_scope(resource, object_id, definition_id, checksum):
+    from app.datasources.policy import snapshot_scope
+
+    return snapshot_scope([resource.system_id, resource.id, resource.credential_id, resource.protocol,
+                           object_id, definition_id, checksum])
+
+
+async def locked_allocation_snapshot(db, event, batch, delivery, run_id, trigger_code, pipeline_code):
+    from app.datasources.policy import SnapshotEvidence, lock_snapshot_period, snapshot_period
+    from app.ucp.event_bus import COST_ALLOCATION_CANONICAL_TRIGGER_CODE, COST_ALLOCATION_LOCKED_EVENT_TYPE
+    from app.ucp.models import (UcpCredential, UcpEvent, UcpEventDefinition, UcpEventTrigger,
+                                UcpResource, UcpResourceDataObject, UcpSystem)
+
+    if (event.source != 'WEBHOOK' or event.event_type != COST_ALLOCATION_LOCKED_EVENT_TYPE
+            or pipeline_code != 'COST_ALLOCATION_LOCKED_INGEST' or trigger_code != COST_ALLOCATION_CANONICAL_TRIGGER_CODE
+            or not delivery or delivery.event_id != event.id or delivery.event_uuid != event.event_id
+            or delivery.trigger_code != trigger_code or delivery.pipeline_run_id != run_id
+            or batch.resource_id != event.resource_id or batch.event_id != event.event_id
+            or batch.target_asset != 'emp_monthly_allocation'):
+        raise ValueError('分摊快照来源、派发或目标不一致')
+    resource = await db.scalar(
+        select(UcpResource)
+        .join(UcpSystem, UcpSystem.id == UcpResource.system_id)
+        .join(UcpCredential, UcpCredential.id == UcpResource.credential_id)
+        .join(UcpResourceDataObject, UcpResourceDataObject.resource_id == UcpResource.id)
+        .join(UcpEventDefinition, UcpEventDefinition.id == UcpResourceDataObject.event_definition_id)
+        .join(UcpEventTrigger, UcpEventTrigger.source_resource_object_id == UcpResourceDataObject.id)
+        .where(
+            UcpResource.id == event.resource_id, UcpResource.status == 1, UcpResource.test_status == 'VERIFIED',
+            UcpResource.resource_code == 'cost-allocation-locked', UcpResource.connector_type == 'webhook_ingress',
+            UcpSystem.system_code == 'COST_ALLOCATION_SYSTEM', UcpSystem.is_active == 1,
+            UcpCredential.system_id == UcpSystem.id, UcpCredential.is_active == 1,
+            (UcpCredential.expires_at.is_(None) | (UcpCredential.expires_at > datetime.now(timezone.utc))),
+            UcpResourceDataObject.id == event.resource_object_id, UcpResourceDataObject.is_active == 1,
+            UcpResourceDataObject.verification_status == 'VERIFIED', UcpResourceDataObject.object_type == 'EVENT_TYPE',
+            UcpEventDefinition.id == event.event_definition_id, UcpEventDefinition.event_code == event.event_type,
+            UcpEventDefinition.verification_strategy == 'HMAC_SHA256_TIMESTAMPED', UcpEventDefinition.status == 'PUBLISHED',
+            UcpEventTrigger.id == delivery.trigger_id, UcpEventTrigger.trigger_code == trigger_code,
+            UcpEventTrigger.is_active == 1, UcpEventTrigger.source_resource_id == event.resource_id,
+            UcpEventTrigger.pipeline_code == pipeline_code, UcpEventTrigger.event_source == 'WEBHOOK',
+        )
+    )
+    payload = event.payload
+    checksum = payload_checksum(payload)
+    scope = (event.metadata_ or {}).get('warehouse_ingest', {}).get('verified_scope')
+    if (not resource or checksum != batch.payload_checksum or not scope
+            or scope != allocation_ingress_scope(resource, event.resource_object_id, event.event_definition_id, checksum)):
+        raise ValueError('分摊快照验签依据缺失或范围已变化')
+    period_id, version, count = (payload.get(k) for k in ('period_id', 'lock_version', 'record_count'))
+    rows = payload.get('records')
+    ym = snapshot_period(payload.get('period'))
+    request_id = f'ca-{ym}-period-{period_id}-v{version}'
+    try:
+        locked = datetime.strptime(payload.get('locked_at'), '%Y-%m-%dT%H:%M:%SZ')
+    except (TypeError, ValueError):
+        raise ValueError('分摊快照锁定时间无效') from None
+    if (any(type(v) is not int or v <= 0 for v in (period_id, version, count))
+            or payload.get('event_type') != event.event_type or payload.get('source_system') != 'cost_allocation_system'
+            or payload.get('period') != f'{ym[:4]}-{ym[4:]}'
+            or payload.get('request_id') != request_id or event.external_event_id != request_id
+            or event.event_id != f'webhook:{resource.id}:{request_id}' or payload.get('batch_id') != batch.batch_id
+            or batch.batch_id != f'ca-period-{period_id}-lock-{locked:%Y%m%dT%H%M%SZ}'
+            or not isinstance(rows, list) or count != len(rows) or batch.received_rows != count
+            or any(not isinstance(row, dict) or 'period' in row for row in rows)
+            or payload.get('records_checksum') != payload_checksum(rows)):
+        raise ValueError('分摊快照锁定批次、数量或明细摘要不一致')
+
+    from sqlalchemy import func
+
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f'allocation_period:{period_id}'))))
+    await lock_snapshot_period(db, batch.target_asset, ym)
+    history = UcpWarehouseIngestBatch
+    previous = await db.execute(
+        select(history.resource_id, UcpEvent.payload['period_id'], UcpEvent.payload['lock_version'], UcpEvent.payload['period'])
+        .select_from(history).outerjoin(UcpEvent, UcpEvent.event_id == history.event_id)
+        .where(history.target_asset == batch.target_asset, history.status == 'SUCCEEDED',
+               (history.period_value.in_([ym, payload['period']])
+                | (UcpEvent.payload['period_id'].as_string() == str(period_id))))
+    )
+    for source, prior_id, prior_version, prior_period in previous:
+        if (source != resource.id or type(prior_id) is not int or prior_id != period_id
+                or snapshot_period(prior_period) != ym or type(prior_version) is not int or not 0 < prior_version < version):
+            raise ValueError('分摊快照历史周期冲突或锁定版本未递增')
+    return SnapshotEvidence(count, batch.received_rows, True, scope)
 
 
 class IngestBatchConflictError(ValueError):
@@ -96,15 +189,15 @@ async def get_ingest_batch_for_event(
     *,
     resource_id: int | None,
     event_id: str,
+    for_update=False,
 ) -> UcpWarehouseIngestBatch | None:
     if resource_id is None:
         return None
-    return await db.scalar(
-        select(UcpWarehouseIngestBatch).where(
-            UcpWarehouseIngestBatch.resource_id == resource_id,
-            UcpWarehouseIngestBatch.event_id == event_id,
-        )
+    query = select(UcpWarehouseIngestBatch).where(
+        UcpWarehouseIngestBatch.resource_id == resource_id,
+        UcpWarehouseIngestBatch.event_id == event_id,
     )
+    return await db.scalar(query.with_for_update() if for_update else query)
 
 
 async def get_ingest_batch(

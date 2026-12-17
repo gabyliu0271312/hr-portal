@@ -159,10 +159,10 @@ async def mark_delivery_failed(
             await db.execute(
                 select(UcpWarehouseIngestBatch).where(
                     UcpWarehouseIngestBatch.event_id == event_uuid
-                )
+                ).with_for_update()
             )
         ).scalar_one_or_none()
-    if batch is not None:
+    if batch is not None and batch.status != 'SUCCEEDED':
         batch.status = "DEAD_LETTER" if delivery.status == DELIVERY_STATUS_DEAD_LETTER else "PROCESSING"
         batch.error_summary = (error_message or "")[:1000]
         batch.processed_at = (
