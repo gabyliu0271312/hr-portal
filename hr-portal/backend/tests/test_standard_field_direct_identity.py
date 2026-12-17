@@ -68,6 +68,13 @@ async def direct_catalog(postgres_standard_catalog):
             records_module.op = Operations(MigrationContext.configure(conn))
             records_module.upgrade()
         await connection.run_sync(install_records)
+        for name in ('0287_field_groups', '0305_standard_field_display_order', '0343_master_field_relations'):
+            file = path.parent / f'{name}.py'
+            spec = spec_from_file_location(name, file)
+            module = module_from_spec(spec)
+            spec.loader.exec_module(module)
+            await connection.run_sync(install_entity)
+        await connection.execute(text('ALTER TABLE field_groups ADD COLUMN authority_source varchar(32)'))
     app = FastAPI()
     app.include_router(router, prefix='/api/v1')
 

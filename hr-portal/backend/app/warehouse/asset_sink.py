@@ -112,7 +112,6 @@ class WarehouseAssetSink:
         clean_rows = [{key: row.get(key) for key in whitelist if key in row} for row in rows if isinstance(row, dict)]
         if not primary_key:
             raise ValueError("warehouse asset writes require a business primary key")
-        # 创梦人力专有校验（按字段分组权威源分派）；失败整批拒绝不落库
         clean_rows = await validate_rows_for_asset(self.db, target_asset, clean_rows)
         for row in clean_rows:
             row["pk_hash"] = _business_key_hash(row, primary_key)
@@ -195,7 +194,6 @@ class WarehouseAssetSink:
         ]
         if not clean_rows:
             raise ValueError("按期间全量快照不允许空数据批次")
-        # 创梦人力专有校验（按字段分组权威源分派）；失败整批拒绝不落库
         clean_rows = await validate_rows_for_asset(self.db, target_asset, clean_rows)
         periods = {str(row.get(period_field, "")) for row in clean_rows}
         if len(periods) != 1 or not next(iter(periods)):

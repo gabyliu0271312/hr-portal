@@ -48,6 +48,7 @@ class TreeNodeOut(BaseModel):
     is_leaf: bool
     is_active: bool
     synced_at: str | None = None
+    hrbp: str | None = None
     children: list["TreeNodeOut"] = []
 
 
@@ -64,7 +65,7 @@ class TreeDirectoryOut(BaseModel):
     warnings: list[TreeHealthIssueOut] = []
 
 
-def _build_tree(rows: list[Any]) -> list[TreeNodeOut]:
+def _build_tree(rows: list[Any], *, hrbps=None) -> list[TreeNodeOut]:
     """把扁平 list 组装成树（按 parent_id）"""
     by_id: dict[int, TreeNodeOut] = {}
     for r in rows:
@@ -76,6 +77,7 @@ def _build_tree(rows: list[Any]) -> list[TreeNodeOut]:
             level=r.level,
             is_leaf=r.is_leaf,
             is_active=r.is_active,
+            hrbp=hrbps.get(r.id) if hrbps else None,
             synced_at=getattr(r, "synced_at", None).isoformat() if getattr(r, "synced_at", None) else None,
             children=[],
         )
@@ -370,7 +372,8 @@ async def get_org_directory(
         and (include_inactive or row.code not in inactive_codes)
     ]
     # 根组织（RootOrg）作为 level-0 返回；前端默认仅展开根组织，一级可见、更深收起
-    return _build_tree(kept)
+    from app.master_data.relations import organization_hrbps
+    return _build_tree(kept, hrbps=await organization_hrbps(db, _, kept))
 
 
 class OrgHierarchyLevelOut(BaseModel):

@@ -19,7 +19,7 @@ const Button = defineComponent({ props: ['disabled'], template: '<button :disabl
 const Input = defineComponent({ props: ['modelValue', 'disabled'], emits: ['update:modelValue'], template: '<input :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', $event.target.value)"/>' })
 const stubs = { ElCard: Box, ElForm: Box, ElFormItem: Box, ElInput: Input, ElButton: Button, 'el-alert': defineComponent({ props: ['title'], template: '<p>{{ title }}</p>' }), ElTable: Box, ElTableColumn: true, ElPagination: true,
   PermissionButton: defineComponent({ props: ['menu', 'op', 'disabled'], setup: () => ({ store }), template: '<button v-if="store.writable" :disabled="disabled"><slot/></button>' }),
-  ElDrawer: Box, ElSelect: true, ElOption: true, ElSwitch: true, ElInputNumber: true }
+  UiDialogShell: Box, ElDrawer: Box, ElSelect: true, ElOption: true, ElSwitch: true, ElInputNumber: true }
 const entity = { id: 1, entity_code: 'person', name: '人员', description: 'Definition', revision: 0, is_active: true }
 const options = { global: { stubs, directives: { loading: () => {} } } }
 const button = (wrapper: ReturnType<typeof mount>, text: string) => wrapper.findAll('button').find(b => b.text() === text)!
@@ -70,6 +70,44 @@ describe('B01 entity definitions and catalog ownership', () => {
     await button(wrapper, '保存定义').trigger('click'); await flushPromises()
     expect(mocks.create).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('编码已存在'); expect(button(wrapper, '保存定义')).toBeTruthy(); wrapper.unmount()
+  })
+  it('uses scoped standard IDs for relation fields and discards stale targets when changing owner', async () => {
+    const org = { ...entity, id: 7, entity_code: 'org_unit', name: '组织' }
+    mocks.list.mockResolvedValue({ total: 2, items: [entity, org] })
+    mocks.get.mockImplementation(async (url, { params } = {}) => {
+      if (!params) return { data: url === '/field-categories' ? [] : { items: [] } }
+      const codes = params.entity_id === 7 ? ['org_unit_code', 'org_unit_name'] : ['employee_no', 'full_name']
+      return { data: { total: 2, items: codes.map((code, i) => ({ id: params.entity_id * 10 + i, field_code: code, field_name: code, is_active: true, entity_id: params.entity_id, data_type: 'string' })) } }
+    })
+    mocks.post.mockResolvedValue({ data: {} })
+    const wrapper = mount(StandardFieldDrawer, { ...options, props: { modelValue: true, fieldId: null, entityId: 1 } }); await flushPromises()
+    const form = wrapper.findComponent(StandardFieldDefinitionForm)
+    form.vm.$emit('update:modelValue', { field_code: 'relation_probe', field_name: '关联', business_definition: '标识测试', entity_id: 1, data_type: 'relation' }); await flushPromises()
+    const select = (label: string) => wrapper.findAllComponents({ name: 'PerformanceAssessmentSelect' }).find(s => s.props('label') === label)!
+    select('关联实体').vm.$emit('update:modelValue', '7'); await flushPromises()
+    expect(form.props('modelValue').relation).toEqual({ target_entity_id: 7, match_field_id: 70, display_field_id: 71, multiple: false })
+    select('归属实体').vm.$emit('update:modelValue', '7'); await flushPromises()
+    expect(form.props('modelValue').relation).toBeFalsy()
+    select('关联实体').vm.$emit('update:modelValue', '1'); await flushPromises()
+    await wrapper.get('[role="switch"]').trigger('click'); await flushPromises()
+    await button(wrapper, '保存字段').trigger('click'); await flushPromises()
+    expect(mocks.post.mock.calls[0][1].relation).toEqual({ target_entity_id: 1, match_field_id: 10, display_field_id: 11, multiple: true })
+    expect(mocks.post.mock.calls[0][1]).not.toHaveProperty('value_domain')
+    wrapper.unmount()
+  })
+  it('only moves a published field with its original group and revision', async () => {
+    mocks.list.mockResolvedValue({ total: 1, items: [{ ...entity, published_at: '2026-12-17' }] })
+    const field = { id: 3, field_code: 'employee_no', field_name: '工号', business_definition: '员工工号', entity_id: 1, data_type: 'string', category_ids: [], value_domain: null, group_id: 5, revision: 2, is_active: true, bindings: [] }
+    mocks.get.mockImplementation(async url => ({ data: url.endsWith('/3') ? field : url === '/field-categories' ? [] : { items: [] } }))
+    mocks.put.mockResolvedValue({ data: {} })
+    const wrapper = mount(StandardFieldDrawer, { ...options, props: { modelValue: true, fieldId: 3 } }); await flushPromises()
+    await button(wrapper, '编辑').trigger('click'); await flushPromises()
+    expect(wrapper.findAll('[role="combobox"]')).toHaveLength(1)
+    expect(button(wrapper, '保存字段').attributes('disabled')).toBeDefined()
+    wrapper.findComponent({ name: 'PerformanceAssessmentSelect' }).vm.$emit('update:modelValue', ''); await flushPromises()
+    await button(wrapper, '保存字段').trigger('click'); await flushPromises()
+    expect(mocks.put).toHaveBeenCalledWith('/warehouse/standard-fields/3', expect.objectContaining({ expected_revision: 2, expected_group_id: 5, group_id: null, entity_id: 1 }))
+    wrapper.unmount()
   })
   it('submits ownership through the existing catalog API, never client writer', async () => {
     mocks.list.mockResolvedValue({ total: 1, items: [entity] })

@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import dialect
 
 from app.core.deps import user_has_op
 from app.data.ddl import postgres_type, quote_ident
-from app.data.models import StandardField, StandardFieldCategory
+from app.data.models import OrgNode, StandardField, StandardFieldCategory
 from app.field_category.models import FieldCategory
 from app.master_data.access import ENTITY_MENU
 from app.master_data.models import EntityDefinition, EntityRecordAcl, EntitySource, ScopePersonReference
@@ -27,13 +27,14 @@ def column_name(field_id):
 
 
 def field_contract(fields):
-    return [{"id": f.id, "type": f.data_type, "revision": f.revision} for f in fields]
+    return [{'id': f.id, 'type': f.data_type, 'revision': f.revision,
+             **({'relation': f.relation} if f.data_type == 'relation' else {})} for f in fields]
 
 
 async def fields_for(db, entity_id):
     return list((await db.scalars(select(StandardField).where(
         StandardField.entity_id == entity_id, StandardField.is_active.is_(True),
-    ).order_by(StandardField.id))).all())
+    ).order_by(StandardField.id).execution_options(populate_existing=True))).all())
 
 
 async def published_entity(db, entity_id, *, lock=False):
@@ -128,7 +129,14 @@ async def publish(db, entity, user):
             items = (field.value_domain or {}).get("items", [])
             if not items or not any(item.get("enabled", True) for item in items):
                 _error(422, "entity_value_domain_missing", "发布前请配置启用的枚举值域")
+    from app.master_data.relations import publish_link
     contract = field_contract(fields)
+    is_org = getattr(entity, 'entity_code', None) == 'org_unit'
+    if is_org and not any(f.field_code == 'org_unit_code' and f.data_type == 'string' for f in fields):
+        _error(422, 'org_identity_missing', '发布组织实体前须明确组织编码归属')
+    if getattr(entity, 'entity_code', None) == 'person' and any(f.data_type == 'relation' for f in fields):
+        if not any(f.field_code == 'employee_no' and f.data_type == 'string' for f in fields):
+            _error(422, 'person_identity_missing', '发布人员关联前须明确工号归属')
     name = quote_ident(table_name(entity.id), kind="table")
     if entity.published_at is not None:
         if entity.published_fields == contract:
@@ -136,13 +144,18 @@ async def publish(db, entity, user):
         # B17 定义升级：仅允许"新增字段"（旧字段 id/type/revision 完全保留），其余为破坏性变更另批
         old = {(f["id"], f["type"], f["revision"]) for f in (entity.published_fields or [])}
         new = {(f.id, f.data_type, f.revision) for f in fields}
-        if not old.issubset(new):
+        if not old.issubset(new) or any(item not in contract for item in entity.published_fields):
             _error(409, "entity_republish_unsupported", "仅支持新增字段的定义升级；删除/改类型/改修订须另批破坏性变更")
         added = [f for f in fields if (f.id, f.data_type, f.revision) not in old]
         if not added:
             return
         for field in added:
-            await db.execute(text(f"ALTER TABLE {name} ADD COLUMN {_column_sql(field, nullable=True)}"))
+            if field.data_type == 'relation':
+                await publish_link(db, entity, field)
+            elif not is_org:
+                await db.execute(text(f"ALTER TABLE {name} ADD COLUMN {_column_sql(field, nullable=True)}"))
+                if getattr(field, 'field_code', None) == 'employee_no' and entity.entity_code == 'person':
+                    await db.execute(text(f'ALTER TABLE {name} ADD UNIQUE ({quote_ident(column_name(field.id))})'))
         entity.published_fields = contract
         entity.revision += 1
         db.add(SystemLog(category="master_data", action="entity_field_upgraded", status="success", user_id=user.id,
@@ -150,14 +163,22 @@ async def publish(db, entity, user):
                 "added_field_ids": [f.id for f in added]}))
         await db.flush()
         return
-    definitions = [_column_sql(field) for field in fields]
-    columns = ", ".join(definitions)
-    await db.execute(text(f"CREATE TABLE {name} ("
-        "id BIGSERIAL PRIMARY KEY, source_id BIGINT NOT NULL REFERENCES master_entity_sources(id) ON DELETE RESTRICT, "
-        "source_record_id VARCHAR(256) NOT NULL CHECK (length(trim(source_record_id)) > 0), "
-        "payload_digest VARCHAR(64) NOT NULL, revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0), "
-        "created_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
-        f"{columns}, UNIQUE(source_id, source_record_id))"))
+    if not is_org:
+        definitions = [_column_sql(f) for f in fields if f.data_type != 'relation']
+        if getattr(entity, 'entity_code', None) == 'person':
+            for f in fields:
+                if f.field_code == 'employee_no':
+                    definitions.append(f'UNIQUE ({quote_ident(column_name(f.id))})')
+        columns = ', '.join(definitions)
+        await db.execute(text(f"CREATE TABLE {name} ("
+            "id BIGSERIAL PRIMARY KEY, source_id BIGINT NOT NULL REFERENCES master_entity_sources(id) ON DELETE RESTRICT, "
+            "source_record_id VARCHAR(256) NOT NULL CHECK (length(trim(source_record_id)) > 0), "
+            "payload_digest VARCHAR(64) NOT NULL, revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0), "
+            "created_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+            f"{columns}, UNIQUE(source_id, source_record_id))"))
+    for field in fields:
+        if field.data_type == 'relation':
+            await publish_link(db, entity, field)
     entity.published_fields = contract
     entity.published_at = datetime.now(UTC)
     entity.published_by = user.id
@@ -209,13 +230,21 @@ async def visible_fields(db, user, fields):
 
 
 async def list_records(db, user, entity_id, offset=0, limit=20, record_id=None):
-    await require_record_acl(db, user, entity_id)
-    entity, fields = await published_entity(db, entity_id)
-    table = await physical_table(db, entity_id)
-    scope = await person_predicate(db, user, entity_id, table.c.id)
-    fields = await visible_fields(db, user, fields)
-    query = select(table.c.id, table.c.revision, table.c.created_at,
-        *(table.c[column_name(f.id)] for f in fields)).where(scope)
+    from app.master_data.relations import accessible, expand
+    entity, fields = await accessible(db, user, entity_id)
+    links = [f for f in fields if f.data_type == 'relation']
+    fields = [f for f in fields if f.data_type != 'relation']
+    if entity.entity_code == 'org_unit':
+        columns = {'org_unit_code':OrgNode.code, 'org_unit_name':OrgNode.name}
+        fields = [f for f in fields if f.field_code in columns]
+        table = OrgNode.__table__
+        query = select(OrgNode.id, literal(None).label('revision'), literal(None).label('created_at'),
+            *(columns[f.field_code].label(column_name(f.id)) for f in fields))
+    else:
+        table = await physical_table(db, entity_id)
+        scope = await person_predicate(db, user, entity_id, table.c.id)
+        query = select(table.c.id, table.c.revision, table.c.created_at,
+            *(table.c[column_name(f.id)] for f in fields)).where(scope)
     if record_id is not None:
         query = query.where(table.c.id == record_id)
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
@@ -225,6 +254,10 @@ async def list_records(db, user, entity_id, offset=0, limit=20, record_id=None):
             "values": {str(f.id): row[column_name(f.id)] for f in fields}} for row in rows]}
     if record_id is not None and not rows:
         _error(404, "record_not_found", "记录不存在或无权访问")
+    owners = {row['id']:row['id'] for row in rows}
+    for link in links:
+        for f in await expand(db, user, link, result['items'], owners):
+            result['fields'].append({'id':f.id, 'name':f.display_name, 'code':f.field_code})
     return result
 
 
@@ -248,32 +281,81 @@ async def bind_internal_source(db, source_id):
     return _SourceContext(source.id, source.entity_id, _SOURCE_SEAL)
 
 
-async def receive_record(db, context, source_record_id, values):
-    """The caller owns the transaction; record and audit either commit together or roll back."""
+async def authorized_source(db, context):
     if type(context) is not _SourceContext or context._seal is not _SOURCE_SEAL:
         _error(403, "writer_denied", "非受控服务写者")
     entity, fields = await published_entity(db, context.entity_id, lock=True)
-    source = await db.scalar(select(EntitySource).where(EntitySource.id == context.source_id).with_for_update())
+    source = await db.scalar(select(EntitySource).where(EntitySource.id == context.source_id).with_for_update().execution_options(populate_existing=True))
     if source is None or not source.is_active or source.entity_id != entity.id or source.adapter_code != "internal":
         _error(403, "source_denied", "来源授权已失效")
+    return entity, fields, source
+
+
+async def receive_record(db, context, source_record_id, values, *, user=None):
+    entity, fields, source = await authorized_source(db, context)
+    if getattr(entity, 'entity_code', None) == 'org_unit':
+        _error(403, 'managed_organization', '组织仅允许现有树服务维护')
+    if any(f.data_type == 'relation' for f in fields):
+        return (await receive_batch(db, context, [(source_record_id, values)], user=user))[0]
+    clean = prepare_record(fields, source, source_record_id, values)
+    table = await physical_table(db, entity.id)
+    record_id, _ = await insert_record(db, table, entity, source, source_record_id, clean, {})
+    return record_id
+
+
+def prepare_record(fields, source, source_record_id, values):
     if type(source_record_id) is not str or not source_record_id.strip() or len(source_record_id) > 256:
         _error(422, "source_identity_invalid", "缺少有效来源记录身份")
     expected = {str(f.id) for f in fields}
     if type(values) is not dict or set(values) != expected or not expected.issubset(set(source.field_ids or [])):
         _error(422, "record_fields_denied", "字段缺失、未知或不在服务白名单内")
-    clean = {column_name(f.id): _validate_value(f, values[str(f.id)]) for f in fields}
+    return {column_name(f.id): _validate_value(f, values[str(f.id)]) for f in fields if f.data_type != 'relation'}
+
+
+async def receive_batch(db, context, rows, *, user):
+    from app.master_data.relations import accessible, keys_for, resolve, save_edges
+    async with db.begin_nested():
+        entity, fields, source = await authorized_source(db, context)
+        if user is None or entity.entity_code != 'person':
+            _error(403, 'relation_writer_denied', '须由获准的人员服务接收')
+        _, visible = await accessible(db, user, entity.id)
+        links = [f for f in fields if f.data_type == 'relation']
+        key = next((f for f in fields if f.field_code == 'employee_no'), None)
+        if not key or key not in visible or any(f not in visible for f in links):
+            _error(403, 'relation_writer_denied', '无工号或关联字段权限')
+        table = await physical_table(db, entity.id)
+        ids, fresh, seen = [], [], set()
+        for source_key, values in rows:
+            clean = prepare_record(fields, source, source_key, values)
+            no = clean[column_name(key.id)]
+            if no in seen or no.strip() != no:
+                _error(422, 'ambiguous_employee', '批内工号重复或不规范')
+            seen.add(no)
+            refs = {column_name(f.id):keys_for(f, values[str(f.id)]) for f in links}
+            record_id, created = await insert_record(db, table, entity, source, source_key, clean, refs)
+            ids.append(record_id)
+            fresh.append(created)
+        scope = await person_predicate(db, user, entity.id, table.c.id)
+        if set(ids) != set(await db.scalars(select(table.c.id).where(scope, table.c.id.in_(ids)))):
+            _error(403, 'relation_scope_denied', '无人员记录权限')
+        for field in links:
+            groups = await resolve(db, user, field, [values[str(field.id)] for _, values in rows])
+            await save_edges(db, field, [(i,g) for i,g,new in zip(ids,groups,fresh) if new])
+        return ids
+
+
+async def insert_record(db, table, entity, source, source_record_id, clean, refs):
     digest = hashlib.sha256(json.dumps(
-        {col: _digest_value(v) for col, v in clean.items()}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    table = await physical_table(db, entity.id)
+        {col: _digest_value(v) for col, v in {**clean, **refs}.items()}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     existing = (await db.execute(select(table.c.id, table.c.payload_digest).where(
         table.c.source_id == source.id, table.c.source_record_id == source_record_id))).first()
     if existing:
         if existing.payload_digest != digest:
             _error(409, "source_record_conflict", "来源记录已存在且内容不同")
-        return existing.id
+        return existing.id, False
     record_id = await db.scalar(table.insert().values(source_id=source.id, source_record_id=source_record_id,
         payload_digest=digest, **clean).returning(table.c.id))
     db.add(SystemLog(category="master_data", action="entity_record_received", status="success",
         metadata_json={"entity_id": entity.id, "record_id": record_id, "source_id": source.id}))
     await db.flush()
-    return record_id
+    return record_id, True

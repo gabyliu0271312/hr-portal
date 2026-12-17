@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import SearchInput from '@/components/common/SearchInput.vue'
+import UiListToolbar from '@/components/ui/UiListToolbar.vue'
+import UiButton from '@/components/ui/UiButton.vue'
 import PageTitle from '@/components/common/PageTitle.vue'
 import UiSurface from '@/components/ui/UiSurface.vue'
 import UiTable, { type UiTableColumn } from '@/components/ui/UiTable.vue'
@@ -147,8 +148,12 @@ function search() {
   void loadRows()
 }
 
-/** 单元格取值：字段目录 field_code → 花名册行物理列 column_code。 */
 function cellValue(row: any, field: PeopleField) {
+  if (field.data_type === 'relation') {
+    const value = row._relation_values?.[String(field.id)]
+    if (Array.isArray(value)) return value.filter(item => typeof item === 'string' && item.trim()).join('、') || undefined
+    return typeof value === 'string' && value.trim() ? value : undefined
+  }
   const raw = row[field.field_code]
   if (raw === null || raw === undefined || raw === '') return undefined
   if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(raw)) return formatDisplayDateTime(raw)
@@ -180,10 +185,9 @@ onBeforeUnmount(() => { ++request })
       <template v-else>
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
         <div v-else>
-          <div class="people-roster__toolbar">
-            <SearchInput v-model="keyword" placeholder="搜索姓名、工号等" @keyup.enter="search" />
-            <button type="button" class="people-roster__search" @click="search">查询</button>
-          </div>
+          <UiListToolbar v-model:keyword="keyword" search-placeholder="搜索姓名、工号等" search-fill wrap @search="search" @clear="search">
+            <template #actions><UiButton variant="primary" @click="search">查询</UiButton></template>
+          </UiListToolbar>
           <PerformanceTableSummary :total="hasVisibleData ? total : 0" :hidden-column-count="hiddenColumnCount" @columns="drawerOpen = true" />
           <div v-loading="loading" class="people-roster__table">
             <UiTable
@@ -234,17 +238,6 @@ onBeforeUnmount(() => { ++request })
 }
 .people-roster__card { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 0; }
 .people-roster__card > .el-alert { margin-top: var(--spacing-4); }
-.people-roster__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--page-gap-toolbar-items); margin-bottom: var(--page-gap-toolbar-table); }
-.people-roster__search {
-  height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--color-primary);
-  color: var(--color-bg-card);
-  cursor: pointer;
-  font: 400 14px/32px var(--font-sans);
-}
 .people-roster__table { display: flex; flex-direction: column; min-width: 0; }
 .people-roster__empty { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-2); padding: var(--spacing-5) 0; }
 .people-roster__empty-text { color: var(--color-text-secondary); font-size: var(--font-size-md); line-height: var(--ui-table-line-height); }

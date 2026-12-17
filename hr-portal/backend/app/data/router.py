@@ -369,6 +369,10 @@ async def query_table(
 
     # 投影已完成隐藏/脱敏：隐藏列不在结果、脱敏列已是 ******
     items = [_row_to_item(r, col_codes, hidden_cols) for r in rows]
+    from app.data.employee_roster_contract import EMPLOYEE_ROSTER_TABLE
+    if table == EMPLOYEE_ROSTER_TABLE and items:
+        from app.master_data.relations import add_people_relations
+        await add_people_relations(db, user, items, blocked)
 
     return DataPage(items=items, total=total, page=page, page_size=page_size, hidden_columns=sorted(hidden_cols))
 

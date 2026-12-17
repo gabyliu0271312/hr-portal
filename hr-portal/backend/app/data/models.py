@@ -290,6 +290,17 @@ class StandardField(Base):
     field_code: Mapped[str] = mapped_column(String(64), nullable=False)
     entity_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_entity_definitions.id", ondelete="RESTRICT"), nullable=True, index=True)
     group_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("field_groups.id", ondelete="RESTRICT"), nullable=True, index=True)
+    target_entity_id: Mapped[int | None] = mapped_column(ForeignKey('master_entity_definitions.id', ondelete='RESTRICT'))
+    match_field_id: Mapped[int | None] = mapped_column(ForeignKey('standard_fields.id', ondelete='RESTRICT'))
+    display_field_id: Mapped[int | None] = mapped_column(ForeignKey('standard_fields.id', ondelete='RESTRICT'))
+    multiple: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='false')
+
+    @property
+    def relation(self):
+        if self.data_type == 'relation':
+            return dict(target_entity_id=self.target_entity_id, match_field_id=self.match_field_id,
+                        display_field_id=self.display_field_id, multiple=self.multiple)
+
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
     has_history: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     business_definition: Mapped[str] = mapped_column(Text, nullable=False)

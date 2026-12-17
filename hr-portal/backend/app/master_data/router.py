@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.core.deps import require_op
+from app.core.deps import require_op, user_has_op
 from app.master_data.access import ENTITY_MENU, require_entity
 from app.master_data.schemas import EntityCreateIn, EntityListOut, EntityOut, EntityUpdateIn, EntityPublishIn, EntityRecordAccessIn, EntityRecordUserAccessIn
 from app.master_data import service
@@ -136,5 +136,6 @@ async def record_entities(user: User = Depends(require_op(ENTITY_MENU, "V")),
         EntityDefinition.is_active.is_(True), EntityDefinition.published_at.is_not(None),
     ).order_by(EntityDefinition.id))).all()
     items = [{"id": e.id, "name": e.name, "entity_code": e.entity_code} for e in rows
-        if await has_record_acl(db, user, e.id)]
+        if (e.entity_code != 'org_unit' or await user_has_op(user, db, 'people.organization', 'V'))
+        and await has_record_acl(db, user, e.id)]
     return {"total": len(items), "items": items}
