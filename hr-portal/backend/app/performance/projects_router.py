@@ -26,7 +26,7 @@ from app.core.db import get_session
 from app.core.request_trace import trace_stage
 from app.performance.okr_profile import okr_http_scope
 from app.performance.okr_provider import cycle_okr_content, queue_okr_people
-from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
+from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, project_settings_context, performance_admin_preview_enabled, require_performance_permission, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.calibration_service import calibration_task_scope, calibration_phase_window, distribution_summary, CalibrationConflict, extend_calibration_member
@@ -2153,6 +2153,7 @@ class ProjectWorkflowNodesBackfillPayload(BaseModel):
 
 
 class ProjectResponse(BaseModel):
+    can_manage_access: bool = False
     id: int
     project_ref: str
     cycle_ref: str
@@ -7032,6 +7033,7 @@ async def _visible_project_response(project, context, db, task_people=None, *, s
         numbers = await db.scalar(select(PerformanceProjectMemberSnapshot.source_filter["task_generation_employee_nos"]).where(
             PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id)))
         data["evaluated_count"] = len(set(numbers or ()) - excluded)
+    data["can_manage_access"] = _is_cycle_manager(context)
     return ProjectResponse(**visible_project_settings(data, excluded, allow_self_in_audience=allow_self))
 
 
@@ -7041,7 +7043,7 @@ async def list_projects(
     keyword: str | None = Query(default=None, max_length=128),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     cycle = await _get_cycle(db, cycle_id)
@@ -7061,7 +7063,7 @@ async def list_projects(
 @router.get("/cycles/{cycle_id}/project-templates")
 async def project_templates(
     cycle_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     cycle = await _get_cycle(db, cycle_id)
@@ -7079,7 +7081,7 @@ async def project_templates(
 async def project_template_workflow(
     cycle_id: int,
     template_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     from app.performance.project_service import distribution_assessment_options
@@ -7101,17 +7103,39 @@ async def project_template_workflow(
     }
 
 
+def _stored_project_scope(project):
+    settings = project.settings or {}
+    rules = settings.get("scope_rules") or {"groups": []}
+    if rules.get("groups"):
+        return rules
+    numbers = settings.get("scope_employee_nos")
+    if numbers:
+        return {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": numbers}]}]}
+    if settings.get("scope_limited"):
+        raise HTTPException(403, "项目限定考核范围缺失")
+    return rules
+
+
 @router.get("/cycles/{cycle_id}/evaluator-options")
 async def evaluator_options(
     cycle_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
     keyword: Annotated[str | None, Query(max_length=128)] = None,
+    project_id: int | None = None,
 ):
     cycle = await _get_cycle(db, cycle_id)
-    await _assert_cycle_project_view(db, cycle, context)
+    options = {}
+    if not _is_cycle_manager(context):
+        if project_id is None:
+            raise HTTPException(403, "需要指定有权管理的项目")
+        project = await _get_project(db, project_id)
+        if project.cycle_ref != cycle.cycle_ref or not _can_manage_project(context, project):
+            raise HTTPException(403, "无权查看当前项目人员")
+        options = {"scope_rules": _stored_project_scope(project),
+                   "excluded": await excluded_employee_nos(db, context, cycle.cycle_ref)}
     try:
-        result = await PerformanceProjectService(db).evaluator_options(cycle, keyword=keyword)
+        result = await PerformanceProjectService(db).evaluator_options(cycle, keyword=keyword, **options)
         await hydrate_avatar_rows(db, result.get("people", ()), id_field="value")
         return result
     except ProjectValidationError as exc:
@@ -7128,9 +7152,9 @@ async def _evaluator_preview_context(db, cycle_id, payload, context):
         if project.cycle_ref != cycle.cycle_ref or not _can_manage_project(context, project):
             raise HTTPException(status_code=403, detail="无权预览当前项目被评估人")
     excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if project is not None and (not _is_cycle_manager(context) or _can_configure_own_audience(context, project)):
+        payload.scope_rules = _stored_project_scope(project)
     if _can_configure_own_audience(context, project):
-        if project is not None:
-            payload.scope_rules = (project.settings or {}).get("scope_rules") or {"groups": []}
         excluded = frozenset()
     return cycle, project, excluded
 
@@ -7152,7 +7176,7 @@ async def _evaluator_conflict_people(db, cycle_id, payload, context):
 async def evaluator_conflicts(
     cycle_id: int,
     payload: EvaluatorPreviewPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     people, _reports = await _evaluator_conflict_people(db, cycle_id, payload, context)
@@ -7166,7 +7190,7 @@ async def evaluator_conflicts_people(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
     keyword: str | None = Query(default=None, max_length=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
@@ -7186,7 +7210,7 @@ async def evaluator_conflicts_people(
 async def evaluator_conflicts_exclude(
     cycle_id: int,
     payload: EvaluatorPreviewPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     people, _reports = await _evaluator_conflict_people(db, cycle_id, payload, context)
@@ -7198,7 +7222,7 @@ async def evaluator_conflicts_exclude(
 async def evaluator_preview(
     cycle_id: int,
     payload: EvaluatorPreviewPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
@@ -7258,7 +7282,7 @@ async def evaluator_preview_people(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
     keyword: str | None = Query(default=None, max_length=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
@@ -7293,11 +7317,18 @@ async def evaluator_preview_people(
     return EvaluatorPreviewPeoplePage(items=page_items, total=len(items), page=page, page_size=page_size)
 
 
+async def _project_actor(db, context):
+    if context.subject_type == "EMPLOYEE" or context.feishu_employee_session:
+        actor = await resolve_trusted_performance_actor(db, context, require_employee_identity=True)
+        return {"actor_type": actor.actor_type, "actor_id": actor.actor_ref}
+    return {"actor_type": context.subject_type, "actor_id": context.subject_id}
+
+
 @router.post("/cycles/{cycle_id}/projects", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def create_project(
     cycle_id: int,
     payload: ProjectPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     if not _is_cycle_manager(context):
@@ -7313,7 +7344,7 @@ async def create_project(
         _matched, task_people, _report_only = await service.preview_people(cycle, settings)
         data["evaluated_count"] = len(task_people)
         project = await service.create_project(
-            cycle.cycle_ref, data, actor_type=context.subject_type, actor_id=context.subject_id
+            cycle.cycle_ref, data, **await _project_actor(db, context)
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -7324,7 +7355,7 @@ async def create_project(
 @router.get("/projects/{project_id}", response_model=ProjectResponse)
 async def get_project(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7336,7 +7367,7 @@ async def get_project(
 async def update_project(
     project_id: int,
     payload: ProjectPatchPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7348,6 +7379,11 @@ async def update_project(
     stored = PerformanceProjectService.serialize(project)
     allow_self = _can_configure_own_audience(context, project)
     projected = visible_project_settings(stored, excluded, allow_self_in_audience=allow_self)
+    if not _is_cycle_manager(context):
+        for key in ("data_managers", "administrators", "administrator_employee_nos", "unresolved_administrators",
+                    "scope_limited", "scope_employee_nos", "scope_rules"):
+            if key in data and data.pop(key) != projected[key]:
+                raise HTTPException(403, "仅周期管理员可修改项目授权和限定考核范围")
     safe_input = visible_project_settings(data, excluded, allow_self_in_audience=allow_self)
     for key in ("scope_employee_nos", "scope_rules", "evaluator_rules", "flow_settings"):
         if key not in data:
@@ -7368,7 +7404,7 @@ async def update_project(
             _matched, task_people, _report_only = await PerformanceProjectService(db).preview_people(cycle, preview_settings, project_id=project.id)
             data["evaluated_count"] = len(task_people)
         project = await PerformanceProjectService(db).update_project(
-            project, data, actor_type=context.subject_type, actor_id=context.subject_id,
+            project, data, **await _project_actor(db, context),
             actor_name=context.display_name,
         )
     except CalibrationConflict as exc:
@@ -7384,7 +7420,7 @@ async def update_project(
 @router.get("/projects/{project_id}/review-360/default-invite-template", response_class=Response)
 async def download_default_invite_template(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7408,7 +7444,7 @@ async def preview_default_invite_import(
     project_id: int,
     response: Response,
     file: UploadFile = File(...),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7440,7 +7476,7 @@ async def preview_default_invite_import(
 
 
 @router.post("/projects/{project_id}/calibration-rule-preview")
-async def calibration_rule_preview(project_id: int, payload: CalibrationRulePreviewPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+async def calibration_rule_preview(project_id: int, payload: CalibrationRulePreviewPayload, context: PerformanceAccessContext = Depends(project_settings_context), db: AsyncSession = Depends(get_session)):
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
@@ -7453,7 +7489,7 @@ async def calibration_rule_preview(project_id: int, payload: CalibrationRulePrev
 
 
 @router.post("/projects/{project_id}/calibration-preview")
-async def calibration_preview(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+async def calibration_preview(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(project_settings_context), db: AsyncSession = Depends(get_session)):
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
@@ -7464,7 +7500,7 @@ async def calibration_preview(project_id: int, payload: ProjectPayload, context:
 
 
 @router.post("/projects/{project_id}/calibration-details")
-async def calibration_details(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+async def calibration_details(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(project_settings_context), db: AsyncSession = Depends(get_session)):
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
@@ -7481,7 +7517,7 @@ async def calibration_details(project_id: int, payload: ProjectPayload, context:
 async def backfill_project_workflow_nodes(
     project_id: int,
     payload: ProjectWorkflowNodesBackfillPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7489,7 +7525,7 @@ async def backfill_project_workflow_nodes(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
     try:
         node_ids = await PerformanceProjectService(db).backfill_workflow_nodes(
-            project, payload.node_times, actor_type=context.subject_type, actor_id=context.subject_id
+            project, payload.node_times, **await _project_actor(db, context)
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -7499,7 +7535,7 @@ async def backfill_project_workflow_nodes(
 @router.post("/projects/{project_id}/start", response_model=ProjectResponse)
 async def start_project(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7508,7 +7544,7 @@ async def start_project(
     await excluded_employee_nos(db, context, project.cycle_ref)
     try:
         project, job_id = await PerformanceProjectService(db).request_start(
-            project, actor_type=context.subject_type, actor_id=context.subject_id
+            project, **await _project_actor(db, context)
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -12234,7 +12270,7 @@ async def remind_project_tasks(
 @router.post("/projects/{project_id}/copy", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def copy_project(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(require_performance_permission("performance.cycles.manage")),
     db: AsyncSession = Depends(get_session),
     payload: ProjectCopyPayload | None = Body(default=None),
 ):
@@ -12256,7 +12292,7 @@ async def copy_project(
     try:
         copied = await PerformanceProjectService(db).copy_project(
             project, data, target_cycle_ref=target_cycle_ref,
-            actor_type=context.subject_type, actor_id=context.subject_id,
+            **await _project_actor(db, context),
         )
     except ProjectValidationError as exc:
         await db.rollback()
@@ -12267,7 +12303,7 @@ async def copy_project(
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -12275,7 +12311,7 @@ async def delete_project(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权管理当前项目")
     try:
         await PerformanceProjectService(db).delete_project(
-            project, actor_type=context.subject_type, actor_id=context.subject_id
+            project, **await _project_actor(db, context)
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

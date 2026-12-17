@@ -50,8 +50,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/api/performance', () => ({
   performanceApi: { getAccessContext: mocks.getAccessContext },
-  performanceOtherSettingsApi: { get: mocks.otherSettingsGet },
+  performanceOtherSettingsApi: { cycleOverdue: mocks.otherSettingsGet },
   performanceCycleApi: {
+    templateOptions: mocks.templateList,
+    templateWorkflow: mocks.templateWorkflow,
     list: mocks.list,
     get: mocks.get,
     create: mocks.create,
@@ -75,10 +77,6 @@ vi.mock('@/api/performance', () => ({
     copy: mocks.projectCopy,
     remove: mocks.projectRemove,
     listEvaluatorOptions: mocks.listEvaluatorOptions,
-  },
-  performanceTemplateApi: {
-    list: mocks.templateList,
-    getWorkflow: mocks.templateWorkflow,
   },
 }))
 
@@ -409,7 +407,7 @@ describe('CycleManagement', () => {
     mocks.listPeople.mockResolvedValue([])
     mocks.templateWorkflow.mockResolvedValue({ nodes: [{ node_type: 'evaluation', executor_role_code: 'assessment.reviewer_360', executor_types: ['REVIEWER_360'] }] })
     mocks.templateList.mockResolvedValue([{ template_id: 101, name: '已启用模板', description: '模板说明', status: 'active' }])
-    mocks.otherSettingsGet.mockResolvedValue({ overdue_single_submission_enabled: true, cycle_overdue_submission_override_enabled: true })
+    mocks.otherSettingsGet.mockResolvedValue(true)
     mocks.comparisonOptions.mockResolvedValue({ templates: [{ template_id: 101, name: '年度模板', stages: [{ node_id: 'self', name: '员工自评' }, { node_id: 'manager', name: '上级评价' }] }], items: [{ content_id: 'content', item_id: 'rating', label: '绩效等级', option_ids: ['a', 'b'] }], warnings: [] })
     mocks.stageOptions.mockResolvedValue({ stages: [], nodes: [] })
     mocks.listEvaluatorOptions.mockResolvedValue({ organization_tree: [{ value: '集团/研发', label: '研发', level: 2, children: [] }], people: [{ value: 'E001', label: '员工（E001）' }], employee_types: [] })
@@ -744,7 +742,7 @@ describe('CycleManagement', () => {
     mocks.get.mockResolvedValue({ ...cycle, template_ids: [101, 102], used_template_ids: [101] })
     mocks.update.mockResolvedValue({ ...cycle, template_ids: [101, 103] })
     const wrapper = await mountView('/performance/settings/cycles/1/edit')
-    expect(mocks.templateList).toHaveBeenCalledWith('performance')
+    expect(mocks.templateList).toHaveBeenCalledWith(1)
     const shell = wrapper.getComponent(PerformanceSelectShell)
     expect(shell.props('lockedValues')).toEqual(['101'])
     expect(wrapper.get('[aria-label="移除模板101"]').attributes('disabled')).toBeDefined()
@@ -767,7 +765,7 @@ describe('CycleManagement', () => {
     expect(input.element.value).toBe('')
     expect(input.attributes('aria-expanded')).toBe('true')
     expect(shell.props('modelValue')).toEqual(['101', '102', '103'])
-    expect(mocks.templateWorkflow).toHaveBeenCalledWith(103)
+    expect(mocks.templateWorkflow).toHaveBeenCalledWith(103, 1)
     await wrapper.get('[aria-label="移除模板102"]').trigger('click')
     expect(shell.props('modelValue')).toEqual(['101', '103'])
     await wrapper.get('form').trigger('submit')
@@ -1203,6 +1201,8 @@ describe('CycleManagement', () => {
     mocks.list.mockResolvedValue({ items: [{ ...cycle, projects: [project] }], total: 1, page: 1, page_size: 20 })
     mocks.getAccessContext.mockResolvedValue({ permission_codes: ['performance.projects.manage'], role_grants: [{ scope_type: 'PROJECT', scope_ref: project.project_ref }] })
     const wrapper = await mountView()
+    expect(mocks.templateList).not.toHaveBeenCalled()
+    expect(mocks.otherSettingsGet).not.toHaveBeenCalled()
     await wrapper.get('[aria-label="更多项目操作"]').trigger('mouseenter')
     await new Promise(resolve => setTimeout(resolve, 300))
     await flushPromises()

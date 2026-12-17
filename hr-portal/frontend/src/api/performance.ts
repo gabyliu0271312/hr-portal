@@ -787,6 +787,14 @@ export const performanceReviewer360TagsApi = {
 }
 
 export const performanceOtherSettingsApi = {
+  async manualResultOpening(projectId: number | null) {
+    const { data } = await api.get<Pick<PerformanceOtherSettings, 'manual_result_opening_enabled'>>('/performance/system-settings/other/manual-result-opening', { params: { project_id: projectId } })
+    return data
+  },
+  async cycleOverdue() {
+    const { data } = await api.get<{ allowed: boolean }>('/performance/system-settings/other/cycle-overdue')
+    return data.allowed
+  },
   async get(): Promise<PerformanceOtherSettings> {
     const { data } = await api.get<PerformanceOtherSettings>('/performance/system-settings/other')
     return data
@@ -2864,6 +2872,7 @@ export interface PerformanceAudienceRules {
 }
 
 export interface PerformanceCycleProjectShell {
+  can_manage_access?: boolean
   id: number
   project_ref: string
   name: string
@@ -3394,6 +3403,14 @@ export type AggregateDimensionOptions = {
 export type AggregateDimensionCollection = { settings: AggregateDimensionSettings[]; options: AggregateDimensionOptions }
 
 export const performanceCycleApi = {
+  async templateOptions(cycleId?: number) {
+    const { data } = await api.get<PerformanceProjectTemplate[]>('/performance/cycles/template-options', { params: { cycle_id: cycleId } })
+    return data
+  },
+  async templateWorkflow(templateId: number, cycleId?: number) {
+    const { data } = await api.get<{ nodes: Pick<PerformanceWorkflowNode, 'node_type' | 'node_role_code' | 'executor_role_code' | 'executor_types'>[] }>(`/performance/cycles/template-options/${templateId}/workflow`, { params: { cycle_id: cycleId } })
+    return data
+  },
   async aggregateDimensions(id: number): Promise<AggregateDimensionCollection> {
     const { data } = await api.get<AggregateDimensionCollection>(`/performance/cycles/${id}/aggregate-dimensions`, { suppressErrorToast: true })
     return data
@@ -3581,12 +3598,12 @@ export const performanceProjectApi = {
     })
     return data
   },
-  async listEvaluatorOptions(cycleId: number): Promise<PerformanceEvaluatorOptions> {
-    const { data } = await api.get<PerformanceEvaluatorOptions>(`/performance/cycles/${cycleId}/evaluator-options`)
+  async listEvaluatorOptions(cycleId: number, projectId?: number | null): Promise<PerformanceEvaluatorOptions> {
+    const { data } = await api.get<PerformanceEvaluatorOptions>(`/performance/cycles/${cycleId}/evaluator-options`, { params: { project_id: projectId || undefined } })
     return data
   },
-  async searchEvaluatorPeople(cycleId: number, keyword: string): Promise<Array<PersonAvatarFields & { value: string; label: string; sub_label: string | null }>> {
-    const { data } = await api.get(`/performance/cycles/${cycleId}/evaluator-options`, { params: { keyword } })
+  async searchEvaluatorPeople(cycleId: number, keyword: string, projectId?: number | null): Promise<Array<PersonAvatarFields & { value: string; label: string; sub_label: string | null }>> {
+    const { data } = await api.get(`/performance/cycles/${cycleId}/evaluator-options`, { params: { keyword, project_id: projectId || undefined } })
     return data.people
   },
   async create(cycleId: number, payload: PerformanceProjectPayload): Promise<PerformanceProject> {

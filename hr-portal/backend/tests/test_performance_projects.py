@@ -2294,6 +2294,73 @@ async def test_project_settings_preserve_hidden_targets_on_save(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_scoped_project_settings_permissions(cycle_adjustment_sqlite, monkeypatch):
+    from unittest.mock import AsyncMock
+    from dataclasses import replace
+    import httpx
+    from fastapi import FastAPI, Depends
+    from app.performance import projects_router as routes
+    from app.performance.auth_context import require_performance_permission
+    data = cycle_adjustment_sqlite
+    target = data.projects[0]
+    def rules(*values):
+        return {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": list(values)}]}]}
+    target.status = "DRAFT"
+    target.evaluated_count = 0
+    target.settings = {"scope_limited": True, "scope_rules": rules("KEEP1", "A"), "data_managers": ["HRBP"]}
+    data.session.add_all([
+        data.pm.PerformanceRole(id=1, code="project-admin", name="项目管理"),
+        data.pm.PerformancePermission(id=1, code="performance.projects.manage", name="管理项目", category="project"),
+        data.pm.PerformanceRolePermission(role_id=1, permission_id=1),
+    ])
+    data.session.flush()
+    data.db.get = AsyncMock(side_effect=data.session.get)
+    data.db.refresh = AsyncMock(side_effect=lambda row, **kw: data.session.refresh(row))
+    data.db.commit = data.db.flush
+    monkeypatch.setattr(PerformanceProjectService, "_validate_manual_opening_policy", AsyncMock())
+    monkeypatch.setattr(routes, "_get_cycle", AsyncMock(return_value=data.cycle))
+    monkeypatch.setattr(routes, "hydrate_avatar_rows", AsyncMock())
+    app = FastAPI()
+    app.include_router(routes.router)
+    @app.get('/config')
+    async def config(_=Depends(require_performance_permission('performance.configuration.manage'))):
+        return True
+    app.dependency_overrides[routes.get_session] = lambda: data.db
+    app.dependency_overrides[routes.get_performance_access_context] = lambda: actor
+    manager = replace(context('performance.cycles.manage', 'performance.configuration.manage'), effective_employee_no='A')
+    url = '/performance/projects/1'
+    base = '/performance/cycles/1/evaluator-'
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        for actor in (replace(manager, switch_session_id='s', operator_user_id=2), replace(manager, management_role='hrbp')):
+            for path in (url, '/config', base + 'options'):
+                assert (await client.get(path)).status_code == 403
+            assert (await client.patch(url, json={'name': '拒绝'})).status_code == 403
+        actor = replace(context('performance.projects.manage', refs=(target.project_ref,)), subject_type='EMPLOYEE',
+                        subject_id=-91, effective_employee_no='A', feishu_employee_session=True)
+        assert (await client.get(url)).json()['can_manage_access'] is False
+        for patch in ({'data_managers':['PROJECT_ADMIN']}, {'scope_limited':False}, {'administrator_employee_nos':['B']},
+                      {'scope_rules':rules('B')}, {'scope_employee_nos':['B']}):
+            assert (await client.patch(url, json=patch)).status_code == 403
+        assert (await client.get(base+'options')).status_code == 403
+        assert (await client.get(base+'options?project_id=2')).status_code == 403
+        options = (await client.get(base+'options?project_id=1')).json()
+        assert [p['value'] for p in options['people']] == ['KEEP1']
+        assert (await client.get(base+'options?project_id=1&keyword=KEEP2')).json()['people'] == []
+        for override in ({}, {'scope_rules':rules('B', 'KEEP2')}):
+            payload = {'project_id':1, 'evaluator_rules':rules('KEEP1','KEEP2','A','B'), **override}
+            assert (await client.post(base+'preview', json=payload)).json()['matched_count'] == 1
+            page = (await client.post(base+'preview/people', json=payload)).json()
+            assert [row['employee_no'] for row in page['items']] == ['KEEP1']
+            assert (await client.post(base+'conflicts', json=payload)).json()['total'] == 0
+            assert (await client.post(base+'conflicts/exclude', json=payload)).json()['excluded_count'] == 0
+        saved = await client.patch(url, json={'description':'更新', 'data_managers':['HRBP']})
+        assert saved.status_code == 200, saved.text
+        assert target.settings['data_managers'] == ['HRBP'] and target.settings['scope_rules'] == rules('KEEP1','A')
+        event = data.session.query(data.pm.PerformanceAuditEvent).order_by(data.pm.PerformanceAuditEvent.id.desc()).first()
+        assert (event.actor_type, event.actor_ref) == ('EMPLOYEE','A')
+
+
+@pytest.mark.asyncio
 async def test_draft_admin_own_audience(cycle_adjustment_sqlite, monkeypatch):
     from dataclasses import replace
     from unittest.mock import AsyncMock
@@ -2345,9 +2412,9 @@ async def test_draft_admin_own_audience(cycle_adjustment_sqlite, monkeypatch):
                 with monkeypatch.context() as switched:
                     actor = replace(admin, switch_session_id="switch", operator_user_id=2)
                     switched.setattr(routes, "excluded_employee_nos", AsyncMock(return_value={"A", "KEEP1"}))
-                    assert (await client.get(url)).json()["evaluator_rules"] == rules()
+                    assert (await client.get(url)).status_code == 403
                     assert (await client.patch(url, json=patch)).status_code == 403
-                    assert (await client.post(cycle + "preview", json=payload)).json()["matched_count"] == 0
+                    assert (await client.post(cycle + "preview", json=payload)).status_code == 403
                 actor = admin
         assert not data.orm_mutations
         actor = replace(admin, effective_employee_no="B")
@@ -2904,7 +2971,7 @@ def test_admin_preview_requires_dev_debug_and_admin_permission(monkeypatch):
     assert not performance_admin_preview_enabled(portal_admin)
     monkeypatch.setattr(settings, "PERFORMANCE_DEV_ADMIN_DEBUG", True)
     assert performance_admin_preview_enabled(admin)
-    assert performance_admin_preview_enabled(portal_admin)
+    assert not performance_admin_preview_enabled(portal_admin)
     assert not performance_admin_preview_enabled(ordinary)
     monkeypatch.setattr(settings, "APP_ENV", "prod")
     assert not performance_admin_preview_enabled(admin)
@@ -17159,6 +17226,11 @@ async def test_evaluator_conflicts_http_contract_full_exclusion_and_permissions(
     archived.status = owner_status
     if owner_status == "DRAFT":
         archived.settings = {"evaluator_rules": {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": ["B", "KEEP2", "REPORT"]}]}]}}
+    data.session.add_all([
+        data.pm.PerformanceRole(id=1, code='project-admin', name='项目管理'),
+        data.pm.PerformancePermission(id=1, code='performance.projects.manage', name='管理项目', category='project'),
+        data.pm.PerformanceRolePermission(role_id=1, permission_id=1),
+    ])
     data.session.add(data.pm.PerformanceProjectMember(snapshot_id=2, employee_no="REPORT", display_name="其他项目姓名"))
     data.session.flush()
     data.writes.clear()
@@ -17410,6 +17482,7 @@ def cycle_adjustment_sqlite():
 
     metadata = MetaData()
     models = (pm.PerformanceAuthorizationSnapshot, pm.PerformanceAuthorizationSnapshotPerson,
+              pm.PerformanceRole, pm.PerformancePermission, pm.PerformanceRolePermission,
               pm.PerformanceProject, pm.PerformanceProjectMemberSnapshot, pm.PerformanceProjectMember,
               pm.PerformanceProjectNodeSnapshot, pm.PerformanceNodeTask, pm.PerformanceCycleProjectManager,
               pm.PerformanceResultOpening, pm.PerformanceResultReconsideration, pm.PerformanceAuditEvent)

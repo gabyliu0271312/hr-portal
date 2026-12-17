@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.data.employee_roster_contract import EmployeeRosterContractError, ORGANIZATION_FIELDS, employee_roster_table, require_employee_roster_columns
-from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context, require_performance_permission
+from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context, project_settings_context, require_performance_permission, require_settings_identity
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.cycle_service import (
     CycleValidationError,
@@ -516,6 +516,7 @@ async def _assert_cycle_view_permission(context: PerformanceAccessContext, servi
 
 
 async def _assert_people_permission(context: PerformanceAccessContext) -> None:
+    require_settings_identity(context)
     if "performance.cycles.manage" not in context.permission_codes:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="\u65e0\u6743\u7ef4\u62a4\u5f53\u524d\u5468\u671f\u4eba\u5458\u548c\u90e8\u95e8\u4fe1\u606f")
 
@@ -661,7 +662,7 @@ async def list_cycles(
     keyword: str | None = Query(default=None, max_length=128),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     service = PerformanceCycleService(db)
@@ -688,6 +689,42 @@ async def create_cycle(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     service = PerformanceCycleService(db)
     return await _cycle_detail_summary(service, cycle, context)
+
+
+@router.get("/template-options")
+async def cycle_template_options(
+    cycle_id: int | None = None,
+    _: PerformanceAccessContext = Depends(require_performance_permission("performance.cycles.manage")),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.models import PerformanceTemplate as template
+
+    service = PerformanceCycleService(db)
+    previous = service.template_ids(await service.get_cycle(cycle_id)) if cycle_id is not None else []
+    rows = await db.execute(select(template.id.label("template_id"), template.name, template.description, template.status).where(
+        template.template_kind == "performance", or_(template.status == "active", template.id.in_(previous)),
+    ).order_by(template.created_at.desc()))
+    return rows.mappings().all()
+
+
+@router.get("/template-options/{template_id}/workflow")
+async def cycle_template_workflow(
+    template_id: int,
+    cycle_id: int | None = None,
+    _: PerformanceAccessContext = Depends(require_performance_permission("performance.cycles.manage")),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.template_workflow_service import PerformanceTemplateWorkflowService
+
+    service = PerformanceCycleService(db)
+    cycle = await service.get_cycle(cycle_id) if cycle_id is not None else None
+    try:
+        await service.validate_templates({"template_ids": [template_id]}, cycle, lock=False)
+    except CycleValidationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    nodes, _, _ = await PerformanceTemplateWorkflowService(db).get_nodes(template_id)
+    keys = ("node_type", "node_role_code", "executor_role_code", "executor_types")
+    return {"nodes": [{key: node.get(key) for key in keys} for node in nodes if node["node_type"] == "evaluation"]}
 
 
 @router.post("/stage-options", response_model=CycleStageOptions)
@@ -872,7 +909,7 @@ async def delete_cycle_hrbp_permission(
 @router.get("/{cycle_id}", response_model=CycleSummary)
 async def get_cycle(
     cycle_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     service = PerformanceCycleService(db)

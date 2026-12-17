@@ -109,9 +109,7 @@ const projectContext = usePerformanceProjectContextStore()
 
 const performanceContext = ref<PerformanceAccessContext | null>(null)
 const account = computed(() => userStore.standalone ? userStore.performanceContext : userStore.user)
-const canAdmin = computed(() =>
-  canManagePerformanceSettings(userStore.standalone ? performanceContext.value?.portal_entry_permissions || [] : userStore.menus.map((menu) => menu.code), performanceContext.value),
-)
+const canAdmin = computed(() => canManagePerformanceSettings(performanceContext.value))
 const isWorkbench = computed(() => route.path === '/performance/workbench')
 const isReview = computed(() => route.path === '/performance/review')
 const isReferenceDetail = computed(() => route.name === 'PerformanceReferenceDetail')

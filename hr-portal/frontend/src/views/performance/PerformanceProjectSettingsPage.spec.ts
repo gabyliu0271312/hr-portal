@@ -19,7 +19,7 @@ vi.mock('element-plus', async () => {
 })
 vi.mock('@/api/performance', async () => {
   const actual = await vi.importActual<typeof import('@/api/performance')>('@/api/performance')
-  return { ...actual, performanceProjectApi: mocks, performanceOtherSettingsApi: { get: mocks.otherSettings } }
+  return { ...actual, performanceProjectApi: mocks, performanceOtherSettingsApi: { manualResultOpening: mocks.otherSettings } }
 })
 
 import PerformanceProjectSettingsPage from './PerformanceProjectSettingsPage.vue'
@@ -80,6 +80,22 @@ beforeEach(() => {
     people: [{ value: 'E001', label: '张三（E001）' }, { value: 'E002', label: '李四（E002）' }],
     employee_types: [],
   })
+})
+
+it('使用项目 ID 加载手动开通开关，失败时禁用并允许重试', async () => {
+  const project = { ...await mocks.get(), template_id: 11 }
+  mocks.get.mockResolvedValue(project)
+  mocks.update.mockResolvedValue(project)
+  mocks.otherSettings.mockRejectedValueOnce(new Error('offline'))
+  const wrapper = page()
+  await flushPromises()
+  expect(mocks.otherSettings).toHaveBeenCalledWith(2)
+  await button(wrapper, '下一步').trigger('click'); await flushPromises()
+  await button(wrapper, '下一步').trigger('click'); await flushPromises()
+  expect(wrapper.getComponent(PerformanceProjectFlowSettings).props('manualOpeningSettingLoaded')).toBe(false)
+  await wrapper.get('.flow-setting-error button').trigger('click')
+  await flushPromises()
+  expect(wrapper.getComponent(PerformanceProjectFlowSettings).props('manualOpeningSettingLoaded')).toBe(true)
 })
 
 describe('copied project configuration', () => {
@@ -401,7 +417,7 @@ describe('project audience visibility', () => {
     expect(wrapper.find('#people-title').exists()).toBe(true)
     expect(wrapper.get('[aria-label="切换模板"]').text()).toBe('切换模板')
     expect(wrapper.get('.template-preview button').text()).toBe('预览')
-    expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
+    expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1, 2)
     await wrapper.get('[aria-label="切换模板"]').trigger('click')
     await wrapper.findAll('input[type="radio"]')[1].setValue()
     await button(wrapper, '确定').trigger('click')
@@ -448,7 +464,7 @@ describe('calibration people options', () => {
       expect(mocks.listEvaluatorOptions).not.toHaveBeenCalled()
       const input = wrapper.get('input[aria-label="校准人条件值"]')
       await input.trigger('focus')
-      expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
+      expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1, 2)
       expect(wrapper.find(calibratorList).exists()).toBe(false)
       await input.setValue('E001')
       expect(wrapper.get(calibratorList).findAll('[role="option"]')).toHaveLength(0)
@@ -491,7 +507,7 @@ describe('calibration people options', () => {
       await input.trigger('keydown', { key: 'Escape' })
       await input.trigger('click')
       await flushPromises()
-      expect(mocks.listEvaluatorOptions.mock.calls).toEqual([[1], [1]])
+      expect(mocks.listEvaluatorOptions.mock.calls).toEqual([[1, 2], [1, 2]])
       expect(wrapper.text()).not.toContain('被评估人名单加载失败，请稍后重试')
       expect(wrapper.find(calibratorList).exists()).toBe(false)
       await input.setValue('张三')
@@ -511,7 +527,7 @@ describe('calibration people options', () => {
     try {
       await flushPromises()
       expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
-      expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
+      expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1, 2)
       await button(wrapper, '下一步').trigger('click')
       await flushPromises()
       await wrapper.findAll('.rule-actions button')[2].trigger('click')
@@ -1242,7 +1258,7 @@ describe('project 360° default invite scope', () => {
     await wrapper.get('button[aria-label="按人员类型限定默认邀请范围"]').trigger('click')
     await flushPromises()
     expect(mocks.listEvaluatorOptions).toHaveBeenCalledTimes(1)
-    expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
+    expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1, 2)
     const types = wrapper.get('[role="group"][aria-label="人员类型"]')
     expect(types.find('[role="combobox"]').exists()).toBe(false)
     await types.get('input[aria-label="实习生"]').setValue(true)
@@ -1270,7 +1286,7 @@ describe('project administrator person picker', () => {
     const input = wrapper.get('input[aria-label="项目管理员"]')
     await input.trigger('click')
     await flushPromises()
-    expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1)
+    expect(mocks.listEvaluatorOptions).toHaveBeenCalledWith(1, 2)
     expect(wrapper.findAll('[role="option"]')).toEqual([])
     await input.setValue('张三')
     expect(wrapper.findAll('[role="option"]').map(option => option.text())).toEqual(['张三E001', '张三E003'])
@@ -1317,6 +1333,24 @@ describe('project administrator person picker', () => {
 })
 
 describe('project data manager display and editor', () => {
+  it('allows a project administrator to rename a draft without submitting access fields', async () => {
+    mocks.get.mockResolvedValue({ ...await mocks.get(), can_manage_access: false, administrator_employee_nos: ['E1'] })
+    const wrapper = page(true)
+    await flushPromises()
+    await wrapper.get('[aria-label="编辑基本信息"]').trigger('click')
+    const dialog = wrapper.getComponent(PerformanceProjectDialog)
+    expect(dialog.getComponent({ name: 'PerformancePersonSelect' }).props('disabled')).toBe(true)
+    expect(dialog.get('input[type="checkbox"][aria-label="项目管理员"]').attributes('disabled')).toBeDefined()
+    expect(dialog.get('input[aria-label="HRBP"]').attributes('disabled')).toBeDefined()
+    expect(dialog.getComponent(UiSwitch).props('disabled')).toBe(true)
+    await dialog.get('#project-name').setValue('仅更名')
+    await button(wrapper, '确定').trigger('click')
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(2, { name: '仅更名' })
+    expect(dialog.emitted('submit')?.[0]?.[0]).toEqual({ name: '仅更名', description: null })
+    wrapper.unmount()
+  })
+
   it.each(['STARTED', 'ARCHIVED'])('locks only audience scope in the %s basic dialog and omits stale scope on save', async status => {
     const project = { ...await mocks.get(), status, scope_limited: true, scope_rules: { groups: [{ conditions: [{ field: 'employee', operator: 'include', values: ['E1'] }] }] } }
     mocks.get.mockResolvedValue(project)

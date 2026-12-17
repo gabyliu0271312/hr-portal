@@ -11,9 +11,8 @@ from app.users.models import User
 
 async def load_switched_target(db, employee):
     from app.auth.performance_employee import eligible_employee_identities, login_allowed, trusted_portal_user
-    from app.core.deps import user_has_op
     from app.performance.auth_context import (
-        PERFORMANCE_PORTAL_ADMIN_PERMISSIONS, PerformanceAccessContext, load_active_authorization,
+        PerformanceAccessContext, load_active_authorization,
         performance_feishu_context,
     )
 
@@ -36,9 +35,6 @@ async def load_switched_target(db, employee):
     entries = ("performance.app",)
     if target and login_allowed(target):
         grants, permissions = await load_active_authorization(db, "PORTAL_USER", target.id)
-        if await user_has_op(target, db, "performance.admin", "V"):
-            entries += ("performance.admin",)
-            permissions = tuple(dict.fromkeys((*permissions, *PERFORMANCE_PORTAL_ADMIN_PERMISSIONS)))
     else:
         target = None
     return PerformanceAccessContext(

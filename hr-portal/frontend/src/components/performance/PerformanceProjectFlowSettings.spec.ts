@@ -206,7 +206,7 @@ describe('PerformanceProjectFlowSettings', () => {
     const wrapper = mount(PerformanceProjectFlowSettings, {
       attachTo: document.body,
       props: {
-        nodes: [node('result_reconsideration', 1)], cycleId: 12, projectStatus: 'DRAFT',
+        nodes: [node('result_reconsideration', 1)], cycleId: 12, projectId: 31, projectStatus: 'DRAFT',
         peopleOptions: [{ value: 'E001', label: '张三（E001）' }],
         modelValue: { node_settings: { 'result_reconsideration-1': { result_reconsideration: { handler_employee_nos: ['E001'] } } }, node_times: {} },
       },
@@ -225,7 +225,7 @@ describe('PerformanceProjectFlowSettings', () => {
     await input.setValue('部门别名')
     await flushPromises()
     expect(search).toHaveBeenCalledOnce()
-    expect(search).toHaveBeenCalledWith(12, '部门别名')
+    expect(search).toHaveBeenCalledWith(12, '部门别名', 31)
     const option = document.body.querySelector<HTMLButtonElement>('[aria-label="兜底复议处理人选项"] [role="option"]')!
     expect(option.textContent).toContain('总部/研发')
     expect(option.querySelector('.performance-flat-option-list__avatar')).not.toBeNull()
@@ -290,7 +290,7 @@ describe('PerformanceProjectFlowSettings', () => {
     await flushPromises()
     expect(placeholder().exists()).toBe(false)
     expect(input.attributes('aria-expanded')).toBe('true')
-    expect(search.mock.calls).toEqual([[12, '李']])
+    expect(search.mock.calls).toEqual([[12, '李', undefined]])
     wrapper.unmount()
   })
 

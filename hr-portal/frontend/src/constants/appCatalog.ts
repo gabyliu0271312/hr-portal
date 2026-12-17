@@ -10,7 +10,7 @@ export interface AppMeta {
 
 export const APP_CATALOG: AppMeta[] = [
   { key: 'portal', name: 'HR Portal', entryPath: '/home' },
-  { key: 'performance', name: '创梦绩效', entryPath: '/performance', menuCode: 'performance.app', adminCode: 'performance.admin' },
+  { key: 'performance', name: '创梦绩效', entryPath: '/performance', menuCode: 'performance.app' },
   { key: 'people', name: '创梦人力', entryPath: '/people', menuCode: 'people.app', adminCode: 'people.admin' },
 ]
 
