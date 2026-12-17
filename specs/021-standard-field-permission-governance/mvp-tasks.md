@@ -1,20 +1,28 @@
 # 021｜实施顺序、任务与验收证据
 
-**开发基线：2026-12-17，M1 已通过 PR #170 合入 `main`（`520b72d3`），未部署。** [启动入口](README.md) · [唯一需求规格](spec.md) · [M1 分层证据](#7-收尾记录方法)
+**开发基线：2026-12-17，M1 已通过 PR #170 合入 `main`（`520b72d3`），未部署。** [启动入口](README.md) · [唯一需求规格](spec.md) · [分层证据](#7-收尾记录方法)
 
 ## 1. M2 首卡：B29.mode 共用同步方式
 
-**状态：待开发。** 开工先核对 `git status -sb` 和 `git merge-base --is-ancestor 520b72d3 HEAD`。若当前分支不含该提交，从包含它的最新 `main` 建独立工作树；不要把旧工作区里的未提交副本当基线。M1 不用重做，生产未执行 0343 不阻塞本地模式验证。
+**状态：本地部分通过，未放行。** 普通模式保存、重开和隔离写入已验证。显式 `null` 执行方案 A，不配置字段级策略。M1 不重做；生产未执行 0343 不阻塞本地模式验证。
+
+- **开发基线（2026-12-17）**：独立工作树 `.worktrees/021-m2`（`feat/021-m2`）已从 `520b72d3` 快进至 `20dd9eb6`，保留 PR #171 的 M1 证据及 PR #173 的绩效导航改动。续作先核对 `git status -sb` 和与 `origin/main` 的差异，不覆盖其他工作区。
+- **本机环境**：Vite、模板 API、隔离 PG16 均已停止。验收使用合成主体和 `m2mode` 合成 schema；空库迁移因 0051 缺 `tools.hr` 种子中止，不能替代正式迁移库验收。结果见[§7](#7-收尾记录方法)。
 
 | 开工项 | B29.mode 单卡合同 |
 | --- | --- |
-| 角色、入口与需求 | 接入管理员在 HR Portal → 数据连接 → 流程编排配置同步方式，对照原仓库入口。US-B03/B11，FR/AC-B07、B09 及 G01–04；规则见 [规格 §5.1](spec.md#51-公共同步语义)。 |
-| 首先复现 | 用同一隔离资产分别选择全量、增量，检查保存请求、持久配置、重开回显和执行结果。[节点](../../hr-portal/frontend/src/components/ucp/WarehouseAssetSinkConfig.vue#L167)目前将两者都写为 `upsert`，读回变成增量；旧 `replace` 可清表，不能据显示名推定等价。 |
-| 复用与影响 | 沿 [共用选择器](../../hr-portal/frontend/src/components/warehouse/IngestionModeSelect.vue) → [流程引擎](../../hr-portal/backend/app/ucp/pipeline_engine.py) → [策略](../../hr-portal/backend/app/datasources/policy.py#L17) → [资产写入](../../hr-portal/backend/app/warehouse/asset_sink.py#L83) 及 [原同步](../../hr-portal/backend/app/datasources/sync_service.py) 核对模式、完整业务键和缺行策略。重点查新模式生成的策略字典和后续旧键读取。 |
-| 验收与停止 | 全量、增量、追加和期间覆盖按适用对象验证保存、重开和执行一致；分别测缺行、缺字段、显式空、范围收窄和异常空批。缺字段不清值，非完整批不误删，期间覆盖不跨期。旧配置含义、显式空策略或快照完整性不明，停止对应动作，不猜迁、不清表。按 §7 分列真库/API、真实 PC 正反例及未验项。 |
-| 不做 | 不新增人员专用模式，不提前做 B29.target、自动匹配或真实接入，不切树、不操作生产。后续按 [M2 顺序](#m2-快速接入配置)逐卡推进。 |
+| 角色、入口与需求 | 接入管理员在 HR Portal → 数据连接 → 流程编排配置同步方式，对照仓库 → 来源与开放。US-B03/B11，FR/AC-B07、B09 及 G01–04，见 [规格 §5.1](spec.md#51-公共同步语义)。 |
+| 复现和复用 | 同一隔离资产全量、增量原来均存 `upsert`。沿[共用选择器](../../hr-portal/frontend/src/components/warehouse/IngestionModeSelect.vue) → [节点](../../hr-portal/frontend/src/components/ucp/WarehouseAssetSinkConfig.vue) → [模板](../../hr-portal/backend/app/ucp/pipeline_template.py) → [流程引擎](../../hr-portal/backend/app/ucp/pipeline_engine.py) → [策略](../../hr-portal/backend/app/datasources/policy.py)、[资产写入](../../hr-portal/backend/app/warehouse/asset_sink.py)与[原同步](../../hr-portal/backend/app/datasources/sync_service.py)核对。 |
+| 验收与停止 | 四种方式按适用目标验保存、持久化、重开、执行。显式 `null` 清空可空字段，缺字段不清值、范围收窄和异常空批不删行、期间不跨期。旧配置含义或快照完整性无依据时停止相关动作，不猜迁、不清表。证据见 §7。 |
+| 不做 | 不新增人员专用模式，不接真实来源、不切树、不操作生产。后续按 [M2 顺序](#m2-快速接入配置)逐卡推进。 |
 
-### M1 已完成实例：B01.e 归属决定校验
+**续作先补 B29.mode，不跳到 B29.target：**
+
+1. 从来源范围、预期总数与分页结束条件核实完整性。`received_rows` 只是实收数；首次非空批、截断但未缺历史键的批次也要验证，不能凭未触发拒绝判为完整。
+2. 区分策略声明和实际执行：`mark_inactive`、`hard_delete` 不代表已获授权。当前普通全量保留缺行，期间发现历史键缺失则拒绝。核准目标处置前不删、不停用；逐实例核对旧 `upsert` 的来源策略，旧 `replace` 可读但禁执行。
+3. 补齐迁移库与原入口真实登录、权限正反例和浏览器联调。普通资产结果不代验树或人员。共用模式满足前置后，再按 B29.target 核验服务身份、授权字段及受控写入，不能直接开放内部写者。
+
+### M1 已完成实例 B01e 归属决定校验
 
 以下保留首卡合同用于回归，不是 M2 待办。
 
@@ -36,7 +44,7 @@
 | 阶段 | 工作量（人天） | 当前判断与下一步 |
 | --- | ---: | --- |
 | [M1 主数据基础](#m1-主数据基础) | 11–18 | B01.e、B03.a/b/d/c 限定本地开发与隔离验证，未上线；实际登录联调及性能基线未验，详见 §7。 |
-| [M2 快速接入配置](#m2-快速接入配置) | 18–29 | 待整合。已有字段发现、映射和同步组件，尚不能直接向 HR 业务对象批量配置。 |
+| [M2 快速接入配置](#m2-快速接入配置) | 18–29 | 本地已验证 B29.mode 普通模式，缺行处置与显式空策略见 §7。尚不能直接向 HR 业务对象批量配置。 |
 | [M3 人员正式运行](#m3-人员正式运行) | 10–16 | 待开发及真实验证。现有内部首写和花名册展示不能代替持续更新。 |
 | [M4 业务消费与整合](#m4-业务消费与整合) | 38–75 | 已有部分基础。按实际消费者分批验收，安全问题不等排期。 |
 | **合计** | **77–138** | 估算覆盖下列 14 项工作，不含后置扩展。 |
@@ -49,7 +57,7 @@
 
 | 开发顺序 | 对应任务与依赖 | 人天 |
 | --- | --- | ---: |
-| 1. 统一权威归属 | [B01.e 单卡合同](#m1-已完成实例b01e-归属决定校验)：从组织编码验证实体归属；无已核准的实体对应关系先停止补证。 | 3–5 |
+| 1. 统一权威归属 | [B01.e 单卡合同](#m1-已完成实例-b01e-归属决定校验)：从组织编码验证实体归属；无已核准的实体对应关系先停止补证。 | 3–5 |
 | 2. 关联字段 | B01.e 后，B03.a 单选 → B03.b 多选；B03.d 复用稳定身份验证同批自关联。 | 5–8 |
 | 3. 关联取值 | B03.a/b 后做 B03.c，用组织 HRBP 验证只读取值及联动。 | 3–5 |
 
@@ -102,7 +110,7 @@
 | [字段及表单模型](../../hr-portal/backend/app/data/models.py#L266) · [标准字段服务](../../hr-portal/backend/app/warehouse/service/standard_fields.py#L138) · [表单配置](../../hr-portal/frontend/src/views/warehouse/FormConfig.vue) | `entity_id`、`group_id`、分类和 `FormFieldBinding` 分立；支持单条维护、表单加删排序。现配置页列出人员/分摊，工资另有绑定。 | [输入类型](../../hr-portal/backend/app/warehouse/schemas.py#L1724) 仍为 string/number/date/datetime/bool/enum。表单+标准 ID 唯一不能替代关系路径；已发布字段锁定，枚举更新要验证生效机制。B01.e、B03、B26–28。 |
 | [实体 API](../../hr-portal/backend/app/master_data/router.py) · [记录服务](../../hr-portal/backend/app/master_data/records.py#L122) | 定义、发布、实体列、只读记录、ACL 和稳定人员范围引用；追加升级保留旧 ID/type/revision。 | [receive_record](../../hr-portal/backend/app/master_data/records.py#L251) 仅 `internal` 受控来源，要求全字段，按来源+记录键同摘要幂等、不同内容 409。不是 UCP 持续更新，更不是多来源部分写。B02、B07、B08、B29。 |
 | [流程设计器](../../hr-portal/frontend/src/views/ucp/PipelineDesignerView.vue#L859) · [公共映射](../../hr-portal/frontend/src/components/mapping/MappingWorkspace.vue) · [规则插件](../../hr-portal/backend/app/mapping/rules/plugins.py#L36) | 来源发现、上游输出目录、字段/值/参考查找/默认加例外/类型/格式/拆合规则。 | [资产节点](../../hr-portal/backend/app/ucp/pipeline_engine.py#L1220) 校验发布资产和物理列后调用 WarehouseAssetSink；[UCP 对象登记及 ID 映射](../../hr-portal/backend/app/ucp/master_data_service.py) 不等于 HR 实体写入。B29、B26–28 复用编辑和转换，不复制执行器。 |
-| [共用模式选择器](../../hr-portal/frontend/src/components/warehouse/IngestionModeSelect.vue) · [节点配置](../../hr-portal/frontend/src/components/ucp/WarehouseAssetSinkConfig.vue#L167) · [策略解析](../../hr-portal/backend/app/datasources/policy.py) | 仓库和流程已有同一组件，普通三类、期间专用一类。 | 节点把全量/增量都转成 upsert，读回为增量；旧 replace 却可清表。策略定义全量 mark_inactive，但[原同步](../../hr-portal/backend/app/datasources/sync_service.py#L920)有删除缺行路径。[写入服务](../../hr-portal/backend/app/warehouse/asset_sink.py#L82)还须复核新策略字典与后续旧键读取、显式空值和完整业务键。B29.mode 先核对，不把仓库删除语义带给人员。 |
+| [共用模式选择器](../../hr-portal/frontend/src/components/warehouse/IngestionModeSelect.vue) · [节点配置](../../hr-portal/frontend/src/components/ucp/WarehouseAssetSinkConfig.vue#L167) · [策略解析](../../hr-portal/backend/app/datasources/policy.py) | 仓库和流程已有同一组件，普通三类、期间专用一类。 | 12-16 基线：全量与增量都变成 upsert，旧 replace 可清表，[原同步](../../hr-portal/backend/app/datasources/sync_service.py)按全量删缺行。B29.mode 已改为区分模式、按完整业务键执行；[写入服务](../../hr-portal/backend/app/warehouse/asset_sink.py)不把普通全量等同于清表。显式 `null` 已核准按方案 A 处理，完整快照缺行处置仍待核准，见 §7。 |
 | [权威校验](../../hr-portal/backend/app/warehouse/asset_sink_validation.py#L46) · [0311](../../hr-portal/backend/alembic/versions/0311_field_group_authority_source.py#L21) | 有组织/花名册存在性、名称强校验和层级回填；普通及期间分支调用。 | 仍按物理码同名、分组 `authority_source` 及列名含 name 分派；未命中可跳过。0311只明确赋组织组，人员组实际配置未知；[测试](../../hr-portal/backend/tests/test_asset_sink_validation.py#L81)模拟了分派。当前整批抛错不是人员隔离；树另走专用分支。B01.e、B09、B21。 |
 | [人员信息](../../hr-portal/frontend/src/views/master-data/PeopleRoster.vue#L104) · [表单字段](../../hr-portal/backend/app/warehouse/service/standard_fields.py#L596) · [0308](../../hr-portal/backend/alembic/versions/0308_form_field_bindings.py#L117) | 列来自 people_roster 绑定，0308 预置 15 个 Person 字段及表单引用，不再按早期全目录说明判断。 | 值仍为 `emp_realtime_roster` + `row[field_code]`；未等于新主数据读链。B07.people、B15；切换前核原人员范围、字段权和其他花名册消费者。 |
 | [组织页](../../hr-portal/frontend/src/views/master-data/Organization.vue) · [共享树](../../hr-portal/frontend/src/components/master-data/OrganizationTree.vue) · [中心页](../../hr-portal/frontend/src/views/master-data/CostCenter.vue) · [树 API](../../hr-portal/backend/app/trees/router.py) | 当前用 UiTable，组织 API 含根；中心有新增、编辑、改挂、删叶，不再只是只读壳。 | 组织负责人、HRBP、人数、更新人、时间的数据链及同步后刷新未证实。中心规范 warnings 的展示与旧设计有差异；复核托管写保护、授权引用检查和真库并发。B20、B06。 |
@@ -112,7 +120,7 @@
 
 ## 3. 主数据队列
 
-顺序按单个可验收操作安排，不是一次开发整张表。M1 限定实例已合入；下一张 B29.mode → B29.target → B26.match → B27.create/apply → B28.init/change → M3 人员首批及自动恢复。真实来源、树切换和生产放行各有独立门槛；A 紧急安全问题优先。当前卡的前置若缺，先做有明确验收标准的前置项。
+顺序按单个可验收操作安排，不是一次开发整张表。M1 限定实例已合入；当前 B29.mode → B29.target → B26.match → B27.create/apply → B28.init/change → M3 人员首批及自动恢复。真实来源、树切换和生产放行各有独立门槛；A 紧急安全问题优先。当前卡的前置若缺，先做有明确验收标准的前置项。
 
 ### 3.1 已交付基础及待补验收
 
@@ -135,7 +143,7 @@
 | [X] B03.d 本地 | B03/06/07 | 隔离批次先写身份再解析引用，覆盖下属在前、同名不同号及不可用目标；不代替 M3 隔离补同步。 |
 | B04 暂缓 | B02–06 | 原一人两雇佣扩展保留，须有可核准自然人与雇佣段身份后另定；首期工号记录不代验。 |
 | B05.link 待开发 | B04/05/06/18 | 用非内置实体关联受控人员；选择、改绑及伪造对象授权独验，不替代下方三个范围选择器。 |
-| B29.mode 待整合 | B07/09 | 先对照原节点/仓库相同模式的保存、重开、执行、缺行/缺字段/显式空。优先解决全量与增量丢失区别；旧含义不明不得猜迁。 |
+| B29.mode 本地部分通过 | B07/09 | 原节点/仓库模式保存、重开、复合键写入与缺字段保值、显式 `null` 清空已验证，见 §7。完整快照缺行处置待核准，旧 `replace` 禁止直接执行。 |
 | B29.target 待开发 | B04/05/07/12 | B01.e、模式可用后，选创梦人力人员表单，查看主键及授权字段，验证服务身份；无权、草稿或借普通资产写 master_records_* 拒绝。 |
 | B26.match 待整合 | B12/20、A10 | B29.target 后首选自动匹配；同中文异码、未应用、异义、外部引用、无目标分流正确。别名或类型冲突不自动写；重开/重匹配保留人工设置。 |
 | B27.create 待开发 | B01/02/12/21、A11/17 | B26 + B17，批量补一个分组内缺失标准定义，英文编码生成/手改/重码校验；无归属和越权拒绝，旧字段不重复建。 |
@@ -337,3 +345,5 @@ B01.a 原 PC 证据：
 | 2026-12-17 B01.e，FR/AC-B12、B04、B05、A10 | 用户确认 `org_unit` → `org_tree`。原资产校验按确认绑定、来源身份和已发布归属识别编码及名称；未承接列保留原保护。仅换组校验原组，不变更发布合同 | 隔离 PG 16，历史前置使用合成种子，0342→0343。ASGI 建定义、确认异名列、换组、过期/夹带改定义拒绝；原 upsert 和期间覆盖均验证错码保旧 | Chrome 合成接口：原字段设置换组、只读、403 和重试 | 未做 | 未改生产字段；旧列与新权威冲突时停止对应写入，需逐项核准 |
 | 2026-12-17 B03.a/b/d/c，FR/AC-B02–07 适用部分、B12、B19、G01–04 | [关联配置](../../hr-portal/frontend/src/components/warehouse/StandardFieldRelation.vue)、[受控写入及展开](../../hr-portal/backend/app/master_data/relations.py)、[同批身份](../../hr-portal/backend/app/master_data/records.py)；八组后端 153 通过（61 warnings），前端定向 21+8 通过，类型通过、UI 规则 0 违规 | [隔离验收](../../hr-portal/backend/tests/test_master_entity_records.py#L285)：ASGI 合成主体、真实 ACL/范围及 PG。组织不建副本；关系独立外键、重复去重、同批上级、失败无半写、调岗不继承、撤权、目录和已确认工号的表单读取。内部服务非北森实跑 | 本地 Vite + Chrome 合成 API：字段配置、单多选、键盘、组织和人员多值、换岗清空、无权不回退旧值；真实登录联调、P95 未做 | 未做 | 未启用；0343 仅扩结构，需先审查工作区未跟踪的迁移前置。正式接入须另核准实体、字段归属、绑定、来源及 ACL；未核准不启用，不降库。暂不据本地测试时长调整 M2–4 人天估算 |
 | 2026-12-17 M1 合入，G02–04 | [PR #170](https://github.com/gabyliu0271312/hr-portal/pull/170) → `main` `520b72d3`。`table-reuse` 首次报标签列宽硬编码；改用共享变量后通过，最终前端两组复测 16 项通过，不与前述用例累加 | 集成基线唯一迁移头为 `0343_master_field_relations`，复跑 123 项通过、30 项真库用例未重跑；前述隔离验收与合并检查分开计 | 同上，未补真实登录与 P95 | 未部署 | 生产只读回传当时为 0342。未迁移、未改绑、未切树；M2 不得以合入推定生产已启用 |
+| 2026-12-17 B29.mode，FR/AC-B07（模式部分）、B09、G01–04 | 原节点按模式存 `write_mode`，原仓库保留 `ingestion_mode`；服务端按登记复合键写入，逐行按实有字段分组，普通快照不删缺行。先复现 5 项前端失败，修复后定向 25 通过，类型通过、UI 新增违规 0；后端首轮 3 项回归已修复，定向 238 通过、6 个迁移库用例跳过、1 warning，空白字符调整后策略和写入 20 通过 | 新建本机 PG16，空库迁移在 0051 缺 `tools.hr` 停止；改用独立合成 schema，非全迁移。真实模板 POST/GET/PATCH，版本 1.0.1–3 走 component_v1 执行，追加同键 0 更新；原同步同表收窄保旧。期间单月覆盖保其他月；缺行、混期、重复键、两类快照空批、显式空、缺键、replace 共 8 项拒绝。数据源 ASGI PUT/GET 三模式、空模式保留、错用期间 422；合成主体，调度隔离 | Chromium 1440×900 原设计器，模板 API 真库，目录与身份模拟；同资产切增量→追加→全量逐次保存重开，期间锁定、旧 replace 不冒充全量。仓库来源页合成接口三模式 PUT 重开，撤权隐藏。完整登录、真实来源、键盘全链与 P95 未验 | 未做 | 未操作。收到行数不证明完整；不启用缺行删除或自动停用，期间有缺行拒绝，首次非空批是否完整仍需来源证据。完整快照缺行处置及旧清表配置须另核准；显式空值以后续方案 A 为准。未验生产兼容，不放行。 |
+| 2026-12-17 B29.mode 方案 A，FR/AC-B09、B07 适用部分、G01–04 | 明确 `null` 清空获准可空字段，未返回不更新；不设字段级策略。修正公共映射缺列补空、原仓库误把转换失败当作空值的路径。基于 `20dd9eb6` 复测：后端定向 309 通过、7 跳过、1 warning；前端定向 25 通过（jsdom 有 XHR 报错日志），类型通过、UI 新增违规 0 | 隔离 PG16 合成 schema，回放原浏览器已存模板及原仓库同步：同批两行交替传 `null` 与省略字段，按列清空或保留、ID 不变；期间同样处理，追加不改旧行。空键、空串、纯空白拒绝且无半写，非空字段及转换错误另有单测 | 此轮纯后端，无配置项或页面变化；复用上轮已存版本，未重跑 PC | 未做 | 未操作；未连接北森。空值决定不授权快照缺行删除或停用。 |

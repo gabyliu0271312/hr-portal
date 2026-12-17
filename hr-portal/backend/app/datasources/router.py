@@ -354,14 +354,18 @@ async def update_datasource(
     ds.settings = dict(payload.settings)
     if payload.ingestion_mode:
         sync_semantics, write_strategy, missing_row_strategy, business_key_fields = await _resolve_ingestion_policy(db, ds.table_name, payload.ingestion_mode)
-    else:
+        ds.ingestion_mode = payload.ingestion_mode
+        ds.sync_semantics = sync_semantics
+        ds.write_strategy = write_strategy
+        ds.missing_row_strategy = missing_row_strategy
+        ds.business_key_fields = business_key_fields
+    elif any((payload.sync_semantics, payload.write_strategy, payload.missing_row_strategy, payload.business_key_fields)):
         _validate_write_policy(payload.sync_semantics, payload.write_strategy, payload.missing_row_strategy, payload.business_key_fields)
-        sync_semantics, write_strategy, missing_row_strategy, business_key_fields = payload.sync_semantics, payload.write_strategy, payload.missing_row_strategy, payload.business_key_fields
-    ds.ingestion_mode = payload.ingestion_mode
-    ds.sync_semantics = sync_semantics
-    ds.write_strategy = write_strategy
-    ds.missing_row_strategy = missing_row_strategy
-    ds.business_key_fields = business_key_fields
+        ds.ingestion_mode = None
+        ds.sync_semantics = payload.sync_semantics
+        ds.write_strategy = payload.write_strategy
+        ds.missing_row_strategy = payload.missing_row_strategy
+        ds.business_key_fields = payload.business_key_fields
 
     # 凭证处理：保留原密文 + 覆盖新提交的字段（空串忽略 = 不变更）
     new_secrets: dict[str, str] = dict(ds.secrets_encrypted or {})

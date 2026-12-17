@@ -57,6 +57,8 @@ def resolve_policy(
     if ingestion_mode:
         if ingestion_mode == "period_full_snapshot" and not is_period:
             raise ValueError("按期间覆盖仅适用于期间资产")
+        if is_period and ingestion_mode != "period_full_snapshot":
+            raise ValueError("期间资产仅支持按期间覆盖")
         return policy_for_mode(ingestion_mode, keys)
 
     explicit = (sync_semantics, write_strategy, missing_row_strategy)
@@ -88,6 +90,48 @@ def resolve_policy(
     if default_mode is None:
         default_mode = "period_full_snapshot" if is_period else "current_snapshot"
     return policy_for_mode(default_mode, keys)
+
+
+def validate_batch(rows, keys, mode, period_field=None, *, reject_duplicates=True):
+    if not rows and mode in {"current_snapshot", "period_full_snapshot"}:
+        raise ValueError("快照不允许空数据批次")
+    if mode != "append" and not keys:
+        raise ValueError("必须配置完整业务主键")
+    if mode == "period_full_snapshot" and (not period_field or period_field not in keys):
+        raise ValueError("期间字段必须属于资产登记的业务主键")
+    seen = set()
+    periods = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("同步批次包含无效记录")
+        key = tuple(str(row[k]).strip() if row.get(k) is not None else "" for k in keys)
+        if not all(key) or any("||" in value for value in key):
+            raise ValueError("同步行缺少业务主键字段或键值不明确")
+        if reject_duplicates and key and key in seen:
+            raise ValueError("同步批次包含重复业务主键")
+        seen.add(key)
+        if mode == "period_full_snapshot":
+            periods.add(str(row[period_field]))
+    if mode == "period_full_snapshot":
+        import re
+        if len(periods) != 1 or not re.fullmatch(r"[0-9]{4}-?(0[1-9]|1[0-2])", next(iter(periods))):
+            raise ValueError("期间覆盖必须且只能包含一个有效期间")
+
+
+async def require_period_coverage(db, model, field, period, hashes):
+    from sqlalchemy import select, text
+
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"), {"lock_key": f"warehouse_snapshot:{model.__table__.name}:{period}"})
+    stale = select(model.pk_hash).where(getattr(model, field) == period, model.pk_hash.not_in(hashes)).limit(1)
+    if await db.scalar(stale) is not None:
+        raise ValueError("期间存在缺行，未核实快照完整性，已停止覆盖")
+
+
+def group_by_fields(rows):
+    groups = {}
+    for row in rows:
+        groups.setdefault(frozenset(row), []).append(row)
+    return groups.values()
 
 
 def policy_tuple(policy: IngestionPolicy) -> tuple[str, str, str, list[str]]:

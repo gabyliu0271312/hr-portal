@@ -68,6 +68,29 @@ describe('WarehouseAssetSinkConfig', () => {
     api.asset.mockResolvedValue({ is_period: false, period_col: null })
   })
 
+  it.each(['current_snapshot', 'incremental_upsert', 'append'])('保存并重开 %s 不折叠模式', async mode => {
+    const config = sinkConfig({ write_mode: 'upsert', period_field: null })
+    const wrapper = mountConfig(config)
+    await flushPromises()
+    wrapper.getComponent({ name: 'IngestionModeSelect' }).vm.$emit('update:modelValue', mode)
+    await flushPromises()
+    const saved = JSON.parse(JSON.stringify(config))
+    expect(saved.write_mode).toBe(mode)
+    expect(saved.primary_key).toBeUndefined()
+    wrapper.unmount()
+    const reopened = mountConfig(saved)
+    await flushPromises()
+    expect(reopened.getComponent({ name: 'IngestionModeSelect' }).props('modelValue')).toBe(mode)
+  })
+
+  it.each(['replace', 'unknown'])('旧模式 %s 不冒充全量或增量', async mode => {
+    const config = sinkConfig({ write_mode: mode })
+    const wrapper = mountConfig(config)
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'IngestionModeSelect' }).props('modelValue')).toBeNull()
+    expect(config.write_mode).toBe(mode)
+  })
+
   it('仅用统一 MappingWorkspace 替换 mapping 编辑区并保留 Sink 自有 validations 表单', async () => {
     const wrapper = mountConfig(sinkConfig())
     await flushPromises()
