@@ -15,3 +15,7 @@
 需求权威为用户最新明确决定与spec；任务仅拆分实施，历史记录/测试结果不是新需求。冲突先指出，不能自行改变业务口径或授权范围。收尾更新当前卡及对应AC证据，代码/真实SQL或API/PC/部署/生产验收分别记录；不另造并行规格或交接流水账。
 
 修改HR Portal代码前还须读取 [hr-portal/CLAUDE.md](hr-portal/CLAUDE.md)；其他项目规则与安全要求保持适用。
+
+## Active Technologies
+
+- [022 MVP 1 规划](specs/022-user-scoped-mcp-access/plan.md)：MCP 2025-06-18 Streamable HTTP、OAuth 2.1 授权码与 PKCE S256。仅用合成数据隔离验收，未启用真实接入。

@@ -6,6 +6,9 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+*.tmp
+backend/tests/mcp/*.key
+backend/tests/mcp/*.pem
 
 # Env
 .env
