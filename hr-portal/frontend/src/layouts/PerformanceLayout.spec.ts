@@ -5,6 +5,7 @@ import { usePerformanceProjectContextStore } from '@/stores/performanceProjectCo
 import { useUserStore } from '@/stores/user'
 import PerformanceLayout from './PerformanceLayout.vue'
 import { api } from '@/api/client'
+import { performanceApi } from '@/api/performance'
 import { identitySwitchApi } from '@/api/identitySwitch'
 import { clearEmployeeSwitch, employeeSwitchTransitioning, employeeSwitchNotice, employeeSwitchSession, setEmployeeSwitch } from '@/stores/identitySwitch'
 
@@ -59,6 +60,21 @@ describe('PerformanceLayout cycle navigation', () => {
     replace.mockReset()
   })
 
+  it.each([true, false].flatMap(standalone => [true, false].map(project => ({ standalone, project }))))('绩效内部授权显示后台管理：%o', async ({ standalone, project }) => {
+    const user = useUserStore()
+    user.standalone = standalone
+    const context = {
+      subject_type: standalone ? 'EMPLOYEE' as const : 'PORTAL_USER' as const, subject_id: 7, display_name: '管理员', account_type: null,
+      portal_entry_permissions: ['performance.app'], permission_codes: [project ? 'performance.projects.manage' : 'performance.cycles.manage'],
+      role_grants: project ? [{ code: 'performance.project_admin', scope_type: 'PROJECT', scope_ref: 'p' }] : [],
+    }
+    user.performanceContext = context
+    vi.mocked(performanceApi.getAccessContext).mockResolvedValueOnce(context)
+    const wrapper = mountLayout()
+    await flushPromises()
+    expect(wrapper.text()).toContain('后台管理')
+  })
+
   it('独立员工显示绩效身份，不调用 Portal 专用身份接口或助手', async () => {
     const user = useUserStore()
     user.standalone = true
@@ -84,7 +100,6 @@ describe('PerformanceLayout cycle navigation', () => {
     user.standalone = true
     const operator = { subject_type: 'PORTAL_USER' as const, subject_id: 7, display_name: '实际员工', account_type: null, portal_entry_permissions: ['performance.app'], role_grants: [], permission_codes: [] }
     user.performanceContext = operator
-    const { performanceApi } = await import('@/api/performance')
     vi.mocked(performanceApi.getAccessContext).mockResolvedValueOnce(operator)
     vi.mocked(identitySwitchApi.capability).mockResolvedValueOnce({ can_switch: allowed, can_manage_control: false, others_enabled: true, generation: 1, test_delivery_enabled: false })
     const wrapper = mountLayout()

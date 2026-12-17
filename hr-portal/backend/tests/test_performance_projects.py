@@ -2904,7 +2904,7 @@ def test_admin_preview_requires_dev_debug_and_admin_permission(monkeypatch):
     assert not performance_admin_preview_enabled(portal_admin)
     monkeypatch.setattr(settings, "PERFORMANCE_DEV_ADMIN_DEBUG", True)
     assert performance_admin_preview_enabled(admin)
-    assert performance_admin_preview_enabled(portal_admin)
+    assert not performance_admin_preview_enabled(portal_admin)
     assert not performance_admin_preview_enabled(ordinary)
     monkeypatch.setattr(settings, "APP_ENV", "prod")
     assert not performance_admin_preview_enabled(admin)
@@ -17159,6 +17159,11 @@ async def test_evaluator_conflicts_http_contract_full_exclusion_and_permissions(
     archived.status = owner_status
     if owner_status == "DRAFT":
         archived.settings = {"evaluator_rules": {"groups": [{"conditions": [{"field": "employee", "operator": "include", "values": ["B", "KEEP2", "REPORT"]}]}]}}
+    data.session.add_all([
+        data.pm.PerformanceRole(id=1, code='project-admin', name='项目管理'),
+        data.pm.PerformancePermission(id=1, code='performance.projects.manage', name='管理项目', category='project'),
+        data.pm.PerformanceRolePermission(role_id=1, permission_id=1),
+    ])
     data.session.add(data.pm.PerformanceProjectMember(snapshot_id=2, employee_no="REPORT", display_name="其他项目姓名"))
     data.session.flush()
     data.writes.clear()
@@ -17410,6 +17415,7 @@ def cycle_adjustment_sqlite():
 
     metadata = MetaData()
     models = (pm.PerformanceAuthorizationSnapshot, pm.PerformanceAuthorizationSnapshotPerson,
+              pm.PerformanceRole, pm.PerformancePermission, pm.PerformanceRolePermission,
               pm.PerformanceProject, pm.PerformanceProjectMemberSnapshot, pm.PerformanceProjectMember,
               pm.PerformanceProjectNodeSnapshot, pm.PerformanceNodeTask, pm.PerformanceCycleProjectManager,
               pm.PerformanceResultOpening, pm.PerformanceResultReconsideration, pm.PerformanceAuditEvent)

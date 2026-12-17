@@ -8,7 +8,15 @@ import performanceAdminExpandableMenuSource from '@/components/performance/Perfo
 import { performanceAssessmentMethodSettingsApi } from '@/api/performance'
 import { performanceMetricAssessmentEnabled } from '@/utils/performanceAdminNavigation'
 
-function mountLayout(metricEnabled = false) {
+import { useUserStore } from '@/stores/user'
+
+function mountLayout(metricEnabled = false, projectOnly = false) {
+  const pinia = createPinia()
+  useUserStore(pinia).performanceContext = {
+    subject_type: 'EMPLOYEE', subject_id: -7, account_type: null, display_name: '管理员', portal_entry_permissions: ['performance.app'],
+    permission_codes: projectOnly ? ['performance.projects.manage'] : ['performance.cycles.manage', 'performance.configuration.manage', 'performance.authorization.manage'],
+    role_grants: projectOnly ? [{ code: 'performance.project_admin', scope_type: 'PROJECT', scope_ref: 'p' }] : [],
+  }
   performanceMetricAssessmentEnabled.value = metricEnabled
   vi.spyOn(performanceAssessmentMethodSettingsApi, 'get').mockResolvedValue({ metric_assessment_enabled: metricEnabled })
   const router = createRouter({
@@ -26,7 +34,7 @@ function mountLayout(metricEnabled = false) {
 
   return mount(PerformanceAdminLayout, {
     global: {
-      plugins: [createPinia(), router],
+      plugins: [pinia, router],
       stubs: {
         'el-avatar': { template: '<span><slot /></span>' },
         'el-dropdown': { template: '<div><slot /><slot name="dropdown" /></div>' },
@@ -57,6 +65,12 @@ describe('PerformanceAdminLayout', () => {
   it('keeps the evaluation parent expanded without a second active background', () => {
     expect(performanceAdminLayoutSource).toContain("if (section === 'evaluation-questions') evaluationExpanded.value = !evaluationExpanded.value")
     expect(performanceAdminLayoutSource).not.toContain("if (!['ReviewQuestionManagement', 'TaggedFillQuestionManagement'].includes(String(route.name)))")
+  })
+
+  it('项目管理员仅显示周期与项目，不读取全局配置', () => {
+    const wrapper = mountLayout(false, true)
+    expect(wrapper.get('.admin-menu').text()).toBe('周期与项目')
+    expect(performanceAssessmentMethodSettingsApi.get).not.toHaveBeenCalled()
   })
 
   it('shows metric management after seats when metric assessment is enabled', async () => {

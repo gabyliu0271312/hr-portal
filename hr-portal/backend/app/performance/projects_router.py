@@ -26,7 +26,7 @@ from app.core.db import get_session
 from app.core.request_trace import trace_stage
 from app.performance.okr_profile import okr_http_scope
 from app.performance.okr_provider import cycle_okr_content, queue_okr_people
-from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
+from app.performance.auth_context import PerformanceAccessContext, PerformanceIdentityMappingNotFound, TrustedPerformanceActor, get_performance_access_context, project_settings_context, performance_admin_preview_enabled, resolve_trusted_performance_actor
 from app.performance.authorization_service import AuditEventInput, ObjectAuthorizationRequest, PerformanceAuditService, PerformanceObjectAuthorizationDenied, PerformanceObjectAuthorizationService
 from app.performance.assessment_roles import MANAGER_ROLE_CODES, ROLE_DOTTED_MANAGER, ROLE_LINE_MANAGER, ROLE_METRIC_EVALUATOR, ROLE_PROJECT_MANAGER, ROLE_REVIEWEE, ROLE_REVIEWER_360, node_role_code
 from app.performance.calibration_service import calibration_task_scope, calibration_phase_window, distribution_summary, CalibrationConflict, extend_calibration_member
@@ -7041,7 +7041,7 @@ async def list_projects(
     keyword: str | None = Query(default=None, max_length=128),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     cycle = await _get_cycle(db, cycle_id)
@@ -7061,7 +7061,7 @@ async def list_projects(
 @router.get("/cycles/{cycle_id}/project-templates")
 async def project_templates(
     cycle_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     cycle = await _get_cycle(db, cycle_id)
@@ -7079,7 +7079,7 @@ async def project_templates(
 async def project_template_workflow(
     cycle_id: int,
     template_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     from app.performance.project_service import distribution_assessment_options
@@ -7104,7 +7104,7 @@ async def project_template_workflow(
 @router.get("/cycles/{cycle_id}/evaluator-options")
 async def evaluator_options(
     cycle_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
     keyword: Annotated[str | None, Query(max_length=128)] = None,
 ):
@@ -7152,7 +7152,7 @@ async def _evaluator_conflict_people(db, cycle_id, payload, context):
 async def evaluator_conflicts(
     cycle_id: int,
     payload: EvaluatorPreviewPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     people, _reports = await _evaluator_conflict_people(db, cycle_id, payload, context)
@@ -7166,7 +7166,7 @@ async def evaluator_conflicts_people(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
     keyword: str | None = Query(default=None, max_length=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
@@ -7186,7 +7186,7 @@ async def evaluator_conflicts_people(
 async def evaluator_conflicts_exclude(
     cycle_id: int,
     payload: EvaluatorPreviewPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     people, _reports = await _evaluator_conflict_people(db, cycle_id, payload, context)
@@ -7198,7 +7198,7 @@ async def evaluator_conflicts_exclude(
 async def evaluator_preview(
     cycle_id: int,
     payload: EvaluatorPreviewPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
@@ -7258,7 +7258,7 @@ async def evaluator_preview_people(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=100),
     keyword: str | None = Query(default=None, max_length=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
@@ -7297,7 +7297,7 @@ async def evaluator_preview_people(
 async def create_project(
     cycle_id: int,
     payload: ProjectPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     if not _is_cycle_manager(context):
@@ -7324,7 +7324,7 @@ async def create_project(
 @router.get("/projects/{project_id}", response_model=ProjectResponse)
 async def get_project(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7336,7 +7336,7 @@ async def get_project(
 async def update_project(
     project_id: int,
     payload: ProjectPatchPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7384,7 +7384,7 @@ async def update_project(
 @router.get("/projects/{project_id}/review-360/default-invite-template", response_class=Response)
 async def download_default_invite_template(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7408,7 +7408,7 @@ async def preview_default_invite_import(
     project_id: int,
     response: Response,
     file: UploadFile = File(...),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7440,7 +7440,7 @@ async def preview_default_invite_import(
 
 
 @router.post("/projects/{project_id}/calibration-rule-preview")
-async def calibration_rule_preview(project_id: int, payload: CalibrationRulePreviewPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+async def calibration_rule_preview(project_id: int, payload: CalibrationRulePreviewPayload, context: PerformanceAccessContext = Depends(project_settings_context), db: AsyncSession = Depends(get_session)):
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
@@ -7453,7 +7453,7 @@ async def calibration_rule_preview(project_id: int, payload: CalibrationRulePrev
 
 
 @router.post("/projects/{project_id}/calibration-preview")
-async def calibration_preview(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+async def calibration_preview(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(project_settings_context), db: AsyncSession = Depends(get_session)):
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
@@ -7464,7 +7464,7 @@ async def calibration_preview(project_id: int, payload: ProjectPayload, context:
 
 
 @router.post("/projects/{project_id}/calibration-details")
-async def calibration_details(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(get_performance_access_context), db: AsyncSession = Depends(get_session)):
+async def calibration_details(project_id: int, payload: ProjectPayload, context: PerformanceAccessContext = Depends(project_settings_context), db: AsyncSession = Depends(get_session)):
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=403, detail="无权查看当前项目校准范围")
@@ -7481,7 +7481,7 @@ async def calibration_details(project_id: int, payload: ProjectPayload, context:
 async def backfill_project_workflow_nodes(
     project_id: int,
     payload: ProjectWorkflowNodesBackfillPayload,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -7499,7 +7499,7 @@ async def backfill_project_workflow_nodes(
 @router.post("/projects/{project_id}/start", response_model=ProjectResponse)
 async def start_project(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)
@@ -12267,7 +12267,7 @@ async def copy_project(
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(
     project_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     project = await _get_project(db, project_id)

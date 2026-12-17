@@ -4,7 +4,7 @@ import { useUserStore } from '@/stores/user'
 import { getPerformanceToken, getToken, hasTabSession, PORTAL_TOKEN_KEY, setUnauthorizedHandler } from '@/api/client'
 import { performanceEntry, performanceHome, performanceReturnPath } from '@/utils/performanceFeishu'
 import { performanceApi } from '@/api/performance'
-import { canManagePerformanceSettings } from '@/utils/performanceSettingsAccess'
+import { canAccessSettingsPage, settingsHome } from '@/utils/performanceSettingsAccess'
 import { resolvePageTitle } from '@/utils/pageTitle'
 import { employeeSwitchSession, clearEmployeeSwitch } from '@/stores/identitySwitch'
 import { identitySwitchApi } from '@/api/identitySwitch'
@@ -493,7 +493,6 @@ const routes: RouteRecordRaw[] = [
     path: '/performance/settings',
     component: () => import('@/layouts/PerformanceAdminLayout.vue'),
     meta: {
-      menuCode: 'performance.admin',
       requiresPerformanceSettingsAccess: true,
     },
     children: [
@@ -908,7 +907,8 @@ router.onError((error, to) => {
 })
 
 router.beforeEach(async (to) => {
-  if (employeeSwitchSession.value && (!to.path.startsWith('/performance/') || to.path.startsWith('/performance/settings'))) {
+  if (employeeSwitchSession.value && to.meta.requiresPerformanceSettingsAccess) return performanceHome
+  if (employeeSwitchSession.value && !to.path.startsWith('/performance/')) {
     const previous = employeeSwitchSession.value
     clearEmployeeSwitch()
     try { await identitySwitchApi.end(previous.session_id) } catch {}
@@ -919,18 +919,19 @@ router.beforeEach(async (to) => {
   const userStore = useUserStore()
   const isPerformance = to.path.startsWith('/performance/')
   const entry = { path: performanceEntry, query: { redirect: performanceReturnPath(to.fullPath) } }
+  function checkSettings(context: Awaited<ReturnType<typeof performanceApi.getAccessContext>>) {
+    if (canAccessSettingsPage(context, String(to.name))) return true
+    const home = settingsHome(context)
+    return home ? { name: home, replace: true } : getPerformanceToken() ? performanceHome : { name: 'Home' }
+  }
   if (getPerformanceToken()) {
     if (!isPerformance) return performanceHome
     try {
+      if (to.meta.requiresPerformanceSettingsAccess) return checkSettings(await userStore.refreshPerformance())
       const context = userStore.performanceContext || await userStore.refreshPerformance()
       const requirement = to.meta.requiredMenuCode || to.meta.menuCode
       if (typeof requirement === 'string' && !context.portal_entry_permissions.includes(requirement)) {
         return requirement === 'performance.app' ? entry : performanceHome
-      }
-      if (to.meta.requiresPerformanceSettingsAccess) {
-        if (!canManagePerformanceSettings(context.portal_entry_permissions, context)) return performanceHome
-        const permission = to.meta.requiredPerformancePermission
-        if (typeof permission === 'string' && !context.permission_codes.includes(permission)) return performanceHome
       }
       return true
     } catch {
@@ -970,9 +971,9 @@ router.beforeEach(async (to) => {
   if (to.meta.requiresPerformanceSettingsAccess) {
     try {
       const context = await performanceApi.getAccessContext()
-      if (!canManagePerformanceSettings(menuCodes, context)) return { name: 'Home' }
-      const permission = to.meta.requiredPerformancePermission
-      if (typeof permission === 'string' && !context.permission_codes.includes(permission)) return { name: 'Home' }
+      if (getToken() !== token) return { name: 'Home' }
+      userStore.performanceContext = context
+      return checkSettings(context)
     } catch {
       return { name: 'Home' }
     }

@@ -103,15 +103,6 @@ class PerformanceIdentityMappingConflict(PerformanceIdentityMappingNotFound):
     """Raised when trusted identity sources disagree or are ambiguous."""
 
 
-PERFORMANCE_PORTAL_ADMIN_PERMISSIONS = (
-    "performance.authorization.manage",
-    "performance.configuration.manage",
-    "performance.cycles.manage",
-    "performance.projects.manage",
-    "performance.audit.view",
-)
-
-
 def performance_admin_preview_enabled(context: PerformanceAccessContext) -> bool:
     if getattr(context, "management_role", None):
         return False
@@ -121,7 +112,6 @@ def performance_admin_preview_enabled(context: PerformanceAccessContext) -> bool
         return False
     return (
         context.subject_type == SUBJECT_TYPE_SYSTEM_ACCOUNT
-        or "performance.admin" in context.portal_entry_permissions
         or "performance.cycles.manage" in context.permission_codes
         or "performance.projects.manage" in context.permission_codes
     )
@@ -370,20 +360,12 @@ async def load_active_authorization(
 async def _portal_context(db, user, employee=None):
     from app.auth.performance_employee import login_allowed
 
-    entries = []
-    for code in ("performance.app", "performance.admin"):
-        if await user_has_op(user, db, code, "V"):
-            entries.append(code)
-    if employee is not None and "performance.app" not in entries:
-        entries.insert(0, "performance.app")
-    if not entries and employee is None:
+    if employee is None and not await user_has_op(user, db, "performance.app", "V"):
         raise HTTPException(403, "无绩效应用入口权限")
     grants, codes = await load_active_authorization(db, SUBJECT_TYPE_PORTAL_USER, user.id)
-    if "performance.admin" in entries:
-        codes = tuple(dict.fromkeys((*codes, *PERFORMANCE_PORTAL_ADMIN_PERMISSIONS)))
     return PerformanceAccessContext(
         SUBJECT_TYPE_PORTAL_USER, user.id, (employee.name or employee.employee_no) if employee else user.display_name, None,
-        tuple(entries), grants, codes, effective_employee_no=employee.employee_no if employee else None,
+        ("performance.app",), grants, codes, effective_employee_no=employee.employee_no if employee else None,
         can_switch_to_portal=login_allowed(user), feishu_employee_session=employee is not None,
     )
 
@@ -498,6 +480,59 @@ async def get_performance_access_context(
     request.state.performance_access_context = context
     request.state.performance_token_payload = payload
     return context
+
+
+async def project_settings_context(
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    from app.performance.models import PerformanceProject
+    from app.performance.project_administrators import is_project_administrator
+    from app.performance.seed import PERFORMANCE_PROJECT_ADMIN_ROLE_CODE
+
+    if (context.switch_session_id or context.operator_user_id or context.management_role
+            or context.subject_type == SUBJECT_TYPE_SYSTEM_ACCOUNT or "performance.cycles.manage" in context.permission_codes):
+        return context
+    permission = "performance.projects.manage"
+    role = PERFORMANCE_PROJECT_ADMIN_ROLE_CODE
+    project_roles = {grant.code for grant in context.role_grants if grant.scope_type == "PROJECT"}
+    roles = (await db.execute(select(PerformanceRole.code, PerformanceRole.is_system, PerformanceRole.function_permission_keys).join(
+        PerformanceRolePermission, PerformanceRolePermission.role_id == PerformanceRole.id,
+    ).join(PerformancePermission, PerformancePermission.id == PerformanceRolePermission.permission_id).where(
+        PerformanceRole.code.in_(project_roles | {role}), PerformanceRole.is_active.is_(True),
+        PerformanceRole.role_type == "MANAGEMENT", PerformancePermission.code == permission,
+    ))).all()
+    allowed = {code for code, system, keys in roles
+               if code != role or (system and "performance.backend.cycles-projects" in (keys or []))}
+    if project_roles - allowed:
+        context = replace(context, role_grants=tuple(grant for grant in context.role_grants
+                          if grant.scope_type != "PROJECT" or grant.code in allowed))
+    if role not in allowed:
+        return context
+    try:
+        number = await resolve_performance_employee_no(db, context)
+    except PerformanceIdentityMappingConflict:
+        return context
+    if not number:
+        return context
+    project, snapshot, person = PerformanceProject, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson
+    statement = select(project.project_ref, project.administrator_employee_nos).join(
+        snapshot, snapshot.cycle_ref == project.cycle_ref,
+    ).join(person, person.snapshot_id == snapshot.id).where(person.employee_no == number)
+    if not context.feishu_employee_session:
+        from sqlalchemy.orm import aliased
+        other = aliased(person)
+        statement = statement.where(
+            or_(person.portal_user_id.is_(None), person.portal_user_id == context.subject_id),
+            ~select(other.id).where(other.snapshot_id == snapshot.id, other.portal_user_id == context.subject_id,
+                                    other.employee_no != number).exists(),
+        )
+    scoped = tuple(PerformanceRoleGrant(role, "PROJECT", row.project_ref, "project")
+                   for row in (await db.execute(statement)).all() if is_project_administrator(row, number))
+    if not scoped:
+        return context
+    return replace(context, role_grants=tuple(dict.fromkeys((*context.role_grants, *scoped))),
+                   permission_codes=tuple(dict.fromkeys((*context.permission_codes, permission))))
 
 
 def require_performance_permission(permission_code: str):

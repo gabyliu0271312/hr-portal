@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.data.employee_roster_contract import EmployeeRosterContractError, ORGANIZATION_FIELDS, employee_roster_table, require_employee_roster_columns
-from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context, require_performance_permission
+from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context, project_settings_context, require_performance_permission
 from app.performance.authorization_service import AuditEventInput, PerformanceAuditService
 from app.performance.cycle_service import (
     CycleValidationError,
@@ -661,7 +661,7 @@ async def list_cycles(
     keyword: str | None = Query(default=None, max_length=128),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     service = PerformanceCycleService(db)
@@ -872,7 +872,7 @@ async def delete_cycle_hrbp_permission(
 @router.get("/{cycle_id}", response_model=CycleSummary)
 async def get_cycle(
     cycle_id: int,
-    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    context: PerformanceAccessContext = Depends(project_settings_context),
     db: AsyncSession = Depends(get_session),
 ):
     service = PerformanceCycleService(db)
