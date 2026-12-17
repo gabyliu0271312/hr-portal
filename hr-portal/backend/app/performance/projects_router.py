@@ -54,7 +54,8 @@ from app.performance import shared_result_service as shared_results
 from app.performance import comparison_service
 from app.performance.batch_reminders import ReminderRequest
 from app.performance.comparison_schema import ComparisonPreviewPayload
-from app.performance.models import PROJECT_STATUS_DRAFT
+from app.performance.models import PROJECT_STATUS_DRAFT, SCOPE_TYPE_GLOBAL
+from app.performance.seed import PERFORMANCE_ADMIN_ROLE_CODE
 from app.performance.reviewer_360_import import (
     MAX_UPLOAD_BYTES as DEFAULT_INVITE_MAX_UPLOAD_BYTES,
     DefaultInviteImportError,
@@ -7008,19 +7009,30 @@ async def _assert_cycle_project_view(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前项目管理范围不匹配")
 
 
-async def _visible_project_response(project, context, db, task_people=None):
+def _can_configure_own_audience(context, project):
+    return (
+        (project is None or project.status == PROJECT_STATUS_DRAFT)
+        and not context.switch_session_id and not context.operator_user_id
+        and not context.management_role
+        and any(grant.code == PERFORMANCE_ADMIN_ROLE_CODE and grant.scope_type == SCOPE_TYPE_GLOBAL
+                for grant in context.role_grants)
+    )
+
+
+async def _visible_project_response(project, context, db, task_people=None, *, settings_view=False):
     data = PerformanceProjectService.serialize(project)
     excluded = await excluded_employee_nos(db, context, project.cycle_ref)
+    allow_self = settings_view and _can_configure_own_audience(context, project)
     if task_people is None and data["evaluated_count"] and project.status in {"DRAFT", "STARTING"}:
         cycle = await db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref))
         _, task_people, _ = await PerformanceProjectService(db).preview_people(cycle, project.settings or {}, project_id=project.id)
     if task_people is not None:
-        data["evaluated_count"] = sum(person.employee_no not in excluded for person in task_people)
+        data["evaluated_count"] = len(task_people) if allow_self else sum(person.employee_no not in excluded for person in task_people)
     elif data["evaluated_count"]:
         numbers = await db.scalar(select(PerformanceProjectMemberSnapshot.source_filter["task_generation_employee_nos"]).where(
             PerformanceProjectMemberSnapshot.id == _latest_member_snapshot_statement(project.id)))
         data["evaluated_count"] = len(set(numbers or ()) - excluded)
-    return ProjectResponse(**visible_project_settings(data, excluded))
+    return ProjectResponse(**visible_project_settings(data, excluded, allow_self_in_audience=allow_self))
 
 
 @router.get("/cycles/{cycle_id}/projects", response_model=ProjectPage)
@@ -7107,25 +7119,31 @@ async def evaluator_options(
 
 async def _evaluator_preview_context(db, cycle_id, payload, context):
     cycle = await _get_cycle(db, cycle_id)
+    project = None
     if payload.project_id is None:
         if not _is_cycle_manager(context):
             raise HTTPException(status_code=403, detail="仅周期管理员可预览新项目被评估人")
-        return cycle, None
-    project = await _get_project(db, payload.project_id)
-    if project.cycle_ref != cycle.cycle_ref or not _can_manage_project(context, project):
-        raise HTTPException(status_code=403, detail="无权预览当前项目被评估人")
-    return cycle, project
+    else:
+        project = await _get_project(db, payload.project_id)
+        if project.cycle_ref != cycle.cycle_ref or not _can_manage_project(context, project):
+            raise HTTPException(status_code=403, detail="无权预览当前项目被评估人")
+    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
+    if _can_configure_own_audience(context, project):
+        scope = (project.settings or {}).get("scope_rules") if project else None
+        if scope and payload.scope_rules == visible_project_settings({"scope_rules": scope}, excluded)["scope_rules"]:
+            payload.scope_rules = scope
+        excluded = frozenset()
+    return cycle, project, excluded
 
 
 async def _evaluator_conflict_people(db, cycle_id, payload, context):
-    cycle, project = await _evaluator_preview_context(db, cycle_id, payload, context)
+    cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     if project is not None and project.status != "DRAFT":
         raise HTTPException(status_code=409, detail={"code": "PROJECT_AUDIENCE_LOCKED", "message": "项目已启动，被评估人范围只能通过前台项目管理调整"})
     try:
         people, reports = await PerformanceProjectService(db).evaluator_conflicts(
             cycle, {"evaluator_rules": payload.evaluator_rules, "scope_rules": payload.scope_rules}, project_id=payload.project_id,
         )
-        excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
         return [p for p in people if p.employee_no not in excluded], reports
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -7184,7 +7202,7 @@ async def evaluator_preview(
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
 ):
-    cycle, project = await _evaluator_preview_context(db, cycle_id, payload, context)
+    cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     try:
         rules = PerformanceProjectService._validate_rules(payload.evaluator_rules)
         scope_rules = PerformanceProjectService._validate_scope_rules(payload.scope_rules)
@@ -7196,7 +7214,6 @@ async def evaluator_preview(
             rules = (actual_project.settings or {}).get("evaluator_rules") or {"groups": []}
         else:
             matched, task_people, report_only = await service.preview_people(cycle, settings, project_id=payload.project_id)
-        excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
         def visible_count(people):
             return sum(person.employee_no not in excluded for person in people)
         group_counts = []
@@ -7247,7 +7264,7 @@ async def evaluator_preview_people(
     db: AsyncSession = Depends(get_session),
     employee_no: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
-    cycle, project = await _evaluator_preview_context(db, cycle_id, payload, context)
+    cycle, project, excluded = await _evaluator_preview_context(db, cycle_id, payload, context)
     try:
         rules = PerformanceProjectService._validate_rules(payload.evaluator_rules)
         scope_rules = PerformanceProjectService._validate_scope_rules(payload.scope_rules)
@@ -7264,7 +7281,6 @@ async def evaluator_preview_people(
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     selected = matched if payload.list_kind == "matched" else task_people if payload.list_kind == "task" else report_only
-    excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     selected = [p for p in selected if p.employee_no not in excluded]
     if employee_no is not None:
         selected = [person for person in selected if person.employee_no == employee_no]
@@ -7291,7 +7307,7 @@ async def create_project(
     cycle = await _get_cycle(db, cycle_id)
     data = payload.model_dump(exclude_unset=True)
     excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
-    if data != visible_project_settings(data, excluded):
+    if data != visible_project_settings(data, excluded, allow_self_in_audience=_can_configure_own_audience(context, None)):
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     try:
         if data.get("evaluator_rules") is not None:
@@ -7306,7 +7322,7 @@ async def create_project(
     except ProjectValidationError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
-    return await _visible_project_response(project, context, db, task_people)
+    return await _visible_project_response(project, context, db, task_people, settings_view=True)
 
 
 @router.get("/projects/{project_id}", response_model=ProjectResponse)
@@ -7318,7 +7334,7 @@ async def get_project(
     project = await _get_project(db, project_id)
     if not _can_manage_project(context, project):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权查看当前项目")
-    return await _visible_project_response(project, context, db)
+    return await _visible_project_response(project, context, db, settings_view=True)
 
 @router.patch("/projects/{project_id}", response_model=ProjectResponse)
 async def update_project(
@@ -7334,8 +7350,9 @@ async def update_project(
     data = payload.model_dump(exclude_unset=True)
     excluded = await excluded_employee_nos(db, context, project.cycle_ref)
     stored = PerformanceProjectService.serialize(project)
-    projected = visible_project_settings(stored, excluded)
-    safe_input = visible_project_settings(data, excluded)
+    allow_self = _can_configure_own_audience(context, project)
+    projected = visible_project_settings(stored, excluded, allow_self_in_audience=allow_self)
+    safe_input = visible_project_settings(data, excluded, allow_self_in_audience=allow_self)
     for key in ("scope_employee_nos", "scope_rules", "evaluator_rules", "flow_settings"):
         if key not in data:
             continue
@@ -7365,7 +7382,7 @@ async def update_project(
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     queue_okr_people(no for person in task_people for no in (person.employee_no, getattr(person, 'direct_supervisor_employee_no', None)))
-    return await _visible_project_response(project, context, db)
+    return await _visible_project_response(project, context, db, settings_view=True)
 
 
 @router.get("/projects/{project_id}/review-360/default-invite-template", response_class=Response)

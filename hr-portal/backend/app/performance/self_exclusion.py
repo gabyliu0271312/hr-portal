@@ -18,7 +18,7 @@ async def excluded_employee_nos(db, context, cycle_ref=None):
     return await read_subject_reference(db, ("excluded_employees", context, cycle_ref), resolve)
 
 
-def visible_project_settings(settings, excluded):
+def visible_project_settings(settings, excluded, *, allow_self_in_audience=False):
     from app.performance.calibration_service import visible_calibration_rule
     data = dict(settings)
     for field in ("scope_rules", "evaluator_rules", "flow_settings"):
@@ -27,6 +27,8 @@ def visible_project_settings(settings, excluded):
     if data.get("scope_employee_nos"):
         data["scope_employee_nos"] = [no for no in data["scope_employee_nos"] if str(no).strip() not in excluded]
     for key in ("scope_rules", "evaluator_rules"):
+        if key == "evaluator_rules" and allow_self_in_audience:
+            continue
         for group in (data.get(key) or {}).get("groups") or []:
             for condition in group.get("conditions") or []:
                 if condition.get("field") == "employee":
