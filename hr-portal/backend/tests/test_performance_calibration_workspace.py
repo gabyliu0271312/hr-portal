@@ -1782,6 +1782,8 @@ async def test_analysis_history_scopes_reauthorize_and_do_not_use_management(ana
     with pytest.raises(HTTPException) as error:
         await routes._report_comparison_data(1, "history", None, data.db, None, None, None, None, 2, authorized_scope=authorized, history_scope_loader=history_loader)
     assert error.value.status_code == 422
+    previous = data.session.get(models.PerformanceCycle, 2)
+    previous.start_at, previous.end_at = datetime(2026, 1, 1), datetime(2026, 6, 30)
     config = deepcopy(data.nodes[0].config)
     config["template"] = {"include_final_result": True}
     data.session.add_all([

@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from app.performance.history_archive import require_writable_cycle
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -786,6 +787,7 @@ async def create_cycle_hrbp_permission(
     db: AsyncSession = Depends(get_session),
 ) -> HrbpPermissionResponse:
     cycle = await db.get(PerformanceCycle, cycle_id)
+    require_writable_cycle(cycle)
     if cycle is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="周期不存在")
     people_by_employee = await _cycle_snapshot_people(db, cycle)
@@ -836,6 +838,7 @@ async def update_cycle_hrbp_permission(
     db: AsyncSession = Depends(get_session),
 ) -> HrbpPermissionResponse:
     cycle = await db.get(PerformanceCycle, cycle_id)
+    require_writable_cycle(cycle)
     permission = await db.get(PerformanceHrbpPermission, permission_id)
     if cycle is None or permission is None or permission.cycle_ref != cycle.cycle_ref:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="HRBP 权限配置不存在")
@@ -888,6 +891,7 @@ async def delete_cycle_hrbp_permission(
     db: AsyncSession = Depends(get_session),
 ) -> None:
     cycle = await db.get(PerformanceCycle, cycle_id)
+    require_writable_cycle(cycle)
     permission = await db.get(PerformanceHrbpPermission, permission_id)
     if cycle is None or permission is None or permission.cycle_ref != cycle.cycle_ref:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="HRBP 权限配置不存在")
@@ -1005,6 +1009,7 @@ async def update_cycle_person_info(
 
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
+    require_writable_cycle(cycle)
     await _assert_people_permission(context)
     if employee_no.strip() in await excluded_employee_nos(db, context, cycle.cycle_ref):
         raise HTTPException(404, "周期人员不存在")
@@ -1086,6 +1091,7 @@ async def update_cycle(
 ):
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
+    require_writable_cycle(cycle)
     try:
         cycle = await service.update_cycle(cycle, payload.model_dump(exclude_unset=True), actor_type=context.subject_type, actor_id=context.subject_id)
     except CycleValidationError as exc:
@@ -1104,6 +1110,7 @@ async def refresh_cycle_people(
 
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
+    require_writable_cycle(cycle)
     await _assert_people_permission(context)
     try:
         cycle = await service.refresh_people(cycle, actor_type=context.subject_type, actor_id=context.subject_id, reason=payload.reason,
@@ -1122,6 +1129,7 @@ async def import_cycle_project_managers(
 ):
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
+    require_writable_cycle(cycle)
     excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     if any(row.target_employee_no.strip() in excluded for row in payload.people):
         raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
@@ -1141,6 +1149,7 @@ async def update_cycle_people_manually(
 ):
     service = PerformanceCycleService(db)
     cycle = await service.get_cycle(cycle_id)
+    require_writable_cycle(cycle)
     await _assert_people_permission(context)
     excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
     if any(item.employee_no.strip() in excluded for item in payload.people):
@@ -1158,6 +1167,7 @@ async def delete_cycle(
     db: AsyncSession = Depends(get_session),
 ):
     cycle = await PerformanceCycleService(db).get_cycle(cycle_id)
+    require_writable_cycle(cycle)
     try:
         await PerformanceCycleService(db).delete_cycle(cycle, actor_type=context.subject_type, actor_id=context.subject_id)
     except CycleValidationError as exc:

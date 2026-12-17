@@ -6,6 +6,8 @@
 
 每条变更至少说明：背景、影响范围、原行为、新行为、兼容性、测试要求、关联功能和验收结果。
 
+- [CR-025 半年度历史绩效导入](CR-025-history-import/spec.md)：407 人、四入口、独立锁定快照和只读归档。[发布与导入交接](CR-025-history-import/handoff.md) · [开发与验证](CR-025-history-import/atomic-tasks.md) · [交互验收](CR-025-history-import/ui-interaction.md)。本地隔离验证，待完整验收；未部署、未导入生产。
+
 - [CR-023 创梦绩效本人永久回避](CR-023-permanent-self-exclusion/spec.md)：管理与评价全角色、全周期回避，切换身份双重回避，校准按阶段排除自配对。[开发任务](CR-023-permanent-self-exclusion/atomic-tasks.md) · [交互约束](CR-023-permanent-self-exclusion/ui-interaction.md)。15 张任务卡本地隔离验收通过，未发布。
 
 - [CR-022 创梦绩效飞书独立入口](CR-022-feishu-employee-entry.md)：全员独立登录与绩效通知；左上角仅显示可登录的应用，原 Portal 入口不变。本地真实浏览器/API/PostgreSQL 切换已验证，未部署。

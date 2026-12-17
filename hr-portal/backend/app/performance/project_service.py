@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.performance.history_archive import HISTORY_CYCLE_REF
 from app.data.employee_roster_contract import (
     EmployeeRosterContractError,
     ORGANIZATION_FIELDS,
@@ -1269,6 +1270,8 @@ class PerformanceProjectService:
             raise ProjectValidationError("只能选择已启用的绩效模板")
 
     async def create_project(self, cycle_ref: str, payload: dict[str, Any], *, actor_type: str, actor_id: int) -> PerformanceProject:
+        if cycle_ref == HISTORY_CYCLE_REF:
+            raise ProjectValidationError('历史归档周期只读')
         name, description, _, settings = self._validate_payload(payload)
         self._validate_schedule(PROJECT_STATUS_DRAFT, {}, settings["flow_settings"])
         avatar_employee_nos = set()
@@ -1309,6 +1312,8 @@ class PerformanceProjectService:
         return project
 
     async def update_project(self, project: PerformanceProject, payload: dict[str, Any], *, actor_type: str, actor_id: int, actor_name=None) -> PerformanceProject:
+        if getattr(project, 'cycle_ref', None) == HISTORY_CYCLE_REF:
+            raise ProjectValidationError('历史归档项目只读')
         if isinstance(project, PerformanceProject):
             from app.performance.models import PerformanceTemplate
             original_template = (project.settings or {}).get("template_id")
@@ -2045,6 +2050,8 @@ class PerformanceProjectService:
 
     async def copy_project(self, project: PerformanceProject, payload: dict[str, Any] | None = None, *, target_cycle_ref: str | None = None, actor_type: str, actor_id: int) -> PerformanceProject:
         cycle_ref = target_cycle_ref if target_cycle_ref is not None else project.cycle_ref
+        if HISTORY_CYCLE_REF in (cycle_ref, project.cycle_ref):
+            raise ProjectValidationError('历史归档项目只读')
         source_settings = deepcopy(project.settings or {})
         source_settings.pop("comparison_rules_snapshot", None)
         source_settings.pop("anonymous_360_snapshot", None)
@@ -2094,6 +2101,8 @@ class PerformanceProjectService:
         return copied
 
     async def delete_project(self, project: PerformanceProject, *, actor_type: str, actor_id: int) -> None:
+        if getattr(project, 'cycle_ref', None) == HISTORY_CYCLE_REF:
+            raise ProjectValidationError('历史归档项目只读')
         if isinstance(project, PerformanceProject):
             await self.db.scalar(select(PerformanceCycle).where(PerformanceCycle.cycle_ref == project.cycle_ref).with_for_update())
             await self.db.refresh(project, with_for_update=True)

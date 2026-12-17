@@ -18407,6 +18407,19 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
             async def execute(self, statement): return session.execute(statement)
 
         db = Db()
+        from app.performance.history_archive import HISTORY_PROJECT_REF
+        half_project = session.get(pm.PerformanceProject, 2)
+        half_project.status, half_project.project_ref = "ARCHIVED", HISTORY_PROJECT_REF
+        assert not routes._can_manage_project(context("performance.cycles.manage"), half_project)
+        with pytest.raises(HTTPException, match="PROJECT_DATA_FORBIDDEN"):
+            await routes._project_data_scope(context("performance.cycles.manage"), half_project, db, "performance.frontend.result-open")
+        half = session.get(pm.PerformanceCycle, 2)
+        half.start_at = datetime(2026, 1, 1)
+        half.end_at = datetime(2026, 6, 30)
+        earlier = session.get(pm.PerformanceCycle, 1)
+        earlier.end_at = datetime(2026, 12, 31)
+        assert [item["opening_id"] for item in (await routes.get_task_performance_reference(3, context(), db))["records"]] == [2]
+        earlier.end_at = datetime(2024, 12, 31)
         result = await routes.get_task_performance_reference(3, context(), db)
         assert [record["opening_id"] for record in result["records"]] == [2, 1]
         newer, older = result["records"]
@@ -18469,15 +18482,21 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
 
         monkeypatch.setattr(routes.PerformanceObjectAuthorizationService, "authorize", authorize)
         calibration = await routes.get_task_performance_reference(101, context(), db)
-        assert calibration["records"] == []
+        assert calibration["records"] == result["records"]
         assert calibration["ongoing_records"] == [{**working["ongoing_records"][0], "read_task_id": "101"}]
         assert "不应返回" not in str(calibration)
         assert [(item.action, item.project_id, item.node_id, item.phase_id, item.employee_no) for item in authorization] == [
             ("CALIBRATE", 3, "cal", "first", "E1"),
         ]
+        detail = await reference_detail_router.get_performance_reference_detail(101, 2, context(), db)
+        assert detail["cycle_name"] == newer["cycle_name"]
+        assert not detail["section"]["tab"]["can_remind"]
+        assert len(authorization) == 2
+        with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+            await reference_detail_router.get_performance_reference_detail(101, 4, context(), db)
+        calibration_task.phase_id = "other"
         with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
             await reference_detail_router.get_performance_reference_detail(101, 2, context(), db)
-        calibration_task.phase_id = "other"
         with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
             await routes.get_task_performance_reference(101, context(), db)
         with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):

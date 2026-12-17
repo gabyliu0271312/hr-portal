@@ -1,8 +1,12 @@
 """Shared employee qualifications for frontend navigation and review menus."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from fastapi import HTTPException
+from app.performance.models import PerformanceResultOpening
+
+from app.performance.history_archive import is_history, readable_projects
 from app.performance.project_administrators import is_project_administrator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -155,13 +159,15 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
     cycles = list((await db.execute(select(PerformanceCycle).where(
         PerformanceCycle.cycle_ref.in_(result.actor_refs_by_cycle),
     ).order_by(PerformanceCycle.start_at.desc(), PerformanceCycle.id.desc()))).scalars().all())
-    cycles.sort(key=lambda cycle: (cycle.start_at, cycle.id), reverse=True)
     cycles_by_ref = {cycle.cycle_ref: cycle for cycle in cycles}
     projects = list((await db.execute(select(PerformanceProject).where(
-        PerformanceProject.status == PROJECT_STATUS_STARTED,
+        readable_projects(),
         PerformanceProject.cycle_ref.in_(cycles_by_ref),
     ).order_by(PerformanceProject.id))).scalars().all())
-    projects = [project for project in projects if project.status == PROJECT_STATUS_STARTED and project.cycle_ref in cycles_by_ref]
+    projects = [project for project in projects if project.cycle_ref in cycles_by_ref and (project.status == PROJECT_STATUS_STARTED or is_history(project))]
+    archive_refs = {project.cycle_ref for project in projects if is_history(project)}
+    archive_refs.difference_update(project.cycle_ref for project in projects if project.status == PROJECT_STATUS_STARTED)
+    cycles.sort(key=lambda cycle: (cycle.start_at, cycle.cycle_ref not in archive_refs, cycle.id), reverse=True)
     project_ids = [project.id for project in projects]
     if project_ids:
         latest_member_snapshots = select(func.max(PerformanceProjectMemberSnapshot.id)).where(
@@ -228,7 +234,7 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
     for cycle in cycles:
         actor_ref = result.actor_refs_by_cycle.get(cycle.cycle_ref)
         permission = next((item for item in hrbp_permissions if item.cycle_ref == cycle.cycle_ref and item.hrbp_employee_no == actor_ref), None)
-        if permission and frontend_features.intersection(management_roles.get("performance.hrbp", set())):
+        if cycle.cycle_ref not in archive_refs and permission and frontend_features.intersection(management_roles.get("performance.hrbp", set())):
             result.manageable_cycle_refs.add(cycle.cycle_ref)
             related_refs.add(cycle.cycle_ref)
 
@@ -239,14 +245,25 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
             continue
         people = people_by_cycle.get(project.cycle_ref, [])
         members = members_by_project.get(project.id, [])
-        member_rows_for_project = members
-        if project.status != PROJECT_STATUS_STARTED:
-            member_rows_for_project = []
-        own_member = any(member.employee_no == actor_ref for member in member_rows_for_project)
+        own_member = any(member.employee_no == actor_ref for member in members)
+        project_nodes = nodes_by_project.get(project.id, [])
+        if is_history(project):
+            if own_member and ROLE_REVIEWEE in assessment_roles:
+                own_member = bool(await db.scalar(select(PerformanceResultOpening.id).where(
+                    PerformanceResultOpening.project_id == project.id,
+                    PerformanceResultOpening.cycle_ref == project.cycle_ref,
+                    PerformanceResultOpening.employee_no == actor_ref,
+                    PerformanceResultOpening.opened_at <= func.now(),
+                )))
+            else:
+                own_member = False
+            if await _history_management_access(db, context, result, project, cycle, management_roles):
+                related_refs.add(project.cycle_ref)
+            if not own_member:
+                continue
         if own_member:
             result.member_project_ids.add(project.id)
-        project_nodes = nodes_by_project.get(project.id, [])
-        voluntary_ids = _voluntary_360_node_ids(project, project_nodes) if ROLE_REVIEWER_360 in assessment_roles and any(person.employee_no == actor_ref for person in people) else set()
+        voluntary_ids = _voluntary_360_node_ids(project, project_nodes) if project.status == PROJECT_STATUS_STARTED and ROLE_REVIEWER_360 in assessment_roles and any(person.employee_no == actor_ref for person in people) else set()
         visible_ids, task_ids = set(), set()
         if project.status == PROJECT_STATUS_STARTED:
             for task in tasks_by_project.get(project.id, []):
@@ -271,8 +288,8 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
                     visible_ids.add(node.id)
                     task_ids.add(task.id)
             visible_ids.update(voluntary_ids)
-            if own_member and ROLE_REVIEWEE in assessment_roles:
-                visible_ids.update(node.id for node in project_nodes if node.node_type == "result_view")
+        if own_member and ROLE_REVIEWEE in assessment_roles:
+            visible_ids.update(node.id for node in project_nodes if node.node_type == "result_view")
         if visible_ids:
             result.review_projects.append((project, cycle))
             result.visible_node_ids_by_project[project.id] = visible_ids
@@ -280,6 +297,8 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
             result.voluntary_node_ids_by_project[project.id] = voluntary_ids
             related_refs.add(project.cycle_ref)
 
+        if is_history(project):
+            continue
         is_admin = project.cycle_ref in confirmed_admin_cycles and is_project_administrator(project, actor_ref)
         selected = (project.settings or {}).get("data_managers", ["HRBP"])
         admin_features = management_roles.get("performance.project_admin", set())
@@ -322,6 +341,8 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
     if hasattr(db, "get"):
         from app.performance.result_view_scope import FOCUS_RESULT_KIND, TEAM_RESULT_KIND, resolve_result_view_scopes
         for cycle in cycles:
+            if cycle.cycle_ref in archive_refs:
+                continue
             scopes = await resolve_result_view_scopes(
                 db, context, cycle_id=cycle.id, kinds=(TEAM_RESULT_KIND, FOCUS_RESULT_KIND),
             )
@@ -333,10 +354,38 @@ async def _resolve_frontend_access(db: AsyncSession, context: PerformanceAccessC
                 related_refs.add(cycle.cycle_ref)
     result.cycles = [cycle for cycle in cycles if cycle.cycle_ref in related_refs]
     workbench_ids = result.member_project_ids | result.own_task_project_ids | set(result.voluntary_node_ids_by_project) | {project.id for project, _cycle in result.manage_projects}
-    result.workbench_projects = [(project, cycles_by_ref[project.cycle_ref]) for project in projects if project.status == PROJECT_STATUS_STARTED and project.id in workbench_ids]
+    result.workbench_projects = [(project, cycles_by_ref[project.cycle_ref]) for project in projects
+                                 if project.id in (result.member_project_ids if is_history(project) else workbench_ids)]
     result.workbench_projects.sort(key=lambda item: (item[1].start_at, item[1].id, -item[0].id), reverse=True)
     result.review_projects.sort(key=lambda item: (item[1].start_at, item[1].id, -item[0].id), reverse=True)
     return result
+
+
+async def _history_management_access(db, context, result, project, cycle, management_roles):
+    from app.performance.projects_router import _project_data_scope
+
+    key = "performance.frontend.data-view"
+    combined = set()
+    for role in ("project_admin", "hrbp"):
+        if key not in management_roles.get(f"performance.{role}", set()):
+            continue
+        scoped = replace(context, management_role=role, management_cycle_id=cycle.id, management_project_id=project.id)
+        try:
+            scope = await _project_data_scope(scoped, project, db, key)
+        except HTTPException as exc:
+            if exc.status_code != 403:
+                raise
+            continue
+        if scope:
+            result.management_projects_by_role.setdefault(role, []).append((project, cycle))
+            result.management_scopes_by_role.setdefault(role, {})[project.id] = scope
+            combined.update(scope)
+    if combined:
+        result.manageable_cycle_refs.add(project.cycle_ref)
+        result.manage_projects.append((project, cycle))
+        result.management_features[project.id] = {key}
+        result.management_scopes[project.id] = combined
+    return bool(combined)
 
 
 async def _global_hrbp_invisible_people(db: AsyncSession, *, scopes=()) -> set[str]:

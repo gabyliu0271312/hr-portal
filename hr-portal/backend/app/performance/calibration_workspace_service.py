@@ -371,8 +371,8 @@ async def filtered_analysis_scope(db, authorized, context, filters, *, options=F
     ):
         from app.performance.member_filters_service import member_filter_values
         candidates = list((await db.execute(select(routes.PerformanceCycle).where(
-            routes.PerformanceCycle.start_at < cycle.start_at,
-        ).order_by(routes.PerformanceCycle.start_at.desc()))).scalars().all())
+            routes.PerformanceCycle.end_at < cycle.end_at,
+        ).order_by(routes.PerformanceCycle.end_at.desc(), routes.PerformanceCycle.id.desc()))).scalars().all())
         for previous in candidates:
             try:
                 _cycle, previous_projects, previous_scopes = await history_analysis_scope(db, previous.id, context)

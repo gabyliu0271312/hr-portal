@@ -111,6 +111,13 @@ async def submission_context(db, project_id, employee_no, *, lock=False):
     if lock:
         statement = statement.with_for_update().execution_options(populate_existing=True)
     project = await db.scalar(statement)
+    if not lock:
+        from app.performance.history_archive import is_history
+        if is_history(project) and await db.scalar(select(PerformanceResultOpening.id).where(
+            PerformanceResultOpening.project_id == project_id, PerformanceResultOpening.employee_no == employee_no,
+            PerformanceResultOpening.cycle_ref == project.cycle_ref, PerformanceResultOpening.opened_at <= datetime.now(UTC),
+        )):
+            raise HTTPException(404, "RECONSIDERATION_NOT_CONFIGURED")
     if project is None or project.status != PROJECT_STATUS_STARTED:
         raise HTTPException(404, "RESULT_NOT_FOUND")
     opening = await db.scalar(select(PerformanceResultOpening).where(

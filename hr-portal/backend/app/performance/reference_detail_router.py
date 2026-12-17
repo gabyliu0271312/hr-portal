@@ -101,7 +101,7 @@ async def _reference_detail(source, opening_id, context, db, tab, *, management=
             projection = {"published_reference_actor": actor}
         else:
             reference = loaded
-            projection = {"skip_scope": True, "visibility_role": "leader"}
+            projection = {"skip_scope": True, "visibility_role": reference.get("_visibility_role", "leader")}
         candidate = next((record for record in reference["records"] if record["opening_id"] == opening_id), None)
         if candidate is None:
             raise _not_found()
