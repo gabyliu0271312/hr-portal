@@ -156,6 +156,35 @@ def test_master_match_identity_and_conflicts(match_directory, name, code, kind, 
     assert (fid, status) == expected
 
 
+@pytest.mark.parametrize('change,status', [
+    ({}, 200), ({'field_code': 'full_name'}, 409), ({'field_name': ' 姓名 '}, 409),
+    ({'field_code': 'hire_days'}, 409), ({'field_name': '入职天数'}, 409),
+    ({'field_code': 'Invalid-Code'}, 422), ({'business_definition': ' '}, 422),
+    ({'source_id': 'a'}, 409), ({'source_id': 'fake'}, 409),
+    ({'field_name': '员工工号'}, 422), ({'business_definition': '工资'}, 422),
+    ({'field_code': 'org_unit_name', 'data_type': 'string'}, 422),
+])
+def test_master_create_direct_definitions(change, status):
+    from fastapi import HTTPException
+    from app.ucp.master_create import CreateBatch, _definitions, _suggest
+    source = dict(source_id='a', code='a', name='入职天数', data_type='number')
+    second = dict(source, source_id='b', code='b', name='专属席位')
+    assert _suggest(source)['field_code'] == 'hire_days' and not _suggest(second)['field_code']
+    item = {**_suggest(second), 'field_code': 'seat_no', **change}
+    batch = CreateBatch(match_state={}, entity_id=1, expected_revision=2, group_id=1,
+                        category_ids=[], items=[_suggest(source), item])
+    args = (batch, dict(system_id=1, resource_id=2, data_object_id=3), {'a': source, 'b': second},
+            SimpleNamespace(id=1, entity_code='person'), [], ({'姓名'}, {'full_name'}))
+    if status == 200:
+        first, last = _definitions(*args)
+        assert first[1] != last[1] and last[0].field_code == 'seat_no'
+        assert last[0].entity_id == last[0].group_id == 1
+    else:
+        with pytest.raises(HTTPException) as exc:
+            _definitions(*args)
+        assert exc.value.status_code == status and '第 2 项' in exc.value.detail
+
+
 def test_master_match_manual_drift_and_narrowing(match_directory):
     from fastapi import HTTPException
     from app.ucp.master_match import _resolve, _sign, _verify

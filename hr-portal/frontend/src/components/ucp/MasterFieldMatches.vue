@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import type { MasterMatch, MasterMatchDecision } from '@/api/ucp'
 import { createEmptyDocument, createEmptyRule, type MappingCallerPolicy } from '@/api/mapping'
+import { useUserStore } from '@/stores/user'
 import MappingWorkspace from '@/components/mapping/MappingWorkspace.vue'
 import PermissionButton from '@/components/PermissionButton.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -11,21 +12,38 @@ import UiListToolbar from '@/components/ui/UiListToolbar.vue'
 import UiPagination from '@/components/ui/UiPagination.vue'
 import UiTable from '@/components/ui/UiTable.vue'
 
+const MasterFieldCreate = defineAsyncComponent(() => import('./MasterFieldCreate.vue'))
 type Row = MasterMatch['rows'][number]
 const props = defineProps<{ result: MasterMatch; readonly: boolean; op: 'C' | 'U'; loading: boolean }>()
 const emit = defineEmits<{ decide: [decision?: MasterMatchDecision] }>()
 const status = { auto: '自动匹配', confirmed: '已确认', pending: '待确认', missing: '待创建', skipped: '暂不接入', invalid: '已失效' }
 const types: Record<string, string> = { string: '文本', number: '数字', date: '日期', datetime: '日期时间', enum: '枚举', relation: '关联', bool: '布尔' }
 const columns = [
-  { key: 'name', label: '来源字段', minWidth: 160 }, { key: 'target', label: '标准字段', minWidth: 180 },
-  { key: 'entity', label: '归属与用途', minWidth: 160 }, { key: 'reason', label: '匹配结果与依据', minWidth: 230, fill: true },
-  { key: 'included', label: '本流程同步', width: 120 }, { key: 'actions', label: '差异处理', width: 160 },
+  { key: 'name', label: '来源字段', minWidth: 140 }, { key: 'target', label: '标准字段', minWidth: 150 },
+  { key: 'entity', label: '归属与用途', minWidth: 145 }, { key: 'reason', label: '匹配结果与依据', minWidth: 220, fill: true },
+  { key: 'included', label: '本流程同步', width: 110 }, { key: 'actions', label: '差异处理', width: 160 },
 ]
 const catalog = computed(() => new Map(props.result.catalog.map(f => [f.id, f])))
 const matched = computed(() => props.result.rows.filter(r => ['auto', 'confirmed'].includes(r.status)).length)
 const attention = (r: Row) => ['pending', 'invalid', 'missing'].includes(r.status)
 const count = computed(() => props.result.rows.filter(attention).length)
 const visible = ref(false)
+const user = useUserStore()
+const canCreate = computed(() => !props.readonly && user.hasOp('ucp.pipelines', props.op)
+  && user.hasOp('warehouse.standard_fields.catalog', 'C') && user.hasOp('system.master_entities', 'C')
+  && user.menus.some(m => m.code === 'system.field_categories') && props.result.rows.some(isMissing))
+function isMissing(row: Row) { return row.status === 'missing' && !['enum', 'relation'].includes(row.data_type) }
+const selected = ref<string[]>([])
+const creating = ref(false)
+watch([() => props.result, canCreate, visible], () => {
+  selected.value = []
+  creating.value = false
+})
+function created() {
+  creating.value = false
+  selected.value = []
+  emit('decide')
+}
 const keyword = ref('')
 const filter = ref('all')
 const page = ref(1)
@@ -79,7 +97,8 @@ function decide(row: Row, action: MasterMatchDecision['action']) {
   <div>待处理 {{ count }} 项，纳入同步 {{ result.rows.filter(r => r.included).length }} 项</div>
   <div v-if="!result.ready" role="alert">仅可保存配置，暂不能执行。{{ result.reason }}</div>
   <UiButton variant="outline-primary" :disabled="loading" @click="visible = true">查看匹配与差异</UiButton>
-  <UiDialogShell v-model="visible" title="人员信息 · 来源字段匹配" width="90vw" :loading="loading" @close="editing = undefined">
+  <MasterFieldCreate v-if="creating && canCreate && !loading" :result="result" :selected="selected" @close="creating = false" @created="created" />
+  <UiDialogShell v-else v-model="visible" title="人员信息 · 来源字段匹配" width="90vw" :loading="loading" @close="editing = undefined">
     <template #description>匹配不授予写入权限。更改将在保存流程后生效。{{ result.reason }}</template>
     <template v-if="editing">
       <p>{{ editing.name }}（{{ editing.code }}）· {{ types[editing.data_type] || editing.data_type }}：{{ editing.reason }}</p>
@@ -97,10 +116,15 @@ function decide(row: Row, action: MasterMatchDecision['action']) {
           <span role="status">{{ loading ? '正在核验匹配…' : `共 ${filtered.length} 项` }}</span>
         </template>
         <template #actions>
+          <span v-if="selected.length > 200" role="alert" class="attention">每批最多 200 项，请分批创建</span>
+          <PermissionButton v-if="canCreate" menu="warehouse.standard_fields.catalog" op="C" type="primary" :disabled="loading || !selected.length || selected.length > 200"
+            @click="creating = true">批量创建标准字段（{{ selected.length }}）</PermissionButton>
           <PermissionButton v-if="!readonly" menu="ucp.pipelines" :op="op" :disabled="loading" @click="emit('decide')">重新匹配</PermissionButton>
         </template>
       </UiListToolbar>
-      <UiTable :columns="readonly ? columns.slice(0, -1) : columns" :rows="rows" row-key="source_id" max-height="55vh" empty-text="没有符合筛选条件的字段">
+      <UiTable v-model:selected-keys="selected" :selectable="canCreate" selection-key="source_id" selection-label-key="name"
+        :is-row-selectable="isMissing" :selection-disabled="loading" :columns="readonly ? columns.slice(0, -1) : columns"
+        :rows="rows" row-key="source_id" max-height="55vh" empty-text="没有符合筛选条件的字段">
         <template #cell="{ row, column }">
           <div v-if="column.key === 'name'">{{ row.name }}<span class="detail">{{ row.code }} · {{ types[row.data_type] || row.data_type }}</span></div>
           <div v-else-if="column.key === 'target' && row.target">{{ row.target.name }}<span class="detail">{{ row.target.code }} · {{ types[row.target.data_type] || row.target.data_type }}</span></div>
