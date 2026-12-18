@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  hasOp: vi.fn(), menus: [{ code: 'ucp.events' }],
   createTemplate: vi.fn(), updateTemplate: vi.fn(), routeQuery: { code: 'PIPELINE_DEMO' } as Record<string, string>,
   nodeTypes: vi.fn(), getTemplate: vi.fn(), systems: vi.fn(), resources: vi.fn(), capabilityCatalog: vi.fn(), resourceDataObjects: vi.fn(),
   resourceFieldCatalog: vi.fn(), adapterSchema: vi.fn(),
@@ -18,7 +19,8 @@ vi.mock('@/api/ucp', () => ({
 }))
 vi.mock('@/api/warehouse', () => ({ listAssets: mocks.listAssets, listAssetColumns: mocks.listAssetColumns }))
 vi.mock('@/components/mapping/MappingWorkspace.vue', () => ({ default: { name: 'MappingWorkspace', props: ['modelValue', 'policy', 'compatibility', 'sourceFields', 'targetFields'], emits: ['update:modelValue'], template: '<div class="mapping-workspace-stub" :data-caller="policy.caller" :data-source-format="compatibility?.sourceFormat || \'\'">MappingWorkspace</div>' } }))
-vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }, ElMessageBox: { confirm: vi.fn() } }))
+vi.mock('@/stores/user', () => ({ useUserStore: () => ({ hasOp: mocks.hasOp, menus: mocks.menus }) }))
+vi.mock('element-plus', () => ({ ElButton: { template: '<button><slot /></button>' }, ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }, ElMessageBox: { confirm: vi.fn() } }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: mocks.routeQuery }), useRouter: () => ({ push: vi.fn() }) }))
 
 const { default: PipelineDesignerView } = await import('./PipelineDesignerView.vue')
@@ -44,6 +46,8 @@ describe('PipelineDesignerView canvas interaction', () => {
   beforeEach(() => {
     Object.values(mocks).forEach((mock: any) => mock.mockReset?.())
     mocks.routeQuery.code = 'PIPELINE_DEMO'
+    mocks.hasOp.mockReturnValue(true)
+    mocks.menus = [{ code: 'ucp.events' }]
     mocks.createTemplate.mockImplementation(async payload => ({ ...payload, version: '1.0.0' }))
     mocks.updateTemplate.mockImplementation(async (code, payload) => ({ ...payload, template_code: code, version: '1.0.1' }))
     mocks.nodeTypes.mockResolvedValue({ node_types: [
@@ -65,6 +69,18 @@ describe('PipelineDesignerView canvas interaction', () => {
     mocks.resourceFieldCatalog.mockResolvedValue({ items: [] }); mocks.adapterSchema.mockResolvedValue({ categories: [] })
   })
 
+  it('仅有新建权限时，打开已有流程不显示保存和试运行', async () => {
+    mocks.menus = []
+    mocks.hasOp.mockImplementation((menu, op) => menu === 'ucp.pipelines' && op === 'C')
+    const wrapper = mountView()
+    await flushPromises()
+    expect(mocks.platformEventCatalog).not.toHaveBeenCalled()
+    expect(mocks.pipelineTriggers).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('无权查看触发配置')
+    expect(wrapper.find('.toolbar-title').text()).toContain('编辑流程')
+    expect(wrapper.find('.toolbar-right').text()).not.toMatch(/保存|试运行/)
+  })
+
   function sinkTemplate(sourceConfig: Record<string, any>) {
     mocks.getTemplate.mockResolvedValue({
       template_code: 'PIPELINE_SINK_FIELDS', name: '成本中心同步', description: '', version: '1.0.0',
@@ -81,7 +97,10 @@ describe('PipelineDesignerView canvas interaction', () => {
     sinkTemplate({ resource_id: 1, adapter_code: 'BEISEN_REPORT_PULL_ADAPTER', data_object_id: 2, resource_name: '成本中心报表' })
     mocks.resourceFieldCatalog.mockResolvedValue({ items: [{ source_key: 'cost_code', label: '成本中心编码', type: 'string' }] })
     const wrapper = mountView(); await flushPromises(); await flushPromises()
-    await wrapper.get('.node-card[data-node-id="sink"]').trigger('click'); await flushPromises()
+    const sink = wrapper.get('.node-card[data-node-id="sink"] .node-body')
+    expect(sink.attributes('tabindex')).toBe('0')
+    await sink.trigger('keydown', { key: 'Enter' }); await flushPromises()
+    expect(sink.attributes('aria-pressed')).toBe('true')
 
     expect(mocks.resourceFieldCatalog).toHaveBeenCalledWith(1, 2)
     expect(mocks.adapterSchema).not.toHaveBeenCalled()

@@ -9,8 +9,8 @@
       <div class="toolbar-right">
         <el-button :disabled="!form.nodes.length" @click="autoLayout">智能布局</el-button>
         <el-button @click="viewVersions(currentTpl!)" :disabled="!currentTpl">版本历史</el-button>
-        <el-button type="success" @click="dryRun">试运行</el-button>
-        <el-button type="primary" :loading="saving" @click="saveTemplate">保存</el-button>
+        <PermissionButton menu="ucp.pipelines" op="U" type="success" @click="dryRun">试运行</PermissionButton>
+        <PermissionButton menu="ucp.pipelines" :op="currentTpl ? 'U' : 'C'" type="primary" :loading="saving" @click="saveTemplate">保存</PermissionButton>
       </div>
     </div>
 
@@ -49,7 +49,8 @@
             <span>{{ getNodeLabel(node.type) }}</span>
             <el-button link size="small" class="node-remove" @click.stop="removeNode(node.id)"><el-icon><Delete /></el-icon></el-button>
           </div>
-          <div class="node-body">
+          <div class="node-body" role="button" tabindex="0" :aria-pressed="selectedNodeId === node.id"
+               @keydown.enter.prevent="selectNode(node)" @keydown.space.prevent="selectNode(node)">
             <div class="node-title" :title="node.label || getNodeLabel(node.type)">{{ node.label || getNodeLabel(node.type) }}</div>
             <div v-for="(line, index) in nodeSummaryLines(node)" :key="`${node.id}-summary-${index}`" class="node-summary" :title="line">{{ line }}</div>
             <div class="node-status"><span :class="['status-dot', nodeStatus(node).tone]"></span><span>{{ nodeStatus(node).label }}</span></div>
@@ -90,7 +91,8 @@
             <el-form-item label="ID"><el-input :model-value="selectedNode.id" disabled /></el-form-item>
             <el-form-item label="&#33410;&#28857;&#31867;&#22411;"><el-input :model-value="getNodeLabel(selectedNode.type)" disabled /></el-form-item>
             <el-form-item v-if="selectedNode.type !== 'START_TRIGGER'" label="&#31867;&#22411;&#35828;&#26126;"><el-input model-value="&#33410;&#28857;&#39034;&#24207;&#30001;&#30011;&#24067;&#36830;&#32447;&#20915;&#23450;" disabled /></el-form-item>
-            <template v-if="(selectedNode.type as string) === 'START_TRIGGER'">
+            <el-alert v-if="selectedNode.type === 'START_TRIGGER' && !canViewEvents" title="无权查看触发配置" type="info" :closable="false" />
+            <template v-else-if="(selectedNode.type as string) === 'START_TRIGGER'">
               <el-form-item label="&#35302;&#21457;&#26041;&#24335;"><el-select v-model="startTriggerMode" clearable placeholder="&#36873;&#25321;&#35302;&#21457;&#26041;&#24335;" style="width:100%" @change="changeStartTriggerMode"><el-option v-for="option in startTriggerModeOptions" :key="option.value" :label="option.label" :value="option.value" :disabled="option.disabled" /></el-select></el-form-item>
               <template v-if="startTriggerMode === 'SCHEDULE'">
                 <el-form-item label="&#35843;&#24230;&#35745;&#21010;"><div class="schedule-plan-summary"><template v-if="scheduledTemplateTriggers.length"><el-tag v-for="trigger in scheduledTemplateTriggers.slice(0, 2)" :key="trigger.trigger_code" :type="trigger.is_active ? 'success' : 'info'">{{ schedulePlanSummary(trigger) }}</el-tag><span v-if="scheduledTemplateTriggers.length > 2" class="muted">已配置 {{ scheduledTemplateTriggers.length }} 项计划</span></template><span v-else-if="!isSchedulePlanDirty" class="muted">暂未配置</span><el-tag v-if="isSchedulePlanDirty" type="warning">{{ schedulePlanLabel(scheduledPlanSchedule) }}｜待保存</el-tag></div></el-form-item>
@@ -197,7 +199,7 @@
         <el-table-column prop="version" label="版本" width="120"><template #default="{ row }"><el-tag size="small">v{{ row.version }}</el-tag></template></el-table-column>
         <el-table-column prop="change_note" label="变更说明" /><el-table-column prop="created_by" label="操作人" width="120" />
         <el-table-column prop="created_at" label="时间" width="180"><template #default="{ row }">{{ formatDateTime(row.created_at) }}</template></el-table-column>
-        <el-table-column label="操作" width="100"><template #default="{ row }"><el-button size="small" link type="warning" @click="rollbackTo(row)">回滚到此版</el-button></template></el-table-column>
+        <el-table-column label="操作" width="100"><template #default="{ row }"><PermissionButton menu="ucp.pipelines" op="U" size="small" link type="warning" @click="rollbackTo(row)">回滚到此版</PermissionButton></template></el-table-column>
       </el-table>
     </el-dialog>
     <el-drawer v-model="dryRunVisible" title="试运行结果" size="520px">
@@ -222,6 +224,8 @@
 import { formatDateTime } from '@/utils/datetime'
 import { ref, reactive, computed, nextTick, onBeforeUnmount, onMounted, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import PermissionButton from '@/components/PermissionButton.vue'
+import { useUserStore } from '@/stores/user'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Connection, MagicStick, Share, Refresh, Delete, Aim, Box, Document, DataBoard, BellFilled, TrendCharts, UserFilled, Setting, Warning, Clock, Edit, FolderOpened, Key, Grid } from '@element-plus/icons-vue'
 import { pipelineTemplateApi, ucpApi, type PipelineTemplate, type PipelineNode, type PipelineEdge, type NodeTypeMeta } from '@/api/ucp'
@@ -411,6 +415,8 @@ function branchTargetName(nodeId: string): string {
 }
 const nodeMetadata = computed(() => new Map(nodeTypes.value.map((nodeType) => [nodeType.type, nodeType])))
 const templateTriggers = ref<any[]>([])
+const user = useUserStore()
+const canViewEvents = computed(() => user.menus.some(menu => menu.code === 'ucp.events'))
 const triggerLoading = ref(false)
 const startTriggerModeOptions: Array<{ value: string; label: string; disabled?: boolean }> = [
   { value: 'WEBHOOK', label: 'Webhook 触发' },
@@ -650,6 +656,7 @@ function nodeSummaryLines(node: PipelineNode): string[] {
     return [`${Array.isArray(rules) ? rules.length : 0} 条映射规则`, config.storageMode === 'component_v1' || document ? 'component_v1' : 'legacy_v1']
   }
   if (node.type === 'START_TRIGGER') {
+    if (!canViewEvents.value) return ['无权查看触发配置', '']
     if (startTriggerMode.value === 'SCHEDULE') return ['定时执行', scheduledPlanSchedule.value ? schedulePlanLabel(scheduledPlanSchedule.value) : '尚未配置计划']
     if (startTriggerMode.value === 'PLATFORM_EVENT') {
       const event = selectedPlatformEventDefinition.value
@@ -672,6 +679,7 @@ function nodeSummaryLines(node: PipelineNode): string[] {
 }
 function nodeStatus(node: PipelineNode): CanvasNodeStatus {
   if (node.type === 'START_TRIGGER') {
+    if (!canViewEvents.value) return { label: '无权限', tone: 'warning' }
     if (startTriggerMode.value === 'SCHEDULE' && isSchedulePlanDirty.value) return { label: '待保存', tone: 'warning' }
     if (startTriggerMode.value === 'PLATFORM_EVENT' && platformEventType.value && !selectedPlatformEventTrigger.value) return { label: '待保存', tone: 'warning' }
     return templateTriggers.value.length ? { label: '已配置', tone: 'success' } : { label: '待配置', tone: 'warning' }
@@ -1227,7 +1235,9 @@ function centerCanvas(): void {
   else { viewport.scrollLeft = left; viewport.scrollTop = top }
 }
 
-async function loadTemplateTriggers(templateCode: string): Promise<void> { triggerLoading.value = true; try { templateTriggers.value = (await ucpApi.pipelineTriggers({ pipeline_template_code: templateCode })).items || []; syncStartTriggerModeFromTemplate() } catch { templateTriggers.value = []; syncStartTriggerModeFromTemplate() } finally { triggerLoading.value = false } }
+async function loadTemplateTriggers(templateCode: string): Promise<void> {
+  if (!canViewEvents.value) return
+  triggerLoading.value = true; try { templateTriggers.value = (await ucpApi.pipelineTriggers({ pipeline_template_code: templateCode })).items || []; syncStartTriggerModeFromTemplate() } catch { templateTriggers.value = []; syncStartTriggerModeFromTemplate() } finally { triggerLoading.value = false } }
 async function openDesigner(tpl: PipelineTemplate): Promise<void> { currentTpl.value = tpl; form.template_code = tpl.template_code; form.name = tpl.name; form.description = tpl.description || ''; form.version = /^\d+\.\d+$/.test(tpl.version) ? `${tpl.version}.0` : tpl.version; form.change_note = ''; form.nodes = JSON.parse(JSON.stringify(tpl.nodes)); form.edges = JSON.parse(JSON.stringify(tpl.edges)); selectedNodeId.value = null; await Promise.all([loadSystemsAndResources(), loadTemplateTriggers(tpl.template_code)]); if (hasCanvasOverlap()) autoLayout(false); const sinkNode = form.nodes.find(node => (node.type as string) === 'WAREHOUSE_ASSET_SINK'); const targetAsset = String(sinkNode?.config?.target_asset || ''); if (targetAsset) await loadTargetAssetColumns(targetAsset); else targetAssetColumns.value = []; void nextTick(fitCanvas) }
 
 /*
@@ -1319,12 +1329,32 @@ async function dryRun(): Promise<void> {
 }
 
 const versionsVisible = ref(false); const versions = ref<VersionItem[]>([]) as Ref<VersionItem[]>
-async function viewVersions(tpl: PipelineTemplate): Promise<void> { try { const list = (await pipelineTemplateApi.versions(tpl.template_code)) as unknown as VersionItem[]; versions.value = list; versionsVisible.value = true } catch (e: unknown) { ElMessage.error(`加载版本失败: ${e instanceof Error ? e.message : String(e)}`) } }
-async function rollbackTo(row: VersionItem): Promise<void> { if (!currentTpl.value) { ElMessage.warning('请先打开流程设计'); return }; try { await ElMessageBox.confirm('确认回滚到此版本? 将创建新版本快照.', '提示', { type: 'warning' }); await pipelineTemplateApi.rollback(currentTpl.value.template_code, row.id); ElMessage.success('已回滚'); versionsVisible.value = false } catch {} }
+async function viewVersions(tpl: PipelineTemplate): Promise<void> {
+  try {
+    versions.value = await pipelineTemplateApi.versions(tpl.template_code)
+    versionsVisible.value = true
+  } catch (e: unknown) {
+    ElMessage.error(`加载版本失败: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+async function rollbackTo(row: VersionItem): Promise<void> {
+  if (!currentTpl.value) return
+  try {
+    await ElMessageBox.confirm(`确认回滚到版本 ${row.version}？将创建新版本快照，未保存的修改会丢失。`, '提示', { type: 'warning' })
+    const tpl = await pipelineTemplateApi.rollback(currentTpl.value.template_code, row.id)
+    versionsVisible.value = false
+    await openDesigner(tpl)
+    ElMessage.success('已回滚')
+  } catch (e: unknown) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(`回滚失败: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
 
 const route = useRoute()
 const router = useRouter()
-async function loadPlatformEventCatalog(): Promise<void> { try { platformEventCatalog.value = (await ucpApi.platformEventCatalog()).items || [] } catch { platformEventCatalog.value = []; ElMessage.error('平台事件目录加载失败') } }
+async function loadPlatformEventCatalog(): Promise<void> {
+  if (!canViewEvents.value) return
+  try { platformEventCatalog.value = (await ucpApi.platformEventCatalog()).items || [] } catch { platformEventCatalog.value = []; ElMessage.error('平台事件目录加载失败') } }
 onMounted(async () => { await Promise.all([loadNodeTypes(), loadSystemsAndResources(), loadPublishedAssets(), loadPlatformEventCatalog()]); const tplCode = route.query.code as string | undefined; if (tplCode) { try { const tpl = await pipelineTemplateApi.get(tplCode); if (tpl) await openDesigner(tpl) } catch {} } })
 onBeforeUnmount(() => {
   window.removeEventListener('mousemove', onCanvasPanMove)

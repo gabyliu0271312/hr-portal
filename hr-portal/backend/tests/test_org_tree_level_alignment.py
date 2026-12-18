@@ -115,11 +115,17 @@ async def test_org_comparison_across_sync(entity_api):
             await db.commit()
         return await client.get(path)
     assert (await sync_and_read()).status_code == 409
-    rows.pop()
+    last = rows.pop()
+    with pytest.raises(ValueError, match='组织树存在未核准缺行'):
+        await sync_and_read()
+    assert (await client.get(path)).status_code == 409
+    last['parent_org_code'] = 'L9'
+    rows.append(last)
     first = {n['code']: n for n in (await sync_and_read()).json()['nodes']}
+    assert first['L11']['parent_id'] == first['L9']['id']
     assert first['L10']['level'] == 10 and first['L10']['path'] == first['L10']['expected_path']
     assert all(n['legacy'] == n['projected'] for n in first.values())
-    rows[-1].update(org_name='改名', parent_org_code='L1', org_status='停用')
+    rows[-2].update(org_name='改名', parent_org_code='L1', org_status='停用')
     second = {n['code']: n for n in (await sync_and_read()).json()['nodes']}
     assert second['L10']['id'] == first['L10']['id'] and not second['L10']['active']
     assert second['L10']['parent_id'] == first['L1']['id'] and second['L10']['level'] == 2

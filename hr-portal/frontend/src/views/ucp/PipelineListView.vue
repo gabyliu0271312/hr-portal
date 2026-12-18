@@ -92,7 +92,12 @@ async function runPipeline(row: any) {
     await ElMessageBox.confirm(`确认手动执行流水线「${row.pipeline_name || row.pipeline_code}」？`, '提示', { type: 'info' })
     runningId.value = row.id
     const result = await ucpApi.runPipeline(row.pipeline_code, { dry_run: false })
-    ElMessage.success(`流水线已触发，执行 ID: ${result.pipeline_run_id}`)
+    const status = runStatus(result.status)
+    const message = `流程执行结果：${status.label}，执行 ID: ${result.pipeline_run_id}`
+    if (status.variant === 'success') ElMessage.success(message)
+    else if (status.variant === 'danger') ElMessage.error(message)
+    else if (result.status === 'PARTIAL_SUCCESS') ElMessage.warning(message)
+    else ElMessage.info(message)
     await loadList()
   } catch (e: any) {
     if (e !== 'cancel') ElMessage.error('执行失败: ' + (e?.response?.data?.detail || e?.message || e))

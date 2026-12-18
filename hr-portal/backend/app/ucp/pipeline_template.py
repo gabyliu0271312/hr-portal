@@ -326,7 +326,7 @@ async def _validate_resource_node_refs(
         if resource.adapter_code != "BEISEN_REPORT_PULL_ADAPTER":
             continue
         obj = await db.get(UcpResourceDataObject, cfg["data_object_id"])
-        if not resource.is_active or not obj or not obj.is_active or obj.resource_id != resource.id:
+        if resource.status != 1 or not obj or not obj.is_active or obj.resource_id != resource.id:
             raise PipelineTemplateError("快照来源对象不可用")
         scope = report_snapshot_scope(resource, obj)
         if previous and previous != scope:
@@ -693,8 +693,6 @@ def serialize_version(ver: UcpPipelineTemplateVersion) -> dict:
         "id": ver.id,
         "template_id": ver.template_id,
         "version": ver.version,
-        "nodes": ver.nodes_json or [],
-        "edges": ver.edges_json or [],
         "change_note": ver.change_note,
         "created_by": ver.created_by,
         "created_at": ver.created_at.isoformat() if ver.created_at else None,

@@ -457,14 +457,15 @@ async def test_snapshot_proof_only_follows_original_report_rows(monkeypatch):
     from app.ucp.pipeline_template import _validate_resource_node_refs
     from app.ucp.types import AdapterResult
 
-    resource = SimpleNamespace(id=7, system_id=1, resource_code='SYNTHETIC', credential_id=None, is_active=True,
-                               adapter_code='BEISEN_REPORT_PULL_ADAPTER', protocol={}, report_config={},
-                               circuit_breaker_config={})
+    from app.ucp.models import UcpResource
+
+    resource = UcpResource(id=7, system_id=1, resource_code='SYNTHETIC', status=1,
+                           adapter_code='BEISEN_REPORT_PULL_ADAPTER', protocol={}, report_config={})
     obj = SimpleNamespace(id=9, resource_id=7, is_active=True, object_config={'report_id': 'probe'}, field_mapping={})
     ctx = PipelineContext('trace', 'run')
     config = {'resource_id': 7, 'system_id': 1, 'data_object_id': 9}
     sink = {'input_key': '${pull.result.data}', 'write_mode': 'current_snapshot', 'target_asset': 'probe'}
-    db = SimpleNamespace(get=AsyncMock(side_effect=[resource, obj] * 4), execute=AsyncMock(side_effect=[
+    db = SimpleNamespace(get=AsyncMock(side_effect=[resource, obj] * 5), execute=AsyncMock(side_effect=[
         SimpleNamespace(all=lambda: [(7, 1)]), SimpleNamespace(scalars=lambda: []),
     ]))
     await _validate_resource_node_refs(db, [
@@ -486,6 +487,10 @@ async def test_snapshot_proof_only_follows_original_report_rows(monkeypatch):
         await _execute_warehouse_asset_sink_step({**sink, 'input_key': '${event.records}'}, ctx, db, 'run')
     with pytest.raises(ValueError, match='范围'):
         await _execute_resource_step({**config, 'params': {'report_id': 'other'}}, ctx, db, 'trace')
+    resource.status = 0
+    with pytest.raises(ValueError, match='范围'):
+        await _execute_resource_step(config, ctx, db, 'trace')
+    resource.status = 1
     obj.object_config['report_id'] = 'other'
     with pytest.raises(ValueError, match='范围'):
         await _execute_resource_step(config, ctx, db, 'trace')

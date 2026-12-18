@@ -1386,8 +1386,6 @@ export interface PipelineTemplateVersion {
   id: number
   template_id: number
   version: string
-  nodes: PipelineNode[]
-  edges: PipelineEdge[]
   change_note: string | null
   created_by: string
   created_at: string | null

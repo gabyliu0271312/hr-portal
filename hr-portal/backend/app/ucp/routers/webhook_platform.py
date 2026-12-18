@@ -23,6 +23,7 @@ from app.ucp.event_bus import DuplicateEventError, match_triggers, process_event
 from app.ucp.feishu_webhook import normalize_feishu_event, verify_feishu_signature
 from app.ucp.webhook_ingress import (
     extract_payload_path,
+    validate_webhook_ingress_protocol,
     verify_timestamped_hmac,
 )
 from app.ucp.models import UcpConnectorPackage, UcpEventDefinition, UcpEventTrigger, UcpPipelineConfig, UcpPipelineTemplate, UcpResource, UcpResourceDataObject, UcpSystem, UcpWebhookIngressAttempt, UcpWebhookIngressReceipt
@@ -606,6 +607,11 @@ async def receive_resource_webhook(resource_code: str, request: Request, db: Asy
     system = await db.get(UcpSystem, resource.system_id)
     if resource.status != 1 or resource.connector_type != "webhook_ingress" or resource.test_status != "VERIFIED" or system is None or system.is_active != 1:
         await _reject_webhook(db, resource_code=resource_code, resource_id=resource.id, reason_code="RESOURCE_UNAVAILABLE", status_code=403, detail="Webhook resource is unavailable")
+    if resource_code == 'cost-allocation-locked' and system.system_code == 'COST_ALLOCATION_SYSTEM':
+        try:
+            validate_webhook_ingress_protocol(resource.protocol)
+        except ValueError:
+            await _reject_webhook(db, resource_code=resource_code, resource_id=resource.id, reason_code='INGRESS_CONFIG_INVALID', status_code=409, detail='分摊验签配置无效，请核对来源配置')
     ingress = (resource.protocol or {}).get("ingress", {})
     content_type = request.headers.get("content-type", "")
     if content_type.split(";", 1)[0].strip().lower() != "application/json":

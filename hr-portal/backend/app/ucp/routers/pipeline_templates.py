@@ -162,6 +162,7 @@ async def route_field_catalog(
     return {"node_id": node_id, "source_node_id": source_node_id, "source_fields": list(catalog.values()), "target_fields": target_catalog, "refreshed": refresh}
 
 
+@router.get("/pipeline-templates/{template_code}/versions")
 async def route_template_versions(template_code: str, db: AsyncSession = Depends(get_session), _user=Depends(require_op("ucp.pipelines", "V"))):
     try:
         return {"items": [serialize_version(item) for item in await list_versions(db, template_code)]}

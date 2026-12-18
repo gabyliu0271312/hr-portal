@@ -877,6 +877,7 @@ async def _dynamic_upsert(
         )
 
     # 分批插入：asyncpg 单条语句参数上限 32767，按每行列数算安全批大小
+    written = 0
     for group in group_by_fields(payload):
         chunk_size = max(1, 30000 // len(group[0]))
         for i in range(0, len(group), chunk_size):
@@ -895,7 +896,8 @@ async def _dynamic_upsert(
                     index_elements=["pk_hash"],
                     set_=update_set,
                 )
-            await db.execute(stmt)
+            result = await db.execute(stmt)
+            written += result.rowcount if ingestion_mode == "append" else len(chunk)
 
     # 工资 expense_type 是严格的 DWD 派生字段。旧版本写入的 ODS 值不能因
     # 新 payload 省略该列而永久残留；同步工资表时清理整个 ODS 层，确保不会
@@ -907,7 +909,7 @@ async def _dynamic_upsert(
 
     db.expire_all()
 
-    return len(payload)
+    return written
 
 
 # ===== 成本中心树（基于"业务层级Id" + "N级成本中心"路径名构建）=====

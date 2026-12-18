@@ -417,7 +417,7 @@ async function dsSync(ep: ConnectionEndpointSummary) {
   if (syncingEndpointIds.value.has(ep.endpoint_id)) return
   syncingEndpointIds.value = new Set(syncingEndpointIds.value).add(ep.endpoint_id)
   try {
-    ElMessage.info('正在读取飞书并写入本地 ODS，请稍候...')
+    ElMessage.info('正在同步入仓来源，请稍候...')
     const res = await datasourcesApi.sync(ep.endpoint_id)
     if (res.ok) {
       ElMessage.success(`同步完成：${res.message}`)
