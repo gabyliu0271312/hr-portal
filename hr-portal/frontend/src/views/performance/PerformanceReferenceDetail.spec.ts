@@ -6,7 +6,9 @@ import { performanceReviewApi, type PerformanceReferenceTab } from '@/api/perfor
 import { getPerformanceReferenceCycles, getPerformanceReferenceDetail, type PerformanceReferenceDetail } from '@/api/performanceReferenceDetail'
 import PerformanceChangeHistory from '@/components/performance/PerformanceChangeHistory.vue'
 import PerformanceReferenceCyclePicker from '@/components/performance/PerformanceReferenceCyclePicker.vue'
-import { employeeSwitchEpoch } from '@/stores/identitySwitch'
+import { clearEmployeeSwitch, employeeSwitchEpoch, setEmployeeSwitch } from '@/stores/identitySwitch'
+import { performanceEntry, performanceTokenKey } from '@/utils/performanceFeishu'
+import { receiveSettingsSession } from '@/utils/performanceSettingsNavigation'
 import PerformanceReferenceDetailPage from './PerformanceReferenceDetail.vue'
 
 vi.mock('@/api/performanceReferenceDetail', async importOriginal => ({
@@ -37,7 +39,7 @@ afterEach(() => vi.restoreAllMocks())
 async function openQuery(query: Record<string, string>) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{
     path: '/performance/review/reference-detail', name: 'PerformanceReferenceDetail', component: PerformanceReferenceDetailPage,
-  }] })
+  }, { path: performanceEntry, component: { template: '<div />' } }] })
   await router.push({ name: 'PerformanceReferenceDetail', query })
   const wrapper = mount(PerformanceReferenceDetailPage, { global: { plugins: [router] } })
   await flushPromises()
@@ -148,6 +150,39 @@ it('opens the linked history tab on refresh and keeps historical record links in
   expect(wrapper.find('table').exists()).toBe(false)
 })
 
+it('opens an isolated detail tab and hands off the active session without putting credentials in the link', async () => {
+  sessionStorage.setItem(performanceTokenKey, 'employee-session')
+  try {
+    vi.mocked(getPerformanceReferenceDetail).mockResolvedValue(data(historyKey))
+    const launch = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const { wrapper } = await open()
+    const link = wrapper.get('.history-record__detail')
+    const fallback = new URL(link.attributes('href')!, location.origin)
+    expect(fallback.pathname).toBe(performanceEntry)
+    expect(fallback.searchParams.get('redirect')).toBe('/performance/review/reference-detail?task_id=10&opening_id=7')
+    await link.trigger('click')
+    expect(launch).toHaveBeenCalledWith(expect.any(String), '_blank', 'noopener')
+    const target = new URL(String(launch.mock.calls[0]![0]), location.origin)
+    expect(target.pathname + target.search).toBe(fallback.searchParams.get('redirect'))
+    expect(target.href).not.toContain('employee-session')
+    expect(await receiveSettingsSession(target.hash)).toEqual({ app: 'performance', token: 'employee-session' })
+  } finally { sessionStorage.removeItem(performanceTokenKey) }
+})
+
+it('keeps switched identity in the same tab rather than opening the operator session', async () => {
+  setEmployeeSwitch({ session_id: 's', session_token: 'switch', expires_at: '', effective_identity: { employee_no: 'E', display_name: '测试' }, mode: 'TARGET_POLICY' })
+  try {
+    vi.mocked(getPerformanceReferenceDetail).mockResolvedValue(data(historyKey))
+    const launch = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const { wrapper, router } = await open()
+    expect(wrapper.find('a[target="_blank"]').exists()).toBe(false)
+    await wrapper.get('.history-record__detail').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ task_id: '10', opening_id: '7' })
+    expect(launch).not.toHaveBeenCalled()
+  } finally { clearEmployeeSwitch() }
+})
+
 it('shows only the selected published final stage’s calibration history', async () => {
   const history = [{ id: 2, display_name: '校准人', submitted_at: '2026-11-17T00:00:00Z', node_name: '校准', adjustments: [] }]
   vi.mocked(getPerformanceReferenceDetail).mockImplementation(async (_task, _opening, tab) => {
@@ -245,6 +280,26 @@ it('keeps the management source on history links, stage and cycle changes, then 
   expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith({ ...source, management_role: 'project_admin' }, '7', undefined)
   expect(wrapper.get('[role="alert"]').text()).toBe('该绩效详情不可查看')
   expect(wrapper.find('.reference-detail__headline').exists()).toBe(false)
+})
+
+it('keeps team scope on ongoing and published links and rejects mixed sources', async () => {
+  const source = { project_id: '3', member_id: '7', team_cycle_id: '8' }
+  const query = { source_project_id: '3', source_member_id: '7', team_cycle_id: '8' }
+  const detail = data(historyKey)
+  if (detail.section.kind !== 'more_reference') throw new Error('缺少绩效参考')
+  detail.section.ongoing_records = [{ key: 'cycle:8', cycle_name: '本次', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中' }]
+  vi.mocked(getPerformanceReferenceDetail).mockResolvedValueOnce(detail).mockResolvedValueOnce(data('stage-a'))
+  const { wrapper, router } = await open(historyKey, '21', query)
+  const links = wrapper.findAll('.history-record__detail')
+  expect(links[0].attributes('href')).toContain('team_cycle_id=8&ongoing=1')
+  expect(links[1].attributes('href')).toContain('team_cycle_id=8&opening_id=7')
+  await router.push({ query: { ...query, ongoing: '1' } })
+  await flushPromises()
+  expect(getPerformanceReferenceDetail).toHaveBeenLastCalledWith(source, 'ongoing', undefined)
+  await router.push({ query: { ...query, ongoing: '1', source_management_role: 'hrbp' } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('不可查看')
+  expect(getPerformanceReferenceDetail).toHaveBeenCalledTimes(2)
 })
 
 it('rejects mixed task and management sources without an API call', async () => {

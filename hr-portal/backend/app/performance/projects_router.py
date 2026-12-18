@@ -484,10 +484,13 @@ def _can_read_performance_reference(task, node, project, actor, context, units):
     return (
         actor is not None and context is not None
         and _performance_reference_source_matches(task, node, project, units)
-        and task.task_kind == "evaluation" and node.node_type == "evaluation"
-        and node_role_code({**((node.config or {}).get("template") or {}), "node_type": node.node_type}) == ROLE_LINE_MANAGER
+        and task.task_kind == node.node_type
+        and (task.task_kind == "result_communication" or (
+            task.task_kind == "evaluation" and str(actor.actor_ref) == str(task.handler_ref)
+            and node_role_code({**((node.config or {}).get("template") or {}), "node_type": node.node_type}) == ROLE_LINE_MANAGER
+        ))
         and not context.management_role and actor.actor_type == "EMPLOYEE"
-        and str(actor.actor_ref) == str(task.handler_ref) and str(actor.actor_ref) != task.target_employee_no
+        and str(actor.actor_ref) != task.target_employee_no
         and _task_is_available(task, node, project)
     )
 
@@ -3705,7 +3708,7 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None, 
             raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND") from None
         if not _can_read_performance_reference(task, node, project, actor, context, reference[1]):
             raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
-    member_id = await db.scalar(select(PerformanceProjectMember.id).join(
+    member = await db.scalar(select(PerformanceProjectMember).join(
         PerformanceProjectMemberSnapshot, PerformanceProjectMemberSnapshot.id == PerformanceProjectMember.snapshot_id,
     ).where(
         PerformanceProjectMemberSnapshot.project_id == project.id,
@@ -3713,30 +3716,46 @@ async def _task_performance_reference(task_id, context, db, *, opening_id=None, 
         PerformanceProjectMember.snapshot_id == task.member_snapshot_id,
         PerformanceProjectMember.employee_no == task.target_employee_no,
     ))
-    if member_id is None:
+    if member is None:
         raise HTTPException(404, "PERFORMANCE_REFERENCE_NOT_FOUND")
-    summary = await _performance_reference_summary(reference, task.cycle_ref, task.target_employee_no, db, context, opening_id=opening_id)
+    summary = await _performance_reference_summary(reference, project, task.target_employee_no, db, context,
+        opening_id=opening_id, include_current=task.task_kind != "calibration")
     if not include_ongoing:
         if task.task_kind == "calibration":
             summary["_visibility_role"] = "adjuster"
+        else:
+            summary["_source_task"] = task
+            if task.task_kind == "result_communication":
+                summary["_visibility_role"] = await resolve_subject_visibility_role(db, context, str(actor.actor_ref), member, node, project)
+    if not include_ongoing and opening_id is not None:
         return summary
-    if task.task_kind == "calibration":
-        cycle = await db.scalar(select(PerformanceCycle).where(
-            PerformanceCycle.cycle_ref == task.cycle_ref,
-            ~select(PerformanceResultOpening.id).where(
-                PerformanceResultOpening.project_id == task.project_id,
-                PerformanceResultOpening.cycle_ref == task.cycle_ref,
-                PerformanceResultOpening.employee_no == task.target_employee_no,
-                PerformanceResultOpening.opened_at <= datetime.now(UTC),
-            ).exists(),
-        ))
-        summary["ongoing_records"] = [_ongoing_performance_reference_record(cycle, task)] if cycle is not None else []
+    if task.task_kind == "evaluation":
+        summary["ongoing_records"] = await _ongoing_performance_references(task, actor, context, db)
     else:
-        summary["ongoing_records"] = await _ongoing_performance_references(task, actor, context, reference[1], db)
+        summary["ongoing_records"] = await _current_ongoing_reference(project, task.target_employee_no, db, task)
     return summary
 
 
-async def _ongoing_performance_references(source, actor, context, units, db):
+def _unopened_result(project_id, cycle_ref, employee_no):
+    return ~select(PerformanceResultOpening.id).where(
+        PerformanceResultOpening.project_id == project_id,
+        PerformanceResultOpening.cycle_ref == cycle_ref,
+        PerformanceResultOpening.employee_no == employee_no,
+        PerformanceResultOpening.opened_at <= datetime.now(UTC),
+    ).exists()
+
+
+async def _current_ongoing_reference(project, employee_no, db, task=None):
+    if project.status != PROJECT_STATUS_STARTED:
+        return []
+    cycle = await db.scalar(select(PerformanceCycle).where(
+        PerformanceCycle.cycle_ref == project.cycle_ref,
+        _unopened_result(project.id, project.cycle_ref, employee_no),
+    ))
+    return [_ongoing_performance_reference_record(cycle, task)] if cycle is not None else []
+
+
+async def _ongoing_performance_references(source, actor, context, db):
     latest_snapshot = select(func.max(PerformanceProjectMemberSnapshot.id)).where(
         PerformanceProjectMemberSnapshot.project_id == PerformanceProject.id,
     ).correlate(PerformanceProject).scalar_subquery()
@@ -3765,8 +3784,8 @@ async def _ongoing_performance_references(source, actor, context, units, db):
         PerformanceProjectNodeSnapshot.node_type == "evaluation",
         PerformanceNodeTask.target_employee_no == source.target_employee_no,
         PerformanceNodeTask.task_kind == "evaluation",
-        PerformanceNodeTask.status == "pending",
-        PerformanceNodeTask.submitted_at.is_(None),
+        PerformanceNodeTask.revoked_at.is_(None),
+        _unopened_result(PerformanceProject.id, PerformanceProject.cycle_ref, source.target_employee_no),
         PerformanceNodeTask.handler_ref == str(actor.actor_ref),
         task_handler_condition(str(actor.actor_ref)),
     ).order_by((PerformanceNodeTask.id == source.id).desc(), PerformanceCycle.start_at.desc(),
@@ -3774,7 +3793,6 @@ async def _ongoing_performance_references(source, actor, context, units, db):
     records = []
     actors = {source.cycle_ref: actor}
     seen = set()
-    now = datetime.now(UTC)
     for task, node, project, cycle in (await db.execute(statement)).all():
         if cycle.id in seen:
             continue
@@ -3788,12 +3806,8 @@ async def _ongoing_performance_references(source, actor, context, units, db):
                 if isinstance(exc, HTTPException) and exc.status_code != 403:
                     raise
                 actors[cycle.cycle_ref] = None
-        if not _can_read_performance_reference(task, node, project, actors[cycle.cycle_ref], context, units):
-            continue
-        _, due_at = _task_window(task, node, project)
-        if due_at is not None and now > due_at and not _overdue_submission_policy(cycle, node, await db.get(PerformanceOtherSetting, 1)):
-            continue
-        if await _final_result_locked(task, node, db):
+        config = _snapshot_more_reference(node)
+        if config is None or not _can_read_performance_reference(task, node, project, actors[cycle.cycle_ref], context, config[1]):
             continue
         seen.add(cycle.id)
         records.append(_ongoing_performance_reference_record(cycle, task))
@@ -3802,17 +3816,17 @@ async def _ongoing_performance_references(source, actor, context, units, db):
 
 def _ongoing_performance_reference_record(cycle, task):
     return {"key": f"cycle:{cycle.id}", "cycle_name": cycle.name, "start_at": cycle.start_at, "end_at": cycle.end_at,
-            "status_label": "进行中", "read_task_id": str(task.id)}
+            "status_label": "进行中", **({"read_task_id": str(task.id)} if task else {})}
 
 
-async def _performance_reference_summary(reference, cycle_ref, employee_no, db, context, *, opening_id=None):
+async def _performance_reference_summary(reference, project, employee_no, db, context, *, opening_id=None, team=False, include_current=True):
     return {
         "page_name": reference[0], "performance_title": (reference[1].get("performance") or {}).get("name") or "绩效信息",
-        "records": await _performance_reference_records(cycle_ref, employee_no, db, context, opening_id=opening_id),
+        "records": await _performance_reference_records(project.cycle_ref, employee_no, db, context, opening_id=opening_id, project_id=project.id if include_current else None, team=team),
     }
 
 
-async def _performance_reference_records(cycle_ref, employee_no, db, context, *, opening_id=None):
+async def _performance_reference_records(cycle_ref, employee_no, db, context, *, opening_id=None, project_id=None, team=False):
     current_end = select(PerformanceCycle.end_at).where(PerformanceCycle.cycle_ref == cycle_ref).scalar_subquery()
     statement = select(PerformanceResultOpening, PerformanceProject, PerformanceCycle).join(
         PerformanceProject, PerformanceProject.id == PerformanceResultOpening.project_id,
@@ -3821,7 +3835,7 @@ async def _performance_reference_records(cycle_ref, employee_no, db, context, *,
         PerformanceResultOpening.cycle_ref == PerformanceProject.cycle_ref,
         PerformanceResultOpening.opened_at <= datetime.now(UTC),
         PerformanceProject.status.in_([PROJECT_STATUS_STARTED, "ARCHIVED"]),
-        PerformanceCycle.end_at < current_end,
+        or_(PerformanceCycle.end_at < current_end, PerformanceProject.id == project_id),
     )
     if opening_id is not None:
         statement = statement.where(PerformanceResultOpening.id == opening_id)
@@ -3839,6 +3853,18 @@ async def _performance_reference_records(cycle_ref, employee_no, db, context, *,
                 allowed[project.cycle_ref] = False
         if not allowed[project.cycle_ref]:
             continue
+        if team and project.id != project_id:
+            from app.performance.result_view_scope import resolve_result_view_scope
+            try:
+                scope = await resolve_result_view_scope(db, context, cycle_id=cycle.id, kind="team", project_id=project.id, employee_no=employee_no)
+            except PerformanceIdentityMappingNotFound:
+                continue
+            except HTTPException as exc:
+                if exc.status_code not in (403, 404):
+                    raise
+                continue
+            if employee_no not in scope.scopes.get(project.id, set()):
+                continue
         try:
             state, _, snapshot_id = await _published_result_binding(project, employee_no, opening, db)
         except HTTPException as exc:
@@ -3874,7 +3900,7 @@ async def _performance_reference_records(cycle_ref, employee_no, db, context, *,
                             ratings.append({"name": field["label"], "value": str(option["label"]),
                                             **{key: option[key] for key in ("code", "color")
                                                if isinstance(option.get(key), str) and option[key]}})
-        if not ratings:
+        if not ratings and project.id != project_id:
             continue
         records.append({"opening_id": opening.id, "cycle_name": cycle.name, "start_at": cycle.start_at,
                         "end_at": cycle.end_at, "ratings": ratings})
@@ -5122,6 +5148,7 @@ async def result_view_member_detail(
     project = next(project for project in scope.projects if project.id == project_id)
     return await _project_member_detail(
         project, employee_no, context, db, root_review_id, skip_scope=True, visibility_role="leader",
+        **({"team_cycle_id": cycle_id} if kind == "team" and view == "drawer" else {}),
         **({"view": view, "tab": tab if isinstance(tab, str) else None, "keep_configured_360": kind == "team"} if view == "drawer" else {}),
     )
 
@@ -6240,6 +6267,7 @@ async def _project_member_detail(
     read_context: dict | None = None,
     include_actions: bool = True,
     reference_source_only: bool = False,
+    team_cycle_id: int | None = None,
     published_reference_actor: TrustedPerformanceActor | None = None,
     task_drawer_source: PerformanceNodeTask | None = None,
     keep_configured_360=False,
@@ -6308,7 +6336,10 @@ async def _project_member_detail(
     if selected_node is None:
         raise HTTPException(status_code=404, detail="PROJECT_MEMBER_DETAIL_NOT_FOUND")
     management_reference = None
-    if context.management_role in {"hrbp", "project_admin"} and not published_reference and not skip_scope and reference_node_id is None and source_task_id is None:
+    member_reference_scope = (not skip_scope and context.management_role in {"hrbp", "project_admin"}) or (
+        team_cycle_id is not None and skip_scope and not context.management_role
+    )
+    if member_reference_scope and not published_reference and reference_node_id is None and source_task_id is None:
         config = _snapshot_more_reference(selected_node)
         if (config is not None and (config[1].get("performance") or {}).get("viewable", True) is True
                 and any(task.cycle_ref == project.cycle_ref for related in by_node.values() for task in related)):
@@ -6524,7 +6555,8 @@ async def _project_member_detail(
         more_tab = _more_reference_tab(more_reference, employee_no, history_task_id=history_task_id)
         if management_reference is not None:
             more_tab["management_reference_source"] = {
-                "project_id": str(project.id), "member_id": str(member.id), "management_role": context.management_role,
+                "project_id": str(project.id), "member_id": str(member.id),
+                **({"team_cycle_id": str(team_cycle_id)} if team_cycle_id is not None else {"management_role": context.management_role}),
             }
         tabs.append(more_tab)
         configured_keys = []

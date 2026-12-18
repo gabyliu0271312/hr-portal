@@ -22,7 +22,7 @@ import PerformanceReminderButton from '@/components/performance/PerformanceRemin
 import { performanceReviewApi, performanceReview360InviteApi } from '@/api/performance'
 import { api } from '@/api/client'
 import { clearEmployeeSwitch, employeeSwitchSession, employeeSwitchNotice, setEmployeeSwitch } from '@/stores/identitySwitch'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 enableAutoUnmount(afterEach)
 afterEach(() => ElMessage.closeAll())
@@ -30,6 +30,7 @@ afterEach(() => ElMessage.closeAll())
 const back = vi.fn()
 const push = vi.fn()
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: vi.fn(),
   useRoute: vi.fn(() => ({ query: { task_id: 'task-1' } })),
   useRouter: vi.fn(() => ({ back, push })),
 }))
@@ -468,6 +469,23 @@ describe('comparison runtime', () => {
     await vi.advanceTimersByTimeAsync(250)
     expect(save).toHaveBeenCalledTimes(2)
     expect(save.mock.calls[1][5].diff_reason).toBe('再次编辑并重试')
+    expect(submit).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('flushes pending edits before opening reference detail and blocks navigation on failure', async () => {
+    const wrapper = await open()
+    const guard = vi.mocked(onBeforeRouteLeave).mock.calls.at(-1)[0]
+    const save = vi.mocked(performanceReviewApi.saveTemplateTaskDraft)
+    const renderer = wrapper.getComponent(PerformanceTemplateRenderer)
+    renderer.vm.$emit('update-answer', 'rating', 'five')
+    renderer.vm.$emit('queue-save')
+    save.mockRejectedValueOnce(new Error('offline'))
+    const target = { name: 'PerformanceReferenceDetail' }
+    expect(await guard(target)).toBe(false)
+    expect(wrapper.text()).toContain('自动保存失败')
+    expect(await guard(target)).toBe(true)
+    expect(save).toHaveBeenLastCalledWith(91, { rating: 'five' }, 1, undefined, undefined)
     expect(submit).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -2013,6 +2031,8 @@ describe('SelfSummaryTask', () => {
       records: [{ opening_id: 3, cycle_name: '往期周期', start_at: '2025-01-01T00:00:00Z', end_at: '2025-06-30T00:00:00Z', ratings: [{ name: '终评', value: 'A' }] }],
       ongoing_records: [{ key: 'cycle:3', cycle_name: '本次周期', start_at: '2026-01-01', end_at: '2026-12-31', status_label: '进行中', read_task_id: '145' }],
     })
+    const openTab = vi.spyOn(window, 'open').mockReturnValue(null)
+    vi.mocked(useRouter).mockReturnValue({ back, push, resolve: ({ query }) => ({ fullPath: `/performance/review/reference-detail?${new URLSearchParams(query)}` }) })
     const save = vi.spyOn(performanceReviewApi, 'saveTemplateTaskDraft')
     const submit = vi.spyOn(performanceReviewApi, 'submitTemplateTask')
     const wrapper = mount(SelfSummaryTask, { props: { taskKind: 'evaluation' }, global: { stubs: { RouterLink: referenceLinkStub } } })
@@ -2046,6 +2066,7 @@ describe('SelfSummaryTask', () => {
       const link = wrapper.get('.reference-scroll .history-record:not(.history-record--ongoing) a')
       expect(link.attributes()).toMatchObject({ href: '/performance/review/reference-detail?task_id=145&opening_id=3', target: '_blank', rel: 'noopener' })
       await link.trigger('click')
+      expect(openTab).toHaveBeenCalledWith(link.attributes('href'), '_blank', 'noopener')
     } else {
       expect(wrapper.get('.reference-scroll [data-more-reference-unit="performance"]').text()).toContain('暂无可查看内容')
     }

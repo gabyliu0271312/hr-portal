@@ -2052,13 +2052,12 @@ export type PerformanceReferenceRecord = {
 export type PerformanceOngoingReferenceRecord = Pick<PerformanceReferenceRecord, 'cycle_name' | 'start_at' | 'end_at'> & {
   key: string
   status_label: '进行中'
-  read_task_id: string
+  read_task_id?: string
 }
 export type PerformanceManagementReferenceSource = {
   project_id: string
   member_id: string
-  management_role: PerformanceManagementRole
-}
+} & ({ management_role: PerformanceManagementRole } | { team_cycle_id: string })
 
 export type PerformanceReferenceTab = {
   can_fill?: boolean

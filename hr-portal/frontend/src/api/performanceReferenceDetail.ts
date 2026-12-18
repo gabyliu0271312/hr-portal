@@ -1,6 +1,6 @@
 import { api } from './client'
 import type { PersonAvatarFields } from '@/components/ui/personAvatar'
-import type { PerformanceManagementReferenceSource, PerformanceReferenceRecord, PerformanceReferenceTab, SelfSummaryProfileField } from './performance'
+import type { PerformanceManagementReferenceSource, PerformanceOngoingReferenceRecord, PerformanceReferenceRecord, PerformanceReferenceTab, SelfSummaryProfileField } from './performance'
 
 export type PerformanceReferenceSource = string | number | PerformanceManagementReferenceSource
 
@@ -12,11 +12,12 @@ function referenceEndpoint(source: PerformanceReferenceSource) {
 }
 
 function managementParams(source: PerformanceReferenceSource) {
-  return typeof source === 'object' ? { management_role: source.management_role } : undefined
+  if (typeof source !== 'object') return undefined
+  return 'team_cycle_id' in source ? { team_cycle_id: source.team_cycle_id } : { management_role: source.management_role }
 }
 
 export async function getManagementPerformanceReference(source: PerformanceManagementReferenceSource) {
-  const { data } = await api.get<{ records: PerformanceReferenceRecord[] }>(referenceEndpoint(source), { params: managementParams(source) })
+  const { data } = await api.get<{ records: PerformanceReferenceRecord[]; ongoing_records?: PerformanceOngoingReferenceRecord[] }>(referenceEndpoint(source), { params: managementParams(source) })
   return data
 }
 
@@ -26,7 +27,7 @@ export interface PerformanceReferenceDetail {
   tabs: Array<{ key: string; label: string }>
   active_tab: string
   section: { kind: 'stage'; tab: PerformanceReferenceTab }
-    | { kind: 'more_reference'; title: string; records: PerformanceReferenceRecord[] }
+    | { kind: 'more_reference'; title: string; records: PerformanceReferenceRecord[]; ongoing_records?: PerformanceOngoingReferenceRecord[] }
 }
 
 export async function getPerformanceReferenceDetail(source: PerformanceReferenceSource, openingId: string, tab?: string) {
@@ -50,7 +51,8 @@ export function performanceReferenceReadLocation(taskId: string) {
 
 export function performanceReferenceDetailLocation(source: PerformanceReferenceSource, openingId: string | number) {
   const query = typeof source === 'object'
-    ? { source_project_id: source.project_id, source_member_id: source.member_id, source_management_role: source.management_role }
+    ? { source_project_id: source.project_id, source_member_id: source.member_id, ...('team_cycle_id' in source ? { team_cycle_id: source.team_cycle_id } : { source_management_role: source.management_role }) }
     : { task_id: String(source) }
-  return { name: 'PerformanceReferenceDetail', query: { ...query, opening_id: String(openingId) } }
+  const target = openingId === 'ongoing' ? { ongoing: '1' } : { opening_id: String(openingId) }
+  return { name: 'PerformanceReferenceDetail', query: { ...query, ...target } }
 }

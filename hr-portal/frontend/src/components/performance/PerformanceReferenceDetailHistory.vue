@@ -11,7 +11,9 @@
           <span class="history-record__cycle" :title="record.cycle_name">{{ record.cycle_name }}</span>
           <span v-if="record.status_label" class="history-record__status">{{ record.status_label }}</span>
           <div v-if="record.location" class="history-record__actions">
-            <RouterLink class="history-record__detail" :to="record.location" target="_blank" rel="noopener" :aria-label="`${record.cycle_name}详情（新标签页）`">详情</RouterLink>
+            <UiButton v-if="employeeSwitchSession" variant="link" class="history-record__detail" :aria-label="`${record.cycle_name}详情`" @click="openDetail(record.location)">详情</UiButton>
+            <RouterLink v-else class="history-record__detail" :to="detailLink(record.location)" target="_blank" rel="noopener" :aria-label="`${record.cycle_name}详情（新标签页）`"
+              @click.prevent="openDetail(record.location)" @auxclick.middle.prevent="openDetail(record.location)">详情</RouterLink>
           </div>
         </header>
         <div class="history-record__body">
@@ -31,15 +33,31 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRouter, type RouteLocationRaw } from 'vue-router'
+import { employeeSwitchSession } from '@/stores/identitySwitch'
+import { hasTabSession, performanceEntry } from '@/utils/performanceFeishu'
+import { openPerformanceTab } from '@/utils/performanceSettingsNavigation'
+import UiButton from '@/components/ui/UiButton.vue'
 import type { PerformanceOngoingReferenceRecord, PerformanceReferenceRecord } from '@/api/performance'
 import { performanceReferenceDetailLocation, performanceReferenceReadLocation, type PerformanceReferenceSource } from '@/api/performanceReferenceDetail'
 import UiSurface from '@/components/ui/UiSurface.vue'
 import PerformanceRatingTag from './PerformanceRatingTag.vue'
 
+const router = useRouter()
+function detailLink(location: RouteLocationRaw) {
+  return hasTabSession() ? { path: performanceEntry, query: { redirect: router.resolve(location).fullPath } } : location
+}
+function openDetail(location: RouteLocationRaw | null) {
+  if (!location) return
+  if (employeeSwitchSession.value) return void router.push(location)
+  openPerformanceTab(router.resolve(location).fullPath)
+}
+
 const props = defineProps<{ title: string; source: PerformanceReferenceSource; records: PerformanceReferenceRecord[]; ongoingRecords?: PerformanceOngoingReferenceRecord[] }>()
 const rows = computed(() => [
   ...(props.ongoingRecords ?? []).map(record => ({
-    ...record, ratings: [], location: record.read_task_id ? performanceReferenceReadLocation(record.read_task_id) : null,
+    ...record, ratings: [], location: record.read_task_id ? performanceReferenceReadLocation(record.read_task_id)
+      : typeof props.source === 'object' ? performanceReferenceDetailLocation(props.source, 'ongoing') : null,
   })),
   ...props.records.map(record => ({
     ...record, key: `opening:${record.opening_id}`, location: performanceReferenceDetailLocation(props.source, record.opening_id),

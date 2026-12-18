@@ -910,12 +910,14 @@ router.onError((error, to) => {
 
 router.beforeEach(async (to, from) => {
   if (employeeSwitchSession.value && to.meta.requiresPerformanceSettingsAccess) return performanceHome
-  if (from === START_LOCATION && to.meta.requiresPerformanceSettingsAccess && to.hash.startsWith(SETTINGS_SESSION_HASH) && !hasTabSession()) {
+  const referenceDetail = to.name === 'PerformanceReferenceDetail'
+  if (from === START_LOCATION && (to.meta.requiresPerformanceSettingsAccess || referenceDetail) && to.hash.startsWith(SETTINGS_SESSION_HASH) && !hasTabSession()) {
+    const redirect = referenceDetail ? to.fullPath.split('#')[0] : to.path
     setToken(null, 'performance')
     const session = await receiveSettingsSession(to.hash)
-    if (!session) return { path: performanceEntry, query: { redirect: to.path }, replace: true }
+    if (!session) return { path: performanceEntry, query: { redirect }, replace: true }
     setToken(session.token, session.app)
-    return { path: to.path, replace: true }
+    return { path: to.path, query: referenceDetail ? to.query : {}, replace: true }
   }
   if (employeeSwitchSession.value && !to.path.startsWith('/performance/')) {
     const previous = employeeSwitchSession.value
