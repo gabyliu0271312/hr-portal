@@ -1543,6 +1543,70 @@ async def test_management_previous_level_uses_strictly_previous_member_snapshots
                 assert [item["employee_no"] for item in response.json()["items"]] == expected
 
 
+async def reminder_matches(api, filters):
+    actor = api.app.dependency_overrides[routes.get_performance_access_context]()
+    projects = await routes._managed_completion_projects(1, actor, api.db)
+    matches = await routes._filter_reminder_projects(1, projects, actor, api.db, filters)
+    return sorted(no for _, scope in matches for no in scope)
+
+
+@pytest.mark.asyncio
+async def test_management_supervisor_filter_matches_members_reminder_and_batch(management_filter_api, monkeypatch):
+    from app.integrations.feishu import notification_service
+    from app.performance import batch_reminders as batch
+
+    api = management_filter_api
+    db = api.db
+    db.session.get(PerformanceProjectMemberSnapshot, 10).source_snapshot_id = 1
+    db.insert(PerformanceAuthorizationSnapshotPerson, id=2, snapshot_id=1, employee_no="TOP", display_name="上级")
+    db.insert(PerformanceProjectNodeSnapshot, id=1, project_id=1, node_type="work_summary", config={})
+    for i in range(1, 30):
+        no = f"E{i:02}"
+        leader = "TOP" if i <= 8 or i == 29 else "E01"
+        db.insert(PerformanceAuthorizationSnapshotPerson, id=100+i, snapshot_id=1, employee_no=no,
+                  display_name=no, direct_supervisor_employee_no=leader, employment_status="在职")
+        db.insert(PerformanceProjectMember, id=100+i, snapshot_id=10, employee_no=no, display_name=no,
+                  direct_supervisor_employee_no=leader, organization_ref="集团/B" if i == 29 else "集团/A")
+        db.insert(PerformanceNodeTask, id=i, project_id=1, cycle_ref="C1", member_snapshot_id=10,
+                  node_snapshot_id=1, target_employee_no=no, handler_ref=no, task_kind="work_summary", status="pending")
+    db.session.commit()
+    monkeypatch.setattr(notification_service, "_global_delivery_mode", AsyncMock(return_value="blocked"))
+    monkeypatch.setattr(routes, "hydrate_task_people_rows", AsyncMock())
+    monkeypatch.setattr(routes, "hydrate_avatar_bindings", AsyncMock())
+    monkeypatch.setattr(batch, "load_owner", AsyncMock(return_value=context()))
+    rows = AsyncMock(wraps=routes._project_member_rows)
+    monkeypatch.setattr(routes, "_project_member_rows", rows)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/project-management/") as client:
+        for key, count in (("supervisors", 28), ("direct_supervisor", 8)):
+            filters = payload((key, "in", ["TOP"]))
+            options = await client.get("filter-options", params={"cycle_id": 1, "key": key, "keyword": "上级"})
+            assert [o["value"] for o in options.json()["fields"][0]["options"]] == ["TOP"]
+            members = await client.get("cycles/1/members", params={"filters": filters})
+            expected = {f"E{i:02}" for i in range(1, count + 1)}
+            assert {row["employee_no"] for row in members.json()["items"]} == expected
+            rows.reset_mock()
+            params = {"cycle_id": 1, "node_key": "work-summary", "filters": filters}
+            listing = await client.get("reminder-people", params=params)
+            assert listing.status_code == 200, listing.text
+            assert listing.json()["total"] == listing.json()["selectable_count"] == count
+            assert {row["employee_no"] for row in listing.json()["items"]} == expected
+            assert rows.await_count and all(call.kwargs["filter_keys"] == {key} for call in rows.await_args_list)
+            selection = {"filters": filters, "is_select_all": True, "selected_task_ids": [], "deselected_task_ids": [1]}
+            job = SimpleNamespace(payload={"owner": {}, "projects": [{"project_id": 1, "snapshot_id": 10, "employee_nos": None}],
+                "request": {"cycle_id": 1, "node_key": "work-summary", "selection": selection}})
+            _, eligible = await batch.eligible_rows(job, db)
+            assert {row["task_id"] for row in eligible} == set(range(2, count + 1))
+            selection.update(is_select_all=False, selected_task_ids=[2, 28, 29], deselected_task_ids=[])
+            _, eligible = await batch.eligible_rows(job, db)
+            assert {row["task_id"] for row in eligible} == {2, 28} & set(range(1, count + 1))
+        db.session.get(routes.PerformanceRole, 1).function_permission_keys = ["performance.frontend.progress"]
+        db.session.commit()
+        assert (await client.get("reminder-people", params=params)).status_code == 403
+        with pytest.raises(HTTPException) as denied:
+            await batch.eligible_rows(job, db)
+        assert denied.value.status_code == 403
+
+
 @pytest.mark.asyncio
 async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(management_filter_api, monkeypatch):
     api = management_filter_api
@@ -1624,6 +1688,7 @@ async def test_management_expanded_people_and_status_use_scope_not_hrbp_column(m
             ("current_employment_status", "eq", ["离职"], ["VISIBLE1"]),
             ("employee_type", "in", ["正式", "实习"], ["VISIBLE1", "VISIBLE2"]),
         ):
+            assert await reminder_matches(api, payload((key, op, values))) == expected
             for suffix in ("", "/export"):
                 response = await client.get(f"project-management/cycles/1/members{suffix}", params={"filters": payload((key, op, values))})
                 assert response.status_code == 200, response.text
@@ -1693,7 +1758,11 @@ async def test_management_group_choices_revalidate_view_permission_and_project(m
         included = await client.get(members, params={"filters": payload(("people_group", "in", ["1", "2"]))})
         assert included.status_code == 200, included.text
         assert [item["employee_no"] for item in included.json()["items"]] == ["VISIBLE1", "VISIBLE2"]
+        assert await reminder_matches(api, payload(("people_group", "in", ["1", "2"]))) == ["VISIBLE1", "VISIBLE2"]
         for group_id in ("3", "4", "5", "999"):
+            with pytest.raises(HTTPException) as rejected:
+                await reminder_matches(api, payload(("people_group", "not_in", [group_id])))
+            assert rejected.value.status_code == 422
             invalid = await client.get(members, params={"filters": payload(("people_group", "not_in", [group_id]))})
             assert invalid.status_code == 422 and invalid.json()["detail"] == "INVALID_MEMBER_FILTER"
         preset_params = {"cycle_id": 1, "member_list": True, "source": "management"}
@@ -1752,6 +1821,7 @@ async def test_management_member_calibration_filters_net_formal_results(manageme
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
         for op, answer, expected in (("eq", "no", ["VISIBLE1"]), ("eq", "yes", changed), ("ne", "no", changed)):
             filters = payload(("calibration_result_changed", op, [answer]))
+            assert await reminder_matches(api, filters) == expected
             for suffix in ("", "/export"):
                 response = await client.get(f"project-management/cycles/1/members{suffix}", params={"filters": filters})
                 assert response.status_code == 200, response.text
