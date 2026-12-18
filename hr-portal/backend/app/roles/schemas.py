@@ -1,7 +1,7 @@
 """Roles 模块 Pydantic schemas"""
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, model_serializer
 
 
 class RoleMenuItem(BaseModel):
@@ -39,9 +39,18 @@ class RoleDetail(BaseModel):
     menus: list[RoleMenuItem]
     identity_switch_generation: int | None = None
     ai_capability_ids: list[str] = []
+    mcp_access: StrictBool | None = None
+
+    @model_serializer(mode='wrap')
+    def serialize(self, handler):
+        data = handler(self)
+        if self.mcp_access is None:
+            data.pop('mcp_access', None)
+        return data
 
 
 class RoleCreateIn(BaseModel):
+    mcp_access: StrictBool = False
     name: str = Field(..., min_length=1, max_length=64)
     description: str | None = None
     menus: list[RoleMenuItem] = []
@@ -50,6 +59,7 @@ class RoleCreateIn(BaseModel):
 
 
 class RoleUpdateIn(BaseModel):
+    mcp_access: StrictBool | None = None
     name: str | None = Field(None, min_length=1, max_length=64)
     description: str | None = None
     is_active: bool | None = None

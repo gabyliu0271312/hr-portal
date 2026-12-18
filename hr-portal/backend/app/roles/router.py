@@ -58,7 +58,9 @@ async def _detail(db: AsyncSession, role: Role) -> RoleDetail:
     ).scalars().all()
     from app.identity_switch.service import get_setting
     switch_setting = await get_setting(db)
+    guard = db.info.get('mcp_guard')
     return RoleDetail(
+        mcp_access=await guard.has_access(db, role.id) if guard else None,
         id=role.id,
         name=role.name,
         description=role.description,
@@ -189,6 +191,8 @@ async def create_role(
 
     await _replace_menus(db, role, payload.menus, payload.identity_switch_generation)
     await _replace_ai_capability_grants(db, role, payload.ai_capability_ids)
+    if (guard := db.info.get('mcp_guard')) and payload.mcp_access is not None:
+        await guard.write_access(db, role.id, payload.mcp_access, _.id)
     await db.commit()
     await db.refresh(role)
     return await _detail(db, role)
@@ -234,6 +238,8 @@ async def update_role(
     if payload.ai_capability_ids is not None:
         await _replace_ai_capability_grants(db, role, payload.ai_capability_ids)
 
+    if (guard := db.info.get('mcp_guard')) and payload.mcp_access is not None:
+        await guard.write_access(db, role.id, payload.mcp_access, _.id)
     await db.commit()
     await db.refresh(role)
     return await _detail(db, role)
