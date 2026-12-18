@@ -209,6 +209,34 @@ describe('FocusPeopleGroupCreate', () => {
     expect(payload.scope?.[0].map(condition => ({ key: condition.key, condition: condition.condition, value: condition.value }))).toEqual(savedGroup.scope[0])
   })
 
+  it('人员范围不可编辑时仍可改名，不提交空白条件或隐藏成员', async () => {
+    routeState.params.groupId = '7'
+    vi.mocked(performanceFocusGroupApi.get).mockResolvedValue({ ...savedGroup, scope: null } as any)
+    vi.mocked(performanceFocusGroupApi.update).mockResolvedValue({ id: 7 } as any)
+    const wrapper = mountPage(true)
+    await flushPromises()
+    expect(wrapper.findComponent(PerformanceAudienceRuleEditor).exists()).toBe(false)
+    await wrapper.findAll('.localized-input')[0].setValue('新名称')
+    await wrapper.get('.ui-button.primary').trigger('click')
+    expect(performanceFocusGroupApi.update).toHaveBeenCalledWith(1, 7, expect.objectContaining({ name: '新名称', scope: null, employee_nos: ['900163'] }))
+  })
+
+  it('关注人及两种上级可选择被回避的员工，但员工条件不提供该候选', async () => {
+    routeState.params.groupId = '7'
+    vi.mocked(performanceFocusGroupApi.get).mockResolvedValue(savedGroup as any)
+    vi.mocked(performanceFocusGroupApi.options).mockResolvedValue({ ...snapshotOptions, people: [snapshotOptions.people[1]], role_people: snapshotOptions.people } as any)
+    const wrapper = mountPage(true)
+    await flushPromises()
+    const [followee, employee, direct, superior] = wrapper.findAllComponents(PerformancePersonSelect)
+    for (const picker of [followee, direct, superior]) {
+      await picker.get('input').setValue('900162')
+      expect(picker.get('[role="option"]').text()).toContain('周期姓名甲')
+    }
+    expect(performanceFocusGroupApi.searchPeople).not.toHaveBeenCalled()
+    expect(employee.props('remoteSearch')).toBe(true)
+    expect(employee.props('options').map(person => person.value)).toEqual(['900163'])
+  })
+
   it('新建选择人员保存后销毁再重开仍显示姓名，搜索替换或失败不丢已选姓名', async () => {
     vi.useFakeTimers()
     vi.mocked(performanceFocusGroupApi.options).mockResolvedValue(snapshotOptions as any)

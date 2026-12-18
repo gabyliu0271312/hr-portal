@@ -98,6 +98,15 @@ async function loadManagerOptions(keyword: string): Promise<PerformanceSearchSel
       searchText: `${name} ${person.employee_no} ${person.department || ''}`,
     })
   }
+  const query = keyword.trim().toLowerCase()
+  for (const project of props.projects) {
+    for (const [index, no] of (project.administrator_employee_nos || []).entries()) {
+      const name = project.administrators[index]
+      if (!name || seen.has(no) || !`${name} ${no}`.toLowerCase().includes(query)) continue
+      seen.add(no)
+      options.push({ value: no, label: name, subLabel: no, showAvatar: true, ...project.administrator_avatars?.[no] })
+    }
+  }
   const ambiguous = ambiguousAdministratorNames([
     ...knownManagerOptions.values(), ...options,
     ...props.projects.flatMap(project => (project.administrator_employee_nos ?? []).map((value, i) => ({ value, label: project.administrators[i] }))),

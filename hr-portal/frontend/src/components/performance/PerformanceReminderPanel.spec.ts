@@ -1100,7 +1100,7 @@ describe('shared task delegation dialog', () => {
     wrapper.unmount(); candidates.mockRestore(); authorizing.mockRestore()
   })
 
-  it.each(['AUTHORIZE', 'TRANSFER'] as const)('excludes every selected reviewee from %s candidates until removed from the batch', async action => {
+  it.each(['AUTHORIZE', 'TRANSFER'] as const)('skips only the recipient’s own tasks for %s and requires eligibility on every other task', async action => {
     const { default: Dialog } = await import('./PerformanceTaskDelegationDialog.vue')
     const { default: Select } = await import('./PerformanceSearchSelect.vue')
     const { projectManagementApi } = await import('@/api/performance')
@@ -1110,21 +1110,76 @@ describe('shared task delegation dialog', () => {
       { task_id: 12, project_id: 3, employee_no: 'E2' },
     ]
     const firstTaskOnly = { employee_no: 'R2', display_name: '仅首个任务快照可选' }
-    const batch = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue(tasks.map((task, index) => ({ ...task, candidates: index === 0 ? [...people, firstTaskOnly] : people })))
-    const single = vi.spyOn(projectManagementApi, 'delegationCandidates').mockResolvedValue(people)
+    vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue([
+      { ...tasks[0], candidates: [people[1], people[2], firstTaskOnly] },
+      { ...tasks[1], candidates: [people[0], people[2]] },
+    ])
+    vi.spyOn(projectManagementApi, 'delegationCandidates').mockResolvedValue(people)
+    const submit = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValue({ id: 1, task_id: 12 })
     const open = (selected: typeof tasks) => mount(Dialog, { props: { modelValue: true, action, tasks: selected }, global: { stubs: { teleport: true } } })
     const wrapper = open(tasks)
     await flushPromises()
     const select = wrapper.getComponent(Select)
-    expect(select.props('options')?.map(option => option.value)).toEqual(['R1'])
+    expect(select.props('options')?.map(option => option.value).sort()).toEqual(['E1', 'E2', 'R1'])
     select.vm.$emit('update:modelValue', 'E1')
     await flushPromises()
-    expect(wrapper.get('.performance-dialog__footer .performance-button--primary').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.reviewee-tags').text()).not.toContain('E1')
+    expect(wrapper.get('.reviewee-tags').text()).toContain('E2')
+    await wrapper.get('.performance-dialog__footer .performance-button--primary').trigger('click'); await flushPromises()
+    await wrapper.get('.performance-confirm-dialog__button--danger').trigger('click'); await flushPromises()
+    expect(submit.mock.calls.map(call => call.slice(0, 4))).toEqual([[3, 12, action, 'E1']])
+    expect(wrapper.emitted('completed')?.[0][0]).toBe(1)
     wrapper.unmount()
     const reopened = open([tasks[1]])
     await flushPromises()
     expect(reopened.getComponent(Select).props('options')?.map(option => option.value)).toEqual(['E1', 'R1'])
-    reopened.unmount(); batch.mockRestore(); single.mockRestore()
+    reopened.unmount()
+  })
+
+  it('does not treat a missing batch group as a self task or allow a self-only recipient', async () => {
+    const { default: Dialog } = await import('./PerformanceTaskDelegationDialog.vue')
+    const { default: Select } = await import('./PerformanceSearchSelect.vue')
+    const { projectManagementApi } = await import('@/api/performance')
+    const tasks = [11, 12].map(task_id => ({ project_id: 3, task_id, employee_no: 'E1' }))
+    const person = { employee_no: 'E1', display_name: 'E1' }
+    const batch = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch')
+      .mockResolvedValueOnce(tasks.map(task => ({ ...task, candidates: [person] })))
+      .mockResolvedValueOnce([{ ...tasks[1], candidates: [person] }])
+    const wrapper = mount(Dialog, { props: { modelValue: true, action: 'AUTHORIZE', tasks }, global: { stubs: { teleport: true } } })
+    await flushPromises()
+    expect(wrapper.getComponent(Select).props('options')).toEqual([])
+    await wrapper.setProps({ tasks: [tasks[0], { ...tasks[1], employee_no: 'E2' }] })
+    await flushPromises()
+    expect(batch).toHaveBeenCalledTimes(2)
+    expect(wrapper.getComponent(Select).props('options')).toEqual([])
+    expect(wrapper.get('.performance-dialog__footer .performance-button--primary').attributes('disabled')).toBeDefined()
+  })
+
+  it('removes the new recipient from a calibration people selection and its saved scope', async () => {
+    const { default: Dialog } = await import('./PerformanceTaskDelegationDialog.vue')
+    const { default: Select } = await import('./PerformanceSearchSelect.vue')
+    const { default: Picker } = await import('./PerformancePersonSelect.vue')
+    const { projectManagementApi } = await import('@/api/performance')
+    const tasks = ['E1', 'E2'].map((employee_no, i) => ({ project_id: 3, task_id: 11 + i, employee_no }))
+    vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue(tasks.map(task => ({ ...task, candidates: ['E1', 'R'].filter(no => no !== task.employee_no).map(employee_no => ({ employee_no, display_name: employee_no })) })))
+    const submit = vi.spyOn(projectManagementApi, 'authorizeTask').mockResolvedValue({ id: 51, task_id: 12 })
+    const wrapper = mount(Dialog, { props: { modelValue: true, action: 'AUTHORIZE', calibration: true, tasks }, global: { stubs: { teleport: true } } })
+    await flushPromises()
+    const select = wrapper.getComponent(Select)
+    select.vm.$emit('update:modelValue', 'R')
+    await wrapper.get('input[value="PEOPLE"]').setValue(true)
+    wrapper.getComponent(Picker).vm.$emit('update:modelValue', ['E1', 'E2'])
+    await flushPromises()
+    expect(wrapper.get('.scope-count').text()).toContain('2 人')
+    wrapper.getComponent(Select).vm.$emit('update:modelValue', 'E1'); await flushPromises()
+    expect(wrapper.get('.scope-count').text()).toContain('1 人')
+    const picker = wrapper.getComponent(Picker)
+    expect(picker.props('options')?.map(item => item.value)).toEqual(['E2'])
+    expect(picker.props('modelValue')).toEqual(['E2'])
+    await wrapper.get('.performance-dialog__footer .performance-button--primary').trigger('click'); await flushPromises()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][1]).toBe(12)
+    expect(submit.mock.calls[0][5]?.selected_employee_nos).toEqual(['E2'])
   })
 
   it('blocks resubmission after a partially completed transfer batch', async () => {

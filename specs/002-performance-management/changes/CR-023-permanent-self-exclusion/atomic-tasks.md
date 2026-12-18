@@ -113,6 +113,21 @@ PR #169 复核（T03/T04 · AC03）：全局授权同时校验类型和引用；
   - 后端：`.venv/Scripts/python.exe -m pytest -q tests/test_performance_*.py tests/test_app_identity_switch_control.py --tb=short`（Git Bash）。前端：`npm run test -- src/views/performance src/components/performance src/stores/identitySwitch.spec.ts`、`npm run build`。记录基线失败与新增失败，不以聚焦测试替代真实验收。
   - 证据按 AC 记录允许/拒绝、SQL/API、PC、通知替身、未运行与阻塞；迁移不适用，部署与生产验收独立标注。仅本地通过不代表发布完成。
 
+### T10 / T13 补充回归（2026-12-18，CR-007-F07，AC08）
+
+- [ ] 用户确认：校准授权、评估授权与转交仅跳过接收人本人任务。范围：`C/PerformanceTaskDelegationDialog.vue`、`C/PerformanceReminderPanel.spec.ts`、`V/ProjectManagement.spec.ts`。沿用服务端逐任务候选与拒绝；验证混合批次、仅本人、其他任务无资格、指定人员与实际请求一致。
+  - 本地：修改前 3 个用例复现，修改后上述两个 Vitest 文件 168 通过；`test_performance_projects.py -k 'delegation or task_authorization'` 67 通过。Vite 生产构建（write:false）通过。
+  - 真实 Chromium + 合成数据、模拟 API：三种操作输入 mark 选中任务 11 的被评估人，只提交 12、13；指定人员 E1/E2 后切换接收人为 E1，人数由 2 变 1，只提交 E2 的任务 12，`selected_employee_nos=["E2"]`。未做登录态联调、真实 SQL 回读、部署或生产验收。
+
+### T03 / T13 补充回归（2026-12-18，AC01、03、10）
+
+- [ ] 修正业务角色误过滤与无关配置保存：后台人员组关注人、上级条件使用周期管理角色目录；前台人员组筛选只取当前组可见成员的直属上级及添加人；项目管理员筛选复用项目已显示身份。人员组保护不可见规则、成员；项目保护含隐藏目标的校准配置，允许其他配置独立保存。沿用原交互，不增加身份豁免。范围：人员组两路由、项目更新、对应前端 API、筛选及规则组件和现有回归用例。
+  - 后端：隔离运行 `test_performance_focus_group*.py` 和 `test_performance_projects.py`，`-k 'focus_group or project_flow or project_settings or draft_admin_own_audience or delegation or task_authorization or project_calibration_rule'`，121 通过（含上轮授权用例），1 项真实数据库回滚验收未启用，1 项 multipart 依赖弃用提示。人员组用 FastAPI 测试客户端和替身会话验证改名、独立条件合并、隐藏成员保留及伪造写入 403；组内候选验证权限、越组排除和不同主体同编号。项目路由及服务用内存 SQLite 保存结果开通设置并重新查询，校准目标原值完整、重开仍回避，删除、覆盖和注入受保护配置均 403。
+  - 前端：`PerformanceProjectSettings`、`FocusPeopleGroupCreate`、`PerformanceAudienceRuleEditor`、`FocusGroupMemberAddDialog`、`FrontFocusGroupManagementDialog`、`PerformanceProjectSettingsPage`、`performanceManagementContext` 七个 Vitest 文件 168 通过；Vite 生产构建 `write:false` 通过（564 项，依赖注解警告）。
+  - 本地真实 Chromium + 合成数据、模拟接口：关注人、直属上级、上级可搜索同一身份并保存，员工条件无该候选；重开无可编辑规则的组、改名确认只回传可见成员且 scope 为 null；周期搜索返回空时仍能选已展示管理员筛选；前台组内上级、添加人选择后确认，核对角色、项目、组和成员筛选请求。未做真实登录态联调、PostgreSQL 回读、部署或生产验收。
+
+  - 主线 `92aa65fc` 独立提取复测：保留主线后台身份限制，新增角色目录仅对直接登录且无具名管理角色的周期管理员返回。前端上述九套 347 通过，生产构建 `write:false` 通过，真实 Chromium 合成接口确认三种操作只提交任务 12、13。后端上述范围 120 通过、1 跳过，`test_focus_group_switched_editor_preserves_hidden_members` 和 `test_detail_followees_respect_selected_management_scope` 两项旧用例在未改动主线上也失败：后台身份门禁已拒绝切换或具名角色，不放宽该门禁。
+
 ## 当前进度
 
 截至 2026-12-16，15/15 在原开发工作区完成本地隔离验收，未部署、未验收生产。下列接入点、T15 和 PC 证据来自原开发工作区，包含并行开发的其他改动，不代表仅提取 CR-023 后的分支结果。不同层次测试有重合，不合并计数。

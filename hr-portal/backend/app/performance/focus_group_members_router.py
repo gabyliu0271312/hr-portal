@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -202,6 +202,7 @@ async def _member_added_by(db, cycle, group, snapshot_people) -> dict[str, dict[
                 result[employee_no] = {
                     "added_by": actor_name,
                     "added_by_ref": str(event.actor_ref),
+                    "added_by_type": event.actor_type,
                     "added_at": event.event_at.replace(tzinfo=UTC).isoformat() if event.event_at.tzinfo is None else event.event_at.isoformat(),
                 }
     return result
@@ -403,6 +404,33 @@ def _parse_added_at(value: str | None) -> datetime | None:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
 
 
+@router.get("/{cycle_id}/focus-groups/{group_id}/filter-people")
+async def search_focus_group_filter_people(
+    cycle_id: int, group_id: int, field: Literal["leaderIds", "operator_ids"],
+    keyword: Annotated[str, Query(min_length=1, max_length=128)],
+    context: PerformanceAccessContext = Depends(get_performance_access_context),
+    db: AsyncSession = Depends(get_session),
+):
+    cycle = await _cycle(db, cycle_id)
+    group = await _group(db, cycle, group_id, require_manual=False)
+    people = await _snapshot_people(db, cycle.cycle_ref)
+    visible = set(group.employee_nos or []) & await _visible_nos(db, context, cycle, group, people)
+    query = keyword.strip().casefold()
+    if not visible or not query:
+        return []
+    if field == "leaderIds":
+        refs = {p.direct_supervisor_employee_no for p in people if p.employee_no in visible}
+    else:
+        added = await _member_added_by(db, cycle, group, people)
+        actors = {(info["added_by_type"], info["added_by_ref"]) for no, info in added.items() if no in visible}
+        refs = {p.employee_no for p in people if ("EMPLOYEE", p.employee_no) in actors or (
+            p.portal_user_id is not None and (SUBJECT_TYPE_PORTAL_USER, str(p.portal_user_id)) in actors)}
+    result = [{"value": p.employee_no, "label": p.display_name} for p in people
+              if p.employee_no in refs and query in f"{p.employee_no} {p.display_name}".casefold()][:50]
+    await hydrate_avatar_rows(db, result, id_field="value")
+    return result
+
+
 @router.get("/{cycle_id}/focus-groups/{group_id}/members")
 async def get_focus_group_members(
     cycle_id: int, group_id: int,
@@ -447,14 +475,10 @@ async def get_focus_group_members(
         department_values = member_filters.get("departmentIds") or []
         category_values = member_filters.get("categoryIds") or []
         operator_values = member_filters.get("operator_ids") or []
-        operator_refs: set[str] = set()
+        operator_refs = {("EMPLOYEE", value) for value in operator_values}
         if operator_values:
-            portal_by_employee = {
-                person.employee_no: str(person.portal_user_id)
-                for person in snapshot_people if person.portal_user_id is not None
-            }
-            operator_refs = set(operator_values)
-            operator_refs.update(portal_by_employee[value] for value in operator_values if value in portal_by_employee)
+            operator_refs.update((SUBJECT_TYPE_PORTAL_USER, str(person.portal_user_id)) for person in snapshot_people
+                                 if person.employee_no in operator_values and person.portal_user_id is not None)
         start_at = datetime.fromtimestamp(member_filters["start_time"] / 1000, UTC) if "start_time" in member_filters else None
         end_at = datetime.fromtimestamp(member_filters["end_time"] / 1000, UTC) if "end_time" in member_filters else None
 
@@ -466,7 +490,7 @@ async def get_focus_group_members(
             if category_values and not _matches_category(person, category_values):
                 return False
             info = added_by.get(person["value"]) or {}
-            if operator_values and str(info.get("added_by_ref") or "") not in operator_refs:
+            if operator_values and (info.get("added_by_type"), info.get("added_by_ref")) not in operator_refs:
                 return False
             if start_at is not None or end_at is not None:
                 added_at = _parse_added_at(info.get("added_at"))

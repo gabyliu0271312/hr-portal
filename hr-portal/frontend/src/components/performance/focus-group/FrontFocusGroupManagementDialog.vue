@@ -97,17 +97,21 @@ const filterOptionsLoading = ref(false)
 const filterOptionsError = ref<string | null>(null)
 
 const filterFields = computed<PerformanceFilterDrawerField[]>(() => [
-  { key: 'leaderIds', label: '直属上级', type: 'person', multiple: true, loadOptions: searchPeopleOptions },
+  { key: 'leaderIds', label: '直属上级', type: 'person', multiple: true, loadOptions: text => searchPeopleOptions('leaderIds', text) },
   { key: 'departmentIds', label: '部门', type: 'tree', nodes: filterOptions.value?.organization_tree || [], placeholder: '请选择' },
   { key: 'categoryIds', label: '序列（筛选结果含子序列）', type: 'tree', nodes: filterOptions.value?.job_sequence_tree || [], placeholder: '请选择', selectedSurface: 'plain' },
-  { key: 'operator_ids', label: '添加人', type: 'person', multiple: true, loadOptions: searchPeopleOptions },
+  { key: 'operator_ids', label: '添加人', type: 'person', multiple: true, loadOptions: text => searchPeopleOptions('operator_ids', text) },
   { key: 'operationTime', label: '操作时间', type: 'dateRange' },
 ])
 
-async function searchPeopleOptions(keywordText: string): Promise<PerformanceSearchSelectOption[]> {
+async function searchPeopleOptions(field: 'leaderIds' | 'operator_ids', keywordText: string): Promise<PerformanceSearchSelectOption[]> {
   const text = keywordText.trim()
-  if (!props.cycleId || !text) return []
-  const people = await performanceFocusGroupApi.searchPeople(props.cycleId, text)
+  const groupId = activeGroupId.value
+  const cycleId = props.cycleId
+  if (!cycleId || !groupId || !text) return []
+  const scope = { ...props.scope }
+  const people = await performanceFocusGroupApi.searchFilterPeople(cycleId, groupId, field, text, scope)
+  if (groupId !== activeGroupId.value || cycleId !== props.cycleId || JSON.stringify(scope) !== JSON.stringify(props.scope)) return []
   return people.map(person => {
     const department = (person.department || '').split('/').filter(Boolean).pop()
     return {

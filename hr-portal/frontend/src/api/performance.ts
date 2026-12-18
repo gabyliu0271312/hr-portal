@@ -3726,6 +3726,7 @@ export interface PerformanceFocusGroupPayload {
 }
 
 export interface PerformanceFocusGroupOptions extends PerformanceEvaluatorOptions {
+  role_people?: Array<{ value: string; label: string; subLabel?: string }>
   fields: Array<{ key: string; label: string; operators: string[]; option_source: string }>
   people: Array<PersonAvatarFields & { value: string; label: string; sub_label?: string; department?: string | null; email?: string | null }>
   /** 序列树（职位族 → 职位类；value 口径：`族` / `族/类`） */
@@ -3899,6 +3900,10 @@ export const performanceFocusGroupApi = {
     const { data } = await api.get<PerformanceFocusGroupOverview>(`/performance/cycles/${cycleId}/focus-groups/overview`, { params: scope, suppressErrorToast: true })
     return data
   },
+  async searchFilterPeople(cycleId: number, groupId: number, field: 'leaderIds' | 'operator_ids', keyword: string, scope: PerformanceManagementScope): Promise<PerformanceFocusGroupOptions['people']> {
+    const { data } = await api.get<PerformanceFocusGroupOptions['people']>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/filter-people`, { params: { ...scope, field, keyword } })
+    return data
+  },
   async searchMemberCandidates(cycleId: number, groupId: number, keyword: string, scope: PerformanceManagementScope): Promise<PerformanceFocusGroupOptions['people']> {
     const { data } = await api.get<PerformanceFocusGroupOptions['people']>(`/performance/cycles/${cycleId}/focus-groups/${groupId}/member-candidates`, { params: { ...scope, keyword } })
     return data
@@ -3931,8 +3936,8 @@ export const performanceFocusGroupApi = {
     return data
   },
   async options(cycleId: number): Promise<PerformanceFocusGroupOptions> {
-    const { data } = await api.get<PerformanceFocusGroupOptions>(`/performance/cycles/${cycleId}/focus-groups/options`)
-    return data
+    const { data } = await api.get<Omit<PerformanceFocusGroupOptions, 'role_people'> & { role_people?: PerformanceFocusGroupOptions['people'] }>(`/performance/cycles/${cycleId}/focus-groups/options`)
+    return { ...data, role_people: data.role_people?.map(({ value, label, sub_label }) => ({ value, label, subLabel: sub_label })) }
   },
   async searchPeople(cycleId: number, keyword: string): Promise<PerformanceFocusGroupOptions['people']> {
     const { data } = await api.post<PerformanceFocusGroupOptions['people']>(`/performance/cycles/${cycleId}/focus-groups/people/query`, { keyword, exclude_dismissed: false })
