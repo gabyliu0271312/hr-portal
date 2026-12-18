@@ -18,4 +18,4 @@
 
 ## Active Technologies
 
-- [022 MVP 1 规划](specs/022-user-scoped-mcp-access/plan.md)：MCP 2025-06-18 Streamable HTTP、OAuth 2.1 授权码与 PKCE S256。仅用合成数据隔离验收，未启用真实接入。
+- [022 产品规格](specs/022-user-scoped-mcp-access/spec.md)：各期在 `mvpN/` 独立规划和验收。[MVP 1](specs/022-user-scoped-mcp-access/mvp1/plan.md) 仅完成合成隔离验收；[MVP 2](specs/022-user-scoped-mcp-access/mvp2/plan.md) 规划正式花名册查询，未启用真实接入。执行前按[本期任务与 AI 总控约定](specs/022-user-scoped-mcp-access/mvp2/tasks.md#六窗口开工表)核对授权、工作树、主责窗口和验收依赖。
