@@ -33,14 +33,15 @@ def execution_fingerprint(report):
 
 async def require_authorized_report_readiness(report, user, db):
     from app.datasets.models import DataSet
-    from app.datasets.router import _can_consume
+    from app.datasets.router import _can_consume, _can_use_model_sources
     from app.datasets.authorization_contract import execution_readiness
     from app.warehouse.service.release_gate import check_dataset_release
 
     if user is None:
         raise HTTPException(403, detail={"code": "authorized_subject_required", "message": "缺少当前执行主体"})
     dataset = await db.get(DataSet, report.dataset_id)
-    if dataset is None or not await _can_consume(user, dataset, db):
+    if (dataset is None or not await _can_consume(user, dataset, db)
+            or not await _can_use_model_sources(db, user, model_id=dataset.id)):
         raise HTTPException(403, detail={"code": "authorized_dataset_denied", "message": "当前数据集不可消费"})
     from sqlalchemy import select, or_, literal
     from app.push.models import PushTarget
@@ -409,7 +410,7 @@ async def _execute_authorized_detail(report, channel, query, readiness):
     budget = query.get("execution_budget")
     if budget is not None:
         budget.check(rows=total)
-    statement = statements["export"].limit(budget.max_rows + 1) if budget is not None else (statements["preview"] if channel == "run" else statements["export"])
+    statement = statements["export"].limit(budget.max_rows + 1) if budget is not None else (statements["preview"] if channel in {"run", "model_preview"} else statements["export"])
     rows = (await query["db"].execute(statement)).mappings().all()
     if budget is not None:
         budget.check(rows=len(rows))
@@ -463,11 +464,43 @@ async def run_audited_dataset_query(*, channel, report_id=None, report=None, **q
     return await _run_audited_dataset_query(channel=channel, report_id=report_id, report=report, **query)
 
 
+async def _uses_approved_conversion(db, dataset_id):
+    from sqlalchemy import select
+    from app.datasets.models import DataSetTable
+    from app.warehouse.models import WarehouseConversionApproval, WarehouseConversionRun
+
+    sources = select(DataSetTable.table_name).where(DataSetTable.dataset_id == dataset_id)
+    approved = select(WarehouseConversionApproval.id).join(
+        WarehouseConversionRun, WarehouseConversionRun.id == WarehouseConversionApproval.run_id
+    ).where(WarehouseConversionRun.target_table.in_(sources)).limit(1)
+    return await db.scalar(approved) is not None
+
+
 async def _run_audited_dataset_query(*, channel, report_id=None, report=None, **query):
     if report is None and report_id is not None:
         report = await query["db"].get(Report, report_id)
         if report is None:
             raise HTTPException(404, detail="报表不存在")
+    if channel == "model_preview":
+        from app.datasets.models import DataSet, DataProductAuthorizationContract
+        from app.reports.audit import record_authorized_scope_audit
+        from sqlalchemy import select
+
+        db = query["db"]
+        dataset = await db.get(DataSet, query["dataset_id"])
+        if (await _uses_approved_conversion(db, dataset.id) or await db.scalar(
+                select(DataProductAuthorizationContract.id).where(
+                    DataProductAuthorizationContract.dataset_id == dataset.id).limit(1)) is not None):
+            preview = Report(dataset_id=dataset.id, config={"columns": query["columns"]})
+            query_status = "failed"
+            try:
+                readiness = await require_authorized_report_readiness(preview, query["user"], db)
+                result = await _execute_authorized_detail(preview, channel, query, readiness)
+                query_status = "success"
+                return result
+            finally:
+                await record_authorized_scope_audit(user=query["user"], report=preview,
+                    channel=channel, query_status=query_status)
     if (getattr(report, "execution_version", None) or "legacy_v1") != "legacy_v1":
         from app.reports.audit import record_authorized_scope_audit
         query_status = "failed"
@@ -484,6 +517,8 @@ async def _run_audited_dataset_query(*, channel, report_id=None, report=None, **
     decisions = []
     query_status = "failed"
     try:
+        if channel == "run" and await _uses_approved_conversion(query["db"], query["dataset_id"]):
+            raise HTTPException(409, detail={"code": "execution_binding_required", "message": "受控转换输出需要有效的报表执行绑定"})
         result = await run_dataset_query(**query, scope_decisions_sink=decisions)
         query_status = "success"
         return result

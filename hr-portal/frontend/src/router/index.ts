@@ -372,8 +372,9 @@ const routes: RouteRecordRaw[] = [
         meta: { label: '成本中心映射', menuCode: 'warehouse.modeling', hideAside: true },
       },
       {
-        path: 'warehouse/modeling/quick',
-        redirect: '/warehouse/modeling/visual',
+        path: 'warehouse/modeling/quick/:id?',
+        name: 'WarehouseModelingQuick',
+        component: () => import('@/views/warehouse/WarehouseModelingQuick.vue'),
         meta: { label: '快速关联', menuCode: 'warehouse.modeling' },
       },
       {

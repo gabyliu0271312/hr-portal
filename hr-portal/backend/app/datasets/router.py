@@ -194,6 +194,35 @@ async def _to_out(ds: DataSet, db: AsyncSession) -> DatasetOut:
     )
 
 
+def _dataset_acl_filter(user):
+    roles = select(UserRole.role_id).join(Role, Role.id == UserRole.role_id).where(
+        UserRole.user_id == user.id, Role.is_active.is_(True))
+    grants = select(DataSetAcl.dataset_id).where(
+        (DataSetAcl.user_id == user.id) | DataSetAcl.role_id.in_(roles))
+    return (DataSet.created_by == user.id) | DataSet.id.in_(grants)
+
+
+def _model_sources(user, model_id=None, table_names=None):
+    from app.datasets.single_table import SINGLE_TABLE_ALIAS
+
+    names = table_names or select(DataSetTable.table_name).where(DataSetTable.dataset_id == model_id)
+    return select(DataSetTable.table_name, DataSet.is_active, _dataset_acl_filter(user).label("granted")).join_from(
+        DataSetTable, DataSet, DataSet.id == DataSetTable.dataset_id).where(
+        DataSetTable.alias == SINGLE_TABLE_ALIAS, DataSetTable.table_name.in_(names)
+    ).distinct(DataSetTable.table_name).order_by(DataSetTable.table_name, DataSet.id)
+
+
+async def _can_use_model_sources(db, user, *, model_id=None, table_names=None):
+    from app.permissions.scope_filter import _is_super_admin
+
+    rows = (await db.execute(_model_sources(user, model_id, table_names))).all()
+    if table_names and table_names != {row[0] for row in rows}:
+        return False
+    if any(not active for _, active, _ in rows):
+        return False
+    return all(granted for _, _, granted in rows) or await _is_super_admin(user, db)
+
+
 async def _can_access(user: User, ds: DataSet, db: AsyncSession) -> bool:
     """用户能否访问数据集配置或元数据（FR-MODEL-004）。"""
     if ds.created_by == user.id:
@@ -210,20 +239,18 @@ async def _can_access(user: User, ds: DataSet, db: AsyncSession) -> bool:
     )
     if not acls:
         return False
+    if any(acl.user_id == user.id for acl in acls):
+        return True
     user_role_ids = {
         r[0]
         for r in (
             await db.execute(
-                select(UserRole.role_id).where(UserRole.user_id == user.id)
+                select(UserRole.role_id).join(Role, Role.id == UserRole.role_id).where(
+                    UserRole.user_id == user.id, Role.is_active.is_(True))
             )
         ).all()
     }
-    for a in acls:
-        if a.user_id == user.id:
-            return True
-        if a.role_id and a.role_id in user_role_ids:
-            return True
-    return False
+    return any(acl.role_id in user_role_ids for acl in acls)
 
 
 async def _can_consume(user: User, ds: DataSet, db: AsyncSession) -> bool:

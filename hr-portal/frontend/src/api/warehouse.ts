@@ -313,6 +313,7 @@ export interface PreviewSummary {
 
 /** 预览结果 */
 export interface PreviewResult {
+  error?: string
   items: Record<string, unknown>[]
   columns: string[]
   summary: PreviewSummary
@@ -483,9 +484,32 @@ export function updateModel(id: number, payload: ModelUpdatePayload): Promise<Mo
   return api.patch(`/warehouse/models/${id}`, payload).then(r => r.data)
 }
 
-/** 发布模型（返回简化结构：{id, status, version}） */
-export function publishModel(id: number): Promise<ModelMutationResult> {
-  return api.post(`/warehouse/models/${id}/publish`).then(r => r.data)
+function submitModelRelease(id: number, action: 'publish' | 'release', expectedVersion: number): Promise<DatasetReleaseReadiness> {
+  const transforms = api.defaults.transformResponse || []
+  return api.post(`/warehouse/models/${id}/${action}`, { expected_version: expectedVersion }, {
+    suppressErrorToast: true,
+    transformResponse: [...(Array.isArray(transforms) ? transforms : [transforms]), data => {
+      if (Array.isArray(data?.detail?.issues)) data.issues = data.detail.issues
+      return data
+    }],
+  }).then(r => r.data)
+}
+
+export function modelRejection(cause: any, fallback: string) {
+  const data = cause?.response?.data
+  let detail = data?.detail
+  if (typeof detail === 'string' && detail.startsWith('{')) {
+    try { detail = JSON.parse(detail) } catch {}
+  }
+  const issues = detail?.issues ?? data?.issues
+  return {
+    message: (typeof detail === 'string' ? detail : detail?.message) || fallback,
+    issues: Array.isArray(issues) ? issues as DatasetReadinessIssue[] : [],
+  }
+}
+
+export function publishModel(id: number, expectedVersion: number) {
+  return submitModelRelease(id, 'publish', expectedVersion)
 }
 
 /** 归档模型 */
@@ -611,7 +635,7 @@ export function approveConversion(id: number, payload: { expected_run_id: number
 }
 
 export function releaseModel(id: number, expectedVersion: number): Promise<DatasetReleaseReadiness> {
-  return api.post(`/warehouse/models/${id}/release`, { expected_version: expectedVersion }).then(r => r.data)
+  return submitModelRelease(id, 'release', expectedVersion)
 }
 export function listAuthorizationContracts(id: number): Promise<ProductAuthorizationContract[]> {
   return api.get(`/warehouse/models/${id}/authorization-contracts`).then(r => r.data)

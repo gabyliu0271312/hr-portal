@@ -47,7 +47,7 @@ describe('WarehouseAuthorizationContractForm', () => {
     role.vm.$emit('update:modelValue', 'allocation_fact')
     role.vm.$emit('change', 'allocation_fact')
     await flushPromises()
-    const center = wrapper.findAllComponents(ElCheckbox).find(item => item.text() === '批准中心汇总')!
+    const center = wrapper.findAllComponents(ElCheckbox).find(item => item.text() === '允许中心汇总')!
     center.vm.$emit('update:modelValue', true)
     await flushPromises()
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
@@ -70,7 +70,7 @@ describe('WarehouseAuthorizationContractForm', () => {
     role.vm.$emit('update:modelValue', 'allocation_fact')
     role.vm.$emit('change', 'allocation_fact')
     await flushPromises()
-    wrapper.findAllComponents(ElCheckbox).find(item => item.text() === '批准中心汇总')!.vm.$emit('update:modelValue', true)
+    wrapper.findAllComponents(ElCheckbox).find(item => item.text() === '允许中心汇总')!.vm.$emit('update:modelValue', true)
     await flushPromises()
     await wrapper.get('input[aria-label="allocation中心键"]').setValue('cc_code')
     role.vm.$emit('update:modelValue', 'person_fact')
@@ -85,7 +85,7 @@ describe('WarehouseAuthorizationContractForm', () => {
     await fill(wrapper)
     wrapper.getComponent(ElSwitch).vm.$emit('update:modelValue', false)
     await flushPromises()
-    expect(wrapper.text()).toContain('旧合同模式不支持多事实')
+    expect(wrapper.text()).toContain('旧声明格式不支持多事实')
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
     expect(api.create).not.toHaveBeenCalled()
   })

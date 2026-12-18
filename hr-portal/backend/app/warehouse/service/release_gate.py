@@ -252,7 +252,7 @@ async def get_dataset_release_health(db, dataset_id):
     )
 
 
-async def request_dataset_release(db, dataset_id, expected_version, user):
+async def request_dataset_release(db, dataset_id, expected_version, user, *, commit=True):
     from datetime import UTC, datetime
     from app.datasets.router import _can_access
     from app.datasets.authorization_contract import permission_mapping_readiness
@@ -301,7 +301,10 @@ async def request_dataset_release(db, dataset_id, expected_version, user):
                            "previous_status": previous_status, "status": "published",
                            "contract_id": mapping.contract_id, "contract_version": mapping.contract_version},
         ))
-        await db.commit()
+        if commit:
+            await db.commit()
+        else:
+            await db.flush()
         return readiness.model_copy(update={"dataset_status": "published"})
     except Exception:
         await db.rollback()

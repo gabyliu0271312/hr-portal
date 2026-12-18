@@ -2,10 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Refresh, View, Lock, Clock, ArrowDown } from '@element-plus/icons-vue'
+import { Search, Refresh, View, Lock, Clock, ArrowDown } from '@element-plus/icons-vue'
 import { listModels, archiveModel, type ModelListItem } from '@/api/warehouse'
 import { api } from '@/api/client'
 import { datasetsApi } from '@/api/datasets'
+import PermissionButton from '@/components/PermissionButton.vue'
 import AclEditor, { type AclRow } from '@/components/AclEditor.vue'
 import ScheduleConfigDialog from '@/components/common/ScheduleConfigDialog.vue'
 import { useUserStore } from '@/stores/user'
@@ -185,7 +186,10 @@ onMounted(loadWithStrategies)
               <el-button :icon="Refresh" size="small" @click="(page=1,keyword='',statusFilter='',load())">重置</el-button>
             </el-form-item>
           </el-form>
-          <el-button v-if="userStore.hasOp('warehouse.assets','C')" type="primary" :icon="Plus" @click="goCreate">快速建模</el-button>
+          <div>
+            <PermissionButton menu="warehouse.assets" op="C" @click="router.push('/warehouse/modeling/quick')">快捷建模</PermissionButton>
+            <PermissionButton menu="warehouse.assets" op="C" type="primary" @click="goCreate">可视建模</PermissionButton>
+          </div>
         </div>
       </el-card>
 
@@ -228,6 +232,7 @@ onMounted(loadWithStrategies)
                 <el-button text size="small">更多<el-icon style="margin-left: 2px"><ArrowDown /></el-icon></el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
+                    <el-dropdown-item v-if="row.table_count <= 2" @click="router.push(`/warehouse/modeling/quick/${row.id}`)">快捷建模</el-dropdown-item>
                     <el-dropdown-item :icon="Clock" @click="openSchedule(row)">构建设置</el-dropdown-item>
                     <el-dropdown-item v-if="userStore.hasOp('warehouse.assets','U')" :icon="Lock" @click="openAcl(row)">访问授权</el-dropdown-item>
                     <el-dropdown-item

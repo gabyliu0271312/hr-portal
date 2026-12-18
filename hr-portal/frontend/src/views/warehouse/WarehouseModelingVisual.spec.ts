@@ -3,23 +3,27 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import WarehouseModelingVisual from './WarehouseModelingVisual.vue'
+import WarehouseModelingQuick from './WarehouseModelingQuick.vue'
+import { api } from '@/api/client'
 import WarehouseModelReadinessPanel from '@/components/warehouse/WarehouseModelReadinessPanel.vue'
 import PermissionButton from '@/components/PermissionButton.vue'
 
 const mocks = vi.hoisted(() => ({
-  get: vi.fn(), release: vi.fn(), confirm: vi.fn(), refresh: vi.fn(), push: vi.fn(),
+  get: vi.fn(), release: vi.fn(), publish: vi.fn(), update: vi.fn(), saveFields: vi.fn(), confirm: vi.fn(), refresh: vi.fn(), push: vi.fn(),
   readiness: vi.fn(), conversion: vi.fn(), authorization: vi.fn(),
   contracts: vi.fn(), standardFields: vi.fn(), preview: vi.fn(), previewV2: vi.fn(),
 }))
 vi.mock('element-plus', () => ({
+  ElButton: 'button',
   ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   ElMessageBox: { confirm: mocks.confirm },
 }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '4' } }), useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: mocks.push }) }))
 const editable = ref(true)
 vi.mock('@/stores/user', () => ({ useUserStore: () => ({ menus: [{ code: 'warehouse.assets' }], hasOp: () => editable.value }) }))
-vi.mock('@/api/warehouse', () => ({
-  getModel: mocks.get, releaseModel: mocks.release, updateModel: vi.fn(), createModel: vi.fn(), saveOutputFields: vi.fn(),
+vi.mock('@/api/warehouse', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/warehouse')>(),
+  getModel: mocks.get, releaseModel: mocks.release, publishModel: mocks.publish, updateModel: mocks.update, createModel: vi.fn(), saveOutputFields: mocks.saveFields,
   previewModel: mocks.preview, previewModelV2: mocks.previewV2,
   getReleaseReadiness: mocks.readiness, getConversionReadiness: mocks.conversion,
   getPermissionMappingReadiness: mocks.authorization, listAuthorizationContracts: mocks.contracts, getAuthorizationExecutionReadiness: vi.fn(() => { throw new Error('建模校验不得调用当前用户运行检查') }),
@@ -38,6 +42,7 @@ const stubs = {
   'el-table': true, 'el-table-column': true, 'el-drawer': true, 'el-dialog': true,
   'el-form': true, 'el-form-item': true, 'el-switch': true, 'el-checkbox': true,
   'el-tag': wrap, 'el-icon': wrap, 'el-descriptions': wrap, 'el-descriptions-item': wrap,
+  'el-card': wrap, 'el-steps': wrap, 'el-step': true, 'el-divider': true,
   PermissionButton,
 }
 const readinessStub = {
@@ -70,6 +75,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   editable.value = true
   mocks.get.mockResolvedValue({ ...model })
+  mocks.publish.mockResolvedValue({ eligible: true, dataset_status: 'published' })
   mocks.release.mockResolvedValue({ eligible: true, dataset_status: 'published' })
   mocks.confirm.mockResolvedValue(undefined)
   mocks.refresh.mockResolvedValue(undefined)
@@ -82,7 +88,133 @@ beforeEach(() => {
   mocks.standardFields.mockResolvedValue([])
 })
 
+async function quickPage(data: object) {
+  mocks.get.mockResolvedValue(data)
+  const wrapper = shallowMount(WarehouseModelingQuick, { global: {
+    stubs: { ...stubs, WarehouseModelReadinessPanel, WarehouseAuthorizationContractForm: true }, directives: { loading: () => {} },
+  } })
+  await flushPromises()
+  return wrapper
+}
+const single = { ...model, tables: [{ alias: 'fact', table_name: 'dwd_fact' }] }
+const pair = { ...model, tables: [...single.tables, { alias: 'org', table_name: 'dwd_org' }], relations: [
+  { left_alias: 'fact', right_alias: 'org', join_type: 'left', cardinality: 'N:1', keys: [{ left: 'dept', right: 'id' }] },
+] }
+
+describe('R17 quick modeling', () => {
+  it.each([single, pair])('reopens $name for checks and publishes the displayed version without preview or rewriting outputs', async data => {
+    const wrapper = await quickPage(data)
+    expect(wrapper.text()).toContain('权限字段与关联路径检查通过')
+    expect(mocks.authorization).toHaveBeenCalledWith(4)
+    mocks.get.mockResolvedValue({ ...data, version: 7 })
+    await button(wrapper, '发布模型').trigger('click')
+    await flushPromises()
+    expect(mocks.publish).toHaveBeenCalledWith(4, 3)
+    expect(mocks.preview).not.toHaveBeenCalled()
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.saveFields).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledWith('/warehouse/modeling')
+    wrapper.unmount()
+  })
+
+  it('requires a successful output save and uses the saved configuration version', async () => {
+    const wrapper = await quickPage(pair)
+    const field = { source_alias: 'fact', source_column: 'staff', output_code: 'staff', output_label: '员工' }
+    ;(wrapper.vm as any).outputFields.push(field)
+    await flushPromises()
+    expect(button(wrapper, '发布模型').attributes('disabled')).toBeDefined()
+    mocks.saveFields.mockRejectedValueOnce({ response: { status: 403, data: { detail: '保存被拒绝' } } })
+    await button(wrapper, '保存草稿').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('保存被拒绝')
+    expect(button(wrapper, '发布模型').attributes('disabled')).toBeDefined()
+    expect(mocks.publish).not.toHaveBeenCalled()
+    mocks.get.mockResolvedValue({ ...pair, version: 5, output_fields: [field] })
+    await button(wrapper, '保存草稿').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('v5')
+    await button(wrapper, '发布模型').trigger('click')
+    await flushPromises()
+    expect(mocks.publish).toHaveBeenCalledWith(4, 5)
+    expect(mocks.saveFields).toHaveBeenCalledTimes(2)
+    expect(mocks.preview).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('does not allow a complex join to be overwritten', async () => {
+    const wrapper = await quickPage({ ...pair, relations: [...pair.relations, ...pair.relations] })
+    expect(wrapper.text()).toContain('请返回列表使用可视建模')
+    expect(button(wrapper, '发布模型')).toBeUndefined()
+    expect(mocks.authorization).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('clears old preview on denial and still allows a separately checked publish request', async () => {
+    const wrapper = await quickPage(single)
+    mocks.preview.mockResolvedValueOnce({ columns: ['code'], items: [], summary: { result_count: 173 } })
+    await button(wrapper, '预览数据').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('173')
+    mocks.preview.mockRejectedValueOnce({ response: { status: 403, data: { detail: { message: '无预览权限' } } } })
+    await button(wrapper, '预览数据').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('173')
+    expect(wrapper.text()).toContain('无预览权限')
+    mocks.publish.mockRejectedValueOnce({ response: { status: 409, data: { detail: '发布未通过', issues: [{ code: 'missing', target_code: 'staff', message: '绑定失效' }] } } })
+    await button(wrapper, '发布模型').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('发布未通过')
+    expect(wrapper.text()).toContain('staff：绑定失效')
+    expect(mocks.publish).toHaveBeenCalledOnce()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('cannot publish after failing to read a model', async () => {
+    mocks.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: '缺少模型资源权' } } })
+    const wrapper = await quickPage(single)
+    expect(wrapper.text()).toContain('缺少模型资源权')
+    expect(button(wrapper, '发布模型')).toBeUndefined()
+    wrapper.unmount()
+  })
+})
+
+describe('R17 release requests', () => {
+  it.each(['publish', 'release'] as const)('posts expected_version to %s and preserves issues through the client interceptor', async action => {
+    const actual = await vi.importActual<typeof import('@/api/warehouse')>('@/api/warehouse')
+    const original = api.defaults.adapter
+    const issue = { code: 'missing', message: '需要确认' }
+    const adapter = vi.fn(async config => { throw { config, response: { status: 409, data: { detail: { message: '拒绝', issues: [issue] } } } } })
+    api.defaults.adapter = adapter
+    try {
+      const submit = action === 'publish' ? actual.publishModel : actual.releaseModel
+      await expect(submit(4, 3)).rejects.toMatchObject({ response: { data: { detail: '拒绝', issues: [issue] } } })
+      expect(adapter.mock.calls[0][0]).toMatchObject({ method: 'post', url: `/warehouse/models/4/${action}`, data: JSON.stringify({ expected_version: 3 }) })
+    } finally { api.defaults.adapter = original }
+  })
+})
+
 describe('R17 model validation and direct publishing', () => {
+  it('clears old preview results on denial, then continues to configuration checks', async () => {
+    const wrapper = await page()
+    await button(wrapper, '上一步').trigger('click')
+    expect(mocks.preview).not.toHaveBeenCalled()
+    mocks.preview.mockResolvedValueOnce({ columns: [], items: [], summary: { main_count: 173 } })
+    await button(wrapper, '预览数据').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('173')
+    mocks.preview.mockRejectedValueOnce({ response: { status: 403, data: { detail: '无预览权限' } } })
+    await button(wrapper, '预览数据').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('173')
+    expect(wrapper.text()).toContain('无预览权限')
+    expect(mocks.previewV2).toHaveBeenCalledOnce()
+    await button(wrapper, '下一步').trigger('click')
+    expect(button(wrapper, '发布').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('keeps a validation step and publishes without a child publish method or a passing client snapshot', async () => {
     const wrapper = await page()
     expect(wrapper.text()).toContain('建模校验')
@@ -93,7 +225,10 @@ describe('R17 model validation and direct publishing', () => {
     await button(wrapper, '发布').trigger('click')
     await flushPromises()
     expect(mocks.release).toHaveBeenCalledTimes(1)
-    expect(mocks.release).toHaveBeenCalledWith(4, 7)
+    expect(mocks.release).toHaveBeenCalledWith(4, 3)
+    expect(mocks.preview).not.toHaveBeenCalled()
+    expect(mocks.previewV2).not.toHaveBeenCalled()
+    expect(mocks.get.mock.invocationCallOrder[1]).toBeGreaterThan(mocks.release.mock.invocationCallOrder[0])
     expect(mocks.refresh).toHaveBeenCalledOnce()
     expect(button(wrapper, '重新发布').exists()).toBe(true)
     expect(ElMessage.success).toHaveBeenCalledTimes(1)
@@ -245,13 +380,38 @@ describe('R17 model checks remain read-only until an explicit governance action'
     wrapper.unmount()
   })
 
+  it('rejects refreshed evidence from a newer model rather than silently changing the publication version', async () => {
+    mocks.get.mockResolvedValueOnce({ ...model, version: 7 })
+    const wrapper = panel()
+    await flushPromises()
+    expect(wrapper.text()).toContain('模型版本已变化')
+    expect(wrapper.text()).not.toContain('来源转换证据有效')
+    expect(wrapper.emitted('ready')?.at(-1)).toEqual([false])
+    wrapper.unmount()
+  })
+
+  it('does not claim success on an empty rejected conversion or field check', async () => {
+    mocks.readiness.mockResolvedValueOnce({ eligible: false, fields_eligible: false, issues: [] })
+    mocks.conversion.mockResolvedValueOnce({ eligible: false, issues: [] })
+    const wrapper = panel()
+    await flushPromises()
+    expect(wrapper.text()).toContain('字段与结构尚未通过检查')
+    expect(wrapper.text()).toContain('来源转换证据尚未通过检查')
+    expect(wrapper.emitted('ready')?.at(-1)).toEqual([false])
+    wrapper.unmount()
+  })
+
   it('clears previous results and never reports an empty successful check after refresh fails', async () => {
+    mocks.contracts.mockResolvedValueOnce([{ contract_version: 3, id: 1, status: 'draft' }])
     const wrapper = panel()
     await flushPromises()
     expect(wrapper.emitted('ready')?.at(-1)).toEqual([true])
+    expect(wrapper.text()).toContain('声明 v3')
     mocks.readiness.mockRejectedValueOnce({ response: { status: 403 } })
     await button(wrapper, '重新检查').trigger('click')
     await flushPromises()
+    expect(wrapper.text()).not.toContain('声明 v3')
+    expect(wrapper.text()).not.toContain('使声明生效')
     expect(wrapper.text()).toContain('无权查看建模校验结果')
     expect(wrapper.text()).toContain('尚未取得字段检查结果')
     expect(wrapper.text()).not.toContain('权限字段与关联路径检查通过')

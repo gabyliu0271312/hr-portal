@@ -549,7 +549,7 @@ async def test_scope_configuration_error_propagates_without_export_or_push(chann
         config={"columns": ["r.amount"]}, last_run_at=None, run_count=0,
     )
     db = SimpleNamespace(get=AsyncMock(side_effect=lambda model, *_: DataSet(id=15, created_by=7, is_active=True, status="published") if model is DataSet else report if model.__name__ == "Report" else owner),
-                         commit=AsyncMock())
+                         scalar=AsyncMock(return_value=None), commit=AsyncMock())
     error = HTTPException(status_code=409, detail="[REPORT_SCOPE_CONFIGURATION_INVALID] 数据范围配置未完成，请联系管理员")
     async def denied_query(**kwargs):
         kwargs["scope_decisions_sink"].append({
@@ -620,7 +620,7 @@ async def test_successful_query_scope_audit_uses_actual_actor_and_channel(channe
     )
     db = SimpleNamespace(
         get=AsyncMock(side_effect=lambda model, *_: DataSet(id=15, created_by=7, is_active=True, status="published") if model is DataSet else report if model.__name__ == "Report" else owner),
-        commit=AsyncMock(),
+        scalar=AsyncMock(return_value=None), commit=AsyncMock(),
     )
     async def query(**kwargs):
         kwargs["scope_decisions_sink"].append({
@@ -682,9 +682,11 @@ async def test_preview_queries_use_scope_audit_without_exposing_decisions(channe
     from app.warehouse.service.assets import WarehouseService
 
     user = SimpleNamespace(id=4)
-    dataset = SimpleNamespace(id=15, scope_strategy=None)
+    dataset = SimpleNamespace(id=15, scope_strategy=None, status="published", is_active=True, release_version=0)
     report = SimpleNamespace(id=17, dataset_id=15, scope_strategy=None)
     class PreviewDb:
+        async def scalar(self, stmt):
+            return None
         async def get(self, model, object_id):
             return report if model.__name__ == "Report" else dataset
         async def execute(self, stmt):

@@ -868,6 +868,42 @@ async def get_asset_sync_history(
 
 # ==================== 数据模型 ====================
 
+async def _require_model_access(model_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
+    from app.datasets.models import DataSet
+    from app.datasets.router import _dataset_acl_filter, _model_sources
+    from app.permissions.scope_filter import _is_super_admin
+
+    sources = _model_sources(user, model_id).subquery()
+    query = select(DataSet, _dataset_acl_filter(user), sources.c.is_active, sources.c.granted).outerjoin_from(
+        DataSet, sources, DataSet.id == model_id).where(DataSet.id == model_id)
+    rows = (await db.execute(query)).all()
+    if not rows:
+        raise HTTPException(404, detail="模型不存在")
+    granted = rows[0][1] and all(active is None or allowed for _, _, active, allowed in rows)
+    if any(active is False for _, _, active, _ in rows) or (not granted and not await _is_super_admin(user, db)):
+        raise HTTPException(403, detail={"code": "dataset_acl_denied", "message": "当前用户不具备数据集资源访问权"})
+    return rows[0][0]
+
+
+async def _require_model_sources(model_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
+    from app.datasets.router import _can_use_model_sources
+
+    if not await _can_use_model_sources(db, user, model_id=model_id):
+        raise HTTPException(403, detail={"code": "dataset_acl_denied", "message": "当前用户不具备数据集资源访问权"})
+
+
+async def _require_input_tables(db, user, tables, model_id=None):
+    from app.datasets.models import DataSetTable
+    from app.datasets.router import _can_use_model_sources
+
+    names = {table["table_name"] for table in tables or []}
+    if model_id and names:
+        names.difference_update((await db.scalars(select(DataSetTable.table_name).where(
+            DataSetTable.dataset_id == model_id))).all())
+    if names and not await _can_use_model_sources(db, user, table_names=names):
+        raise HTTPException(403, detail="当前用户不具备模型来源资源访问权")
+
+
 @router.get(
     "/models",
     summary="数据模型列表",
@@ -880,7 +916,7 @@ async def list_models(
     warehouse_layer: str | None = Query(None),
     subject_area: str | None = Query(None),
     keyword: str | None = Query(None),
-    _: User = Depends(current_user),
+    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """查询数据模型列表，支持分页和多条件筛选。
@@ -888,6 +924,7 @@ async def list_models(
     权限要求：warehouse.assets:V
     """
     return await _svc(db).list_models(
+        user=user,
         page=page, page_size=page_size,
         status=status, warehouse_layer=warehouse_layer,
         subject_area=subject_area, keyword=keyword,
@@ -909,6 +946,7 @@ async def create_model(
     Pydantic 校验：name 必填、字段长度、枚举值。
     权限要求：warehouse.assets:C
     """
+    await _require_input_tables(db, user, payload.model_dump()["tables"])
     try:
         result = await _svc(db).create_model(
             payload.model_dump(), user_id=user.id
@@ -922,7 +960,7 @@ async def create_model(
 @router.get(
     "/models/{model_id}",
     summary="数据模型详情",
-    dependencies=[Depends(require_op("warehouse.assets", "V"))],
+    dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)],
 )
 async def get_model(
     model_id: int,
@@ -942,11 +980,12 @@ async def get_model(
 @router.patch(
     "/models/{model_id}",
     summary="更新数据模型",
-    dependencies=[Depends(require_op("warehouse.assets", "U"))],
+    dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_access)],
 )
 async def update_model(
     model_id: int,
     payload: WarehouseModelUpdateIn,
+    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """更新数据模型元数据。
@@ -955,6 +994,7 @@ async def update_model(
     权限要求：warehouse.assets:U
     """
     data = payload.model_dump(exclude_unset=True)
+    await _require_input_tables(db, user, data.get("tables"), model_id)
     try:
         ds = await _svc(db).update_model(model_id, data)
     except ValueError as exc:
@@ -969,27 +1009,21 @@ async def update_model(
 @router.post(
     "/models/{model_id}/publish",
     summary="发布数据模型",
-    dependencies=[Depends(require_op("warehouse.assets", "U"))],
+    dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_sources)],
 )
 async def publish_model(
     model_id: int,
+    payload: DatasetReleaseIn,
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    """通过原发布按钮执行统一服务端准入并发布模型。"""
-    from app.datasets.models import DataSet
-    from app.warehouse.service.release_gate import request_dataset_release
-
-    dataset = await db.get(DataSet, model_id)
-    if dataset is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"模型不存在: {model_id}")
-    return await request_dataset_release(db, model_id, dataset.version, user)
+    return await release_dataset(model_id, payload, user, db)
 
 
 @router.post(
     "/models/{model_id}/archive",
     summary="归档数据模型",
-    dependencies=[Depends(require_op("warehouse.assets", "D"))],
+    dependencies=[Depends(require_op("warehouse.assets", "D")), Depends(_require_model_access)],
 )
 async def archive_model(
     model_id: int,
@@ -1009,7 +1043,7 @@ async def archive_model(
 @router.get(
     "/models/{model_id}/output-fields",
     summary="输出字段列表",
-    dependencies=[Depends(require_op("warehouse.assets", "V"))],
+    dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)],
 )
 async def get_output_fields(
     model_id: int,
@@ -1030,7 +1064,7 @@ async def get_output_fields(
 @router.put(
     "/models/{model_id}/output-fields",
     summary="保存输出字段",
-    dependencies=[Depends(require_op("warehouse.assets", "U"))],
+    dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_access)],
 )
 async def save_output_fields(
     model_id: int,
@@ -1055,7 +1089,7 @@ async def save_output_fields(
 @router.post(
     "/models/{model_id}/preview",
     summary="模型预览",
-    dependencies=[Depends(require_op("warehouse.assets", "V"))],
+    dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)],
 )
 async def preview_model(
     model_id: int,
@@ -2082,13 +2116,13 @@ async def tree_health(kind: str = Query(..., pattern="^(org|cost_center)$"), db:
 
 # ==================== 数据产品授权合同 (X2122 local) ====================
 
-@router.get("/models/{model_id}/authorization-contracts", response_model=list[ProductAuthorizationOut], dependencies=[Depends(require_op("warehouse.assets", "V"))])
+@router.get("/models/{model_id}/authorization-contracts", response_model=list[ProductAuthorizationOut], dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)])
 async def list_authorization_contracts(model_id: int, db: AsyncSession = Depends(get_session)):
     from app.datasets.authorization_contract import list_contracts
     return await list_contracts(db, model_id)
 
 
-@router.get("/models/{model_id}/standard-fields", dependencies=[Depends(require_op("warehouse.assets", "V"))])
+@router.get("/models/{model_id}/standard-fields", dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)])
 async def list_model_standard_fields(model_id: int, db: AsyncSession = Depends(get_session)):
     """数据集的输出标准字段映射；供合同编辑器选择标准字段身份。"""
     from app.datasets.authorization_contract import _confirmed_output_bindings
@@ -2111,28 +2145,28 @@ async def list_model_standard_fields(model_id: int, db: AsyncSession = Depends(g
     return result
 
 
-@router.post("/models/{model_id}/authorization-contracts", response_model=ProductAuthorizationOut, status_code=201, dependencies=[Depends(require_op("warehouse.assets", "U"))])
+@router.post("/models/{model_id}/authorization-contracts", response_model=ProductAuthorizationOut, status_code=201, dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_access)])
 async def create_authorization_contract(model_id: int, payload: ProductAuthorizationCreateIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
     from app.datasets.authorization_contract import create_contract
     return await create_contract(db, model_id, payload, user)
 
 
-@router.put("/models/{model_id}/authorization-contracts/{contract_id}", response_model=ProductAuthorizationOut, dependencies=[Depends(require_op("warehouse.assets", "U"))])
+@router.put("/models/{model_id}/authorization-contracts/{contract_id}", response_model=ProductAuthorizationOut, dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_access)])
 async def update_authorization_contract(model_id: int, contract_id: int, payload: ProductAuthorizationUpdateIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
     from app.datasets.authorization_contract import update_contract
     return await update_contract(db, model_id, contract_id, payload, user)
 
 
-@router.post("/models/{model_id}/authorization-contracts/{contract_id}/approve", response_model=ProductAuthorizationOut, dependencies=[Depends(require_op("warehouse.assets", "U"))])
+@router.post("/models/{model_id}/authorization-contracts/{contract_id}/approve", response_model=ProductAuthorizationOut, dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_access)])
 async def approve_authorization_contract(model_id: int, contract_id: int, payload: ProductAuthorizationActionIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
     from app.datasets.authorization_contract import approve_contract
     return await approve_contract(db, model_id, contract_id, payload, user)
 
 
-@router.get("/models/{model_id}/permission-mapping-readiness", response_model=PermissionMappingReadinessOut, dependencies=[Depends(require_op("warehouse.assets", "V"))])
+@router.get("/models/{model_id}/permission-mapping-readiness", response_model=PermissionMappingReadinessOut, dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)])
 async def model_permission_mapping_readiness(model_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
     from app.datasets.authorization_contract import permission_mapping_readiness
-    return await permission_mapping_readiness(db, model_id, user)
+    return await permission_mapping_readiness(db, model_id)
 
 
 @router.get("/models/{model_id}/authorization-execution-readiness", response_model=AuthorizationExecutionReadinessOut, dependencies=[Depends(require_op("warehouse.assets", "V"))])
@@ -2141,14 +2175,14 @@ async def authorization_execution_readiness(model_id: int, user: User = Depends(
     return await execution_readiness(db, model_id, user)
 
 
-@router.post("/models/{model_id}/authorization-contracts/{contract_id}/retire", response_model=ProductAuthorizationOut, dependencies=[Depends(require_op("warehouse.assets", "U"))])
+@router.post("/models/{model_id}/authorization-contracts/{contract_id}/retire", response_model=ProductAuthorizationOut, dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_access)])
 async def retire_authorization_contract(model_id: int, contract_id: int, payload: ProductAuthorizationActionIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
     from app.datasets.authorization_contract import retire_contract
     return await retire_contract(db, model_id, contract_id, payload, user)
 
 
 @router.get("/models/{model_id}/conversion-readiness", response_model=ConversionReadinessOut,
-            dependencies=[Depends(require_op("warehouse.assets", "V"))])
+            dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_sources)])
 async def conversion_readiness_route(
     model_id: int,
     user: User = Depends(current_user),
@@ -2159,7 +2193,7 @@ async def conversion_readiness_route(
 
 
 @router.post("/models/{model_id}/conversion-readiness/approve", response_model=ConversionApprovalOut,
-             dependencies=[Depends(require_op("warehouse.assets", "U"))])
+             dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_sources)])
 async def approve_conversion_route(
     model_id: int,
     payload: ConversionApprovalIn,
@@ -2172,7 +2206,8 @@ async def approve_conversion_route(
 
 # ==================== 标准字段输出发布准入 (X2126 local) ====================
 
-@router.post("/models/{model_id}/execution-plan", response_model=ExecutionPlanOut, dependencies=[Depends(require_op("warehouse.assets", "V"))])
+@router.post("/models/{model_id}/execution-plan", response_model=ExecutionPlanOut,
+             dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)])
 async def compile_execution_plan_route(model_id: int, payload: ExecutionPlanIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
     from app.datasets.models import DataSet, DatasetOutputField
     from app.reports.execution_plan import compile_execution_plan
@@ -2195,21 +2230,21 @@ async def compile_execution_plan_route(model_id: int, payload: ExecutionPlanIn, 
 
 
 @router.get("/models/{model_id}/release-readiness", response_model=DatasetReleaseReadinessOut,
-            dependencies=[Depends(require_op("warehouse.assets", "V"))])
+            dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)])
 async def dataset_release_readiness(model_id: int, db: AsyncSession = Depends(get_session)):
     from app.warehouse.service.release_gate import check_dataset_release
     return await check_dataset_release(db, model_id)
 
 
 @router.get("/models/{model_id}/release-health", response_model=DatasetReleaseHealthOut,
-            dependencies=[Depends(require_op("warehouse.assets", "V"))])
+            dependencies=[Depends(require_op("warehouse.assets", "V")), Depends(_require_model_access)])
 async def dataset_release_health(model_id: int, db: AsyncSession = Depends(get_session)):
     from app.warehouse.service.release_gate import get_dataset_release_health
     return await get_dataset_release_health(db, model_id)
 
 
 @router.post("/models/{model_id}/release", response_model=DatasetReleaseReadinessOut,
-             dependencies=[Depends(require_op("warehouse.assets", "U"))])
+             dependencies=[Depends(require_op("warehouse.assets", "U")), Depends(_require_model_sources)])
 async def release_dataset(model_id: int, payload: DatasetReleaseIn,
                          user: User = Depends(current_user),
                          db: AsyncSession = Depends(get_session)):
@@ -2224,27 +2259,24 @@ async def release_dataset(model_id: int, payload: DatasetReleaseIn,
 @router.post(
     "/models/{model_id}/publish-v2",
     summary="V2 发布模型（含差异快照）",
-    dependencies=[Depends(require_op("warehouse.modeling", "U"))],
+    dependencies=[Depends(require_op("warehouse.modeling", "U")), Depends(_require_model_sources)],
 )
 async def publish_model_v2(
     model_id: int,
+    payload: DatasetReleaseIn,
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ):
-    """发布模型并记录版本历史快照。
-
-    每次发布生成一条 warehouse_model_versions 记录，
-    同时更新 datasets 的 version/diff_snapshot/published_at/published_by。
-    权限要求：warehouse.modeling:U
-    """
-    from app.datasets.models import DataSet, DataSetTable, DataSetRelation
-    ds = await db.get(DataSet, model_id)
-    if ds is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"模型不存在: {model_id}")
-
     from datetime import datetime as dt
+    from app.datasets.models import DataSet, DataSetTable, DataSetRelation
+    from app.warehouse.service.release_gate import request_dataset_release
+
+    await request_dataset_release(db, model_id, payload.expected_version, user, commit=False)
+    ds = await db.get(DataSet, model_id)
     now = dt.utcnow()
-    new_version = (ds.version or 0) + 1
+    last = await db.scalar(select(func.max(WarehouseModelVersion.version)).where(
+        WarehouseModelVersion.asset_type == "model", WarehouseModelVersion.model_id == model_id))
+    new_version = max(last or 0, ds.release_version - 1) + 1
 
     # 构建完整快照
     tables_q = select(DataSetTable).where(DataSetTable.dataset_id == model_id)
@@ -2252,17 +2284,7 @@ async def publish_model_v2(
     tables_rows = (await db.execute(tables_q)).scalars().all()
     relations_rows = (await db.execute(relations_q)).scalars().all()
 
-    # output_fields 表可能不在 datasets 模块（shard），用 raw SQL 兜底
-    from sqlalchemy import text as sa_text
-    fields_rows = []
-    try:
-        fields_rows_result = await db.execute(
-            sa_text("SELECT * FROM dataset_output_fields WHERE dataset_id = :did ORDER BY id"),
-            {"did": model_id},
-        )
-        fields_rows = fields_rows_result.fetchall()
-    except Exception:
-        pass
+    fields_rows = await _svc(db).get_output_fields(model_id)
 
     snapshot = {
         "model": {
@@ -2283,10 +2305,7 @@ async def publish_model_v2(
             }
             for r in relations_rows
         ],
-        "output_fields": [
-            {c: getattr(r, c, None) for c in r._mapping.keys()}
-            for r in fields_rows
-        ],
+        "output_fields": fields_rows,
     }
 
     diff = {
@@ -2297,7 +2316,7 @@ async def publish_model_v2(
 
     # 写入版本历史
     ver = WarehouseModelVersion(
-        model_id=model_id,
+        model_id=model_id, asset_type="model", asset_id=model_id,
         version=new_version,
         status="published",
         snapshot=snapshot,
@@ -2307,11 +2326,6 @@ async def publish_model_v2(
     )
     db.add(ver)
 
-    # 更新主表
-    ds.status = "published"
-    ds.published_at = now
-    ds.published_by = user.id
-    ds.version = new_version
     ds.diff_snapshot = diff
 
     await db.commit()
@@ -2324,7 +2338,7 @@ async def publish_model_v2(
     "/models/{model_id}/versions",
     summary="模型版本历史",
     response_model=list[ModelVersionOut],
-    dependencies=[Depends(require_op("warehouse.modeling", "V"))],
+    dependencies=[Depends(require_op("warehouse.modeling", "V")), Depends(_require_model_access)],
 )
 async def list_model_versions(model_id: int, db: AsyncSession = Depends(get_session)):
     """获取模型版本历史列表（按版本号降序）。
@@ -2338,7 +2352,7 @@ async def list_model_versions(model_id: int, db: AsyncSession = Depends(get_sess
 
     q = (
         select(WarehouseModelVersion)
-        .where(WarehouseModelVersion.model_id == model_id)
+        .where(WarehouseModelVersion.model_id == model_id, WarehouseModelVersion.asset_type == "model")
         .order_by(WarehouseModelVersion.version.desc())
     )
     rows = (await db.execute(q)).scalars().all()
@@ -2367,11 +2381,12 @@ async def list_model_versions(model_id: int, db: AsyncSession = Depends(get_sess
 @router.post(
     "/models/{model_id}/rollback",
     summary="回滚模型版本",
-    dependencies=[Depends(require_op("warehouse.modeling", "U"))],
+    dependencies=[Depends(require_op("warehouse.modeling", "U")), Depends(_require_model_access)],
 )
 async def rollback_model(
     model_id: int,
     payload: ModelVersionRollbackIn,
+    user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
 ):
     """回滚模型到指定版本。
@@ -2382,6 +2397,7 @@ async def rollback_model(
     """
     from app.datasets.models import DataSet, DataSetTable, DataSetRelation
     from sqlalchemy import text as sa_text
+    from sqlalchemy.exc import IntegrityError
 
     ds = await db.get(DataSet, model_id)
     if ds is None:
@@ -2392,6 +2408,7 @@ async def rollback_model(
         select(WarehouseModelVersion)
         .where(
             WarehouseModelVersion.model_id == model_id,
+            WarehouseModelVersion.asset_type == "model",
             WarehouseModelVersion.version == payload.target_version,
         )
     )
@@ -2403,6 +2420,7 @@ async def rollback_model(
         )
 
     snap = target_ver.snapshot or {}
+    await _require_input_tables(db, user, snap.get("tables"), model_id)
 
     # 恢复模型元数据
     model_meta = snap.get("model", {})
@@ -2439,22 +2457,19 @@ async def rollback_model(
             keys=r.get("keys", []),
         ))
 
-    # 恢复 output_fields: 先删后插
-    await db.execute(sa_text("DELETE FROM dataset_output_fields WHERE dataset_id = :did"), {"did": model_id})
-    for of_row in snap.get("output_fields", []):
-        row_dict = {k: v for k, v in of_row.items() if k not in ("id", "created_at", "updated_at")}
-        row_dict["dataset_id"] = model_id
-        # 用 raw INSERT 避免不同模块的模型差异
-        cols = ", ".join(row_dict.keys())
-        placeholders = ", ".join(f":{k}" for k in row_dict)
-        try:
-            await db.execute(sa_text(f"INSERT INTO dataset_output_fields ({cols}) VALUES ({placeholders})"), row_dict)
-        except Exception:
-            pass
+    next_version = ds.version + 1
+    try:
+        fields = [DatasetOutputFieldIn.model_validate({
+            key: value for key, value in row.items() if key not in {"id", "dataset_id", "created_at", "updated_at"}
+        }).model_dump() for row in snap["output_fields"]]
+        await db.flush()
+        await _svc(db).save_output_fields(model_id, fields)
+    except (KeyError, ValueError, IntegrityError) as exc:
+        await db.rollback()
+        raise HTTPException(409, detail="历史输出无效或存在确认绑定，无法覆盖当前模型") from exc
 
-    # 更新版本号
-    ds.version = payload.target_version
-    ds.status = target_ver.status or "published"
+    ds.version = next_version
+    ds.status = "draft"
     ds.diff_snapshot = target_ver.diff_snapshot
 
     await db.commit()
@@ -2466,7 +2481,7 @@ async def rollback_model(
 @router.post(
     "/models/{model_id}/preview-v2",
     summary="V2 模型预览（SQL 生成 + 错误定位）",
-    dependencies=[Depends(require_op("warehouse.modeling", "V"))],
+    dependencies=[Depends(require_op("warehouse.modeling", "V")), Depends(_require_model_access)],
 )
 async def preview_model_v2(
     model_id: int,
@@ -2553,6 +2568,9 @@ async def preview_model_v2(
     # 尝试执行预览
     try:
         preview = await _svc(db).preview_model(model_id, limit=limit, user=user)
+        if preview.get("error"):
+            return ModelPreviewV2Out(sql="", sql_explanation="", items=[], columns=[], total=None,
+                errors=[{"node_id": f"dataset:{model_id}", "message": preview["error"]}])
         return ModelPreviewV2Out(
             sql=sql,
             sql_explanation=sql_explanation,
@@ -2561,8 +2579,10 @@ async def preview_model_v2(
             total=preview.get("summary", {}).get("result_count"),
             errors=errors,
         )
-    except Exception as e:
-        errors.append({"node_id": f"dataset:{model_id}", "message": f"预览执行错误: {str(e)}"})
+    except HTTPException:
+        raise
+    except Exception:
+        errors.append({"node_id": f"dataset:{model_id}", "message": "预览执行失败，请检查模型与运行授权"})
         return ModelPreviewV2Out(
             sql=sql, sql_explanation=sql_explanation,
             items=[], columns=[], total=None, errors=errors,
