@@ -29,6 +29,7 @@ export interface RoleDetail {
   menus: RoleMenuItem[]
   identity_switch_generation?: number | null
   ai_capability_ids: string[]
+  mcp_access?: boolean
 }
 
 export interface MenuNode {
@@ -44,7 +45,7 @@ export const rolesApi = {
   list: () =>
     api.get<{ items: RoleListItem[]; total: number }>('/roles').then((r) => r.data),
   get: (id: number) => api.get<RoleDetail>(`/roles/${id}`).then((r) => r.data),
-  create: (body: { name: string; description?: string; menus?: RoleMenuItem[]; identity_switch_generation?: number; ai_capability_ids?: string[] }) =>
+  create: (body: { name: string; description?: string; menus?: RoleMenuItem[]; identity_switch_generation?: number; ai_capability_ids?: string[]; mcp_access?: boolean }) =>
     api.post<RoleDetail>('/roles', body).then((r) => r.data),
   update: (
     id: number,
@@ -54,7 +55,7 @@ export const rolesApi = {
       is_active?: boolean
       menus?: RoleMenuItem[]
       identity_switch_generation?: number
-      ai_capability_ids?: string[]
+      ai_capability_ids?: string[]; mcp_access?: boolean
     }
   ) => api.put<RoleDetail>(`/roles/${id}`, body).then((r) => r.data),
   activate: (id: number) => api.post(`/roles/${id}/activate`).then((r) => r.data),

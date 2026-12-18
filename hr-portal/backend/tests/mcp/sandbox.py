@@ -22,6 +22,10 @@ PG_BIN = Path("/usr/lib/postgresql/15/bin")
 def check_isolation():
     if os.getenv("MCP_TEST_SANDBOX") != "022-synthetic":
         raise RuntimeError("缺少 022 合成验收标记")
+    if (HOST, PORT, ORIGIN) != ('127.0.0.1', 55432, 'https://portal.test'):
+        raise RuntimeError('拒绝非指定本地目标')
+    if BATCH != 'S1':
+        raise RuntimeError('合成批次不匹配')
     if any(name == "app" or name.startswith("app.") for name in sys.modules):
         raise RuntimeError("隔离检查必须早于 Portal 导入")
     if Path(".env").exists() or any(
@@ -167,3 +171,222 @@ async def isolated_postgres():
                     pg.kill()
                     pg.wait()
                     raise
+
+
+class Clock:
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, **delta):
+        from datetime import timedelta
+        self.now += timedelta(**delta)
+
+
+async def configure_database(box, owner, auditor_password):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from app.core.db import Base
+    from app.system.models import SystemLog
+    from app.mcp import models
+    from app.mcp.guard import TOOLS
+    import fixtures
+
+    tables = [model.__table__ for model in (*fixtures.PORTAL_TABLES, SystemLog)]
+    access = os.getenv('MCP_STAGE') in ('access', 'tools')
+    if access:
+        from app.identity_switch.models import IdentitySwitchSession, IdentitySwitchSetting
+        from app.users.models import RoleAiCapabilityGrant
+        tables.extend(m.__table__ for m in (IdentitySwitchSession, IdentitySwitchSetting, RoleAiCapabilityGrant))
+    async with owner.begin() as conn:
+        await conn.exec_driver_sql(f'ALTER DATABASE {box.database} OWNER TO postgres')
+        await conn.run_sync(Base.metadata.create_all, tables=tables)
+        await conn.run_sync(models.Base.metadata.create_all)
+        await conn.exec_driver_sql("CREATE UNIQUE INDEX mcp_prepare_once ON system_logs(trace_id) "
+                                   "WHERE category='mcp' AND action='prepared'")
+    async with async_sessionmaker(owner).begin() as db:
+        await fixtures.seed(db)
+        db.add_all(models.Control(name=name, enabled=True) for name in ('platform', *TOOLS))
+        db.add(models.Client(id='test-client', name='合成客户端', redirects=['https://portal.test/cb'], active=True))
+    async with owner.begin() as conn:
+        await conn.exec_driver_sql(f"CREATE ROLE mcp_auditor LOGIN PASSWORD '{auditor_password}'")
+        await conn.exec_driver_sql('GRANT SELECT ON system_logs TO mcp_auditor')
+        await conn.exec_driver_sql(f'GRANT INSERT ON system_logs TO {box.user}')
+        await conn.exec_driver_sql(f'GRANT USAGE ON SEQUENCE system_logs_id_seq TO {box.user}')
+        await conn.exec_driver_sql("""CREATE FUNCTION invalidate_policy() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN UPDATE mcp_control SET version=version+1 WHERE name='platform'; RETURN NULL; END $$""")
+        for model in fixtures.PORTAL_TABLES:
+            await conn.exec_driver_sql(f'GRANT SELECT ON {model.__tablename__} TO {box.user}')
+            await conn.exec_driver_sql(f'CREATE TRIGGER invalidate_policy BEFORE INSERT OR UPDATE OR DELETE '
+                                       f'ON {model.__tablename__} FOR EACH STATEMENT EXECUTE FUNCTION invalidate_policy()')
+        await conn.exec_driver_sql(f'GRANT SELECT ON {fixtures.TABLE} TO {box.user}')
+        if access:
+            await conn.exec_driver_sql('INSERT INTO app_identity_switch_settings (id) VALUES (1)')
+            await conn.exec_driver_sql("SELECT setval('roles_id_seq', (SELECT max(id) FROM roles))")
+            await conn.exec_driver_sql(f'GRANT SELECT, UPDATE ON app_identity_switch_settings, app_identity_switch_sessions TO {box.user}')
+            await conn.exec_driver_sql(f'GRANT SELECT, INSERT, DELETE ON role_ai_capability_grants TO {box.user}')
+            await conn.exec_driver_sql(f'GRANT INSERT, UPDATE ON roles, role_menus TO {box.user}')
+            await conn.exec_driver_sql(f'GRANT DELETE ON role_menus TO {box.user}')
+            await conn.exec_driver_sql(f'GRANT USAGE ON SEQUENCE roles_id_seq, role_menus_id_seq TO {box.user}')
+        for table in models.Base.metadata.tables:
+            await conn.exec_driver_sql(f'GRANT SELECT, INSERT, UPDATE ON {table} TO {box.user}')
+
+
+async def verify_s256(verifier, challenge):
+    import json
+    worker = await asyncio.create_subprocess_exec(
+        sys.executable, '-I', '-B', '-c',
+        "import sys,json; sys.path.insert(0,'/opt/verification/linux-auth'); "
+        "from authlib.oauth2.rfc7636.challenge import compare_s256_code_challenge; "
+        "print(json.dumps(compare_s256_code_challenge(*json.load(sys.stdin))))",
+        env={}, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        result, _ = await asyncio.wait_for(worker.communicate(json.dumps([verifier, challenge]).encode()), 4)
+        return worker.returncode == 0 and result.strip() == b'true'
+    finally:
+        if worker.returncode is None:
+            worker.kill()
+            await worker.wait()
+
+
+def install_access(app):
+    from app.mcp import oauth, grants
+    from app.mcp.guard import Denied, digest
+    from fastapi.responses import JSONResponse
+    proofs = {}
+
+    def mock_feishu(client, external):
+        proof = secrets.token_urlsafe(32)
+        proofs[digest(proof)] = digest(client.cookies.get(oauth.COOKIE)), external
+        client.cookies.set('__Host-feishu-proof', proof, domain='portal.test', path='/')
+
+    def verify_feishu(request, session):
+        binding = proofs.pop(digest(request.cookies.get('__Host-feishu-proof', '')), None)
+        if binding and binding[0] == session and binding[1] in app.state.identities:
+            return binding[1]
+
+    app.state.mock_feishu = mock_feishu
+    app.state.verify_feishu = verify_feishu
+    app.state.verify_s256 = verify_s256
+    app.add_exception_handler(Denied, grants.denied)
+    app.include_router(oauth.router)
+    app.include_router(grants.router)
+
+    @app.middleware('http')
+    async def protect(request, call_next):
+        if request.url.scheme != 'https' or request.headers.get('host') not in ('portal.test', 'portal.test:443'):
+            return JSONResponse({'error': 'invalid_request'}, 400)
+        if request.url.path.startswith(('/oauth/', oauth.ME)):
+            if len(request.url.query) > 4096 or len(await request.body()) > 16384:
+                return JSONResponse({'error': 'invalid_request'}, 413)
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
+
+
+@asynccontextmanager
+async def application():
+    async with isolated_postgres() as (box, settings):
+        cert, key = box.issue_certificate()
+        os.environ.update(settings)
+        try:
+            from fastapi import FastAPI
+            from sqlalchemy import URL
+            from sqlalchemy.ext.asyncio import create_async_engine
+            from app.core.db import AsyncSessionLocal, engine
+            from app.mcp.delivery import Delivery
+            from app.mcp.guard import Guard
+            import fixtures
+
+            owner = create_async_engine(URL.create('postgresql+asyncpg', username='postgres', database=box.database,
+                                        query={'host': str(box.data.parent), 'port': str(PORT)}), hide_parameters=True)
+            try:
+                audit_password = secrets.token_urlsafe(32)
+                await configure_database(box, owner, audit_password)
+                clock = Clock(fixtures.START)
+                guard = Guard(AsyncSessionLocal, clock, ORIGIN, fixtures.policy)
+                app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+                app.state.guard = guard
+                us2 = (os.getenv('MCP_STAGE') == 'tools' and os.getenv('MCP_TEST_ROWS') == '022-S1-approved'
+                       and os.getenv('MCP_TEST_US2') == 'S1')
+                app.state.delivery = Delivery(guard, limit=3, bulk_limit=5 if us2 else None)
+                app.state.identities = fixtures.IDENTITIES.copy()
+                if os.getenv('MCP_STAGE') in ('access', 'tools'):
+                    from app.identity_switch.middleware import IdentitySwitchMiddleware
+                    from app.roles.router import router
+                    AsyncSessionLocal.configure(info={'mcp_guard': guard})
+                    access_app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+                    access_app.state = app.state
+                    access_app.add_middleware(IdentitySwitchMiddleware)
+                    access_app.include_router(router, prefix='/api/v1')
+                    install_access(access_app)
+                    if os.getenv('MCP_STAGE') == 'tools':
+                        from app.mcp.transport import install
+                        install(app)
+                        if os.getenv('MCP_TEST_ROWS') == '022-S1-approved':
+                            if BATCH != 'S1' or app.state.mcp.rows_enabled is not False:
+                                raise RuntimeError('仅允许 S1 隔离明细验收')
+                            app.state.mcp.rows_enabled = True
+                    app.mount('/', access_app)
+                try:
+                    yield app, box, audit_password, cert, key
+                finally:
+                    await guard.shutdown()
+            finally:
+                await engine.dispose()
+                await owner.dispose()
+        finally:
+            for name in settings:
+                os.environ.pop(name, None)
+
+
+@asynccontextmanager
+async def listening(app, cert, key):
+    import httpx
+    import ssl
+    import uvicorn
+
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((HOST, 443))
+        config = uvicorn.Config(app, host=HOST, port=443, access_log=False, log_config=None, ws='none',
+                                ssl_certfile=str(cert), ssl_keyfile=str(key), proxy_headers=False)
+        server = uvicorn.Server(config)
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    if task.done():
+                        raise RuntimeError('HTTPS 启动失败')
+                    await asyncio.sleep(0.01)
+                async with httpx.AsyncClient(verify=ssl.create_default_context(cafile=str(cert)), trust_env=False) as client:
+                    expected = 401 if hasattr(app.state, 'mcp') else 404
+                    if (await client.get(ORIGIN + '/mcp')).status_code != expected:
+                        raise RuntimeError('工具路由未按预期隔离')
+            yield server
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 5)
+
+
+async def serve(check):
+    async with application() as (app, box, _, cert, key):
+        async with listening(app, cert, key) as server:
+            print('022 Phase 2: HTTPS loopback ready, no query routes')
+            if check:
+                server.should_exit = True
+            while not server.should_exit:
+                await asyncio.sleep(0.1)
+    for port in (443, PORT):
+        with socket.socket() as sock:
+            if sock.connect_ex((HOST, port)) == 0:
+                raise RuntimeError('隔离服务未关闭')
+    if box.data.parent.exists() or len(asyncio.all_tasks()) != 1:
+        raise RuntimeError('隔离临时目录或任务未释放')
+    print('022 Phase 2: HTTPS and PG stopped, no pending tasks')
+
+
+if __name__ == '__main__':
+    asyncio.run(serve(sys.argv[1:] == ['serve-check']))

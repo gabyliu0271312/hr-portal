@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
-from sqlalchemy import String, case, cast, desc, func, literal, null, or_, select
+from sqlalchemy import String, case, cast, desc, false, func, literal, null, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.data.column_roles import business_column_filter
@@ -295,16 +295,7 @@ async def get_columns(
     ]
 
 
-@router.get("/{table}", response_model=DataPage)
-async def query_table(
-    table: str,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=500),
-    keyword: str | None = None,
-    filters: str | None = None,
-    user: User = Depends(current_user),
-    db: AsyncSession = Depends(get_session),
-) -> DataPage:
+async def scoped_source_query(table, user, db, *, projection=None, filter_codes=()):
     if table not in DATA_TABLES:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="未知数据表")
 
@@ -323,16 +314,34 @@ async def query_table(
     # 隐藏/脱敏列不可被搜索或筛选命中，避免通过查询反推真值
     blocked = hidden_cols | sensitive_cols
 
-    # 拼接实体列查询（显式投影）
-    stmt = select(*_scoped_projection(Model, table, col_codes, hidden_cols, sensitive_cols))
-    count_stmt = select(func.count()).select_from(Model)
-
-    # 注入数据范围权限过滤
     from app.permissions.scope_filter import is_unrestricted
     scope_clause = await _build_scope_clause(user, table, db)
+    if projection is not None:
+        allowed = {c.column_code for c in visible_cols if not c.is_sensitive} - blocked
+        if (not projection or not set(projection).union(filter_codes) <= allowed
+                or is_unrestricted(scope_clause) or scope_clause is false()):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="数据不可用")
+        col_codes = list(projection)
+    stmt = select(*_scoped_projection(Model, table, col_codes, hidden_cols, sensitive_cols))
     if not is_unrestricted(scope_clause):
         stmt = stmt.where(scope_clause)
-        count_stmt = count_stmt.where(scope_clause)
+    stmt = stmt.order_by(desc(Model.synced_at), desc(Model.id))
+    return stmt, col_codes, hidden_cols, blocked
+
+
+@router.get("/{table}", response_model=DataPage)
+async def query_table(
+    table: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=500),
+    keyword: str | None = None,
+    filters: str | None = None,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_session),
+) -> DataPage:
+    stmt, col_codes, hidden_cols, blocked = await scoped_source_query(table, user, db)
+    Model = DATA_TABLES[table]
+    count_stmt = stmt.order_by(None).with_only_columns(func.count(), maintain_column_froms=True)
 
     # 精确筛选：filters 是 JSON 对象 {列编码: 值}，按真实实体列文本等值过滤
     if filters:
@@ -360,11 +369,7 @@ async def query_table(
 
     total = (await db.execute(count_stmt)).scalar_one()
 
-    stmt = (
-        stmt.order_by(desc(Model.synced_at), desc(Model.id))
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
+    stmt = stmt.offset((page - 1) * page_size).limit(page_size)
     rows = (await db.execute(stmt)).all()
 
     # 投影已完成隐藏/脱敏：隐藏列不在结果、脱敏列已是 ******

@@ -28,6 +28,7 @@
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item disabled>{{ userStore.roles.join(' / ') || '无角色' }}</el-dropdown-item>
+              <el-dropdown-item v-if="mcpEnabled" command="settings" divided>个人设置</el-dropdown-item>
               <el-dropdown-item command="changePassword" divided>修改密码</el-dropdown-item>
               <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
             </el-dropdown-menu>
@@ -70,6 +71,7 @@
       </el-main>
     </el-container>
     <GlobalAiAssistant />
+    <McpAccessDialog v-if="mcpEnabled && (settingsOpen || requestId)" :key="requestId" :request-id="requestId" @close="closeSettings" />
   </el-container>
 </template>
 
@@ -84,6 +86,7 @@ import { personAvatarProps } from '@/components/ui/personAvatar'
 import { authApi } from '@/api/auth'
 import { MENU_ROUTE_MAP } from '@/constants/menuRoutes'
 import { APP_TOP_TAB_CODES } from '@/constants/appCatalog'
+import McpAccessDialog from '@/components/mcp/McpAccessDialog.vue'
 import GlobalAiAssistant from '@/components/GlobalAiAssistant.vue'
 import AppSwitcher from '@/components/app-switcher/AppSwitcher.vue'
 import AppBrand from '@/components/app-switcher/AppBrand.vue'
@@ -93,6 +96,13 @@ import { shouldHideAppAside } from '@/utils/layoutVisibility'
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
+const mcpEnabled = import.meta.env.VITE_MCP_SANDBOX === '022-synthetic'
+const settingsOpen = ref(false)
+const requestId = computed(() => mcpEnabled && typeof route.query.mcp_request === 'string' ? route.query.mcp_request : undefined)
+function closeSettings() {
+  settingsOpen.value = false
+  if (requestId.value) router.replace({ query: { ...route.query, mcp_request: undefined } })
+}
 
 interface LeafMenu {
   id: number
@@ -230,7 +240,9 @@ function onTabClick(tab: TabMenu) {
 }
 
 async function handleCommand(cmd: string) {
-  if (cmd === 'logout') {
+  if (cmd === 'settings' && mcpEnabled) {
+    settingsOpen.value = true
+  } else if (cmd === 'logout') {
     try {
       await ElMessageBox.confirm('确定退出登录？', '提示', {
         type: 'warning',
