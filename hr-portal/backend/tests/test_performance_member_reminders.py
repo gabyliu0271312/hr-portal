@@ -1379,7 +1379,10 @@ async def test_filtered_batch_and_list_intersect_member_visibility_and_reminder_
         ("E3", {}), ("E4", {"department": "Outside reminder scope"}),
     )]
     schema = {"columns": [{"key": "department", "label": "所属部门"}]}
-    monkeypatch.setattr(shared, "_filter_schema_items", AsyncMock(return_value=(members, schema)))
+    monkeypatch.setattr(shared, "_management_filter_scope", AsyncMock(return_value=(context, [(db.project, None)])))
+    monkeypatch.setattr(shared, "_get_cycle", AsyncMock(return_value=SimpleNamespace(id=1)))
+    monkeypatch.setattr(shared, "_management_member_schema", AsyncMock(return_value=schema))
+    monkeypatch.setattr(shared, "_authorized_member_rows", AsyncMock(return_value=(members, [], len(members))))
     monkeypatch.setattr(shared, "_managed_completion_projects", AsyncMock(return_value=original))
     monkeypatch.setattr(shared, "hydrate_task_people_rows", AsyncMock())
     rows = AsyncMock(return_value=[{"task_id": 1, "selectable": True}])
@@ -1402,7 +1405,7 @@ async def test_filtered_batch_and_list_intersect_member_visibility_and_reminder_
     assert rows.await_args.args[4:6] == ("E", "Group")
     sender.assert_not_awaited()
 
-    shared._filter_schema_items.side_effect = HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    shared._management_filter_scope.side_effect = HTTPException(403, "PROJECT_DATA_FORBIDDEN")
     with pytest.raises(HTTPException) as error:
         await batch.eligible_rows(job, db, [1])
     assert error.value.status_code == 403

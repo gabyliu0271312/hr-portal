@@ -472,6 +472,11 @@
 - 验证：前端 `PerformanceReminderPanel.spec.ts`、`PerformanceMemberFilter.spec.ts`、`ProjectManagementNavigation.spec.ts` 共 80 项通过，覆盖共享浮层、取消、分页/导出/提交同参及适用入口；后端 `test_performance_member_reminders.py`、`test_performance_member_filters.py`、`test_performance_projects.py` 共 1487 项通过、5 项跳过、1 条依赖弃用警告，覆盖权限交集、遮蔽字段反向筛选、失权和非法请求拒绝。`npm run build` 通过，两处 Vue UI 规则扫描 0 违规。
 - 实际 Vue 路由 + 隔离模拟 API：已存条件可应用，名单从 2 条变 1 条，筛选按钮显示条件数，重开清空恢复 2 条；无页面异常，未调用通知写接口。已查看[实现截图](../ui-blueprints/CR-007-F14-reminder-member-filter.png)。真实登录、生产数据及真实投递未验收，F14 整体状态不变。停止仅撤销本轮增量，未提交或部署。
 
+### 2026-12-18 F14 催办与成员筛选一致性（本地修复，未发布）
+
+- 性能优化版 #191 部署后用户确认名单已可加载。生产只读统计显示目标上级有 8 名直属、20 名间接下属且均待填写工作总结，这是未叠加操作者权限的快照计数，不代表实际可催办人数。修复前本地同结构数据复现成员列表 28 人、催办名单 0 人。
+- 催办名单与批量催办共用管理成员筛选，再与进度可见范围、受理快照及有效任务逐层取交集。保留身份回避、已选和排除任务、发送资格及去重规则，不增加新的筛选入口。验证详见 [CR-016](CR-016-cycle-member-filters.md#2026-12-18-管理成员与催办共用筛选)。
+
 ### 2026-12-18 催办名单读取性能（本地回归，未发布）
 
 - `GET /performance/project-management/reminder-people`：详情阶段复用本次请求的权限范围、身份判断及项目节点；工作总结、自评、360°评估、校准跳过隐藏的授权选项计算，保留实际处理人授权记录和可催办判定；可授权环节按项目及快照复用复议查询。`Server-Timing` 分别记录筛选、计数、当页组装、身份头像耗时。未改变名单筛选、发送规则、权限配置或前端超时。
