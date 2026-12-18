@@ -1,6 +1,6 @@
 # Implementation Plan: 022 MVP 1｜本人授权查询合成花名册
 
-**Branch**: `commit/performance-loading`（未切换） | **Date**: 2026-12-17 | **Spec**: [022 唯一规格](spec.md)
+**Branch**: `commit/performance-loading`（未切换） | **Date**: 2026-12-17 | **Spec**: [022 唯一规格](../spec.md)
 
 **Input**: 022 MVP 1，仅使用合成数据验收。Spec Kit 功能标识 `022-user-scoped-mcp-access` 指向已有目录，不是当前 Git 分支。基线为 `a87feded` 加本地工作区，部分依赖及入口有未提交修改，实施前须复核。
 
@@ -28,11 +28,11 @@
 
 **Constraints**: 只接受合成夹具。原入口 V/E 未形成明确同源配对，本轮仅使用[隔离映射](research.md#5-原花名册是否已有统一查看权及导出权)，不得据此修改现网权限。不得继承切换身份。无可靠身份、权限、计量或审计时拒绝交付。
 
-**Scale/Scope**: 2 个非超管查询账号、1 个合成对象、6 行样本、甲的 2 项独立委托及乙的 1 项委托、3 项工具。合成管理员和审计身份仅用于配置与验收。排除 MVP 2～6、报表与数据集、指标、薪资分摊、候选搜索、跨对象组合、动态聚合及任何真实资料。
+**Scale/Scope**: 2 个非超管查询账号、1 个合成对象、6 行样本、甲的 2 项独立委托及乙的 1 项委托、3 项工具。合成管理员和审计身份仅用于配置与验收。排除[后续各期](../spec.md#分期与依赖)、报表与数据集、指标、薪资分摊、候选搜索、跨对象组合、动态聚合及任何真实资料。
 
 ## Constitution Check
 
-仓库无 `memory/constitution.md`。按用户本轮确认，以[仓库规则](../../CLAUDE.md)、[Portal 规则](../../hr-portal/CLAUDE.md)、[022 规格](spec.md)及其引用的 [015](../015-employee-profile-query/spec.md) 和 [021 §8](../021-standard-field-permission-governance/spec.md) 作为替代检查依据。未创建新宪章。下表是设计检查，不是功能验收。
+仓库无 `memory/constitution.md`。按用户本轮确认，以[仓库规则](../../../CLAUDE.md)、[Portal 规则](../../../hr-portal/CLAUDE.md)、[022 规格](../spec.md)及其引用的 [015](../../015-employee-profile-query/spec.md) 和 [021 §8](../../021-standard-field-permission-governance/spec.md) 作为替代检查依据。未创建新宪章。下表是设计检查，不是功能验收。
 
 | 门禁 | Phase 0 前 | Phase 1 后 |
 | --- | --- | --- |
@@ -48,7 +48,7 @@
 
 ### Documentation (this feature)
 
-目录：[specs/022-user-scoped-mcp-access/](./)。[决策与依据](research.md) → [数据与状态](data-model.md) → [授权契约](contracts/access.md) / [三项工具契约](contracts/mcp.md) → [合成验收指南](quickstart.md)。当前计划只安排依赖顺序，任务清单由后续 `/tasks` 生成。
+目录：[specs/022-user-scoped-mcp-access/mvp1/](./)。[决策与依据](research.md) → [数据与状态](data-model.md) → [授权契约](contracts/access.md) / [三项工具契约](contracts/mcp.md) → [合成验收指南](quickstart.md)。实施进度及验收证据见[任务清单](tasks.md)。
 
 ### Source Code (repository root)
 
@@ -56,13 +56,13 @@
 
 | 位置 | 拟复用或增加的职责 |
 | --- | --- |
-| [角色管理](../../hr-portal/backend/app/roles/router.py)、[角色矩阵](../../hr-portal/frontend/src/views/system/Roles.vue) | 原 C/U 管理权限和保存事务内处理独立角色资格；无菜单、无个人直授，无隐式超管资格。 |
-| [头像入口](../../hr-portal/frontend/src/layouts/Default.vue)、[共享组件](../../hr-portal/frontend/src/components/ui/) | 个人设置提供地址、指引、风险提示、最近使用及单项撤销。复用 UiDialogShell、UiTable、UiCheckbox、UiButton、PermissionButton 与 tokens.css，不新建导航页面。 |
-| [登录](../../hr-portal/backend/app/auth/router.py)、[操作权限](../../hr-portal/backend/app/core/deps.py) | 复用本人身份绑定和有效角色判断，独立核验委托，禁止将登录凭据当作客户端凭据。 |
-| [业务查询](../../hr-portal/backend/app/data/router.py)、[人员范围](../../hr-portal/backend/app/permissions/scope_filter.py)、[字段保护](../../hr-portal/backend/app/permissions/masker.py) | 从原路径提取必要的共用只读查询，先限定范围，再按合法条件和稳定顺序取一页；原页面语义不变。 |
-| [后端应用目录](../../hr-portal/backend/app/) 下拟增 `mcp/` | 只承接渠道授权、发现、三项工具、限额和交付事件。不得下发任意查询或在此另算一套人员权限。 |
-| [请求追踪](../../hr-portal/backend/app/core/request_trace.py)、[系统日志](../../hr-portal/backend/app/system/models.py)、[事务](../../hr-portal/backend/app/core/db.py) | 关联请求和实发证据，按用户锁定用量；不能用普通诊断日志代替提交成功的交付审计。 |
-| [后端测试目录](../../hr-portal/backend/tests/) 下拟增 `mcp/`、前端现有测试体系 | 仅在隔离装配中加载模拟上游、合成夹具、测试时钟及服务路由。依赖检查、调用、并发、故障、浏览器和客户端证据分层保存。 |
+| [角色管理](../../../hr-portal/backend/app/roles/router.py)、[角色矩阵](../../../hr-portal/frontend/src/views/system/Roles.vue) | 原 C/U 管理权限和保存事务内处理独立角色资格；无菜单、无个人直授，无隐式超管资格。 |
+| [头像入口](../../../hr-portal/frontend/src/layouts/Default.vue)、[共享组件](../../../hr-portal/frontend/src/components/ui/) | 个人设置提供地址、指引、风险提示、最近使用及单项撤销。复用 UiDialogShell、UiTable、UiCheckbox、UiButton、PermissionButton 与 tokens.css，不新建导航页面。 |
+| [登录](../../../hr-portal/backend/app/auth/router.py)、[操作权限](../../../hr-portal/backend/app/core/deps.py) | 复用本人身份绑定和有效角色判断，独立核验委托，禁止将登录凭据当作客户端凭据。 |
+| [业务查询](../../../hr-portal/backend/app/data/router.py)、[人员范围](../../../hr-portal/backend/app/permissions/scope_filter.py)、[字段保护](../../../hr-portal/backend/app/permissions/masker.py) | 从原路径提取必要的共用只读查询，先限定范围，再按合法条件和稳定顺序取一页；原页面语义不变。 |
+| [后端应用目录](../../../hr-portal/backend/app/) 下拟增 `mcp/` | 只承接渠道授权、发现、三项工具、限额和交付事件。不得下发任意查询或在此另算一套人员权限。 |
+| [请求追踪](../../../hr-portal/backend/app/core/request_trace.py)、[系统日志](../../../hr-portal/backend/app/system/models.py)、[事务](../../../hr-portal/backend/app/core/db.py) | 关联请求和实发证据，按用户锁定用量；不能用普通诊断日志代替提交成功的交付审计。 |
+| [后端测试目录](../../../hr-portal/backend/tests/) 下拟增 `mcp/`、前端现有测试体系 | 仅在隔离装配中加载模拟上游、合成夹具、测试时钟及服务路由。依赖检查、调用、并发、故障、浏览器和客户端证据分层保存。 |
 
 ## Phase 0｜决策结果
 
@@ -87,4 +87,4 @@ T018 先挂载授权及本人管理路由，跑通 T011；T020 完成本人的�
 
 **停止方式**：停单项工具、撤销委托或关闭整个隔离入口，保留审计证据。出现越权、非合成来源或无法追溯，立即停止相应验收。不得回退权限、删证据或操作生产。
 
-**证据状态**：仅完成源码静态核对与规划文档。代码、隔离 SQL / API、真实浏览器和 MCP 客户端均未验收；部署及生产不在本轮范围。
+**证据状态（2026-12-18）**：MVP 1 已完成代码、隔离 PostgreSQL / API、真实浏览器、MCP 客户端及双人合成试用验收。合入版本、部署分工和真实接入前置条件见[交付状态](tasks.md#交付状态)。本轮不含生产验收。
