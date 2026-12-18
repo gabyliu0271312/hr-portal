@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import UiDialogShell from '@/components/ui/UiDialogShell.vue'
 import PermissionButton from '@/components/PermissionButton.vue'
-import { treesApi, type TreeNode } from '@/api/data'
+import UiCheckbox from '@/components/ui/UiCheckbox.vue'
+import { treesApi, type CostCenterChanges, type TreeNode } from '@/api/data'
 import { useUserStore } from '@/stores/user'
 
 const props = defineProps<{
@@ -13,19 +14,34 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; created: [node: TreeNode]; updated: [node: TreeNode]; invalidated: [reason: string] }>()
 const store = useUserStore()
 const name = ref(''), code = ref(''), parentId = ref<number | undefined>()
-const nodes = ref<TreeNode[]>([])
+const nodes = shallowRef<TreeNode[]>([])
 const pending = ref(false), loading = ref(false), error = ref(''), parentError = ref('')
 const nameError = ref(''), codeError = ref('')
 let generation = 0
 onBeforeUnmount(() => { ++generation })
 const title = computed(() => props.mode === 'edit' ? '编辑成本中心' : props.mode === 'addChild' ? '添加子成本中心' : '新建成本中心')
 const canCreate = computed(() => store.hasOp('people.cost_center', props.mode === 'edit' ? 'U' : 'C'))
+const active = ref(false)
+const original = shallowRef<TreeNode>()
+function writable(key: keyof CostCenterChanges) {
+  return props.mode !== 'edit' || original.value?.editable_fields?.includes(key) === true
+}
+const changes = computed(() => {
+  const node = original.value
+  const body: CostCenterChanges = {}
+  if (!node) return body
+  if (writable('name') && name.value.trim() !== node.name) body.name = name.value.trim()
+  if (writable('parent_id') && (parentId.value ?? null) !== node.parent_id) body.parent_id = parentId.value ?? null
+  if (writable('is_active') && active.value !== node.is_active) body.is_active = active.value
+  return body
+})
 const disabled = computed(() => !props.modelValue || pending.value || loading.value || !nodes.value.length || !canCreate.value
+  || (props.mode === 'edit' && !Object.keys(changes.value).length)
   || (props.mode === 'addChild' && parentId.value == null))
 const parentOptions = computed(() => {
   const walk = (list: TreeNode[], blocked = false): any[] => list.map(node => ({
-    value: node.id, label: `${node.name}（${node.code}）`, disabled: blocked || !node.is_active,
-    children: walk(node.children, blocked || !node.is_active),
+    value: node.id, label: `${node.name}（${node.code}）`, disabled: blocked || !node.is_active || node.id === original.value?.id || !Number.isSafeInteger(node.id),
+    children: walk(node.children, blocked || !node.is_active || node.id === original.value?.id),
   }))
   return walk(nodes.value)
 })
@@ -41,22 +57,52 @@ const invalidated = ref(false)
 function invalidate(reason: string) {
   invalidated.value = true
   nodes.value = []
+  clearEdit()
   parentId.value = undefined
   parentError.value = reason
   emit('invalidated', reason)
 }
+function clearEdit() {
+  original.value = undefined
+  if (props.mode === 'edit') {
+    name.value = code.value = ''
+    active.value = false
+  }
+}
+function findCurrent(list: TreeNode[]): TreeNode | undefined {
+  for (const node of list) {
+    if (node.id === props.initial?.id) return node
+    const found = findCurrent(node.children)
+    if (found) return found
+  }
+}
 async function loadParents() {
   const current = ++generation
+  clearEdit()
   invalidated.value = false
   loading.value = true; parentError.value = ''; nodes.value = []; parentId.value = undefined
   try {
     const data = await treesApi.costCenterDirectory(true)
     if (current === generation) {
-      if (data.local_maintenance !== true || !data.tree.length) {
+      const initial = props.initial
+      if (props.mode === 'edit') {
+        const node = findCurrent(data.tree)
+        if (!node?.editable_fields?.length || !Number.isSafeInteger(node.id) || node.code !== initial?.code || !canCreate.value) {
+          invalidate('当前成本中心已失效或不允许编辑，请刷新页面。')
+          return
+        }
+        original.value = node
+        name.value = node.name
+        code.value = node.code
+        active.value = node.is_active
+        parentId.value = node.parent_id ?? undefined
+        nodes.value = data.tree
+        return
+      }
+      if (data.can_create_local !== true || !data.tree.length) {
         invalidate('当前成本中心目录仅可查看，请刷新页面。')
         return
       }
-      const initial = props.initial
       if (props.mode === 'addChild') {
         const active = (list: TreeNode[]): boolean => list.some(node => node.is_active && (node.id === initial?.id || active(node.children)))
         if (!active(data.tree)) {
@@ -100,8 +146,9 @@ async function save() {
   const current = generation
   pending.value = true; error.value = ''
   try {
-    if (props.mode === 'edit' && props.initial) {
-      const node = await treesApi.updateCostCenter(props.initial.id, { name: name.value, parent_id: parentId.value ?? null })
+    if (props.mode === 'edit') {
+      if (!original.value) return
+      const node = await treesApi.updateCostCenter(original.value.id, changes.value)
       if (current !== generation) return
       emit('updated', node)
     } else {
@@ -125,7 +172,7 @@ async function save() {
     <form id="cost-center-create-form" class="cost-center-form" novalidate @submit.prevent="save">
       <div class="cost-center-form__item">
         <label for="cc-name" class="cost-center-form__label">名称<span class="cost-center-form__required" aria-hidden="true">*</span></label>
-        <input id="cc-name" v-model="name" class="cost-center-form__input" placeholder="请输入名称" maxlength="255" required :disabled="pending" :aria-invalid="Boolean(nameError)" :aria-describedby="nameError ? 'cc-name-error' : undefined" @input="nameError = ''" />
+        <input id="cc-name" v-model="name" class="cost-center-form__input" placeholder="请输入名称" maxlength="255" required :disabled="pending || !writable('name')" :aria-invalid="Boolean(nameError)" :aria-describedby="nameError ? 'cc-name-error' : undefined" @input="nameError = ''" />
         <p v-if="nameError" id="cc-name-error" class="cost-center-form__error">{{ nameError }}</p>
       </div>
       <div class="cost-center-form__item">
@@ -135,10 +182,15 @@ async function save() {
       </div>
       <div class="cost-center-form__item">
         <label for="cc-parent" class="cost-center-form__label">上级成本中心</label>
-        <el-tree-select id="cc-parent" v-model="parentId" class="cost-center-form__tree" :data="parentOptions" check-strictly filterable :clearable="mode !== 'addChild'" :disabled="pending || loading || Boolean(parentError)" :placeholder="loading ? '正在加载' : mode === 'create' ? '不选则创建一级成本中心' : '请选择'" popper-class="ui-dialog-tree-popper" />
+        <input v-if="mode === 'edit' && loading" id="cc-parent" class="cost-center-form__input" disabled placeholder="正在加载" />
+        <el-tree-select v-else id="cc-parent" v-model="parentId" class="cost-center-form__tree" :data="parentOptions" check-strictly filterable :clearable="mode !== 'addChild'" :disabled="pending || loading || Boolean(parentError) || !writable('parent_id')" :placeholder="loading ? '正在加载' : mode === 'create' ? '不选则创建一级成本中心' : mode === 'edit' ? '不选则挂在根下' : '请选择'" popper-class="ui-dialog-tree-popper" />
         <p v-if="parentError" class="cost-center-form__error" role="alert">{{ parentError }}</p>
         <PermissionButton v-if="parentError && !invalidated" menu="people.cost_center" op="V" link @click="loadParents">重新加载成本中心树</PermissionButton>
       </div>
+      <template v-if="mode === 'edit' && original && original.code !== 'root costcenter'">
+        <UiCheckbox v-model="active" :disabled="pending || !writable('is_active')">启用成本中心</UiCheckbox>
+        <span v-if="!writable('name')">名称由外部来源维护，其他灰显字段不可编辑。</span>
+      </template>
       <p v-if="error" class="cost-center-form__error" role="alert">{{ error }}</p>
     </form>
     <template #footer>

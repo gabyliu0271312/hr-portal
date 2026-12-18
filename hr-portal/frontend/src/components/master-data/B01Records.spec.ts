@@ -12,7 +12,7 @@ import { distinctApi, treesApi } from '@/api/data'
 const api = vi.hoisted(() => ({ recordEntities: vi.fn(), records: vi.fn(), record: vi.fn(), list: vi.fn(), publish: vi.fn(), recordAccess: vi.fn(), setUserRecordAccess: vi.fn(), scopes: vi.fn(), createScope: vi.fn(), updateScope: vi.fn(), persons: vi.fn() }))
 vi.mock('@/api/masterData', () => ({ masterDataApi: api }))
 vi.mock('@/api/scopes', () => ({ scopesApi: { list: api.scopes, create: api.createScope, update: api.updateScope } }))
-vi.mock('@/api/data', () => ({ treesApi: { orgComparison: vi.fn(), costCenter: vi.fn().mockResolvedValue([]), org: vi.fn().mockResolvedValue([]) }, distinctApi: { persons: api.persons, employmentTypes: vi.fn().mockResolvedValue([]), employmentEntities: vi.fn().mockResolvedValue([]) } }))
+vi.mock('@/api/data', () => ({ treesApi: { orgComparison: vi.fn(), ccComparison: vi.fn(), ccCandidate: vi.fn(), costCenter: vi.fn().mockResolvedValue([]), org: vi.fn().mockResolvedValue([]) }, distinctApi: { persons: api.persons, employmentTypes: vi.fn().mockResolvedValue([]), employmentEntities: vi.fn().mockResolvedValue([]) } }))
 vi.mock('@/api/client', () => ({ api: { get: vi.fn().mockResolvedValue({ data: { items: [], total: 0 } }) } }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }, ElMessageBox: { confirm: vi.fn() } }))
@@ -95,6 +95,89 @@ describe('B13 organization comparison', () => {
   const initial = { nodes: [node], tags: [], changed_users: 0 }
   const mountPage = () => mount(Scopes, { global: { ...options.global, stubs: { ...stubs, UiDrawerShell: Box,
     UiTable: defineComponent({ props: ['rows'], template: '<div>{{ JSON.stringify(rows) }}</div>' }) } } })
+  it('reads approved candidates on demand with a separate server baseline and clears stale results', async () => {
+    const candidate = vi.mocked(treesApi.ccCandidate)
+    const snapshot = { batch: 'batch42', source_count: 1, source_fields: ['code','name'], version: '1.2.3', read_at: '2026-10-01T00:00:00Z',
+      baseline: { ...initial, nodes: [{ ...node, code: 'OLD' }] },
+      candidate: { ...initial, nodes: [{ ...node, code: 'NEW', id: 'new:NEW' }] } }
+    store.menus.push({ code: 'people.cost_center' }, { code: 'system.users' }, { code: 'ucp.pipelines' })
+    vi.mocked(treesApi.ccComparison).mockResolvedValue(initial)
+    const wrapper = mountPage()
+    try {
+      await click(wrapper, '成本中心树对照')
+      expect(candidate).not.toHaveBeenCalled()
+      candidate.mockResolvedValueOnce(snapshot)
+      await click(wrapper, '读取写前候选')
+      for (const text of ['batch42', '1.2.3', 'OLD', 'NEW', '待分配', '来源缺行']) expect(wrapper.text()).toContain(text)
+      expect(wrapper.text()).not.toMatch(/new:NEW|SYNTH/)
+      expect(wrapper.text()).toContain('来源字段：编码、名称')
+      expect(wrapper.text()).toContain('保留现有上级和启停状态')
+      expect(wrapper.text()).toContain('新增默认挂根并启用')
+      for (const [fields, note] of [[['parent_code'], '保留现有启停状态'], [['is_active'], '保留现有上级'],
+        [['parent_code', 'is_active'], '来源字段：编码、名称、上级编码、启停状态']] as const) {
+        candidate.mockResolvedValueOnce({ ...snapshot, source_fields: ['code','name', ...fields] })
+        await click(wrapper, '读取写前候选')
+        expect(wrapper.text()).toContain(note)
+        expect(wrapper.text()).not.toContain('保留现有上级和启停状态')
+      }
+      await click(wrapper, '返回现树')
+      expect(wrapper.text()).toContain('首次读取')
+      expect(wrapper.text()).not.toMatch(/batch42|OLD|NEW/)
+      for (const [status, text] of [[409, '候选批次无法核验'], [403, '无权'], [500, '读取失败']] as const) {
+        candidate.mockRejectedValueOnce({ response: { status, data: { detail: 'private' } } })
+        await click(wrapper, '读取写前候选')
+        expect(wrapper.text()).toContain(text)
+        expect(wrapper.text()).not.toMatch(/private|batch42|OLD|NEW/)
+      }
+      let finish!: () => void
+      candidate.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(snapshot) }))
+      await click(wrapper, '读取写前候选')
+      expect(wrapper.text()).toContain('正在读取')
+      store.menus.pop(); finish(); await flushPromises()
+      expect(wrapper.text()).not.toMatch(/batch42|读取写前候选|NEW/)
+    } finally { wrapper.unmount() }
+  })
+  it('isolates cost center comparison and tracks ownership, identity and projected grants', async () => {
+    const ccRead = vi.mocked(treesApi.ccComparison)
+    const center = { ...node, name: '甲', path: '/甲/', expected_path: '/甲/', source_mode: 'external_sync' as const, ambiguous: true }
+    const tag = { id: '12', invalid: false, mixed: false, unlimited: false, selections: ['2:1'], legacy: ['A'], projected: ['B'] }
+    store.menus.push({ code: 'people.cost_center' })
+    const wrapper = mountPage()
+    try {
+      expect(wrapper.text()).not.toContain('成本中心树对照')
+      store.menus.push({ code: 'system.users' }); await flushPromises()
+      expect(wrapper.text()).not.toContain('组织树对照')
+      expect(ccRead).not.toHaveBeenCalled()
+      ccRead.mockResolvedValueOnce({ ...initial, nodes: [center], tags: [tag] })
+      await click(wrapper, '成本中心树对照')
+      expect(wrapper.text()).toContain('路径歧义')
+      expect(wrapper.text()).toContain('外部托管')
+      ccRead.mockResolvedValueOnce({ ...initial, nodes: [{ ...center, name: '乙', parent_id: '8', source_mode: 'local', active: false }], tags: [{ ...tag, projected: [] }] })
+      await click(wrapper, '重新对照')
+      for (const text of ['名称变化', '本地维护', '上级 ID 变化', '启停状态', '父链授权变化']) expect(wrapper.text()).toContain(text)
+      expect(read).not.toHaveBeenCalled()
+      expect(api.persons).not.toHaveBeenCalled()
+      ccRead.mockRejectedValueOnce({ response: { status: 409, data: { detail: '成本中心上级编码不存在或与父链不符，停止对照' } } })
+      await click(wrapper, '重新对照')
+      expect(wrapper.text()).toContain('上级编码不存在或与父链不符')
+      expect(wrapper.text()).not.toMatch(/SYNTH|private/)
+      for (const [status, message] of [[409, '结构异常'], [500, '读取失败'], [403, '无权']] as const) {
+        ccRead.mockRejectedValueOnce({ response: { status, data: { detail: 'private' } } })
+        await click(wrapper, '重新对照')
+        expect(wrapper.text()).toContain(message)
+        expect(wrapper.text()).not.toMatch(/SYNTH|private/)
+        ccRead.mockResolvedValueOnce({ ...initial, nodes: [] }); await click(wrapper, '重新对照')
+        expect(wrapper.text()).toContain('暂无成本中心节点')
+        expect(wrapper.text()).not.toContain('节点消失')
+      }
+      let finish!: () => void
+      ccRead.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ ...initial, nodes: [center] }) }))
+      await click(wrapper, '重新对照')
+      expect(wrapper.text()).toContain('正在核验')
+      store.menus.pop(); finish(); await flushPromises()
+      expect(wrapper.text()).not.toMatch(/成本中心树对照|SYNTH/)
+    } finally { wrapper.unmount() }
+  })
   it('compares stable IDs and state only after rechecking access; drops failed reads', async () => {
     const wrapper = mountPage()
     try {

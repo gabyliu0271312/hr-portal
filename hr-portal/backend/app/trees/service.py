@@ -89,39 +89,146 @@ async def org_scope(user, db, *, lock=False):
     return scope
 
 
-async def org_comparison(user, db):
+def _unlimited_tree_grant(user_id, dimension):
+    from sqlalchemy import select
+    from app.scopes.models import ScopeTag, ScopeTagSelection, UserScopeTag
+
+    return select(ScopeTag.id).join(UserScopeTag, UserScopeTag.tag_id == ScopeTag.id).where(
+        UserScopeTag.user_id == user_id, ScopeTag.dimension == dimension, ScopeTag.org_scope_enabled,
+        ScopeTag.org_scope_unlimited, ~ScopeTag.person_scope_enabled,
+        ~select(ScopeTagSelection.id).where(ScopeTagSelection.tag_id == ScopeTag.id).exists()).exists()
+
+
+async def _tree_snapshot(user, db, dimension, *, access_only=False):
     from sqlalchemy import JSON, func, select
     from app.core.deps import user_has_op
-    from app.data.models import OrgNode
+    from app.data.models import CostCenterNode, OrgNode
     from app.scopes.models import ScopeTag, ScopeTagSelection, UserScopeTag
-    from app.warehouse.service.org_hierarchy import resolve_org_hierarchy
 
-    for menu in ('system.scopes', 'people.organization', 'system.users'):
+    model, tree_menu, label = {
+        'org': (OrgNode, 'people.organization', '组织'),
+        'cost_center': (CostCenterNode, 'people.cost_center', '成本中心'),
+    }[dimension]
+    for menu in ('system.scopes', tree_menu, 'system.users'):
         if not await user_has_op(user, db, menu, 'V'):
-            raise HTTPException(403, '无组织对照权限')
+            raise HTTPException(403, f'无{label}对照权限')
 
-    org_tags = select(ScopeTag.id).where(ScopeTag.dimension == 'org', ScopeTag.org_scope_enabled)
+    tag_ids = select(ScopeTag.id).where(ScopeTag.dimension == dimension, ScopeTag.org_scope_enabled)
     selections = select(ScopeTagSelection.tag_id, ScopeTagSelection.node_id, ScopeTagSelection.include_descendants,
-                        ScopeTagSelection.value_text.is_not(None).label('legacy')).where(ScopeTagSelection.tag_id.in_(org_tags))
-    assignments = select(UserScopeTag.user_id, UserScopeTag.tag_id).where(UserScopeTag.tag_id.in_(org_tags))
-    tags = select(ScopeTag.id, ScopeTag.org_scope_unlimited, ScopeTag.person_scope_enabled).where(ScopeTag.id.in_(org_tags))
-    nodes = select(OrgNode.id, OrgNode.code, OrgNode.name, OrgNode.parent_id, OrgNode.path, OrgNode.level,
-                   OrgNode.is_active).order_by(OrgNode.level, OrgNode.code)
+                        ScopeTagSelection.value_text.is_not(None).label('legacy')).where(ScopeTagSelection.tag_id.in_(tag_ids))
+    independent = tag_ids.where(~ScopeTag.person_scope_enabled)
+    assignments = select(UserScopeTag.user_id, UserScopeTag.tag_id).where(UserScopeTag.tag_id.in_(independent))
+    tags = select(ScopeTag.id, ScopeTag.org_scope_unlimited, ScopeTag.person_scope_enabled).where(ScopeTag.id.in_(tag_ids))
+    nodes = select(model.id, model.code, model.name, model.parent_id, model.path, model.level,
+                   model.is_active).order_by(model.level, model.code)
+    if dimension == 'cost_center':
+        nodes = nodes.add_columns(model.source_mode, model.parent_code)
 
     def snapshot(query):
         return select(func.json_agg(query.subquery().table_valued(), type_=JSON)).scalar_subquery()
 
-    stmt = select(snapshot(nodes), snapshot(tags), snapshot(selections), snapshot(assignments))
+    stmt = select(1) if access_only else select(snapshot(nodes), snapshot(tags), snapshot(selections), snapshot(assignments))
     if not await scope_filter._is_super_admin(user, db):
-        full = org_tags.join(UserScopeTag, UserScopeTag.tag_id == ScopeTag.id).where(
-            UserScopeTag.user_id == user.id, ScopeTag.org_scope_unlimited, ~ScopeTag.person_scope_enabled,
-            ~select(ScopeTagSelection.id).where(ScopeTagSelection.tag_id == ScopeTag.id).exists())
-        stmt = stmt.where(full.exists())
+        stmt = stmt.where(_unlimited_tree_grant(user.id, dimension))
     result = (await db.execute(stmt)).one_or_none()
     if result is None:
-        raise HTTPException(403, '无组织对照权限')
+        raise HTTPException(403, f'无{label}对照权限')
+    if access_only:
+        return
     from types import SimpleNamespace
-    rows, tags, selections, assignments = [[SimpleNamespace(**item) for item in data or []] for data in result]
+    return [[SimpleNamespace(**item) for item in data or []] for data in result]
+
+
+async def tree_comparison(user, db, dimension):
+    rows, tags, selections, assignments = await _tree_snapshot(user, db, dimension)
+    if dimension == 'cost_center':
+        expected = _cc_comparison_paths(rows)
+    else:
+        expected = _org_comparison_paths(rows)
+    return _compare_ranges(TreeScope(rows, None), expected, tags, selections, assignments, dimension)
+
+
+def _cc_candidate_rows(current, source):
+    from copy import copy
+    from types import SimpleNamespace
+
+    existing = {r.code: r for r in current}
+    nodes = {r.code: copy(r) for r in current if r.code == CC_ROOT_CODE or r.source_mode == 'local'}
+    if CC_ROOT_CODE not in nodes:
+        raise ValueError('缺少固定根')
+    for item in source:
+        code = item['code']
+        if code in nodes or len(code) > 64 or len(item['name']) > 255:
+            raise ValueError('候选身份冲突')
+        old = existing.get(code)
+        node_id = old.id if old else f'new:{code}'
+        nodes[code] = SimpleNamespace(id=node_id, code=code, name=item['name'], source_mode='external_sync',
+            is_active=item.get('is_active', old.is_active if old else True),
+            parent_code=item.get('parent_code', old.parent_code if old else None),
+            parent_id=old.parent_id if old else nodes[CC_ROOT_CODE].id)
+    for item in source:
+        if 'parent_code' not in item:
+            continue
+        parent = nodes.get(item['parent_code'] or CC_ROOT_CODE)
+        if not parent:
+            raise HTTPException(409, '候选上级编码无法独立解析')
+        nodes[item['code']].parent_id = parent.id
+    rows = list(nodes.values())
+    recompute_cost_center_structure(rows)
+    return sorted(rows, key=lambda r: (r.level, r.code))
+
+
+async def cc_candidate_comparison(user, db):
+    from uuid import uuid4
+    from app.mapping.errors import MappingException
+    from app.warehouse.asset_sink_tree import cc_candidate_plan, read_cc_candidate
+
+    await _tree_snapshot(user, db, 'cost_center', access_only=True)
+    batch = uuid4().hex
+    try:
+        plan = await cc_candidate_plan(db, user)
+        source = await read_cc_candidate(db, plan, batch)
+        if plan != await cc_candidate_plan(db, user):
+            raise ValueError('流程配置已变化')
+        rows, tags, picks, bindings = await _tree_snapshot(user, db, 'cost_center')
+        expected = _cc_comparison_paths(rows)
+        baseline = _compare_ranges(TreeScope(rows, None), expected, tags, picks, bindings, 'cost_center')
+        proposed = _cc_candidate_rows(rows, source)
+        paths = _cc_comparison_paths(proposed)
+        candidate = _compare_ranges(TreeScope(proposed, None), paths, tags, picks, bindings, 'cost_center', baseline)
+    except (ValueError, TypeError, KeyError, RuntimeError, MappingException):
+        raise HTTPException(409, '候选批次无法核验，请检查来源、映射和完整性') from None
+    return dict(batch=batch, version=plan['version'], source_count=len(source), read_at=datetime.now(timezone.utc),
+                source_fields=plan['source_fields'], baseline=baseline, candidate=candidate)
+
+
+def _cc_comparison_paths(rows):
+    try:
+        structure = cost_center_structure(rows)
+    except ValueError:
+        raise HTTPException(409, '成本中心树结构异常，停止对照') from None
+    if rows and (not fixed_cc_root(rows) or any(
+        not r.code.strip() or r.code != r.code.strip() or r.level != structure[r.id][0]
+        or r.source_mode not in ('local', 'external_sync') for r in rows
+    )):
+        raise HTTPException(409, '成本中心树结构异常，停止对照')
+    if cc_parent_conflict(rows):
+        raise HTTPException(409, {'code': 'cc_parent_conflict', 'message': '成本中心上级编码不存在或与父链不符，停止对照'})
+    return {key: path for key, (_, path, _) in structure.items()}
+
+
+def cc_parent_conflict(rows):
+    by_code = {r.code: r.id for r in rows}
+    for row in rows:
+        parent = (row.parent_code or '').strip()
+        if parent and (parent not in by_code or by_code[parent] != row.parent_id):
+            return True
+    return False
+
+
+def _org_comparison_paths(rows):
+    from app.warehouse.service.org_hierarchy import resolve_org_hierarchy
+
     projections, issues = resolve_org_hierarchy(rows, validate_storage=True)
     if issues or (rows and not rows[0].is_active):
         raise HTTPException(409, '组织树结构异常，停止对照')
@@ -132,12 +239,16 @@ async def org_comparison(user, db):
         for p in projections:
             expected[p['node_id']] = expected[root.id] + '/'.join(
                 p[f'org_level_{i}_name'] for i in range(1, p['depth'] + 1)) + '/'
-    return _compare_org_ranges(TreeScope(rows, None), expected, tags, selections, assignments)
+    return expected
 
 
-def _compare_org_ranges(scope, expected, tags, selections, assignments):
-    from collections import defaultdict
+def _compare_ranges(scope, expected, tags, selections, assignments, dimension, baseline=None):
+    from collections import Counter, defaultdict
 
+    center = dimension == 'cost_center'
+    if center:
+        paths = Counter(r.path for r in scope.rows if r.path)
+        derived = Counter(expected.values())
     by_id = {r.id: r for r in scope.rows}
     def codes(ids):
         return sorted(by_id[i].code for i in ids)
@@ -149,15 +260,23 @@ def _compare_org_ranges(scope, expected, tags, selections, assignments):
         if row.is_active and row.path:
             old = scope.by_path.get(row.path, set()) if row.path.endswith('/') else {
                 r.id for r in scope.rows if r.is_active and r.path and r.path.startswith(row.path)}
-        new = scope.descendants.get(row.id, set())
+        fixed_root = center and row.code == CC_ROOT_CODE
+        if fixed_root:
+            scope.enabled.discard(row.id)
+        new = set() if fixed_root else scope.descendants.get(row.id, set())
         branches[row.id] = old, new
-        nodes.append(dict(id=str(row.id), code=row.code, parent_id=str(row.parent_id) if row.parent_id is not None else None,
-                          path=row.path, expected_path=expected[row.id], level=row.level, active=row.is_active,
-                          legacy=codes(old), projected=codes(new)))
+        node = dict(id=str(row.id), code=row.code, parent_id=str(row.parent_id) if row.parent_id is not None else None,
+                    path=row.path, expected_path=expected[row.id], level=row.level, active=row.is_active,
+                    legacy=[] if fixed_root else codes(old), projected=codes(new))
+        if center:
+            node.update(name=row.name, source_mode=row.source_mode,
+                        ambiguous=paths[row.path] > 1 or derived[expected[row.id]] > 1 or '/' in row.name)
+        nodes.append(node)
 
     selected = defaultdict(list)
     for s in selections:
         selected[s.tag_id].append(s)
+    previous = {t['id']: t for t in baseline['tags']} if baseline else {}
     independent = {}
     results = []
     for tag in sorted(tags, key=lambda t: t.id):
@@ -180,11 +299,14 @@ def _compare_org_ranges(scope, expected, tags, selections, assignments):
                     old.add(node.id)
                 if node.id in scope.enabled:
                     new.add(node.id)
+        current = previous.get(str(tag.id))
+        legacy = current['legacy'] if current else codes(old)
+        projected = codes(new)
+        rule = sorted(f'{s.node_id}:{int(s.include_descendants)}' for s in picks if s.node_id in by_id)
         results.append(dict(id=str(tag.id), mixed=mixed, unlimited=unlimited, invalid=invalid,
-                            selections=sorted(f'{s.node_id}:{int(s.include_descendants)}' for s in picks if s.node_id in by_id),
-                            legacy=codes(old), projected=codes(new)))
+                            selections=current['selections'] if current else rule, legacy=legacy, projected=projected))
         if not mixed:
-            independent[tag.id] = None if unlimited else (old, new)
+            independent[tag.id] = None if unlimited else (set(legacy), set(projected))
 
     by_user = defaultdict(list)
     for binding in assignments:
@@ -283,6 +405,45 @@ def fixed_cc_root(rows):
     if len(roots) == 1 and roots[0].code == CC_ROOT_CODE and roots[0].level == 0 and roots[0].is_active:
         return roots[0]
     return None
+
+
+async def cc_maintainer(user, db, rows):
+    from sqlalchemy import select
+
+    if not rows or any(row.source_mode not in ('local', 'external_sync') for row in rows):
+        return False
+    return await scope_filter._is_super_admin(user, db) or await db.scalar(select(_unlimited_tree_grant(user.id, 'cost_center')))
+
+
+async def cc_edit_fields(db, rows, *, node=None):
+    from app.warehouse.asset_sink_tree import cc_portal_fields
+
+    targets = [node] if node else rows
+    external = []
+    if any(r.source_mode == 'external_sync' and r.code != CC_ROOT_CODE for r in targets):
+        external = await cc_portal_fields(db, writing=node is not None)
+    root_fields = ['name'] if local_maintenance(rows, None) else []
+    return {r.id: root_fields if r.code == CC_ROOT_CODE else
+            ['name', 'parent_id', 'is_active'] if r.source_mode == 'local' else external for r in targets}
+
+
+async def guard_cc_range_change(db, node, old_chain, new_chain, active):
+    from sqlalchemy import select, or_
+    from app.scopes.models import ScopeTag, ScopeTagSelection as Selection
+
+    before = {r.id for r in old_chain[1:]} if node.is_active else set()
+    after = {r.id for r in new_chain} if active else set()
+    conditions = []
+    if before != after:
+        conditions.append(Selection.include_descendants & Selection.node_id.in_(before ^ after))
+    if active != node.is_active:
+        conditions.append(Selection.node_id == node.id)
+    if not conditions:
+        return
+    linked = select(Selection.id).join(ScopeTag, ScopeTag.id == Selection.tag_id).where(
+        ScopeTag.dimension == 'cost_center', or_(*conditions))
+    if await db.scalar(linked.limit(1)) is not None:
+        raise HTTPException(409, '本次修改会影响成本中心授权范围')
 
 
 def local_maintenance(rows, selections):

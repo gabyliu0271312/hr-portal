@@ -14,10 +14,11 @@ import {
 } from '@/api/scopes'
 import { treesApi, distinctApi, type TreeNode, type DistinctValue, type PersonItem } from '@/api/data'
 import PersonReferencePicker from '@/components/master-data/PersonReferencePicker.vue'
-import OrgComparisonDrawer from '@/components/master-data/OrgComparisonDrawer.vue'
+import TreeComparisonDrawer from '@/components/master-data/OrgComparisonDrawer.vue'
 import { useUserStore } from '@/stores/user'
-const comparing = ref(false)
-const canCompare = computed(() => canView.value && ['people.organization', 'system.users'].every(code => store.menus.some(m => m.code === code)))
+const comparing = ref<'org' | 'cost_center'>()
+const canCompare = (dimension: 'org' | 'cost_center') => canView.value &&
+  [`people.${dimension === 'org' ? 'organization' : 'cost_center'}`, 'system.users'].every(code => store.menus.some(m => m.code === code))
 const store = useUserStore()
 let identity = 0
 let listRequest = 0
@@ -462,7 +463,7 @@ async function onDimensionChange(dimension: 'org' | 'cost_center') {
 }
 
 watch(() => [store.user?.id, JSON.stringify(store.menus)], () => {
-  comparing.value = false
+  comparing.value = undefined
   ++identity; ++listRequest; ++treeRequest; orgLoading.value = false
   drawerOpen.value = false; saving.value = false; resetForm()
   list.value = []; currentTree.value = []; employmentTypes.value = []; employmentEntities.value = []
@@ -481,7 +482,8 @@ onMounted(loadList)
             管理单元（数据范围标签，共 {{ filteredList.length }} 个）
           </span>
           <div style="display: flex; gap: var(--spacing-2)">
-            <PermissionButton v-if="canCompare" menu="system.scopes" op="V" @click="comparing = true">组织树对照</PermissionButton>
+            <PermissionButton v-if="canCompare('org')" menu="system.scopes" op="V" @click="comparing = 'org'">组织树对照</PermissionButton>
+            <PermissionButton v-if="canCompare('cost_center')" menu="system.scopes" op="V" @click="comparing = 'cost_center'">成本中心树对照</PermissionButton>
             <PermissionButton menu="system.scopes" op="C" @click="openCreate(true)">新建稳定人员标签</PermissionButton><PermissionButton menu="system.scopes" op="C" type="primary" @click="openCreate()">
             <el-icon style="margin-right: 4px"><Plus /></el-icon>新建标签
           </PermissionButton></div>
@@ -538,7 +540,7 @@ onMounted(loadList)
         </el-table>
       </div>
     </el-card>
-    <OrgComparisonDrawer v-if="comparing && canCompare" @close="comparing = false" />
+    <TreeComparisonDrawer v-if="comparing && canCompare(comparing)" :key="comparing" :dimension="comparing" @close="comparing = undefined" />
 
     <el-drawer
       v-model="drawerOpen"

@@ -1354,6 +1354,9 @@ async def _execute_warehouse_asset_sink_step(
             for src, row in zip(original, mapped_rows)
         ):
             raise ValueError('分摊快照映射改变了期间或业务主键')
+    if config.get('target_asset') == 'cost_center_tree':
+        from app.warehouse.asset_sink_tree import cc_mapped_rows
+        mapped_rows = await cc_mapped_rows(db, config, mapped_rows)
     _validate_sink_rows(mapped_rows, config.get("validations") or [])
     from app.warehouse.asset_sink import WarehouseAssetSink
     result = await WarehouseAssetSink(db).write(

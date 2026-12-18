@@ -68,7 +68,10 @@ export const dataApi = {
       .then((r) => r.data),
 }
 
+export type CostCenterChanges = Partial<Pick<TreeNode, 'name' | 'parent_id' | 'is_active'>>
+
 export interface TreeNode {
+  editable_fields?: (keyof CostCenterChanges)[]
   id: number
   code: string
   name: string
@@ -92,6 +95,7 @@ export interface TreeHealthWarning {
 }
 
 export interface TreeDirectory {
+  can_create_local: boolean
   local_maintenance: boolean
   tree: TreeNode[]
   warnings: TreeHealthWarning[]
@@ -103,9 +107,10 @@ interface ComparedRange {
   projected: string[]
 }
 
-export interface OrgComparison {
+export interface TreeComparison {
   nodes: (ComparedRange & {
     code: string; parent_id: string | null; level: number; active: boolean; path: string | null; expected_path: string
+    name?: string; source_mode?: 'external_sync' | 'local'; ambiguous?: boolean
   })[]
   tags: (ComparedRange & {
     unlimited: boolean; mixed: boolean; invalid: boolean; selections: string[]
@@ -113,16 +118,24 @@ export interface OrgComparison {
   changed_users: number
 }
 
+export interface CcCandidate {
+  batch: string; read_at: string; version: string; source_count: number
+  source_fields: string[]
+  baseline: TreeComparison; candidate: TreeComparison
+}
+
 export const treesApi = {
-  orgComparison: () => api.get<OrgComparison>('/trees/org/comparison', { suppressErrorToast: true }).then(r => r.data),
+  ccCandidate: () => api.post<CcCandidate>('/trees/cost-center/comparison/candidate', undefined, { suppressErrorToast: true }).then(r => r.data),
+  orgComparison: () => api.get<TreeComparison>('/trees/org/comparison', { suppressErrorToast: true }).then(r => r.data),
+  ccComparison: () => api.get<TreeComparison>('/trees/cost-center/comparison', { suppressErrorToast: true }).then(r => r.data),
   costCenter: (include_inactive = false) =>
     api
       .get<TreeNode[]>('/trees/cost-center', { params: { include_inactive }, suppressErrorToast: true })
       .then((r) => r.data),
   createCostCenter: (body: { name: string; code: string; parent_id: number | null }) =>
     api.post<TreeNode>('/trees/cost-center/directory', body, { suppressErrorToast: true }).then(r => r.data),
-  updateCostCenter: (nodeId: number, body: { name: string; parent_id: number | null }) =>
-    api.put<TreeNode>(`/trees/cost-center/${nodeId}`, body).then(r => r.data),
+  updateCostCenter: (nodeId: number, body: CostCenterChanges) =>
+    api.put<TreeNode>(`/trees/cost-center/${nodeId}`, body, { suppressErrorToast: true }).then(r => r.data),
   deleteCostCenter: (nodeId: number) =>
     api.delete<void>(`/trees/cost-center/${nodeId}`).then(r => r.data),
   costCenterDirectory: (include_inactive = false) =>
