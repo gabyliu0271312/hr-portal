@@ -93,7 +93,9 @@ describe('CostCenterMappingWorkspace', () => {
     expect(wrapper.text()).toContain('默认自映射不展开保存')
   })
 
-  it('confirms a diff and retries an exhausted notification', async () => {
+  it('confirms a diff and retries an exhausted notification', async ({ onTestFinished }) => {
+    vi.setSystemTime(new Date(2026, 7, 15))
+    onTestFinished(() => { vi.useRealTimers() })
     stubApi()
     api.initialize.mockReset()
     api.copyPrevious.mockReset()

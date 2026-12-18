@@ -14,8 +14,12 @@ import { useUserStore } from '@/stores/user'
 const store = useUserStore()
 const canView = computed(() => store.menus.some(m => m.code === 'people.cost_center'))
 const local = ref(false)
-const canEdit = computed(() => local.value && store.hasOp('people.cost_center', 'U'))
-const canAddChild = computed(() => local.value && store.hasOp('people.cost_center', 'C'))
+function hasEditableNode(nodes: TreeNode[]): boolean {
+  return nodes.some(node => node.editable_fields?.length || hasEditableNode(node.children))
+}
+const canEdit = computed(() => !loading.value && store.hasOp('people.cost_center', 'U') && hasEditableNode(trees.value))
+const createAllowed = ref(false)
+const canAddChild = computed(() => createAllowed.value && store.hasOp('people.cost_center', 'C'))
 const canDelete = computed(() => local.value && store.hasOp('people.cost_center', 'D'))
 const includeInactive = ref(false)
 const keyword = ref('')
@@ -28,7 +32,7 @@ const deleting = ref(false)
 const removeFailed = ref(false)
 const removeFailedMessage = ref('')
 const removeFailedDesc = ref('')
-const target = ref<TreeNode | null>(null)
+const target = shallowRef<TreeNode | null>(null)
 const revealId = ref<number>()
 function created(node: TreeNode) {
   keyword.value = ''
@@ -95,7 +99,7 @@ let request = 0
 function invalidate(reason: string) {
   ++request
   trees.value = []
-  local.value = loading.value = false
+  createAllowed.value = local.value = loading.value = false
   error.value = reason
 }
 
@@ -103,7 +107,7 @@ async function load(filterChange = false, createdId?: number) {
   const current = ++request
   revealId.value = createdId
   error.value = ''
-  local.value = false
+  createAllowed.value = local.value = false
   if (!filterChange) trees.value = []
   target.value = null
   creating.value = editing.value = addingChild.value = deleting.value = removeFailed.value = false
@@ -113,6 +117,7 @@ async function load(filterChange = false, createdId?: number) {
     const response = await treesApi.costCenterDirectory(includeInactive.value)
     if (current !== request) return
     trees.value = response.tree
+    createAllowed.value = response.can_create_local === true
     local.value = response.local_maintenance === true
   } catch (cause: any) {
     if (current !== request) return

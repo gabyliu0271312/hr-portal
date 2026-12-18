@@ -9,7 +9,7 @@
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.exc import IntegrityError
@@ -20,7 +20,10 @@ from app.core.db import get_session
 from app.core.deps import current_user, require_op, user_has_op
 from app.data.models import CostCenterNode, DATA_TABLES, OrgNode
 from app.system.models import SystemLog
-from app.trees.service import CC_ROOT_EXEMPT_CODES, cost_center_scope, fixed_cc_root, local_maintenance, visible_cost_centers
+from app.trees.service import (
+    CC_ROOT_EXEMPT_CODES, cc_parent_conflict, cost_center_scope, fixed_cc_root,
+    cc_edit_fields, cc_maintainer, local_maintenance, visible_cost_centers,
+)
 from app.users.models import User
 from app.warehouse.schemas import TreeHealthIssueOut
 
@@ -60,22 +63,30 @@ class TreeNodeOut(BaseModel):
 TreeNodeOut.model_rebuild()
 
 
+class CostCenterDirectoryNode(TreeNodeOut):
+    editable_fields: list[str] = []
+    children: list['CostCenterDirectoryNode'] = []
+
+
 class TreeDirectoryOut(BaseModel):
     """目录树响应：tree + warnings。
 
     warnings 为健康校验的非阻断问题（层级不连续 / 启停冲突 / 同名路径等），
     仅提示不阻断展示；结构性问题（孤儿 / 循环 / 重复身份 / 重复编码）仍 409。
     """
+    can_create_local: bool = False
     local_maintenance: bool = False
-    tree: list[TreeNodeOut]
+    tree: list[CostCenterDirectoryNode]
     warnings: list[TreeHealthIssueOut] = []
 
 
-def _build_tree(rows: list[Any], *, hrbps=None) -> list[TreeNodeOut]:
+def _build_tree(rows: list[Any], *, hrbps=None, edit_fields=None) -> list[TreeNodeOut]:
     """把扁平 list 组装成树（按 parent_id）"""
     by_id: dict[int, TreeNodeOut] = {}
+    model = CostCenterDirectoryNode if edit_fields is not None else TreeNodeOut
     for r in rows:
-        by_id[r.id] = TreeNodeOut(
+        by_id[r.id] = model(
+            **({'editable_fields': edit_fields.get(r.id, [])} if edit_fields is not None else {}),
             id=r.id,
             code=r.code,
             name=r.name,
@@ -129,15 +140,19 @@ async def get_cc_directory(
             "issues": [{"code": code} for code in sorted({issue.code for issue in structural})],
         })
     kept = visible_cost_centers(rows, selections, include_inactive)
-    tree = _build_tree(kept)
-    for root in tree:
-        root.parent_id = None
     warnings = {}
     if selections is None:
         for issue in health.issues:
             warnings[issue.code] = TreeHealthIssueOut(code=issue.code, message=issue.message)
-    writable = health.eligible and fixed_cc_root(rows) is not None and local_maintenance(rows, selections)
-    return TreeDirectoryOut(tree=tree, warnings=list(warnings.values()), local_maintenance=writable)
+    healthy = health.eligible and fixed_cc_root(rows) is not None
+    maintain = healthy and selections is None and not cc_parent_conflict(rows) and await cc_maintainer(_, db, rows)
+    can_create = maintain and await user_has_op(_, db, 'people.cost_center', 'C')
+    fields = await cc_edit_fields(db, rows) if maintain and await user_has_op(_, db, 'people.cost_center', 'U') else {}
+    tree = _build_tree(kept, edit_fields=fields)
+    for root in tree:
+        root.parent_id = None
+    return TreeDirectoryOut(tree=tree, warnings=list(warnings.values()), can_create_local=can_create,
+                            local_maintenance=healthy and local_maintenance(rows, selections))
 
 
 class CostCenterCreate(BaseModel, extra='forbid'):
@@ -164,10 +179,10 @@ async def create_cc_directory(
             if not await user_has_op(_, db, 'people.cost_center', op):
                 raise HTTPException(403, '成本中心维护权限已失效')
         rows = (await db.execute(select(CostCenterNode).execution_options(populate_existing=True))).scalars().all()
-        if not local_maintenance(rows, await cost_center_scope(_, db)):
-            raise HTTPException(403, '当前成本中心目录仅可查看')
+        if not await cc_maintainer(_, db, rows):
+            raise HTTPException(403, '当前成本中心目录不允许新增')
         root = fixed_cc_root(rows)
-        if root is None or not analyze_tree('cost_center', rows, CC_ROOT_EXEMPT_CODES).eligible:
+        if root is None or not analyze_tree('cost_center', rows, CC_ROOT_EXEMPT_CODES).eligible or cc_parent_conflict(rows):
             raise HTTPException(409, '成本中心树未通过维护校验')
         if any(node.code == body.code for node in rows):
             raise HTTPException(status_code=409, detail="成本中心编码已存在")
@@ -216,9 +231,10 @@ async def create_cc_directory(
         raise
 
 
-class CostCenterUpdate(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
-    parent_id: int | None = Field(default=None, gt=0)
+class CostCenterUpdate(BaseModel, extra='forbid'):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] | None = None
+    parent_id: int | None = Field(default=None, gt=0, strict=True)
+    is_active: bool | None = Field(default=None, strict=True)
 
 
 def _descendant_ids(rows: list[Any], node_id: int) -> set[int]:
@@ -244,56 +260,58 @@ async def update_cc_directory(
     _: User = Depends(require_op("people.cost_center", "U")),
     db: AsyncSession = Depends(get_session),
 ) -> TreeNodeOut:
-    """编辑成本中心（改名称 / 重新挂接上级）。
-
-    编码为稳定业务标识，不可修改。新增场景同名冲突 / 路径超长 / 环 / 挂到
-    停用祖先链下均拒绝；成功后重算整树 level/path/is_leaf。
-    """
     from app.trees.service import (
-        business_path_of, chain_depth, cost_center_structure,
-        lock_cost_center_tree, recompute_cost_center_structure,
+        cost_center_structure, guard_cc_range_change, lock_cost_center_tree, recompute_cost_center_structure,
     )
+    from app.warehouse.service.tree_health import analyze_tree
 
+    changes = body.model_dump(exclude_unset=True)
+    if not changes or any(changes.get(k, True) is None for k in ('name', 'is_active')):
+        raise HTTPException(422, '请提供有效的成本中心修改项')
     try:
         await lock_cost_center_tree(db)
+        for op in ('V', 'U'):
+            if not await user_has_op(_, db, 'people.cost_center', op):
+                raise HTTPException(403, '成本中心维护权限已失效')
         rows = (await db.execute(select(CostCenterNode).execution_options(populate_existing=True))).scalars().all()
-        if not local_maintenance(rows, await cost_center_scope(_, db)):
+        if not await cc_maintainer(_, db, rows):
             raise HTTPException(403, '当前成本中心目录仅可查看')
-        node = next((item for item in rows if item.id == node_id), None)
+        by_id = {r.id: r for r in rows}
+        node = by_id.get(node_id)
         if node is None:
-            raise HTTPException(status_code=404, detail="成本中心不存在")
-        try:
+            raise HTTPException(404, '成本中心不存在')
+        root = fixed_cc_root(rows)
+        if root is None or not analyze_tree('cost_center', rows, CC_ROOT_EXEMPT_CODES).eligible or cc_parent_conflict(rows):
+            raise HTTPException(409, '成本中心树未通过维护校验')
+        if node is root and 'parent_id' in changes:
+            raise HTTPException(422, '固定根节点不能重新挂接上级')
+        allowed = await cc_edit_fields(db, rows, node=node)
+        if not changes.keys() <= set(allowed[node_id]):
+            raise HTTPException(403, '当前字段不允许手工维护')
+        if 'parent_id' in changes:
+            changes['parent_id'] = body.parent_id or root.id
+        parent_id = changes.get('parent_id', node.parent_id)
+        active = changes.get('is_active', node.is_active)
+        if parent_id != node.parent_id or active != node.is_active:
+            if parent_id not in by_id or parent_id == node_id or parent_id in _descendant_ids(rows, node_id):
+                raise HTTPException(422, '上级成本中心不存在或形成循环')
             structure = cost_center_structure(rows)
+            chain = structure[parent_id][2]
+            if (active or parent_id != node.parent_id) and any(not r.is_active for r in chain):
+                raise HTTPException(409, '上级成本中心及其祖先必须启用')
+            await guard_cc_range_change(db, node, structure[node_id][2], chain, active)
+        if parent_id != node.parent_id:
+            node.parent_code = None if parent_id == root.id else by_id[parent_id].code
+        for key, value in changes.items():
+            setattr(node, key, value)
+        try:
+            recompute_cost_center_structure(rows)
         except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        if node.code == "root costcenter":
-            # 固定根：仅可改名称，不允许重新挂接上级
-            if body.parent_id is not None:
-                raise HTTPException(status_code=422, detail="固定根节点不能重新挂接上级")
-        if body.parent_id is not None:
-            if body.parent_id == node.id:
-                raise HTTPException(status_code=422, detail="上级成本中心不能是自身")
-            if body.parent_id in _descendant_ids(rows, node.id):
-                raise HTTPException(status_code=422, detail="上级成本中心不能是自己的下级")
-            parent = next((item for item in rows if item.id == body.parent_id), None)
-            if parent is None:
-                raise HTTPException(status_code=422, detail="上级成本中心不存在")
-            if any(not item.is_active for item in structure[parent.id][2]):
-                raise HTTPException(status_code=409, detail="上级成本中心及其祖先必须启用")
-            if chain_depth(structure[parent.id][2]) >= 50:
-                raise HTTPException(status_code=422, detail="成本中心树超过现有路径计算支持的50级深度")
-        parent_for_path = next((item for item in rows if item.id == body.parent_id), None) if body.parent_id is not None else None
-        path = business_path_of(parent_for_path, body.name, structure)
-        if len(path) > 1024:
-            raise HTTPException(status_code=422, detail="成本中心路径不能超过1024个字符")
-        if "/" in body.name or any(
-            item_id != node.id and value[1] == path for item_id, value in structure.items()
-        ):
-            raise HTTPException(status_code=409, detail="成本中心名称产生重复或有歧义的路径")
-        node.name = body.name
-        node.parent_id = body.parent_id
-        await db.flush()
-        recompute_cost_center_structure(rows)
+            raise HTTPException(422, '成本中心层级或路径超过限制') from exc
+        if '/' in node.name or not analyze_tree('cost_center', rows, CC_ROOT_EXEMPT_CODES).eligible:
+            raise HTTPException(409, '修改后成本中心路径或启停关系有冲突')
+        db.add(SystemLog(category='master_data', action='cost_center_updated', status='success', user_id=_.id,
+                         metadata_json={'node_id': node.id, 'source_mode': node.source_mode, 'fields': sorted(changes)}))
         out = TreeNodeOut(
             id=node.id, code=node.code, name=node.name, parent_id=node.parent_id,
             level=node.level, is_leaf=node.is_leaf, is_active=node.is_active,
@@ -394,10 +412,28 @@ class OrgHierarchyLevelOut(BaseModel):
 
 @router.get('/org/comparison')
 async def get_org_comparison(response: Response, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
-    from app.trees.service import org_comparison
+    from app.trees.service import tree_comparison
 
     response.headers['Cache-Control'] = 'no-store'
-    return await org_comparison(user, db)
+    return await tree_comparison(user, db, 'org')
+
+
+@router.post('/cost-center/comparison/candidate')
+async def compare_cc_candidate(request: Request, response: Response, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
+    from app.trees.service import cc_candidate_comparison
+
+    if request.query_params or await request.body():
+        raise HTTPException(422, '仅允许读取服务端核准的流程批次')
+    response.headers['Cache-Control'] = 'no-store'
+    return await cc_candidate_comparison(user, db)
+
+
+@router.get('/cost-center/comparison')
+async def get_cc_comparison(response: Response, user: User = Depends(current_user), db: AsyncSession = Depends(get_session)):
+    from app.trees.service import tree_comparison
+
+    response.headers['Cache-Control'] = 'no-store'
+    return await tree_comparison(user, db, 'cost_center')
 
 
 @router.get("/org/hierarchy-levels", response_model=list[OrgHierarchyLevelOut])

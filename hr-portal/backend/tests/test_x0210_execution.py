@@ -124,7 +124,7 @@ async def test_legacy_single_key_requires_direct_transform_and_matching_registra
     if case == 'partial_policy':
         source.write_strategy = 'incremental_upsert'
     db = AsyncMock()
-    db.scalar.side_effect = [SimpleNamespace(asset_status='published', is_period=case == 'period', warehouse_layer='ODS'), source]
+    db.scalar.side_effect = [SimpleNamespace(asset_status='published', is_period=case == 'period', warehouse_layer='ODS'), source, True]
     columns = [SimpleNamespace(column_code='employee_id', is_pk_part=True, display_order=1),
                SimpleNamespace(column_code='offer', is_pk_part=case == 'composite', display_order=2)]
     db.execute.side_effect = [SimpleNamespace(scalars=lambda: columns),
@@ -162,6 +162,7 @@ async def test_legacy_single_key_requires_direct_transform_and_matching_registra
     monkeypatch.setitem(asset_sink.DATA_TABLES, target, _make_model_from_table(target, table))
     monkeypatch.setattr(asset_sink, 'validate_rows_for_asset', AsyncMock(return_value=mapped['data']))
     result = (await run)['extra']
+    assert db.scalar.await_args.args[1] == {'target': target}
     assert result['write_mode'] == 'incremental_upsert' and result['updated_count'] == (0 if case == 'empty' else 1)
     assert result['deleted_count'] == 0 and result['effective_policy']['business_key_fields'] == ['employee_id']
     if case == 'empty':

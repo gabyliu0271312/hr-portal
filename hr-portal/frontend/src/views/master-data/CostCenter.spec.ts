@@ -40,7 +40,7 @@ const tree = [
 beforeEach(() => {
   vi.resetAllMocks()
   menus.length = 0; menus.push({ code: 'people.cost_center', can_create: true, can_update: true, can_delete: true })
-  api.costCenterDirectory.mockResolvedValue({ tree, warnings: [], local_maintenance: true })
+  api.costCenterDirectory.mockResolvedValue({ tree, warnings: [], local_maintenance: true, can_create_local: true })
 })
 
 describe('cost center directory shell', () => {
@@ -62,7 +62,31 @@ describe('cost center directory shell', () => {
     wrapper.unmount()
   })
 
-  it('blocks stale parent choices and a switch to externally managed mode', async () => {
+  it('allows local creation in a mixed directory without enabling edit or delete', async () => {
+    api.costCenterDirectory.mockResolvedValue({ tree, local_maintenance: false, can_create_local: true })
+    api.createCostCenter.mockResolvedValue({ ...tree[0], id: 2, code: 'NEW' })
+    const wrapper = mount(CostCenter, options); await flushPromises()
+    try {
+      const vm = wrapper.vm as any
+      expect([vm.canEdit, vm.canAddChild, vm.canDelete]).toEqual([false, true, false])
+      await wrapper.get('.cost-center__create').trigger('click'); await flushPromises()
+      const top = wrapper.getComponent(CostCenterCreateDialog).vm as any
+      top.name = '本地'; top.code = 'NEW'
+      await top.save(); await flushPromises()
+      expect(api.createCostCenter).toHaveBeenCalledWith({ name: '本地', code: 'NEW', parent_id: null })
+      await wrapper.get('.act-add').trigger('click'); await flushPromises()
+      const child = wrapper.findAllComponents(CostCenterCreateDialog).find(d => d.vm.mode === 'addChild')!.vm as any
+      expect(child.parentId).toBe(1)
+      child.name = '下级'; child.code = 'SUB'
+      await child.save(); await flushPromises()
+      expect(api.createCostCenter).toHaveBeenLastCalledWith({ name: '下级', code: 'SUB', parent_id: 1 })
+      menus[0].can_create = false; await flushPromises()
+      expect(wrapper.find('.cost-center__create').exists()).toBe(false)
+      expect(vm.canAddChild).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('blocks stale parent choices and loss of creation eligibility', async () => {
     const wrapper = mount(CostCenter, options); await flushPromises()
     api.costCenterDirectory.mockResolvedValueOnce({ tree, local_maintenance: false })
     await wrapper.get('.act-add').trigger('click'); await flushPromises()
@@ -70,10 +94,10 @@ describe('cost center directory shell', () => {
     const vm = dialog.vm as any
     expect(vm.disabled).toBe(true)
     expect(vm.nodes).toEqual([])
-    api.costCenterDirectory.mockResolvedValueOnce({ tree: [], local_maintenance: true })
+    api.costCenterDirectory.mockResolvedValueOnce({ tree: [], local_maintenance: true, can_create_local: true })
     await vm.loadParents()
     expect(vm.disabled).toBe(true)
-    api.costCenterDirectory.mockResolvedValueOnce({ tree: [{ ...tree[0], id: 9, is_active: false, children: tree }], local_maintenance: true })
+    api.costCenterDirectory.mockResolvedValueOnce({ tree: [{ ...tree[0], id: 9, is_active: false, children: tree }], local_maintenance: true, can_create_local: true })
     await vm.loadParents()
     expect(vm.disabled).toBe(true)
     await vm.loadParents()
@@ -213,8 +237,30 @@ describe('cost center directory shell', () => {
     wrapper.unmount()
   })
 
+  it('refreshes external fields, submits only changes and blocks stale permissions', async () => {
+    const ext = { ...tree[0], editable_fields: ['parent_id','is_active'] }
+    api.costCenterDirectory.mockResolvedValue({ tree: [ext], local_maintenance: false })
+    const wrapper = mount(CostCenter, options); await flushPromises()
+    expect((wrapper.vm as any).canEdit).toBe(true)
+    api.costCenterDirectory.mockResolvedValueOnce({ tree: [{ ...ext, name: '最新名称', editable_fields: ['is_active'] }] })
+    await wrapper.get('.act-edit').trigger('click'); await flushPromises()
+    const dialog = wrapper.findAllComponents(CostCenterCreateDialog).find(d => d.vm.mode === 'edit')!
+    const vm = dialog.vm as any
+    expect(vm.name).toBe('最新名称')
+    await vm.save(); expect(api.updateCostCenter).not.toHaveBeenCalled()
+    vm.name = '伪造'; vm.parentId = 9; vm.active = false
+    api.updateCostCenter.mockRejectedValueOnce({ response: { status: 403 } })
+    await vm.save(); await flushPromises()
+    expect(api.updateCostCenter).toHaveBeenCalledWith(1, { is_active: false })
+    expect(vm.disabled).toBe(true)
+    expect((wrapper.vm as any).canEdit).toBe(false)
+    wrapper.unmount()
+  })
+
   it('edits a cost center: pre-fills name and parent, code disabled, saves', async () => {
-    api.updateCostCenter.mockResolvedValueOnce({ ...tree[0], name: '改名中心' })
+    const child = { ...tree[0], id: 2, code: 'C2', name: '子中心', parent_id: 1, editable_fields: ['name','parent_id','is_active'] }
+    api.costCenterDirectory.mockResolvedValue({ tree: [{ ...tree[0], children: [child] }], local_maintenance: false })
+    api.updateCostCenter.mockResolvedValueOnce({ ...child, name: '改名中心' })
     const wrapper = mount(CostCenter, options); await flushPromises()
     // 直接触发 onEdit：传含父级的节点，验证上级回显
     const vm = wrapper.vm as any
@@ -230,7 +276,7 @@ describe('cost center directory shell', () => {
     expect(dvm.parentId).toBe(1)
     dvm.name = '改名中心'
     await dvm.save(); await flushPromises()
-    expect(api.updateCostCenter).toHaveBeenCalledWith(2, { name: '改名中心', parent_id: 1 })
+    expect(api.updateCostCenter).toHaveBeenCalledWith(2, { name: '改名中心' })
     expect(api.costCenterDirectory).toHaveBeenCalledWith(false)
     wrapper.unmount()
   })

@@ -55,6 +55,8 @@ class FakeSession:
         self.executed_sql.append(sql)
         if "table_columns" in sql:
             return FakeResult(self.columns)
+        if sql.startswith('select cost_center_tree.code '):
+            return FakeResult([n.code for n in self.existing])
         if "cost_center_tree" in sql or "costcenternode" in sql:
             return FakeResult(self.existing + self.added)
         if "org_tree" in sql or "orgnode" in sql:
@@ -222,21 +224,27 @@ async def test_write_cc_tree_parent_code_hits_existing_tree():
     assert nodes["1002"].parent_code == "1001"
 
 
-async def test_write_cc_tree_parent_code_unmatched_hangs_root():
-    """父编码未命中任何树内节点 → 缺省挂固定根，parent_code 仍记录。"""
-    db = FakeSession(
-        columns=_cc_cols_with_parent(),
-        existing=[_cc_node(1, "root costcenter", "成本中心")],
-    )
-    await _write_tree_upsert(
-        db,
-        table_name="cost_center_tree",
-        rows=[{"code": "1001", "name": "研发中心", "parent_code": "NOT_EXIST"}],
-        field_whitelist=["code", "name", "parent_code", "is_active"],
-    )
-    nodes = {n.code: n for n in db.added if n.code != "root costcenter"}
-    assert nodes["1001"].parent_id == 1            # 未命中 → 挂根
-    assert nodes["1001"].parent_code == "NOT_EXIST"  # 父编码仍记录待溯源
+@pytest.mark.parametrize('parent', ['NOT_EXIST', '1001', ' 1001 '])
+async def test_write_cc_tree_invalid_parent_rejected_before_root(parent):
+    db = FakeSession(columns=_cc_cols_with_parent())
+    with pytest.raises(ValueError, match='上级编码') as error:
+        await _write_tree_upsert(db, table_name='cost_center_tree', rows=[
+            {'code': '1002', 'name': '合法'}, {'code': '1001', 'parent_code': parent},
+        ], field_whitelist=['code', 'name', 'parent_code'])
+    assert 'NOT_EXIST' not in str(error.value) and not db.added
+
+
+@pytest.mark.parametrize('parent', [None, '', '  ', 'root costcenter'])
+async def test_write_cc_tree_empty_parent_is_root_but_omitted_keeps_parent(parent):
+    db = FakeSession(columns=_cc_cols_with_parent(), existing=[
+        _cc_node(1, 'root costcenter', '根'), _cc_node(2, 'A', '上级', 1),
+        _cc_node(3, 'B', '保留', 2, parent_code='A'), _cc_node(4, 'C', '挂根', 2, parent_code='A'),
+    ])
+    await _write_tree_upsert(db, table_name='cost_center_tree', rows=[
+        {'code': 'B'}, {'code': 'C', 'parent_code': parent},
+    ], field_whitelist=['code', 'parent_code'])
+    assert db.existing[2].parent_id == 2 and db.existing[2].parent_code == 'A'
+    assert db.existing[3].parent_id == 1
 
 
 async def test_write_org_tree_with_parent_and_status():

@@ -34,10 +34,10 @@
       </div>
       <span v-else-if="column.key === 'synced_at'" class="org-table__time">{{ formatDisplayDateTime(row.synced_at) }}</span>
       <span v-else-if="column.key === 'action' && mode === 'cc'" class="org-table__actions">
-        <PermissionButton v-if="canEdit" menu="people.cost_center" op="U" variant="link" :aria-label="`编辑${row.name}`" @click.stop="$emit('edit', row)">编辑</PermissionButton>
+        <PermissionButton v-if="canEdit && row.editable_fields?.length" menu="people.cost_center" op="U" variant="link" :aria-label="`编辑${row.name}`" @click.stop="$emit('edit', row)">编辑</PermissionButton>
         <PermissionButton v-if="canAddChild" menu="people.cost_center" op="C" variant="link" :aria-label="`为${row.name}添加子成本中心`" @click.stop="$emit('add-child', row)">添加子成本中心</PermissionButton>
         <PermissionButton v-if="canDelete && row.code !== 'root costcenter'" menu="people.cost_center" op="D" variant="link" :aria-label="`删除${row.name}`" @click.stop="$emit('delete', row)">删除</PermissionButton>
-        <span v-if="!canEdit && !canAddChild && (!canDelete || row.code === 'root costcenter')" class="org-table__action-placeholder">只读</span>
+        <span v-if="(!canEdit || !row.editable_fields?.length) && !canAddChild && (!canDelete || row.code === 'root costcenter')" class="org-table__action-placeholder">只读</span>
       </span>
       <span v-else-if="column.key === 'action'" class="org-table__action-placeholder">--</span>
       <template v-else>{{ value ?? '--' }}</template>

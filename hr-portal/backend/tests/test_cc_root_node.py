@@ -13,7 +13,7 @@ from app.trees.service import (
 
 def _node(id_, code, name, parent_id, level, path, is_active=True, source_mode="local"):
     return SimpleNamespace(
-        id=id_, code=code, name=name, parent_id=parent_id, level=level,
+        id=id_, code=code, name=name, parent_id=parent_id, parent_code=None, level=level,
         path=path, is_active=is_active, is_leaf=False, source_mode=source_mode,
         synced_at=datetime(2026, 11, 11, 8, 0, tzinfo=timezone.utc),
     )
@@ -25,6 +25,30 @@ def _rows_with_root():
         _node(2, "C1", "一级成本中心A", 1, 1, "/一级成本中心A/"),
         _node(3, "C1-1", "二级成本中心A1", 2, 2, "/一级成本中心A/二级成本中心A1/"),
     ]
+
+
+def test_cc_comparison_validates_real_depth_including_root():
+    from app.trees.service import _cc_comparison_paths
+
+    rows = _rows_with_root()[:1]
+    rows.extend(_node(i, f'C{i}', '层', i - 1, i - 1, None) for i in range(2, 51))
+    assert _cc_comparison_paths(rows)[50] == '/' + '层/' * 49
+    rows.append(_node(51, 'C51', '层', 50, 50, None))
+    with pytest.raises(HTTPException) as error:
+        _cc_comparison_paths(rows)
+    assert error.value.status_code == 409
+
+
+@pytest.mark.parametrize('change', [dict(parent_id=3), dict(parent_id=99), dict(code='C1-1'),
+                                    dict(code=' '), dict(level=2), dict(source_mode='unknown')])
+def test_cc_comparison_rejects_broken_identity_or_chain(change):
+    from app.trees.service import _cc_comparison_paths
+
+    rows = _rows_with_root()
+    vars(rows[1]).update(change)
+    with pytest.raises(HTTPException) as error:
+        _cc_comparison_paths(rows)
+    assert error.value.status_code == 409 and '一级成本中心A' not in error.value.detail
 
 
 def test_cost_center_structure_ignores_fixed_root_in_depth_and_path():

@@ -72,6 +72,233 @@ def _active_from(value: Any) -> bool:
     raise ValueError("树资产启用状态无效")
 
 
+def _cc_direct_sink(tpl):
+    from app.ucp.pipeline_template import validate_graph, topologically_sort_nodes
+
+    nodes, edges = validate_graph(tpl.nodes_json, tpl.edges_json)
+    ordered = topologically_sort_nodes(nodes, edges)
+    start, source, sink = ordered
+    if ([n['type'] for n in ordered] != ['START_TRIGGER', 'CONNECTOR', 'WAREHOUSE_ASSET_SINK']
+            or len(edges) != 2 or any(e['condition'] for e in edges)
+            or {(e['from'], e['to']) for e in edges} != {(start['id'], source['id']), (source['id'], sink['id'])}):
+        raise ValueError('仅允许直连流程')
+    return nodes, source, sink['config']
+
+
+def _cc_targets(cfg):
+    from app.mapping.dto import MappingDocumentV1
+    from app.ucp.pipeline_engine import _mapping_storage_mode
+
+    if _mapping_storage_mode(cfg) == 'component_v1':
+        rules = MappingDocumentV1.from_dict(cfg['mapping_component']).ruleSet.rules
+        return {key for rule in rules if rule.enabled for key in rule.targetFields}
+    return {rule['target'] for rule in cfg.get('mapping') or [] if rule.get('source') and rule.get('target')}
+
+
+async def cc_mapped_rows(db, cfg, rows):
+    roles = await _resolve_tree_roles('cost_center_tree', db)
+    protected = {roles.get(_TREE_ROLE_PARENT), roles.get(_TREE_ROLE_ACTIVE)} - _cc_targets(cfg)
+    if not protected:
+        return rows
+    return [{key: value for key, value in row.items() if key not in protected} for row in rows]
+
+
+async def _cc_unique_template(db, *, writing=False):
+    from sqlalchemy.dialects.postgresql import JSONB
+    from app.ucp.models import UcpPipelineConfig as Config, UcpPipelineTemplate as Template
+
+    target = {'target_asset': 'cost_center_tree'}
+    stmt = select(Template).where(Template.nodes_json.cast(JSONB).contains([{'config': target}])).limit(2)
+    if writing:
+        stmt = stmt.with_for_update(read=True)
+    templates = (await db.execute(stmt.execution_options(populate_existing=True))).scalars().all()
+    if len(templates) != 1:
+        return None
+    tpl = templates[0]
+    steps = Config.steps.cast(JSONB)
+    if await db.scalar(select(Config.id).where(Config.status == 1, (Config.pipeline_code == tpl.template_code)
+            | steps.contains([target]) | steps.contains([{'config': target}])).limit(1)) is not None:
+        return None
+    return tpl
+
+
+async def cc_portal_fields(db, *, writing=False):
+    from app.data.models import TableColumn
+    from app.mapping.errors import MappingException
+    from app.ucp.models import UcpResource, UcpResourceDataObject, UcpSystem
+    from app.ucp.pipeline_engine import _catalog_field_ids, _mapping_storage_mode
+    from app.ucp.pipeline_template import _validate_warehouse_sink_assets
+
+    tpl = await _cc_unique_template(db, writing=writing)
+    if tpl is None:
+        return []
+    try:
+        nodes, source, cfg = _cc_direct_sink(tpl)
+        src = source['config']
+        if (cfg.get('target_asset') != 'cost_center_tree' or cfg.get('event_fields') or src.get('params')
+                or cfg.get('write_mode', 'upsert') not in ('upsert', 'incremental_upsert', 'current_snapshot')
+                or ('input_key' in cfg and cfg['input_key'] not in (f"${{{source['id']}.data}}", f"${{{source['id']}.result.data}}"))):
+            return []
+        ids = [src[key] for key in ('system_id', 'resource_id', 'data_object_id')]
+        if not all(type(value) is int and 0 < value < 2**63 for value in ids):
+            return []
+        active = select(UcpResource.id).join(UcpSystem, UcpSystem.id == UcpResource.system_id).join(
+            UcpResourceDataObject, UcpResourceDataObject.resource_id == UcpResource.id).where(
+            UcpSystem.id == ids[0], UcpResource.id == ids[1], UcpResourceDataObject.id == ids[2],
+            UcpSystem.is_active == 1, UcpSystem.is_catalog_test_instance == 0,
+            UcpResource.status == 1, UcpResourceDataObject.is_active == 1)
+        if not await db.scalar(active):
+            return []
+        await _validate_warehouse_sink_assets(db, nodes)
+        columns = (await db.scalars(select(TableColumn).where(TableColumn.table_name == 'cost_center_tree'))).all()
+        roles = {c.tree_role: c.column_code for c in columns if c.tree_role}
+        if (len(roles) != sum(bool(c.tree_role) for c in columns)
+                or [c.column_code for c in columns if c.is_pk_part] != [roles[_TREE_ROLE_CODE]]):
+            return []
+        targets = _cc_targets(cfg)
+        if not {roles[_TREE_ROLE_CODE], roles[_TREE_ROLE_NAME]} <= targets:
+            return []
+        if _mapping_storage_mode(cfg) == 'component_v1':
+            catalog = set(_catalog_field_ids(cfg.get('mapping_source_catalog')))
+            rules = cfg['mapping_component']['ruleSet']['rules']
+            if not catalog or any(not set(r['sourceFields']) <= catalog for r in rules if r.get('enabled', True)):
+                return []
+        elif any(not r.get('source') for r in cfg['mapping']):
+            return []
+        return [field for role, field in ((_TREE_ROLE_PARENT, 'parent_id'), (_TREE_ROLE_ACTIVE, 'is_active'))
+                if roles[role] not in targets]
+    except (ValueError, TypeError, AttributeError, KeyError, RuntimeError, MappingException):
+        return []
+
+
+async def cc_candidate_plan(db, user):
+    from fastapi import HTTPException
+    from app.core.config import settings
+    from app.core.deps import user_has_op
+    from app.datasources.policy import snapshot_scope
+    from app.ucp import pipeline_engine as engine
+    from app.ucp.models import UcpPipelineConfig, UcpResource, UcpResourceDataObject, UcpSystem
+    from app.ucp.pipeline_template import _validate_warehouse_sink_assets, report_snapshot_scope
+
+    for op in ('V', 'U'):
+        if not await user_has_op(user, db, 'ucp.pipelines', op):
+            raise HTTPException(403, '无流程对照权限')
+    code = settings.CC_COMPARISON_PIPELINE
+    pin, _, evidence_scope = settings.CC_COMPARISON_PIN.partition(':')
+    import re
+    if not code or not re.fullmatch(r'[0-9a-f]{64}:[0-9a-f]{64}', settings.CC_COMPARISON_PIN):
+        raise HTTPException(409, '尚未核准成本中心候选流程')
+    tpl = await _cc_unique_template(db)
+    if (not tpl or tpl.template_code != code
+            or await db.scalar(select(UcpPipelineConfig.id).where(UcpPipelineConfig.pipeline_code == code)) is not None):
+        raise ValueError('流程身份冲突')
+    try:
+        await engine.check_pipeline_trigger_permission(db, code, user)
+    except engine.PipelinePermissionError:
+        raise HTTPException(403, '无流程对照权限') from None
+    nodes, source, cfg = _cc_direct_sink(tpl)
+    src = source['config']
+    if (cfg.get('target_asset') != 'cost_center_tree' or cfg.get('write_mode', 'current_snapshot') != 'current_snapshot'
+            or ('input_key' in cfg and cfg['input_key'] not in (f"${{{source['id']}.data}}", f"${{{source['id']}.result.data}}"))
+            or cfg.get('event_fields') or src.get('params')
+            or any(type(src.get(k)) is not int or not 0 < src[k] < 2**63 for k in ('resource_id','data_object_id','system_id'))):
+        raise ValueError('候选输入不符')
+    resource = await db.get(UcpResource, src['resource_id'], populate_existing=True)
+    obj = await db.get(UcpResourceDataObject, src['data_object_id'], populate_existing=True)
+    system = await db.get(UcpSystem, src['system_id'], populate_existing=True)
+    if (not system or system.is_active != 1 or system.is_catalog_test_instance or not resource or not obj
+            or resource.adapter_code != 'BEISEN_REPORT_PULL_ADAPTER' or resource.status != 1
+            or obj.is_active != 1 or obj.resource_id != resource.id or resource.system_id != system.id
+            or not isinstance(obj.object_config, dict) or not obj.object_config.get('report_id')):
+        raise ValueError('来源已变化')
+    connection = report_snapshot_scope(resource, obj)
+    if '_snapshot_scope' in src and src['_snapshot_scope'] != connection:
+        raise ValueError('来源范围已变化')
+    from app.data.models import TableColumn
+    columns = (await db.scalars(select(TableColumn).where(TableColumn.table_name == 'cost_center_tree'))).all()
+    roles = {c.tree_role: c.column_code for c in columns if c.tree_role}
+    binding = [code, tpl.version, tpl.nodes_json, tpl.edges_json, obj.field_mapping, roles]
+    if '_snapshot_scope' not in src:
+        binding.append(connection)
+    digest = snapshot_scope(binding)
+    if (digest != pin or len(roles) != sum(bool(c.tree_role) for c in columns)
+            or [c.column_code for c in columns if c.is_pk_part] != [roles[_TREE_ROLE_CODE]]):
+        raise ValueError('核准配置已变化')
+    await _validate_warehouse_sink_assets(db, nodes)
+    names = {roles[_TREE_ROLE_CODE]: 'code', roles[_TREE_ROLE_NAME]: 'name',
+             roles[_TREE_ROLE_PARENT]: 'parent_code', roles[_TREE_ROLE_ACTIVE]: 'is_active'}
+    targets = _cc_targets(cfg)
+    if (len(names) != 4 or not {roles[_TREE_ROLE_CODE], roles[_TREE_ROLE_NAME]} <= targets
+            or not targets <= set(cfg['field_whitelist']) <= names.keys()):
+        raise ValueError('候选字段不符')
+    if engine._mapping_storage_mode(cfg) == 'component_v1':
+        from app.mapping.dto import MappingDocumentV1
+        document = MappingDocumentV1.from_dict(cfg['mapping_component'])
+        rules = [rule for rule in document.ruleSet.rules if rule.enabled]
+        inputs = {key for rule in rules for key in rule.sourceFields}
+        fields = engine._catalog_field_ids(cfg.get('mapping_source_catalog'))
+        if not fields or not inputs <= set(fields):
+            raise ValueError('候选字段目录不完整')
+        cfg = {**cfg, 'mapping_source_catalog': [{'field_id': key} for key in sorted(set(fields))],
+               'mapping_target_catalog': [{'field_id': key} for key in cfg['field_whitelist']]}
+    else:
+        inputs = {rule['source'] for rule in cfg['mapping']}
+        if len(inputs) != len(cfg['mapping']) or not all(inputs):
+            raise ValueError('候选映射不完整')
+    return dict(version=tpl.version, digest=digest, scope=evidence_scope, config=cfg, roles=roles,
+                inputs=inputs, targets=targets, source_fields=[field for key, field in names.items() if key in targets],
+                resource=resource.resource_code, circuit=resource.circuit_breaker_config or {},
+                credential=resource.credential_id, adapter=resource.adapter_code, mapping=obj.field_mapping,
+                params={**(resource.protocol or {}), **(resource.report_config or {}), 'object_config': obj.object_config})
+
+
+async def read_cc_candidate(db, plan, batch):
+    from app.datasources.policy import require_snapshot_evidence
+    from app.ucp import pipeline_engine as engine
+
+    cfg, roles = plan['config'], plan['roles']
+    resource, circuit = plan['resource'], plan['circuit']
+    try:
+        engine.cb_check(resource, circuit)
+        engine.rl_acquire(f'resource:{resource}', {})
+        secrets = await engine.decrypt_credential_secrets(db, plan['credential']) if plan['credential'] else {}
+    except Exception:
+        raise RuntimeError('来源不可用') from None
+    try:
+        result = await engine.get_adapter(plan['adapter'])(plan['params'], secrets, db)
+    except Exception:
+        engine.cb_record_failure(resource, circuit, error_code='ADAPTER_EXCEPTION')
+        raise RuntimeError('无法读取核准来源') from None
+    if result.status != 'success':
+        engine.cb_record_failure(resource, circuit, error_code='ADAPTER_FAILED')
+        raise ValueError('快照读取失败')
+    engine.cb_record_success(resource, circuit)
+    rows, evidence = result.data, result.snapshot_evidence
+    if (result.failed_count or not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows)
+            or not result.row_count == result.success_count == len(rows)):
+        raise ValueError('快照读取失败')
+    require_snapshot_evidence('current_snapshot', rows, evidence)
+    if evidence.scope != plan['scope']:
+        raise ValueError('快照范围未核准')
+    rules = engine._resource_mapping_rules(plan['mapping'])
+    if rules:
+        rows = [engine._apply_mapping_rules(row, rules) for row in rows]
+    if any(not plan['inputs'] <= row.keys() for row in rows):
+        raise ValueError('候选来源缺少映射字段')
+    if engine._mapping_storage_mode(cfg) == 'component_v1':
+        ctx = engine.PipelineContext(batch, batch)
+        mapped = (await engine._execute_mapping_component(cfg, rows, ctx, caller='warehouse_sink'))['data']
+    else:
+        mapped = [engine._apply_mapping_rules(row, cfg['mapping']) for row in rows]
+    mapped = [{k: v for k, v in row.items() if k in plan['targets']} for row in mapped]
+    engine._validate_sink_rows(mapped, cfg.get('validations') or [])
+    parsed = _parse_tree_rows('cost_center_tree', mapped, cfg['field_whitelist'], cfg.get('primary_key'), roles)
+    expected = set(plan['source_fields'])
+    if len(parsed) != evidence.expected_rows or any(r.keys() != expected for r in parsed):
+        raise ValueError('候选字段或行数不完整')
+    return parsed
+
+
 async def _write_tree_upsert(
     db: AsyncSession,
     *,
@@ -84,14 +311,18 @@ async def _write_tree_upsert(
     """树资产增量 upsert：按业务编码列复用旧 ID / 更新 / 新建，不删已有节点。
 
     - 编码列 / 名称列来自 tree_role 配置（table_columns），不硬编码列名。
-    - 父节点：仅当源行提供父编码列且命中树内已有节点时挂父；否则挂固定根。
-      （成本中心源无父字段 → 全部挂根；组织源可带 parent 列。）
+    - 成本中心非空父编码须命中同批或存量；显式空挂根，未返回时新增挂根、更新保留。
     - 启用态：源行提供启用列时按启用值解析；否则默认启用。
     - 结构列（level/path/is_leaf）由树结构重算函数在写后统一计算。
     - source_mode 统一 external_sync；已有节点不改变其 source_mode。
     """
-    whitelist = {validate_column_name(field) for field in field_whitelist}
     tree_roles = await _resolve_tree_roles(table_name, db)
+    parsed = _parse_tree_rows(table_name, rows, field_whitelist, primary_key, tree_roles)
+    return await _upsert_tree_nodes(db, table_name, parsed, set(field_whitelist), default_active)
+
+
+def _parse_tree_rows(table_name, rows, field_whitelist, primary_key, tree_roles):
+    whitelist = {validate_column_name(field) for field in field_whitelist}
     col_code = tree_roles.get(_TREE_ROLE_CODE)
     col_name = tree_roles.get(_TREE_ROLE_NAME)
     col_parent = tree_roles.get(_TREE_ROLE_PARENT)
@@ -120,13 +351,31 @@ async def _write_tree_upsert(
         parsed.append(item)
     if not parsed:
         raise ValueError("树资产缺少有效业务节点")
-    if len({item["code"] for item in parsed}) != len(parsed):
+    if len({item['code'] for item in parsed}) != len(parsed):
         raise ValueError(f"外部 {table_name} 编码重复")
+    return parsed
 
+
+async def _upsert_tree_nodes(db, table_name, parsed, whitelist, default_active):
+    root_code = _CC_ROOT_CODE if table_name == 'cost_center_tree' else _ORG_ROOT_CODE
     if table_name == "cost_center_tree":
+        batch_codes = {item['code'] for item in parsed}
         model = CostCenterNode
-        # 确保固定根存在
-        from app.trees.service import ensure_cc_root
+        from app.trees.service import ensure_cc_root, lock_cost_center_tree
+        await lock_cost_center_tree(db)
+        if await db.scalar(select(model.id).where(model.code.in_(batch_codes), model.source_mode != 'external_sync').limit(1)) is not None:
+            raise ValueError('外部成本中心编码与本地节点冲突，已停止本批次写入')
+        parents = set()
+        for item in parsed:
+            parent = item.get('parent_code')
+            if parent == item['code']:
+                raise ValueError('成本中心上级编码不能指向自身')
+            if parent and parent != root_code and parent not in batch_codes:
+                parents.add(parent)
+        if parents:
+            stmt = select(model.code).where(model.code.in_(parents)).with_for_update(read=True)
+            if parents - set((await db.execute(stmt)).scalars().all()):
+                raise ValueError('成本中心上级编码不存在，已停止本批次写入')
         await ensure_cc_root(db)
         await db.flush()
     else:
@@ -153,7 +402,6 @@ async def _write_tree_upsert(
         await db.flush()
         existing_by_code[root_code] = root
 
-    # 挂父：源提供父编码且命中树内已有节点 → 挂父；否则挂固定根
     code_to_node: dict[str, Any] = {}
     for item in parsed:
         node = existing_by_code.get(item["code"])
@@ -196,7 +444,9 @@ async def _write_tree_upsert(
         if "parent_code" not in item and item["code"] in existing_by_code:
             continue
         pcode = item.get("parent_code")
-        if pcode and pcode in parent_pool and pcode != item["code"]:
+        if model is CostCenterNode:
+            node.parent_id = parent_pool[pcode].id if pcode else root.id
+        elif pcode and pcode in parent_pool and pcode != item["code"]:
             node.parent_id = parent_pool[pcode].id
         else:
             node.parent_id = root.id
@@ -204,10 +454,7 @@ async def _write_tree_upsert(
     # is_leaf / level / path 统一重算
     if table_name == "cost_center_tree":
         from app.trees.service import recompute_cost_center_structure
-        all_nodes = (await db.execute(
-            select(model).execution_options(populate_existing=True)
-        )).scalars().all()
-        recompute_cost_center_structure(all_nodes)
+        recompute_cost_center_structure(list(parent_pool.values()))
     else:
         from app.datasources.sync_service import _recompute_tree_paths
         # 组织树 level 由父链深度推算（Root 下第一个业务组织=1），path 全量重算

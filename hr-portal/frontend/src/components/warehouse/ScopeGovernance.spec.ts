@@ -12,7 +12,11 @@ import { approveScopeClassification, type ScopeClassificationRecord, type ScopeH
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn(), prompt: vi.fn(), push: vi.fn() }))
 vi.mock('@/api/client', () => ({ api: { get: mocks.get, put: mocks.put, post: mocks.post } }))
-vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }, ElMessageBox: { prompt: mocks.prompt } }))
+vi.mock('element-plus', async importOriginal => ({
+  ...await importOriginal<typeof import('element-plus')>(),
+  ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  ElMessageBox: { prompt: mocks.prompt },
+}))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
 const editable = ref(true)
 const store = reactive({ menus: [{ code: 'warehouse.governance' }, { code: 'warehouse.assets' }], hasOp: () => editable.value })
