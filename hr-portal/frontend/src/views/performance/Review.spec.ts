@@ -18,6 +18,7 @@ const replace = vi.fn()
 const resolve = vi.fn(({ path, query }: { path: string; query: Record<string, string | undefined> }) => ({ href: `${path}?${new URLSearchParams(Object.entries(query).filter((entry): entry is [string, string] => Boolean(entry[1]))).toString()}` }))
 let routeQuery = {} as Record<string, string>
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: vi.fn(),
   useRoute: () => ({ query: routeQuery }),
   useRouter: () => ({ push, replace, resolve }),
 }))

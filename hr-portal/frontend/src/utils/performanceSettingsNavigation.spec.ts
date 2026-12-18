@@ -5,6 +5,7 @@ import { clearEmployeeSwitch, setEmployeeSwitch } from '@/stores/identitySwitch'
 import {
   PERFORMANCE_SETTINGS_PATH,
   openPerformanceSettingsInNewTab,
+  openPerformanceTab,
   receiveSettingsSession,
 } from './performanceSettingsNavigation'
 
@@ -68,6 +69,18 @@ describe('openPerformanceSettingsInNewTab', () => {
     expect(getToken()).toBeNull()
     openPerformanceSettingsInNewTab()
     expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('详情页不支持交接时仅携带完整站内回跳路径', () => {
+    setToken('employee-session', 'performance')
+    vi.stubGlobal('BroadcastChannel', undefined)
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const path = '/performance/review/reference-detail?task_id=10&opening_id=7'
+    openPerformanceTab(path)
+    const entry = new URL(String(open.mock.calls[0]![0]), location.origin)
+    expect(entry.pathname).toBe('/performance/feishu/entry')
+    expect(entry.searchParams.get('redirect')).toBe(path)
+    expect(entry.href).not.toContain('employee-session')
   })
 
   it('新标签交接失败走绩效登录并隔离共享 Portal', async () => {

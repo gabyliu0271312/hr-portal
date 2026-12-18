@@ -31,7 +31,7 @@
           </template>
         </UiSurface>
         <div class="reference-detail__body">
-          <PerformanceReferenceDetailHistory v-if="!loading && source && detail?.section.kind === 'more_reference'" class="reference-detail__surface" :title="detail.section.title" :source="source" :records="detail.section.records" />
+          <PerformanceReferenceDetailHistory v-if="!loading && source && detail?.section.kind === 'more_reference'" class="reference-detail__surface" :title="detail.section.title" :source="source" :records="detail.section.records" :ongoing-records="detail.section.ongoing_records" />
           <UiSurface v-else class="reference-detail__surface" :class="{ 'reference-detail__entry-loading': loading && !detail }" radius="all" min-width="0">
             <PerformanceLoadingIndicator v-if="loading && !detail" label="正在加载绩效详情" />
             <div v-else-if="loading" role="status">正在加载绩效详情…</div>
@@ -67,25 +67,37 @@ const routeString = (value: unknown) => typeof value === 'string' ? value : ''
 const validId = (value: string) => /^[1-9]\d{0,18}$/.test(value)
 const readTaskId = computed(() => {
   const query = route.query
-  if (['opening_id', 'task_id', 'source_project_id', 'source_member_id', 'source_management_role'].some(key => key in query)) return ''
+  if (['opening_id', 'ongoing', 'team_cycle_id', 'task_id', 'source_project_id', 'source_member_id', 'source_management_role'].some(key => key in query)) return ''
   const id = routeString(query.read_task_id)
   return validId(id) ? id : ''
 })
 const source = computed<PerformanceReferenceSource | null>(() => {
   const query = route.query
   if ('read_task_id' in query) return null
-  if ('source_project_id' in query || 'source_member_id' in query || 'source_management_role' in query) {
+  if ('source_project_id' in query || 'source_member_id' in query || 'source_management_role' in query || 'team_cycle_id' in query) {
     const projectId = routeString(query.source_project_id)
     const memberId = routeString(query.source_member_id)
     const role = query.source_management_role
-    if ('task_id' in query || !validId(projectId) || !validId(memberId) || (role !== 'hrbp' && role !== 'project_admin')) return null
+    if ('task_id' in query || !validId(projectId) || !validId(memberId)) return null
+    if ('team_cycle_id' in query) {
+      const teamCycleId = routeString(query.team_cycle_id)
+      if ('source_management_role' in query || !validId(teamCycleId)) return null
+      return { project_id: projectId, member_id: memberId, team_cycle_id: teamCycleId }
+    }
+    if (role !== 'hrbp' && role !== 'project_admin') return null
     return { project_id: projectId, member_id: memberId, management_role: role }
   }
   const taskId = routeString(query.task_id)
   return validId(taskId) ? taskId : null
 })
 const sourceKey = computed(() => JSON.stringify(source.value))
-const openingId = computed(() => routeString(route.query.opening_id))
+const openingId = computed(() => {
+  if ('ongoing' in route.query) {
+    return route.query.ongoing === '1' && source.value && typeof source.value === 'object' && !('opening_id' in route.query) ? 'ongoing' : ''
+  }
+  const id = routeString(route.query.opening_id)
+  return validId(id) ? id : ''
+})
 const tab = computed(() => routeString(route.query.tab))
 const pageEpoch = ref(0)
 const detail = ref<PerformanceReferenceDetail | null>(null)
@@ -126,7 +138,7 @@ async function load() {
     loading.value = false
     return
   }
-  if (!source.value || !validId(openingId.value)) {
+  if (!source.value || !openingId.value) {
     clearCycles()
     loading.value = false
     error.value = deniedMessage
@@ -217,6 +229,7 @@ onBeforeUnmount(() => {
 .reference-detail__tabs :deep(.line-tabs-content) { display: none; }
 .reference-detail__body { display: flex; flex: 1 0 auto; flex-direction: column; margin-top: var(--spacing-3); }
 .reference-detail__surface { flex: 1 0 auto; }
+.reference-detail :deep(.performance-review-evaluation-drawer__tab-content) { padding-inline: 0; }
 .reference-detail__entry-loading { display: grid; }
 .reference-detail__entry-loading > .performance-loading { background: transparent; }
 </style>

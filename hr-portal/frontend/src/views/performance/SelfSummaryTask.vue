@@ -69,7 +69,7 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { employeeSwitchEpoch } from '@/stores/identitySwitch'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getActivePinia } from 'pinia'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
@@ -498,6 +498,20 @@ function saveDraft() {
   })()
   return saveChain
 }
+
+onBeforeRouteLeave(async to => {
+  if (to.name !== 'PerformanceReferenceDetail') return
+  if (submitting.value || reviewer360Busy.value || sharedResultConflict.value || reviewer360Conflict.value) return false
+  if (!canEdit.value && !saving.value) return
+  const epoch = taskEpoch
+  window.clearTimeout(saveTimer)
+  try {
+    await saveDraft()
+    return !disposed && epoch === taskEpoch && !sharedResultConflict.value && !reviewer360Conflict.value
+  } catch {
+    return false
+  }
+})
 
 let openingReference = false
 async function fillReference(reference: PerformanceReferenceTab) {

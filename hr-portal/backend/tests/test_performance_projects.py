@@ -18457,6 +18457,9 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         assert not routes._can_manage_project(context("performance.cycles.manage"), half_project)
         with pytest.raises(HTTPException, match="PROJECT_DATA_FORBIDDEN"):
             await routes._project_data_scope(context("performance.cycles.manage"), half_project, db, "performance.frontend.result-open")
+        opening = session.get(pm.PerformanceResultOpening, 3)
+        opened_at = opening.opened_at
+        opening.opened_at = datetime(2099, 1, 1)
         half = session.get(pm.PerformanceCycle, 2)
         half.start_at = datetime(2026, 1, 1)
         half.end_at = datetime(2026, 6, 30)
@@ -18475,12 +18478,19 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         assert "detail" not in newer and "detail" not in older
         assert (result["page_name"], result["performance_title"]) == ("往期资料", "往期绩效")
 
-        assert result["ongoing_records"] == []
+        assert [row["key"] for row in result["ongoing_records"]] == ["cycle:3"]
+        opening.opened_at = opened_at
+        published = await routes.get_task_performance_reference(3, context(), db)
+        assert published["ongoing_records"] == []
+        assert [row["opening_id"] for row in published["records"]] == [3, 2, 1]
         source_task = session.get(pm.PerformanceNodeTask, 3)
         other_task = session.get(pm.PerformanceNodeTask, 4)
         source_task.status = other_task.status = "pending"
         source_task.submitted_at = other_task.submitted_at = None
         source_task.draft_answers = {"note": "不应返回的本次草稿"}
+        assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == []
+        opening.opened_at = datetime(2099, 1, 1)
+        session.get(pm.PerformanceResultOpening, 4).opened_at = datetime(2099, 1, 1)
         working = await routes.get_task_performance_reference(3, context(), db)
         assert working["records"] == result["records"]
         assert working["ongoing_records"] == [{
@@ -18493,6 +18503,8 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         original_other_config = other_node.config
         other_node.config = {**original_other_config, "time": {"start_at": "2099-01-01T00:00:00Z"}}
         assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == working["ongoing_records"]
+        other_node.config = {"template": {**original_other_config["template"], "content": [final_content]}}
+        assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == working["ongoing_records"]
         other_node.config = original_other_config
         both = await routes.get_task_performance_reference(3, context(), db)
         assert [row["key"] for row in both["ongoing_records"]] == ["cycle:3", "cycle:4"]
@@ -18503,7 +18515,7 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         completed_calibration = pm.PerformanceNodeTask(id=100, node_snapshot_id=30, project_id=3, cycle_ref="C3",
             member_snapshot_id=3, target_employee_no="E1", task_kind="calibration", calibration_completed_at=datetime(2026, 1, 1))
         session.add(completed_calibration)
-        assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == []
+        assert (await routes.get_task_performance_reference(3, context(), db))["ongoing_records"] == working["ongoing_records"]
         session.delete(completed_calibration)
         source_task.status, source_task.submitted_at = "completed", datetime(2025, 1, 1)
 
@@ -18514,9 +18526,6 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         calibration_task = pm.PerformanceNodeTask(id=101, node_snapshot_id=32, project_id=3, cycle_ref="C3", member_snapshot_id=3,
             handler_ref="C-new", target_employee_no="E1", task_kind="calibration", phase_id="first", status="pending",
             draft_answers={"note": "不应返回的校准草稿"})
-        opening = session.get(pm.PerformanceResultOpening, 3)
-        opened_at = opening.opened_at
-        opening.opened_at = datetime(2099, 1, 1)
         session.add_all([calibration_node, calibration_task])
         actor.actor_ref = "C-new"
         authorization = []
@@ -18547,9 +18556,49 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
             await routes.get_template_task(101, context(), db, employee_no=None, view="drawer")
         calibration_task.phase_id = "first"
         opening.opened_at = opened_at
-        assert (await routes.get_task_performance_reference(101, context(), db))["ongoing_records"] == []
+        calibration_opened = await routes.get_task_performance_reference(101, context(), db)
+        assert calibration_opened["ongoing_records"] == []
+        assert all(row["opening_id"] != 3 for row in calibration_opened["records"])
+        with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+            await reference_detail_router.get_performance_reference_detail(101, 3, context(), db)
         session.delete(calibration_task)
         session.delete(calibration_node)
+        opening.opened_at = datetime(2099, 1, 1)
+        actor.actor_ref = "COM"
+        communication = pm.PerformanceProjectNodeSnapshot(id=33, project_id=3, node_type="result_communication", node_id="talk", node_order=3,
+            config={"template": {"content": [reference]}})
+        talk = pm.PerformanceNodeTask(id=102, node_snapshot_id=33, project_id=3, cycle_ref="C3", member_snapshot_id=3,
+            handler_ref="COM", target_employee_no="E1", task_kind="result_communication", status="completed", submitted_at=datetime(2026, 1, 1))
+        session.add_all([communication, talk])
+        assert (await routes.get_task_performance_reference(102, context(), db))["ongoing_records"][0]["read_task_id"] == "102"
+        opening.opened_at = opened_at
+        communication.config = {"template": {"content": [reference], "executor_role_code": "assessment.dotted_manager"}}
+        with monkeypatch.context() as local:
+            local.setattr(routes, "project_result_view_contents", lambda *args, **kwargs: [])
+            no_rating = await routes.get_task_performance_reference(102, context(), db)
+            assert [(row["opening_id"], row["ratings"]) for row in no_rating["records"]] == [(3, [])]
+            assert no_rating["ongoing_records"] == []
+        source = await routes._task_performance_reference(102, context(), db, opening_id=3)
+        assert source["_visibility_role"] == "dotted_leader"
+        current = await reference_detail_router.get_performance_reference_detail(102, 3, context(), db, "management-manager")
+        assert current["active_tab"] == "management-talk"
+        assert {row["key"] for row in current["tabs"]} == {"management-talk", routes.MORE_REFERENCE_TAB}
+        assert "不应返回的历史评语" not in str(current)
+        opening.opened_at = datetime(2099, 1, 1)
+        transfer = pm.PerformanceNodeTaskAuthorization(task_id=102, project_id=3, cycle_ref="C3", authorization_type="TRANSFER",
+            grantor_employee_no="COM", recipient_employee_no="NEW", status="ACTIVE")
+        session.add(transfer)
+        with pytest.raises(HTTPException, match="TASK_NOT_FOUND"):
+            await routes.get_task_performance_reference(102, context(), db)
+        actor.actor_ref = "NEW"
+        assert (await routes.get_task_performance_reference(102, context(), db))["ongoing_records"][0]["read_task_id"] == "102"
+        session.delete(transfer)
+        actor.actor_ref = "COM"
+        communication.config = {"template": {"content": []}}
+        with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
+            await routes.get_task_performance_reference(102, context(), db)
+        session.delete(talk)
+        session.delete(communication)
 
         def request_context(request: Request):
             return management_request_context(request, replace(context(), effective_employee_no=actor.actor_ref))
@@ -18568,6 +18617,13 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
                 summary_response = await client.get(url, params={"management_role": role})
                 history_response = await client.get(f"{url}/2", params={"management_role": role})
                 assert summary_response.status_code == history_response.status_code == 200
+                assert summary_response.json()["ongoing_records"][0]["key"] == "cycle:3"
+                ongoing = await client.get(f"{url}/ongoing", params={"management_role": role})
+                assert ongoing.status_code == 200 and ongoing.json()["cycle_name"] == "2026年绩效"
+                assert "未提交草稿" not in ongoing.text
+                opening.opened_at = opened_at
+                assert (await client.get(f"{url}/ongoing", params={"management_role": role})).status_code == 404
+                opening.opened_at = datetime(2099, 1, 1)
                 assert history_response.headers["cache-control"] == "no-store"
                 assert (await client.post(f"{url}/2", params={"management_role": role})).status_code == 405
                 assert (await client.get(f"{url}/2")).json() == {"detail": "PERFORMANCE_REFERENCE_NOT_FOUND"}
@@ -18606,6 +18662,30 @@ async def test_task_performance_reference_sql_returns_only_published_prior_ratin
         with pytest.raises(HTTPException, match="PERFORMANCE_REFERENCE_NOT_FOUND"):
             await reference_detail_router.get_management_performance_reference(3, 3, context(), db)
         actor.actor_ref = "M-new"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            from unittest.mock import AsyncMock
+            team = AsyncMock(return_value=SimpleNamespace(scopes={3: {"E1"}}, projects=[source_project]))
+            monkeypatch.setattr(result_view_scope, "resolve_result_view_scope", team)
+            team_detail = await routes.result_view_member_detail("team", 3, "E1", 3, 3, "drawer", routes.MORE_REFERENCE_TAB, context(), db)
+            more_tab = next(item for item in team_detail["management_tabs"] if item["key"] == routes.MORE_REFERENCE_TAB)
+            assert more_tab["management_reference_source"] == {"project_id": "3", "member_id": "3", "team_cycle_id": "3"}
+            params = {"team_cycle_id": 3}
+            team_summary = (await client.get(url, params=params)).json()
+            assert team_summary["ongoing_records"][0]["key"] == "cycle:3"
+            assert team_summary["records"] == []
+            assert (await client.get(f"{url}/2", params=params)).status_code == 404
+            team.return_value.scopes[2] = {"E1"}
+            assert (await client.get(f"{url}/2", params=params)).status_code == 200
+            assert (await client.get(f"{url}/ongoing", params=params)).status_code == 200
+            assert (await client.get(f"{url}/ongoing", params={**params, "management_role": "hrbp"})).status_code == 404
+            team.side_effect = routes.PerformanceIdentityMappingNotFound()
+            for path in (url, f"{url}/ongoing", f"{url}/2"):
+                assert (await client.get(path, params=params)).status_code == 404
+                assert (await client.get(path, params={"team_cycle_id": 2**63})).status_code == 422
+            team.side_effect = None
+            team.return_value = SimpleNamespace(scopes={})
+            for path in (url, f"{url}/ongoing", f"{url}/2"):
+                assert (await client.get(path, params=params)).status_code == 404
 
         async def historical_projection(project, employee_no, _context, _db, root_review_id, **kwargs):
             assert (project.id, employee_no, root_review_id) == (2, "E1", 2)

@@ -1,5 +1,5 @@
 import { getPerformanceToken, getToken, hasTabSession, randomId } from '@/api/client'
-import { employeeSwitchEpoch, employeeSwitchSession } from '@/stores/identitySwitch'
+import { employeeSwitchEpoch, employeeSwitchSession, employeeSwitchTransitioning } from '@/stores/identitySwitch'
 import { performanceEntry } from './performanceFeishu'
 
 export const PERFORMANCE_SETTINGS_PATH = '/performance/settings'
@@ -8,9 +8,14 @@ export const SETTINGS_SESSION_HASH = '#performance-settings:'
 type SettingsSession = { app: 'portal' | 'performance'; token: string }
 
 export function openPerformanceSettingsInNewTab(): void {
-  if (employeeSwitchSession.value) return
+  openPerformanceTab(PERFORMANCE_SETTINGS_PATH)
+}
+
+export function openPerformanceTab(path: string): void {
+  if (employeeSwitchSession.value || employeeSwitchTransitioning.value) return
+  if (path !== PERFORMANCE_SETTINGS_PATH && !path.startsWith('/performance/review/reference-detail?')) return
   if (!hasTabSession()) {
-    window.open(PERFORMANCE_SETTINGS_PATH, '_blank', 'noopener')
+    window.open(path, '_blank', 'noopener')
     return
   }
   const token = getToken('performance')
@@ -19,7 +24,8 @@ export function openPerformanceSettingsInNewTab(): void {
   const epoch = employeeSwitchEpoch.value
   const id = randomId()
   if (!id || typeof BroadcastChannel === 'undefined') {
-    window.open(`${performanceEntry}?redirect=${PERFORMANCE_SETTINGS_PATH}`, '_blank', 'noopener')
+    const redirect = path === PERFORMANCE_SETTINGS_PATH ? path : encodeURIComponent(path)
+    window.open(`${performanceEntry}?redirect=${redirect}`, '_blank', 'noopener')
     return
   }
   const channel = new BroadcastChannel(SETTINGS_SESSION_HASH + id)
@@ -27,11 +33,11 @@ export function openPerformanceSettingsInNewTab(): void {
   channel.onmessage = ({ data }) => {
     if (data !== 'ready') return
     clearTimeout(timer)
-    const current = epoch === employeeSwitchEpoch.value && !employeeSwitchSession.value && getToken('performance') === token
+    const current = epoch === employeeSwitchEpoch.value && !employeeSwitchSession.value && !employeeSwitchTransitioning.value && getToken('performance') === token
     channel.postMessage(current ? { app, token } : null)
     channel.close()
   }
-  window.open(`${PERFORMANCE_SETTINGS_PATH}${channel.name}`, '_blank', 'noopener')
+  window.open(`${path}${channel.name}`, '_blank', 'noopener')
 }
 
 export function receiveSettingsSession(hash: string): Promise<SettingsSession | null> {
