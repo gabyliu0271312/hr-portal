@@ -171,6 +171,55 @@ async def test_generic_notification_queries_exclude_performance_before_paginatio
         assert len(await service.get_completions(db, notification_log_id=3)) == 1
 
 
+@pytest.mark.asyncio
+async def test_reminder_receipts_separate_mode_target_and_business_handler(env):
+    from app.performance.batch_reminders import check_reminder, reminder_scope
+    from sqlalchemy.orm import Session
+
+    project, node = SimpleNamespace(id=3, cycle_ref='c'), SimpleNamespace(id=4)
+    def scope(handler, phase='p'):
+        return reminder_scope(project, node, SimpleNamespace(handler_ref=handler, phase_id=phase))
+
+    service.FeishuNotificationLog.__table__.create(env.conn)
+    env.db.get_bind = lambda: env.conn
+    env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode='test_receiver'))
+    config = await resolver.performance_notification_config(env.db, 'NOUSER', message=MessageConfig(content_template='催办'))
+    async def deliver(task_id, skip):
+        return await service.send_notification(config, {}, env.db, reminder=(scope('NOUSER'), skip, None),
+                                               biz_type='performance_task_reminder', biz_id=str(task_id))
+    assert (await deliver(1, False)).status == 'success'
+    log, = env.logs
+    log.id = 1
+    with Session(env.conn) as session:
+        session.add(log)
+        session.commit()
+    assert (await deliver(2, True)).errors == ['RECENTLY_REMINDED']
+    assert len([path for path, _ in env.requests if path.endswith('/messages')]) == 1
+    async def recent(key, receiver='ou_new_TEST', mode='test_receiver'):
+        return await check_reminder(env.db, (key, True, None), {'receiver_id': receiver}, mode, 1)
+    assert not await recent(scope('DISABLED'))
+    assert not await recent(scope('NOUSER', 'p2'))
+    assert not await recent(scope('NOUSER'), receiver='other')
+    assert not await recent(scope('NOUSER'), mode='normal')
+    target = {'receiver_id': 'ou_new_TEST'}
+    env.conn.execute(update(service.FeishuNotificationLog).values(receiver_snapshot=[{
+        **target, 'source': 'global_test_receiver', 'reminder_scope': scope('NOUSER'), 'reminder_job': '42'}]))
+    assert await check_reminder(env.db, (scope('NOUSER'), False, 42), target.copy(), 'test_receiver', 3)
+    assert not await check_reminder(env.db, (scope('NOUSER'), False, 43), target.copy(), 'test_receiver', 3)
+    assert (await deliver(2, False)).status == 'success'
+    env.conn.execute(update(IdentitySwitchSetting).values(delivery_mode='normal'))
+    assert (await deliver(3, True)).status == 'success'
+    log = env.logs[-1]
+    log.id = 2
+    with Session(env.conn) as session:
+        session.add(log)
+        session.commit()
+    assert (await deliver(4, True)).errors == ['RECENTLY_REMINDED']
+    assert not await recent(scope('DISABLED'), mode='normal')
+    env.conn.execute(update(service.FeishuNotificationLog).values(created_at=datetime.now(UTC) - timedelta(hours=7)))
+    assert (await deliver(4, True)).status == 'success'
+
+
 async def send(env, no='NOUSER'):
     config = await resolver.performance_notification_config(env.db, no, message=MessageConfig(content_template='待办'))
     return await service.send_notification(config, {}, env.db, biz_type='performance_task_reminder', biz_id='1')

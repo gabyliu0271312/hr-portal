@@ -1756,8 +1756,8 @@ export const projectManagementApi = {
     const { data } = await api.post(`/performance/projects/${projectId}/tasks/${taskId}/delegations`, { action, recipient_employee_no: recipientEmployeeNo, reason, ...options }, { headers: traceHeaders })
     return data
   },
-  async revokeTaskAuthorization(projectId: number, taskId: number, authorizationId: number): Promise<void> {
-    await api.delete(`/performance/projects/${projectId}/tasks/${taskId}/delegations/${authorizationId}`)
+  async revokeTaskAuthorization(projectId: number, taskId: number, authorizationId: number, headers?: Record<string, string>): Promise<void> {
+    await api.delete(`/performance/projects/${projectId}/tasks/${taskId}/delegations/${authorizationId}`, { headers })
   },
   async revokeAuthorizationBatch(cycleId: number, batchId: string): Promise<void> {
     await api.delete(`/performance/project-management/authorization-records/${encodeURIComponent(batchId)}`, { params: { cycle_id: cycleId } })

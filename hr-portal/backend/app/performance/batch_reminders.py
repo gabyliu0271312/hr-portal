@@ -27,20 +27,49 @@ CLAIM_KEY = "performance_reminder_batch_claim"
 LOCK_KEY = 724106381
 
 
-def recent_reminder_ids(task_ids):
+def reminder_scope(project, node, task):
+    return sha256(json.dumps([project.cycle_ref, project.id, node.id, getattr(task, 'phase_id', ''),
+                              str(task.handler_ref)]).encode()).hexdigest()
+
+
+def recent_reminder_ids(task_ids, *, scope=None, target=None, test_receiver=False, job_id=None, skip_recent=True):
     log = FeishuNotificationLog
     receipt = log.result_snapshot[(0, "message_id")].as_string()
     state = log.result_snapshot[(0, "delivery_state")].as_string()
     receiver = log.receiver_snapshot[(0, "receiver_id")].as_string()
+    source = log.receiver_snapshot[(0, "source")].as_string()
+    saved_scope = log.receiver_snapshot[(0, "reminder_scope")].as_string()
+    match = saved_scope.is_(None) & log.biz_id.in_([str(value) for value in task_ids])
+    if scope:
+        match = (saved_scope == scope) | (match & (receiver == target))
+    if test_receiver:
+        match = (saved_scope == scope) & (receiver == target) & (source == 'global_test_receiver') & (state == 'test_receiver')
+    else:
+        match &= source.in_(['fixed_users', 'performance_employee']) & ((state == 'accepted') | state.is_(None))
+    window = log.created_at >= datetime.now(UTC) - timedelta(hours=6)
+    if job_id is not None:
+        same_job = log.receiver_snapshot[(0, 'reminder_job')].as_string() == str(job_id)
+        window = window | same_job if skip_recent else same_job
     return select(log.biz_id).where(
-        log.biz_type == "performance_task_reminder", log.biz_id.in_([str(value) for value in task_ids]),
-        log.created_at >= datetime.now(UTC) - timedelta(hours=6),
-        log.is_test.is_(False), log.status == "success", log.success_count == 1,
-        (state == "accepted") | state.is_(None), func.trim(receipt) != "",
-        log.result_snapshot[(0, "status")].as_string() == "success",
-        log.receiver_snapshot[(0, "source")].as_string().in_(["fixed_users", "performance_employee"]),
-        receiver != "", receiver == log.result_snapshot[(0, "receiver_id")].as_string(),
+        log.biz_type == 'performance_task_reminder', match, window,
+        log.is_test.is_(False), log.status == 'success', log.success_count == 1,
+        func.trim(receipt) != '', log.result_snapshot[(0, 'status')].as_string() == 'success',
+        receiver != '', receiver == log.result_snapshot[(0, 'receiver_id')].as_string(),
     )
+
+
+async def check_reminder(db, reminder, snapshot, mode, task_id):
+    scope, skip_recent, job_id = reminder
+    snapshot['reminder_scope'] = scope
+    if job_id is not None:
+        snapshot['reminder_job'] = str(job_id)
+    if db.get_bind().dialect.name == 'postgresql':
+        await db.scalar(select(func.pg_advisory_xact_lock(int(scope[:15], 16))))
+    if not skip_recent and job_id is None:
+        return False
+    query = recent_reminder_ids([task_id], scope=scope, target=snapshot['receiver_id'],
+        test_receiver=mode == 'test_receiver', job_id=job_id, skip_recent=skip_recent)
+    return await db.scalar(query.limit(1)) is not None
 
 
 async def copy_reminder_log(db, log_id, task_ids):
@@ -294,15 +323,9 @@ async def prepare_next(job, db, run_id):
         .join(PerformanceProject, PerformanceProject.id == PerformanceNodeTask.project_id)
         .where(PerformanceNodeTask.id.in_(ids), PerformanceNodeTask.revoked_at.is_(None))
         .order_by(PerformanceNodeTask.id))).all()
-    recent = set()
-    if payload["request"]["skip_recently_reminded"]:
-        recent = set((await db.execute(recent_reminder_ids(ids))).scalars().all())
     handlers_by_id = {row["task_id"]: row["eligible_handlers"] for row in rows}
     groups = {}
     for task, node, project in tasks:
-        if str(task.id) in recent:
-            payload.setdefault("outcomes", []).append({"task_id": task.id, "status": "skipped", "reason": "RECENTLY_REMINDED"})
-            continue
         handlers = handlers_by_id[task.id]
         key = (project.id, node.id, tuple(sorted(handlers)), getattr(task, "phase_id", ""))
         groups.setdefault(key, []).append(task.id)
@@ -349,9 +372,6 @@ async def dispatch(job, db):
         .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
         .join(PerformanceProject, PerformanceProject.id == PerformanceNodeTask.project_id)
         .where(PerformanceNodeTask.id.in_(ids), PerformanceNodeTask.revoked_at.is_(None)))).all() if ids else []
-    recent = set()
-    if payload["request"]["skip_recently_reminded"] and ids:
-        recent = set((await db.execute(recent_reminder_ids(ids))).scalars().all())
     candidates = []
     regroup = set()
     expected_handlers = None
@@ -364,8 +384,6 @@ async def dispatch(job, db):
         if task.target_employee_no in excluded_by_cycle[project.cycle_ref]:
             continue
         handlers = tuple(sorted(handlers_by_id[task.id]))
-        if str(task.id) in recent:
-            continue
         if expected_handlers is not None and handlers != expected_handlers:
             if node.node_type == "calibration":
                 regroup.add(task.id)
@@ -380,12 +398,17 @@ async def dispatch(job, db):
         task, node, project = candidates[0]
         for handler in expected_handlers or ():
             notification_task = SimpleNamespace(**{key: getattr(task, key, None) for key in
-                ("id", "member_snapshot_id", "target_employee_no", "task_kind", "phase_id", "available_at", "due_at")}, handler_ref=handler)
+                ("id", "member_snapshot_id", "target_employee_no", "task_kind", "phase_id", "available_at", "due_at")}, handler_ref=handler,
+                skip_recently_reminded=payload['request']['skip_recently_reminded'], reminder_job=job.id)
             sent, error, log_id = await shared._send_performance_task_reminder(notification_task, project, node, context, db)
+            if error == 'RECENTLY_REMINDED':
+                continue
             outcomes.append((sent, error))
             await copy_reminder_log(db, log_id, [related.id for related, _, _ in candidates[1:]])
     status = "success" if outcomes and all(item[0] for item in outcomes) else "preview_only" if outcomes and all(item[0] or item[1] == "NOTIFICATION_PREVIEW_ONLY" for item in outcomes) else "failed"
-    processed = {task.id for task, _, _ in candidates}
+    if candidates and not outcomes:
+        status = 'skipped'
+    processed = {task.id for task, _, _ in candidates} if outcomes else set()
     if status == "success":
         actor = await shared.resolve_trusted_performance_actor(db, context)
         switch = payload["owner"].get("identity_switch")
@@ -400,11 +423,14 @@ async def dispatch(job, db):
                 ))
         finally:
             current_switch.reset(token)
+    skipped_recent = {task.id for task, _, _ in candidates} if not outcomes else set()
     for task_id in claim["task_ids"]:
         if task_id in regroup:
             continue
-        payload.setdefault("outcomes", []).append({"task_id": task_id,
-            "status": status if task_id in processed else "skipped"})
+        entry = {"task_id": task_id, "status": status if task_id in processed else "skipped"}
+        if task_id in skipped_recent:
+            entry['reason'] = 'RECENTLY_REMINDED'
+        payload.setdefault('outcomes', []).append(entry)
     payload.pop("dispatch", None)
     payload["state"] = "queued"
     job.payload = payload

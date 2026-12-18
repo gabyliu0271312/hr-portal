@@ -109,8 +109,25 @@ async def enqueue(db, kind, key, recipient, title, body, path=None, *, due_at=No
     if scoped_link and path:
         path += ("&" if "?" in path else "?") + urlencode({"notice": event_key})
     due_at = due_at or datetime.now(UTC)
+    payload = {"title": title, **body_payload(body), "path": path, "guard": guard, "button_text": button_text}
+    if guard and guard.get('operation') and kind in {'cal_authorized', 'cal_parent_granted', 'cal_auth_revoked', 'cal_parent_revoked'}:
+        if not guard['operation'][1]:
+            due_at += timedelta(minutes=5)
+        while True:
+            existing = await db.scalar(select(Notice).where(Notice.event_key == event_key).with_for_update().execution_options(populate_existing=True))
+            if not existing or existing.status == 'pending':
+                break
+            if all(pair in existing.payload['guard']['items'] for pair in guard['items']):
+                return False
+            event_key = sha256(f'{event_key}:continuation'.encode()).hexdigest()
+        if existing:
+            previous = existing.payload['guard']['items']
+            guard['items'] = previous + [item for item in guard['items'] if item not in previous]
+            existing.payload, existing.due_at = payload, due_at
+            await db.flush()
+            return True
     statement = insert(Notice).values(kind=kind, event_key=event_key, recipient=recipient,
-        payload={"title": title, **body_payload(body), "path": path, "guard": guard, "button_text": button_text},
+        payload=payload,
         due_at=due_at, expires_at=expires_at or (due_at + timedelta(days=1)))
     if replace:
         statement = statement.on_conflict_do_update(index_elements=[Notice.event_key],
@@ -245,6 +262,14 @@ async def _allowed(db, row, now):
         return await guard_allows(db, row.recipient, guard)
     if kind.startswith("delegation:"):
         from app.performance.notification_delegation import guard_allows
+        if row.kind in {'cal_auth_revoked', 'cal_parent_revoked'} and guard.get('operation'):
+            items = [pair for pair in guard['items'] if await guard_allows(db, row.recipient, {**guard, 'items': [pair]})]
+            if not items:
+                return False
+            body = guard.get('base_body', row.payload['body'])
+            row.payload = {**row.payload, 'body': f'{body}本次撤销：{len(items)} 人。',
+                           'guard': {**guard, 'items': items, 'base_body': body}}
+            return True
         return await guard_allows(db, row.recipient, guard)
     return not guard
 

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Path, Query, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Path, Query, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from app.performance.project_administrators import confirmed_project_administrator
@@ -8560,6 +8560,13 @@ async def _delegation_task_row(db, project_id: int, task_id: int, *, lock=False)
     return await _virtual_reconsideration_task(db, project_id, task_id, lock=lock)
 
 
+def _calibration_operation(x_operation_id: Annotated[UUID | None, Header()] = None,
+                           x_operation_size: Annotated[int | None, Header(ge=1)] = None,
+                           x_operation_index: Annotated[int | None, Header(ge=1)] = None):
+    if x_operation_id and x_operation_size and x_operation_size > 1 and x_operation_index and x_operation_index <= x_operation_size:
+        return str(x_operation_id), x_operation_index == x_operation_size
+
+
 @router.post("/projects/{project_id}/tasks/{task_id}/delegations")
 async def create_task_delegation(
     project_id: int,
@@ -8567,6 +8574,7 @@ async def create_task_delegation(
     payload: PerformanceTaskAuthorizationPayload,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    operation: Annotated[tuple | None, Depends(_calibration_operation)] = None,
 ):
     if payload.batch_key and task_id < 0:
         await db.scalar(select(PerformanceCycle).join(
@@ -8725,7 +8733,7 @@ async def create_task_delegation(
     ))
     trace_stage("notify")
     notification_status = "not_requested"
-    queued_original = await enqueue_delegation_created(db, project, node, task, record, context.display_name)
+    queued_original = await enqueue_delegation_created(db, project, node, task, record, context.display_name, **({'operation': operation} if operation else {}))
     if notice_settings.get("notice_originals") or (node.node_type == "calibration" and payload.notify_original and queued_original is not None):
         notification_status = "queued" if queued_original else "not_queued"
     record.authorization_settings = {**record.authorization_settings, "notification_status": notification_status}
@@ -8796,6 +8804,7 @@ async def revoke_task_delegation(
     authorization_id: int,
     context: PerformanceAccessContext = Depends(get_performance_access_context),
     db: AsyncSession = Depends(get_session),
+    operation: Annotated[tuple | None, Depends(_calibration_operation)] = None,
 ):
     row = (await db.execute(select(PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProject, PerformanceNodeTaskAuthorization).join(
         PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id,
@@ -8820,7 +8829,7 @@ async def revoke_task_delegation(
     previous_handlers = await capture_delegation_revoke(db, project, node, task)
     revoked_at = datetime.now(UTC)
     await _apply_task_delegation_revoke(db, project, task, record, actor, revoked_at)
-    parent_notice = await enqueue_delegation_revoked(db, actor, [(project, node, task, record, previous_handlers)], revoked_at, context.display_name)
+    parent_notice = await enqueue_delegation_revoked(db, actor, [(project, node, task, record, previous_handlers)], revoked_at, context.display_name, **({'operation': operation} if operation else {}))
     if getattr(node, "node_type", None) == "calibration":
         record.authorization_settings = {**record.authorization_settings, "revoke_notification_status": parent_notice}
     trace_stage("commit")
@@ -9099,17 +9108,21 @@ async def _send_performance_task_reminder(task: PerformanceNodeTask, project: Pe
     url = performance_notice_url(review_menu_path(message["cycle_id"], project.id, getattr(node, "node_id", None)))
     config.card_button = CardButtonConfig(enabled=bool(url), text=PERFORMANCE_CARD_BUTTON, url=url or "")
     mentions = message["content"].mentions
+    from app.performance.batch_reminders import reminder_scope
+    reminder = (reminder_scope(project, node, task), getattr(task, 'skip_recently_reminded', True), getattr(task, 'reminder_job', None))
     result = await send_notification(
         config,
         {**message, "employee_no": task.target_employee_no, "project_id": project.id, "task_id": task.id, "project_name": project.name, "node_name": node.name},
         db,
+        reminder=reminder,
         biz_type="performance_task_reminder",
         biz_id=str(task.id),
         triggered_by=int(actor.subject_id) if actor.subject_type != "EMPLOYEE" and str(actor.subject_id).isdigit() else None,
         **({"card_mentions": mentions} if mentions else {}),
     )
-    if "NOTIFICATION_PREVIEW_ONLY" in getattr(result, "errors", []):
-        return False, "NOTIFICATION_PREVIEW_ONLY", result.log_id
+    for reason in ('RECENTLY_REMINDED', 'NOTIFICATION_PREVIEW_ONLY'):
+        if reason in getattr(result, 'errors', []):
+            return False, reason, result.log_id
     ok = result.status == "success" and result.success_count > 0
     return ok, None if ok else result.status, result.log_id
 
@@ -9138,11 +9151,7 @@ async def project_management_remind(
     eligible_ids = {row["task_id"] for row in eligible_rows if row["selectable"]}
     calibration_handlers = {row["task_id"]: row["eligible_handlers"] for row in eligible_rows} if calibration else {}
     task_ids = list(dict.fromkeys(payload.task_ids))
-    from app.performance.batch_reminders import copy_reminder_log, recent_reminder_ids
-    recently_reminded_ids: set[int] = set()
-    if payload.skip_recently_reminded and task_ids:
-        recently_reminded_rows = (await db.execute(recent_reminder_ids(task_ids))).scalars().all()
-        recently_reminded_ids = {int(biz_id) for biz_id in recently_reminded_rows if biz_id and biz_id.isdigit()}
+    from app.performance.batch_reminders import copy_reminder_log
     rows = (await db.execute(
         select(PerformanceNodeTask, PerformanceProjectNodeSnapshot, PerformanceProject)
         .join(PerformanceProjectNodeSnapshot, PerformanceProjectNodeSnapshot.id == PerformanceNodeTask.node_snapshot_id)
@@ -9168,8 +9177,7 @@ async def project_management_remind(
             or (scope is not None and task.target_employee_no not in scope)
             or (node.node_type == "calibration" and not calibration_task_scope(task, node))
             or _completion_node_key(node) != payload.node_key
-            or (not calibration and (_task_completed(task) or task.status != "pending")) or not _task_is_available(task, node, project)
-            or (payload.skip_recently_reminded and task_id in recently_reminded_ids)):
+            or (not calibration and (_task_completed(task) or task.status != "pending")) or not _task_is_available(task, node, project)):
             skipped.append(task_id)
             continue
         outcomes = []
@@ -9182,12 +9190,16 @@ async def project_management_remind(
                 notification_task = SimpleNamespace(id=task.id, handler_ref=handler_ref, member_snapshot_id=task.member_snapshot_id,
                     target_employee_no=task.target_employee_no, task_kind=getattr(task, "task_kind", node.node_type),
                     phase_id=getattr(task, "phase_id", ""), available_at=getattr(task, "available_at", None),
-                    due_at=getattr(task, "due_at", None))
+                    due_at=getattr(task, "due_at", None), skip_recently_reminded=payload.skip_recently_reminded)
                 deliveries[delivery_key] = await _send_performance_task_reminder(notification_task, project, node, context, db)
             else:
                 await copy_reminder_log(db, deliveries[delivery_key][2], [task_id])
-            outcomes.append(deliveries[delivery_key])
-        ok = bool(outcomes) and all(item[0] for item in outcomes)
+            if deliveries[delivery_key][1] != 'RECENTLY_REMINDED':
+                outcomes.append(deliveries[delivery_key])
+        if not outcomes:
+            skipped.append(task_id)
+            continue
+        ok = all(item[0] for item in outcomes)
         error = next((item[1] for item in outcomes if not item[0]), None)
         if ok:
             accepted.append(task_id)
@@ -12312,13 +12324,9 @@ async def remind_project_tasks(
     skipped_task_ids: list[int] = []
     failed_task_ids: list[int] = []
     preview_task_ids: list[int] = []
-    recently_reminded = set()
-    if not is_admin_preview:
-        from app.performance.batch_reminders import recent_reminder_ids
-        recently_reminded = set((await db.scalars(recent_reminder_ids(task_ids))).all())
     for task_id in task_ids:
         item = tasks_by_id.get(task_id)
-        if item is None or str(task_id) in recently_reminded:
+        if item is None:
             skipped_task_ids.append(task_id)
             continue
         task, node = item
@@ -12330,6 +12338,9 @@ async def remind_project_tasks(
                 skipped_task_ids.append(task_id)
                 continue
             ok, error, _log_id = await _send_performance_task_reminder(task, project, node, context, db)
+            if error == 'RECENTLY_REMINDED':
+                skipped_task_ids.append(task_id)
+                continue
             if not ok:
                 (preview_task_ids if error == "NOTIFICATION_PREVIEW_ONLY" else failed_task_ids).append(task_id)
                 continue

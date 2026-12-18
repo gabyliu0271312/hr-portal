@@ -209,7 +209,7 @@ def _cal_parent_body(actor, delegates):
     return f"{actor} 将你校准任务中的部分人员授权给 {'、'.join(delegates)} 校准。"
 
 
-async def _enqueue_cal_parent(db, cycle, project, node, task, record, tasks, records, parent, actor_name, now, start, expires):
+async def _enqueue_cal_parent(db, cycle, project, node, task, record, tasks, records, parent, actor_name, now, start, expires, operation):
     if not parent or parent == record.grantor_employee_no or (record.authorization_settings or {}).get("notify_original") is not True:
         return None
     by_task = {t.id: t for t in tasks}
@@ -240,6 +240,9 @@ async def _enqueue_cal_parent(db, cycle, project, node, task, record, tasks, rec
     body = _cal_parent_body(people.name(record.grantor_employee_no, actor_name), [people.name(no, names[no]) for no in delegates])
     path = _cal_parent_path(cycle, project, node, scope)
     key = [project.id, node.id, task.phase_id, task.member_snapshot_id, task.handler_ref, scope, record.grantor_employee_no] if delayed else record.id
+    if operation and not delayed:
+        key = _cal_operation_key(operation, task, record, parent, record.grantor_employee_no)
+        guard['operation'] = operation
     return await enqueue(db, "cal_parent_granted", key, parent, "校准任务授权提醒", people.render(body), path,
                          due_at=start if delayed else now, expires_at=expires, guard=guard, replace=delayed)
 
@@ -306,6 +309,8 @@ async def refresh_calibration_grant(db, recipient, payload, now):
         people = NoticePeople()
         actor = people.name(guard["actor_no"], guard["actor_name"])
         body = _cal_parent_body(actor, [people.name(no, names[no]) for no in delegates])
+        if guard.get('operation'):
+            body += f"本次授权：{len(members)} 人。"
         phase_tasks, records = await _phase_rows(db, project, node, task)
         parent_scopes = _parent_scopes(scope_groups(project, node, phase_tasks, records, recipient))
         scopes = {parent_scopes.get(_scope_identity(r)) for _, _, _, r in parent_rows}
@@ -315,7 +320,7 @@ async def refresh_calibration_grant(db, recipient, payload, now):
             return None
         path = _cal_parent_path(cycle, project, node, scope)
         payload = {**payload, **body_payload(people.render(body)), "path": path}
-    elif guard.get("delayed"):
+    elif guard.get("delayed") or guard.get('operation'):
         people = NoticePeople()
         actor = people.name(guard.get("actor_no"), guard["actor_name"])
         origin = people.name(guard.get("origin_no"), guard["origin"])
@@ -323,7 +328,13 @@ async def refresh_calibration_grant(db, recipient, payload, now):
     return {**payload, "guard": {**guard, "items": eligible}}, max(starts, default=now), min(expirations, default=None)
 
 
-async def enqueue_delegation_created(db, project, node, task, record, actor_name=None, *, now=None):
+def _cal_operation_key(operation, task, record, parent, actor):
+    return [operation[0], task.project_id, task.member_snapshot_id, task.node_snapshot_id, task.phase_id,
+            task.handler_ref, (record.authorization_settings or {}).get('source_rule_id'), parent,
+            record.grantor_employee_no, record.recipient_employee_no, actor]
+
+
+async def enqueue_delegation_created(db, project, node, task, record, actor_name=None, *, now=None, operation=None):
     """Call after the flushed ACTIVE record and notification settings are final."""
     from app.performance.projects_router import _task_window
 
@@ -364,10 +375,13 @@ async def enqueue_delegation_created(db, project, node, task, record, actor_name
         expires = _cal_expiry(trigger, end)
         guard.update(actor_name=actor_name, actor_no=record.grantor_employee_no, origin=origin, origin_no=origin_no,
                      delayed=delayed, trigger_at=trigger.isoformat())
+        if operation and not delayed:
+            key = _cal_operation_key(operation, task, record, parent, record.grantor_employee_no)
+            guard['operation'] = operation
         await enqueue(db, "cal_authorized", key, recipient, "校准任务授权提醒", body,
                       _review_path(cycle, project, node), due_at=trigger, expires_at=expires, guard=guard, replace=delayed)
         return await _enqueue_cal_parent(db, cycle, project, node, task, record, phase_tasks, records, parent,
-                                         actor_name, now, start, expires)
+                                         actor_name, now, start, expires, operation)
 
     batch_id = (record.authorization_settings or {}).get("batch_id")
     rows = [(task, node, project, record)]
@@ -467,7 +481,7 @@ async def capture_delegation_revoke(db, project, node, task):
     return _handlers(task, node, await _active_records(db, [task]))
 
 
-async def enqueue_delegation_revoked(db, actor, changes, revoked_at, actor_name=None):
+async def enqueue_delegation_revoked(db, actor, changes, revoked_at, actor_name=None, *, operation=None):
     """Each change is (project, node, task, revoked_root_record, previous_handlers)."""
     from app.performance.projects_router import _task_window
 
@@ -491,8 +505,10 @@ async def enqueue_delegation_revoked(db, actor, changes, revoked_at, actor_name=
         transfer = record.authorization_type == "TRANSFER" and not calibration
         kind = "cal_auth_revoked" if calibration else "task_transfer_revoked" if transfer else "task_auth_revoked"
         key = str((record.authorization_settings or {}).get("batch_id") or record.id)
+        parent = _cal_parent(task, record, records) if calibration else None
+        if calibration and operation:
+            key = tuple(_cal_operation_key(operation, task, record, parent, str(actor.actor_ref)))
         if calibration and (record.authorization_settings or {}).get("notify_original") is True:
-            parent = _cal_parent(task, record, records)
             if parent in active and parent != str(actor.actor_ref) and record.recipient_employee_no in previous:
                 parent_status = "not_queued"
                 grouped["cal_parent_revoked", key, parent, False].append((project, node, task, record))
@@ -548,10 +564,12 @@ async def enqueue_delegation_revoked(db, actor, changes, revoked_at, actor_name=
         if node.node_type == "calibration":
             _, end = _task_window(_task, node, project)
             expires = _cal_expiry(revoked_at, _utc(end))
-        queued = await enqueue(db, kind, key + (":restored" if restored else ""), recipient, title, people.render(body), path,
-                               expires_at=expires, guard={
-                                   "type": guard_kind, "items": [[row[2].id, row[3].id] for row in rows],
-                               })
+        event_key = key + ':restored' if restored else key
+        guard = {"type": guard_kind, "items": [[row[2].id, row[3].id] for row in rows]}
+        if operation and node.node_type == 'calibration':
+            guard['operation'] = operation
+        queued = await enqueue(db, kind, event_key, recipient, title, people.render(body), path,
+                               expires_at=expires, guard=guard)
         if kind == "cal_parent_revoked" and queued:
             parent_status = "queued"
     return parent_status

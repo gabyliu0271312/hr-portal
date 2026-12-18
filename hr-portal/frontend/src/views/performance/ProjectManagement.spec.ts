@@ -2559,7 +2559,7 @@ it.each([false, true, null, undefined])('renders real authorization subtrees and
   routeQuery.cycle_id = '1'
   const base = { project_id: 3, task_ids: [11], calibrator: '同名校准人', status: '已校准', scope: '任务内全部人员', authorized_count: 1, unauthorized_count: 0, allow_authorize: false, can_authorize: false, can_revoke: true, distribution_rule: null, authorized_by: '管理者', authorized_at: null }
   const loaded = vi.spyOn(projectManagementApi, 'calibrationAuthorization').mockResolvedValue({ cycle_id: 1, cycle_name: '测试周期', items: [
-    { ...base, id: 'child', parent_id: 'root-a', source: 'DELEGATION', notify_original: notifyOriginal, authorizations: [{ id: 21, task_id: 11, recipient: 'R1' }] },
+    { ...base, id: 'child', parent_id: 'root-a', source: 'DELEGATION', notify_original: notifyOriginal, authorizations: [{ id: 21, task_id: 11, recipient: 'R1' }, ...(notifyOriginal === true ? [{ id: 23, task_id: 12, recipient: 'R1' }] : [])] },
     { ...base, id: 'root-b', source: 'BACKEND', authorizations: [] },
     { ...base, id: 'grandchild', parent_id: 'child', source: 'DELEGATION', authorizations: [{ id: 22, task_id: 11, recipient: 'R2' }] },
     { ...base, id: 'root-a', source: 'BACKEND', authorizations: [] },
@@ -2583,8 +2583,15 @@ it.each([false, true, null, undefined])('renders real authorization subtrees and
   else expect(document.querySelector('.performance-confirm-dialog__details')?.textContent).not.toContain('直接父校准人')
   document.querySelector<HTMLButtonElement>('.performance-confirm-dialog__button--danger')!.click()
   await flushPromises()
-  expect(revoking).toHaveBeenCalledTimes(1)
-  expect(revoking).toHaveBeenCalledWith(3, 11, 21)
+  if (notifyOriginal === true) {
+    expect(revoking).toHaveBeenCalledTimes(2)
+    const headers = revoking.mock.calls[0][3]
+    expect(headers).toMatchObject({ 'X-Operation-ID': expect.any(String), 'X-Operation-Index': '1', 'X-Operation-Size': '2' })
+    expect(revoking).toHaveBeenNthCalledWith(2, 3, 12, 23, { ...headers, 'X-Operation-Index': '2' })
+  } else {
+    expect(revoking).toHaveBeenCalledTimes(1)
+    expect(revoking).toHaveBeenCalledWith(3, 11, 21)
+  }
   wrapper.unmount(); loaded.mockRestore(); revoking.mockRestore(); delete routeQuery.cycle_id
 })
 

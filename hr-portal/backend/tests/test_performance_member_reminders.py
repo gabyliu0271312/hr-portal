@@ -96,8 +96,13 @@ class Db:
             return self.tasks.get(key)
         return None
 
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name='sqlite'))
+
     async def scalar(self, statement):
         entity = statement.column_descriptions[0]["entity"]
+        if entity is FeishuNotificationLog:
+            return (await self.execute(statement)).scalar_one_or_none()
         if entity is PerformanceCycle:
             return self.cycle
         if entity is User:
@@ -616,6 +621,17 @@ async def test_effective_transfer_and_writable_authorization_receivers_are_serve
 
 
 @pytest.mark.asyncio
+async def test_reminder_skips_only_recent_handler_not_new_delegate(environment):
+    db, context, sender = environment
+    db.delegations = [delegation(1, 'A1')]
+    sender.side_effect = [(True, None, 101), (False, 'RECENTLY_REMINDED', None)]
+    response = await sending(db, context, [1])
+    assert [call.args[0].handler_ref for call in sender.await_args_list] == ['A1', 'E1']
+    assert response['accepted_task_ids'] == [1] and not response['skipped_task_ids']
+    assert not response['failed_task_ids']
+
+
+@pytest.mark.asyncio
 async def test_self_task_via_delegation_is_not_remindable(environment):
     db, context, sender = environment
     db.delegations = [delegation(1, "M1")]
@@ -654,9 +670,16 @@ async def test_delivery_result_and_audit_match_sender_without_promoting_previews
 async def test_six_hour_dedup_uses_only_successful_non_test_task_logs(environment, is_test, status, hours, biz_type, skip, expected):
     db, context, sender = environment
     db.logs = [SimpleNamespace(biz_id="1", biz_type=biz_type, is_test=is_test, status=status, created_at=datetime.now(UTC) - timedelta(hours=hours))]
+    from app.performance.batch_reminders import check_reminder
+
+    async def deliver(task, *_):
+        recent = await check_reminder(db, ('scope', task.skip_recently_reminded, None), {'receiver_id': 'r'}, 'normal', task.id)
+        return (False, 'RECENTLY_REMINDED', None) if recent else (True, None, 1)
+
+    sender.side_effect = deliver
     response = await sending(db, context, [1], skip_recently_reminded=skip)
     assert response["skipped_task_ids"] == ([1] if expected else [])
-    assert sender.await_count == int(not expected)
+    assert response['accepted_task_ids'] == ([] if expected else [1])
     if skip:
         query = next(query for query in db.queries if query.column_descriptions[0]["entity"] is FeishuNotificationLog)
         sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
@@ -985,11 +1008,13 @@ async def test_old_single_endpoint_uses_source_and_shared_six_hour_dedup(environ
     db.logs = [SimpleNamespace(biz_id="1", biz_type="performance_task_reminder", is_test=False,
         status="success", created_at=datetime.now(UTC))]
     payload = shared.MemberRemindPayload(node_id="node-11", task_id=1, source_task_id=3)
+    sender.side_effect = [(False, 'RECENTLY_REMINDED', None), (True, None, 2)]
     response = await shared.project_member_remind(1, "E1", payload, context, db)
     assert response["skipped_task_ids"] == [1] and response["accepted_task_ids"] == []
-    sender.assert_not_awaited()
+    assert sender.await_args.args[0].skip_recently_reminded
     payload.skip_recently_reminded = False
     response = await shared.project_member_remind(1, "E1", payload, context, db)
+    assert not sender.await_args.args[0].skip_recently_reminded
     assert response["accepted_task_ids"] == [1]
 
 
@@ -1502,9 +1527,9 @@ async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monke
     job = SimpleNamespace(id=37, payload={"dispatch_run_id": 5, "dispatch": [{"task_id": 1}, {"task_id": 4}],
         "request": {"skip_recently_reminded": True}, "owner": owner})
     second = task(4)
-    db.execute = AsyncMock(side_effect=[result([(db.tasks[1], db.nodes[11], db.project), (second, db.nodes[11], db.project)]), result(["1", "4"] if recent else [])])
+    db.execute = AsyncMock(return_value=result([(db.tasks[1], db.nodes[11], db.project), (second, db.nodes[11], db.project)]))
     ok = state not in {"failed", "unknown"}
-    sender.return_value = (ok, None if ok else "failed", 19)
+    sender.return_value = (False, 'RECENTLY_REMINDED', None) if recent else (ok, None if ok else "failed", 19)
     source = FeishuNotificationLog(id=19, biz_type="performance_task_reminder", biz_id="1", is_test=False,
         status="success" if ok else "failed", success_count=int(ok), failed_count=int(not ok), message_format="markdown",
         created_at=datetime.now(UTC), result_snapshot=[{"delivery_state": state}])
@@ -1514,15 +1539,15 @@ async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monke
     rows, _ = await batch.dispatch(job, db)
     if recent:
         assert rows == 0
-        sender.assert_not_awaited()
+        db.get.assert_not_awaited()
     else:
         assert rows == 2
-        sender.assert_awaited_once()
         db.get.assert_awaited_once_with(FeishuNotificationLog, 19)
         copy, = [entry for entry in db.events if isinstance(entry, FeishuNotificationLog)]
         assert (copy.biz_id, copy.result_snapshot, copy.created_at) == ("4", source.result_snapshot, source.created_at)
     expected = "skipped" if recent else "success" if ok else "failed"
-    assert job.payload["outcomes"] == [{"task_id": value, "status": expected} for value in [1, 4]]
+    assert job.payload['outcomes'] == [{'task_id': value, 'status': expected,
+        **({'reason': 'RECENTLY_REMINDED'} if recent else {})} for value in [1, 4]]
     audits = [entry for entry in db.events if getattr(entry, "event_type", None) == "PERFORMANCE_TASK_REMINDER_REQUESTED"]
     if ok and not recent:
         assert len(audits) == 2
@@ -1534,8 +1559,9 @@ async def test_batch_dispatch_merges_logs_and_rechecks_recent(environment, monke
         assert not audits
     assert current_switch.get() is None
     db.commit.assert_not_awaited()
-    sql = str(db.execute.await_args_list[1].args[0].compile(dialect=postgresql.dialect()))
-    assert "is_test IS false" in sql and "created_at >=" in sql
+    sender.assert_awaited_once()
+    assert sender.await_args.args[0].reminder_job == 37
+    assert sender.await_args.args[0].skip_recently_reminded
 
 
 @pytest.mark.asyncio
