@@ -64,6 +64,24 @@ const stubs = {
 }
 
 describe('MappingWorkspace effects contract', () => {
+  it('固定来源时只允许选择获准目标，不暴露其他规则或修改来源', async () => {
+    const doc = document()
+    const wrapper = mount(MappingWorkspace, {
+      props: { modelValue: doc, policy: policy(), fixedSource: true, targetFields: [
+        { code: 'employee_no', label: '工号' }, { code: 'restricted', label: '受限' },
+      ] },
+      global: { stubs: { ...stubs, FieldEditor: false, 'el-select-v2': {
+        props: ['options', 'modelValue'], template: '<button @click="$emit(\'update:modelValue\', options[0].value)">{{ options.map(o => o.label).join() }}</button>',
+      } } },
+    })
+    expect(wrapper.text()).toBe('工号')
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.emitted('dirty')).toEqual([[true]])
+    expect(doc.ruleSet.rules[0].sourceFields).toEqual(['employee_no'])
+    await wrapper.setProps({ policy: policy({ effects: { allowSave: false } }) })
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
   it('allowPreview=false hides preview and blocks exposed preview call', async () => {
     const wrapper = mount(MappingWorkspace, {
       props: { modelValue: document(), policy: policy({ effects: { allowPreview: false } }), previewRows: [{ employee_no: 'E001' }] },

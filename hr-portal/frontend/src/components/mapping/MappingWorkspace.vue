@@ -1,5 +1,11 @@
 <template>
-  <div ref="workspaceRoot" class="mapping-workspace">
+  <template v-if="fixedSource">
+    <FieldEditor v-if="canEdit && allowedRuleTypes.includes('field') && rules.length === 1 && rules[0].type === 'field'"
+      :rule="rules[0]" :source-fields="sourceFields || []" :target-fields="targetFields || []"
+      :policy="policy" fixed-source @change="markDirty" />
+    <div v-else role="alert">{{ policyDenied || '请选择单条字段映射' }}</div>
+  </template>
+  <div v-else ref="workspaceRoot" class="mapping-workspace">
     <!-- Header -->
     <div class="workspace-header">
       <div class="header-left">
@@ -200,6 +206,7 @@ const props = defineProps<{
   previewRows?: Record<string, any>[]
   referenceSnapshot?: Record<string, any>
   visibleRuleTypes?: MappingRuleType[]
+  fixedSource?: boolean
 }>()
 
 const emit = defineEmits<{

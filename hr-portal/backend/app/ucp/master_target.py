@@ -23,7 +23,7 @@ def binding_key(resource, obj, credential):
                            obj.schema_version, credential.secrets_encrypted])
 
 
-async def target_for(db, user, resource_id, object_id, *, lock=False):
+async def target_for(db, user, resource_id, object_id, *, lock=False, discovery=False):
     if not user or not user.is_active or not await user_has_op(user, db, ENTITY_MENU, 'U'):
         raise HTTPException(403, DENIED)
     person = await db.scalar(select(EntityDefinition).where(EntityDefinition.entity_code == 'person'))
@@ -49,7 +49,12 @@ async def target_for(db, user, resource_id, object_id, *, lock=False):
     sources = (await db.scalars((grants.with_for_update() if lock else grants)
                                 .execution_options(populate_existing=True))).all()
     source = next((s for s in sources if s.adapter_code == 'ucp' and s.source_system == binding), None)
-    if not source or not (obj.object_config or {}).get('report_id'):
+    if not (obj.object_config or {}).get('report_id') or (not discovery and not source):
+        raise HTTPException(403, DENIED)
+    if discovery and (person.owner_user_id != user.id or credential.system_id != resource.system_id
+                      or not await user_has_op(user, db, 'ucp.resources', 'V')
+                      or not await user_has_op(user, db, 'warehouse.standard_fields.catalog', 'V')
+                      or not await user_has_op(user, db, 'ucp.pipelines', 'V')):
         raise HTTPException(403, DENIED)
     contested = {str(i) for s in sources if s != source for i in s.field_ids}
     bindings = select(FormFieldBinding.standard_field_id).where(FormFieldBinding.form_key == FORM)
@@ -57,7 +62,9 @@ async def target_for(db, user, resource_id, object_id, *, lock=False):
     if not bound:
         return None
     rules = obj.field_mapping.get('rules') if isinstance(obj.field_mapping, dict) else None
-    if not isinstance(rules, list) or not rules:
+    if discovery and (not rules or not source):
+        rules = []
+    if not isinstance(rules, list) or (not discovery and not rules):
         raise HTTPException(409, '来源字段映射未核准')
     approved = {}
     for rule in rules:
@@ -66,7 +73,7 @@ async def target_for(db, user, resource_id, object_id, *, lock=False):
                 rule['target'] in approved or rule['source'] in approved.values()):
             raise HTTPException(409, '来源字段映射无效')
         approved[rule['target']] = rule['source']
-    if 'source_record_id' not in approved:
+    if not discovery and 'source_record_id' not in approved:
         raise HTTPException(409, '缺少来源记录标识')
     visible = await records.visible_fields(db, user, fields)
     key = next((f for f in fields if f.field_code == 'employee_no' and f.data_type == 'string'), None)
@@ -78,19 +85,25 @@ async def target_for(db, user, resource_id, object_id, *, lock=False):
     for f in fields:
         fid = str(f.id)
         required = f == key or (f.data_type != 'relation' and not table.c[records.column_name(f.id)].nullable)
-        if (f not in visible or f.id not in bound or fid not in source.field_ids or fid in contested
+        if (not source or f not in visible or f.id not in bound or fid not in source.field_ids or fid in contested
                 or f.field_code not in approved or f.field_code == 'source_record_id'
                 or f.data_type not in {'string', 'number', 'date', 'bool', 'enum', 'relation'}):
-            if required:
+            if not required:
+                continue
+            if not discovery or f not in visible or f.id not in bound:
                 raise HTTPException(403, DENIED)
-            continue
+            raw = ''
+        else:
+            raw = approved[f.field_code]
         options.append(dict(id=f.id, code=f.field_code, name=f.display_name, data_type=f.data_type,
-                            source_field=approved[f.field_code], required=required))
-    return (dict(entity_id=entity.id, form_key=FORM, revision=entity.revision, fields=options,
-                 key_field_id=key.id, modes=MODES), source, resource, approved['source_record_id'])
+                            source_field=raw, required=required))
+    target = dict(entity_id=entity.id, form_key=FORM, revision=entity.revision, fields=options,
+                  key_field_id=key.id, modes=MODES)
+    result = (target, source, resource, approved.get('source_record_id'))
+    return (*result, obj, credential, bound) if discovery else result
 
 
-async def validate_target(db, nodes, edges, user, *, lock=False):
+async def validate_target(db, nodes, edges, user, *, lock=False, draft=False, detail=False, prior=None):
     if not any(n['type'] == SINK for n in nodes):
         return
     by_type = {n['type']: n for n in nodes}
@@ -105,11 +118,34 @@ async def validate_target(db, nodes, edges, user, *, lock=False):
     if (set(cfg) - {'system_id', 'resource_id', 'data_object_id', 'system_name', 'resource_name',
                     'resource_code', 'adapter_code', 'params', 'business_alias', '_snapshot_scope'}
             or cfg.get('params') or any(type(cfg.get(k)) is not int for k in ('system_id', 'resource_id', 'data_object_id'))
-            or set(dest) - {'business_alias'} != {'input_key', 'entity_id', 'form_key', 'revision', 'write_mode', 'field_map'}
+            or set(dest) - {'business_alias', 'match_state'} != {'input_key', 'entity_id', 'form_key', 'revision', 'write_mode', 'field_map'}
             or dest['input_key'] != f"${{{pull['id']}.result.data}}" or dest['write_mode'] not in MODES
             or type(dest['entity_id']) is not int or type(dest['revision']) is not int):
         raise HTTPException(422, '人员来源、目标或同步配置无效')
-    result = await target_for(db, user, cfg['resource_id'], cfg['data_object_id'], lock=lock)
+    if 'match_state' in dest:
+        from app.ucp.master_match import preview
+        result = await target_for(db, user, cfg['resource_id'], cfg['data_object_id'], lock=lock, discovery=True)
+        if (not result or cfg['system_id'] != result[2].system_id or dest['form_key'] != FORM
+                or cfg.get('adapter_code', result[2].adapter_code) != result[2].adapter_code):
+            raise HTTPException(409, '来源或人员目标已变化')
+        matched = await preview(db, user, cfg['resource_id'], cfg['data_object_id'], dest['entity_id'],
+                                dest['revision'], dest['match_state'], result=result, verify=True, detail=detail)
+        if detail:
+            return
+        if dest['field_map'] != matched['field_map']:
+            raise HTTPException(403, DENIED)
+        if draft:
+            return
+        if not matched['ready']:
+            raise HTTPException(409, matched['reason'])
+        result = result[:4]
+    else:
+        if draft and prior is not None:
+            old = {n['type']: n['config'] for n in prior}
+            if (SINK not in old or 'match_state' in old[SINK] or any(
+                    cfg[k] != old.get('CONNECTOR', {}).get(k) for k in ('system_id', 'resource_id', 'data_object_id'))):
+                raise HTTPException(422, '请先匹配来源字段')
+        result = await target_for(db, user, cfg['resource_id'], cfg['data_object_id'], lock=lock)
     if not result:
         raise HTTPException(409, '人员目标已失效')
     target, source, resource, identity = result
@@ -144,6 +180,18 @@ async def write_target(db, template, actor_id, rows, evidence, binding, pipeline
         mode, mapping = config['write_mode'], config['field_map']
         require_snapshot_evidence(mode, rows, evidence)
         validate_batch(rows, [mapping[str(key_id)]], mode)
+        for check in config.get('match_state', {}).get('data', {}).get('checks', []):
+            from app.master_data import relations
+            from app.data.models import StandardField
+            link = await db.get(StandardField, check['link_id'])
+            _, code, name, scope, _ = await relations.target_columns(db, actor, link)
+            pairs = [(r.get(check['code']), r[check['name']]) for r in rows if check['name'] in r]
+            if any(not isinstance(k, str) or not isinstance(v, str) for k, v in pairs):
+                raise HTTPException(422, '组织名称缺少有效的对照编码或名称')
+            names = dict((await db.execute(select(code, name).where(scope, code.in_({k for k, _ in pairs}))
+                                           .with_for_update(read=True))).all())
+            if any(names.get(k) != v for k, v in pairs):
+                raise HTTPException(422, '组织编码与名称对照不一致')
         batch = [(r.get(identity), {k: r[v] for k, v in mapping.items() if v in r}) for r in rows]
         ids = await records.receive_ucp_batch(db, source, batch, user=actor, field_ids=set(mapping))
         db.add(SystemLog(category='master_data', action='ucp_batch_received', status='success', user_id=actor.id,

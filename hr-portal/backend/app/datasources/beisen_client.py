@@ -149,8 +149,43 @@ class BeisenReportClient:
         self._validate()
         return await _get_token(self.token_url, self.app_key, self.app_secret)
 
-    async def discover_fields(self) -> list[dict]:
-        """读取报表表头，并用一页样本推断字段类型与年月标记。"""
+    def report_fields(self, payload):
+        data = payload.get('data')
+        if (not isinstance(data, dict) or not isinstance(data.get('columns'), list)
+                or any(part.get('success', True) is not True or str(part.get('code', 0)) not in {'0', '200'}
+                       or str(part.get('reportId', self.report_id)) != str(self.report_id)
+                       or any(part.get(key, False) is not False for key in _MORE_KEYS + _TRUNCATION_KEYS)
+                       for part in (payload, data))):
+            raise ValueError('来源表头无效或不完整')
+        fields = {}
+        for column in data['columns']:
+            key = column.get('id')
+            name = column.get('title')
+            if (not isinstance(key, str) or not key.strip() or key != key.strip() or key in fields
+                    or not isinstance(name, str) or not name.strip()):
+                raise ValueError('来源字段缺少标识、名称或标识重复')
+            raw = column.get('dataType', column.get('data_type', column.get('type')))
+            if raw is not None and type(raw) not in (str, int):
+                raise ValueError('来源字段类型无效')
+            kind = str(raw).strip().lower()
+            kind = {'text': 'string', 'boolean': 'bool', 'integer': 'number', 'decimal': 'number'}.get(kind, kind)
+            if kind not in {'string', 'number', 'bool', 'date', 'datetime', 'enum'}:
+                kind = 'unknown'
+            field = dict(source_id=key, code=key, name=name, data_type=kind, raw_type=raw)
+            for attr, source in [('field_code', 'fieldCode'), ('entity_code', 'entityCode'),
+                                 ('role', 'role'), ('description', 'description')]:
+                value = column.get(source, column.get(attr))
+                if value is not None:
+                    if not isinstance(value, str):
+                        raise ValueError('来源字段结构无效')
+                    field[attr] = value
+            if any(column.get(flag, False) is not False for flag in ('isSensitive', 'is_sensitive', 'sensitive')):
+                field['is_sensitive'] = True
+            fields[key] = field
+        return list(fields.values())
+
+    async def discover_fields(self, *, metadata_only=False) -> list[dict]:
+        """读取报表表头；元数据模式不读取样本。"""
         import asyncio
 
         self._validate()
@@ -163,6 +198,8 @@ class BeisenReportClient:
                 self.header_url, params={"reportId": self.report_id}, headers=headers
             )
             header_response.raise_for_status()
+            if metadata_only:
+                return self.report_fields(header_response.json())
             columns = (header_response.json().get("data") or {}).get("columns") or []
             if not columns:
                 raise RuntimeError("北森报表未返回表头字段")
@@ -197,13 +234,20 @@ class BeisenReportClient:
             })
         return fields
 
+    def _verify_report_fields(self, payload, expected):
+        actual = {field['source_id']: field for field in self.report_fields(payload)}
+        if (not isinstance(expected, list) or not expected
+                or any(actual.get(field['source_id']) != field for field in expected)
+                or len({field['source_id'] for field in expected}) != len(expected)):
+            raise ValueError('来源字段已变更，请重新核对')
+
     async def get_grid_data(
         self,
         page_size: int = 1000,
         timeout: float = 60.0,
         uuid_to_code: dict[str, str] | None = None,
         title_to_code: dict[str, str] | None = None,
-        *, raw_records=False,
+        *, raw_records=False, expected_fields=None,
     ) -> list[dict]:
         """拉取报表全量数据，把数据行的 UUID key 翻译成英文 column_code。
 
@@ -243,15 +287,21 @@ class BeisenReportClient:
         async with httpx.AsyncClient(timeout=timeout) as client:
             # 1) 拉表头（可选）：建 UUID→title 映射
             uuid_to_title: dict[str, str] = {}
+            if expected_fields is not None and (not raw_records or not self.header_url):
+                raise ValueError('缺少来源表头核验依据')
             if self.header_url:
                 try:
                     h_resp = await _get_with_retry(
                         client, self.header_url, {"reportId": self.report_id}
                     )
                     h_json = h_resp.json()
+                    if expected_fields is not None:
+                        self._verify_report_fields(h_json, expected_fields)
                     columns = h_json.get("data", {}).get("columns") or []
                     uuid_to_title = {c["id"]: c.get("title", c["id"]) for c in columns if "id" in c}
                 except Exception:
+                    if expected_fields is not None:
+                        raise ValueError('来源表头核验失败，请重新匹配') from None
                     uuid_to_title = {}
                 # 表头与数据接口之间也加间隔
                 await asyncio.sleep(1.2)
@@ -276,6 +326,12 @@ class BeisenReportClient:
                 section = payload.get("data") or {}
                 if payload.get("success") is False or str(payload.get("code", 0)) not in {"0", "200"}:
                     raise RuntimeError("北森报表返回失败")
+                if expected_fields is not None:
+                    for part in (payload, section):
+                        if str(part.get('reportId', self.report_id)) != str(self.report_id):
+                            raise ValueError('报表身份不一致')
+                        if 'columns' in part:
+                            self._verify_report_fields({'data': {'columns': part['columns']}}, expected_fields)
                 return _page_meta(payload, section)
 
             # 候选单页大小：从传入值起步，仅向下降级（不超过传入上限，避免无谓的 400 探测）

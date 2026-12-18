@@ -58,16 +58,38 @@ def _error(error: PipelineTemplateError) -> HTTPException:
 
 
 @router.get('/pipeline-templates/_meta/master-targets')
-async def master_targets(resource_id: int, data_object_id: int, db: AsyncSession = Depends(get_session),
+async def master_targets(resource_id: int, data_object_id: int, discovery: bool = False, db: AsyncSession = Depends(get_session),
                          user=Depends(require_op('ucp.pipelines', 'V'))):
     from app.ucp.master_target import target_for
     try:
-        result = await target_for(db, user, resource_id, data_object_id)
+        result = await target_for(db, user, resource_id, data_object_id, discovery=discovery)
     except HTTPException as exc:
         if isinstance(exc.detail, dict):
             raise HTTPException(exc.status_code, exc.detail['message']) from exc
         raise
     return {'items': [result[0]] if result else []}
+
+
+class MasterMatchPayload(BaseModel, extra='forbid', strict=True):
+    resource_id: int
+    data_object_id: int
+    entity_id: int
+    revision: int
+    match_state: dict | None = None
+    legacy_map: dict[str, str] | None = None
+    decision: dict | None = None
+
+
+@router.post('/pipeline-templates/_meta/master-match')
+async def master_match(payload: MasterMatchPayload, db: AsyncSession = Depends(get_session),
+                       user=Depends(require_op('ucp.pipelines', 'V'))):
+    from app.ucp.master_match import preview
+    try:
+        return await preview(db, user, **payload.model_dump())
+    except HTTPException as exc:
+        if isinstance(exc.detail, dict):
+            raise HTTPException(exc.status_code, exc.detail['message']) from exc
+        raise
 
 
 @router.get("/pipeline-templates/_meta/node-types")
@@ -109,7 +131,7 @@ async def route_get_template(template_code: str, db: AsyncSession = Depends(get_
         raise HTTPException(status_code=404, detail="Pipeline template not found")
     from app.ucp.master_target import validate_target
     try:
-        await validate_target(db, template.nodes_json or [], template.edges_json or [], _user)
+        await validate_target(db, template.nodes_json or [], template.edges_json or [], _user, detail=True)
     except HTTPException:
         return _without_master_mapping(template)
     return serialize_template(template)

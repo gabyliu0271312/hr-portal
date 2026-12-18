@@ -770,6 +770,12 @@ async def execute_pipeline(
     # 3. 创建 Context
     ctx = PipelineContext(trace_id, pipeline_run_id)
     ctx._master_binding = grant.source_system if master else None
+    if master:
+        state = next(n['config'] for n in master[0] if n['type'] == 'MASTER_DATA_SINK').get('match_state')
+        if state:
+            checks = {c['name'] for c in state['data'].get('checks', [])}
+            ctx._master_fields = [state['data']['identity']] + [
+                e['source'] for e in state['data']['entries'].values() if e['included'] or e['source']['code'] in checks]
     ctx.set("execution", {
         "pipeline_code": pipeline_code,
         "pipeline_run_id": pipeline_run_id,
@@ -1466,7 +1472,7 @@ async def _execute_resource_step(
     adapter = get_adapter(adapter_code)
     try:
         if getattr(ctx, '_master_binding', None):
-            result = await adapter(params, secrets, db, raw_records=True)
+            result = await adapter(params, secrets, db, raw_records=True, expected_fields=getattr(ctx, '_master_fields', None))
         else:
             result = await adapter(params, secrets, db)
     except Exception as exc:

@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import select
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connectors.catalog import get_connector_type
@@ -125,6 +125,22 @@ def _connector_settings(
         if report_id:
             settings["BEISEN_REPORT_ID"] = str(report_id)
     return settings
+
+
+async def master_report_fields(db, resource, obj, credential):
+    from app.ucp.beisen_report_adapter import report_client
+
+    if (resource.adapter_code != 'BEISEN_REPORT_PULL_ADAPTER' or obj.resource_id != resource.id
+            or credential.id != resource.credential_id or not (obj.object_config or {}).get('report_id')):
+        raise HTTPException(409, '来源报表配置已变化')
+    params = {**(resource.protocol or {}), **(resource.report_config or {}), 'object_config': obj.object_config}
+    try:
+        secrets = await decrypt_credential_secrets(db, credential.id)
+        return await report_client(params, secrets).discover_fields(metadata_only=True)
+    except ValueError:
+        raise HTTPException(409, '来源表头不完整或字段标识无效，请核对来源') from None
+    except Exception:
+        raise HTTPException(502, '来源字段加载失败，请核对连接后重试') from None
 
 
 async def build_resource_field_catalog(

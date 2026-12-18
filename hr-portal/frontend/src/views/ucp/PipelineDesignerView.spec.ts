@@ -5,12 +5,12 @@ const mocks = vi.hoisted(() => ({
   hasOp: vi.fn(), menus: [{ code: 'ucp.events' }],
   createTemplate: vi.fn(), updateTemplate: vi.fn(), routeQuery: { code: 'PIPELINE_DEMO' } as Record<string, string>,
   nodeTypes: vi.fn(), getTemplate: vi.fn(), systems: vi.fn(), resources: vi.fn(), capabilityCatalog: vi.fn(), resourceDataObjects: vi.fn(),
-  masterTargets: vi.fn(), resourceFieldCatalog: vi.fn(), adapterSchema: vi.fn(),
+  masterMatch: vi.fn(), masterTargets: vi.fn(), resourceFieldCatalog: vi.fn(), adapterSchema: vi.fn(),
   pipelineTriggers: vi.fn(), platformEventCatalog: vi.fn(), listAssets: vi.fn(), listAssetColumns: vi.fn(),
 }))
 
 vi.mock('@/api/ucp', () => ({
-  pipelineTemplateApi: { masterTargets: mocks.masterTargets, nodeTypes: mocks.nodeTypes, get: mocks.getTemplate, create: mocks.createTemplate, update: mocks.updateTemplate },
+  pipelineTemplateApi: { masterMatch: mocks.masterMatch, masterTargets: mocks.masterTargets, nodeTypes: mocks.nodeTypes, get: mocks.getTemplate, create: mocks.createTemplate, update: mocks.updateTemplate },
   ucpApi: {
     systems: mocks.systems, resources: mocks.resources, capabilityCatalog: mocks.capabilityCatalog, resourceDataObjects: mocks.resourceDataObjects,
     resourceFieldCatalog: mocks.resourceFieldCatalog, adapterSchema: mocks.adapterSchema,
@@ -107,11 +107,98 @@ describe('PipelineDesignerView canvas interaction', () => {
     return wrapper
   }
 
-  it('仅使用目标目录核准的字段和方式，按标准 ID 保存且不发送来源字段样例', async () => {
+  const matched = {
+    ready: true, reason: '', match_state: { token: 'start' }, field_map: { '8': 'no' },
+    catalog: target.fields.map(f => ({ ...f, entity: '人员', applied: true, role: '自有属性' })),
+    rows: [
+      { source_id: 's1', code: 'no', name: '工号', data_type: 'string', target_id: 8, status: 'auto', writable: true, required: true, included: true, candidate_ids: [8] },
+      { source_id: 's2', code: 'external_name', name: '姓名', data_type: 'string', target_id: null, status: 'pending', writable: false, required: false, included: false, candidate_ids: [9] },
+    ],
+  }
+
+  it('初选目标自动匹配，人工确认及重匹配只传服务端状态，保存不带候选目录', async () => {
+    mocks.masterMatch.mockResolvedValueOnce(matched).mockResolvedValue({ ...matched, field_map: savedTarget.field_map, match_state: { token: 'confirmed' } })
     const wrapper = await openMaster()
-    expect(mocks.masterTargets).toHaveBeenCalledWith(2, 3)
-    expect(mocks.resourceFieldCatalog).not.toHaveBeenCalled()
+    expect(mocks.masterTargets).toHaveBeenCalledWith(2, 3, true)
+    expect(mocks.masterMatch).not.toHaveBeenCalled()
     await wrapper.get('.master-sink select').setValue('people_roster')
+    await flushPromises()
+    const request = { entity_id: 7, resource_id: 2, data_object_id: 3, revision: 3 }
+    expect(mocks.masterMatch.mock.calls).toEqual([[request]])
+    expect(wrapper.get('.master-sink').text()).toContain('待处理 1 项')
+    const matches = wrapper.getComponent({ name: 'MasterFieldMatches' })
+    const vm = matches.vm as any
+    vm.edit(matched.rows[1])
+    vm.draft.ruleSet.rules[0].targetFields = ['9']
+    vm.decide(matched.rows[1], 'confirm')
+    await flushPromises()
+    expect(mocks.masterMatch).toHaveBeenLastCalledWith({ ...request, match_state: matched.match_state, decision: { action: 'confirm', source_id: 's2', target_id: 9 } })
+    await wrapper.findAll('.master-sink button').find(b => b.text() === '重新匹配')!.trigger('click')
+    await flushPromises()
+    expect(mocks.masterMatch).toHaveBeenLastCalledWith({ ...request, match_state: { token: 'confirmed' } })
+    await wrapper.get('.ingestion-mode-row select').setValue('incremental_upsert')
+    await (wrapper.vm as any).saveTemplate()
+    expect(mocks.updateTemplate.mock.calls[0][1].nodes[2].config).toEqual({ ...savedTarget, match_state: { token: 'confirmed' } })
+    expect(mocks.resourceFieldCatalog).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('重开时核验人工映射，空来源阻止旧配置保存，重试成功可以留待处理', async () => {
+    mocks.menus = [{ code: 'ucp.pipelines' }]
+    mocks.masterMatch.mockResolvedValueOnce({ rows: [], reason: '来源字段目录为空' }).mockResolvedValueOnce({ ...matched, ready: false, reason: '授权缺失' })
+    const wrapper = await openMaster({ ...savedTarget, match_state: matched.match_state })
+    expect(mocks.masterMatch).toHaveBeenCalledWith(expect.objectContaining({ match_state: matched.match_state }))
+    expect(wrapper.get('.master-sink').text()).toContain('来源字段目录为空')
+    await (wrapper.vm as any).saveTemplate()
+    expect(mocks.updateTemplate).not.toHaveBeenCalled()
+    await wrapper.get('.master-sink button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.master-sink').text()).toContain('仅可保存配置，暂不能执行')
+    await (wrapper.vm as any).saveTemplate()
+    expect(mocks.updateTemplate.mock.calls[0][1].nodes[2].config.field_map).toEqual(matched.field_map)
+    wrapper.unmount()
+  })
+
+  it('切换报表后忽略晚到的匹配，不沿用获准字段', async () => {
+    let resolve!: (value: typeof matched) => void
+    mocks.masterMatch.mockImplementation(() => new Promise(done => resolve = done))
+    const wrapper = await openMaster()
+    await wrapper.get('.master-sink select').setValue('people_roster')
+    expect(wrapper.get('.master-sink').text()).toContain('正在匹配来源字段')
+    await wrapper.get('[data-node-id="source"] .node-body').trigger('keydown', { key: 'Enter' })
+    const vm = wrapper.vm as any
+    vm.form.nodes[1].config.data_object_id = 10
+    vm.selectBeisenDataObject()
+    resolve(matched)
+    await flushPromises()
+    expect(vm.form.nodes[2].config).toEqual({})
+    expect(mocks.resourceFieldCatalog).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('旧配置需显式重匹配且只带原勾选，后续撤权不显示旧结果', async () => {
+    const original = { ...savedTarget, field_map: { '8': 'no' } }
+    mocks.masterMatch.mockResolvedValueOnce(matched).mockRejectedValueOnce({ response: { status: 403, data: { detail: 'hidden' } } })
+    const wrapper = await openMaster(original)
+    expect(mocks.masterMatch).not.toHaveBeenCalled()
+    for (let i = 0; i < 2; i++) {
+      await wrapper.findAll('.master-sink button').find(b => b.text() === '重新匹配')!.trigger('click')
+      await flushPromises()
+    }
+    expect(mocks.masterMatch.mock.calls[0][0].legacy_map).toEqual(original.field_map)
+    expect(mocks.masterMatch.mock.calls[1][0].match_state).toEqual(matched.match_state)
+    expect(wrapper.get('.master-sink').text()).toContain('无权查看')
+    expect(wrapper.get('.master-sink').text()).not.toMatch(/hidden|查看匹配与差异|姓名/)
+    await (wrapper.vm as any).saveTemplate()
+    expect(mocks.updateTemplate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('原流程按核准字段和方式，按标准 ID 保存且不发送来源字段样例', async () => {
+    const wrapper = await openMaster({ ...savedTarget, field_map: { '8': 'no' } })
+    expect(mocks.masterTargets).toHaveBeenCalledWith(2, 3)
+    expect(mocks.masterMatch).not.toHaveBeenCalled()
+    expect(mocks.resourceFieldCatalog).not.toHaveBeenCalled()
     expect(wrapper.get('.master-sink').text()).toContain('业务主键：工号（employee_no）')
     expect(wrapper.get('.master-sink').text()).not.toMatch(/流水追加|期间覆盖|资产字段/)
     const checks = wrapper.findAll('.master-sink input')

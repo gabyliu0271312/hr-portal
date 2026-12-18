@@ -1412,11 +1412,36 @@ export interface MasterTarget {
   modes: ('incremental_upsert' | 'current_snapshot')[]
 }
 
+export interface MasterMatchDecision {
+  source_id: string
+  action: 'confirm' | 'skip' | 'include' | 'exclude' | 'reset'
+  target_id?: number
+}
+
+export interface MasterMatch {
+  match_state: Record<string, unknown>
+  field_map: Record<string, string>
+  ready: boolean
+  reason: string
+  rows: {
+    source_id: string; code: string; name: string; data_type: string; target_id: number | null
+    status: 'auto' | 'confirmed' | 'pending' | 'missing' | 'skipped' | 'invalid'
+    reason: string; writable: boolean; included: boolean; required: boolean; candidate_ids: number[]; role?: string
+  }[]
+  catalog: {
+    id: number; code: string; name: string; data_type: string; entity: string; role: string; applied: boolean; definition?: string
+  }[]
+}
+
 export const pipelineTemplateApi = {
-  masterTargets: (resource_id: number, data_object_id: number) =>
+  masterTargets: (resource_id: number, data_object_id: number, discovery?: boolean) =>
     api.get<{ items: MasterTarget[] }>('/ucp/pipeline-templates/_meta/master-targets', {
-      params: { resource_id, data_object_id },
+      params: { resource_id, data_object_id, discovery },
     }).then(r => r.data.items),
+  masterMatch: (request: {
+    resource_id: number; data_object_id: number; entity_id: number; revision: number
+    match_state?: Record<string, unknown>; legacy_map?: Record<string, string>; decision?: MasterMatchDecision
+  }) => api.post<MasterMatch>('/ucp/pipeline-templates/_meta/master-match', request).then(r => r.data),
   list: (params?: { keyword?: string; limit?: number; offset?: number }) =>
     api
       .get<{ total: number; items: PipelineTemplate[] }>('/ucp/pipeline-templates', { params })

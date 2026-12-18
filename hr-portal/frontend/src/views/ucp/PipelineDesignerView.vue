@@ -148,7 +148,8 @@
             </template>
             <MasterDataSinkConfig v-else-if="selectedNode.type === 'MASTER_DATA_SINK'"
               :key="`${selectedNode.id}:${masterRefresh}`" v-model="selectedNode.config" :source="masterSource(selectedNode)"
-              :readonly="!user.hasOp('ucp.pipelines', currentTpl ? 'U' : 'C')" @save-state="onSinkSaveState(selectedNode.id, $event)" />
+              :op="currentTpl ? 'U' : 'C'" :readonly="!user.hasOp('ucp.pipelines', currentTpl ? 'U' : 'C')"
+              @save-state="onSinkSaveState(selectedNode.id, $event)" />
             <template v-else-if="(selectedNode.type as string) === 'WAREHOUSE_ASSET_SINK'">
               <WarehouseAssetSinkConfig :key="selectedNode.id" v-model="selectedNode.config" :upstream-fields="sinkUpstreamFields" :upstream-loading="upstreamFieldsLoading" :upstream-error="upstreamFieldsError" @retry-upstream="reloadSelectedUpstreamFields" @save-state="onSinkSaveState(selectedNode.id, $event)" />
             </template>
@@ -350,7 +351,7 @@ async function refreshConnectorFieldCatalog(): Promise<void> {
   const node = selectedNode.value
   if (!node || node.type !== 'CONNECTOR') return
   node.config.output_field_catalog = []
-  if (!node.config.resource_id) return
+  if (!node.config.resource_id || form.nodes.some(sink => sink.type === 'MASTER_DATA_SINK' && masterSource(sink) === node)) return
   if (String(node.config.adapter_code) === 'BEISEN_REPORT_PULL_ADAPTER' && !node.config.data_object_id) return
   try {
     await discoverConnectorFields(node)
