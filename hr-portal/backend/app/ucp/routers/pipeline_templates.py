@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
 from app.core.deps import require_op
+from app.ucp import master_create
 from app.ucp.pipeline_node_catalog import node_type_metadata
 from app.ucp.pipeline_template import (
     PipelineTemplateError,
@@ -90,6 +91,18 @@ async def master_match(payload: MasterMatchPayload, db: AsyncSession = Depends(g
         if isinstance(exc.detail, dict):
             raise HTTPException(exc.status_code, exc.detail['message']) from exc
         raise
+
+
+@router.post('/pipeline-templates/_meta/master-create-options')
+async def master_create_options(payload: master_create.CreateOptions, db: AsyncSession = Depends(get_session),
+                                user=Depends(require_op('ucp.pipelines', 'V'))):
+    return await master_create.options(db, user, payload)
+
+
+@router.post('/pipeline-templates/_meta/master-create', status_code=201)
+async def master_create_fields(payload: master_create.CreateBatch, db: AsyncSession = Depends(get_session),
+                               user=Depends(require_op('ucp.pipelines', 'V'))):
+    return await master_create.create(db, user, payload)
 
 
 @router.get("/pipeline-templates/_meta/node-types")

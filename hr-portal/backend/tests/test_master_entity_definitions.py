@@ -143,9 +143,11 @@ async def test_identifier_types_and_invalid_enums_are_atomic(entity_api):
     async with engine.connect() as conn:
         assert await conn.scalar(text('SELECT count(*) FROM standard_fields')) == 1
         assert await conn.scalar(text("SELECT count(*) FROM system_logs WHERE action='standard_field_created'")) == 0
-    for code in ('mobile_phone', 'bank_card_number'):
-        response = await client.post(FIELDS, json=definition(field_code=code, data_type='string', entity_id=entity['id']))
+    for code, name in [('mobile_phone', '手机号'), ('bank_card_number', '银行卡号')]:
+        response = await client.post(FIELDS, json=definition(field_code=code, field_name=name, data_type='string', entity_id=entity['id']))
         assert response.status_code == 201
+    repeated = definition(field_code='another_phone', field_name=' 手机号 ', entity_id=entity['id'])
+    assert (await client.post(FIELDS, json=repeated)).status_code == 409
 
 
 @pytest.mark.postgres_acceptance

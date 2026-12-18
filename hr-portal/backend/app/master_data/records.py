@@ -48,7 +48,9 @@ async def published_entity(db, entity_id, *, lock=False):
     if not entity.is_active or entity.published_at is None:
         _error(409, "entity_not_published", "实体未发布或已失效")
     fields = await fields_for(db, entity_id)
-    if entity.published_fields != field_contract(fields):
+    published_ids = {item['id'] for item in entity.published_fields or []}
+    fields = [field for field in fields if field.id in published_ids]
+    if not fields or entity.published_fields != field_contract(fields):
         _error(409, "entity_contract_changed", "字段定义已变化，请核对发布合同")
     return entity, fields
 

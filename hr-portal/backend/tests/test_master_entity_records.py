@@ -118,6 +118,20 @@ async def test_record_access_requires_current_active_publication(target, code, s
 
 
 @pytest.mark.asyncio
+async def test_unpublished_addition_does_not_expand_or_invalidate_current_contract():
+    old, new = field(), field()
+    new.id = 13
+    target = entity(published_at=datetime.now(UTC), published_fields=records.field_contract([old]))
+    db = database(fields=[old, new], scalars=[target])
+    assert await records.published_entity(db, 3) == (target, [old])
+    old.revision += 1
+    for fields in ([old, new], [new]):
+        with pytest.raises(HTTPException) as exc:
+            await records.published_entity(database(fields=fields, scalars=[target]), 3)
+        assert_error(exc, 409, 'entity_contract_changed')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('data_type,ddl', [
     ('string', '"field_12" TEXT NOT NULL'),
     ('date', '"field_12" DATE NOT NULL'),
@@ -360,7 +374,7 @@ async def test_organization_relations_and_direct_hrbp(entity_api):
     people = (await person(client))['id']
     user = SimpleNamespace(id=7)
     async def create(owner, code, **changes):
-        response = await client.post(FIELDS, json=definition(field_code=code, entity_id=owner, **changes))
+        response = await client.post(FIELDS, json=definition(field_code=code, field_name=code, entity_id=owner, **changes))
         assert response.status_code == 201, response.text
         return response.json()['id']
     async def publish(owner, revision):
@@ -383,7 +397,7 @@ async def test_organization_relations_and_direct_hrbp(entity_api):
             await validate_rows_for_asset(db, 'source_probe', [{'department':'A'}])
     confirmed = await client.post(path+f"/bindings/{proposed.json()['id']}/confirm", json={'expected_revision':0,'reason':'Verify organization'})
     assert confirmed.status_code == 200, confirmed.text
-    payload = definition(expected_revision=0, expected_group_id=1, group_id=2, entity_id=org)
+    payload = definition(field_name='org_unit_code', expected_revision=0, expected_group_id=1, group_id=2, entity_id=org)
     async with factory() as db:
         assert await validate_rows_for_asset(db, 'source_probe', [{'department':'A'}])
     moved = await client.put(path, json=payload)

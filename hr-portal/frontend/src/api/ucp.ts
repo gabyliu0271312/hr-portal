@@ -1433,7 +1433,22 @@ export interface MasterMatch {
   }[]
 }
 
+export interface MasterCreateOptions {
+  entities: { id: number; name: string; revision: number }[]
+  groups: { id: number; name: string }[]
+  categories: { id: number; name: string; is_sensitive: boolean }[]
+  items: { source_id: string; field_name: string; field_code: string; data_type: string; business_definition: string }[]
+}
+
 export const pipelineTemplateApi = {
+  masterCreateOptions: (request: { match_state: MasterMatch['match_state'] }) =>
+    api.post<MasterCreateOptions>('/ucp/pipeline-templates/_meta/master-create-options', request).then(r => r.data),
+  masterCreate: (request: {
+    match_state: MasterMatch['match_state']; entity_id: number; expected_revision: number
+    group_id: number; category_ids: number[]; items: MasterCreateOptions['items']
+  }) => api.post<{ items: { source_id: string; id: number; field_code: string; field_name: string }[] }>(
+    '/ucp/pipeline-templates/_meta/master-create', request,
+  ).then(r => r.data),
   masterTargets: (resource_id: number, data_object_id: number, discovery?: boolean) =>
     api.get<{ items: MasterTarget[] }>('/ucp/pipeline-templates/_meta/master-targets', {
       params: { resource_id, data_object_id, discovery },

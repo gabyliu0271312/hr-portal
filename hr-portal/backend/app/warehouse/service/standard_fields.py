@@ -1,3 +1,4 @@
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
@@ -135,7 +136,7 @@ async def read_standard_field(db, field_id, *, user=None):
         bindings=[StandardFieldBindingRefOut.model_validate(binding) for binding in bindings])
 
 
-async def _validate_definition(db, payload, field_code=None):
+def _validate_type(payload, field_code):
     if field_code in {"employee_no", "mobile_phone", "bank_card_number"} and payload.data_type != "string":
         _error(422, "standard_identifier_type", "工号、手机号、银行卡号必须使用字符型")
     if (payload.data_type == 'relation') != (payload.relation is not None):
@@ -146,6 +147,10 @@ async def _validate_definition(db, payload, field_code=None):
         _error(422, "work_location_type", "工作地标准字段必须使用枚举类型")
     if payload.value_domain is not None and payload.data_type != "enum":
         _error(422, "standard_field_value_domain_requires_enum", "仅enum标准字段允许维护枚举值域")
+
+
+async def _validate_definition(db, payload, field_code=None):
+    _validate_type(payload, field_code)
     if payload.group_id is not None:
         await _ensure_group(db, payload.group_id)
     if payload.category_ids:
@@ -170,15 +175,20 @@ async def _definition_entity(db, payload, user, field=None):
             # B17：已发布实体允许新增归属字段（新建时 field=None）；已有字段的编辑/迁移/删除仍拒绝（破坏性变更另批）
             _error(409, "standard_field_entity_published", "实体已发布；已有字段合同不能修改，仅允许新增归属字段")
     code = field.field_code if field is not None else payload.field_code
-    if code == "work_location" and (field is None or target is not None) and (entity is None or entity.entity_code != "person"):
-        _error(422, "work_location_entity", "工作地枚举必须归属于Person定义")
-    if entity and code in {'org_unit_code', 'org_unit_name'} and entity.entity_code != 'org_unit':
-        _error(422, 'org_entity_invalid', '组织编码和名称只能归属组织实体')
+    if field is None or target is not None:
+        _validate_owner(code, entity)
     if payload.relation:
         from app.master_data.relations import validate_path
         destination = await require_entity(db, payload.relation.target_entity_id, user, active=True)
         await validate_path(db, entity, destination, payload.relation)
     return target
+
+
+def _validate_owner(code, entity):
+    if code == 'work_location' and (entity is None or entity.entity_code != 'person'):
+        _error(422, 'work_location_entity', '工作地枚举必须归属于Person定义')
+    if entity and code in {'org_unit_code', 'org_unit_name'} and entity.entity_code != 'org_unit':
+        _error(422, 'org_entity_invalid', '组织编码和名称只能归属组织实体')
 
 
 async def _replace_categories(db, field_id, category_ids):
@@ -188,8 +198,8 @@ async def _replace_categories(db, field_id, category_ids):
     await db.flush()
 
 
-def _audit(db, action, field, user, reason_supplied=False, binding=None):
-    db.add(SystemLog(category="scope_governance", action="standard_field_" + action, status="success", user_id=user.id,
+def _audit(db, action, field, user, reason_supplied=False, binding=None, *, origin=None):
+    db.add(SystemLog(category="scope_governance", action="standard_field_" + action, status="success", user_id=user.id, input_hash=origin,
         metadata_json={"field_id": field.id, "entity_id": getattr(field, "entity_id", None), "revision": field.revision, "reason_supplied": reason_supplied,
             **({"binding_id": binding.id, "binding_version": binding.binding_version,
                 "binding_status": binding.status, "table_column_id": binding.table_column_id,
@@ -208,19 +218,44 @@ def _apply_definition(field, payload):
         field.value_domain = payload.value_domain.model_dump(mode="json") if payload.value_domain else None
 
 
+def _name_key(name):
+    return ' '.join(unicodedata.normalize('NFKC', name).split()).casefold()
+
+
+async def _creation_keys(db):
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext('standard_fields.create'))))
+    rows = (await db.execute(select(StandardField.display_name, StandardField.field_code))).all()
+    return {_name_key(name) for name, _ in rows}, {code.casefold() for _, code in rows}
+
+
+async def _insert_definitions(db, definitions, user):
+    next_order = await db.scalar(select(func.coalesce(func.max(StandardField.display_order), -1))) + 1
+    fields = []
+    for payload, origin in definitions:
+        field = StandardField(field_code=payload.field_code, created_by=user.id, entity_id=payload.entity_id,
+                              group_id=payload.group_id, display_order=next_order + len(fields))
+        _apply_definition(field, payload)
+        db.add(field)
+        fields.append(field)
+    await db.flush()
+    for field, (payload, origin) in zip(fields, definitions):
+        for category_id in payload.category_ids:
+            db.add(StandardFieldCategory(standard_field_id=field.id, field_category_id=category_id))
+        _audit(db, 'created', field, user, origin=origin)
+    await db.flush()
+    return fields
+
+
 async def create_standard_field(db, payload, user):
     async with _transaction(db):
         await _validate_definition(db, payload, payload.field_code)
-        entity_id = await _definition_entity(db, payload, user)
-        if await db.scalar(select(StandardField.id).where(StandardField.field_code == payload.field_code)):
+        await _definition_entity(db, payload, user)
+        names, codes = await _creation_keys(db)
+        if payload.field_code in codes:
             _error(409, "standard_field_code_exists", "标准字段编码已存在")
-        next_order = await db.scalar(select(func.coalesce(func.max(StandardField.display_order), -1))) + 1
-        field = StandardField(field_code=payload.field_code, created_by=user.id, entity_id=entity_id, group_id=payload.group_id, display_order=next_order)
-        _apply_definition(field, payload)
-        db.add(field)
-        await db.flush()
-        await _replace_categories(db, field.id, payload.category_ids)
-        _audit(db, "created", field, user)
+        if _name_key(payload.field_name) in names:
+            _error(409, 'standard_field_name_exists', '标准字段名称冲突，请核对已有定义')
+        field, = await _insert_definitions(db, [(payload, None)], user)
         return await read_standard_field(db, field.id, user=user)
 
 

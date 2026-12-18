@@ -36,13 +36,18 @@ def _norm(value):
         chr(ord(c) - 65248) if '！' <= c <= '～' else c for c in value or '')).split())
 
 
-async def _directory(db, user, target, bound):
+async def available_entities(db, user):
     entities = {e.id: e for e in await db.scalars(select(EntityDefinition).where(
         EntityDefinition.owner_user_id == user.id, EntityDefinition.is_active.is_(True)))}
     org = next((e for e in entities.values() if e.entity_code == 'org_unit'), None)
     if org and (not await user_has_op(user, db, 'people.organization', 'V')
                 or not await records.has_record_acl(db, user, org.id)):
         entities.pop(org.id)
+    return entities
+
+
+async def _directory(db, user, target, bound):
+    entities = await available_entities(db, user)
     fields = list(await db.scalars(select(StandardField).order_by(StandardField.id).execution_options(populate_existing=True)))
     allowed = await records.visible_fields(db, user, [f for f in fields if f.is_active and f.entity_id in entities])
     ids = {f.id for f in allowed}
@@ -215,6 +220,26 @@ def _resolve(directory, sources, previous, actor, decision, legacy):
     return rows, entries, mapping
 
 
+def creation_origin(scope, source_id):
+    return snapshot_scope(['ucp', scope['system_id'], scope['resource_id'], scope['data_object_id'], source_id])
+
+
+async def _created_candidates(db, scope, directory, rows, entries):
+    from app.system.models import SystemLog
+    missing = {creation_origin(scope, r['source_id']): r for r in rows if r['status'] == 'missing'}
+    if not missing:
+        return
+    created = await db.execute(select(SystemLog.input_hash, SystemLog.metadata_json).where(
+        SystemLog.category == 'scope_governance', SystemLog.action == 'standard_field_created',
+        SystemLog.input_hash.in_(missing)))
+    for origin, metadata in created:
+        row = missing[origin]
+        fid = metadata['field_id']
+        reason = '已有创建记录，请核对标准定义，不能重复创建'
+        row.update(status='pending', reason=reason, candidate_ids=[fid] if fid in directory.catalog else [])
+        entries[row['source_id']].update(status='pending', reason=reason)
+
+
 async def preview(db, user, resource_id, data_object_id, entity_id, revision, match_state=None,
                   legacy_map=None, decision=None, *, result=None, verify=False, detail=False):
     from app.ucp.pipeline_template import report_snapshot_scope
@@ -261,6 +286,7 @@ async def preview(db, user, resource_id, data_object_id, entity_id, revision, ma
             raise HTTPException(409, '来源字段目录为空，无法匹配')
         return dict(rows=[], catalog=[], match_state={}, field_map={}, ready=False, reason='来源字段目录为空，无法匹配')
     rows, entries, mapping = _resolve(directory, inputs, previous, user.id, decision, legacy_map)
+    await _created_candidates(db, scope, directory, rows, entries)
     present = {f['source_id'] for f in inputs}
     for src in inputs:
         entry = entries.get(src['source_id'])

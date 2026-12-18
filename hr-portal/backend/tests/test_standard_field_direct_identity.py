@@ -142,6 +142,33 @@ async def test_migration_conflict_is_atomic_and_does_not_choose_a_version(postgr
 
 @pytest.mark.postgres_acceptance
 @pytest.mark.asyncio
+async def test_batch_audit_failure_rolls_back_all_definitions_and_categories(direct_catalog, monkeypatch):
+    from app.warehouse.schemas import StandardFieldCreateIn
+    from app.warehouse.service import standard_fields as service
+    _, engine, factory = direct_catalog
+    rows = [(StandardFieldCreateIn(**definition(field_code=f'batch_{i}', field_name=f'批量{i}', category_ids=[9])),
+             str(i) * 64) for i in (1, 2)]
+    audit = service._audit
+
+    def fail_second(*args, **kwargs):
+        if kwargs['origin'] == rows[1][1]:
+            raise RuntimeError('second audit')
+        audit(*args, **kwargs)
+
+    monkeypatch.setattr(service, '_audit', fail_second)
+    async with factory() as db:
+        with pytest.raises(RuntimeError, match='second audit'):
+            async with service._transaction(db):
+                await service._insert_definitions(db, rows, SimpleNamespace(id=7))
+    async with engine.connect() as conn:
+        assert not await conn.scalar(text("SELECT count(*) FROM standard_fields WHERE field_code IN ('batch_1','batch_2')"))
+        assert not await conn.scalar(text("SELECT count(*) FROM system_logs WHERE input_hash = repeat('1',64)"))
+        assert not await conn.scalar(text('SELECT count(*) FROM standard_field_categories c LEFT JOIN standard_fields f '
+                                          'ON c.standard_field_id=f.id WHERE f.id IS NULL'))
+
+
+@pytest.mark.postgres_acceptance
+@pytest.mark.asyncio
 async def test_create_edit_reuses_identity_without_approval_or_version(direct_catalog):
     client, engine, _ = direct_catalog
     base = '/api/v1/warehouse/standard-fields'

@@ -5,12 +5,13 @@ const mocks = vi.hoisted(() => ({
   hasOp: vi.fn(), menus: [{ code: 'ucp.events' }],
   createTemplate: vi.fn(), updateTemplate: vi.fn(), routeQuery: { code: 'PIPELINE_DEMO' } as Record<string, string>,
   nodeTypes: vi.fn(), getTemplate: vi.fn(), systems: vi.fn(), resources: vi.fn(), capabilityCatalog: vi.fn(), resourceDataObjects: vi.fn(),
+  masterCreateOptions: vi.fn(), masterCreate: vi.fn(),
   masterMatch: vi.fn(), masterTargets: vi.fn(), resourceFieldCatalog: vi.fn(), adapterSchema: vi.fn(),
   pipelineTriggers: vi.fn(), platformEventCatalog: vi.fn(), listAssets: vi.fn(), listAssetColumns: vi.fn(),
 }))
 
 vi.mock('@/api/ucp', () => ({
-  pipelineTemplateApi: { masterMatch: mocks.masterMatch, masterTargets: mocks.masterTargets, nodeTypes: mocks.nodeTypes, get: mocks.getTemplate, create: mocks.createTemplate, update: mocks.updateTemplate },
+  pipelineTemplateApi: { masterCreateOptions: mocks.masterCreateOptions, masterCreate: mocks.masterCreate, masterMatch: mocks.masterMatch, masterTargets: mocks.masterTargets, nodeTypes: mocks.nodeTypes, get: mocks.getTemplate, create: mocks.createTemplate, update: mocks.updateTemplate },
   ucpApi: {
     systems: mocks.systems, resources: mocks.resources, capabilityCatalog: mocks.capabilityCatalog, resourceDataObjects: mocks.resourceDataObjects,
     resourceFieldCatalog: mocks.resourceFieldCatalog, adapterSchema: mocks.adapterSchema,
@@ -26,6 +27,7 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ query: mocks.routeQuery }), us
 const { default: PipelineDesignerView } = await import('./PipelineDesignerView.vue')
 
 const stubs = {
+  teleport: true,
   'el-button': { props: ['disabled', 'loading'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
   'el-tooltip': { template: '<span><slot /></span>' },
   'el-divider': true, 'el-icon': true, 'el-skeleton': true, 'el-tag': true, 'el-dialog': true,
@@ -140,6 +142,111 @@ describe('PipelineDesignerView canvas interaction', () => {
     await (wrapper.vm as any).saveTemplate()
     expect(mocks.updateTemplate.mock.calls[0][1].nodes[2].config).toEqual({ ...savedTarget, match_state: { token: 'confirmed' } })
     expect(mocks.resourceFieldCatalog).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  const missing = Array.from({ length: 19 }, (_, i) => ({ ...matched.rows[1], source_id: `m${i}`, name: `属性${i}`, code: `c${i}`, status: 'missing', candidate_ids: [] }))
+  const createOptions = {
+    entities: [{ id: 42, name: '权威实体', revision: 8 }], groups: [{ id: 3, name: '基本信息' }],
+    categories: [{ id: 6, name: '联系方式', is_sensitive: true }],
+    items: missing.map((r, i) => ({ source_id: r.source_id, field_name: r.name, field_code: i ? `attr_${i}` : '', data_type: i ? 'string' : '', business_definition: `定义${i}` })),
+  }
+  async function openMissing() {
+    mocks.masterMatch.mockResolvedValueOnce({ ...matched, rows: [...matched.rows, ...missing] }).mockResolvedValue(matched)
+    const wrapper = await openMaster({ ...savedTarget, match_state: matched.match_state })
+    const button = (name: string) => wrapper.findAll('button').find(b => b.text() === name)!
+    await button('查看匹配与差异').trigger('click')
+    return { wrapper, button }
+  }
+
+  it('只批建跨页勾选的缺失定义，冲突保留人工编码，提交防重且成功仅重匹配', async () => {
+    mocks.menus.push({ code: 'system.field_categories' })
+    mocks.masterCreateOptions.mockResolvedValue(createOptions)
+    mocks.masterCreate.mockRejectedValueOnce({ response: { data: { detail: '编码已存在' } } })
+    const { wrapper, button } = await openMissing()
+    expect(wrapper.get('input[aria-label="选择工号"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[aria-label="选择姓名"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="选择属性0"]').setValue(true)
+    await wrapper.get('button[aria-label="下一页"]').trigger('click')
+    await wrapper.get('input[aria-label="选择属性18"]').setValue(true)
+    await button('批量创建标准字段（2）').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(mocks.masterCreateOptions).toHaveBeenCalledWith({ match_state: matched.match_state })
+    expect(button('确认创建').attributes('disabled')).toBeDefined()
+    async function select(label: string, value: string) {
+      await wrapper.get(`button[aria-label="${label}"]`).trigger('click')
+      await wrapper.findAll('[role="option"]').find(b => b.text() === value)!.trigger('click')
+    }
+    await select('归属实体', '权威实体')
+    await select('业务分组', '基本信息')
+    await select('批量设置类型', '字符串')
+    await select('属性0 数据类型', '日期')
+    const code = () => wrapper.get('input[aria-label="属性0 英文编码"]')
+    const input = code().element
+    await code().setValue('attr')
+    expect(code().element === input).toBe(true)
+    await code().setValue('attr_18')
+    await button('确认创建').trigger('click')
+    expect(wrapper.text()).toContain('名称或编码重复')
+    expect(mocks.masterCreate).not.toHaveBeenCalled()
+    await code().setValue('start_date')
+    await wrapper.get('input[aria-label="属性0 字段名称"]').setValue('起始日')
+    await wrapper.get('textarea[aria-label="属性0 业务定义"]').setValue('合同起始日')
+    wrapper.getComponent({ name: 'PerformanceMultiSelect' }).vm.$emit('update:modelValue', ['6'])
+    await flushPromises()
+    await button('确认创建').trigger('click')
+    await flushPromises()
+    expect(mocks.masterCreate).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('编码已存在')
+    expect((code().element as HTMLInputElement).value).toBe('start_date')
+    expect(mocks.masterCreate).toHaveBeenCalledWith({ match_state: matched.match_state, entity_id: 42, expected_revision: 8, group_id: 3, category_ids: [6], items: [
+      { source_id: 'm0', field_code: 'start_date', field_name: '起始日', business_definition: '合同起始日', data_type: 'date' }, createOptions.items[18],
+    ] })
+    let done!: (value: unknown) => void
+    mocks.masterCreate.mockImplementationOnce(() => new Promise(resolve => done = resolve))
+    await code().setValue('contract_start_date')
+    await button('确认创建').trigger('click')
+    expect(button('创建中…').attributes('disabled')).toBeDefined()
+    await button('创建中…').trigger('click')
+    expect(mocks.masterCreate).toHaveBeenCalledTimes(2)
+    done({ items: [{ id: 10 }, { id: 11 }] })
+    await flushPromises()
+    expect(mocks.masterMatch).toHaveBeenCalledTimes(2)
+    expect(mocks.masterMatch).toHaveBeenLastCalledWith({ resource_id: 2, data_object_id: 3, entity_id: 7, revision: 3, match_state: matched.match_state })
+    expect(mocks.updateTemplate).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('确认创建')
+    wrapper.unmount()
+  })
+
+  it.each(['system.field_categories', 'system.master_entities', 'warehouse.standard_fields.catalog', 'ucp.pipelines'])('缺少 %s 权限时不展示批建入口和勾选列', async denied => {
+    if (denied !== 'system.field_categories') mocks.menus.push({ code: 'system.field_categories' })
+    mocks.hasOp.mockImplementation(menu => menu !== denied)
+    const { wrapper } = await openMissing()
+    expect(wrapper.text()).toContain('待创建')
+    expect(wrapper.text()).not.toContain('批量创建标准字段')
+    expect(wrapper.find('input[aria-label="选择属性0"]').exists()).toBe(false)
+    expect(mocks.masterCreateOptions).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('切换来源后不再打开晚到的批建草稿', async () => {
+    mocks.menus.push({ code: 'system.field_categories' })
+    let done!: (value: unknown) => void
+    mocks.masterCreateOptions.mockImplementationOnce(() => new Promise(resolve => done = resolve))
+    const { wrapper, button } = await openMissing()
+    await wrapper.get('input[aria-label="选择属性0"]').setValue(true)
+    await button('批量创建标准字段（1）').trigger('click')
+    await vi.dynamicImportSettled()
+    await wrapper.get('[data-node-id="source"] .node-body').trigger('keydown', { key: 'Enter' })
+    const vm = wrapper.vm as any
+    vm.form.nodes[1].config.data_object_id = 10
+    vm.selectBeisenDataObject()
+    done(createOptions)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('确认创建')
+    expect(vm.form.nodes[2].config).toEqual({})
+    expect(mocks.masterCreate).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
