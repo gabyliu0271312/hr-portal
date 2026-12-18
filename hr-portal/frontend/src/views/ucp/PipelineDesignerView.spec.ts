@@ -5,12 +5,12 @@ const mocks = vi.hoisted(() => ({
   hasOp: vi.fn(), menus: [{ code: 'ucp.events' }],
   createTemplate: vi.fn(), updateTemplate: vi.fn(), routeQuery: { code: 'PIPELINE_DEMO' } as Record<string, string>,
   nodeTypes: vi.fn(), getTemplate: vi.fn(), systems: vi.fn(), resources: vi.fn(), capabilityCatalog: vi.fn(), resourceDataObjects: vi.fn(),
-  resourceFieldCatalog: vi.fn(), adapterSchema: vi.fn(),
+  masterTargets: vi.fn(), resourceFieldCatalog: vi.fn(), adapterSchema: vi.fn(),
   pipelineTriggers: vi.fn(), platformEventCatalog: vi.fn(), listAssets: vi.fn(), listAssetColumns: vi.fn(),
 }))
 
 vi.mock('@/api/ucp', () => ({
-  pipelineTemplateApi: { nodeTypes: mocks.nodeTypes, get: mocks.getTemplate, create: mocks.createTemplate, update: mocks.updateTemplate },
+  pipelineTemplateApi: { masterTargets: mocks.masterTargets, nodeTypes: mocks.nodeTypes, get: mocks.getTemplate, create: mocks.createTemplate, update: mocks.updateTemplate },
   ucpApi: {
     systems: mocks.systems, resources: mocks.resources, capabilityCatalog: mocks.capabilityCatalog, resourceDataObjects: mocks.resourceDataObjects,
     resourceFieldCatalog: mocks.resourceFieldCatalog, adapterSchema: mocks.adapterSchema,
@@ -27,6 +27,7 @@ const { default: PipelineDesignerView } = await import('./PipelineDesignerView.v
 
 const stubs = {
   'el-button': { props: ['disabled', 'loading'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
+  'el-tooltip': { template: '<span><slot /></span>' },
   'el-divider': true, 'el-icon': true, 'el-skeleton': true, 'el-tag': true, 'el-dialog': true,
   'el-form': { template: '<form><slot /></form>' }, 'el-form-item': { props: ['error'], template: '<div><slot /><span v-if="error" class="field-error">{{ error }}</span></div>' },
   'el-row': { template: '<div><slot /></div>' }, 'el-col': { template: '<div><slot /></div>' }, 'el-table': true, 'el-table-column': true, 'el-input-number': true,
@@ -79,6 +80,111 @@ describe('PipelineDesignerView canvas interaction', () => {
     expect(wrapper.text()).toContain('无权查看触发配置')
     expect(wrapper.find('.toolbar-title').text()).toContain('编辑流程')
     expect(wrapper.find('.toolbar-right').text()).not.toMatch(/保存|试运行/)
+  })
+
+  const target = {
+    entity_id: 7, form_key: 'people_roster', revision: 3, key_field_id: 8,
+    modes: ['incremental_upsert', 'current_snapshot'],
+    fields: [
+      { id: 8, code: 'employee_no', name: '工号', source_field: 'no', data_type: 'string', required: true },
+      { id: 9, code: 'display_name', name: '姓名', source_field: 'external_name', data_type: 'string', required: false },
+    ],
+  }
+  const savedTarget = {
+    input_key: '${source.result.data}', entity_id: 7, form_key: 'people_roster', revision: 3,
+    write_mode: 'incremental_upsert', field_map: { '8': 'no', '9': 'external_name' },
+  }
+  async function openMaster(config: Record<string, unknown> = {}) {
+    mocks.masterTargets.mockResolvedValue([target])
+    const template = await mocks.getTemplate()
+    template.nodes[1].config = { system_id: 1, system_code: 'syn', resource_id: 2, data_object_id: 3, output_field_catalog: [] }
+    template.nodes.push({ id: 'master', type: 'MASTER_DATA_SINK', x: 600, y: 96, label: '接入目标', config })
+    template.edges.push({ from: 'source', to: 'master' })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-node-id="master"] .node-body').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('仅使用目标目录核准的字段和方式，按标准 ID 保存且不发送来源字段样例', async () => {
+    const wrapper = await openMaster()
+    expect(mocks.masterTargets).toHaveBeenCalledWith(2, 3)
+    expect(mocks.resourceFieldCatalog).not.toHaveBeenCalled()
+    await wrapper.get('.master-sink select').setValue('people_roster')
+    expect(wrapper.get('.master-sink').text()).toContain('业务主键：工号（employee_no）')
+    expect(wrapper.get('.master-sink').text()).not.toMatch(/流水追加|期间覆盖|资产字段/)
+    const checks = wrapper.findAll('.master-sink input')
+    expect(checks[0].attributes('disabled')).toBeDefined()
+    expect((checks[1].element as HTMLInputElement).checked).toBe(false)
+    await checks[1].setValue(true)
+    await wrapper.get('.ingestion-mode-row select').setValue('incremental_upsert')
+    await (wrapper.vm as any).saveTemplate()
+    const nodes = mocks.updateTemplate.mock.calls[0][1].nodes
+    expect(nodes[1].config).toEqual({ system_id: 1, resource_id: 2, data_object_id: 3 })
+    expect(nodes[2].config).toEqual(savedTarget)
+    await wrapper.get('[data-node-id="source"] .node-body').trigger('keydown', { key: 'Enter' })
+    ;(wrapper.vm as any).selectBeisenDataObject()
+    expect((wrapper.vm as any).form.nodes[2].config).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('已保存的人员表单和字段在只读重开时回显，不能改动', async () => {
+    mocks.hasOp.mockReturnValue(false)
+    const wrapper = await openMaster(savedTarget)
+    expect(wrapper.get('.master-sink').text()).toContain('只读')
+    expect(wrapper.findAll('.master-sink select:disabled')).toHaveLength(2)
+    expect(wrapper.findAll('.master-sink input:checked:disabled')).toHaveLength(2)
+    expect((wrapper.get('.ingestion-mode-row select').element as HTMLSelectElement).value).toBe('incremental_upsert')
+    wrapper.unmount()
+  })
+
+  it('起点未直连来源时不请求目标目录或保存', async () => {
+    const wrapper = await openMaster(savedTarget)
+    const vm = wrapper.vm as any
+    mocks.masterTargets.mockClear()
+    vm.form.edges.shift()
+    await flushPromises()
+    expect(wrapper.get('.master-sink').text()).toContain('流程起点 → 资源调用 → 接入目标')
+    expect(mocks.masterTargets).not.toHaveBeenCalled()
+    await vm.saveTemplate()
+    expect(mocks.updateTemplate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('保存时撤权后重新核验目标并隐藏原字段', async () => {
+    const wrapper = await openMaster(savedTarget)
+    mocks.updateTemplate.mockRejectedValueOnce({ response: { status: 403 } })
+    mocks.masterTargets.mockRejectedValueOnce({ response: { status: 403 } })
+    await (wrapper.vm as any).saveTemplate()
+    await flushPromises()
+    expect(wrapper.get('.master-sink').text()).toContain('无权查看')
+    expect(wrapper.text()).not.toContain('external_name')
+    wrapper.unmount()
+  })
+
+  it('失效映射不显示旧字段，不自动重绑，也不能保存', async () => {
+    const wrapper = await openMaster({ ...savedTarget, field_map: { '8': 'no', '9': 'hidden' } })
+    expect(wrapper.get('.master-sink').text()).toContain('已失效')
+    expect(wrapper.text()).not.toContain('hidden')
+    await (wrapper.vm as any).saveTemplate()
+    expect(mocks.updateTemplate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('拒绝、空态和加载失败不泄露目录，重试可恢复', async () => {
+    mocks.menus = [{ code: 'ucp.pipelines' }]
+    mocks.masterTargets.mockRejectedValueOnce({ response: { status: 403, data: { detail: 'hidden' } } })
+      .mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('hidden'))
+    const wrapper = await openMaster()
+    for (const text of ['无权查看', '暂无获准', '加载失败']) {
+      expect(wrapper.get('.master-sink').text()).toContain(text)
+      expect(wrapper.text()).not.toContain('hidden')
+      await wrapper.get('.master-sink button').trigger('click')
+      await flushPromises()
+    }
+    expect(wrapper.get('.master-sink').text()).toContain('人员信息')
+    wrapper.unmount()
   })
 
   function sinkTemplate(sourceConfig: Record<string, any>) {

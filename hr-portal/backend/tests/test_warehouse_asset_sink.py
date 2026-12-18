@@ -8,6 +8,27 @@ from app.warehouse.asset_sink import WarehouseAssetSink, _business_key_hash
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('physical', ['master_records_3', 'master_records_rel_7', 'source_view'])
+async def test_warehouse_alias_cannot_write_master_records_or_views(monkeypatch, physical):
+    from sqlalchemy import MetaData, Table
+    from app.data.models import DATA_TABLES
+
+    db = AsyncMock()
+    db.scalar.side_effect = [SimpleNamespace(asset_status='published', is_period=False), False]
+    db.execute.return_value = SimpleNamespace(scalars=lambda: [
+        SimpleNamespace(column_code='code', display_order=0, is_pk_part=True)])
+    model = SimpleNamespace(__table__=Table(physical, MetaData(), schema='public'))
+    monkeypatch.setitem(DATA_TABLES, 'source_view', model)
+    rows = [{'code': '001'}]
+    monkeypatch.setattr('app.warehouse.asset_sink.validate_rows_for_asset', AsyncMock(return_value=rows))
+    with pytest.raises(ValueError, match='物理表' if physical == 'source_view' else '受控主数据服务'):
+        await WarehouseAssetSink(db).write(target_asset='source_view', write_mode='incremental_upsert',
+            primary_key='code', field_whitelist=['code'], rows=rows)
+    db.execute.assert_awaited_once()
+    db.flush.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['current_snapshot', 'incremental_upsert', 'append'])
 async def test_explicit_mode_ignores_other_pull_source_and_checks_all_keys(mode):
     cols = [SimpleNamespace(column_code=code, display_order=i, is_pk_part=i < 2) for i, code in enumerate(['month', 'staff_no', 'tag'])]

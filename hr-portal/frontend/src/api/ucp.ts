@@ -1356,7 +1356,7 @@ export const adapterRegistryApi = {
 
 export interface PipelineNode {
   id: string
-  type: 'START_TRIGGER' | 'CONNECTOR' | 'TRANSFORM' | 'BRANCH' | 'LOOP' | 'LOOP_RESOURCE' | 'CAPABILITY' | 'CAPABILITY_LOOKUP' | 'RECORD_MERGE' | 'WAREHOUSE_ASSET_SINK' | 'NOTIFY' | 'WAIT' | 'APPROVAL' | 'TIME_STRATEGY'
+  type: 'START_TRIGGER' | 'CONNECTOR' | 'TRANSFORM' | 'BRANCH' | 'LOOP' | 'LOOP_RESOURCE' | 'CAPABILITY' | 'CAPABILITY_LOOKUP' | 'RECORD_MERGE' | 'WAREHOUSE_ASSET_SINK' | 'MASTER_DATA_SINK' | 'NOTIFY' | 'WAIT' | 'APPROVAL' | 'TIME_STRATEGY'
   x: number
   y: number
   label: string
@@ -1403,7 +1403,20 @@ export interface NodeTypeMeta {
   config_schema: Record<string, string>
 }
 
+export interface MasterTarget {
+  entity_id: number
+  form_key: 'people_roster'
+  revision: number
+  key_field_id: number
+  fields: { id: number; code: string; name: string; data_type: string; source_field: string; required: boolean }[]
+  modes: ('incremental_upsert' | 'current_snapshot')[]
+}
+
 export const pipelineTemplateApi = {
+  masterTargets: (resource_id: number, data_object_id: number) =>
+    api.get<{ items: MasterTarget[] }>('/ucp/pipeline-templates/_meta/master-targets', {
+      params: { resource_id, data_object_id },
+    }).then(r => r.data.items),
   list: (params?: { keyword?: string; limit?: number; offset?: number }) =>
     api
       .get<{ total: number; items: PipelineTemplate[] }>('/ucp/pipeline-templates', { params })

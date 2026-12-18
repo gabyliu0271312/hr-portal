@@ -90,6 +90,39 @@ def test_node_catalog_exposes_the_draggable_start_trigger_and_executable_types()
     assert all(item["code"].startswith("N") and len(item["label"]) == 4 for item in palette)
 
 
+@pytest.mark.asyncio
+async def test_master_target_only_accepts_approved_direct_map(monkeypatch):
+    from fastapi import HTTPException
+    from app.ucp import master_target as target
+    from app.ucp.pipeline_engine import _is_dry_run_side_effect
+
+    async def approved(*args, **kwargs):
+        return (dict(entity_id=1, revision=2, form_key='people_roster', key_field_id=7,
+                     fields=[dict(id=7, source_field='no', required=True)]),
+                'grant', SimpleNamespace(system_id=1, adapter_code='report'), 'identity')
+
+    monkeypatch.setattr(target, 'target_for', approved)
+    origin = dict(system_id=1, resource_id=2, data_object_id=3)
+    dest = dict(input_key='${pull.result.data}', entity_id=1, revision=2, form_key='people_roster',
+                field_map={'7': 'no'}, write_mode='incremental_upsert')
+    nodes = [_start_node(), dict(id='pull', type='CONNECTOR', config=origin),
+             dict(id='target', type=target.SINK, config=dest)]
+    edges = [{'from': 'start_trigger', 'to': 'pull'}, {'from': 'pull', 'to': 'target'}]
+    assert _is_dry_run_side_effect(nodes[-1])
+    assert await target.validate_target(None, nodes, edges, None) == ('grant', 'identity', 7)
+    for patch in [dict(write_mode='append'), dict(write_mode='period_full_snapshot'), dict(revision=1),
+                  dict(field_map={}), dict(field_map={'7': 'name'}), dict(field_map={'7': 'no', '8': 'note'}),
+                  dict(primary_key='name'), dict(writer='internal'), dict(input_key='${event.records}')]:
+        nodes[-1]['config'] = {**dest, **patch}
+        with pytest.raises(HTTPException):
+            await target.validate_target(None, nodes, edges, None)
+    nodes[-1]['config'] = dest
+    for patch in [dict(type='TRANSFORM'), dict(params={'report_id': 'other'}), dict(service_account_code='admin')]:
+        nodes[1]['config'] = {**origin, **patch}
+        with pytest.raises(HTTPException):
+            await target.validate_target(None, nodes, edges, None)
+
+
 def test_graph_order_follows_edges_not_node_array_order():
     nodes = [_start_node(), {**_approval_node(), "id": "second"}, {**_approval_node(), "id": "first"}]
     edges = [

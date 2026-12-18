@@ -18,6 +18,7 @@ NODE_CATALOG: dict[str, dict[str, Any]] = {
     "TIME_STRATEGY": {"code": "N11", "label": "\u65f6\u95f4\u7b56\u7565", "category": "control", "color": "#13a8a8", "icon": "Clock", "palette": True, "config_schema": {"strategy": "time strategy", "effective_time_field": "effective-time field"}},
     "APPROVAL": {"code": "N12", "label": "\u4eba\u5de5\u5ba1\u6279", "category": "control", "color": "#fa8c16", "icon": "UserFilled", "palette": True, "config_schema": {"approvers": "approvers", "approval_mode": "approval mode", "reason": "approval reason"}},
     "NOTIFY": {"code": "N13", "label": "\u6d88\u606f\u901a\u77e5", "category": "control", "color": "#f56c6c", "icon": "BellFilled", "palette": True, "config_schema": {"template_id": "notification template", "receivers": "receivers"}},
+    "MASTER_DATA_SINK": {"code": "N14", "label": "接入目标", "category": "data", "color": "#16a085", "icon": "DataBoard", "palette": True, "config_schema": {"form_key": "target form", "field_map": "approved fields", "write_mode": "write mode"}},
 }
 
 NODE_TYPES = set(NODE_CATALOG)

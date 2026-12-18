@@ -114,21 +114,28 @@ async def replace(db, context, user, record_id, field_id, value, *, expected_ids
         if not await db.scalar(query.with_for_update()):
             _error(404, 'record_not_found', '记录不存在或无权访问')
         targets, = await resolve(db, user, field, [value])
-        edges = edge_table(field)
-        previous = list(await db.scalars(select(edges.c.target_id).where(edges.c.owner_id == record_id).order_by(edges.c.position)))
-        identity, _, _, scope, _ = await target_columns(db, user, field)
-        if set(previous) != set(await db.scalars(select(identity).where(scope, identity.in_(previous)))):
-            _error(403, 'relation_write_denied', '无原关联目标权限')
-        if previous != expected_ids:
-            _error(409, 'relation_changed', '关联已更新，请重新加载')
-        if previous == targets:
+        if not await replace_targets(db, user, field, record_id, targets, expected_ids=expected_ids):
             return
-        await db.execute(edges.delete().where(edges.c.owner_id == record_id))
-        await save_edges(db, field, [(record_id, targets)])
         if owner.entity_code == 'person':
             await db.execute(person.update().where(person.c.id == record_id).values(revision=person.c.revision+1))
         db.add(SystemLog(category='master_data', action='entity_relation_changed', status='success', user_id=user.id,
             metadata_json={'entity_id':owner.id, 'field_id':field_id, 'record_id':record_id, 'source_id':source.id}))
+
+
+async def replace_targets(db, user, field, record_id, targets, *, expected_ids=...):
+    edges = edge_table(field)
+    previous = list(await db.scalars(select(edges.c.target_id).where(edges.c.owner_id == record_id).order_by(edges.c.position)))
+    if previous:
+        identity, _, _, scope, _ = await target_columns(db, user, field)
+        if set(previous) != set(await db.scalars(select(identity).where(scope, identity.in_(previous)))):
+            _error(403, 'relation_write_denied', '无原关联目标权限')
+    if expected_ids is not ... and previous != expected_ids:
+        _error(409, 'relation_changed', '关联已更新，请重新加载')
+    if previous == targets:
+        return False
+    await db.execute(edges.delete().where(edges.c.owner_id == record_id))
+    await save_edges(db, field, [(record_id, targets)])
+    return True
 
 
 async def expand(db, user, link, items, owners):

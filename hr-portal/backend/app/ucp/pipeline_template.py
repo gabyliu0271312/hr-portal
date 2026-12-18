@@ -31,6 +31,7 @@ from app.ucp.models import (
     UcpPipelineTemplate,
     UcpPipelineTemplateVersion,
 )
+from app.ucp.master_target import validate_target
 from app.ucp.pipeline_node_catalog import (
     NODE_TYPES,
     START_TRIGGER_TYPES,
@@ -194,6 +195,11 @@ async def _validate_warehouse_sink_assets(db: AsyncSession, nodes: list[dict]) -
         target_asset = config.get("target_asset")
         if not isinstance(target_asset, str) or not target_asset:
             raise PipelineTemplateError(f"node[{node['id']}] 的资产写入必须配置 target_asset")
+        from app.data.ddl import require_warehouse_table
+        try:
+            require_warehouse_table(target_asset)
+        except ValueError as exc:
+            raise PipelineTemplateError('目标不可作为仓库资产写入') from exc
         asset = await db.scalar(select(RegisteredTable).where(RegisteredTable.table_name == target_asset))
         if asset is None or asset.asset_status != "published":
             raise PipelineTemplateError(f"node[{node['id']}] 的目标资产不存在或尚未发布")
@@ -465,6 +471,7 @@ async def create_template(
     edges: list | None = None,
     version: str = "1.0.0",
     created_by: str = "system",
+    actor=None,
 ) -> UcpPipelineTemplate:
     """创建新模板 (含初始版本快照)."""
     code = template_code.strip()
@@ -479,6 +486,7 @@ async def create_template(
         raise PipelineTemplateError("name 必填且非空")
 
     norm_nodes, norm_edges = validate_graph(nodes or [], edges or [])
+    await validate_target(db, norm_nodes, norm_edges, actor)
     await _validate_resource_node_refs(db, norm_nodes)
     await _validate_warehouse_sink_assets(db, norm_nodes)
 
@@ -520,6 +528,7 @@ async def update_template(
     version: str | None = None,
     change_note: str | None = None,
     created_by: str = "system",
+    actor=None,
 ) -> UcpPipelineTemplate:
     """更新模板 (若 nodes/edges 变更, 创建新版本快照)."""
     tpl = await get_template(db, template_code)
@@ -536,11 +545,14 @@ async def update_template(
         tpl.created_by = created_by
 
     graph_changed = nodes is not None or edges is not None
+    if not graph_changed:
+        await validate_target(db, tpl.nodes_json or [], tpl.edges_json or [], actor)
     if graph_changed:
         # 合并现有 + 新值
         new_nodes = nodes if nodes is not None else tpl.nodes_json
         new_edges = edges if edges is not None else tpl.edges_json
         norm_nodes, norm_edges = validate_graph(new_nodes, new_edges)
+        await validate_target(db, norm_nodes, norm_edges, actor)
         await _validate_resource_node_refs(db, norm_nodes)
         await _validate_warehouse_sink_assets(db, norm_nodes)
         tpl.nodes_json = norm_nodes
@@ -623,6 +635,7 @@ async def rollback_to_version(
     template_code: str,
     target_version_id: int,
     created_by: str = "system",
+    actor=None,
 ) -> UcpPipelineTemplate:
     """回滚到指定版本 (创建新版本快照, 不覆盖历史)."""
     tpl = await get_template(db, template_code)
@@ -639,6 +652,7 @@ async def rollback_to_version(
     norm_nodes, norm_edges = validate_graph(
         target.nodes_json or [], target.edges_json or []
     )
+    await validate_target(db, norm_nodes, norm_edges, actor)
     await _validate_resource_node_refs(db, norm_nodes)
     await _validate_warehouse_sink_assets(db, norm_nodes)
     tpl.nodes_json = norm_nodes

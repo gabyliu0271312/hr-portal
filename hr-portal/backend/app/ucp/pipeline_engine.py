@@ -403,7 +403,7 @@ def _should_execute_graph_step(step_config: dict, ctx: PipelineContext) -> bool:
 
 
 def _is_dry_run_side_effect(step_config: dict) -> bool:
-    return str(step_config.get("type", "")).upper() in {"NOTIFY", "APPROVAL", "WAIT", "WAREHOUSE_ASSET_SINK"}
+    return str(step_config.get("type", "")).upper() in {"NOTIFY", "APPROVAL", "WAIT", "WAREHOUSE_ASSET_SINK", "MASTER_DATA_SINK"}
 
 
 # ===== ID 生成 =====
@@ -700,6 +700,7 @@ async def execute_pipeline(
     existing_execution: UcpPipelineExecution | None = None,
     defer_commit: bool = False,
     event_snapshot=None,
+    actor=None,
 ) -> UcpPipelineExecution:
     """执行一次完整流水线。
 
@@ -718,6 +719,16 @@ async def execute_pipeline(
     # 1. 加载配置
     pl_config = await _load_pipeline_config(db, pipeline_code)
     steps = pl_config.steps or []
+    master = getattr(pl_config, '_master_graph', None)
+    if master or any(step.get('type') == 'MASTER_DATA_SINK' for step in steps):
+        from fastapi import HTTPException
+        from app.ucp.master_target import validate_target
+        if (not master or actor is None or trigger_type != 'MANUAL' or override_params or trigger_payload
+                or existing_execution or resume_after_step_id or time_range or defer_commit):
+            raise HTTPException(403, '人员接入只允许已授权的手动完整执行')
+        grant, _, _ = await validate_target(db, *master, actor)
+        pl_config.service_account_code = 'ucp_master_data'
+        pl_config.error_handling = 'STOP_ON_ERROR'
     if pipeline_code == 'COST_ALLOCATION_LOCKED_INGEST' and event_snapshot is None and not dry_run:
         raise ValueError('分摊快照缺少已核验的正式事件投递')
     if event_snapshot is not None:
@@ -758,6 +769,7 @@ async def execute_pipeline(
 
     # 3. 创建 Context
     ctx = PipelineContext(trace_id, pipeline_run_id)
+    ctx._master_binding = grant.source_system if master else None
     ctx.set("execution", {
         "pipeline_code": pipeline_code,
         "pipeline_run_id": pipeline_run_id,
@@ -832,7 +844,11 @@ async def execute_pipeline(
             continue
 
         try:
-            if dry_run and _is_dry_run_side_effect(step_config):
+            if master and step_type == 'MASTER_DATA_SINK' and not dry_run:
+                from app.ucp.master_target import write_target
+                result = await write_target(db, master, actor.id, *ctx._master_result, ctx._master_binding,
+                                            pipeline_code, template_version, pipeline_run_id)
+            elif dry_run and _is_dry_run_side_effect(step_config):
                 result = {"status": "SKIPPED_SIDE_EFFECT", "message": "试运行已跳过副作用节点", "suggested_action": "发布后执行该节点"}
             else:
                 result = await _execute_step(step_config, ctx, db, trace_id, pipeline_run_id, step_run_id)
@@ -856,7 +872,7 @@ async def execute_pipeline(
                 overall_status = "PARTIAL_SUCCESS"
         except Exception as e:
             step_status = "FAILED"
-            step_error = str(e)[:1000]
+            step_error = '人员接入失败，请核对来源、权限、工号和字段约束' if master else str(e)[:1000]
             failed_count += 1
             ctx.stats[step_id] = {"status": "failed", "error": step_error}
 
@@ -1010,7 +1026,7 @@ async def _load_pipeline_config(
             "_graph_routing": True,
             **config,
         })
-    return UcpPipelineConfig(
+    config = UcpPipelineConfig(
         pipeline_code=template.template_code,
         pipeline_name=template.name,
         description=template.description,
@@ -1020,6 +1036,9 @@ async def _load_pipeline_config(
         run_as_type="SERVICE_ACCOUNT",
         status=1,
     )
+    if any(n['type'] == 'MASTER_DATA_SINK' for n in normalized_nodes):
+        config._master_graph = (normalized_nodes, normalized_edges)
+    return config
 
 
 async def _execute_step(
@@ -1438,9 +1457,18 @@ async def _execute_resource_step(
     if credential_id:
         secrets = await decrypt_credential_secrets(db, credential_id)
     params = {**protocol, **report_config, **(step_config.get("params") or {})}
+    if getattr(ctx, '_master_binding', None):
+        from app.ucp.master_target import binding_key
+        from app.ucp.models import UcpCredential
+        credential = await db.get(UcpCredential, credential_id)
+        if binding_key(resource, data_object, credential) != ctx._master_binding:
+            raise RuntimeError('人员接入来源已变化')
     adapter = get_adapter(adapter_code)
     try:
-        result: AdapterResult = await adapter(params, secrets, db)
+        if getattr(ctx, '_master_binding', None):
+            result = await adapter(params, secrets, db, raw_records=True)
+        else:
+            result = await adapter(params, secrets, db)
     except Exception as exc:
         cb_record_failure(resource_code, circuit_config, error_code="ADAPTER_EXCEPTION", error_message=str(exc)[:500])
         raise
@@ -1448,6 +1476,12 @@ async def _execute_resource_step(
         cb_record_success(resource_code, circuit_config)
     else:
         cb_record_failure(resource_code, circuit_config, error_code=result.error_code or "ADAPTER_FAILED", error_message=result.error_message or "适配器返回失败")
+    if getattr(ctx, '_master_binding', None):
+        if (result.status != 'success' or not isinstance(result.data, list) or result.failed_count
+                or result.row_count != result.success_count or result.row_count != len(result.data)):
+            raise RuntimeError('人员来源未完整返回')
+        ctx._master_result = (result.data, result.snapshot_evidence)
+        return dict(status='success', row_count=result.row_count, success_count=result.row_count, failed_count=0, data=[])
     await _write_ucp_execution_log(db, trace_id, resource_code, result, "pipeline_step")
     if result.status != "success":
         raise RuntimeError(result.error_message or result.error_code or f"Resource {resource_code} failed")

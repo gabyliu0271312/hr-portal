@@ -203,6 +203,7 @@ class BeisenReportClient:
         timeout: float = 60.0,
         uuid_to_code: dict[str, str] | None = None,
         title_to_code: dict[str, str] | None = None,
+        *, raw_records=False,
     ) -> list[dict]:
         """拉取报表全量数据，把数据行的 UUID key 翻译成英文 column_code。
 
@@ -317,6 +318,8 @@ class BeisenReportClient:
                 added = 0
                 for r in rows:
                     h = _row_hash(r)
+                    if raw_records and (not isinstance(r, dict) or h in seen_hashes):
+                        raise ValueError('来源记录不规范或批内重复')
                     if h is None or h not in seen_hashes:
                         if h is not None:
                             seen_hashes.add(h)
@@ -389,7 +392,7 @@ class BeisenReportClient:
 
             if complete and done and len(datas) == expected:
                 self.snapshot_evidence = _snapshot(expected, len(datas), self.settings)
-            if not uuid_to_title and not uuid_to_code and not title_to_code:
+            if raw_records or not (uuid_to_title or uuid_to_code or title_to_code):
                 return datas
             translated = []
             for row in datas:
