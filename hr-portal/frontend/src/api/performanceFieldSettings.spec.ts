@@ -43,6 +43,7 @@ describe('筛选条件 API 键契约', () => {
     let finish!: (response: { data: { filter_conditions: typeof saved } }) => void
     api.get.mockReturnValueOnce(new Promise(done => { finish = done }))
     const reads = [getPerformanceFilterConditions(), getPerformanceFilterConditions()]
+    expect(getToken).toHaveBeenCalledWith('performance')
     expect(api.get).toHaveBeenCalledTimes(1)
     api.put.mockResolvedValueOnce({ data: { filter_conditions: saved } })
     await savePerformanceFilterConditions([{ filter_key: 'name', default: true }])

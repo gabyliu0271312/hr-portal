@@ -472,6 +472,11 @@
 - 验证：前端 `PerformanceReminderPanel.spec.ts`、`PerformanceMemberFilter.spec.ts`、`ProjectManagementNavigation.spec.ts` 共 80 项通过，覆盖共享浮层、取消、分页/导出/提交同参及适用入口；后端 `test_performance_member_reminders.py`、`test_performance_member_filters.py`、`test_performance_projects.py` 共 1487 项通过、5 项跳过、1 条依赖弃用警告，覆盖权限交集、遮蔽字段反向筛选、失权和非法请求拒绝。`npm run build` 通过，两处 Vue UI 规则扫描 0 违规。
 - 实际 Vue 路由 + 隔离模拟 API：已存条件可应用，名单从 2 条变 1 条，筛选按钮显示条件数，重开清空恢复 2 条；无页面异常，未调用通知写接口。已查看[实现截图](../ui-blueprints/CR-007-F14-reminder-member-filter.png)。真实登录、生产数据及真实投递未验收，F14 整体状态不变。停止仅撤销本轮增量，未提交或部署。
 
+### 2026-12-18 催办名单读取性能（本地回归，未发布）
+
+- `GET /performance/project-management/reminder-people`：详情阶段复用本次请求的权限范围、身份判断及项目节点；工作总结、自评、360°评估、校准跳过隐藏的授权选项计算，保留实际处理人授权记录和可催办判定；可授权环节按项目及快照复用复议查询。`Server-Timing` 分别记录筛选、计数、当页组装、身份头像耗时。未改变名单筛选、发送规则、权限配置或前端超时。
+- `test_reminder_page_queries_do_not_scale_with_page_size`：SQLite 合成 395 名成员、394 条待完成工作总结，模拟授权范围来源及身份头像补全等依赖。每页 50 人时工作总结 SQL 224→19（复议 50→0），绩效沟通 224→22（复议 50→1）；优化后与每页 1 人查询数相同，核对顺序、人数、授权选项与失权拒绝。相关后端回归 524 项通过。生产旧版名单请求 34.937–39.204 秒；新版 PostgreSQL、真实切换身份浏览器及并发耗时待验，不以 SQL 次数替代实际延迟。停止仅撤销本次局部变更，无数据库迁移。
+
 ### 2026-12-01 筛选弹窗加载优化
 
 - 进入周期催办页即按当前范围准备成员筛选，不等首次点击或按钮锚点。复用 CR-016 的默认配置、字段和已存方案预取；人员候选仍按输入查找。取消不刷新名单，分页、导出与催办提交的已应用条件不变。

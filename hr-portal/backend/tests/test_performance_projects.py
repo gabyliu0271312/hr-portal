@@ -10368,7 +10368,11 @@ async def test_snapshot_filter_http_rejections_permissions_and_missing_snapshot(
         async def scalar(self, statement):
             from app.performance.models import PerformanceCycle
             return cycle if statement.column_descriptions[0]["entity"] is PerformanceCycle else None
-        async def execute(self, _statement):
+        async def execute(self, statement):
+            from app.performance.models import PerformanceRole
+            columns = [(col["entity"], col["name"]) for col in statement.column_descriptions]
+            if columns == [(PerformanceRole, key) for key in ("code", "is_system", "function_permission_keys")]:
+                return SimpleNamespace(all=lambda: [])
             raise AssertionError("缺失快照或非法条件不能查询人员")
         async def rollback(self):
             pass

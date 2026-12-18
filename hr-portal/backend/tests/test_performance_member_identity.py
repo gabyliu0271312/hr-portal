@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import Column, JSON, MetaData, String, Table, UniqueConstraint, create_engine, event, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from app.performance.models import (
     PerformanceAuditEvent, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
     PerformanceFocusGroup, PerformanceNodeTask, PerformanceNodeTaskAuthorization, PerformanceProject,
     PerformanceProjectMember, PerformanceProjectMemberSnapshot, PerformanceProjectNodeSnapshot,
+    PerformanceResultReconsideration,
 )
 
 
@@ -25,7 +26,8 @@ def identity_db():
     metadata = MetaData()
     models = [PerformanceProject, PerformanceAuthorizationSnapshot, PerformanceAuthorizationSnapshotPerson,
               PerformanceProjectMemberSnapshot, PerformanceProjectMember, PerformanceNodeTask,
-              PerformanceNodeTaskAuthorization, PerformanceProjectNodeSnapshot, PerformanceAuditEvent, PerformanceFocusGroup]
+              PerformanceNodeTaskAuthorization, PerformanceProjectNodeSnapshot, PerformanceAuditEvent, PerformanceFocusGroup,
+              PerformanceResultReconsideration]
     tables = {}
     for model in models:
         tables[model] = Table(model.__tablename__, metadata, *[
@@ -233,6 +235,68 @@ async def test_reminder_endpoint_hydrates_only_selected_page(monkeypatch, identi
     assert page["total"] == 2 and len(page["items"]) == 1
     assert page["items"][0]["identity_status"]["live_employment_status"] == "离职"
     assert "identity_status" not in items[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('node_key', ['work-summary', 'communicate'])
+async def test_reminder_page_queries_do_not_scale_with_page_size(monkeypatch, identity_db, node_key):
+    from dataclasses import replace
+    from app.integrations.feishu import notification_service
+    from app.performance import projects_router as routes, self_exclusion, subject_visibility_service
+
+    db = identity_db
+    db.get = AsyncMock(side_effect=db.session.get)
+    db.scalar = AsyncMock(side_effect=db.session.scalar)
+    project = db.session.get(PerformanceProject, 1)
+    project.administrator_employee_nos = ['M1']
+    context = replace(_tag_context(), management_role='project_admin', operator_user_id=9, switch_session_id='sw')
+    for index, kind in enumerate(('work_summary', 'result_communication', 'result_reconsideration'), 5):
+        db.insert(PerformanceProjectNodeSnapshot, id=index, project_id=1, node_id=kind, node_type=kind,
+                  config={'template': {'executor_role_code': routes.ROLE_LINE_MANAGER}})
+    for index in range(2, 396):
+        no = f'E{index}'
+        db.insert(PerformanceProjectMember, id=1000 + index, snapshot_id=11, employee_no=no,
+                  display_name=no, direct_supervisor_employee_no='M1')
+        db.insert(PerformanceAuthorizationSnapshotPerson, id=2000 + index, snapshot_id=101,
+                  employee_no=no, display_name=no, employment_status='在职')
+        for node, kind in [(5, 'work_summary'), (6, 'result_communication')]:
+            db.insert(PerformanceNodeTask, id=node * 1000 + index, project_id=1, cycle_ref='C1', member_snapshot_id=11,
+                      node_snapshot_id=node, target_employee_no=no, handler_ref=no if node == 5 else 'M1',
+                      task_kind=kind, status='pending')
+    actor = SimpleNamespace(actor_ref='M1', actor_type='EMPLOYEE')
+    monkeypatch.setattr(routes, 'resolve_trusted_performance_actor', AsyncMock(return_value=actor))
+    monkeypatch.setattr(subject_visibility_service, 'resolve_trusted_performance_actor', AsyncMock(return_value=actor))
+    monkeypatch.setattr(self_exclusion, 'resolve_performance_viewers', AsyncMock(return_value=('M1', 'E2')))
+    monkeypatch.setattr(routes, '_resolve_project_data_scope', AsyncMock(return_value=None))
+    async def managed(cycle_id, context, db):
+        return [(project, await routes._project_data_scope(context, project, db, 'performance.frontend.progress'))]
+    monkeypatch.setattr(routes, '_managed_completion_projects', managed)
+    monkeypatch.setattr(routes, 'load_subject_visibility_rules', AsyncMock(return_value={'activity_manager': []}))
+    monkeypatch.setattr(routes, '_previous_published_position_levels', AsyncMock(return_value={}))
+    monkeypatch.setattr(notification_service, '_global_delivery_mode', AsyncMock(return_value='blocked'))
+    monkeypatch.setattr(routes, 'hydrate_task_people_rows', AsyncMock())
+    monkeypatch.setattr(routes, 'hydrate_avatar_bindings', AsyncMock())
+    db.session.flush()
+    counts = []
+    for size in (1, 50):
+        db.info = {}
+        db.queries.clear()
+        response = Response()
+        page = await routes.project_management_reminder_people(1, node_key, None, None, 1, size, context, db, None, response=response)
+        assert {part.split(';')[0] for part in response.headers['Server-Timing'].split(', ')} == {
+            'reminder_filter', 'reminder_count', 'reminder_page', 'reminder_identity',
+        }
+        assert page['total'] == page['selectable_count'] == 393
+        assert [item['employee_no'] for item in page['items']] == [f'E{i}' for i in range(3, 3 + size)]
+        assert all(bool(item['task_map']) == item['can_authorize'] == (node_key == 'communicate') for item in page['items'])
+        counts.append((len(db.queries), sum('FROM performance_result_reconsiderations' in sql for sql in db.queries)))
+    assert counts[0] == counts[1], counts
+    assert counts[1][1] == int(node_key == 'communicate')
+    db.info = {}
+    routes._resolve_project_data_scope.side_effect = HTTPException(403, 'PROJECT_DATA_FORBIDDEN')
+    with pytest.raises(HTTPException) as denied:
+        await routes.project_management_reminder_people(1, node_key, None, None, 1, 50, context, db, None)
+    assert denied.value.status_code == 403
 
 
 @pytest.mark.asyncio

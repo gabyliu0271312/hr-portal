@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock('./client', () => ({ api, getToken: () => localStorage.getItem('hr_portal.token') }))
 
-import { clearPerformanceInFlightRequests, performanceNavigationApi, performanceReviewApi, performanceWorkbenchApi, performanceTagFillQuestionApi } from './performance'
+import { clearPerformanceInFlightRequests, performanceFilterPresetApi, projectManagementApi, performanceNavigationApi, performanceReviewApi, performanceWorkbenchApi, performanceTagFillQuestionApi } from './performance'
 import { clearEmployeeSwitch } from '@/stores/identitySwitch'
 
 const wire = {
@@ -83,6 +83,22 @@ describe('performanceTagFillQuestionApi', () => {
     expect(api.get).toHaveBeenCalledTimes(4)
     resolves.slice(1).forEach(done => done({ data: {} }))
     await Promise.all([next, duplicate, login, invalidated])
+  })
+
+  it('shares concurrent filter reads only for matching identity, scope and field parameters', async () => {
+    api.get.mockResolvedValue({ data: { fields: [], items: [] } })
+    const scope = { management_role: 'hrbp' as const, project_id: 55 }
+    const fields = () => projectManagementApi.filterOptions(21, scope)
+    const people = (no: string) => projectManagementApi.filterOptions(21, scope, false, 'name', undefined, [no])
+    const presets = () => performanceFilterPresetApi.list({ ...scope, cycle_id: 21, source: 'management' })
+    const first = [fields(), fields(), presets(), presets(), people('A'), people('A'), people('B'),
+      projectManagementApi.filterOptions(21, scope, true), projectManagementApi.filterOptions(21, { ...scope, management_role: 'project_admin' })]
+    expect(api.get).toHaveBeenCalledTimes(6)
+    clearEmployeeSwitch()
+    await Promise.all([...first, fields(), presets()])
+    expect(api.get).toHaveBeenCalledTimes(8)
+    await fields()
+    expect(api.get).toHaveBeenCalledTimes(9)
   })
 
   it('uses the captured tag_text list and options parameters', async () => {

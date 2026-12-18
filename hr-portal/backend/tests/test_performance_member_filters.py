@@ -1404,6 +1404,27 @@ async def test_management_department_candidates_share_tree_but_match_distinct_pa
 
 
 @pytest.mark.asyncio
+async def test_management_presets_and_configured_candidates_do_not_build_member_rows(management_department_api, monkeypatch):
+    api = management_department_api
+    params = {"cycle_id": 1, "source": "management"}
+    monkeypatch.setattr(routes, "_authorized_member_rows", AsyncMock(side_effect=AssertionError("不应组装成员行")))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test/api/v1/performance/") as client:
+        assert (await client.get("filter-presets", params=params)).json() == {"items": []}
+        assert (await client.get("filter-presets", params={**params, "project_id": 999})).status_code in {403, 404}
+        body = {"name": "精确部门", "filters": json.loads(payload(("department", "in", ["org:集团/A/研发"])))}
+        saved = await client.post("filter-presets", params=params, json=body)
+        assert saved.status_code == 200, saved.text
+        assert (await client.get("filter-presets", params=params)).json() == {"items": [saved.json()]}
+        for key in ("is_manager", "current_employment_status", "calibration_result_changed", "name"):
+            response = await client.get("project-management/filter-options", params={"cycle_id": 1, "key": key})
+            assert response.status_code == 200, response.text
+            field, = response.json()["fields"]
+            assert field["key"] == key and bool(field["options"]) == (key != "name")
+        api.app.dependency_overrides[routes.get_performance_access_context] = lambda: context("project_admin")
+        assert (await client.get("filter-presets", params=params)).json() == {"items": []}
+
+
+@pytest.mark.asyncio
 async def test_warm_member_candidates_match_existing_options_without_building_member_rows(management_department_api, monkeypatch):
     api = management_department_api
     visibility = api.db.session.get(PerformanceSubjectVisibilitySetting, 1)
