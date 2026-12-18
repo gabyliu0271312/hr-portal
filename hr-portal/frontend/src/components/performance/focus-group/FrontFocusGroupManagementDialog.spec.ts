@@ -121,6 +121,22 @@ describe('FrontFocusGroupManagementDialog', () => {
     expect(wrapper.text()).toContain('乙')
   })
 
+  it('limits leader and operator searches to the selected group and management scope', async () => {
+    vi.spyOn(performanceFocusGroupApi, 'members').mockResolvedValue({ group_id: 1, employee_nos: [], people: [], total: 0 })
+    const search = vi.spyOn(performanceFocusGroupApi, 'searchFilterPeople').mockResolvedValue([{ value: 'A', label: '角色甲' }])
+    const wrapper = mount(FrontFocusGroupManagementDialog, {
+      props: { modelValue: true, cycleId: 7, scope, teleport: false, initialGroups: overview.groups }, global: { stubs },
+    })
+    await flushPromises()
+    const fields = wrapper.getComponent({ name: 'PerformanceFilterDrawer' }).props('fields')
+    for (const key of ['leaderIds', 'operator_ids']) {
+      const result = await fields.find((field: { key: string }) => field.key === key).loadOptions(' 甲 ')
+      expect(search).toHaveBeenLastCalledWith(7, 1, key, '甲', scope)
+      expect(result[0].value).toBe('A')
+    }
+    wrapper.unmount()
+  })
+
   it('uses groups already checked by the overview and loads scoped members immediately', async () => {
     const overviewSpy = vi.spyOn(performanceFocusGroupApi, 'overview')
     let resolveMembers!: (value: Awaited<ReturnType<typeof performanceFocusGroupApi.members>>) => void

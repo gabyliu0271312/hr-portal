@@ -2531,7 +2531,7 @@ it('keeps the same calibrator separate by source rule and delegates only the cli
 it('excludes the calibration recipient and preserves parent authorization when submitting all people', async () => {
   const { default: Dialog } = await import('@/components/performance/PerformanceTaskDelegationDialog.vue')
   const { default: Select } = await import('@/components/performance/PerformanceSearchSelect.vue')
-  const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue([11, 12, 13].map(task_id => ({ project_id: 3, task_id, candidates: [{ employee_no: 'R', display_name: '接收人' }] })))
+  const candidates = vi.spyOn(projectManagementApi, 'delegationCandidatesBatch').mockResolvedValue([11, 12, 13].map(task_id => ({ project_id: 3, task_id, candidates: task_id === 13 ? [] : [{ employee_no: 'R', display_name: '接收人' }] })))
   const submit = vi.spyOn(projectManagementApi, 'authorizeTask').mockImplementation(async (_project, task_id) => ({ task_id, id: 50, notification_status: 'preview_only' }))
   const wrapper = mount(Dialog, { attachTo: document.body, props: { modelValue: true, action: 'AUTHORIZE', calibration: true, hasDistributionRules: false, tasks: [{ task_id: 11, project_id: 3, employee_no: 'E1', source_rule_id: 'a', source_authorization_id: 21 }, { task_id: 12, project_id: 3, employee_no: 'E2', source_rule_id: 'a', source_authorization_id: 22 }, { task_id: 13, project_id: 3, employee_no: 'R', source_authorization_id: 23 }] } })
   await flushPromises()

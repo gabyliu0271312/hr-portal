@@ -2,8 +2,8 @@
   <PerformanceDialogShell v-model="open" :title="calibration ? '新建授权' : `${verb}他人处理`" :loading="locked" dialog-class="delegation-dialog">
     <template v-if="!calibration" #description>{{ action === 'TRANSFER' ? '转交后，原评估人将失去任务权限' : '授权后，原评估人在截止时间之前仍有该任务的操作权限。' }}</template>
     <PerformancePromptNotice v-if="calibration && readOnly" type="warning" multiline class="stage-notice" role="alert">校准任务已完成。授权后，被授权人仅有查看权限，无法修改被评估人的绩效结果。</PerformancePromptNotice>
-    <PerformanceFormItem v-if="!calibration && reviewees.length" label="被评估人">
-      <div class="reviewee-tags"><PerformanceMemberIdentity v-for="reviewee in reviewees" :key="`${reviewee.project_id}:${reviewee.employee_no}`" v-bind="personAvatarProps(reviewee)" :display-name="reviewee.display_name || reviewee.employee_no || ''" size="sm" tag /></div>
+    <PerformanceFormItem v-if="!calibration && displayedReviewees.length" label="被评估人">
+      <div class="reviewee-tags"><PerformanceMemberIdentity v-for="reviewee in displayedReviewees" :key="`${reviewee.project_id}:${reviewee.employee_no}`" v-bind="personAvatarProps(reviewee)" :display-name="reviewee.display_name || reviewee.employee_no || ''" size="sm" tag /></div>
     </PerformanceFormItem>
     <PerformanceFormItem :label="calibration ? '授权给' : `${verb}给`" required>
       <PerformanceSearchSelect v-model="recipient" :options="options" open-on-search :placeholder="calibration ? '请选择被授权人' : '搜索成员'" aria-label="选择授权接收人" :disabled="locked || (loading && !allowRecipientSearchWhileLoading)" :loading="loading" />
@@ -94,9 +94,14 @@ defineExpose({ saving })
 onBeforeUnmount(() => { if (props.calibration) stop() })
 const locked = computed(() => saving.value || confirmationOpen.value)
 const roles = computed(() => [...new Map(stageOptions.value.filter(option => option.role_key).map(option => [option.role_key!, { key: option.role_key!, label: option.role_label || option.role_key! }])).values()])
+function isOtherReviewee(task: PerformanceTaskDelegationTarget) { return task.employee_no !== recipient.value }
+const eligibleTasks = computed(() => props.tasks.filter(isOtherReviewee))
+watch(recipient, no => {
+  if (typeof no === 'string' && Array.isArray(employees.value)) employees.value = employees.value.filter(value => value !== no)
+})
 const departmentNodes = computed(() => {
   const roots: PerformanceHrbpOrganizationNode[] = []
-  for (const task of props.tasks) {
+  for (const task of eligibleTasks.value) {
     const segments = task.department_path?.split('/').filter(Boolean) || []
     let nodes = roots
     segments.forEach((label, index) => {
@@ -108,8 +113,9 @@ const departmentNodes = computed(() => {
   }
   return roots
 })
-const personOptions = computed(() => props.tasks.filter(task => task.employee_no).map(task => ({ value: task.employee_no!, label: task.display_name || task.employee_no! })))
+const personOptions = computed(() => eligibleTasks.value.filter(task => task.employee_no).map(task => ({ value: task.employee_no!, label: task.display_name || task.employee_no! })))
 const reviewees = computed(() => [...new Map(props.tasks.filter(task => task.employee_no).map(task => [`${task.project_id}:${task.employee_no}`, task])).values()])
+const displayedReviewees = computed(() => reviewees.value.filter(isOtherReviewee))
 const mapped = computed(() => props.tasks.some(task => task.task_map !== undefined))
 const hasNoOriginReviewer = computed(() => stageOptions.value.some(option => !option.handler_ref))
 const stageOptions = computed(() => [...new Map(props.tasks.flatMap(task => (task.task_map || []).map(option => ({ ...option, project_id: task.project_id, employee_no: task.employee_no, display_name: task.display_name }))).map(option => [`${option.project_id}:${option.task_id}:${option.role_key}`, option])).values()])
@@ -136,23 +142,24 @@ function toggleStage(key: string, checked: boolean) {
 function toggleTask(key: string, checked: boolean) {
   if (!locked.value) selectedTasks.value = checked ? [...new Set([...selectedTasks.value, key])] : selectedTasks.value.filter(value => value !== key)
 }
-const filteredTasks = computed(() => {
-  if (props.calibration) {
-    if (typeof recipient.value !== 'string') return []
-    const eligible = props.tasks.filter(task => task.employee_no !== recipient.value)
-    if (scopeMode.value === 'ALL') return eligible
-    const selected = new Set(Array.isArray(employees.value) ? employees.value : []), paths = Array.isArray(departments.value) ? departments.value : []
-    return eligible.filter(task => {
-      const person = task.department_path || task.direct_supervisor_employee_no ? task : people.value.find(person => person.employee_no === task.employee_no)
-      return scopeKind.value === 'PEOPLE' ? Boolean(task.employee_no && selected.has(task.employee_no)) : scopeKind.value === 'DEPARTMENT' ? Boolean(person?.department_path && paths.some(path => person.department_path === path || person.department_path!.startsWith(path + '/'))) : person?.direct_supervisor_employee_no === recipient.value
-    })
-  }
+const evaluationTasks = computed(() => {
   const tasks = mapped.value ? stageOptions.value.filter(option => option.role_key === activeRole.value && selectedStages.value.includes(stageKey(option)) && actionable(option) && (!visibleStages.value.find(stage => stage.key === stageKey(option))?.handlers.length || selectedTasks.value.includes(taskKey(option)))) : props.tasks.filter(task => task.task_id)
   return [...new Map(tasks.map(task => [taskKey(task), task])).values()]
 })
+const filteredTasks = computed(() => {
+  if (!props.calibration) return evaluationTasks.value.filter(isOtherReviewee)
+  if (typeof recipient.value !== 'string') return []
+  if (scopeMode.value === 'ALL') return eligibleTasks.value
+  const selected = new Set(Array.isArray(employees.value) ? employees.value : []), paths = Array.isArray(departments.value) ? departments.value : []
+  return eligibleTasks.value.filter(task => {
+    const person = task.department_path || task.direct_supervisor_employee_no ? task : people.value.find(person => person.employee_no === task.employee_no)
+    return scopeKind.value === 'PEOPLE' ? Boolean(task.employee_no && selected.has(task.employee_no)) : scopeKind.value === 'DEPARTMENT' ? Boolean(person?.department_path && paths.some(path => person.department_path === path || person.department_path!.startsWith(path + '/'))) : person?.direct_supervisor_employee_no === recipient.value
+  })
+})
+const selectedEmployeeNos = computed(() => [...new Set(filteredTasks.value.flatMap(task => task.employee_no ? [task.employee_no] : []))])
 const noOriginTasks = computed(() => props.action === 'AUTHORIZE' && !props.calibration ? [...new Map(stageOptions.value.filter(task => task.role_key === activeRole.value && !task.handler_ref && filteredTasks.value.some(selected => taskKey(selected) === taskKey(task))).map(task => [taskKey(task), task])).values()] : [])
-const candidateTasks = computed(() => props.calibration ? props.tasks : filteredTasks.value.length ? filteredTasks.value : mapped.value ? stageOptions.value.filter(option => option.role_key === activeRole.value && actionable(option)) : props.tasks)
-const requests = computed<DelegationRequest[]>(() => filteredTasks.value.map(task => ({ project_id: task.project_id, task_id: task.task_id, action: props.action, recipient: String(recipient.value), options: { ...(props.calibration ? { ...('source_rule_id' in task && task.source_rule_id ? { source_rule_id: task.source_rule_id as string } : {}), ...('source_authorization_id' in task && task.source_authorization_id ? { source_authorization_id: task.source_authorization_id as number } : {}), scope_mode: scopeMode.value as 'PARTIAL' | 'ALL', scope_kind: scopeKind.value, selected_employee_nos: Array.isArray(employees.value) ? employees.value : [], department_paths: Array.isArray(departments.value) ? departments.value : [], distribution_mode: distribution.value, allow_reauthorize: allowReauthorize.value } : {}), notify_original: notifyOriginal.value, ...(noOriginTasks.value.some(item => taskKey(item) === taskKey(task)) && noOriginChoice.value ? { no_origin_reviewer_authorize: noOriginChoice.value === 'AUTHORIZE' } : {}) }, taskLabel: requestTaskLabel(task), recipientLabel: `${options.value.find(option => option.value === recipient.value)?.label || String(recipient.value)}（${String(recipient.value)}）` })))
+const candidateTasks = computed(() => props.calibration ? props.tasks : evaluationTasks.value.length ? evaluationTasks.value : mapped.value ? stageOptions.value.filter(option => option.role_key === activeRole.value && actionable(option)) : props.tasks)
+const requests = computed<DelegationRequest[]>(() => filteredTasks.value.map(task => ({ project_id: task.project_id, task_id: task.task_id, action: props.action, recipient: String(recipient.value), options: { ...(props.calibration ? { ...('source_rule_id' in task && task.source_rule_id ? { source_rule_id: task.source_rule_id as string } : {}), ...('source_authorization_id' in task && task.source_authorization_id ? { source_authorization_id: task.source_authorization_id as number } : {}), scope_mode: scopeMode.value as 'PARTIAL' | 'ALL', scope_kind: scopeKind.value, selected_employee_nos: scopeMode.value === 'PARTIAL' && scopeKind.value === 'PEOPLE' ? selectedEmployeeNos.value : [], department_paths: Array.isArray(departments.value) ? departments.value : [], distribution_mode: distribution.value, allow_reauthorize: allowReauthorize.value } : {}), notify_original: notifyOriginal.value, ...(noOriginTasks.value.some(item => taskKey(item) === taskKey(task)) && noOriginChoice.value ? { no_origin_reviewer_authorize: noOriginChoice.value === 'AUTHORIZE' } : {}) }, taskLabel: requestTaskLabel(task), recipientLabel: `${options.value.find(option => option.value === recipient.value)?.label || String(recipient.value)}（${String(recipient.value)}）` })))
 const canSubmit = computed(() => typeof recipient.value === 'string' && options.value.some(option => option.value === recipient.value) && filteredTasks.value.length > 0 && !visibleStages.value.some(stage => selectedStages.value.includes(stage.key) && stage.handlers.length && !stage.handlers.some(handler => selectedTasks.value.includes(handler.key) && !handler.disabled)) && !loading.value && !error.value && !isUncertain(requests.value))
 let version = 0
 watch(() => [props.modelValue, props.action, props.tasks, props.calibration], () => {
@@ -175,19 +182,30 @@ watch(() => JSON.stringify([props.modelValue, props.action, props.tasks, candida
     let lists: Array<Array<Person>>
     if (tasks.length > 1 && tasks.every(task => task.project_id === tasks[0].project_id)) {
       const groups = await projectManagementApi.delegationCandidatesBatch(tasks[0].project_id, tasks.map(task => task.task_id))
-      lists = tasks.map(task => groups.find(group => group.task_id === task.task_id)?.candidates ?? [])
+      const byTask = new Map(groups.map(group => [group.task_id, group.candidates]))
+      lists = tasks.map(task => byTask.get(task.task_id) ?? [])
+      if (tasks.some(task => !byTask.has(task.task_id))) {
+        if (current === version) recipient.value = null
+        return
+      }
     } else {
       lists = await Promise.all(tasks.map(task => projectManagementApi.delegationCandidates(task.project_id, task.task_id)))
     }
     if (current !== version) return
-    const selectedReviewees = props.calibration ? null : new Set(reviewees.value.map(task => task.employee_no))
-    let common = lists[0].filter(person => !selectedReviewees?.has(person.employee_no))
-    for (const list of lists.slice(1)) {
-      if (!common.length) break
-      const employeeNos = new Set(list.map(person => person.employee_no))
-      common = common.filter(person => employeeNos.has(person.employee_no))
+    const candidates = new Map<string, Person>()
+    const coverage = new Map<string, number>()
+    for (const [index, list] of lists.entries()) {
+      const reviewee = tasks[index].employee_no
+      const covered = new Set<string>()
+      if (reviewee) covered.add(reviewee)
+      for (const person of list) {
+        if (covered.has(person.employee_no)) continue
+        covered.add(person.employee_no)
+        if (!candidates.has(person.employee_no)) candidates.set(person.employee_no, person)
+      }
+      for (const no of covered) coverage.set(no, (coverage.get(no) || 0) + 1)
     }
-    people.value = common
+    people.value = [...candidates.values()].filter(person => coverage.get(person.employee_no) === tasks.length)
     if (!people.value.some(person => person.employee_no === recipient.value)) recipient.value = null
   } catch { if (current === version) { recipient.value = null; error.value = '加载可授权人员失败，请重新打开后重试' } }
   finally { if (current === version) loading.value = false }

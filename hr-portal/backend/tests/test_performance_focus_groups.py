@@ -236,6 +236,40 @@ async def test_focus_group_switched_editor_preserves_hidden_members(monkeypatch)
         assert group.employee_nos == ["A", "B", "D"]
 
 
+async def test_hidden_group_rule_preserves_members_and_allows_metadata_and_independent_rules(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.performance import focus_groups_router as routes
+
+    group = _StubGroup(7, "cycle:1", "semester", "原名称", ["A", "C"], "rule")
+    group.scope_setting_mode = 0
+    private = [{"key": "employee", "condition": "eq", "value": ["A", "C"]}]
+    group.scope = [private]
+    db = _StubDb(_StubCycle(1), [group])
+    monkeypatch.setattr(routes, "excluded_employee_nos", AsyncMock(return_value=frozenset({"A", "B"})))
+    path = "/api/v1/performance/cycles/1/focus-groups/7"
+    async with _make_app(db, ("performance.cycles.manage",)) as client:
+        assert (await client.get(path)).json()["scope"] is None
+        payload = {"name": "新名称", "scope": None, "employee_nos": ["C"]}
+        saved = await client.patch(path, json=payload)
+        assert saved.status_code == 200 and saved.json()["name"] == "新名称"
+        assert saved.json()["employee_nos"] == ["C"] and group.scope == [private] and group.employee_nos == ["A", "C"]
+        assert (await client.patch(path, json={**payload, "scope": [private]})).status_code == 403
+        group.scope = [private, [{"key": "department", "condition": "eq", "value": ["旧部门"]}]]
+        projected = (await client.get(path)).json()["scope"]
+        assert projected == group.scope[1:]
+        projected[0][0].update(id="1", fe_extra="")
+        assert (await client.patch(path, json={**payload, "scope": projected})).status_code == 200
+        assert "id" not in group.scope[1][0] and group.employee_nos == ["A", "C"]
+        assert (await client.patch(path, json={**payload, "scope": projected, "employee_nos": ["B"]})).status_code == 403
+        public = [{"key": "directLeader", "condition": "eq", "value": ["B"]}]
+        matched = [SimpleNamespace(employee_no=no) for no in ["A", "B", "C", "D"]]
+        monkeypatch.setattr(routes.PerformanceProjectService, "preview_people", AsyncMock(return_value=(matched, [], [])))
+        saved = await client.patch(path, json={**payload, "scope": [public]})
+        assert saved.status_code == 200 and saved.json()["scope"] == [public]
+        assert group.scope == [private, public] and group.employee_nos == ["A", "C", "D"]
+
+
 async def test_focus_groups_list_create_update_delete():
     from app.performance.focus_groups_router import FocusGroupPayload
     from app.performance.models import PerformanceFocusGroup
@@ -792,6 +826,16 @@ async def test_focus_group_options_queries_communication_through_project(monkeyp
     assert "JOIN performance_projects ON performance_projects.id = performance_project_node_snapshots.project_id" in sql
     assert "performance_projects.cycle_ref =" in sql
     assert queries[0].compile().params["cycle_ref_1"] == cycle.cycle_ref
+
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("app.performance.focus_groups_router.excluded_employee_nos", AsyncMock(return_value={"E1"}))
+    admin = await focus_group_options(7, context, db)
+    assert [item.value for item in admin.people] == ["E2"]
+    assert {item.value for item in admin.role_people} == {"E1", "E2"}
+    for limited in (replace(context, management_role="hrbp"), replace(context, permission_codes=()),
+                    replace(context, switch_session_id="s", operator_user_id=10)):
+        assert not (await focus_group_options(7, limited, db)).role_people
 
 
 @pytest.mark.asyncio

@@ -160,6 +160,7 @@ onBeforeUnmount(() => {
             :allowed-fields="[...allowedScopeFields]"
             :organization-tree="organizationTree"
             :remote-person-options="rulePersonOptions"
+            :leader-options="options?.role_people"
             :employee-type-options="employeeTypeOptions"
             :snapshot-options="options || undefined"
             group-title-pattern="条件组 {index}"

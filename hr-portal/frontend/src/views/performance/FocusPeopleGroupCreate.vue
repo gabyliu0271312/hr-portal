@@ -33,6 +33,7 @@ const cycleId = computed(() => {
 const groupId = computed(() => Number(route.params.groupId) || null)
 const isEditing = computed(() => groupId.value !== null)
 const detailLoaded = ref(false)
+const preserveScope = ref(false)
 const detailError = ref('')
 const employeeNos = ref<string[]>([])
 const tagColor = ref(PERFORMANCE_GROUP_TAG_COLORS[0].value)
@@ -50,7 +51,7 @@ const nameHasEnglish = ref(false)
 const descriptionHasEnglish = ref(false)
 const followeeIds = ref<string[]>([])
 const searchOptions = ref<PerformanceSearchSelectOption[] | null>(null)
-const followeeOptions = computed(() => searchOptions.value ?? personOptions(followeeIds.value))
+const followeeOptions = computed(() => options.value?.role_people ?? searchOptions.value ?? personOptions(followeeIds.value))
 const rulePersonOptions = computed(() => personOptions(scopeGroups.value.flatMap(group => group.conditions
   .filter(condition => ['employee', 'directLeader', 'superior'].includes(condition.field))
   .flatMap(condition => condition.values))))
@@ -159,6 +160,7 @@ async function loadDetail() {
     followeeIds.value = group.followee_user_ids
     viewPermission.value = String(group.view_permission === 2 ? 0 : group.view_permission)
     scopeSettingMode.value = String(group.scope_setting_mode)
+    preserveScope.value = group.scope_setting_mode === 0 && !group.scope?.length
     showGroupTag.value = group.show_group_tag
     tagColor.value = group.tag_color || PERFORMANCE_GROUP_TAG_COLORS[0].value
     await Promise.resolve()
@@ -184,7 +186,7 @@ async function submit() {
     ElMessage.warning('请填写人员组名称')
     return
   }
-  if (scopeMode.value === 0 && scopeGroups.value.some(group => group.conditions.some(condition => !condition.field || condition.values.length === 0))) {
+  if (scopeMode.value === 0 && !preserveScope.value && scopeGroups.value.some(group => group.conditions.some(condition => !condition.field || condition.values.length === 0))) {
     scopeHighlightInvalid.value = true
     return
   }
@@ -201,7 +203,7 @@ async function submit() {
       followee_user_ids: followeeIds.value,
       view_permission: Number(viewPermission.value),
       scope_setting_mode: scopeMode.value,
-      scope: scopeMode.value === 0 ? toFeishuScopes(scopeGroups.value) : null,
+      scope: scopeMode.value === 0 && !preserveScope.value ? toFeishuScopes(scopeGroups.value) : null,
       show_group_tag: showGroupTag.value,
       tag_color: tagColor.value,
       text_color: textColor.value,
@@ -256,7 +258,7 @@ onBeforeUnmount(() => searchPeople(''))
         <PerformanceLocalizedInput v-model="descriptionZh" label="人员组说明" input-id="focus-group-description-zh" placeholder="请输入人员组说明" @add-language="descriptionHasEnglish = true" />
         <PerformanceLocalizedInput v-if="descriptionHasEnglish" v-model="descriptionEn" label="英文说明" input-id="focus-group-description-en" placeholder="请输入英文说明" />
         <PerformanceFormItem label="关注人">
-          <PerformancePersonSelect v-model="followeeIds" :options="followeeOptions" multiple open-on-search :options-source="searchOptions === null ? 'local' : 'remote'" aria-label="关注人" placeholder="搜索关注人" option-style="checkmark" @search="searchPeople" @close="searchPeople('')" />
+          <PerformancePersonSelect v-model="followeeIds" :options="followeeOptions" multiple open-on-search :remote-search="!options?.role_people" :options-source="!options?.role_people && searchOptions !== null ? 'remote' : 'local'" aria-label="关注人" placeholder="搜索关注人" option-style="checkmark" @search="!options?.role_people && searchPeople($event)" @close="searchPeople('')" />
         </PerformanceFormItem>
         <PerformanceFormItem label="该人员组对谁可见" class="focus-group-create-visibility">
           <PerformanceRadioGroup v-model="viewPermission" :options="viewPermissionOptions" name="focus-group-view-permission" direction="horizontal" :gap="24" :style="{ gap: 'var(--spacing-6)' }" aria-label="该人员组对谁可见" />
@@ -286,7 +288,8 @@ onBeforeUnmount(() => searchPeople(''))
             </template>
           </PerformanceRadioGroup>
         </PerformanceFormItem>
-        <template v-if="scopeMode === 0">
+        <p v-if="preserveScope" class="focus-group-create-desc">人员范围沿用原配置</p>
+        <template v-else-if="scopeMode === 0">
           <PerformanceFormItem label="人员范围设置" required>
             <template #description>编辑人员范围规则，系统将根据规则动态更新人员范围</template>
             <p v-if="scopeError" class="focus-group-create-error" role="alert">{{ scopeError }}</p>
@@ -300,6 +303,7 @@ onBeforeUnmount(() => searchPeople(''))
                   :allowed-fields="[...allowedScopeFields]"
                   :organization-tree="organizationTree"
                   :person-options="rulePersonOptions"
+                  :leader-options="options?.role_people"
                   :remote-person-options="searchOptions"
                   :employee-type-options="employeeTypeOptions"
                   :snapshot-options="options || undefined"
