@@ -5431,24 +5431,27 @@ async def _member_list_candidate_rows(pairs, context, db):
             yield {"column_values": values}
 
 
+async def _management_filter_scope(cycle_id, project_id, context, db):
+    from app.performance.management_scope import management_projects
+
+    if context.management_role:
+        context = replace(context, management_cycle_id=cycle_id, management_project_id=project_id)
+        permitted = await management_projects(cycle_id, context, db, ("performance.frontend.data-view",))
+    else:
+        access = await resolve_frontend_access(db, context)
+        permitted = [(project, await _project_data_scope(context, project, db, "performance.frontend.data-view"))
+                     for project, cycle in access.manage_projects
+                     if cycle.id == cycle_id and "performance.frontend.data-view" in access.management_features.get(project.id, set())]
+    pairs = [(project, scope) for project, scope in permitted if project_id is None or project.id == project_id]
+    if not pairs:
+        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+    return context, pairs
+
+
 async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None, fields_only=False, overview=False, options_key=None, warm_candidates=False, include_history=False, keyword=None, selected=(), preset_keys=None):
     """按入口来源返回已授权成员行与筛选 schema；越权沿原入口错误，不新建权限链。"""
     if source == "management":
-        from app.performance.management_scope import management_projects
-        if context.management_role:
-            content = replace(context, management_cycle_id=cycle_id, management_project_id=project_id)
-            permitted = await management_projects(cycle_id, content, db, ("performance.frontend.data-view",))
-        else:
-            access = await resolve_frontend_access(db, context)
-            managed = [(project, await _project_data_scope(context, project, db, "performance.frontend.data-view")) for project, cycle in access.manage_projects
-                       if cycle.id == cycle_id and "performance.frontend.data-view" in access.management_features.get(project.id, set())]
-            permitted = managed
-            content = context
-        if result_kind is None and not permitted:
-            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
-        pairs = [(project, scope) for project, scope in permitted if project_id is None or project.id == project_id]
-        if not pairs:
-            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        content, pairs = await _management_filter_scope(cycle_id, project_id, context, db)
         if preset_keys == set():
             return [], {}
         _enable_member_read_reuse(db)
@@ -8877,13 +8880,15 @@ async def revoke_project_authorization_batch(
 
 
 async def _filter_reminder_projects(cycle_id, projects, context, db, filters):
-    items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=context.management_project_id)
-    matched, _ = await _apply_member_filters(items, schema, filters, context, db, cycle_id=cycle_id)
-    by_project = {}
-    for item in matched:
-        by_project.setdefault(item.project_id, set()).add(item.employee_no)
-    return [(project, by_project[project.id] if scope is None else scope & by_project[project.id])
-            for project, scope in projects if project.id in by_project]
+    content, pairs = await _management_filter_scope(cycle_id, context.management_project_id, context, db)
+    cycle = await _get_cycle(db, cycle_id)
+    with subject_read_batch(db):
+        (_, _, matched), _, _ = await _filtered_authorized_scope(
+            (cycle, [project for project, _ in pairs], {project.id: scope for project, scope in pairs}),
+            content, db, filters, management_mode="members",
+        )
+    return [(project, matched[project.id] if scope is None else scope & matched[project.id])
+            for project, scope in projects if matched.get(project.id)]
 
 
 @router.get("/notifications/{notice}/communication-tasks")

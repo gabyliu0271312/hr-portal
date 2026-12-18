@@ -43,7 +43,7 @@ const scopeKey = computed(() => JSON.stringify([cycleId.value, nodeKey.value, de
 const filterOptionsProvider = computed(() => {
   if (!cycleId.value || resultKind.value || route.query.project_id || executorMode.value) return undefined
   const id = cycleId.value
-  return (key?: string, keyword?: string) => projectManagementApi.filterOptions(id, undefined, false, key, keyword)
+  return (key?: string, keyword?: string, selectedValues?: string[]) => projectManagementApi.filterOptions(id, undefined, false, key, keyword, selectedValues)
 })
 const filterPresetProvider = computed(() => {
   if (!filterOptionsProvider.value) return undefined
@@ -149,7 +149,7 @@ function goBack() {
 </script>
 
 <style scoped>
-:where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: 'Helvetica Neue', Tahoma, 'PingFang SC', 'Microsoft Yahei', Arial, 'Hiragino Sans GB', sans-serif; }
+:where(.project-management-page, .project-reminder-page, .authorization-records, .calibration-authorization) { font-family: var(--font-sans); }
 
 .project-reminder-page { position:relative; display: flex; width: 100vw; height: 100vh; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: var(--ui-page-background); color: var(--perf-n-900); }
 .project-reminder-page__body { position: relative; z-index: 0; min-width: 0; min-height: 0; flex: 1; overflow: auto; padding: calc(var(--layout-topbar-height) + var(--spacing-5)) var(--spacing-6) var(--performance-tab-area-height); }
