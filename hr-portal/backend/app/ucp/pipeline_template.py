@@ -486,7 +486,7 @@ async def create_template(
         raise PipelineTemplateError("name 必填且非空")
 
     norm_nodes, norm_edges = validate_graph(nodes or [], edges or [])
-    await validate_target(db, norm_nodes, norm_edges, actor)
+    await validate_target(db, norm_nodes, norm_edges, actor, draft=True, prior=[])
     await _validate_resource_node_refs(db, norm_nodes)
     await _validate_warehouse_sink_assets(db, norm_nodes)
 
@@ -546,13 +546,13 @@ async def update_template(
 
     graph_changed = nodes is not None or edges is not None
     if not graph_changed:
-        await validate_target(db, tpl.nodes_json or [], tpl.edges_json or [], actor)
+        await validate_target(db, tpl.nodes_json or [], tpl.edges_json or [], actor, draft=True)
     if graph_changed:
         # 合并现有 + 新值
         new_nodes = nodes if nodes is not None else tpl.nodes_json
         new_edges = edges if edges is not None else tpl.edges_json
         norm_nodes, norm_edges = validate_graph(new_nodes, new_edges)
-        await validate_target(db, norm_nodes, norm_edges, actor)
+        await validate_target(db, norm_nodes, norm_edges, actor, draft=True, prior=tpl.nodes_json)
         await _validate_resource_node_refs(db, norm_nodes)
         await _validate_warehouse_sink_assets(db, norm_nodes)
         tpl.nodes_json = norm_nodes
@@ -652,7 +652,7 @@ async def rollback_to_version(
     norm_nodes, norm_edges = validate_graph(
         target.nodes_json or [], target.edges_json or []
     )
-    await validate_target(db, norm_nodes, norm_edges, actor)
+    await validate_target(db, norm_nodes, norm_edges, actor, draft=True)
     await _validate_resource_node_refs(db, norm_nodes)
     await _validate_warehouse_sink_assets(db, norm_nodes)
     tpl.nodes_json = norm_nodes

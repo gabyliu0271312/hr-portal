@@ -1,5 +1,7 @@
 <template>
-  <div class="rule-editor">
+  <el-select-v2 v-if="fixedSource" v-model="targetField" filterable placeholder="搜索标准字段名称、编码或所属实体"
+    aria-label="标准字段" popper-class="ui-dialog-tree-popper" :options="options" />
+  <div v-else class="rule-editor">
     <el-form label-position="top" size="small">
       <div class="field-grid">
         <el-form-item label="源字段">
@@ -31,7 +33,13 @@ const props = defineProps<{
   sourceFields: any[]
   targetFields: any[]
   policy: any
+  fixedSource?: boolean
 }>()
+const options = computed(() => {
+  const allowed = new Set(props.policy.target.allowedFieldIds)
+  return props.targetFields.filter(field => allowed.has(fieldCode(field)))
+    .map(field => ({ value: fieldCode(field), label: fieldLabel(field) }))
+})
 const emit = defineEmits<{ change: [] }>()
 
 if (!props.rule.sourceFields) props.rule.sourceFields = []

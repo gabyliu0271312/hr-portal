@@ -55,6 +55,35 @@ def report_client():
 
 
 @pytest.mark.asyncio
+async def test_master_report_checks_header_subset_and_returns_untouched_rows(pages):
+    credential = {'app_id': 'k', 'app_secret': 's'}
+    params = {'object_config': {'report_id': 'r1'}, 'connection_config': {
+        'BEISEN_TOKEN_URL': 'https://test/token', 'BEISEN_HEADER_URL': 'https://test/header',
+        'BEISEN_DATA_URL': 'https://test/data',
+    }}
+    key = {'id': 'staff_no', 'title': '工号', 'dataType': 'string'}
+    other = {'id': 'other', 'title': '可选'}
+    expected = report_client().report_fields({'data': {'columns': [key]}})
+    rows = [{'staff_no': '0001', 'other': None}, {'staff_no': '0002'}]
+    grid = {'data': {'datas': rows, 'total': 2}}
+    pages.extend([{'data': {'columns': [other, key]}}, grid])
+    result = await beisen_report_pull_adapter(params, credential, None, raw_records=True, expected_fields=expected)
+    assert result.status == 'success' and result.data == rows and result.snapshot_evidence is not None
+    for columns in ([], [other], [key, key], [dict(key, id='new')], [dict(key, title='替换')],
+                    [dict(key, dataType='number')], [dict(key, isSensitive=True)]):
+        pages.extend([{'data': {'columns': columns}}, grid])
+        result = await beisen_report_pull_adapter(params, credential, None, raw_records=True, expected_fields=expected)
+        assert result.status == 'failed' and not result.data and pages.pop() == grid
+    for change in ({'columns': [other]}, {'reportId': 'other'}):
+        pages.extend([{'data': {'columns': [key]}}, {'data': {**grid['data'], **change}}])
+        result = await beisen_report_pull_adapter(params, credential, None, raw_records=True, expected_fields=expected)
+        assert result.status == 'failed' and not result.data
+    pages.extend([{'data': {'columns': []}}, grid])
+    legacy = await beisen_report_pull_adapter(params, credential, None, raw_records=True)
+    assert legacy.status == 'success' and legacy.data == rows
+
+
+@pytest.mark.asyncio
 async def test_report_evidence_bound_to_request_and_reset_on_incomplete_retry(pages):
     client = report_client()
     pages.extend([

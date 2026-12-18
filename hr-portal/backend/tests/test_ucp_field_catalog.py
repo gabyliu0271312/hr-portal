@@ -128,6 +128,58 @@ def test_build_resource_field_catalog_via_adapter_schema(monkeypatch):
     assert all(item["type"] == "string" for item in result)
 
 
+@pytest.mark.asyncio
+async def test_master_report_uses_only_bound_header(monkeypatch):
+    import httpx
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from app.ucp import field_catalog_service as svc
+
+    resource = _resource(report_config={'connection_config': {
+        'BEISEN_TOKEN_URL': 'https://test/token', 'BEISEN_HEADER_URL': 'https://test/header',
+        'BEISEN_DATA_URL': 'https://test/data',
+    }})
+    obj = SimpleNamespace(resource_id=10, object_config={'report_id': 'r1', 'BEISEN_HEADER_URL': 'invalid'})
+    credential = SimpleNamespace(id=1)
+    secrets = AsyncMock(return_value={'app_id': 'key', 'app_secret': 'secret'})
+    monkeypatch.setattr(svc, 'decrypt_credential_secrets', secrets)
+    monkeypatch.setattr('app.datasources.beisen_client._get_token', AsyncMock(return_value='mock'))
+    columns = [dict(id='staff_key', title='工号', dataType='String', fieldCode='staff_no', sample='0012'),
+               dict(id='unknown', title='待核实', sample='0123'),
+               dict(id='active', title='在职', type='Boolean', isSensitive=True)]
+    calls = []
+    payload = {'data': {'reportId': 'r1', 'columns': columns}}
+
+    def handle(request):
+        calls.append(str(request.url))
+        assert request.headers['Authorization'] == 'Bearer mock'
+        return httpx.Response(200, json=payload)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
+    fields = await svc.master_report_fields(None, resource, obj, credential)
+    assert calls == ['https://test/header?reportId=r1']
+    assert fields == [dict(source_id='staff_key', code='staff_key', field_code='staff_no', name='工号', data_type='string', raw_type='String'),
+                      dict(source_id='unknown', code='unknown', name='待核实', data_type='unknown', raw_type=None),
+                      dict(source_id='active', code='active', name='在职', data_type='bool', raw_type='Boolean', is_sensitive=True)]
+    payload['data']['columns'] = []
+    assert await svc.master_report_fields(None, resource, obj, credential) == []
+    for bad in [{'success': False}, {'reportId': 'other'}, {'hasMore': True}, {'columns': [columns[0]] * 2},
+                {'columns': [{'title': '工号'}]}, {'columns': [{'id': ' ', 'title': '工号'}]}]:
+        payload['data'] = {'columns': columns, **bad}
+        with pytest.raises(HTTPException) as error:
+            await svc.master_report_fields(None, resource, obj, credential)
+        assert error.value.status_code == 409
+    secrets.side_effect = RuntimeError('secret')
+    with pytest.raises(HTTPException) as error:
+        await svc.master_report_fields(None, resource, obj, credential)
+    assert error.value.status_code == 502 and 'secret' not in error.value.detail
+    obj.resource_id = 11
+    with pytest.raises(HTTPException) as error:
+        await svc.master_report_fields(None, resource, obj, credential)
+    assert error.value.status_code == 409
+
+
 def test_unsupported_resource_raises(monkeypatch):
     from app.ucp import field_catalog_service as svc
 

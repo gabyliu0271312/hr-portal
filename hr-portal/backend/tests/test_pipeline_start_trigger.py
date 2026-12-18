@@ -123,6 +123,63 @@ async def test_master_target_only_accepts_approved_direct_map(monkeypatch):
             await target.validate_target(None, nodes, edges, None)
 
 
+@pytest.fixture
+def match_directory():
+    from app.ucp.master_match import Directory
+    fields = [SimpleNamespace(id=i, field_code=code, display_name=name, data_type=kind, entity_id=owner,
+                              is_active=True, value_domain=None, business_definition=name, relation=None)
+              for i, code, name, kind, owner in [
+                  (1, 'employee_no', '工号', 'string', 1), (2, 'full_name', '姓名', 'string', 1),
+                  (3, 'cn_name', '中文姓名', 'string', 1), (4, 'org_name', '名称', 'string', 2),
+                  (5, 'label', '名称', 'string', 1), (6, 'secret', '敏感项', 'string', 1),
+                  (7, 'location', '工作地', 'enum', 1), (8, 'org_unit_code', '组织编码', 'string', 2),
+                  (9, 'org_unit_name', '组织名称', 'string', 2), (10, 'boss', '直属上级', 'relation', 1),
+                  (11, 'dotted', '虚线上级', 'relation', 1), (12, 'hrbp', '组织HRBP', 'relation', 2)]]
+    for f in fields[-3:]:
+        f.relation, f.match_field_id = {'match_field_id': 1}, 1
+    return Directory(fields, {f.id: dict(role='派生只读' if f.entity_id == 2 else '自有属性', applied=f.id < 3)
+                              for f in fields if f.id != 6}, {1: SimpleNamespace(entity_code='person'),
+                              2: SimpleNamespace(entity_code='org_unit')},
+                     dict(entity_id=1, fields=[dict(id=1, source_field='uuid', required=True)]))
+
+
+@pytest.mark.parametrize('name,code,kind,expected', [
+    (' 工号 ', 'staff_no', 'string', (1, 'auto')), ('工号', 'full_name', 'string', (None, 'pending')),
+    ('工号', 'uuid', 'number', (None, 'pending')), ('中文姓名', 'uuid', 'string', (3, 'auto')),
+    ('名称', 'label', 'string', (None, 'pending')), ('工作地', 'uuid', 'string', (None, 'pending')),
+    ('部门编码', 'uuid', 'string', (None, 'pending')), ('其它', 'uuid', 'string', (None, 'missing')),
+    ('直属上级', 'uuid', 'string', (10, 'auto')), ('虚线上级', 'uuid', 'string', (11, 'auto')),
+    ('组织ＨＲＢＰ', 'uuid', 'string', (12, 'auto')),
+])
+def test_master_match_identity_and_conflicts(match_directory, name, code, kind, expected):
+    fid, _, status, _ = match_directory.suggest(dict(name=name, code=code, data_type=kind))
+    assert (fid, status) == expected
+
+
+def test_master_match_manual_drift_and_narrowing(match_directory):
+    from fastapi import HTTPException
+    from app.ucp.master_match import _resolve, _sign, _verify
+    key = dict(source_id='uuid', code='uuid', name='工号', data_type='string')
+    label = dict(key, source_id='a', code='a', name='名称')
+    confirm = dict(action='confirm', source_id='a', target_id=4)
+    rows, saved, mapping = _resolve(match_directory, [key, label], {}, 8, confirm, None)
+    assert mapping == {'1': 'uuid'} and not rows[1]['writable']
+    assert saved['a']['confirmed_by'] == 8 and saved['a']['entity_id'] == 2
+    rows, reopened, mapping = _resolve(match_directory, [label, key, dict(label, source_id='b', code='b', name='新增')], saved, 9, None, None)
+    assert reopened['a'] == saved['a'] and rows[-1]['status'] == 'missing'
+    for changed in (dict(label, name='改名'), dict(label, data_type='number'), dict(label, source_id='replacement')):
+        rows, entries, _ = _resolve(match_directory, [changed], saved, 9, None, None)
+        assert entries['a']['status'] == 'invalid' and not any(row['included'] for row in rows)
+    assert match_directory.suggest(dict(key, name='敏感项')) is None
+    for decision in (dict(confirm, target_id=6), dict(confirm, action='include')):
+        with pytest.raises(HTTPException):
+            _resolve(match_directory, [key, label], saved, 9, decision, None)
+    proof = _sign(saved)
+    saved['a']['target_id'] = 1
+    with pytest.raises(HTTPException):
+        _verify(dict(data=saved, proof=proof))
+
+
 def test_graph_order_follows_edges_not_node_array_order():
     nodes = [_start_node(), {**_approval_node(), "id": "second"}, {**_approval_node(), "id": "first"}]
     edges = [
