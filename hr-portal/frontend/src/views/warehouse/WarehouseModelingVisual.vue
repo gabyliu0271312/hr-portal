@@ -7,7 +7,7 @@ import { useUserStore } from '@/stores/user'
 import dagre from 'dagre'
 import {
   getModel, updateModel, createModel, previewModel, saveOutputFields,
-  previewModelV2, releaseModel,
+  previewModelV2, releaseModel, modelRejection,
   type OutputFieldPayload, type PreviewResult,
   type ModelPreviewV2,
 } from '@/api/warehouse'
@@ -32,24 +32,25 @@ const stepItems = [
   { key: 'preview', label: '数据预览' },
   { key: 'validation', label: '建模校验' },
 ]
-const pageTitle = computed(() => (form.value.label ? `数据模型 · ${form.value.label}` : '新建数据模型'))
+const pageTitle = computed(() => (form.value.label ? `数据模型 · ${form.value.label}` : modelId.value ? '数据模型' : '新建数据模型'))
 
 const modelMeta = ref({ status: 'draft', version: 1, release_version: 0, published_at: null as string | null })
 const readinessRef = ref<InstanceType<typeof WarehouseModelReadinessPanel> | null>(null)
 const validationReady = ref<boolean | null>(null)
-const publishError = ref('')
-const publishIssues = ref<Array<{ code: string; message: string }>>([])
+const publishError = ref<ReturnType<typeof modelRejection> | null>(null)
 const publishing = ref(false)
 const savedSignature = ref('')
+const savedOutputs = ref('[]')
 const currentSignature = computed(() => JSON.stringify({
   form: form.value,
   tables: tables.value.map(t => [t.table_name, t.alias]),
   relations: relations.value.map(r => [r.from, r.to, r.join_type, r.cardinality, r.keys]),
-  outputs: outputFields.value.map(f => [f.source_alias, f.source_column, f.output_code, f.output_label, f.data_type, f.agg_role, f.description, f.is_sensitive]),
 }))
-const dirty = computed(() => currentSignature.value !== savedSignature.value)
+const currentOutputs = computed(() => JSON.stringify(outputFields.value))
+const dirty = computed(() => currentSignature.value !== savedSignature.value || currentOutputs.value !== savedOutputs.value)
 
 async function nextStep() {
+  if (loading.value || error.value || saving.value) return
   if (step.value === 0 && !form.value.label.trim()) {
     ElMessage.warning('请填写模型名称')
     return
@@ -58,8 +59,15 @@ async function nextStep() {
   if (step.value < stepItems.length - 1) step.value += 1
 }
 
-watch(step, (value) => {
-  if (value === 3) void doPreview()
+let previewRequest = 0
+watch(step, () => {
+  previewRequest++
+  previewLoading.value = false
+  previewData.value = null
+  previewV2.value = null
+  previewError.value = ''
+  publishError.value = null
+  validationReady.value = null
 })
 
 // 计算字段弹窗
@@ -371,7 +379,14 @@ function outputPayload(): OutputFieldPayload[] {
 
 // ==================== 保存/发布/预览 ====================
 async function saveDraft(): Promise<boolean> {
-  if (saving.value) return false
+  if (saving.value || !canEdit.value) return false
+  const signature = currentSignature.value
+  const outputs = currentOutputs.value
+  const fields = outputPayload()
+  if (fields.length !== outputFields.value.length) {
+    ElMessage.warning('请补齐输出编码和名称后再保存')
+    return false
+  }
   saving.value = true
   try {
     const tablePayload = tables.value.map(t => ({ table_name: t.table_name, alias: t.alias }))
@@ -385,47 +400,54 @@ async function saveDraft(): Promise<boolean> {
       tables: tablePayload,
       relations: relationPayload,
     }
-    if (modelId.value) {
-      await updateModel(modelId.value, payload)
-      await saveOutputFields(modelId.value, outputPayload())
-    } else {
+    if (!modelId.value) {
       if (!form.value.label.trim()) { ElMessage.warning('请填写模型名称'); return false }
       const res = await createModel({ name: makeModelCode(form.value.label), ...payload })
       modelId.value = res.id
-      await saveOutputFields(res.id, outputPayload())
+      modelMeta.value.version = res.version
       router.replace(`/warehouse/modeling/visual/${res.id}`)
+    } else if (signature !== savedSignature.value) {
+      const saved = await updateModel(modelId.value, payload)
+      modelMeta.value.status = saved.status
+      modelMeta.value.version = saved.version
     }
-    savedSignature.value = currentSignature.value
-    return true
+    savedSignature.value = signature
+    if (outputs !== savedOutputs.value) {
+      await saveOutputFields(modelId.value, fields)
+      const saved = await getModel(modelId.value)
+      modelMeta.value.status = saved.status
+      modelMeta.value.version = saved.version
+      savedOutputs.value = outputs
+    }
+    return !dirty.value
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail || '自动保存失败')
+    ElMessage.error(modelRejection(e, '自动保存失败').message)
     return false
   } finally { saving.value = false }
 }
 
 async function doPublish() {
-  if (!modelId.value || !canEdit.value || saving.value || publishing.value) return
+  if (!modelId.value || !canEdit.value || saving.value || publishing.value || dirty.value || error.value || loading.value) return
+  const version = modelMeta.value.version
   publishing.value = true
-  publishError.value = ''
-  publishIssues.value = []
+  publishError.value = null
   try {
     try {
       await ElMessageBox.confirm('发布时将重新校验当前模型与权限，校验通过后对授权消费方生效。确定发布？', '确认发布', { type: 'warning' })
     } catch { return }
-    if (!canEdit.value) return
-    if (dirty.value && !(await saveDraft())) return
-    const latest = await getModel(modelId.value)
-    await releaseModel(modelId.value, latest.version)
-    const refreshed = await getModel(modelId.value)
-    modelMeta.value = { status: refreshed.status, version: refreshed.version, release_version: refreshed.release_version ?? 0, published_at: refreshed.published_at }
-    await readinessRef.value?.refresh()
+    if (!canEdit.value || dirty.value) return
+    const result = await releaseModel(modelId.value, version)
+    modelMeta.value.status = result.dataset_status
     ElMessage.success('发布成功')
+    const refreshed = await getModel(modelId.value).catch(() => null)
+    if (refreshed?.version === version) {
+      modelMeta.value.release_version = refreshed.release_version ?? 0
+      modelMeta.value.published_at = refreshed.published_at
+    }
+    await readinessRef.value?.refresh()
   } catch (e: any) {
-    let detail = e?.response?.data?.detail
-    if (typeof detail === 'string') { try { detail = JSON.parse(detail) } catch {} }
-    publishError.value = typeof detail === 'string' ? detail : detail?.message || '发布失败，请重新检查当前模型'
-    publishIssues.value = Array.isArray(detail?.issues) ? detail.issues : []
-    ElMessage.error(publishError.value)
+    publishError.value = modelRejection(e, '发布失败，请重新检查当前模型')
+    ElMessage.error(publishError.value.message)
     await readinessRef.value?.refresh()
   } finally {
     publishing.value = false
@@ -433,17 +455,23 @@ async function doPublish() {
 }
 
 async function doPreview() {
-  if (!modelId.value) return
+  if (!modelId.value || previewLoading.value) return
+  const request = ++previewRequest
   previewLoading.value = true
   previewError.value = ''
+  previewData.value = null
+  previewV2.value = null
   try {
-    previewData.value = await previewModel(modelId.value)
-    previewV2.value = await previewModelV2(modelId.value)
+    const data = await previewModel(modelId.value)
+    if (request !== previewRequest) return
+    if (data.error) { previewError.value = data.error; return }
+    const explanation = await previewModelV2(modelId.value)
+    if (request !== previewRequest) return
+    previewData.value = data
+    previewV2.value = explanation
   } catch (e: any) {
-    previewData.value = null
-    previewV2.value = null
-    previewError.value = e?.response?.data?.detail || '预览失败，请检查关联与输出字段'
-  } finally { previewLoading.value = false }
+    if (request === previewRequest) previewError.value = modelRejection(e, '预览失败，请检查关联与输出字段').message
+  } finally { if (request === previewRequest) previewLoading.value = false }
 }
 
 async function goBack() {
@@ -495,8 +523,9 @@ async function load() {
       })
       await nextTick(); autoLayout()
     }
-  } catch (e: any) { error.value = e?.response?.data?.detail || '加载失败' } finally {
+  } catch (e: any) { error.value = modelRejection(e, '加载失败').message } finally {
     savedSignature.value = currentSignature.value
+    savedOutputs.value = currentOutputs.value
     loading.value = false
   }
 }
@@ -513,9 +542,9 @@ onBeforeUnmount(() => {
   <UiFullScreenModal :title="pageTitle" :show-footer="false" @back="goBack">
     <template #actions>
       <UiStepFlow :steps="stepItems" :current-step="step" aria-label="数据模型步骤" />
-      <span class="save-state">{{ saving ? '保存中…' : dirty ? '未保存' : (modelId ? '已保存' : '') }}</span>
+      <span v-if="!error" class="save-state">{{ saving ? '保存中…' : dirty ? '未保存' : (modelId ? '已保存' : '') }}</span>
       <el-button v-if="step > 0" :disabled="saving || publishing" @click="step -= 1">上一步</el-button>
-      <el-button v-if="step < stepItems.length - 1" type="primary" :loading="saving" @click="nextStep">下一步</el-button>
+      <PermissionButton v-if="step < stepItems.length - 1" menu="warehouse.assets" op="V" type="primary" :disabled="loading || !!error" :loading="saving" @click="nextStep">下一步</PermissionButton>
       <PermissionButton
         v-else
         menu="warehouse.assets"
@@ -532,7 +561,7 @@ onBeforeUnmount(() => {
       <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" />
 
       <!-- 1. 基本信息 -->
-      <section v-if="step === 0" class="wizard-panel wizard-panel--narrow">
+      <section v-else-if="step === 0" class="wizard-panel wizard-panel--narrow">
         <header class="panel-head">
           <h2>基本信息</h2>
           <p>填写模型标识与归属；保存后即可进入数据建模。</p>
@@ -733,8 +762,9 @@ onBeforeUnmount(() => {
         <header class="panel-head panel-head--row">
           <div>
             <h2>数据预览</h2>
-            <p>进入本步自动按当前建模生成 SQL 并预览结果；预览不落库，用于确认关联与输出是否正确。</p>
+            <p>预览按当前用户的数据权限执行。无需预览，可直接点「下一步」检查模型配置。</p>
           </div>
+          <PermissionButton menu="warehouse.assets" op="V" :loading="previewLoading" @click="doPreview">预览数据</PermissionButton>
         </header>
         <div class="panel-body">
           <el-alert v-if="previewError" type="error" :title="previewError" show-icon :closable="false" />
@@ -764,7 +794,7 @@ onBeforeUnmount(() => {
               总数 {{ previewData.summary.main_count ?? '—' }} · 返回 {{ previewData.summary.result_count ?? '—' }} · 未匹配 {{ previewData.summary.unmatched_count ?? '—' }}
             </p>
           </template>
-          <el-empty v-else description="暂无预览数据；完成前面步骤后进入本步会自动加载" :image-size="60" />
+          <el-empty v-else-if="!previewError" description="点击「预览数据」查看当前有权访问的结果" :image-size="60" />
         </div>
       </section>
 
@@ -782,8 +812,8 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <div class="panel-body">
-          <el-alert v-if="publishError" :title="publishError" type="error" show-icon :closable="false" />
-          <ul v-if="publishIssues.length" aria-label="发布检查问题"><li v-for="(issue, index) in publishIssues" :key="`${issue.code}-${index}`">{{ issue.message }}</li></ul>
+          <el-alert v-if="publishError" :title="publishError.message" type="error" show-icon :closable="false" />
+          <ul v-if="publishError?.issues.length" aria-label="发布检查问题"><li v-for="(issue, index) in publishError.issues" :key="`${issue.code}-${index}`"><strong v-if="issue.target_code">{{ issue.target_code }}：</strong>{{ issue.message }}</li></ul>
           <WarehouseModelReadinessPanel
             v-if="modelId"
             ref="readinessRef"

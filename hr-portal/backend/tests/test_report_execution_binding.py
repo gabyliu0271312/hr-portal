@@ -52,11 +52,34 @@ async def test_legacy_execution_version_continues_using_legacy_query(monkeypatch
     monkeypatch.setattr("app.reports.sql_builder.run_dataset_query", legacy)
     monkeypatch.setattr("app.reports.audit.record_scope_audit", audit)
     result = await report_service.run_audited_dataset_query(
-        channel="run", report=report, report_id=1, dataset_id=2, user=SimpleNamespace(id=7), db=object())
+        channel="run", report=report, report_id=1, dataset_id=2, user=SimpleNamespace(id=7),
+        db=SimpleNamespace(scalar=AsyncMock(return_value=None)))
     assert result == ([], [], 0)
     legacy.assert_awaited_once()
     assert "report" not in legacy.await_args.kwargs
     audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["model_preview", "run"])
+async def test_approved_source_cannot_be_read_through_unbound_dataset(channel, monkeypatch):
+    db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(id=2)), scalar=AsyncMock(return_value=9))
+    legacy = AsyncMock()
+    monkeypatch.setattr("app.reports.sql_builder.run_dataset_query", legacy)
+    monkeypatch.setattr("app.reports.audit.record_scope_audit", AsyncMock())
+    monkeypatch.setattr("app.reports.audit.record_authorized_scope_audit", AsyncMock())
+    gate = AsyncMock(side_effect=HTTPException(409, detail="missing authorization"))
+    monkeypatch.setattr(report_service, "require_authorized_report_readiness", gate)
+    with pytest.raises(HTTPException) as error:
+        await report_service.run_audited_dataset_query(channel=channel, dataset_id=2, db=db,
+            report=None if channel == "model_preview" else SimpleNamespace(execution_version="legacy_v1"),
+            columns=["current.amount"], user=SimpleNamespace(id=7))
+    assert error.value.status_code == 409
+    if channel == "model_preview":
+        gate.assert_awaited_once()
+    else:
+        assert error.value.detail["code"] == "execution_binding_required"
+    legacy.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -84,7 +107,8 @@ async def test_authorized_binding_invalidates_on_report_identity_change(change):
 async def test_current_readiness_cannot_be_replaced_by_published_or_active_contract(monkeypatch):
     from app.datasets.models import DataSet
     dataset = DataSet(id=2, created_by=7, status="published", is_active=True)
-    db = SimpleNamespace(get=AsyncMock(return_value=dataset), scalar=AsyncMock(return_value=None))
+    db = SimpleNamespace(get=AsyncMock(return_value=dataset), scalar=AsyncMock(return_value=None),
+                         execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])))
     release = SimpleNamespace(eligible=True, fields_eligible=True, authorization_verified=True, conversion_verified=False)
     readiness = SimpleNamespace(eligible=True, runtime_enabled=True)
     monkeypatch.setattr("app.warehouse.service.release_gate.check_dataset_release", AsyncMock(return_value=release))

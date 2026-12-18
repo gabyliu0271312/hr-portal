@@ -280,6 +280,7 @@ class WarehouseService:
     async def list_models(
         self,
         *,
+        user: User,
         page: int = DEFAULT_PAGE,
         page_size: int = DEFAULT_PAGE_SIZE,
         status: Optional[str] = None,
@@ -298,7 +299,11 @@ class WarehouseService:
             .scalar_subquery()
         )
 
+        from app.datasets.router import _dataset_acl_filter
+        from app.permissions.scope_filter import _is_super_admin
         base = select(DataSet, table_count_subq.label("table_count"))
+        if not await _is_super_admin(user, self.session):
+            base = base.where(_dataset_acl_filter(user))
 
         if keyword:
             kw = f"%{keyword}%"
@@ -563,6 +568,7 @@ class WarehouseService:
         if ds is None:
             return None
 
+        layer_changed = payload.get("warehouse_layer") not in (None, ds.warehouse_layer)
         allowed = {
             "name", "label", "description", "warehouse_layer", "subject_area",
             "owner_user_id", "owner_name", "business_definition",
@@ -573,6 +579,15 @@ class WarehouseService:
 
         tables_payload = payload.get("tables")
         relations_payload = payload.get("relations")
+        if tables_payload is not None and relations_payload is not None:
+            current = await self.get_model(model_id)
+            tables = [{"table_name": t["table_name"], "alias": t["alias"]} for t in current["tables"]]
+            relations = [{"left_alias": r["left_alias"], "right_alias": r["right_alias"],
+                          "join_type": r["join_type"], "cardinality": r["cardinality"],
+                          "left_keys": [k["left"] for k in r["keys"]],
+                          "right_keys": [k["right"] for k in r["keys"]]} for r in current["relations"]]
+            if tables == tables_payload and relations == relations_payload:
+                tables_payload = relations_payload = None
         if tables_payload is not None:
             aliases = [table["alias"] for table in tables_payload]
             if len(aliases) != len(set(aliases)):
@@ -620,6 +635,10 @@ class WarehouseService:
                 if len(relation["left_keys"]) != len(relation["right_keys"]):
                     raise ValueError("关联左右字段数量必须一致")
 
+        if layer_changed or tables_payload is not None or relations_payload is not None:
+            ds.version += 1
+            if ds.status == "published":
+                ds.status = "draft"
         if tables_payload is not None or relations_payload is not None:
             await self.session.execute(
                 delete(DataSetRelation).where(DataSetRelation.dataset_id == model_id)
@@ -657,64 +676,6 @@ class WarehouseService:
                     )
                 )
         return ds
-
-    async def publish_model(self, model_id: int, user_id: int) -> Optional[dict]:
-        """发布模型。
-
-        校验：
-        - 至少一张表
-        - 多表时至少一条关联
-        """
-        ds = await self.session.get(DataSet, model_id)
-        if ds is None:
-            return None
-
-        # 校验至少一张表
-        table_count = (
-            await self.session.execute(
-                select(func.count(DataSetTable.id)).where(
-                    DataSetTable.dataset_id == model_id
-                )
-            )
-        ).scalar_one()
-        if table_count == 0:
-            raise ValueError("发布失败：模型至少需要包含一张表")
-
-        # P3-02: 校验所有表都是 DWD 层
-        dt_rows = (await self.session.execute(
-            select(DataSetTable.table_name)
-            .where(DataSetTable.dataset_id == model_id)
-        )).all()
-        from app.data.models import RegisteredTable
-        rt_rows = (await self.session.execute(
-            select(RegisteredTable.table_name, RegisteredTable.warehouse_layer)
-            .where(RegisteredTable.table_name.in_([r.table_name for r in dt_rows]))
-        )).all() if dt_rows else []
-        layer_map = {rt.table_name: rt.warehouse_layer for rt in rt_rows}
-        for r in dt_rows:
-            layer = layer_map.get(r.table_name, "UNKNOWN")
-            if layer != "DWD":
-                raise ValueError(f"表 {r.table_name} 的层级为 {layer}，建模发布仅支持 DWD 层表")
-
-        # 多表时校验至少一条关联
-        if table_count > 1:
-            rel_count = (
-                await self.session.execute(
-                    select(func.count(DataSetRelation.id)).where(
-                        DataSetRelation.dataset_id == model_id
-                    )
-                )
-            ).scalar_one()
-            if rel_count == 0:
-                raise ValueError("发布失败：多表模型至少需要一条表间关联")
-
-        ds.status = "published"
-        ds.published_at = func.now()
-        ds.published_by = user_id
-        if ds.version is None:
-            ds.version = 1
-
-        return {"id": ds.id, "status": ds.status, "version": ds.version}
 
     async def archive_model(self, model_id: int) -> Optional[DataSet]:
         """归档模型"""
@@ -818,7 +779,12 @@ class WarehouseService:
                 raise ValueError(f"output_code '{code}' 重复")
             output_codes.add(code)
 
-        # 删除旧数据
+        existing = await self.get_output_fields(model_id)
+        if [{k: v for k, v in field.items() if k not in {"id", "dataset_id"}} for field in existing] == fields_data:
+            return existing
+        ds.version += 1
+        if ds.status == "published":
+            ds.status = "draft"
         await self.session.execute(
             DatasetOutputField.__table__.delete().where(
                 DatasetOutputField.dataset_id == model_id
@@ -841,7 +807,7 @@ class WarehouseService:
             )
             self.session.add(of)
 
-        # 返回保存后的结果
+        await self.session.flush()
         return await self.get_output_fields(model_id)
 
     # ==================== 预览 ====================
@@ -861,12 +827,16 @@ class WarehouseService:
         type_error_count 当前阶段暂不计算，统一返回 null。
         """
         from app.reports.report_service import run_audited_dataset_query
+        from fastapi import HTTPException
 
         limit = min(max(limit, 1), 100)
 
         ds = await self.session.get(DataSet, model_id)
         if ds is None:
             raise ValueError(f"数据集不存在: {model_id}")
+
+        if not ds.is_active or ds.status != "published":
+            raise HTTPException(409, detail="模型尚未发布或已停用，无法预览数据")
 
         # 获取输出字段作为预览列
         of_q = (
@@ -943,7 +913,7 @@ class WarehouseService:
                     "null_count": None,
                     "type_error_count": None,
                 },
-                "error": str(exc),
+                "error": "无法预览，请检查运行授权与模型配置",
             }
 
     # ==================== 指标 ====================

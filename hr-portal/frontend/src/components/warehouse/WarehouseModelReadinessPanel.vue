@@ -11,11 +11,10 @@ import {
   getModel,
   getReleaseReadiness,
   listAuthorizationContracts,
-  listModelStandardFields,
+  modelRejection,
   type PermissionMappingReadiness,
   type ConversionReadiness,
   type DatasetReleaseReadiness,
-  type ModelStandardFieldBinding,
   type ProductAuthorizationContract,
   type ModelTable,
 } from '@/api/warehouse'
@@ -34,7 +33,7 @@ const conversion = ref<ConversionReadiness | null>(null)
 const authorization = ref<PermissionMappingReadiness | null>(null)
 const contracts = ref<ProductAuthorizationContract[]>([])
 const modelOutputFields = ref<Array<{ output_code: string; agg_role: string; is_sensitive: boolean }>>([])
-const standardFields = ref<ModelStandardFieldBinding[]>([])
+let checkRequest = 0
 const modelTables = ref<ModelTable[]>([])
 const contractReason = ref('')
 const contractApproving = ref(false)
@@ -69,33 +68,40 @@ const conversionIssues = computed(() => {
 const authorizationIssues = computed(() => authorization.value?.issues || [])
 const otherIssues = computed(() => releaseReadiness.value?.issues.filter(issue => !fieldIssues.value.includes(issue)) || [])
 
-function detail(cause: any, fallback: string) {
-  return cause?.response?.data?.detail || fallback
-}
 function statusText(eligible: boolean) { return eligible ? '通过' : '阻断' }
 async function load() {
+  const request = ++checkRequest
   loading.value = true
+  contracts.value = []
+  contractReason.value = ''
+  modelOutputFields.value = []
+  modelTables.value = []
   error.value = ''
   releaseReadiness.value = null
   conversion.value = null
   authorization.value = null
   emit('ready', null)
   try {
-    const [release, conversionResult, authorizationResult, contractResult, model, standardFieldResult] = await Promise.all([
+    const [release, conversionResult, authorizationResult, contractResult, model] = await Promise.all([
       getReleaseReadiness(props.modelId), getConversionReadiness(props.modelId),
       getPermissionMappingReadiness(props.modelId), listAuthorizationContracts(props.modelId), getModel(props.modelId),
-      listModelStandardFields(props.modelId),
     ])
+    if (request !== checkRequest) return
+    if (model.version !== props.modelVersion || (conversionResult.dataset_version != null && conversionResult.dataset_version !== props.modelVersion)) {
+      error.value = '模型版本已变化，请重新打开模型核对配置。'
+      return
+    }
     releaseReadiness.value = release
     conversion.value = conversionResult
     authorization.value = authorizationResult
     contracts.value = contractResult
-    standardFields.value = standardFieldResult
     modelOutputFields.value = model.output_fields.map(field => ({ output_code: field.output_code, agg_role: field.agg_role, is_sensitive: field.is_sensitive }))
     modelTables.value = model.tables
   } catch (cause: any) {
-    error.value = cause?.response?.status === 403 ? '无权查看建模校验结果。' : detail(cause, '建模校验结果加载失败，请重试。')
+    if (request !== checkRequest) return
+    error.value = cause?.response?.status === 403 ? '无权查看建模校验结果。' : modelRejection(cause, '建模校验结果加载失败，请重试。').message
   } finally {
+    if (request !== checkRequest) return
     loading.value = false
     emit('ready', releaseReadiness.value?.eligible === true && conversion.value?.eligible === true
       && authorization.value?.eligible === true)
@@ -109,7 +115,7 @@ async function approve(contract: ProductAuthorizationContract) {
     contractReason.value = ''
     ElMessage.success('事实与权限用途声明已生效')
     await load()
-  } catch (cause: any) { ElMessage.error(detail(cause, '事实与权限用途声明生效失败，请重新加载。')) }
+  } catch (cause: any) { ElMessage.error(modelRejection(cause, '事实与权限用途声明生效失败，请重新加载。').message); await load() }
   finally { contractApproving.value = false }
 }
 watch(() => [props.modelId, props.modelVersion], () => { void load() }, { immediate: true })
@@ -148,7 +154,8 @@ watch(() => [props.modelId, props.modelVersion], () => { void load() }, { immedi
       </div>
       <p class="readiness-panel__note">输出字段需确认到有效标准字段；类型、敏感分类、来源身份和权限锚点必须与当前物理结构一致。输出字段本身请回到“输出字段”步骤修复。</p>
       <el-empty v-if="!releaseReadiness" description="尚未取得字段检查结果" :image-size="48" />
-      <el-empty v-else-if="!fieldIssues.length" description="字段与结构检查通过" :image-size="48" />
+      <el-empty v-else-if="releaseReadiness.fields_eligible && !fieldIssues.length" description="字段与结构检查通过" :image-size="48" />
+      <el-alert v-else-if="!fieldIssues.length" title="字段与结构尚未通过检查，请重新检查。" type="error" :closable="false" />
       <ul v-else><li v-for="(issue, index) in fieldIssues" :key="`${issue.code}-${index}`"><strong v-if="issue.target_code">{{ issue.target_code }}：</strong>{{ issue.message }}</li></ul>
     </section>
 
@@ -159,7 +166,8 @@ watch(() => [props.modelId, props.modelVersion], () => { void load() }, { immedi
       </div>
       <p class="readiness-panel__note">这里只展示当前证据，不提供人工签字操作。如证据缺失或失效，请在来源加工与映射入口重新运行或核对；服务端记录和发布阻断继续保留。</p>
       <el-empty v-if="!conversion" description="尚未取得来源转换证据" :image-size="48" />
-      <el-empty v-else-if="!conversionIssues.length" description="来源转换证据有效" :image-size="48" />
+      <el-empty v-else-if="conversion.eligible && !conversionIssues.length" description="来源转换证据有效" :image-size="48" />
+      <el-alert v-else-if="!conversionIssues.length" title="来源转换证据尚未通过检查，请重新检查。" type="error" :closable="false" />
       <ul v-else><li v-for="(issue, index) in conversionIssues" :key="`${issue.code}-${index}`">{{ issue.message }}</li></ul>
     </section>
 
@@ -196,7 +204,7 @@ watch(() => [props.modelId, props.modelVersion], () => { void load() }, { immedi
       <el-empty v-else description="尚未取得变更影响分析" :image-size="48" />
     </section>
 
-    <section class="readiness-section">
+    <section v-if="!loading && !error" class="readiness-section">
       <div class="section-heading">
         <div>
           <strong>事实与权限用途声明</strong>

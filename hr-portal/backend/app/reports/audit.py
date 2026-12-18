@@ -423,7 +423,7 @@ async def record_authorized_scope_audit(*, user, report, channel, query_status):
     binding = report.execution_binding if isinstance(report.execution_binding, dict) else {}
     metadata = {"schema_version": 1, "authorization_contract": "authorized_v1",
         "dataset_id": report.dataset_id, "report_id": report.id,
-        "channel": channel if channel in {"run", "csv", "xlsx", "push", "push_columns", "scheduled", "report_compare"} else "unsupported",
+        "channel": channel if channel in {"run", "csv", "xlsx", "push", "push_columns", "scheduled", "report_compare", "model_preview"} else "unsupported",
         "contract_id": binding.get("contract_id") if type(binding.get("contract_id")) is int else None,
         "contract_version": binding.get("contract_version") if type(binding.get("contract_version")) is int else None}
     try:

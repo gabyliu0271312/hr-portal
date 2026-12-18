@@ -2459,15 +2459,16 @@ async def test_permission_mapping_http_keeps_access_controls_without_business_sc
     menu_result.first.return_value = None if denial == "function" else object()
     contracts_result = Mock()
     contracts_result.scalars.return_value.all.return_value = []
+    model = Mock()
+    model.all.return_value = [(SimpleNamespace(id=4), denial != "resource", None, None)]
     db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(id=4)),
-        execute=AsyncMock(side_effect=[menu_result, contracts_result]))
+        execute=AsyncMock(side_effect=[menu_result, model, contracts_result]))
     user = SimpleNamespace(id=7)
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_session] = lambda: db
     app.dependency_overrides[current_user] = lambda: user
-    access = AsyncMock(return_value=denial != "resource")
-    monkeypatch.setattr("app.datasets.router._can_access", access)
+    monkeypatch.setattr("app.permissions.scope_filter._is_super_admin", AsyncMock(return_value=False))
     runtime = AsyncMock(side_effect=AssertionError("建模接口不得裁决用户业务范围"))
     monkeypatch.setattr(service, "execution_readiness", runtime)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -2475,13 +2476,46 @@ async def test_permission_mapping_http_keeps_access_controls_without_business_sc
     assert response.status_code == (403 if denial else 200)
     runtime.assert_not_awaited()
     if denial == "function":
-        access.assert_not_awaited()
+        model.all.assert_not_called()
+        assert db.execute.await_count == 1
     elif denial == "resource":
         assert response.json()["detail"]["code"] == "dataset_acl_denied"
     else:
         assert response.json()["eligible"] is False
         assert response.json()["issues"][0]["code"] == "authorization_contract_missing"
         assert "runtime_enabled" not in response.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["", "/output-fields", "/authorization-contracts", "/standard-fields",
+                                      "/conversion-readiness", "/release-readiness", "/versions"])
+async def test_model_configuration_http_rejects_revoked_source(monkeypatch, endpoint):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    import httpx
+    from fastapi import FastAPI
+    from app.core.db import get_session
+    from app.core.deps import current_user
+    from app.warehouse.router import router
+
+    menu, sources = Mock(), Mock()
+    menu.first.return_value = object()
+    sources.all.return_value = [("private_fact", True, False)]
+    model = Mock()
+    model.all.return_value = [(SimpleNamespace(id=4), True, True, False)]
+    db = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(id=4)),
+                         execute=AsyncMock(side_effect=[menu, sources if endpoint == "/conversion-readiness" else model]))
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_session] = lambda: db
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=7)
+    monkeypatch.setattr("app.datasets.router._can_access", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.permissions.scope_filter._is_super_admin", AsyncMock(return_value=False))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/warehouse/models/4" + endpoint)
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "dataset_acl_denied"
+    assert "private_fact" not in response.text
 
 
 @pytest.mark.asyncio

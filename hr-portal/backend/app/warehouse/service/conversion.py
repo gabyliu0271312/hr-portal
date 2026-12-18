@@ -177,6 +177,8 @@ async def _evaluate_target(db, target_table, outputs, context, expected_run_id=N
         registered = await db.scalar(select(RegisteredTable).where(RegisteredTable.table_name == table))
         if registered is None or registered.warehouse_layer != layer:
             issue("conversion_layer_invalid", "转换来源或目标分层已变化")
+        elif registered.asset_status in {"disabled", "archived"}:
+            issue("conversion_asset_inactive", "转换来源或目标已停用，请核对资产状态")
     source_schema = await schema_fingerprint(db, run.source_table)
     target_schema = await schema_fingerprint(db, run.target_table)
     if not source_schema or source_schema != evidence.get("source_schema_fingerprint"):

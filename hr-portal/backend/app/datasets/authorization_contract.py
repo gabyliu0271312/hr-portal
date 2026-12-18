@@ -898,7 +898,7 @@ class AuthorizationExecutionReadinessOut(BaseModel):
 
 
 async def execution_readiness(db, dataset_id, user=None):
-    from app.datasets.router import _can_access
+    from app.datasets.router import _can_access, _can_use_model_sources
     dataset = await db.get(DataSet, dataset_id)
     if dataset is None:
         raise HTTPException(404, detail={"code": "dataset_not_found", "message": "数据集不存在"})
@@ -909,7 +909,7 @@ async def execution_readiness(db, dataset_id, user=None):
             checked_areas=["dataset_acl"],
             unchecked_areas=["contract_presence", "tree", "cardinality", "sql_compiler", "field_execution"],
         )
-    if not await _can_access(user, dataset, db):
+    if not await _can_access(user, dataset, db) or not await _can_use_model_sources(db, user, model_id=dataset_id):
         return AuthorizationExecutionReadinessOut(
             dataset_id=dataset_id, contract_id=None, contract_version=None, eligible=False,
             paths=[], issues=[{"code": "dataset_acl_denied", "message": "当前用户不具备数据集资源访问权"}],
