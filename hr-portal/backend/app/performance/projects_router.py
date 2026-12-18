@@ -5270,6 +5270,19 @@ def _person_filter_selection(key, keyword, fields_only, selected_values):
     return frozenset(selected_values or ())
 
 
+async def _filter_candidate_items(pairs, context, db, schema, key, keyword, selected, *, readonly=False, warm=False):
+    from app.performance.member_filters_service import needs_member_candidates
+
+    if not needs_member_candidates(schema, key, keyword, selected):
+        return []
+    with subject_read_batch(db):
+        if warm:
+            return [row async for row in _member_list_candidate_rows(pairs, context, db)]
+        items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema,
+                                                     readonly=readonly, filter_keys={key} if key else None)
+    return items
+
+
 @router.get("/project-management/cycles/{cycle_id}/members/filter-options")
 async def cycle_member_filter_options(
     cycle_id: int,
@@ -5288,13 +5301,13 @@ async def cycle_member_filter_options(
     authorized = await _cycle_member_scope(cycle_id, context, db)
     schema = await _management_member_schema(context, db, authorized=authorized)
     schema = await _management_filter_schema(schema, authorized, context, db, mode="members", keys={key} if key else None)
-    if fields_only:
+    if fields_only or (key and key.startswith("history_rating:")):
         await _cycle_member_history_filters(cycle_id, [], schema, context, db, fields_only=True)
-        return await _member_filter_options_with_avatars(db, [], schema, key=key, keyword=keyword, fields_only=True)
-    items, _, _ = await _authorized_member_rows(authorized, None, None, None, context, db, schema)
+        return await _member_filter_options_with_avatars(db, [], schema, key=key, keyword=keyword, fields_only=fields_only)
+    items = await _filter_candidate_items(authorized, context, db, schema, key, keyword, selected)
     if key in {"hrbp", "supervisors"}:
         await _inject_management_filter_values(db, items, schema, {key}, cycle_ref=authorized[0][0].cycle_ref)
-    if key is None or key.startswith("history_rating:"):
+    if key is None:
         await _cycle_member_history_filters(cycle_id, items, schema, context, db)
     return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, selected_values=selected)
 
@@ -5302,11 +5315,17 @@ async def cycle_member_filter_options(
 async def _member_filter_preset_scope(cycle_id, context, db):
     from app.performance.member_filter_presets_model import PerformanceMemberFilterPreset as Preset
 
-    await _cycle_member_rows(cycle_id, None, None, None, context, db, page=1, page_size=1)
+    await _cycle_member_scope(cycle_id, context, db)
     cycle = await db.get(PerformanceCycle, cycle_id)
     actor = await resolve_trusted_performance_actor(db, context, cycle_ref=cycle.cycle_ref)
     return Preset, dict(owner_type=actor.actor_type, owner_ref=actor.actor_ref,
                         cycle_id=cycle_id, management_role=context.management_role or "")
+
+
+async def _legacy_department_items(pairs, context, db, schema):
+    with subject_read_batch(db):
+        items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema, filter_keys={"department"})
+    return items
 
 
 @router.get("/project-management/cycles/{cycle_id}/members/filter-presets")
@@ -5327,7 +5346,9 @@ async def list_member_filter_presets(
     items = []
     if any(condition.get("key") == "department" and any(not value.startswith("org:") for value in condition.get("values", []))
            for row in rows for condition in row.filters.get("conditions", [])):
-        items, _, _ = await _cycle_member_rows(cycle_id, None, None, None, context, db)
+        authorized = await _cycle_member_scope(cycle_id, context, db)
+        schema = await _management_member_schema(context, db, authorized=authorized)
+        items = await _legacy_department_items(authorized, context, db, schema)
     result = []
     for row in rows:
         group_conditions = [condition for condition in row.filters.get("conditions", []) if condition.get("key") == "people_group"]
@@ -5410,7 +5431,7 @@ async def _member_list_candidate_rows(pairs, context, db):
             yield {"column_values": values}
 
 
-async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None, fields_only=False, overview=False, options_key=None, warm_candidates=False, include_history=False):
+async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None, result_kind=None, node_id=None, phase_id=None, scope_keys=None, fields_only=False, overview=False, options_key=None, warm_candidates=False, include_history=False, keyword=None, selected=(), preset_keys=None):
     """按入口来源返回已授权成员行与筛选 schema；越权沿原入口错误，不新建权限链。"""
     if source == "management":
         from app.performance.management_scope import management_projects
@@ -5428,17 +5449,21 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
         pairs = [(project, scope) for project, scope in permitted if project_id is None or project.id == project_id]
         if not pairs:
             raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        if preset_keys == set():
+            return [], {}
         _enable_member_read_reuse(db)
-        schema = await _management_member_schema(content, db, authorized=pairs, readonly=overview)
+        with subject_read_batch(db):
+            schema = await _management_member_schema(content, db, authorized=pairs, readonly=overview)
         from app.performance.member_filters_service import MEMBER_LIST_WARM_FIELDS
         mode = "overview" if overview else "members"
-        keys = MEMBER_LIST_WARM_FIELDS if warm_candidates else {options_key} if options_key else None
+        keys = MEMBER_LIST_WARM_FIELDS if warm_candidates else {options_key} if options_key else preset_keys
         schema = await _management_filter_schema(schema, pairs, content, db, mode=mode, keys=keys)
         if fields_only:
             return [], schema
-        if mode == "members" and (warm_candidates or options_key in MEMBER_LIST_WARM_FIELDS):
-            return [row async for row in _member_list_candidate_rows(pairs, content, db)], schema
-        items, _, _ = await _authorized_member_rows(pairs, None, None, None, content, db, schema, readonly=overview)
+        if preset_keys is not None:
+            return await _legacy_department_items(pairs, content, db, schema), schema
+        items = await _filter_candidate_items(pairs, content, db, schema, options_key, keyword, selected,
+                                              readonly=overview, warm=not overview and (warm_candidates or options_key in MEMBER_LIST_WARM_FIELDS))
         if options_key in {"hrbp", "supervisors"}:
             await _inject_management_filter_values(db, items, schema, {options_key}, cycle_ref=pairs[0][0].cycle_ref)
         return items, schema
@@ -5453,22 +5478,23 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
                 _result_view_history_loader(result_kind, context, db))
         if fields_only or (options_key and options_key.startswith("history_rating:")):
             return [], schema
-        items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema, readonly=True)
+        items = await _filter_candidate_items(pairs, context, db, schema, options_key, keyword, selected, readonly=True)
         if options_key == "hrbp":
             await _inject_management_filter_values(db, items, schema, {"hrbp"}, cycle_ref=scope.cycle.cycle_ref, management=False)
         return items, schema
     if source == "review":
         if project_id is None or not node_id:
             raise HTTPException(422, "INVALID_MEMBER_FILTER")
-        communication = await _communication_review_filter_items(cycle_id, context, db, project_id, node_id, phase_id)
+        communication = await _communication_review_filter_items(cycle_id, context, db, project_id, node_id, phase_id, fields_only=fields_only)
         if communication is not None:
             return communication
         authorized = await _review_analysis_scope(cycle_id, context, db, project_id=project_id, node_id=node_id, phase_id=phase_id)
         cycle, projects, scopes = authorized
         pairs = [(project, scopes[project.id]) for project in projects]
         schema = await _management_member_schema(context, db, authorized=pairs, readonly=True)
-        items, _, _ = await _authorized_member_rows(pairs, None, None, None, context, db, schema, readonly=True)
-        return items, schema
+        if include_history:
+            await _cycle_member_history_filters(cycle.id, [], schema, context, db, fields_only=True)
+        return [], schema
     if source == "calibration":
         from app.performance import calibration_workspace_service as workspace
         try:
@@ -5476,7 +5502,7 @@ async def _filter_schema_items(cycle_id, context, db, *, source, project_id=None
         except (ValueError, TypeError, RecursionError):
             raise HTTPException(422, "INVALID_CALIBRATION_SCOPE_KEYS")
         authorized, _task_contexts = await workspace.analysis_scope(db, cycle_id, keys, context)
-        _authorized, items, schema = await workspace.filtered_analysis_scope(db, authorized, context, None, options=True)
+        _authorized, items, schema = await workspace.filtered_analysis_scope(db, authorized, context, None, options=True, fields_only=fields_only)
         return items, schema
     raise HTTPException(422, "INVALID_MEMBER_FILTER")
 
@@ -5517,7 +5543,7 @@ async def project_management_filter_options(
         invalid_filter()
     selected = _person_filter_selection(key, keyword, fields_only or (overview and key != "hrbp"), selected_values)
     items, schema = await _filter_schema_items(cycle_id, context, db, source="management", project_id=project_id,
-        fields_only=fields_only, overview=overview, options_key=key, warm_candidates=warm_candidates)
+        fields_only=fields_only, overview=overview, options_key=key, warm_candidates=warm_candidates, keyword=keyword, selected=selected)
     if warm_candidates:
         return member_filter_options(items, schema, keys=MEMBER_LIST_WARM_FIELDS)
     schema = deepcopy(schema)
@@ -5541,7 +5567,7 @@ async def result_view_filter_options(
         invalid_filter()
     include_history = not overview and (key is None or key.startswith("history_rating:"))
     items, schema = await _filter_schema_items(cycle_id, context, db, source="result", result_kind=kind, fields_only=fields_only,
-        options_key=key, include_history=include_history)
+        options_key=key, include_history=include_history, keyword=keyword)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
     return await _member_filter_options_with_avatars(db, items, schema, key=key, keyword=keyword, fields_only=fields_only)
@@ -5572,11 +5598,16 @@ async def list_generic_filter_presets(
             parsed_rows.append((row, parse_member_filters(json.dumps(row.filters, ensure_ascii=False))))
         except HTTPException:
             continue
-    include_history = source == "result" and not overview and any(
-        condition["key"].startswith("history_rating:")
-        for _, parsed in parsed_rows for condition in parsed["conditions"]
+    conditions = [condition for _, parsed in parsed_rows for condition in parsed["conditions"]]
+    keys = {condition["key"] for condition in conditions}
+    include_history = source in {"review", "result"} and not overview and any(key.startswith("history_rating:") for key in keys)
+    legacy = source == "management" and not overview and any(
+        condition["key"] == "department" and any(not value.startswith("org:") for value in condition["values"])
+        for condition in conditions
     )
-    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys, overview=overview, include_history=include_history)
+    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id,
+        result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys, overview=overview,
+        include_history=include_history, fields_only=not legacy, preset_keys=keys)
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
     result = []
@@ -5621,10 +5652,12 @@ async def create_generic_filter_preset(
     filters = parse_member_filters(raw)
     if not filters["conditions"]:
         invalid_filter()
-    include_history = source == "result" and not overview and any(
+    include_history = source in {"review", "result"} and not overview and any(
         condition["key"].startswith("history_rating:") for condition in filters["conditions"]
     )
-    items, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id, result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys, overview=overview, include_history=include_history)
+    _, schema = await _filter_schema_items(cycle_id, context, db, source=source, project_id=project_id,
+        result_kind=result_kind, node_id=node_id, phase_id=phase_id, scope_keys=scope_keys, overview=overview,
+        include_history=include_history, fields_only=True, preset_keys={condition["key"] for condition in filters["conditions"]})
     schema = deepcopy(schema)
     schema["_overview_filters"] = overview
     _validate_preset_filters(filters, schema)
@@ -8134,8 +8167,11 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
         progress_employees = display_employees - progress_detail.keys()
         progress = await _communication_progress(db, project, progress_employees) if progress_employees else {}
         previous_levels = await _previous_published_position_levels(db, project, display_employees) if display_employees else {}
-        _ratings, final_values, _scales = await _project_final_ratings(project, display_employees, db, member_snapshot_id=snapshot_id) if display_employees else ({}, {}, {})
-        stages = await _delegatable_stages(db, project) if display_employees else []
+        nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id)
+            .order_by(PerformanceProjectNodeSnapshot.node_order).execution_options(populate_existing=node_key == "calibration"))).scalars().all())
+        _ratings, final_values, _scales = await _project_final_ratings(project, display_employees, db, member_snapshot_id=snapshot_id, nodes=nodes) if display_employees else ({}, {}, {})
+        stages = await _delegatable_stages(db, project, nodes) if display_employees and node_key not in _REMINDER_DELEGATION_HIDDEN_NODE_KEYS else {}
+        delegation_cache = {snapshot_id: people_by_no}
         if stages:
             delegation_tasks = list((await db.execute(select(PerformanceNodeTask).where(
                 PerformanceNodeTask.project_id == project.id,
@@ -8174,8 +8210,6 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
         from app.integrations.feishu.notification_service import _global_delivery_mode
         delivery_mode = await _global_delivery_mode(db)
         delivery_handlers = await deliverable_performance_employees(db, list(people_by_no)) if delivery_mode == "normal" else set()
-        nodes = list((await db.execute(select(PerformanceProjectNodeSnapshot).where(PerformanceProjectNodeSnapshot.project_id == project.id)
-            .order_by(PerformanceProjectNodeSnapshot.node_order).execution_options(populate_existing=node_key == "calibration"))).scalars().all())
         for node in nodes:
             template = await _completion_node_template(db, project, node)
             if _completion_node_key(node, template) != node_key:
@@ -8208,7 +8242,10 @@ async def _completion_reminder_rows(cycle_id: int, node_key: str, context: Perfo
                     continue
                 visibility_role = await resolve_subject_visibility_role(db, context, str(actor.actor_ref), member, node, project)
                 visible_fields = visibility_rules[visibility_role]
-                task_options = await _member_task_options(member, delegation_by_employee.get(member.employee_no, []), stages, active_by_task, progress_scope, project, context, str(actor.actor_ref), db, {snapshot_id: people_by_no})
+                task_options = await _member_task_options(
+                    member, delegation_by_employee.get(member.employee_no, []), stages, active_by_task,
+                    progress_scope, project, context, str(actor.actor_ref), db, delegation_cache,
+                ) if stages else []
                 anonymous_360 = node_key == "review-360" and reviewer_360_is_anonymous(project, member.employee_no, node, str(actor.actor_ref))
                 if anonymous_360:
                     targets = [{"display_name": "360°评估人"}]
@@ -8876,7 +8913,9 @@ async def project_management_reminder_people(
     result_kind: Literal["team"] | None = Query(default=None),
     filters: str | None = None,
     employee_no: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    response: Response = None,
 ):
+    started = perf_counter()
     scope = {"employee_no": employee_no} if employee_no is not None else {}
     if filters is not None:
         from app.performance.member_filters_service import invalid_filter, parse_member_filters
@@ -8886,14 +8925,26 @@ async def project_management_reminder_people(
             projects = await _managed_completion_projects(cycle_id, context, db)
             scope["permitted_projects"] = await _filter_reminder_projects(cycle_id, projects, context, db, filters)
     scope["snapshot_cache"] = {}
+    filtered = perf_counter()
     rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=set(), **scope)
     start = (page - 1) * page_size
     selected = {row["task_id"] for row in rows[start:start + page_size]}
+    counted = perf_counter()
     avatar_bindings = []
-    display_rows = await _completion_reminder_rows(cycle_id, node_key, context, db, keyword, department, result_kind, display_task_ids=selected, candidate_task_ids=selected, avatar_bindings=avatar_bindings, **scope) if selected else []
-    items = [row for row in display_rows if row["task_id"] in selected]
+    items = []
+    if selected:
+        _enable_member_read_reuse(db)
+        with subject_read_batch(db):
+            display_rows = await _completion_reminder_rows(
+                cycle_id, node_key, context, db, keyword, department, result_kind,
+                display_task_ids=selected, candidate_task_ids=selected, avatar_bindings=avatar_bindings, **scope,
+            )
+        items = [row for row in display_rows if row["task_id"] in selected]
+    assembled = perf_counter()
     await hydrate_task_people_rows(db, items, context=context)
     await hydrate_avatar_bindings(db, avatar_bindings)
+    _set_review_server_timing(response, reminder_filter=filtered - started, reminder_count=counted - filtered,
+                              reminder_page=assembled - counted, reminder_identity=perf_counter() - assembled)
     from app.performance.batch_reminders import can_submit_reminder
 
     return {"items": items, "total": len(rows), "can_remind": can_submit_reminder(context),

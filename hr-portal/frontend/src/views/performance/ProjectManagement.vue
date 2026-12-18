@@ -487,8 +487,9 @@ const categories = computed<PerformanceReviewCategory[]>(() => managementCategor
 const activeCycle = computed(() => overview.value?.active_cycle || null)
 const selectedProject = computed(() => overview.value?.projects.find(project => project.project_id === Number(route.query.project_id)) || null)
 const memberProjectId = computed(() => selectedProject.value?.project_id ?? 0)
+const filterCycleId = computed(() => activeCycle.value?.cycle_id || 0)
 function filterOptionsProvider(overview: boolean) {
-  const cycleId = activeCycle.value?.cycle_id || 0
+  const cycleId = filterCycleId.value
   const scope = { ...managementScope.value }
   const loadCandidates = overview ? undefined : memberCandidateLoader.value
   return (key?: string, keyword?: string, selectedValues?: string[]) => {
@@ -503,8 +504,8 @@ function filterOptionsProvider(overview: boolean) {
 const analysisFilterOptionsProvider = computed(() => filterOptionsProvider(false))
 const overviewFilterOptionsProvider = computed(() => filterOptionsProvider(true))
 function filterPresetProvider(overview: boolean) {
-  const cycleId = activeCycle.value?.cycle_id || 0
-  const projectId = selectedProject.value?.project_id
+  const cycleId = filterCycleId.value
+  const projectId = memberProjectId.value
   const scope = { cycle_id: cycleId, source: 'management' as const, management_role: managementScope.value.management_role, ...(projectId ? { project_id: projectId } : {}), overview, ...(!overview ? { member_list: true } : {}) }
   return {
     list: () => performanceFilterPresetApi.list(scope),
@@ -584,7 +585,7 @@ const revieweeAddOpen = ref(false)
 const viewRefreshKey = ref(0)
 const contentKey = computed(() => `${scopeKey.value}:${viewRefreshKey.value}`)
 const memberCandidateLoader = computed(() => {
-  const cycleId = activeCycle.value?.cycle_id || 0
+  const cycleId = filterCycleId.value
   const scope = { ...managementScope.value }
   const cacheKey = ['member-filter-candidates', contentKey.value, employeeSwitchEpoch.value, projectContext.cacheVersion, projectContext.teamReviewVersion]
   return () => projectContext.loadTeamReview(cacheKey, () => projectManagementApi.warmMemberFilterCandidates(cycleId, scope))

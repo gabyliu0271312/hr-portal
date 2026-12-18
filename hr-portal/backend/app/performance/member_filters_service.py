@@ -310,6 +310,25 @@ def filter_member_rows(items, filters, schema):
     return [item for item in items if matches_row(item)]
 
 
+def _uses_member_values(field, configured, needle, selected_values):
+    key = field["key"]
+    if key in configured and key.startswith(("rating:", "history_rating:")):
+        return False
+    if field["options"] and (key.startswith("stage:") or key in FIXED_OPTION_FIELDS):
+        return False
+    return field["kind"] != "person" or bool(needle or selected_values)
+
+
+def needs_member_candidates(schema, key, keyword, selected_values):
+    if key is None:
+        return True
+    field = next((item for item in member_filter_fields(schema) if item["key"] == key), None)
+    if not field:
+        invalid_filter()
+    configured = {item["key"] for item in schema.get("_filter_fields", ())}
+    return _uses_member_values(field, configured, (keyword or "").strip(), selected_values)
+
+
 def member_filter_options(items, schema, *, key=None, keyword=None, selected_values=(), keys=None):
     fields = member_filter_fields(schema, items)
     if keys is not None:
@@ -322,11 +341,7 @@ def member_filter_options(items, schema, *, key=None, keyword=None, selected_val
     values = [member_filter_values(item, management=bool(schema.get("_management_filter_fields"))) for item in items]
     configured = {field["key"] for field in schema.get("_filter_fields", [])}
     for field in fields:
-        if field["key"] in configured and field["key"].startswith(("rating:", "history_rating:")):
-            continue
-        if field["key"].startswith("stage:") and field["options"]:
-            continue
-        if field["key"] in FIXED_OPTION_FIELDS and field["options"]:
+        if not _uses_member_values(field, configured, needle, selected_values):
             continue
         if field["kind"] == "sequence":
             roots = {}
@@ -351,8 +366,6 @@ def member_filter_options(items, schema, *, key=None, keyword=None, selected_val
             continue
         if schema.get("_exact_department_path") and field["key"] in {"department", "department_path"}:
             field["options"] = _department_path_tree(values, field["key"], needle)
-            continue
-        if field["kind"] == "person" and not needle and not selected_values:
             continue
         options = {}
         for row in values:

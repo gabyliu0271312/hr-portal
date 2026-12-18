@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { hasCompleteScopeRule, performanceFocusGroupApi, toFeishuScopes } from '@/api/performance'
-import type { PerformanceAudienceGroup, PerformanceEvaluatorOptions, PerformanceHrbpOrganizationNode } from '@/api/performance'
+import type { PerformanceAudienceGroup, PerformanceFocusGroupOptions, PerformanceHrbpOrganizationNode } from '@/api/performance'
 import PerformanceDialogShell from '../PerformanceDialogShell.vue'
 import PerformanceAudienceRuleEditor from '../PerformanceAudienceRuleEditor.vue'
 import PerformanceScopeCount from '../PerformanceScopeCount.vue'
@@ -21,7 +21,7 @@ const emit = defineEmits<{
 
 const allowedScopeFields = ['department', 'employee', 'employee_type', 'directLeader', 'superior', 'hire_date', 'employment_status', 'departure_date', 'job_family', 'position_level'] as const
 
-const options = ref<PerformanceEvaluatorOptions | null>(null)
+const options = ref<PerformanceFocusGroupOptions | null>(null)
 const loadingOptions = ref(false)
 const scopeError = ref('')
 /** 提交校验失败时置真，触发规则编辑器行内必填红框；规则补全后自动消除 */

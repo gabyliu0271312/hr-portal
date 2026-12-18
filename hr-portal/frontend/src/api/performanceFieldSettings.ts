@@ -19,7 +19,7 @@ export async function getPerformanceEmployeeTypes(): Promise<{ value: string; la
 
 export type PerformanceFilterConditionUpdate = Pick<PerformanceFilterCondition, 'filter_key' | 'default'>
 
-const filterConditionsScope = () => JSON.stringify([getToken(), employeeSwitchEpoch.value])
+const filterConditionsScope = () => JSON.stringify([getToken('performance'), employeeSwitchEpoch.value])
 export const performanceFilterConditionsRevision = ref(0)
 let filterConditionsCache: { scope: string; expiresAt: number; items: PerformanceFilterCondition[] } | undefined
 let filterConditionsRequest: { scope: string; promise: Promise<PerformanceFilterCondition[]> } | undefined
