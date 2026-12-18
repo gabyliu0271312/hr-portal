@@ -40,6 +40,38 @@ async def test_rule_members_round_trip_keeps_switched_targets_hidden(monkeypatch
     audit.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_filter_people_use_only_roles_of_visible_group_members(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.performance import focus_group_members_router as routes
+
+    group = SimpleNamespace(employee_nos=["A", "B", "C"])
+    people = [SimpleNamespace(employee_no=no, display_name="name" + no, direct_supervisor_employee_no=leader,
+                              portal_user_id=i) for i, (no, leader) in enumerate([("A", "D"), ("B", "D"), ("C", "B"), ("D", "D")], 1)]
+    monkeypatch.setattr(routes, "_cycle", AsyncMock(return_value=SimpleNamespace(cycle_ref="cycle")))
+    monkeypatch.setattr(routes, "_group", AsyncMock(return_value=group))
+    monkeypatch.setattr(routes, "_visible_nos", AsyncMock(return_value={"C", "D"}))
+    monkeypatch.setattr(routes, "_snapshot_people", AsyncMock(return_value=people))
+    monkeypatch.setattr(routes, "hydrate_avatar_rows", AsyncMock())
+    added = {"A": {"added_by_type": "EMPLOYEE", "added_by_ref": "D"},
+             "C": {"added_by_type": routes.SUBJECT_TYPE_PORTAL_USER, "added_by_ref": "1"}}
+    monkeypatch.setattr(routes, "_member_added_by", AsyncMock(return_value=added))
+    for field, expected in [("leaderIds", "B"), ("operator_ids", "A")]:
+        result = await routes.search_focus_group_filter_people(1, 1, field, "name", object(), AsyncMock())
+        assert [row["value"] for row in result] == [expected]
+    monkeypatch.setattr(routes, "_members", lambda *args, **kwargs: {"people": [{"value": "C"}]})
+    for value, count in [("1", 0), ("A", 1)]:
+        result = await routes.get_focus_group_members(1, 1, object(), AsyncMock(), filters='{"operator_ids":["' + value + '"]}')
+        assert result["total"] == count
+    monkeypatch.setattr(routes, "_visible_nos", AsyncMock(return_value={"D"}))
+    assert await routes.search_focus_group_filter_people(1, 1, "leaderIds", "name", object(), AsyncMock()) == []
+    monkeypatch.setattr(routes, "_visible_nos", AsyncMock(side_effect=HTTPException(403)))
+    with pytest.raises(HTTPException) as exc:
+        await routes.search_focus_group_filter_people(1, 1, "operator_ids", "name", object(), AsyncMock())
+    assert exc.value.status_code == 403
+
+
 def test_parse_member_filters_accepts_measured_contract():
     raw = (
         '{"leaderIds":["E1"],"departmentIds":["技术中台/效率工具组"],'

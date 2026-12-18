@@ -2454,6 +2454,46 @@ async def test_draft_admin_own_audience(cycle_adjustment_sqlite, monkeypatch):
         assert created.json()["evaluated_count"] == (await client.get(f"/performance/projects/{project_id}")).json()["evaluated_count"] == 1
 
 
+@pytest.mark.asyncio
+async def test_project_flow_keeps_private_calibration_when_another_node_changes(cycle_adjustment_sqlite, monkeypatch):
+    from dataclasses import replace
+    from fastapi import HTTPException
+    from unittest.mock import AsyncMock
+    from app.performance import projects_router as routes
+
+    data = cycle_adjustment_sqlite
+    target = data.projects[0]
+    target.status = "DRAFT"
+    condition = {"field": "employee", "operator": "INCLUDE", "values": ["A", "KEEP1"]}
+    flow = _calibration_rule_settings({"scope": "RULE", "scope_groups": [{"conditions": [condition]}]})
+    target.settings = {"flow_settings": flow}
+    data.session.flush()
+    db = data.db
+    db.get = AsyncMock(side_effect=data.session.get)
+    db.refresh = AsyncMock(side_effect=lambda row, **kw: data.session.refresh(row))
+    db.commit = db.flush
+    monkeypatch.setattr(PerformanceProjectService, "_validate_manual_opening_policy", AsyncMock())
+    monkeypatch.setattr(routes, "queue_okr_people", lambda people: None)
+    account = replace(context("performance.cycles.manage"), effective_employee_no="A")
+    original = PerformanceProjectService.serialize(target)["flow_settings"]["node_settings"]["calibration-1"]
+    visible = await routes.get_project(1, account, db)
+    nodes = visible.flow_settings["node_settings"]
+    assert nodes["calibration-1"]["calibration"]["phases"][0]["rules"][0]["scope_groups"][0]["conditions"][0]["values"] == ["KEEP1"]
+    nodes["result_view-2"] = {"result_view": {"automatic_enabled": True}}
+    patch = routes.ProjectPatchPayload(flow_settings=visible.flow_settings, calibration_base_digest=visible.calibration_base_digest)
+    await routes.update_project(1, patch, account, db)
+    data.session.expire_all()
+    saved = target.settings["flow_settings"]["node_settings"]
+    assert saved["calibration-1"] == original and saved["result_view-2"]["result_view"]["automatic_enabled"]
+    reopened = await routes.get_project(1, account, db)
+    assert reopened.flow_settings["node_settings"]["calibration-1"] == nodes["calibration-1"]
+    for invalid in ({}, original, {"calibration": {"phases": []}}):
+        nodes["calibration-1"] = invalid
+        with pytest.raises(HTTPException) as exc:
+            await routes.update_project(1, routes.ProjectPatchPayload(flow_settings=visible.flow_settings), account, db)
+        assert exc.value.status_code == 403
+
+
 def test_project_settings_hide_targets_not_calibrators():
     from app.performance.self_exclusion import visible_project_settings
     groups = [{"conditions": [{"field": "employee", "values": ["A", "B", "C"]}]}]

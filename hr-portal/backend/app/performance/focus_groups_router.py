@@ -250,10 +250,15 @@ class FocusGroupPersonOption(PersonAvatarFields):
     email: str | None = None
 
 
+class FocusGroupRolePerson(FolloweePerson):
+    sub_label: str
+
+
 class FocusGroupOptionsOut(BaseModel):
     fields: list[dict[str, Any]]
     organization_tree: list[dict[str, Any]]
     people: list[FocusGroupPersonOption]
+    role_people: list[FocusGroupRolePerson]
     employee_types: list[dict[str, str]]
     employment_statuses: list[dict[str, str]]
     job_families: list[dict[str, str]]
@@ -457,8 +462,8 @@ def _hidden_rule(scope, excluded):
 def _visible_group(group, excluded, schema=FocusGroupOut):
     result = schema.model_validate(group)
     result.employee_nos = [no for no in result.employee_nos if no not in excluded]
-    if _hidden_rule(result.scope, excluded):
-        result.scope = None
+    if result.scope:
+        result.scope = [conditions for conditions in result.scope if not _hidden_rule([conditions], excluded)] or None
     return result
 
 
@@ -467,6 +472,7 @@ async def _resolved_employee_nos(
     cycle: PerformanceCycle,
     payload: FocusGroupPayload,
     excluded,
+    protected=(),
 ) -> list[str]:
     if _hidden_rule(payload.scope, excluded) or any(no.strip() in excluded for no in payload.employee_nos):
         raise HTTPException(403, "包含无权维护的成员")
@@ -474,7 +480,7 @@ async def _resolved_employee_nos(
         return payload.employee_nos
     if payload.scope is None:
         raise HTTPException(status_code=422, detail="按规则维护人员范围时必须配置人员范围规则")
-    rules = _normalize_resolve_rules(payload.scope)
+    rules = _normalize_resolve_rules([*protected, *payload.scope])
     try:
         matched, _, _ = await PerformanceProjectService(db).preview_people(
             cycle,
@@ -483,7 +489,7 @@ async def _resolved_employee_nos(
         )
     except ProjectValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return [person.employee_no for person in matched]
+    return [person.employee_no for person in matched if person.employee_no not in excluded]
 
 
 async def _cycle_people(db: AsyncSession, cycle: PerformanceCycle) -> list[PerformanceAuthorizationSnapshotPerson]:
@@ -537,6 +543,7 @@ class _FocusGroupOptionsService(PerformanceProjectService):
     async def _cycle_snapshot_people(self, cycle):
         if getattr(self, "_snapshot_cycle", None) is not cycle:
             snapshot, people = await super()._cycle_snapshot_people(cycle)
+            self.role_people = people
             self._snapshot_rows = snapshot, [p for p in people if p.employee_no not in self.excluded]
             self._snapshot_cycle = cycle
         return self._snapshot_rows
@@ -598,6 +605,11 @@ async def focus_group_options(
         ],
         organization_tree=options["organization_tree"],
         people=person_options,
+        role_people=[
+            FocusGroupRolePerson(value=p.employee_no, label=p.display_name, sub_label=_person_option(p).sub_label)
+            for p in service.role_people
+        ] if (FOCUS_GROUP_PERMISSION in context.permission_codes and context.management_role is None
+              and not context.switch_session_id and not context.operator_user_id) else [],
         employee_types=options["employee_types"],
         employment_statuses=options["employment_statuses"],
         job_families=options["job_families"],
@@ -884,10 +896,23 @@ async def update_focus_group(
     ):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="人员组创建后不可修改人员范围设置方式")
     excluded = await excluded_employee_nos(db, context, cycle.cycle_ref)
-    if _hidden_rule(group.scope, excluded):
-        raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
-    employee_nos = await _resolved_employee_nos(db, cycle, payload, excluded)
-    employee_nos = [no for no in group.employee_nos or [] if no in excluded] + [no for no in employee_nos if no not in excluded]
+    protected = [conditions for conditions in group.scope or [] if _hidden_rule([conditions], excluded)]
+    preserve_scope = False
+    if protected:
+        visible = _visible_group(group, excluded)
+        if (payload.tab != group.tab or _hidden_rule(payload.scope, excluded)
+                or ("employee_nos" in payload.model_fields_set and payload.employee_nos != visible.employee_nos)
+                or ("scope" in payload.model_fields_set and bool(payload.scope) != bool(visible.scope))):
+            raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+        preserve_scope = not payload.scope or _normalize_resolve_rules(payload.scope) == _normalize_resolve_rules(visible.scope)
+    if preserve_scope:
+        payload.scope = group.scope
+        employee_nos = group.employee_nos
+    else:
+        matched = await _resolved_employee_nos(db, cycle, payload, excluded, protected)
+        employee_nos = [no for no in group.employee_nos or [] if no in excluded] + matched
+        if protected:
+            payload.scope = [*protected, *payload.scope]
     duplicate = await db.scalar(
         select(PerformanceFocusGroup).where(
             PerformanceFocusGroup.cycle_ref == cycle.cycle_ref,

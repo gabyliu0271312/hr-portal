@@ -136,6 +136,16 @@ describe('PerformanceProjectSettings filter', () => {
     } finally { lookup.mockRestore(); wrapper.unmount() }
   })
 
+  it('retains listed administrators even when the cycle member search excludes them', async () => {
+    const lookup = vi.spyOn(performanceCycleApi, 'listPeoplePage').mockResolvedValue({ items: [], total: 0, offset: 0, limit: 20 })
+    const wrapper = mountSettings()
+    try {
+      await wrapper.get('.filter-trigger').trigger('click')
+      const field = wrapper.findAllComponents(PerformanceFilterField).map(item => item.props('field')).find(item => item.type === 'person')
+      expect(field?.type === 'person' && await field.loadOptions?.('E1')).toEqual([expect.objectContaining({ value: 'E1', label: '张三' })])
+    } finally { lookup.mockRestore(); wrapper.unmount() }
+  })
+
   it('filters by administrator employee number', async () => {
     const wrapper = mountSettings()
     await wrapper.get('.filter-trigger').trigger('click')

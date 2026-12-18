@@ -7407,7 +7407,16 @@ async def update_project(
             continue
         if data[key] != safe_input[key]:
             raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
-        if stored[key] != projected[key]:
+        if key == "flow_settings" and stored[key] != projected[key]:
+            nodes = (data[key] or {}).get("node_settings") or {}
+            for node_id, node in stored[key]["node_settings"].items():
+                visible = projected[key]["node_settings"][node_id].get("calibration")
+                if node.get("calibration") == visible:
+                    continue
+                if not isinstance(nodes.get(node_id), dict) or nodes[node_id].get("calibration") != visible:
+                    raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
+                nodes[node_id]["calibration"] = node["calibration"]
+        elif stored[key] != projected[key]:
             if data[key] != projected[key]:
                 raise HTTPException(403, "PROJECT_DATA_FORBIDDEN")
             data[key] = stored[key]
