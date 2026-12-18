@@ -764,12 +764,16 @@ async def test_dynamic_upsert_append_only_skips_updates_and_deletes(monkeypatch)
     )
 
     try:
-        await sync_service._dynamic_upsert(
+        result = FakeResult()
+        result.rowcount = 0
+        db.results.append(result)
+        written = await sync_service._dynamic_upsert(
             table_name,
             [{"employee_no": "E001", "amount": "10"}],
             db,
             ingestion_mode="append",
         )
+        assert written == 0
     finally:
         if old_model is None:
             DATA_TABLES.pop(table_name, None)

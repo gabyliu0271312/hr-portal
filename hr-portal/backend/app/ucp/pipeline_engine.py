@@ -1402,7 +1402,7 @@ async def _execute_resource_step(
             if step_config.get("_snapshot_scope"):
                 from app.ucp.pipeline_template import report_snapshot_scope
 
-                if (not resource.is_active or step_config["_snapshot_scope"] != report_snapshot_scope(resource, data_object)
+                if (resource.status != 1 or step_config["_snapshot_scope"] != report_snapshot_scope(resource, data_object)
                         or step_config.get("params") or not report_config["object_config"].get("report_id")):
                     raise ValueError("快照来源范围已变化或有参数覆盖，请核对来源对象")
             mapping_rules = _resource_mapping_rules(data_object.field_mapping)

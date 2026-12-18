@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable
 
-from sqlalchemy import and_, desc, event as sqlalchemy_event, select
+from sqlalchemy import and_, desc, event as sqlalchemy_event, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session as SyncSession
 
@@ -723,10 +724,20 @@ async def _run_pipeline_in_background(
 
             event = await bg_db.get(UcpEvent, event_db_id)
             if event is not None:
-                delivery_statuses = list((await bg_db.execute(
-                    select(UcpEventDelivery.status).where(UcpEventDelivery.event_id == event_db_id)
-                )).scalars())
-                event.status = aggregate_event_delivery_status(delivery_statuses)
+                if event_snapshot and success:
+                    await bg_db.execute(update(UcpEventDelivery).where(
+                        UcpEventDelivery.event_id == event_db_id,
+                        UcpEventDelivery.trigger_code == trigger_code,
+                        UcpEventDelivery.status == 'FAILED',
+                        UcpEventDelivery.next_retry_at.is_not(None),
+                    ).values(next_retry_at=None))
+                    event.status = EVENT_STATUS_COMPLETED
+                    event.error_code = event.error_message = None
+                else:
+                    delivery_statuses = list((await bg_db.execute(
+                        select(UcpEventDelivery.status).where(UcpEventDelivery.event_id == event_db_id)
+                    )).scalars())
+                    event.status = aggregate_event_delivery_status(delivery_statuses)
                 if event.status == EVENT_STATUS_COMPLETED:
                     event.completed_at = datetime.now(timezone.utc)
                 elif event.status in {EVENT_STATUS_FAILED, EVENT_STATUS_DEAD_LETTER}:
@@ -768,10 +779,9 @@ async def _run_pipeline_in_background(
                 )
             await bg_db.commit()
     except Exception as exc:  # noqa: BLE001
-        logger.exception(
-            "background pipeline failed: pipeline=%s run_id=%s",
-            pipeline_code, run_id,
-        )
+        failure_message = "流程数据库操作失败" if isinstance(exc, SQLAlchemyError) else str(exc)
+        logger.error("background pipeline failed: pipeline=%s run_id=%s error=%s",
+                     pipeline_code, run_id, type(exc).__name__)
         try:
             async with get_session_factory()() as recovery_db:
                 from app.ucp.event_reliability import mark_delivery_failed
@@ -783,8 +793,8 @@ async def _run_pipeline_in_background(
                         recovery_db,
                         delivery,
                         error_code="PIPELINE_EXECUTION_EXCEPTION",
-                        error_message=str(exc),
-                        retryable=_is_retryable_pipeline_failure(str(exc)),
+                        error_message=failure_message,
+                        retryable=_is_retryable_pipeline_failure(failure_message),
                     )
                 event = await recovery_db.get(UcpEvent, event_db_id)
                 if event is not None:
@@ -796,12 +806,12 @@ async def _run_pipeline_in_background(
                     dead_letter = delivery is not None and delivery.status == "DEAD_LETTER"
                     event.status = EVENT_STATUS_DEAD_LETTER if dead_letter else EVENT_STATUS_FAILED
                     event.error_code = "PIPELINE_EXECUTION_EXCEPTION"
-                    event.error_message = str(exc)[:1000]
+                    event.error_message = failure_message[:1000]
                     if batch is not None:
-                        mark_ingest_batch_failed(batch, str(exc), dead_letter=dead_letter)
+                        mark_ingest_batch_failed(batch, failure_message, dead_letter=dead_letter)
                 await recovery_db.commit()
-        except Exception:  # noqa: BLE001
-            logger.exception("failed to persist background pipeline failure: run_id=%s", run_id)
+        except Exception as recovery_error:  # noqa: BLE001
+            logger.error("failed to persist background pipeline failure: run_id=%s error=%s", run_id, type(recovery_error).__name__)
 
 
 async def process_event_pipeline(

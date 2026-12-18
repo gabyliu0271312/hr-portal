@@ -75,7 +75,7 @@ async def test_locked_snapshot_requires_bound_delivery_and_complete_original_bat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['ok', 'bad_signature', 'unsigned', 'manual', 'wrong_mapping', 'required', 'short_write', 'deleted'])
+@pytest.mark.parametrize('case', ['ok', 'legacy_ingress', 'bad_signature', 'unsigned', 'manual', 'wrong_mapping', 'required', 'short_write', 'deleted'])
 async def test_allocation_signed_ingress_to_original_pipeline(monkeypatch, case):
     import hashlib
     import hmac
@@ -129,10 +129,14 @@ async def test_allocation_signed_ingress_to_original_pipeline(monkeypatch, case)
     monkeypatch.setattr(route, 'receive_event', receive)
     monkeypatch.setattr(route, 'reserve_ingest_batch', reserve)
     request = SimpleNamespace(headers=headers)
-    if case == 'bad_signature':
+    if case == 'legacy_ingress':
+        ingress['timestamp_tolerance_seconds'] = ingress.pop('max_timestamp_diff_seconds')
+    if case in ('bad_signature', 'legacy_ingress'):
         with pytest.raises(HTTPException) as exc:
             await route.receive_resource_webhook(resource.resource_code, request, db)
-        assert exc.value.status_code == 401 and not event.metadata_
+        assert exc.value.status_code == (401 if case == 'bad_signature' else 409)
+        assert not event.metadata_
+        route.process_event_pipeline.assert_not_awaited()
         return
     await route.receive_resource_webhook(resource.resource_code, request, db)
     step = dict(step_id='sink', type='WAREHOUSE_ASSET_SINK', target_asset=batch.target_asset, write_mode='period_full_snapshot',
@@ -151,7 +155,7 @@ async def test_allocation_signed_ingress_to_original_pipeline(monkeypatch, case)
     db.scalar.side_effect = [pipeline, resource]
     if case == 'required':
         step['mapping'].append(dict(source='not_returned', target='employee', required=True))
-    db.execute.side_effect = [None, None, [], SimpleNamespace(scalar_one_or_none=lambda: None), _Result(['SUCCESS'])]
+    db.execute.side_effect = [None, None, [], SimpleNamespace(scalar_one_or_none=lambda: None), _Result(['FAILED', 'SUCCESS'])]
     db.commit.reset_mock()
     monkeypatch.setattr('app.core.db.get_session_factory', lambda: lambda: _SessionContext(db))
     monkeypatch.setattr('app.ucp.warehouse_ingest_service.get_ingest_batch_for_event', AsyncMock(return_value=batch))
@@ -174,6 +178,8 @@ async def test_allocation_signed_ingress_to_original_pipeline(monkeypatch, case)
         trigger_code=trigger, delivery_id=2)
     if case == 'ok':
         assert batch.status == 'SUCCEEDED' and batch.written_rows == 2
+        assert event.status == 'COMPLETED' and event.error_message is None
+        assert db.execute.await_args.args[0].is_update
         assert db.commit.await_count == 2
         enqueue.assert_awaited_once()
         args = write.await_args.kwargs
@@ -217,6 +223,9 @@ class _Session:
 
     async def execute(self, _statement):
         return _Result([self.delivery.status])
+
+    async def flush(self):
+        return None
 
     async def commit(self):
         return None
@@ -288,6 +297,21 @@ async def test_background_ingest_transitions_to_succeeded_and_publishes_asset_ev
     assert delivery.status == "SUCCESS"
     assert enqueued and enqueued[0]["dedup_key"] == "warehouse:9:emp_monthly_allocation:batch-1"
     assert enqueued[0]["payload"]["affected_row_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_background_database_failure_hides_statement_and_parameters(monkeypatch, caplog):
+    from sqlalchemy.exc import IntegrityError
+    from unittest.mock import AsyncMock
+    from app.ucp import event_bus, pipeline_engine
+
+    batch, delivery = _setup(monkeypatch, execution=None)
+    error = IntegrityError('INSERT private_table', {'value': 'private_value'}, Exception('constraint'))
+    monkeypatch.setattr(pipeline_engine, 'execute_pipeline', AsyncMock(side_effect=error))
+    await _run_background(event_bus)
+    assert batch.status == 'FAILED' and delivery.next_retry_at
+    assert batch.error_summary == delivery.error_message == '流程数据库操作失败'
+    assert 'private_table' not in caplog.text and 'private_value' not in caplog.text
 
 
 @pytest.mark.asyncio

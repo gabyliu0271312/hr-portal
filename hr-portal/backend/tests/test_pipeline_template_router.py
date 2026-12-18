@@ -30,6 +30,28 @@ async def test_duplicate_template_create_returns_conflict(monkeypatch):
     assert error.value.status_code == 409
 
 
+@pytest.mark.asyncio
+async def test_template_history_get_only_returns_version_metadata(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    app = FastAPI()
+    app.include_router(pipeline_templates.router)
+    route = next(r for r in pipeline_templates.router.routes if r.endpoint is pipeline_templates.route_template_versions)
+    app.dependency_overrides[pipeline_templates.get_session] = lambda: None
+    app.dependency_overrides[next(d.call for d in route.dependant.dependencies if d.name == '_user')] = lambda: object()
+    version = SimpleNamespace(id=7, template_id=1, version='1.0.1', change_note='保存', created_by='owner',
+                              created_at=None, nodes_json=[{'config': 'private'}], edges_json=[])
+    listing = AsyncMock(side_effect=[[version], []])
+    monkeypatch.setattr(pipeline_templates, 'list_versions', listing)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.get('/pipeline-templates/PROBE/versions')
+        assert response.status_code == 200
+        assert response.json() == {'items': [{'id': 7, 'template_id': 1, 'version': '1.0.1',
+                                             'change_note': '保存', 'created_by': 'owner', 'created_at': None}]}
+        assert (await client.get('/pipeline-templates/PROBE/versions')).json() == {'items': []}
+
+
 def test_warehouse_sink_rejects_period_snapshot_without_period_field():
     from app.ucp.pipeline_template import PipelineTemplateError, validate_graph
 
