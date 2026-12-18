@@ -1,5 +1,7 @@
 ﻿# AGENTS.md：开发前必读入口
 
+所有任务开工前先遵循仓库级 [Git 并行开发与合并](CLAUDE.md#git-并行开发与合并) 规范，再核对下列模块要求。
+
 本仓库存在长期分阶段开发的 Spec。任何模型/开发者开始改代码前，必须先确认是否涉及以下 Spec：
 
 - specs/011-universal-connector-platform/：UCP 通用数据连接器平台建设
