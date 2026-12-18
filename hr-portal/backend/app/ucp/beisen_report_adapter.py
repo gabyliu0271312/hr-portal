@@ -16,7 +16,7 @@ DEFAULTS = {
 }
 
 
-async def beisen_report_pull_adapter(params: dict, secrets: dict, db: AsyncSession) -> AdapterResult:
+async def beisen_report_pull_adapter(params: dict, secrets: dict, db: AsyncSession, *, raw_records=False) -> AdapterResult:
     """Read one report object; endpoints are platform defaults unless controlled overrides exist."""
     del db
     object_config = params.get("object_config") if isinstance(params.get("object_config"), dict) else {}
@@ -33,7 +33,8 @@ async def beisen_report_pull_adapter(params: dict, secrets: dict, db: AsyncSessi
     }
     try:
         client = BeisenReportClient(settings, secret_map)
-        rows = await client.get_grid_data(page_size=int(object_config.get("page_size") or 1000))
+        options = {'raw_records': True} if raw_records else {}
+        rows = await client.get_grid_data(page_size=int(object_config.get("page_size") or 1000), **options)
         return AdapterResult(
             status="success", data=rows, row_count=len(rows), success_count=len(rows),
             snapshot_evidence=getattr(client, "snapshot_evidence", None),

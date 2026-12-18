@@ -122,11 +122,11 @@
               </template>
             </template>
             <template v-else-if="(selectedNode.type as string) === 'CONNECTOR'">
-              <el-form-item label="系统"><el-select :model-value="selectedNode.config?.system_id" @change="(v: any) => { if (selectedNode) { const cfg = selectedNode.config || {}; cfg.system_id = v; cfg.system_code = systems.find(x=>x.id===v)?.system_code || ''; selectedNode.config = cfg } }" clearable placeholder="选择系统" style="width:100%"><el-option v-for="s in systems" :key="s.id" :label="`${s.system_code} - ${s.system_name}`" :value="s.id" /></el-select></el-form-item>
+              <el-form-item label="系统"><el-select :model-value="selectedNode.config?.system_id" @change="selectConnectorSystem" clearable placeholder="选择系统" style="width:100%"><el-option v-for="s in systems" :key="s.id" :label="`${s.system_code} - ${s.system_name}`" :value="s.id" /></el-select></el-form-item>
               <el-form-item label="资源"><el-select :model-value="selectedNode.config?.resource_id" @change="selectConnectorResource" clearable placeholder="选择资源" style="width:100%" :loading="resourcesLoading"><el-option v-for="r in resourcesOf(selectedNode.config?.system_id as number | null | undefined)" :key="r.id" :label="`${r.resource_code} - ${r.resource_name}`" :value="r.id" /></el-select></el-form-item>
               <el-form-item v-if="selectedNode.config?.adapter_code === 'FEISHU_BITABLE_PULL_ADAPTER'" label="数据对象"><el-select v-model="selectedNode.config.bitable_table_id" clearable filterable placeholder="选择具体多维表格" style="width:100%" @visible-change="(v: boolean) => v && selectedNode && loadBitableTablesForNode(Number(selectedNode.config?.resource_id) || null)" @change="selectBitableTableForNode"><el-option v-for="item in bitableTableOptions" :key="item.id" :label="`${item.object_code} - ${item.object_name}`" :value="item.id" /></el-select></el-form-item>
-              <el-form-item v-if="selectedNode.config?.adapter_code === 'BEISEN_REPORT_PULL_ADAPTER'" label="北森报表"><el-select v-model="selectedNode.config.data_object_id" clearable filterable placeholder="选择待入职人员报表" style="width:100%" @visible-change="(v: boolean) => v && selectedNode && loadResourceDataObjects(Number(selectedNode.config?.resource_id) || null)" @change="selectBeisenDataObject"><el-option v-for="item in resourceDataObjects" :key="item.id" :label="`${item.object_code} - ${item.object_name}`" :value="item.id" /></el-select></el-form-item>
-              <el-form-item label="????"><el-input :model-value="connectorParamsText" @update:model-value="updateConnectorParams" type="textarea" :rows="3" placeholder="{&quot;key&quot;: &quot;value&quot;}" /></el-form-item>
+              <el-form-item v-if="selectedNode.config?.adapter_code === 'BEISEN_REPORT_PULL_ADAPTER'" label="北森报表"><el-select v-model="selectedNode.config.data_object_id" clearable filterable placeholder="选择来源报表" style="width:100%" @visible-change="(v: boolean) => v && selectedNode && loadResourceDataObjects(Number(selectedNode.config?.resource_id) || null)" @change="selectBeisenDataObject"><el-option v-for="item in resourceDataObjects" :key="item.id" :label="`${item.object_code} - ${item.object_name}`" :value="item.id" /></el-select></el-form-item>
+              <el-form-item label="请求参数"><el-input :model-value="connectorParamsText" @update:model-value="updateConnectorParams" type="textarea" :rows="3" placeholder="{&quot;key&quot;: &quot;value&quot;}" /></el-form-item>
             </template>
             <template v-else-if="(selectedNode.type as string) === 'CAPABILITY'">
               <el-form-item label="系统"><el-select :model-value="selectedNode.config?.system_id" clearable placeholder="选择系统" style="width:100%" @change="selectCapabilitySystem"><el-option v-for="item in capabilitySystems" :key="item.system_id" :label="item.system_name" :value="item.system_id" /></el-select></el-form-item>
@@ -146,6 +146,9 @@
               <el-form-item label="Offer 字段映射"><div class="field-mappings"><div v-for="(mapping, index) in offerMappings" :key="index" class="mapping-row"><el-select v-model="mapping.source" filterable placeholder="选择 Offer 字段" style="width:130px"><el-option v-for="field in offerFieldOptions" :key="field.code" :label="field.label" :value="field.code" /></el-select><span class="mapping-arrow">→</span><el-select v-model="mapping.target" filterable placeholder="选择目标资产字段" style="width:130px"><el-option v-for="column in targetAssetColumns" :key="column.column_code" :label="column.column_label" :value="column.column_code" /></el-select><el-button link size="small" type="danger" @click="removeOfferMapping(index)"><el-icon><Delete /></el-icon></el-button></div><el-button size="small" @click="addOfferMapping">+ 添加 Offer 字段</el-button></div></el-form-item>
               <div class="text-muted">只补全空字段，北森原始字段保持优先。</div>
             </template>
+            <MasterDataSinkConfig v-else-if="selectedNode.type === 'MASTER_DATA_SINK'"
+              :key="`${selectedNode.id}:${masterRefresh}`" v-model="selectedNode.config" :source="masterSource(selectedNode)"
+              :readonly="!user.hasOp('ucp.pipelines', currentTpl ? 'U' : 'C')" @save-state="onSinkSaveState(selectedNode.id, $event)" />
             <template v-else-if="(selectedNode.type as string) === 'WAREHOUSE_ASSET_SINK'">
               <WarehouseAssetSinkConfig :key="selectedNode.id" v-model="selectedNode.config" :upstream-fields="sinkUpstreamFields" :upstream-loading="upstreamFieldsLoading" :upstream-error="upstreamFieldsError" @retry-upstream="reloadSelectedUpstreamFields" @save-state="onSinkSaveState(selectedNode.id, $event)" />
             </template>
@@ -233,6 +236,7 @@ import { listAssets, listAssetColumns, type Asset, type AssetColumn } from '@/ap
 import ScheduleSelector from '@/components/common/ScheduleSelector.vue'
 import MappingWorkspace from '@/components/mapping/MappingWorkspace.vue'
 import WarehouseAssetSinkConfig from '@/components/ucp/WarehouseAssetSinkConfig.vue'
+import MasterDataSinkConfig from '@/components/ucp/MasterDataSinkConfig.vue'
 import {
   createEmptyDocument,
   sinkMappingDraftProblems,
@@ -286,8 +290,23 @@ async function loadSystemsAndResources(): Promise<void> {
 }
 function resourcesOf(systemId: number | undefined | null): ResourceItem[] { if (!systemId) return []; return allResources.value.filter((r) => r.system_id === systemId) }
 function capabilityOptionLabel(item: any): string { return item.verification_status === 'VERIFIED' ? item.operation_name : `${item.operation_name}（待验证）` }
+function resetMasterSelection() {
+  for (const node of form.nodes) {
+    if (node.type === 'MASTER_DATA_SINK' && masterSource(node) === selectedNode.value && node.config.form_key) {
+      node.config = {}
+      ElMessage.warning('来源已变更，请重新选择人员接入目标和字段。')
+    }
+  }
+}
+function selectConnectorSystem(value: number) {
+  if (!selectedNode.value) return
+  resetMasterSelection()
+  const config = form.nodes.some(node => node.type === 'MASTER_DATA_SINK' && masterSource(node) === selectedNode.value) ? {} : selectedNode.value.config
+  selectedNode.value.config = { ...config, system_id: value, system_code: systems.value.find(item => item.id === value)?.system_code || '' }
+}
 function selectConnectorResource(value: number): void {
   if (!selectedNode.value) return
+  resetMasterSelection()
   const resource = allResources.value.find((item) => item.id === value)
   const needsObject = resource?.adapter_code === 'BEISEN_REPORT_PULL_ADAPTER' || resource?.adapter_code === 'FEISHU_BITABLE_PULL_ADAPTER'
   selectedNode.value.config = {
@@ -340,7 +359,7 @@ async function refreshConnectorFieldCatalog(): Promise<void> {
   }
 }
 function selectBitableTableForNode(): void { void refreshConnectorFieldCatalog() }
-function selectBeisenDataObject(): void { void refreshConnectorFieldCatalog() }
+function selectBeisenDataObject(): void { resetMasterSelection(); void refreshConnectorFieldCatalog() }
 function selectCapabilitySystem(value: number) { if (!selectedNode.value) return; selectedNode.value.config = { ...(selectedNode.value.config || {}), system_id: value, object_code: null, capability_id: null, capability_name: '' } }
 function selectCapabilityObject(value: string) { if (!selectedNode.value) return; selectedNode.value.config = { ...(selectedNode.value.config || {}), object_code: value, capability_id: null, capability_name: '' } }
 function selectCapabilityOperation(value: number) { if (!selectedNode.value) return; const item = capabilityCatalog.value.find(row => row.capability_id === value); if (item) selectedNode.value.config = { ...(selectedNode.value.config || {}), capability_id: value, capability_name: item.operation_name, operation_id: item.operation_id, operation_version: item.operation_version } }
@@ -385,6 +404,28 @@ const templateCodeError = computed(() => {
   if (currentTpl.value || !templateCodeTouched.value) return ''
   return /^[A-Z][A-Z0-9_]{2,63}$/.test(form.template_code) ? '' : `流程编码不符合要求：${templateCodeRequirements}`
 })
+const masterRefresh = ref(0)
+function masterSource(node: PipelineNode) {
+  if (form.nodes.length !== 3 || form.edges.length !== 2 || form.edges.some(edge => edge.condition)) return null
+  const source = findUpstreamNode(node.id)
+  return source?.type === 'CONNECTOR' && findUpstreamNode(source.id)?.type === 'START_TRIGGER' ? source : null
+}
+function nodesForSave() {
+  if (!form.nodes.some(node => node.type === 'MASTER_DATA_SINK')) return form.nodes
+  return form.nodes.map(node => {
+    if (node.type !== 'CONNECTOR') return node
+    const { system_code, output_field_catalog, ...config } = node.config
+    return { ...node, config }
+  })
+}
+function masterProblem(node: PipelineNode) {
+  const source = masterSource(node)
+  const state = sinkSaveStates[node.id]
+  if (source?.type !== 'CONNECTOR' || !source.config.resource_id || !source.config.data_object_id) return '请直接连接一个已配置报表的资源调用节点'
+  if (state?.config === node.config && !state.canSave) return state.message
+  if (node.config.input_key !== '${' + source.id + '.result.data}' || !node.config.write_mode || !node.config.form_key) return '请确认接入目标和同步方式'
+  return ''
+}
 const sinkSaveStates = reactive<Record<string, { config: Record<string, any>; canSave: boolean; message: string }>>({})
 function onSinkSaveState(nodeId: string, state: { canSave: boolean; message: string }): void {
   const node = form.nodes.find(item => item.id === nodeId)
@@ -665,11 +706,12 @@ function nodeSummaryLines(node: PipelineNode): string[] {
     const trigger = templateTriggers.value.find((item) => item.trigger_type === startTriggerMode.value) || templateTriggers.value[0]
     return [startTriggerMode.value ? startTriggerTypeLabel(startTriggerMode.value) : '尚未配置触发方式', trigger?.trigger_name || '点击节点完成配置']
   }
-  if (node.type === 'CONNECTOR') return [config.system_code || '未选择系统', config.resource_name || config.resource_code || '未选择资源']
+  if (node.type === 'CONNECTOR') return [config.system_code || systems.value.find(item => item.id === config.system_id)?.system_code || '未选择系统', config.resource_name || config.resource_code || '未选择资源']
   if (String(node.type).includes('CAPABILITY')) return [config.capability_name || config.operation_name || '未选择业务能力', config.object_code || '等待配置']
   if (node.type === 'RECORD_MERGE') return [`${Array.isArray(config.field_mapping) ? config.field_mapping.length : 0} 条合并规则`, config.primary_key || config.merge_key || '等待配置主键']
-  if (node.type === 'WAREHOUSE_ASSET_SINK') {
+  if (node.type === 'WAREHOUSE_ASSET_SINK' || node.type === 'MASTER_DATA_SINK') {
     const labels: Record<string, string> = { current_snapshot: '全量同步', incremental_upsert: '增量变更', append: '流水追加', period_full_snapshot: '期间覆盖', upsert: '追加或更新（旧版）', replace: '清表重写（待确认）' }
+    if (node.type === 'MASTER_DATA_SINK') return [config.form_key === 'people_roster' ? '创梦人力 · 人员信息' : '未选择接入目标', labels[config.write_mode] || '请选择同步方式']
     return [config.target_asset_name || config.target_asset || '未选择目标资产', labels[String(config.write_mode)] || '等待配置写入策略']
   }
   if (node.type === 'BRANCH') return [config.condition || '未设置判断条件', '配置分支路由']
@@ -697,6 +739,7 @@ async function loadBitableTablesForNode(resourceId: number | null | undefined) {
 }
 function nodeHasError(node: PipelineNode): boolean {
   const type = node.type as string
+  if (type === 'MASTER_DATA_SINK') return !!masterProblem(node)
   if (type === 'CAPABILITY') return !node.config?.capability_id
   if (type === 'TRANSFORM') {
     const config = (node.config || {}) as Record<string, any>
@@ -1000,7 +1043,7 @@ async function reloadSelectedUpstreamFields(): Promise<void> {
 }
 // 监听节点选中，同步映射
 watch(selectedNodeId, async (newId) => {
-  if (!newId) { ++upstreamFieldsRequest; upstreamFieldsLoading.value = false; upstreamFieldsError.value = ''; upstreamFields.value = []; upstreamSourceName.value = ''; transformMappingCompatibility.value = null; transformLegacyMappingSnapshot.value = null; return }
+  if (!newId || selectedNode.value?.type === 'MASTER_DATA_SINK') { ++upstreamFieldsRequest; upstreamFieldsLoading.value = false; upstreamFieldsError.value = ''; upstreamFields.value = []; upstreamSourceName.value = ''; transformMappingCompatibility.value = null; transformLegacyMappingSnapshot.value = null; return }
   await loadUpstreamFields(newId)
   if (selectedNodeId.value !== newId) return
   if (selectedNode.value?.type === 'TRANSFORM') syncTransformMappingContext()
@@ -1316,7 +1359,7 @@ function normalizeWarehouseSinkConfigs(): void {
     }
   }
 }
-async function saveTemplate(): Promise<void> { templateCodeTouched.value = true; if (templateCodeError.value) { ElMessage.error(templateCodeError.value); await nextTick(); templateCodeInput.value?.focus(); return }; if (!form.template_code || !form.name) { ElMessage.error('流程编码和名称必填'); return }; saving.value = true; try { const blockedTransform = form.nodes.find((node) => { if (node.type !== 'TRANSFORM') return false; const result = documentFromTransformConfig((node.config || {}) as Record<string, any>); return result.compatibility.writable === false && !node.config?.mapping_component }); if (blockedTransform) throw new Error(`TRANSFORM 节点 ${blockedTransform.id} 存在有损字段，已阻断保存`); normalizeTransformStorageModes(); normalizeWarehouseSinkConfigs(); const dangerous = form.nodes.filter((node) => (node.type as string) === 'WAREHOUSE_ASSET_SINK' && ['replace', 'period_full_snapshot'].includes(String(node.config?.write_mode))); if (dangerous.length) await ElMessageBox.confirm(`以下节点将执行破坏性写入：${dangerous.map((node) => `${node.id} → ${node.config?.target_asset || '未选择资产'}`).join('；')}。确认保存？`, '危险写入确认', { type: 'warning' }); if (currentTpl.value) { const saved = await pipelineTemplateApi.update(currentTpl.value.template_code, { name: form.name, description: form.description, nodes: form.nodes, edges: form.edges, change_note: form.change_note || undefined }); currentTpl.value = { ...saved, nodes: form.nodes, edges: form.edges }; form.version = saved.version; ElMessage.success('已保存，新版本已创建') } else { const created = await pipelineTemplateApi.create({ template_code: form.template_code, name: form.name, description: form.description, nodes: form.nodes, edges: form.edges }); currentTpl.value = { ...created, nodes: form.nodes, edges: form.edges }; ElMessage.success('已创建') } } catch (e: unknown) { const detail = (e as { response?: { data?: { detail?: unknown } } }).response?.data?.detail; ElMessage.error(`保存失败: ${typeof detail === 'string' ? detail : e instanceof Error ? e.message : String(e)}`) } finally { saving.value = false } }
+async function saveTemplate(): Promise<void> { templateCodeTouched.value = true; if (templateCodeError.value) { ElMessage.error(templateCodeError.value); await nextTick(); templateCodeInput.value?.focus(); return }; if (!form.template_code || !form.name) { ElMessage.error('流程编码和名称必填'); return }; saving.value = true; try { const blockedTransform = form.nodes.find((node) => { if (node.type !== 'TRANSFORM') return false; const result = documentFromTransformConfig((node.config || {}) as Record<string, any>); return result.compatibility.writable === false && !node.config?.mapping_component }); if (blockedTransform) throw new Error(`TRANSFORM 节点 ${blockedTransform.id} 存在有损字段，已阻断保存`); const master = form.nodes.find(node => node.type === 'MASTER_DATA_SINK' && masterProblem(node)); if (master) { selectedNodeId.value = master.id; throw new Error(masterProblem(master)) }; normalizeTransformStorageModes(); normalizeWarehouseSinkConfigs(); const dangerous = form.nodes.filter((node) => (node.type as string) === 'WAREHOUSE_ASSET_SINK' && ['replace', 'period_full_snapshot'].includes(String(node.config?.write_mode))); if (dangerous.length) await ElMessageBox.confirm(`以下节点将执行破坏性写入：${dangerous.map((node) => `${node.id} → ${node.config?.target_asset || '未选择资产'}`).join('；')}。确认保存？`, '危险写入确认', { type: 'warning' }); if (currentTpl.value) { const saved = await pipelineTemplateApi.update(currentTpl.value.template_code, { name: form.name, description: form.description, nodes: nodesForSave(), edges: form.edges, change_note: form.change_note || undefined }); currentTpl.value = { ...saved, nodes: form.nodes, edges: form.edges }; form.version = saved.version; ElMessage.success('已保存，新版本已创建') } else { const created = await pipelineTemplateApi.create({ template_code: form.template_code, name: form.name, description: form.description, nodes: nodesForSave(), edges: form.edges }); currentTpl.value = { ...created, nodes: form.nodes, edges: form.edges }; ElMessage.success('已创建') } } catch (e: unknown) { const response = (e as { response?: { status: number; data?: { detail?: unknown } } }).response; if (response && [403, 409, 422].includes(response.status)) masterRefresh.value++; const detail = response?.data?.detail; ElMessage.error(`保存失败: ${typeof detail === 'string' ? detail : e instanceof Error ? e.message : String(e)}`) } finally { saving.value = false } }
 
 const dryRunVisible = ref(false)
 const dryRunResult = ref<Awaited<ReturnType<typeof ucpApi.runPipeline>> | null>(null)

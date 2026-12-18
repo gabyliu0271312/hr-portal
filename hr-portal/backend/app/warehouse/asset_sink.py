@@ -116,8 +116,12 @@ class WarehouseAssetSink:
             from app.data.dynamic_loader import register_source_table_model
             await register_source_table_model(self.db, target_asset, force=True)
         model = DATA_TABLES.get(target_asset)
-        if model is None:
+        if model is None or require_warehouse_table(model.__table__.name) != target_asset:
             raise ValueError("目标数据资产物理表不可用")
+        if not await self.db.scalar(text(
+            "SELECT relkind IN ('r', 'p') FROM pg_catalog.pg_class WHERE oid = to_regclass(:target)"
+        ), {"target": model.__table__.fullname}):
+            raise ValueError("资产写入仅支持已登记的物理表")
         if any(value is None and not model.__table__.c[key].nullable for row in clean_rows for key, value in row.items()):
             raise ValueError("非空字段不能清空")
         extra = {}

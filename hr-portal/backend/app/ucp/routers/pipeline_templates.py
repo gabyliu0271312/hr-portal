@@ -57,15 +57,35 @@ def _error(error: PipelineTemplateError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(error))
 
 
+@router.get('/pipeline-templates/_meta/master-targets')
+async def master_targets(resource_id: int, data_object_id: int, db: AsyncSession = Depends(get_session),
+                         user=Depends(require_op('ucp.pipelines', 'V'))):
+    from app.ucp.master_target import target_for
+    try:
+        result = await target_for(db, user, resource_id, data_object_id)
+    except HTTPException as exc:
+        if isinstance(exc.detail, dict):
+            raise HTTPException(exc.status_code, exc.detail['message']) from exc
+        raise
+    return {'items': [result[0]] if result else []}
+
+
 @router.get("/pipeline-templates/_meta/node-types")
 async def route_node_types(_user=Depends(require_op("ucp.pipelines", "V"))):
     return {"node_types": node_type_metadata(), "node_count_limit": 100}
 
 
+def _without_master_mapping(template):
+    result = serialize_template(template)
+    result['nodes'] = [dict(n, config={'unavailable': True}) if n['type'] == 'MASTER_DATA_SINK' else n
+                       for n in result['nodes']]
+    return result
+
+
 @router.get("/pipeline-templates")
 async def route_list_templates(keyword: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), db: AsyncSession = Depends(get_session), _user=Depends(require_op("ucp.pipelines", "V"))):
     items, total = await list_templates(db, keyword=keyword, limit=limit, offset=offset)
-    return {"total": total, "items": [serialize_template(item) for item in items]}
+    return {"total": total, "items": [_without_master_mapping(item) for item in items]}
 
 
 @router.post("/pipeline-templates")
@@ -76,7 +96,7 @@ async def route_create_template(payload: TemplateCreatePayload, db: AsyncSession
             detail="Pipeline template code already exists; update it instead",
         )
     try:
-        template = await create_template(db, created_by=_operator(user), **payload.model_dump())
+        template = await create_template(db, created_by=_operator(user), actor=user, **payload.model_dump())
     except PipelineTemplateError as error:
         raise _error(error) from error
     return serialize_template(template)
@@ -87,13 +107,18 @@ async def route_get_template(template_code: str, db: AsyncSession = Depends(get_
     template = await get_template(db, template_code)
     if template is None:
         raise HTTPException(status_code=404, detail="Pipeline template not found")
+    from app.ucp.master_target import validate_target
+    try:
+        await validate_target(db, template.nodes_json or [], template.edges_json or [], _user)
+    except HTTPException:
+        return _without_master_mapping(template)
     return serialize_template(template)
 
 
 @router.patch("/pipeline-templates/{template_code}")
 async def route_update_template(template_code: str, payload: TemplateUpdatePayload, db: AsyncSession = Depends(get_session), user=Depends(require_op("ucp.pipelines", "U"))):
     try:
-        template = await update_template(db, template_code=template_code, created_by=_operator(user), **payload.model_dump(exclude_none=True))
+        template = await update_template(db, template_code=template_code, created_by=_operator(user), actor=user, **payload.model_dump(exclude_none=True))
     except PipelineTemplateError as error:
         raise _error(error) from error
     return serialize_template(template)
@@ -115,6 +140,8 @@ async def route_field_catalog(
     if template is None:
         raise HTTPException(status_code=404, detail="Pipeline template not found")
     nodes = template.nodes_json or []
+    if any(n['type'] == 'MASTER_DATA_SINK' for n in nodes):
+        return {'node_id': node_id, 'source_node_id': None, 'source_fields': [], 'target_fields': [], 'refreshed': refresh}
     edges = template.edges_json or []
     target_asset = None
     source_node_id = node_id
@@ -173,7 +200,7 @@ async def route_template_versions(template_code: str, db: AsyncSession = Depends
 @router.post("/pipeline-templates/{template_code}/rollback")
 async def route_rollback_template(template_code: str, payload: RollbackPayload, db: AsyncSession = Depends(get_session), user=Depends(require_op("ucp.pipelines", "U"))):
     try:
-        template = await rollback_to_version(db, template_code=template_code, target_version_id=payload.target_version_id, created_by=_operator(user))
+        template = await rollback_to_version(db, template_code=template_code, target_version_id=payload.target_version_id, created_by=_operator(user), actor=user)
     except PipelineTemplateError as error:
         raise _error(error) from error
     return serialize_template(template)

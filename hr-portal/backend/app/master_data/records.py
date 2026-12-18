@@ -1,8 +1,9 @@
 from datetime import UTC, date, datetime
 import hashlib
 import json
+import math
 
-from sqlalchemy import MetaData, Table, exists, func, literal, or_, select, text
+from sqlalchemy import MetaData, Table, case, exists, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import dialect
 
 from app.core.deps import user_has_op
@@ -14,7 +15,7 @@ from app.master_data.models import EntityDefinition, EntityRecordAcl, EntitySour
 from app.permissions.masker import _is_super_admin, _user_allowed_categories
 from app.scopes.models import ScopeTag, ScopeTagFilter, UserScopeTag
 from app.system.models import SystemLog
-from app.users.models import Role, UserRole
+from app.users.models import Role, User, UserRole
 from app.warehouse.service.standard_fields import _error
 
 
@@ -91,13 +92,17 @@ def _validate_value(field, value):
             return datetime.fromisoformat(value).date()
         except ValueError:
             _error(422, "record_date_invalid", "日期字段格式无效，须为 YYYY-MM-DD")
+    if field.data_type == "bool":
+        if type(value) is not bool:
+            _error(422, "record_bool_invalid", "布尔字段格式无效")
+        return value
     if field.data_type == "number":
-        if type(value) is bool:
-            _error(422, "record_number_invalid", "数值字段格式无效")
         if type(value) in {int, float} or (type(value) is str and value.strip()):
             try:
-                return float(value)
-            except (TypeError, ValueError):
+                number = float(value)
+                if math.isfinite(number):
+                    return number
+            except (TypeError, ValueError, OverflowError):
                 pass
         _error(422, "record_number_invalid", "数值字段格式无效")
     _error(422, "record_type_unsupported", f"不支持写入字段类型 {field.data_type}")
@@ -303,59 +308,123 @@ async def receive_record(db, context, source_record_id, values, *, user=None):
     return record_id
 
 
-def prepare_record(fields, source, source_record_id, values):
-    if type(source_record_id) is not str or not source_record_id.strip() or len(source_record_id) > 256:
+def prepare_record(fields, source, source_record_id, values, *, table=None):
+    if (type(source_record_id) is not str or not source_record_id.strip() or len(source_record_id) > 256
+            or (table is not None and source_record_id != source_record_id.strip())):
         _error(422, "source_identity_invalid", "缺少有效来源记录身份")
     expected = {str(f.id) for f in fields}
-    if type(values) is not dict or set(values) != expected or not expected.issubset(set(source.field_ids or [])):
+    if (type(values) is not dict or set(values) - expected or (table is None and set(values) != expected)
+            or not expected.issubset(set(source.field_ids or []))):
         _error(422, "record_fields_denied", "字段缺失、未知或不在服务白名单内")
-    return {column_name(f.id): _validate_value(f, values[str(f.id)]) for f in fields if f.data_type != 'relation'}
+    clean = {}
+    for field in fields:
+        if field.data_type == 'relation' or str(field.id) not in values:
+            continue
+        name, value = column_name(field.id), values[str(field.id)]
+        if value is None and table is not None and table.c[name].nullable and field.field_code != 'employee_no':
+            clean[name] = None
+        else:
+            clean[name] = _validate_value(field, value)
+    return clean
 
 
 async def receive_batch(db, context, rows, *, user):
-    from app.master_data.relations import accessible, keys_for, resolve, save_edges
     async with db.begin_nested():
         entity, fields, source = await authorized_source(db, context)
-        if user is None or entity.entity_code != 'person':
-            _error(403, 'relation_writer_denied', '须由获准的人员服务接收')
-        _, visible = await accessible(db, user, entity.id)
-        links = [f for f in fields if f.data_type == 'relation']
-        key = next((f for f in fields if f.field_code == 'employee_no'), None)
-        if not key or key not in visible or any(f not in visible for f in links):
-            _error(403, 'relation_writer_denied', '无工号或关联字段权限')
-        table = await physical_table(db, entity.id)
-        ids, fresh, seen = [], [], set()
-        for source_key, values in rows:
-            clean = prepare_record(fields, source, source_key, values)
-            no = clean[column_name(key.id)]
-            if no in seen or no.strip() != no:
-                _error(422, 'ambiguous_employee', '批内工号重复或不规范')
-            seen.add(no)
-            refs = {column_name(f.id):keys_for(f, values[str(f.id)]) for f in links}
-            record_id, created = await insert_record(db, table, entity, source, source_key, clean, refs)
-            ids.append(record_id)
-            fresh.append(created)
-        scope = await person_predicate(db, user, entity.id, table.c.id)
-        if set(ids) != set(await db.scalars(select(table.c.id).where(scope, table.c.id.in_(ids)))):
-            _error(403, 'relation_scope_denied', '无人员记录权限')
-        for field in links:
-            groups = await resolve(db, user, field, [values[str(field.id)] for _, values in rows])
-            await save_edges(db, field, [(i,g) for i,g,new in zip(ids,groups,fresh) if new])
-        return ids
+        return await _receive_people(db, entity, fields, source, rows, user)
 
 
-async def insert_record(db, table, entity, source, source_record_id, clean, refs):
+async def receive_ucp_batch(db, source, rows, *, user, field_ids):
+    if (not isinstance(source, EntitySource) or not isinstance(user, User) or source not in db or user not in db
+            or not user.is_active or not await user_has_op(user, db, 'ucp.pipelines', 'U')
+            or not await user_has_op(user, db, ENTITY_MENU, 'U')):
+        _error(403, 'writer_denied', '非受控服务写者')
+    async with db.begin_nested():
+        binding = source.source_system
+        entity, fields = await published_entity(db, source.entity_id, lock=True)
+        sources = (await db.scalars(select(EntitySource).where(EntitySource.entity_id == entity.id,
+            EntitySource.is_active.is_(True)).with_for_update().execution_options(populate_existing=True))).all()
+        if source not in sources or source.adapter_code != 'ucp' or not binding or source.source_system != binding:
+            _error(403, 'source_denied', '来源授权已失效')
+        if (not field_ids or not field_ids <= set(source.field_ids) or
+                any(field_ids.intersection(other.field_ids) for other in sources if other is not source)):
+            _error(403, 'record_fields_denied', '来源缺少唯一字段维护权')
+        selected = [f for f in fields if str(f.id) in field_ids]
+        if len(selected) != len(field_ids):
+            _error(403, 'record_fields_denied', '字段归属无效')
+        return await _receive_people(db, entity, selected, source, rows, user, upsert=True)
+
+
+async def _receive_people(db, entity, fields, source, rows, user, *, upsert=False):
+    from app.master_data.relations import accessible, keys_for, resolve, save_edges, replace_targets
+    if user is None or entity.entity_code != 'person':
+        _error(403, 'relation_writer_denied', '须由获准的人员服务接收')
+    _, visible = await accessible(db, user, entity.id)
+    links = [f for f in fields if f.data_type == 'relation']
+    key = next((f for f in fields if f.field_code == 'employee_no' and f.data_type == 'string'), None)
+    if not key or key not in visible or any(f not in visible for f in (fields if upsert else links)):
+        _error(403, 'relation_writer_denied', '无工号或目标字段权限')
+    table = await physical_table(db, entity.id)
+    scope = await person_predicate(db, user, entity.id, table.c.id)
+    ids, fresh, seen = [], [], set()
+    for source_key, values in rows:
+        clean = prepare_record(fields, source, source_key, values, table=table if upsert else None)
+        no = clean.get(column_name(key.id))
+        if not no or no in seen or no.strip() != no:
+            _error(422, 'ambiguous_employee', '批内工号缺失、重复或不规范')
+        seen.add(no)
+        refs = {column_name(f.id): keys_for(f, values[str(f.id)]) for f in links if str(f.id) in values}
+        record_id, created = await insert_record(db, table, entity, source, source_key, clean, refs,
+            employee_key=column_name(key.id) if upsert else None, user=user, scope=scope)
+        ids.append(record_id)
+        fresh.append(created)
+    if set(ids) != set(await db.scalars(select(table.c.id).where(scope, table.c.id.in_(ids)))):
+        _error(403, 'relation_scope_denied', '无人员记录权限')
+    for field in links:
+        selected = [(i, new, values[str(field.id)]) for i, new, (_, values) in zip(ids, fresh, rows) if str(field.id) in values]
+        if not selected:
+            continue
+        groups = await resolve(db, user, field, [v for _, _, v in selected])
+        await save_edges(db, field, [(i, g) for (i, new, _), g in zip(selected, groups) if new])
+        if upsert:
+            for (i, new, _), targets in zip(selected, groups):
+                if not new:
+                    await replace_targets(db, user, field, i, targets)
+    return ids
+
+
+async def insert_record(db, table, entity, source, source_record_id, clean, refs, *, employee_key=None, user=None, scope=None):
     digest = hashlib.sha256(json.dumps(
         {col: _digest_value(v) for col, v in {**clean, **refs}.items()}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    existing = (await db.execute(select(table.c.id, table.c.payload_digest).where(
-        table.c.source_id == source.id, table.c.source_record_id == source_record_id))).first()
-    if existing:
-        if existing.payload_digest != digest:
-            _error(409, "source_record_conflict", "来源记录已存在且内容不同")
-        return existing.id, False
+    identity = (table.c.source_id == source.id) & (table.c.source_record_id == source_record_id)
+    if employee_key:
+        employee = table.c[employee_key] == clean[employee_key]
+        matches = (await db.execute(select(table.c.id, table.c.payload_digest,
+            case((scope, True), else_=False).label('allowed'), (identity & employee).label('same_identity'))
+            .where(identity | employee).with_for_update())).all()
+        if matches:
+            if not all(row.allowed for row in matches):
+                _error(403, 'relation_scope_denied', '无人员记录权限')
+            if len(matches) != 1 or not matches[0].same_identity:
+                _error(409, 'source_record_conflict', '工号和来源身份不一致')
+            existing = matches[0]
+            if existing.payload_digest != digest:
+                await db.execute(table.update().where(table.c.id == existing.id).values(
+                    **clean, revision=table.c.revision + 1, payload_digest=digest))
+                db.add(SystemLog(category='master_data', action='entity_record_updated', status='success',
+                    user_id=user.id, metadata_json={'entity_id': entity.id, 'record_id': existing.id, 'source_id': source.id}))
+            return existing.id, False
+        if any(not c.nullable and c.name.startswith('field_') and c.name not in clean for c in table.c):
+            _error(422, 'record_required_missing', '缺少必填字段')
+    else:
+        existing = (await db.execute(select(table.c.id, table.c.payload_digest).where(identity))).first()
+        if existing:
+            if existing.payload_digest != digest:
+                _error(409, "source_record_conflict", "来源记录已存在且内容不同")
+            return existing.id, False
     record_id = await db.scalar(table.insert().values(source_id=source.id, source_record_id=source_record_id,
         payload_digest=digest, **clean).returning(table.c.id))
     db.add(SystemLog(category="master_data", action="entity_record_received", status="success",
-        metadata_json={"entity_id": entity.id, "record_id": record_id, "source_id": source.id}))
+        user_id=user.id if employee_key else None, metadata_json={"entity_id": entity.id, "record_id": record_id, "source_id": source.id}))
     await db.flush()
     return record_id, True

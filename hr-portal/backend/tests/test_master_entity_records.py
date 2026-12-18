@@ -280,6 +280,68 @@ async def test_service_requires_exact_published_fields_and_source_whitelist(valu
     db.add.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source', [None, {'id': 1, 'adapter_code': 'ucp'}, SimpleNamespace(id=1, adapter_code='ucp')])
+async def test_ucp_writer_rejects_unbound_sources(source):
+    db = database()
+    with pytest.raises(HTTPException) as exc:
+        await records.receive_ucp_batch(db, source, [], user=SimpleNamespace(id=7), field_ids={'1'})
+    assert_error(exc, 403, 'writer_denied')
+    db.execute.assert_not_awaited()
+
+
+@pytest.fixture
+def person_columns():
+    from sqlalchemy import BigInteger, Boolean, Column, Integer, MetaData, Numeric, String, Table
+    return Table('master_records_3', MetaData(), Column('id', BigInteger, primary_key=True),
+        Column('source_id', BigInteger), Column('source_record_id', String), Column('payload_digest', String),
+        Column('revision', Integer), Column('field_1', String, nullable=False), Column('field_2', String),
+        Column('field_3', Numeric), Column('field_4', Boolean))
+
+
+@pytest.mark.parametrize('patch,expected', [
+    ({'1': '001'}, {'field_1': '001'}),
+    ({'2': None, '3': 0, '4': False}, {'field_2': None, 'field_3': 0, 'field_4': False}),
+    ({'1': None}, None), ({'2': ''}, None), ({'2': '  '}, None), ({'3': 'NaN'}, None),
+    ({'3': 'bad'}, None), ({'3': False}, None), ({'4': 0}, None), ({'5': None}, None),
+])
+def test_ucp_partial_record_only_clears_authorized_nullable_columns(person_columns, patch, expected):
+    fields = [SimpleNamespace(id=i, field_code=code, data_type=kind) for i, (code, kind) in enumerate([
+        ('employee_no', 'string'), ('name', 'string'), ('amount', 'number'), ('active', 'bool')], 1)]
+    source = SimpleNamespace(field_ids=['1', '2', '3', '4'])
+    if expected is None:
+        with pytest.raises(HTTPException):
+            records.prepare_record(fields, source, 'src', patch, table=person_columns)
+    else:
+        assert records.prepare_record(fields, source, 'src', patch, table=person_columns) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('allowed,same_identity,code', [
+    (False, True, 'relation_scope_denied'), (True, False, 'source_record_conflict'), (True, True, None),
+])
+async def test_ucp_existing_employee_requires_scope_and_stable_identity(person_columns, allowed, same_identity, code):
+    row = SimpleNamespace(id=42, payload_digest='old', allowed=allowed, same_identity=same_identity)
+    db = database()
+    db.execute.return_value = SimpleNamespace(all=lambda: [row])
+    async def write():
+        return await records.insert_record(db, person_columns, entity(), SimpleNamespace(id=1), 'src',
+            {'field_1': '001', 'field_3': 0}, {}, employee_key='field_1', user=SimpleNamespace(id=7), scope=text('true'))
+    if code:
+        with pytest.raises(HTTPException) as exc:
+            await write()
+        assert exc.value.detail['code'] == code
+        assert db.execute.await_count == 1
+        db.add.assert_not_called()
+    else:
+        assert await write() == (42, False)
+        update = db.execute.await_args.args[0]
+        assert update.is_update and 'field_2' not in update.compile().params
+        row.payload_digest = update.compile().params['payload_digest']
+        assert await write() == (42, False)
+        assert db.execute.await_count == 3 and db.add.call_count == 1
+
+
 @pytest.mark.postgres_acceptance
 @pytest.mark.asyncio
 async def test_organization_relations_and_direct_hrbp(entity_api):

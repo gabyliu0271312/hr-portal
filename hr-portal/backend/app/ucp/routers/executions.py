@@ -333,6 +333,8 @@ async def route_run_pipeline(
     except PipelinePermissionError as e:
         raise HTTPException(403, str(e))
 
+    if set(payload) - {'dry_run', 'time_range', 'override_params'} or type(payload.get('dry_run', False)) is not bool:
+        raise HTTPException(422, '不支持的执行参数')
     time_range = payload.get("time_range")
     override_params = payload.get("override_params")
     dry_run = payload.get("dry_run", False)
@@ -342,6 +344,7 @@ async def route_run_pipeline(
         db=db,
         trigger_type="MANUAL",
         triggered_by=user.login_name,
+        actor=user,
         dry_run=dry_run,
         time_range=time_range,
         override_params=override_params,
