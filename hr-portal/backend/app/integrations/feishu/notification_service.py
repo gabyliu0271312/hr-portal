@@ -134,13 +134,13 @@ async def preview_message(
     }
 
 
-async def send_formal_performance_notification(config, context, db, *, biz_type, biz_id, triggered_by=None, card_mentions=None):
+async def send_formal_performance_notification(config, context, db, *, biz_type, biz_id, triggered_by=None, card_mentions=None, reminder=None):
     from app.identity_switch.service import current_switch
 
     token = current_switch.set(None)
     try:
         return await send_notification(config, context, db, biz_type=biz_type, biz_id=biz_id,
-                                       triggered_by=triggered_by, card_mentions=card_mentions)
+                                       triggered_by=triggered_by, card_mentions=card_mentions, reminder=reminder)
     finally:
         current_switch.reset(token)
 
@@ -156,6 +156,7 @@ async def send_notification(
     automation_execution_id: int | None = None,
     *,
     card_mentions=None,
+    reminder=None,
 ) -> NotificationSendResponse:
     """执行通知发送（测试发送和正式发送共用此方法，通过 is_test 区分）。
 
@@ -257,6 +258,11 @@ async def send_notification(
     # 3. 发送
     # 3. Create log before sending. Completion cards need notification_log_id in button callback data.
     receiver_snapshot = [r.model_dump() for r in resolve_result.receivers]
+    if (biz_type == 'performance_task_reminder' and reminder and not is_test
+            and delivery_mode != 'blocked' and settings.FEISHU_NOTIFICATION_DELIVERY_ENABLED and len(receiver_snapshot) == 1):
+        from app.performance.batch_reminders import check_reminder
+        if await check_reminder(db, reminder, receiver_snapshot[0], delivery_mode, biz_id):
+            return NotificationSendResponse(ok=True, status='skipped', errors=['RECENTLY_REMINDED'])
     log = FeishuNotificationLog(
         biz_type=biz_type,
         biz_id=biz_id,

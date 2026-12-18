@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.performance.batch_reminders import recent_reminder_ids
 from app.performance.auth_context import PerformanceAccessContext, get_performance_access_context
 from app.performance.member_identity_service import hydrate_avatar_bindings
 from app.performance.models import (
@@ -575,12 +574,9 @@ async def project_member_remind_batch(
     )
     allowed = {task.id: (task, node, receivers) for task, node, receivers, _handlers in candidates if receivers}
     task_ids = list(dict.fromkeys(payload.task_ids))
-    recent = set()
-    if payload.skip_recently_reminded and allowed:
-        recent = set((await db.execute(recent_reminder_ids(task_id for task_id in task_ids if task_id in allowed))).scalars().all())
     accepted, skipped, failed, preview, errors = [], [], [], [], []
     for task_id in task_ids:
-        if task_id not in allowed or str(task_id) in recent:
+        if task_id not in allowed:
             skipped.append(task_id)
             continue
         task, node, receivers = allowed[task_id]
@@ -593,10 +589,14 @@ async def project_member_remind_batch(
             skipped.append(task_id)
             continue
         outcomes = []
-        for handler in receivers:
-            notification_task = SimpleNamespace(id=task.id, handler_ref=handler, member_snapshot_id=task.member_snapshot_id, target_employee_no=task.target_employee_no, task_kind=task.task_kind, phase_id=getattr(task, "phase_id", ""), available_at=task.available_at, due_at=task.due_at)
+        for handler in sorted(receivers):
+            notification_task = SimpleNamespace(id=task.id, handler_ref=handler, member_snapshot_id=task.member_snapshot_id, target_employee_no=task.target_employee_no, task_kind=task.task_kind, phase_id=getattr(task, "phase_id", ""), available_at=task.available_at, due_at=task.due_at, skip_recently_reminded=payload.skip_recently_reminded)
             delivery = await shared._send_performance_task_reminder(notification_task, project, node, context, db)
-            outcomes.append(delivery[:2])
+            if delivery[1] != 'RECENTLY_REMINDED':
+                outcomes.append(delivery[:2])
+        if not outcomes:
+            skipped.append(task_id)
+            continue
         if all(ok for ok, _error in outcomes):
             accepted.append(task_id)
             delivery_status = "sent"

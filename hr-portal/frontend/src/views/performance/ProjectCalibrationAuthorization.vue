@@ -63,6 +63,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { projectManagementApi, type ProjectCalibrationAuthorization } from '@/api/performance'
+import { randomId } from '@/api/client'
 import { usePerformanceProjectContextStore } from '@/stores/performanceProjectContext'
 import UiButton from '@/components/ui/UiButton.vue'
 import AddOutlinedIcon from '@/components/performance/AddOutlinedIcon.vue'
@@ -205,9 +206,14 @@ async function confirmRevoke() {
   confirmOpen.value = false
   const scope = calibratorSearchKey.value
   try {
-    for (const record of row.authorizations) {
+    const operationId = row.authorizations.length > 1 ? randomId() : undefined
+    for (const [index, record] of row.authorizations.entries()) {
       if (scope !== calibratorSearchKey.value || revokeTarget.value !== row) return
-      await projectManagementApi.revokeTaskAuthorization(row.project_id, record.task_id, record.id)
+      if (operationId) await projectManagementApi.revokeTaskAuthorization(row.project_id, record.task_id, record.id, {
+        'X-Operation-ID': operationId, 'X-Operation-Size': String(row.authorizations.length),
+        'X-Operation-Index': String(index + 1), 'X-Request-Attempt': 'first',
+      })
+      else await projectManagementApi.revokeTaskAuthorization(row.project_id, record.task_id, record.id)
     }
     if (revokeTarget.value !== row) return
     await load()

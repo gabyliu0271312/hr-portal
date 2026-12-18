@@ -565,6 +565,56 @@ async def test_calibration_assisted_delayed_parent_card_updates_one_queue_row(da
 
 
 @pytest.mark.asyncio
+async def test_calibration_operation_merges_grant_and_revoke_per_receiver(data, delegation_notices, monkeypatch):
+    from app.performance.lifecycle_notifications import enqueue
+    from datetime import timedelta
+
+    notices, _ = delegation_notices
+    monkeypatch.setattr(notices, 'enqueue', enqueue)
+    now = datetime.now(UTC)
+    monkeypatch.setattr(routes, '_task_window', lambda *_: (now - timedelta(days=1), now + timedelta(days=1)))
+    table = models.PerformanceLifecycleNotification
+    table.__table__.create(data.session.get_bind())
+    project, node = data.projects[0], data.nodes[0]
+    actor = SimpleNamespace(actor_type='EMPLOYEE', actor_ref='ADMIN')
+    grants = []
+    for index, task in enumerate(data.tasks[:2]):
+        record = grant(data, 81 + index, task.id, 'SECRET')
+        record.grantor_employee_no = 'ADMIN'
+        record.authorization_settings = {**record.authorization_settings, 'notify_original': True}
+        grants.append(record)
+        data.session.commit()
+        await notices.enqueue_delegation_created(data.db, project, node, task, record, '操作人', now=now, operation=('grant', index == 1))
+        data.session.commit()
+        cards = data.session.scalars(select(table)).all()
+        assert len(cards) == 2
+        assert all(len(c.payload['guard']['items']) == index + 1 for c in cards)
+        assert all((c.due_at.replace(tzinfo=UTC) > now) == (index == 0) for c in cards)
+    card = next(c for c in cards if c.kind == 'cal_authorized')
+    refreshed, *_ = await notices.refresh_calibration_grant(data.db, 'SECRET', card.payload, now)
+    assert '待校准人数： 2 人' in refreshed['body']
+    for index, (task, record) in enumerate(zip(data.tasks, grants)):
+        previous = await notices.capture_delegation_revoke(data.db, project, node, task)
+        record.status, record.revoked_by_employee_no, record.revoked_at = 'REVOKED', 'ADMIN', now
+        await notices.enqueue_delegation_revoked(data.db, actor, [(project, node, task, record, previous)], now, '操作人', operation=('revoke', index == 1))
+        data.session.commit()
+    cards = data.session.scalars(select(table)).all()
+    assert len(cards) == 4
+    assert {c.kind for c in cards} == {'cal_authorized', 'cal_parent_granted', 'cal_auth_revoked', 'cal_parent_revoked'}
+    assert all(len(c.payload['guard']['items']) == 2 for c in cards)
+    assert await notices.refresh_calibration_grant(data.db, 'SECRET', card.payload, now) is None
+    from app.performance.lifecycle_notifications import _allowed
+    revoked = next(c for c in cards if c.kind == 'cal_auth_revoked')
+    assert await _allowed(data.db, revoked, now)
+    assert '本次撤销：2 人' in revoked.payload['body']
+    grant(data, 83, data.tasks[0].id, 'SECRET')
+    data.session.commit()
+    assert await _allowed(data.db, revoked, now)
+    assert '本次撤销：1 人' in revoked.payload['body']
+    assert '本次撤销：2 人' not in revoked.payload['body']
+
+
+@pytest.mark.asyncio
 async def test_delegation_notices_delay_calibration_and_recount_revoked_rows(data, delegation_notices, monkeypatch):
     notices, send = delegation_notices
     project, node, task, other = data.projects[0], data.nodes[0], *data.tasks[:2]

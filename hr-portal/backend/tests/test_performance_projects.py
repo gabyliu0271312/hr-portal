@@ -13333,20 +13333,20 @@ async def test_cycle_reminder_skips_tasks_reminded_within_six_hours_when_flagged
     monkeypatch.setattr(router, "_completion_reminder_rows", eligible)
     monkeypatch.setattr(router, "resolve_trusted_performance_actor", actor)
     sent = {"calls": 0}
-    async def send(*args): sent["calls"] += 1; return True, None
+    async def send(task, *_):
+        assert task.skip_recently_reminded is True
+        sent['calls'] += 1
+        return False, 'RECENTLY_REMINDED', None
     monkeypatch.setattr(router, "_send_performance_task_reminder", send)
     class Db:
         async def scalar(self, query): return 10
         async def execute(self, query):
-            first_column = query.column_descriptions[0]["name"] if getattr(query, "column_descriptions", None) else None
-            if first_column == "biz_id":
-                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: ["1"]))
             return SimpleNamespace(all=lambda: [(task, node, project)], scalars=lambda: SimpleNamespace(all=lambda: []))
         async def commit(self): pass
     result = await router.project_management_remind(router.CycleReminderTasksPayload(cycle_id=1, node_key="work-summary", task_ids=[1], skip_recently_reminded=True), context(), Db())
     assert result["accepted_task_ids"] == []
     assert result["skipped_task_ids"] == [1]
-    assert sent["calls"] == 0
+    assert sent["calls"] == 1
     assert result["delivery_status"] == "failed"
 
 
@@ -13579,7 +13579,7 @@ async def test_cycle_reminder_preview_mode_never_counts_as_accepted(monkeypatch)
     monkeypatch.setattr(router, "send_notification", AsyncMock(return_value=result))
     task = SimpleNamespace(id=1, handler_ref="M1", member_snapshot_id=10, target_employee_no="E1")
     async def scalar(_statement): return SimpleNamespace(id=8, is_active=True, feishu_user_id="ou_test")
-    ok, error, log_id = await router._send_performance_task_reminder(task, SimpleNamespace(id=3, name="项目"), SimpleNamespace(name="自评"), context(), SimpleNamespace(scalar=scalar))
+    ok, error, log_id = await router._send_performance_task_reminder(task, SimpleNamespace(id=3, cycle_ref='c', name="项目"), SimpleNamespace(id=1, name="自评"), context(), SimpleNamespace(scalar=scalar))
     assert ok is False and log_id == 12
     assert error == "NOTIFICATION_PREVIEW_ONLY"
 
@@ -13594,7 +13594,7 @@ async def test_cycle_reminder_calls_shared_notification_service_with_bound_handl
     task = SimpleNamespace(id=1, task_kind=kind, handler_ref="M1", member_snapshot_id=10, target_employee_no="E1")
     monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "https://app.invalid")
     project = SimpleNamespace(id=3, name="真实项目", cycle_ref="C7")
-    node = SimpleNamespace(name="评估环节", node_id=node_id)
+    node = SimpleNamespace(id=1, name="评估环节", node_id=node_id)
     user = SimpleNamespace(id=8, is_active=True, feishu_user_id="ou_fixture")
     class Db:
         async def scalar(self, statement):
